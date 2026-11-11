@@ -23,7 +23,6 @@ PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
 MAX_DESCARGAS_DIA = 10
 
-# Modelos oficiales compatibles con análisis de documentos
 MODELOS_GEMINI = [
     "gemini-3.8-flash",
     "gemini-3.5-flash",
@@ -48,7 +47,7 @@ print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
 print(f"-> Carpeta Drive: {DRIVE_FOLDER_ID}")
-print(f"-> Modelo principal: {MODELOS_GEMINI[0]}")
+print(f"-> Modelo IA: {MODELOS_GEMINI[0]}")
 print("==================================================")
 
 PROMPT_ANALISTA_MURCIANO = """
@@ -83,13 +82,8 @@ Devuelve ESTRICTAMENTE este JSON:
 }
 """
 
-def analizar_con_cascada(ruta_archivo, extension="pdf"):
-    """Envía el archivo en línea (inline bytes) eliminando el error 400 de race condition."""
-    with open(ruta_archivo, "rb") as f:
-        archivo_bytes = f.read()
-
-    mime_type = "application/pdf" if extension == "pdf" else "image/jpeg"
-    part_documento = types.Part.from_bytes(data=archivo_bytes, mime_type=mime_type)
+def analizar_con_cascada(contenido_bytes, mime_type):
+    part_documento = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
 
     for modelo in MODELOS_GEMINI:
         try:
@@ -156,12 +150,9 @@ def calcular_nombre_archivo(fecha_str, extension, existentes):
 def buscar_ids_en_hemeroteca(termino, pagina):
     offset = (pagina - 1) * MAX_DESCARGAS_DIA
     url_busqueda = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(termino)}&lang=es&s={offset}"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"}
     
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"
-    }
-    
-    print(f"1. Conectando directamente con la Hemeroteca de Murcia: {url_busqueda}")
+    print(f"1. Conectando con la Hemeroteca de Murcia: {url_busqueda}")
     r = requests.get(url_busqueda, headers=headers, timeout=25)
     
     ids_encontrados = re.findall(r'id=([0-9]{6,12})', r.text)
@@ -180,6 +171,57 @@ def buscar_ids_en_hemeroteca(termino, pagina):
             
     return [{"id": doc_id, "origen": "regional"} for doc_id in ids_unicos]
 
+def descargar_documento_autentico(doc_id, origen="regional"):
+    """
+    Inspecciona la ficha del periódico y descarga el archivo REAL (PDF o JPG)
+    validando que no sea una página de error HTML.
+    """
+    base = "http://hemeroteca.regmurcia.com" if origen == "regional" else "https://www.archivodemurcia.es/p_pandora4"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"}
+    
+    url_issue = f"{base}/issue.vm?id={doc_id}&lang=es"
+    try:
+        r_issue = requests.get(url_issue, headers=headers, timeout=20)
+        html = r_issue.text
+    except Exception:
+        html = ""
+
+    candidatos = []
+    
+    # 1. Extraer enlaces directos en la página del ejemplar
+    if html:
+        for href in re.findall(r'href="([^"]*(?:pdf|raw|descarga)[^"]*)"', html, re.I):
+            u = href if href.startswith("http") else f"{base}/{href.lstrip('/')}"
+            candidatos.append(u)
+        for src in re.findall(r'<img[^>]+src="([^">]+)"', html, re.I):
+            if not any(ign in src.lower() for ign in ["logo", "icon", "banner", "blank"]):
+                u = src if src.startswith("http") else f"{base}/{src.lstrip('/')}"
+                candidatos.append(u)
+
+    # 2. Rutas estándar de Pandora
+    candidatos.extend([
+        f"{base}/raw?id={doc_id}&page=1",
+        f"{base}/raw?id={doc_id}",
+        f"{base}/pdf.raw?id={doc_id}&lang=es",
+        f"{base}/pdf.raw?query=id:{doc_id}&lang=es"
+    ])
+
+    for url_descarga in candidatos:
+        try:
+            r = requests.get(url_descarga, headers=headers, timeout=25)
+            if r.status_code == 200 and len(r.content) > 1000:
+                # Comprobación de cabeceras binarias reales (NO HTML)
+                if r.content.startswith(b"%PDF"):
+                    return r.content, "pdf", "application/pdf", url_descarga
+                elif r.content.startswith(b"\xff\xd8\xff"):
+                    return r.content, "jpg", "image/jpeg", url_descarga
+                elif r.content.startswith(b"\x89PNG"):
+                    return r.content, "png", "image/png", url_descarga
+        except Exception:
+            continue
+
+    return None, None, None, None
+
 def ejecutar_descargas_y_analisis():
     fila_idx, termino, pagina = leer_tarea_actual()
     if not termino:
@@ -191,7 +233,7 @@ def ejecutar_descargas_y_analisis():
     descargados_hoy = 0
 
     documentos = buscar_ids_en_hemeroteca(termino, pagina)
-    print(f"-> Documentos históricos digitalizados encontrados: {len(documentos)}")
+    print(f"-> Documentos localizados en el catálogo: {len(documentos)}")
 
     for doc in documentos:
         if descargados_hoy >= MAX_DESCARGAS_DIA:
@@ -200,42 +242,36 @@ def ejecutar_descargas_y_analisis():
 
         doc_id = doc["id"]
         origen = doc["origen"]
+
+        contenido, extension, mime_type, url_exitosa = descargar_documento_autentico(doc_id, origen)
         
-        if origen == "regional":
-            pdf_url = f"http://hemeroteca.regmurcia.com/pdf.raw?query=id:{doc_id}&lang=es"
-        else:
-            pdf_url = f"https://www.archivodemurcia.es/p_pandora4/pdf.raw?query=id:{doc_id}&lang=es"
+        if not contenido:
+            print(f"   -> No se encontró archivo binario válido para el documento {doc_id}. Saltando...")
+            continue
 
-        archivo_temp = f"temp_{descargados_hoy}.pdf"
+        archivo_temp = f"temp_{descargados_hoy}.{extension}"
         try:
-            print(f"\n[Doc {descargados_hoy + 1}] Descargando PDF del archivo: {pdf_url}")
-            time.sleep(2)
-            r = requests.get(pdf_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
-            
-            if r.status_code != 200 or len(r.content) < 1000:
-                print("   -> Documento no disponible directamente. Saltando...")
-                continue
-
             with open(archivo_temp, "wb") as f:
-                f.write(r.content)
+                f.write(contenido)
 
-            print(f"   -> PDF descargado con éxito ({len(r.content)} bytes). Enviando a Gemini inline...")
+            print(f"\n[Doc {descargados_hoy + 1}] Archivo auténtico validado [{extension.upper()}] ({len(contenido)} bytes)")
+            print(f"   -> URL: {url_exitosa}")
 
-            # 1. Análisis con Gemini Flash usando bytes directos (Sin error 400)
-            datos_ia = analizar_con_cascada(archivo_temp, extension="pdf")
+            # 1. Análisis con IA (archivo validado, sin error 400)
+            datos_ia = analizar_con_cascada(contenido, mime_type)
             fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
             periodico = datos_ia.get("periodico", "Prensa de Murcia")
 
-            # 2. Nombre según tu regla (ej: 22-3-1967.pdf)
-            nombre_definitivo = calcular_nombre_archivo(fecha_doc, "pdf", archivos_existentes)
+            # 2. Nombre oficial según tu patrón
+            nombre_definitivo = calcular_nombre_archivo(fecha_doc, extension, archivos_existentes)
 
             # 3. Subir a Google Drive
             print(f"   -> Subiendo a Drive como: {nombre_definitivo}...")
             meta_drive = {'name': nombre_definitivo, 'parents': [DRIVE_FOLDER_ID]}
-            media = MediaFileUpload(archivo_temp, mimetype="application/pdf", resumable=True)
+            media = MediaFileUpload(archivo_temp, mimetype=mime_type, resumable=True)
             drive_svc.files().create(body=meta_drive, media_body=media).execute()
 
-            # 4. Guardar en Google Sheets (A hasta I)
+            # 4. Guardar en Google Sheets (Columnas A a la I)
             print("   -> Registrando en pestaña Hemeroteca...")
             fecha_hoy = datetime.now().strftime("%d/%m/%Y")
             filas_para_sheet = []
