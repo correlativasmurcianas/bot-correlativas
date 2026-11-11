@@ -9,7 +9,6 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from google import genai
 from google.genai import types
-from playwright.sync_api import sync_playwright
 
 # --- 1. CONFIGURACIÓN E IDENTIFICADORES ---
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
@@ -42,7 +41,7 @@ sheets_svc = build('sheets', 'v4', credentials=creds)
 ai_client = genai.Client(api_key=GEMINI_KEY)
 
 print("==================================================")
-print("     CORRELATIVAS MURCIANAS BOT - HEMEROTECA      ")
+print("     CORRELATIVAS MURCIANAS BOT - MOTOR DIRECTO   ")
 print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
@@ -51,13 +50,13 @@ print("==================================================")
 
 PROMPT_ANALISTA_MURCIANO = """
 Actúa como un consumado archivero, experto analista de prensa histórica murciana y veterano nazareno de la ciudad de Murcia.
-Analiza este documento/página de prensa histórica adjunta para 'Correlativas Murcianas'.
+Analiza este documento/periódico histórico adjunto para 'Correlativas Murcianas'.
 
 Reglas:
-1. PERIÓDICO / FUENTE: Identifica la cabecera (ej. 'El Liberal', 'La Paz', 'Diario de Murcia', 'La Verdad', 'Línea', 'El Heraldo de Murcia').
+1. PERIÓDICO / FUENTE: Identifica la cabecera (ej. 'El Liberal', 'La Paz', 'Diario de Murcia', 'La Verdad', 'Línea', 'El Eco de Cartagena').
 2. FECHA: Formato DD/MM/AAAA.
 3. COFRADÍAS O GENERAL:
-   - Detecta si se habla de cofradías de Murcia (Jesús/Salzillos, Sangre/Coloraos, Santo Sepulcro, Servitas, Resucitado, Perdón, etc.).
+   - Detecta si se habla de cofradías de Murcia (Jesús/Salzillos, Sangre/Coloraos, Santo Sepulcro, Servitas, Resucitado, Perdón, Misericordia, etc.).
    - Si se nombran varias: genera un bloque individual en 'analisis' para cada una, extrayendo el resumen y la anécdota que le compete a esa hermandad.
    - Si NO se nombra ninguna cofradía concreta pero tiene interés histórico de Murcia (huerta, riadas, Bando de la Huerta, festejos, fotos antiguas): pon en 'cofradia' exactamente la palabra "General".
 4. VALORACIÓN (1 al 10):
@@ -144,157 +143,131 @@ def calcular_nombre_archivo(fecha_str, extension, existentes):
         orden += 1
     return f"{orden}-{base}"
 
+def buscar_ids_en_hemeroteca(termino, pagina):
+    """
+    Consulta directa al motor de la Hemeroteca Regional de Murcia (Proyecto Carmesí).
+    Sin Playwright ni esperas de navegador.
+    """
+    offset = (pagina - 1) * MAX_DESCARGAS_DIA
+    url_busqueda = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(termino)}&lang=es&s={offset}"
+    
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"
+    }
+    
+    print(f"1. Conectando directamente con la Hemeroteca de Murcia: {url_busqueda}")
+    r = requests.get(url_busqueda, headers=headers, timeout=25)
+    
+    # Extraer los identificadores de los periódicos encontrados
+    ids_encontrados = re.findall(r'id=([0-9]{6,12})', r.text)
+    ids_unicos = list(dict.fromkeys(ids_encontrados))
+    
+    # Si la regional no tuviera resultados, consulta el Archivo Municipal de Murcia
+    if not ids_unicos:
+        print("-> Probando motor del Archivo Municipal de Murcia...")
+        url_municipal = f"https://www.archivodemurcia.es/p_pandora4/results.vm?q={requests.utils.quote(termino)}&lang=es&s={offset}"
+        try:
+            r_mun = requests.get(url_municipal, headers=headers, timeout=25)
+            ids_unicos = list(dict.fromkeys(re.findall(r'id=([0-9]{6,12})', r_mun.text)))
+            if ids_unicos:
+                return [{"id": doc_id, "origen": "municipal"} for doc_id in ids_unicos]
+        except Exception:
+            pass
+            
+    return [{"id": doc_id, "origen": "regional"} for doc_id in ids_unicos]
+
 def ejecutar_descargas_y_analisis():
     fila_idx, termino, pagina = leer_tarea_actual()
     if not termino:
         print("No hay tareas pendientes en Control_Bot.")
         return
 
-    termino_limpio = termino.strip()
-    termino_busqueda = termino_limpio if "murcia" in termino_limpio.lower() else f"{termino_limpio} Murcia"
-    
-    print(f"\n[INICIO] Búsqueda: '{termino_busqueda}' | Bloque: {pagina}")
+    print(f"\n[INICIO] Búsqueda: '{termino}' | Bloque: {pagina}")
     archivos_existentes = leer_archivos_existentes()
     descargados_hoy = 0
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-        page = context.new_page()
+    documentos = buscar_ids_en_hemeroteca(termino, pagina)
+    print(f"-> Documentos históricos digitalizados encontrados: {len(documentos)}")
 
-        print("1. Conectando al buscador de la Hemeroteca Histórica...")
-        # Dirección exacta de la pantalla de búsqueda con formulario
-        page.goto("https://prensahistorica.mcu.es/es/consulta/busqueda.do", timeout=45000)
-        time.sleep(3)
+    for doc in documentos:
+        if descargados_hoy >= MAX_DESCARGAS_DIA:
+            print("\n[OK] Límite diario de 10 completado.")
+            break
 
-        print(f"2. Introduciendo término: '{termino_busqueda}'...")
-        # Localizar el campo de texto visible en busqueda.do
-        input_busq = page.locator("input[type='text']:visible, textarea:visible").first
-        input_busq.fill(termino_busqueda)
-        input_busq.press("Enter")
-
-        # Intentar también hacer clic en el botón de búsqueda
-        try:
-            boton = page.locator("input[type='submit']:visible, button:has-text('Buscar'):visible, input[value*='Buscar' i]:visible").first
-            if boton.count() > 0:
-                boton.click(timeout=3000)
-        except Exception:
-            pass
-
-        print("3. Esperando carga de resultados...")
-        page.wait_for_load_state("domcontentloaded")
-        time.sleep(5)
-        print(f"-> URL activa de resultados: {page.url}")
-
-        # Extraer enlaces a los ejemplares o números de prensa
-        todos_enlaces = page.eval_on_selector_all("a", "elements => elements.map(e => e.href)")
+        doc_id = doc["id"]
+        origen = doc["origen"]
         
-        ejemplares = [
-            url for url in todos_enlaces 
-            if any(k in url for k in ["grupo.do", "registro.do", "idImagen=", "path="])
-            and not any(k in url for k in ["busqueda.do", "login", "ayuda", "inicio", "javascript:"])
-        ]
-        ejemplares_unicos = list(dict.fromkeys(ejemplares))
-        print(f"-> Ejemplares de prensa encontrados: {len(ejemplares_unicos)}")
+        # Enlace directo al PDF oficial del ejemplar
+        if origen == "regional":
+            pdf_url = f"http://hemeroteca.regmurcia.com/pdf.raw?query=id:{doc_id}&lang=es"
+        else:
+            pdf_url = f"https://www.archivodemurcia.es/p_pandora4/pdf.raw?query=id:{doc_id}&lang=es"
 
-        for url_ejemplar in ejemplares_unicos:
-            if descargados_hoy >= MAX_DESCARGAS_DIA:
-                print("\n[OK] Límite diario de 10 completado con éxito.")
-                break
+        archivo_temp = f"temp_{descargados_hoy}.pdf"
+        try:
+            print(f"\n[Doc {descargados_hoy + 1}] Descargando PDF del archivo: {pdf_url}")
+            time.sleep(2)
+            r = requests.get(pdf_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+            
+            if r.status_code != 200 or len(r.content) < 5000:
+                print("   -> Documento no disponible directamente. Saltando...")
+                continue
 
-            try:
-                print(f"\n[Ejemplar {descargados_hoy + 1}] Abriendo edición: {url_ejemplar}")
-                page.goto(url_ejemplar, timeout=30000)
-                time.sleep(3)
+            with open(archivo_temp, "wb") as f:
+                f.write(r.content)
 
-                imagen_url = None
-                img_elem = page.locator("img[src*='imagen_id.do'], img[src*='catalogo_imagenes'], img[id*='imagen']").first
-                
-                if img_elem.count() > 0:
-                    imagen_url = img_elem.get_attribute("src")
-                else:
-                    enlace_img = page.locator("a[href*='imagen_id.do']").first
-                    if enlace_img.count() > 0:
-                        imagen_url = enlace_img.get_attribute("href")
+            print(f"   -> PDF descargado con éxito ({len(r.content)} bytes). Enviando a Gemini...")
 
-                if imagen_url and imagen_url.startswith("/"):
-                    imagen_url = f"https://prensahistorica.mcu.es{imagen_url}"
+            # 1. Análisis con Gemini Flash
+            datos_ia = analizar_con_cascada(archivo_temp)
+            fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
+            periodico = datos_ia.get("periodico", "Prensa de Murcia")
 
-                # Si no está por selector, extraer el ID numérico
-                if not imagen_url:
-                    match_id = re.search(r'id(?:Imagen)?=([0-9]+)', page.url + url_ejemplar)
-                    if match_id:
-                        num_id = match_id.group(1)
-                        imagen_url = f"https://prensahistorica.mcu.es/i18n/catalogo_imagenes/imagen_id.do?idImagen={num_id}&formato=jpg"
+            # 2. Nombre con tu regla (ej: 22-3-1967.pdf)
+            nombre_definitivo = calcular_nombre_archivo(fecha_doc, "pdf", archivos_existentes)
 
-                if not imagen_url:
-                    print("   -> No se encontró enlace a imagen. Saltando al siguiente...")
-                    continue
+            # 3. Subir a Google Drive
+            print(f"   -> Subiendo a Drive como: {nombre_definitivo}...")
+            meta_drive = {'name': nombre_definitivo, 'parents': [DRIVE_FOLDER_ID]}
+            media = MediaFileUpload(archivo_temp, mimetype="application/pdf", resumable=True)
+            drive_svc.files().create(body=meta_drive, media_body=media).execute()
 
-                print(f"   -> Descargando página facsímil: {imagen_url}")
-                archivo_temp = f"temp_{descargados_hoy}.jpg"
+            # 4. Guardar en Google Sheets (A hasta I)
+            print("   -> Registrando en pestaña Hemeroteca...")
+            fecha_hoy = datetime.now().strftime("%d/%m/%Y")
+            filas_para_sheet = []
+            for item in datos_ia.get("analisis", []):
+                filas_para_sheet.append([
+                    nombre_definitivo,
+                    fecha_doc,
+                    periodico,
+                    item.get("cofradia", "General"),
+                    item.get("resumen", ""),
+                    item.get("anecdota", ""),
+                    int(item.get("valoracion", 5)),
+                    "SIN USAR",
+                    f"BOT ({fecha_hoy})"  # Columna I
+                ])
 
-                r = requests.get(imagen_url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
-                if r.status_code != 200 or len(r.content) < 5000:
-                    print("   -> Archivo vacío o no accesible.")
-                    continue
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range=f"'{PESTANA_DATOS}'!A:I",
+                valueInputOption="USER_ENTERED",
+                body={'values': filas_para_sheet}
+            ).execute()
 
-                with open(archivo_temp, "wb") as f:
-                    f.write(r.content)
+            archivos_existentes.add(nombre_definitivo)
+            descargados_hoy += 1
+            print(f"   -> [EXITO {descargados_hoy}/10] ¡Guardado en Sheet y Drive!: {nombre_definitivo}")
 
-                print(f"   -> Descargado ({len(r.content)} bytes). Analizando con IA...")
-
-                # 1. Análisis con Gemini
-                datos_ia = analizar_con_cascada(archivo_temp)
-                fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
-                periodico = datos_ia.get("periodico", "Prensa de Murcia")
-
-                nombre_definitivo = calcular_nombre_archivo(fecha_doc, "jpg", archivos_existentes)
-
-                # 2. Subida a Google Drive
-                print(f"   -> Subiendo a Drive como: {nombre_definitivo}...")
-                meta_drive = {'name': nombre_definitivo, 'parents': [DRIVE_FOLDER_ID]}
-                media = MediaFileUpload(archivo_temp, mimetype="image/jpeg", resumable=True)
-                drive_svc.files().create(body=meta_drive, media_body=media).execute()
-
-                # 3. Guardado en Google Sheets (Columnas A a la I)
-                print("   -> Guardando en pestaña Hemeroteca...")
-                fecha_hoy = datetime.now().strftime("%d/%m/%Y")
-                filas_para_sheet = []
-                for item in datos_ia.get("analisis", []):
-                    filas_para_sheet.append([
-                        nombre_definitivo,
-                        fecha_doc,
-                        periodico,
-                        item.get("cofradia", "General"),
-                        item.get("resumen", ""),
-                        item.get("anecdota", ""),
-                        int(item.get("valoracion", 5)),
-                        "SIN USAR",
-                        f"BOT ({fecha_hoy})"
-                    ])
-
-                sheets_svc.spreadsheets().values().append(
-                    spreadsheetId=SHEET_ID,
-                    range=f"'{PESTANA_DATOS}'!A:I",
-                    valueInputOption="USER_ENTERED",
-                    body={'values': filas_para_sheet}
-                ).execute()
-
-                archivos_existentes.add(nombre_definitivo)
-                descargados_hoy += 1
-                print(f"   -> [EXITO {descargados_hoy}/10] ¡Guardado en Sheet y Drive!: {nombre_definitivo}")
-
-            except Exception as err:
-                print(f"   -> Error procesando ejemplar: {err}")
-            finally:
-                if os.path.exists(archivo_temp):
-                    os.remove(archivo_temp)
-
-        browser.close()
+        except Exception as err:
+            print(f"   -> Error procesando documento {doc_id}: {err}")
+        finally:
+            if os.path.exists(archivo_temp):
+                os.remove(archivo_temp)
 
     actualizar_tarea(fila_idx, pagina + 1, "EN PROCESO")
-    print("\n[FIN] Ciclo completado con éxito.")
+    print(f"\n[FIN] Ciclo completado. Mañana el bot continuará en el bloque {pagina + 1}.")
 
 if __name__ == "__main__":
     ejecutar_descargas_y_analisis()
