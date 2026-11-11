@@ -150,7 +150,9 @@ def ejecutar_descargas_y_analisis():
         print("No hay tareas pendientes en Control_Bot.")
         return
 
-    termino_busqueda = f"{termino} Murcia"
+    termino_limpio = termino.strip()
+    termino_busqueda = termino_limpio if "murcia" in termino_limpio.lower() else f"{termino_limpio} Murcia"
+    
     print(f"\n[INICIO] Búsqueda: '{termino_busqueda}' | Bloque: {pagina}")
     archivos_existentes = leer_archivos_existentes()
     descargados_hoy = 0
@@ -160,32 +162,40 @@ def ejecutar_descargas_y_analisis():
         context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
         page = context.new_page()
 
-        print("1. Conectando a la Hemeroteca Histórica (BVPH)...")
-        page.goto("https://prensahistorica.mcu.es/es/inicio/inicio.do", timeout=45000)
+        print("1. Conectando al buscador de la Hemeroteca Histórica...")
+        # Dirección exacta de la pantalla de búsqueda con formulario
+        page.goto("https://prensahistorica.mcu.es/es/consulta/busqueda.do", timeout=45000)
         time.sleep(3)
 
-        print(f"2. Introduciendo término de búsqueda: '{termino_busqueda}'...")
-        # Localizar el buscador general de la portada
-        input_busq = page.locator("input[type='text']:visible").first
+        print(f"2. Introduciendo término: '{termino_busqueda}'...")
+        # Localizar el campo de texto visible en busqueda.do
+        input_busq = page.locator("input[type='text']:visible, textarea:visible").first
         input_busq.fill(termino_busqueda)
         input_busq.press("Enter")
 
-        print("3. Esperando resultados de prensa digitalizada...")
+        # Intentar también hacer clic en el botón de búsqueda
+        try:
+            boton = page.locator("input[type='submit']:visible, button:has-text('Buscar'):visible, input[value*='Buscar' i]:visible").first
+            if boton.count() > 0:
+                boton.click(timeout=3000)
+        except Exception:
+            pass
+
+        print("3. Esperando carga de resultados...")
         page.wait_for_load_state("domcontentloaded")
         time.sleep(5)
-        print(f"-> URL de resultados: {page.url}")
+        print(f"-> URL activa de resultados: {page.url}")
 
-        # Extraer enlaces a los ejemplares de prensa encontrados
+        # Extraer enlaces a los ejemplares o números de prensa
         todos_enlaces = page.eval_on_selector_all("a", "elements => elements.map(e => e.href)")
         
-        # En la Hemeroteca, los enlaces a números digitalizados contienen 'catalogo_imagenes', 'registro.do' o 'grupo.do'
         ejemplares = [
             url for url in todos_enlaces 
-            if any(k in url for k in ["catalogo_imagenes", "registro.do", "grupo.do"])
-            and not any(k in url for k in ["inicio.do", "login", "ayuda", "contacto"])
+            if any(k in url for k in ["grupo.do", "registro.do", "idImagen=", "path="])
+            and not any(k in url for k in ["busqueda.do", "login", "ayuda", "inicio", "javascript:"])
         ]
         ejemplares_unicos = list(dict.fromkeys(ejemplares))
-        print(f"-> Ejemplares de prensa localizados: {len(ejemplares_unicos)}")
+        print(f"-> Ejemplares de prensa encontrados: {len(ejemplares_unicos)}")
 
         for url_ejemplar in ejemplares_unicos:
             if descargados_hoy >= MAX_DESCARGAS_DIA:
@@ -197,23 +207,20 @@ def ejecutar_descargas_y_analisis():
                 page.goto(url_ejemplar, timeout=30000)
                 time.sleep(3)
 
-                # Localizar la imagen de la página o el enlace a facsímil
                 imagen_url = None
                 img_elem = page.locator("img[src*='imagen_id.do'], img[src*='catalogo_imagenes'], img[id*='imagen']").first
                 
                 if img_elem.count() > 0:
                     imagen_url = img_elem.get_attribute("src")
                 else:
-                    # Si hay un visor, extraemos el enlace de la imagen ampliada
                     enlace_img = page.locator("a[href*='imagen_id.do']").first
                     if enlace_img.count() > 0:
                         imagen_url = enlace_img.get_attribute("href")
 
-                # Si la URL es relativa, le añadimos el dominio
                 if imagen_url and imagen_url.startswith("/"):
                     imagen_url = f"https://prensahistorica.mcu.es{imagen_url}"
 
-                # Si no encontramos por selector directo, extraemos el ID numérico de imagen de la URL
+                # Si no está por selector, extraer el ID numérico
                 if not imagen_url:
                     match_id = re.search(r'id(?:Imagen)?=([0-9]+)', page.url + url_ejemplar)
                     if match_id:
@@ -221,7 +228,7 @@ def ejecutar_descargas_y_analisis():
                         imagen_url = f"https://prensahistorica.mcu.es/i18n/catalogo_imagenes/imagen_id.do?idImagen={num_id}&formato=jpg"
 
                 if not imagen_url:
-                    print("   -> No se pudo extraer la imagen facsímil. Pasando al siguiente...")
+                    print("   -> No se encontró enlace a imagen. Saltando al siguiente...")
                     continue
 
                 print(f"   -> Descargando página facsímil: {imagen_url}")
@@ -229,13 +236,13 @@ def ejecutar_descargas_y_analisis():
 
                 r = requests.get(imagen_url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
                 if r.status_code != 200 or len(r.content) < 5000:
-                    print("   -> Archivo vacío o no disponible.")
+                    print("   -> Archivo vacío o no accesible.")
                     continue
 
                 with open(archivo_temp, "wb") as f:
                     f.write(r.content)
 
-                print(f"   -> Descargado con éxito ({len(r.content)} bytes). Pasando a la IA...")
+                print(f"   -> Descargado ({len(r.content)} bytes). Analizando con IA...")
 
                 # 1. Análisis con Gemini
                 datos_ia = analizar_con_cascada(archivo_temp)
@@ -245,12 +252,12 @@ def ejecutar_descargas_y_analisis():
                 nombre_definitivo = calcular_nombre_archivo(fecha_doc, "jpg", archivos_existentes)
 
                 # 2. Subida a Google Drive
-                print(f"   -> Subiendo a Google Drive como: {nombre_definitivo}...")
+                print(f"   -> Subiendo a Drive como: {nombre_definitivo}...")
                 meta_drive = {'name': nombre_definitivo, 'parents': [DRIVE_FOLDER_ID]}
                 media = MediaFileUpload(archivo_temp, mimetype="image/jpeg", resumable=True)
                 drive_svc.files().create(body=meta_drive, media_body=media).execute()
 
-                # 3. Registro en Google Sheets (A hasta I)
+                # 3. Guardado en Google Sheets (Columnas A a la I)
                 print("   -> Guardando en pestaña Hemeroteca...")
                 fecha_hoy = datetime.now().strftime("%d/%m/%Y")
                 filas_para_sheet = []
@@ -264,7 +271,7 @@ def ejecutar_descargas_y_analisis():
                         item.get("anecdota", ""),
                         int(item.get("valoracion", 5)),
                         "SIN USAR",
-                        f"BOT ({fecha_hoy})"  # Columna I
+                        f"BOT ({fecha_hoy})"
                     ])
 
                 sheets_svc.spreadsheets().values().append(
