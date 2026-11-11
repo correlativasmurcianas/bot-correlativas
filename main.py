@@ -23,6 +23,14 @@ PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
 MAX_DESCARGAS_DIA = 10
 
+# Modelos oficiales compatibles con análisis de documentos
+MODELOS_GEMINI = [
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash"
+]
+
 # --- 2. AUTENTICACIÓN GOOGLE ---
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -34,28 +42,13 @@ drive_svc = build('drive', 'v3', credentials=creds)
 sheets_svc = build('sheets', 'v4', credentials=creds)
 ai_client = genai.Client(api_key=GEMINI_KEY)
 
-# Detección inteligente del modelo más moderno disponible
-def obtener_modelos_gemini():
-    candidatos = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash"]
-    try:
-        modelos_remotos = list(ai_client.models.list())
-        nombres = [m.name.replace("models/", "") for m in modelos_remotos]
-        flash_activos = [n for n in nombres if "flash" in n.lower()]
-        if flash_activos:
-            return flash_activos + candidatos
-    except Exception as e:
-        print(f"Aviso consultando lista de modelos: {e}")
-    return candidatos
-
-MODELOS_GEMINI = list(dict.fromkeys(obtener_modelos_gemini()))
-
 print("==================================================")
 print("     CORRELATIVAS MURCIANAS BOT - MOTOR DIRECTO   ")
 print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
 print(f"-> Carpeta Drive: {DRIVE_FOLDER_ID}")
-print(f"-> Modelos IA detectados: {', '.join(MODELOS_GEMINI[:3])}")
+print(f"-> Modelo principal: {MODELOS_GEMINI[0]}")
 print("==================================================")
 
 PROMPT_ANALISTA_MURCIANO = """
@@ -90,20 +83,27 @@ Devuelve ESTRICTAMENTE este JSON:
 }
 """
 
-def analizar_con_cascada(ruta_archivo):
-    doc_ia = ai_client.files.upload(file=ruta_archivo)
+def analizar_con_cascada(ruta_archivo, extension="pdf"):
+    """Envía el archivo en línea (inline bytes) eliminando el error 400 de race condition."""
+    with open(ruta_archivo, "rb") as f:
+        archivo_bytes = f.read()
+
+    mime_type = "application/pdf" if extension == "pdf" else "image/jpeg"
+    part_documento = types.Part.from_bytes(data=archivo_bytes, mime_type=mime_type)
+
     for modelo in MODELOS_GEMINI:
         try:
             print(f"   -> Analizando con IA ({modelo})...")
             resp = ai_client.models.generate_content(
                 model=modelo,
-                contents=[doc_ia, PROMPT_ANALISTA_MURCIANO],
+                contents=[part_documento, PROMPT_ANALISTA_MURCIANO],
                 config=types.GenerateContentConfig(response_mime_type="application/json")
             )
             return json.loads(resp.text)
         except Exception as e:
             print(f"   Aviso con {modelo}: {e}. Probando siguiente modelo...")
             time.sleep(2)
+            
     raise Exception("Todos los modelos de Gemini fallaron.")
 
 def leer_archivos_existentes():
@@ -219,10 +219,10 @@ def ejecutar_descargas_y_analisis():
             with open(archivo_temp, "wb") as f:
                 f.write(r.content)
 
-            print(f"   -> PDF descargado con éxito ({len(r.content)} bytes). Enviando a Gemini...")
+            print(f"   -> PDF descargado con éxito ({len(r.content)} bytes). Enviando a Gemini inline...")
 
-            # 1. Análisis con Gemini Flash
-            datos_ia = analizar_con_cascada(archivo_temp)
+            # 1. Análisis con Gemini Flash usando bytes directos (Sin error 400)
+            datos_ia = analizar_con_cascada(archivo_temp, extension="pdf")
             fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
             periodico = datos_ia.get("periodico", "Prensa de Murcia")
 
