@@ -173,49 +173,44 @@ def buscar_ids_en_hemeroteca(termino, pagina):
 
 def descargar_documento_autentico(doc_id, origen="regional"):
     """
-    Inspecciona la ficha del periódico y descarga el archivo REAL (PDF o JPG)
-    validando que no sea una página de error HTML.
+    Descarga el facsímil auténtico (JPG de alta resolución o PDF)
+    usando los endpoints oficiales (high.raw / medium.raw) y verificando magic bytes.
     """
-    base = "http://hemeroteca.regmurcia.com" if origen == "regional" else "https://www.archivodemurcia.es/p_pandora4"
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"}
+    bases = [
+        "http://hemeroteca.regmurcia.com",
+        "https://www.archivodemurcia.es/p_pandora4",
+        "https://archivo.murcia.es/fondos"
+    ]
     
-    url_issue = f"{base}/issue.vm?id={doc_id}&lang=es"
-    try:
-        r_issue = requests.get(url_issue, headers=headers, timeout=20)
-        html = r_issue.text
-    except Exception:
-        html = ""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0 Safari/537.36",
+        "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+    }
 
     candidatos = []
-    
-    # 1. Extraer enlaces directos en la página del ejemplar
-    if html:
-        for href in re.findall(r'href="([^"]*(?:pdf|raw|descarga)[^"]*)"', html, re.I):
-            u = href if href.startswith("http") else f"{base}/{href.lstrip('/')}"
-            candidatos.append(u)
-        for src in re.findall(r'<img[^>]+src="([^">]+)"', html, re.I):
-            if not any(ign in src.lower() for ign in ["logo", "icon", "banner", "blank"]):
-                u = src if src.startswith("http") else f"{base}/{src.lstrip('/')}"
-                candidatos.append(u)
-
-    # 2. Rutas estándar de Pandora
-    candidatos.extend([
-        f"{base}/raw?id={doc_id}&page=1",
-        f"{base}/raw?id={doc_id}",
-        f"{base}/pdf.raw?id={doc_id}&lang=es",
-        f"{base}/pdf.raw?query=id:{doc_id}&lang=es"
-    ])
+    for b in bases:
+        candidatos.extend([
+            f"{b}/high.raw?id={doc_id}",
+            f"{b}/medium.raw?id={doc_id}",
+            f"{b}/high.raw?id={doc_id}&page=1",
+            f"{b}/medium.raw?id={doc_id}&page=1",
+            f"{b}/raw?id={doc_id}",
+            f"{b}/pdf.raw?id={doc_id}&lang=es"
+        ])
 
     for url_descarga in candidatos:
         try:
-            r = requests.get(url_descarga, headers=headers, timeout=25)
-            if r.status_code == 200 and len(r.content) > 1000:
+            r = requests.get(url_descarga, headers=headers, timeout=20)
+            if r.status_code == 200 and len(r.content) > 2000:
                 # Comprobación de cabeceras binarias reales (NO HTML)
-                if r.content.startswith(b"%PDF"):
-                    return r.content, "pdf", "application/pdf", url_descarga
-                elif r.content.startswith(b"\xff\xd8\xff"):
+                if r.content.startswith(b"\xff\xd8\xff"):
+                    print(f"   -> [FACSÍMIL JPG ORIGINAL] {url_descarga} ({len(r.content)} bytes)")
                     return r.content, "jpg", "image/jpeg", url_descarga
+                elif r.content.startswith(b"%PDF"):
+                    print(f"   -> [DOCUMENTO PDF ORIGINAL] {url_descarga} ({len(r.content)} bytes)")
+                    return r.content, "pdf", "application/pdf", url_descarga
                 elif r.content.startswith(b"\x89PNG"):
+                    print(f"   -> [FACSÍMIL PNG ORIGINAL] {url_descarga} ({len(r.content)} bytes)")
                     return r.content, "png", "image/png", url_descarga
         except Exception:
             continue
@@ -246,7 +241,7 @@ def ejecutar_descargas_y_analisis():
         contenido, extension, mime_type, url_exitosa = descargar_documento_autentico(doc_id, origen)
         
         if not contenido:
-            print(f"   -> No se encontró archivo binario válido para el documento {doc_id}. Saltando...")
+            print(f"   -> No se encontró imagen digital directa para {doc_id}. Saltando...")
             continue
 
         archivo_temp = f"temp_{descargados_hoy}.{extension}"
@@ -254,15 +249,12 @@ def ejecutar_descargas_y_analisis():
             with open(archivo_temp, "wb") as f:
                 f.write(contenido)
 
-            print(f"\n[Doc {descargados_hoy + 1}] Archivo auténtico validado [{extension.upper()}] ({len(contenido)} bytes)")
-            print(f"   -> URL: {url_exitosa}")
-
-            # 1. Análisis con IA (archivo validado, sin error 400)
+            # 1. Análisis con Gemini (recibe el escaneo real, sin error 400)
             datos_ia = analizar_con_cascada(contenido, mime_type)
             fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
             periodico = datos_ia.get("periodico", "Prensa de Murcia")
 
-            # 2. Nombre oficial según tu patrón
+            # 2. Nombre oficial según tu patrón (ej: 22-3-1967.jpg o 22-3-1967.pdf)
             nombre_definitivo = calcular_nombre_archivo(fecha_doc, extension, archivos_existentes)
 
             # 3. Subir a Google Drive
