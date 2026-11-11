@@ -42,40 +42,39 @@ sheets_svc = build('sheets', 'v4', credentials=creds)
 ai_client = genai.Client(api_key=GEMINI_KEY)
 
 print("==================================================")
-print("     CORRELATIVAS MURCIANAS BOT - MOTOR DIRECTO   ")
+print("     CORRELATIVAS MURCIANAS BOT - MOTOR EXACTO    ")
 print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
 print(f"-> Carpeta Drive: {DRIVE_FOLDER_ID}")
-print(f"-> Subida a Drive: {'Apps Script Puente Activado' if DRIVE_UPLOAD_URL else 'No configurado'}")
 print("==================================================")
 
 PROMPT_ANALISTA_MURCIANO = """
 Actúa como un consumado archivero, experto analista de prensa histórica murciana y veterano nazareno de la ciudad de Murcia.
-Analiza este documento/periódico histórico adjunto para 'Correlativas Murcianas'.
+Tu misión es analizar con rigor esta página de periódico histórico para 'Correlativas Murcianas'.
 
-Reglas:
-1. PERIÓDICO / FUENTE: Identifica la cabecera (ej. 'El Liberal', 'La Paz', 'Diario de Murcia', 'La Verdad', 'Línea', 'El Eco de Cartagena').
-2. FECHA: Formato DD/MM/AAAA. Si no aparece el día exacto pero ves el año (ej. 1930), usa 01/01/AAAA. No uses ceros.
-3. COFRADÍAS O GENERAL:
-   - Detecta si se habla de cofradías de Murcia (Jesús/Salzillos, Sangre/Coloraos, Santo Sepulcro, Servitas, Resucitado, Perdón, Misericordia, etc.).
-   - Si se nombran varias: genera un bloque individual en 'analisis' para cada una, extrayendo el resumen y la anécdota que le compete a esa hermandad.
-   - Si NO se nombra ninguna cofradía concreta pero tiene interés histórico de Murcia (huerta, riadas, Bando de la Huerta, festejos, fotos antiguas): pon en 'cofradia' exactamente la palabra "General".
-4. VALORACIÓN (1 al 10):
-   - 9-10: Hito histórico excepcional, tallas maestras de Salzillo/escultores, fotos o crónicas inéditas, sucesos insólitos.
-   - 7-8: Crónicas con sabrosas anécdotas locales, devoción murciana, personajes ilustres, estampas de época.
-   - 5-6: Noticia o crónica procesional habitual.
-   - 1-4: Anuncios fríos o de escaso interés.
+CRITERIO DE FILTRADO OBLIGATORIO:
+1. Comprueba si esta página contiene INFORMACIÓN REAL sobre:
+   - Cofradías, procesiones, actos devocionales o Semana Santa de Murcia.
+   - O bien hechos históricos relevantes, festejos tradicionales de Murcia (Bando de la Huerta, primavera, etc.).
+2. Si la página es únicamente de anuncios comerciales, política extranjera, pasatiempos o noticias que no guardan relación con Murcia ni con la temática buscada, pon estrictamente "relevante": false.
+
+Si la página SÍ es relevante ("relevante": true), desglosa la información:
+- Identifica el diario (ej. 'El Liberal', 'La Paz', 'Diario de Murcia', 'La Verdad', 'Línea', 'El Eco de Cartagena').
+- Determina la fecha en formato DD/MM/AAAA.
+- Si se nombran varias cofradías, genera un bloque independiente para cada una. Si habla de Murcia en general sin cofradías, pon "General".
+- Calibra la valoración (1 al 10): 9-10 (hitos excepcionales o tallas maestras), 7-8 (anécdotas locales sabrosas), 5-6 (reseña ordinaria), 1-4 (notas breves).
 
 Devuelve ESTRICTAMENTE este JSON:
 {
+  "relevante": true,
   "periodico": "Nombre de la Cabecera",
   "fecha_publicacion": "DD/MM/AAAA",
   "analisis": [
     {
       "cofradia": "Nombre de la Cofradía (o 'General')",
-      "resumen": "Resumen conciso del hecho documentado",
-      "anecdota": "Curiosidad histórica o detalle costumbrista murciano",
+      "resumen": "Resumen conciso y riguroso de la noticia o crónica",
+      "anecdota": "Curiosidad histórica o detalle nazareno llamativo",
       "valoracion": 8
     }
   ]
@@ -101,7 +100,6 @@ def analizar_con_cascada(contenido_bytes, mime_type):
     raise Exception("Todos los modelos de Gemini fallaron.")
 
 def subir_a_drive_personal(contenido_bytes, nombre_archivo, mime_type):
-    """Sube el archivo a tu Google Drive personal a través del puente de Apps Script."""
     if not DRIVE_UPLOAD_URL:
         raise Exception("Falta configurar el secreto DRIVE_UPLOAD_URL en GitHub.")
         
@@ -168,37 +166,66 @@ def calcular_nombre_archivo(fecha_str, extension, existentes):
         orden += 1
     return f"{orden}-{base}"
 
-def buscar_ids_en_hemeroteca(termino, pagina):
+def buscar_paginas_exactas_en_hemeroteca(termino, pagina):
+    """
+    Busca por frase exacta y extrae el ID del periódico y el número de página REAL
+    donde aparece el término buscado.
+    """
     offset = (pagina - 1) * MAX_DESCARGAS_DIA
-    url_busqueda = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(termino)}&lang=es&s={offset}"
+    # Búsqueda con comillas para forzar concordancia exacta
+    termino_exacto = f'"{termino.strip()}"'
+    url_busqueda = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(termino_exacto)}&lang=es&s={offset}"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"}
     
-    print(f"1. Conectando con la Hemeroteca de Murcia: {url_busqueda}")
-    r = requests.get(url_busqueda, headers=headers, timeout=25)
+    print(f"\n-> Consultando catálogo por frase exacta (Página {pagina}): {url_busqueda}")
+    try:
+        r = requests.get(url_busqueda, headers=headers, timeout=25)
+        html = r.text
+    except Exception:
+        html = ""
+
+    # Extraer pares (id, pagina) de los enlaces de resultados (ej. issue.vm?id=0000183365&page=4)
+    coincidencias = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', html)
     
-    ids_encontrados = re.findall(r'id=([0-9]{6,12})', r.text)
-    ids_unicos = list(dict.fromkeys(ids_encontrados))
-    
-    if not ids_unicos:
-        print("-> Probando motor del Archivo Municipal de Murcia...")
-        url_municipal = f"https://www.archivodemurcia.es/p_pandora4/results.vm?q={requests.utils.quote(termino)}&lang=es&s={offset}"
+    resultados = []
+    vistos = set()
+    for doc_id, num_pag in coincidencias:
+        clave = f"{doc_id}_{num_pag}"
+        if clave not in vistos:
+            vistos.add(clave)
+            resultados.append({
+                "id": doc_id,
+                "pagina": num_pag,
+                "origen": "regional"
+            })
+
+    # Si no hay resultados en la regional, consultar el motor del Archivo Municipal de Murcia
+    if not resultados:
+        url_municipal = f"https://www.archivodemurcia.es/p_pandora4/results.vm?q={requests.utils.quote(termino_exacto)}&lang=es&s={offset}"
         try:
             r_mun = requests.get(url_municipal, headers=headers, timeout=25)
-            ids_unicos = list(dict.fromkeys(re.findall(r'id=([0-9]{6,12})', r_mun.text)))
-            if ids_unicos:
-                return [{"id": doc_id, "origen": "municipal"} for doc_id in ids_unicos]
+            coincidencias_mun = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', r_mun.text)
+            for doc_id, num_pag in coincidencias_mun:
+                clave = f"{doc_id}_{num_pag}"
+                if clave not in vistos:
+                    vistos.add(clave)
+                    resultados.append({
+                        "id": doc_id,
+                        "pagina": num_pag,
+                        "origen": "municipal"
+                    })
         except Exception:
             pass
             
-    return [{"id": doc_id, "origen": "regional"} for doc_id in ids_unicos]
+    return resultados
 
-def descargar_documento_autentico(doc_id, origen="regional"):
+def descargar_pagina_exacta(doc_id, num_pag, origen="regional"):
+    """Descarga la página interior exacta donde apareció la búsqueda."""
     bases = [
         "https://archivo.murcia.es/fondos",
         "http://hemeroteca.regmurcia.com",
         "https://www.archivodemurcia.es/p_pandora4"
     ]
-    
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0 Safari/537.36",
         "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
@@ -207,10 +234,9 @@ def descargar_documento_autentico(doc_id, origen="regional"):
     candidatos = []
     for b in bases:
         candidatos.extend([
-            f"{b}/medium.raw?id={doc_id}",
-            f"{b}/high.raw?id={doc_id}",
-            f"{b}/raw?id={doc_id}",
-            f"{b}/medium.raw?id={doc_id}&page=1"
+            f"{b}/medium.raw?id={doc_id}&page={num_pag}",
+            f"{b}/high.raw?id={doc_id}&page={num_pag}",
+            f"{b}/raw?id={doc_id}&page={num_pag}"
         ])
 
     for url_descarga in candidatos:
@@ -218,10 +244,8 @@ def descargar_documento_autentico(doc_id, origen="regional"):
             r = requests.get(url_descarga, headers=headers, timeout=20)
             if r.status_code == 200 and len(r.content) > 2000:
                 if r.content.startswith(b"\xff\xd8\xff"):
-                    print(f"   -> [FACSÍMIL JPG ORIGINAL] {url_descarga} ({len(r.content)} bytes)")
                     return r.content, "jpg", "image/jpeg", url_descarga
                 elif r.content.startswith(b"%PDF"):
-                    print(f"   -> [DOCUMENTO PDF ORIGINAL] {url_descarga} ({len(r.content)} bytes)")
                     return r.content, "pdf", "application/pdf", url_descarga
         except Exception:
             continue
@@ -229,79 +253,91 @@ def descargar_documento_autentico(doc_id, origen="regional"):
     return None, None, None, None
 
 def ejecutar_descargas_y_analisis():
-    fila_idx, termino, pagina = leer_tarea_actual()
-    if not termino:
-        print("No hay tareas pendientes en Control_Bot.")
-        return
-
-    print(f"\n[INICIO] Búsqueda: '{termino}' | Bloque: {pagina}")
     archivos_existentes = leer_archivos_existentes()
     descargados_hoy = 0
 
-    documentos = buscar_ids_en_hemeroteca(termino, pagina)
-    print(f"-> Documentos localizados en el catálogo: {len(documentos)}")
-
-    for doc in documentos:
-        if descargados_hoy >= MAX_DESCARGAS_DIA:
-            print("\n[OK] Límite diario de 10 completado.")
+    while descargados_hoy < MAX_DESCARGAS_DIA:
+        fila_idx, termino, pagina = leer_tarea_actual()
+        if not termino:
+            print("\n[INFO] Todas las tareas de Control_Bot están completadas.")
             break
 
-        doc_id = doc["id"]
-        origen = doc["origen"]
+        print(f"\n[BUSCANDO] '{termino}' | Bloque catálogo: {pagina} (Llevamos {descargados_hoy}/{MAX_DESCARGAS_DIA})")
+        documentos = buscar_paginas_exactas_en_hemeroteca(termino, pagina)
 
-        contenido, extension, mime_type, url_exitosa = descargar_documento_autentico(doc_id, origen)
-        
-        if not contenido:
-            print(f"   -> No se encontró imagen digital directa para {doc_id}. Saltando...")
+        if not documentos:
+            print(f"-> No hay más coincidencias exactas para '{termino}'. Pasando a la siguiente búsqueda...")
+            actualizar_tarea(fila_idx, pagina, "COMPLETADA")
             continue
 
-        try:
-            # 1. Análisis con Gemini Flash
-            datos_ia = analizar_con_cascada(contenido, mime_type)
-            fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
-            periodico = datos_ia.get("periodico", "Prensa de Murcia")
+        for doc in documentos:
+            if descargados_hoy >= MAX_DESCARGAS_DIA:
+                break
 
-            nombre_definitivo = calcular_nombre_archivo(fecha_doc, extension, archivos_existentes)
+            doc_id = doc["id"]
+            num_pag = doc["pagina"]
+            origen = doc["origen"]
 
-            # 2. Subir a tu Google Drive personal (usando tus 15 GB gratuitos)
-            print(f"   -> Subiendo a Drive personal como: {nombre_definitivo}...")
-            resultado_drive = subir_a_drive_personal(contenido, nombre_definitivo, mime_type)
-            enlace_drive = resultado_drive.get("url", "")
-            print(f"   -> ¡Subido a Drive con éxito! (ID: {resultado_drive.get('id')})")
+            print(f"\n-> Descargando Ejemplar {doc_id} (Página interior exacta: {num_pag})...")
+            contenido, extension, mime_type, url_exitosa = descargar_pagina_exacta(doc_id, num_pag, origen)
+            
+            if not contenido:
+                print(f"   -> No se pudo obtener la imagen de la página {num_pag}. Saltando...")
+                continue
 
-            # 3. Guardar en Google Sheets (Columnas A a la I)
-            print("   -> Registrando en pestaña Hemeroteca...")
-            fecha_hoy = datetime.now().strftime("%d/%m/%Y")
-            filas_para_sheet = []
-            for item in datos_ia.get("analisis", []):
-                filas_para_sheet.append([
-                    nombre_definitivo,
-                    fecha_doc,
-                    periodico,
-                    item.get("cofradia", "General"),
-                    item.get("resumen", ""),
-                    item.get("anecdota", ""),
-                    int(item.get("valoracion", 5)),
-                    "SIN USAR",
-                    f"BOT ({fecha_hoy})"  # Columna I
-                ])
+            try:
+                # 1. Análisis con IA y filtro de relevancia
+                datos_ia = analizar_con_cascada(contenido, mime_type)
 
-            sheets_svc.spreadsheets().values().append(
-                spreadsheetId=SHEET_ID,
-                range=f"'{PESTANA_DATOS}'!A:I",
-                valueInputOption="USER_ENTERED",
-                body={'values': filas_para_sheet}
-            ).execute()
+                # FILTRO DE CALIDAD: Si la página no trata del tema, se descarta
+                if not datos_ia.get("relevante", True):
+                    print(f"   -> [DESCARTADO POR IA] La página {num_pag} no trata sobre '{termino}'. Saltando...")
+                    continue
 
-            archivos_existentes.add(nombre_definitivo)
-            descargados_hoy += 1
-            print(f"   -> [EXITO {descargados_hoy}/10] ¡Guardado en Sheet y Drive!: {nombre_definitivo}")
+                fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
+                periodico = datos_ia.get("periodico", "Prensa de Murcia")
 
-        except Exception as err:
-            print(f"   -> Error procesando documento {doc_id}: {err}")
+                nombre_definitivo = calcular_nombre_archivo(fecha_doc, extension, archivos_existentes)
 
-    actualizar_tarea(fila_idx, pagina + 1, "EN PROCESO")
-    print(f"\n[FIN] Ciclo completado. Mañana el bot continuará en el bloque {pagina + 1}.")
+                # 2. Subir a Google Drive
+                print(f"   -> [CONTENIDO VERIFICADO] Subiendo a Drive como: {nombre_definitivo}...")
+                resultado_drive = subir_a_drive_personal(contenido, nombre_definitivo, mime_type)
+                print(f"   -> ¡Guardado en Drive! (ID: {resultado_drive.get('id')})")
+
+                # 3. Guardar en Google Sheets (Columnas A a la I)
+                print("   -> Registrando en pestaña Hemeroteca...")
+                fecha_hoy = datetime.now().strftime("%d/%m/%Y")
+                filas_para_sheet = []
+                for item in datos_ia.get("analisis", []):
+                    filas_para_sheet.append([
+                        nombre_definitivo,
+                        fecha_doc,
+                        periodico,
+                        item.get("cofradia", "General"),
+                        item.get("resumen", ""),
+                        item.get("anecdota", ""),
+                        int(item.get("valoracion", 5)),
+                        "SIN USAR",
+                        f"BOT ({fecha_hoy})"
+                    ])
+
+                sheets_svc.spreadsheets().values().append(
+                    spreadsheetId=SHEET_ID,
+                    range=f"'{PESTANA_DATOS}'!A:I",
+                    valueInputOption="USER_ENTERED",
+                    body={'values': filas_para_sheet}
+                ).execute()
+
+                archivos_existentes.add(nombre_definitivo)
+                descargados_hoy += 1
+                print(f"   -> [EXITO {descargados_hoy}/{MAX_DESCARGAS_DIA}] ¡Guardado en Sheet y Drive!: {nombre_definitivo}")
+
+            except Exception as err:
+                print(f"   -> Error procesando documento {doc_id} pág {num_pag}: {err}")
+
+        actualizar_tarea(fila_idx, pagina + 1, "EN PROCESO")
+
+    print(f"\n[FIN] Jornada completada con éxito ({descargados_hoy}/{MAX_DESCARGAS_DIA} archivos de calidad procesados).")
 
 if __name__ == "__main__":
     ejecutar_descargas_y_analisis()
