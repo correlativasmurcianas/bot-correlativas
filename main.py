@@ -1,22 +1,5 @@
-import os
-import json
-import time
-import requests
-from datetime import datetime
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
-from google import genai
-from google.genai import types
-from playwright.sync_api import sync_playwright
 
-# --- CONFIGURACIÓN DESDE VARIABLES DE ENTORNO ---
-SHEET_ID = os.environ.get("SHEET_ID")
-DRIVE_FOLDER_ID = os.environ.get("DRIVE_FOLDER_ID")
-GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
-SA_KEY_JSON = json.loads(os.environ.get("GCP_SA_KEY"))
-
-PESTANA_DATOS = "Las Correlativas Murcianas"  # Cambia si tu pestaña se llama diferente
+PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
 MAX_DESCARGAS_DIA = 10
 
