@@ -17,7 +17,6 @@ RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 
-# Si se pegó la URL completa en los Secretos, el bot extrae automáticamente solo el ID
 if "/d/" in RAW_SHEET_ID:
     SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0]
 else:
@@ -31,6 +30,13 @@ else:
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
 MAX_DESCARGAS_DIA = 10
+
+# MODELOS GRATUITOS EN CASCADA (Fallback)
+MODELOS_GEMINI = [
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-1.5-pro"
+]
 
 # --- 2. AUTENTICACIÓN GOOGLE ---
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
@@ -50,6 +56,7 @@ print("==================================================")
 print(f"-> Email del bot a autorizar en Google: {creds.service_account_email}")
 print(f"-> ID procesado del Sheet: {SHEET_ID}")
 print(f"-> ID procesado de Drive: {DRIVE_FOLDER_ID}")
+print(f"-> Modelos IA en cascada: {', '.join(MODELOS_GEMINI)}")
 print("==================================================")
 
 PROMPT_ANALISTA_MURCIANO = """
@@ -83,6 +90,25 @@ Devuelve ESTRICTAMENTE este JSON:
   ]
 }
 """
+
+def analizar_con_cascada(archivo_temporal):
+    """Sube el archivo a Gemini y prueba los modelos en orden si alguno falla."""
+    doc_ia = ai_client.files.upload(file=archivo_temporal)
+    
+    for modelo in MODELOS_GEMINI:
+        try:
+            print(f"-> Analizando con modelo: {modelo}...")
+            resp = ai_client.models.generate_content(
+                model=modelo,
+                contents=[doc_ia, PROMPT_ANALISTA_MURCIANO],
+                config=types.GenerateContentConfig(response_mime_type="application/json")
+            )
+            return json.loads(resp.text)
+        except Exception as e:
+            print(f"Aviso: {modelo} dio error ({e}). Probando siguiente...")
+            time.sleep(2)
+            
+    raise Exception("Todos los modelos de Gemini disponibles en cascada fallaron.")
 
 def leer_archivos_existentes():
     try:
@@ -172,22 +198,19 @@ def ejecutar_descargas_y_analisis():
                 with open(archivo_temporal, "wb") as f:
                     f.write(r.content)
 
-                doc_ia = ai_client.files.upload(file=archivo_temporal)
-                resp = ai_client.models.generate_content(
-                    model='gemini-2.5-flash',
-                    contents=[doc_ia, PROMPT_ANALISTA_MURCIANO],
-                    config=types.GenerateContentConfig(response_mime_type="application/json")
-                )
-                datos = json.loads(resp.text)
+                # Análisis con el sistema de modelos en cascada
+                datos = analizar_con_cascada(archivo_temporal)
                 fecha_doc = datos.get("fecha_publicacion", "01/01/1900")
                 periodico = datos.get("periodico", "Prensa de Murcia")
 
                 nombre_definitivo = calcular_nombre_archivo(fecha_doc, archivos_existentes)
 
+                # Subir a Google Drive
                 meta_drive = {'name': nombre_definitivo, 'parents': [DRIVE_FOLDER_ID]}
                 media = MediaFileUpload(archivo_temporal, mimetype='application/pdf', resumable=True)
                 drive_svc.files().create(body=meta_drive, media_body=media).execute()
 
+                # Generar filas para Sheets
                 filas_para_sheet = []
                 for item in datos.get("analisis", []):
                     filas_para_sheet.append([
@@ -213,4 +236,13 @@ def ejecutar_descargas_y_analisis():
                 print(f"[{descargados_hoy}/10] Registrado: {nombre_definitivo}")
 
             except Exception as err:
-                print(f
+                print(f"Error procesando documento: {err}")
+            finally:
+                if os.path.exists(archivo_temporal):
+                    os.remove(archivo_temporal)
+
+    actualizar_tarea(fila_idx, pagina + 1, "EN PROCESO")
+    print("Ejecución finalizada con éxito.")
+
+if __name__ == "__main__":
+    ejecutar_descargas_y_analisis()
