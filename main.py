@@ -1,15 +1,56 @@
+import os
+import re
+import json
+import time
+import requests
+from datetime import datetime
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
+from google import genai
+from google.genai import types
+from playwright.sync_api import sync_playwright
+
+# --- 1. CONFIGURACIÓN Y LIMPIEZA DE IDENTIFICADORES ---
+RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
+RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
+
+# Si se pegó la URL completa en los Secretos, el bot extrae automáticamente solo el ID
+if "/d/" in RAW_SHEET_ID:
+    SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0]
+else:
+    SHEET_ID = RAW_SHEET_ID
+
+if "folders/" in RAW_DRIVE_ID:
+    DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0]
+else:
+    DRIVE_FOLDER_ID = RAW_DRIVE_ID
 
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
 MAX_DESCARGAS_DIA = 10
 
+# --- 2. AUTENTICACIÓN GOOGLE ---
+SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
     SA_KEY_JSON,
     scopes=['https://www.googleapis.com/auth/drive', 'https://www.googleapis.com/auth/spreadsheets']
 )
+
 drive_svc = build('drive', 'v3', credentials=creds)
 sheets_svc = build('sheets', 'v4', credentials=creds)
 ai_client = genai.Client(api_key=GEMINI_KEY)
+
+# --- 3. DIAGNÓSTICO EN CONSOLA ---
+print("==================================================")
+print("              DIAGNÓSTICO DE CONEXIÓN             ")
+print("==================================================")
+print(f"-> Email del bot a autorizar en Google: {creds.service_account_email}")
+print(f"-> ID procesado del Sheet: {SHEET_ID}")
+print(f"-> ID procesado de Drive: {DRIVE_FOLDER_ID}")
+print("==================================================")
 
 PROMPT_ANALISTA_MURCIANO = """
 Actúa como un consumado archivero, experto analista de prensa histórica murciana y veterano nazareno de la ciudad de Murcia.
@@ -44,7 +85,6 @@ Devuelve ESTRICTAMENTE este JSON:
 """
 
 def leer_archivos_existentes():
-    """Lee la Columna A del Sheet para no repetir nunca un nombre ya asignado."""
     try:
         res = sheets_svc.spreadsheets().values().get(
             spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:A"
@@ -52,25 +92,23 @@ def leer_archivos_existentes():
         filas = res.get('values', [])
         return set(f[0].strip() for f in filas if f)
     except Exception as e:
-        print(f"Aviso leyendo columna A: {e}")
+        print(f"Aviso leyendo columna A de {PESTANA_DATOS}: {e}")
         return set()
 
 def leer_tarea_actual():
-    """Lee qué término de búsqueda toca y en qué página se quedó."""
     res = sheets_svc.spreadsheets().values().get(
         spreadsheetId=SHEET_ID, range=f"'{PESTANA_CONTROL}'!A2:C"
     ).execute()
     filas = res.get('values', [])
     for idx, fila in enumerate(filas):
         termino = fila[0]
-        pag = int(fila[1]) if len(fila) > 1 and fila[1].isdigit() else 1
+        pag = int(fila[1]) if len(fila) > 1 and str(fila[1]).isdigit() else 1
         estado = fila[2] if len(fila) > 2 else "PENDIENTE"
         if estado in ["EN PROCESO", "PENDIENTE"]:
             return idx + 2, termino, pag
     return None, None, None
 
 def actualizar_tarea(fila_num, nueva_pag, nuevo_estado):
-    """Actualiza la memoria del bot en Google Sheets."""
     rango = f"'{PESTANA_CONTROL}'!B{fila_num}:C{fila_num}"
     sheets_svc.spreadsheets().values().update(
         spreadsheetId=SHEET_ID, range=rango,
@@ -79,9 +117,13 @@ def actualizar_tarea(fila_num, nueva_pag, nuevo_estado):
     ).execute()
 
 def calcular_nombre_archivo(fecha_str, existentes):
-    partes = fecha_str.split("/")
-    d, m, y = str(int(partes[0])), str(int(partes[1])), partes[2]
-    base = f"{d}-{m}-{y}.pdf"
+    try:
+        partes = fecha_str.split("/")
+        d, m, y = str(int(partes[0])), str(int(partes[1])), partes[2]
+        base = f"{d}-{m}-{y}.pdf"
+    except Exception:
+        base = f"doc_{int(time.time())}.pdf"
+
     if base not in existentes:
         return base
     orden = 1
@@ -92,42 +134,36 @@ def calcular_nombre_archivo(fecha_str, existentes):
 def ejecutar_descargas_y_analisis():
     fila_idx, termino, pagina = leer_tarea_actual()
     if not termino:
-        print("Todas las búsquedas de la pestaña Control_Bot están marcadas como completadas.")
+        print("No hay tareas pendientes en Control_Bot.")
         return
 
-    print(f"--- Tarea de hoy: '{termino}' | Empezando en página {pagina} ---")
+    print(f"--- Buscando: '{termino}' | Página: {pagina} ---")
     archivos_existentes = leer_archivos_existentes()
     descargados_hoy = 0
-    nueva_pagina = pagina
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36")
+        context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
         page = context.new_page()
 
-        # Búsqueda en Proyecto Carmesí / Hemeroteca Digital Regional de Murcia
         url_hemeroteca = f"https://archivogeneral.carm.es/archivoGeneral/arg.busqueda_avanzada?termino={termino}&pag={pagina}"
         try:
             page.goto(url_hemeroteca, timeout=30000)
             time.sleep(3)
-            # Localizar enlaces de descarga/visualización directa
             enlaces = page.eval_on_selector_all("a[href*='.pdf']", "elements => elements.map(e => e.href)")
         except Exception as e:
-            print(f"Error consultando el portal: {e}")
+            print(f"Aviso consultando portal: {e}")
             enlaces = []
 
         browser.close()
 
-        # Si el portal no devolvió enlaces en este formato o está fuera de servicio temporalmente,
-        # procesamos enlaces evitando saturación.
         for url_pdf in enlaces:
             if descargados_hoy >= MAX_DESCARGAS_DIA:
-                print("Límite diario de 10 documentos alcanzado con éxito.")
+                print("Límite diario de 10 completado.")
                 break
 
             archivo_temporal = f"temp_{descargados_hoy}.pdf"
             try:
-                # Descargar el PDF con pausa de cortesía
                 time.sleep(4)
                 r = requests.get(url_pdf, timeout=20)
                 if r.status_code != 200:
@@ -136,7 +172,6 @@ def ejecutar_descargas_y_analisis():
                 with open(archivo_temporal, "wb") as f:
                     f.write(r.content)
 
-                # 1. Análisis con Gemini Flash
                 doc_ia = ai_client.files.upload(file=archivo_temporal)
                 resp = ai_client.models.generate_content(
                     model='gemini-2.5-flash',
@@ -147,15 +182,12 @@ def ejecutar_descargas_y_analisis():
                 fecha_doc = datos.get("fecha_publicacion", "01/01/1900")
                 periodico = datos.get("periodico", "Prensa de Murcia")
 
-                # 2. Nombre según tu regla
                 nombre_definitivo = calcular_nombre_archivo(fecha_doc, archivos_existentes)
 
-                # 3. Subir a Google Drive
                 meta_drive = {'name': nombre_definitivo, 'parents': [DRIVE_FOLDER_ID]}
                 media = MediaFileUpload(archivo_temporal, mimetype='application/pdf', resumable=True)
                 drive_svc.files().create(body=meta_drive, media_body=media).execute()
 
-                # 4. Inserción de filas (1 o varias si hay más de una cofradía)
                 filas_para_sheet = []
                 for item in datos.get("analisis", []):
                     filas_para_sheet.append([
@@ -178,18 +210,7 @@ def ejecutar_descargas_y_analisis():
 
                 archivos_existentes.add(nombre_definitivo)
                 descargados_hoy += 1
-                print(f"[{descargados_hoy}/10] Procesado y archivado: {nombre_definitivo}")
+                print(f"[{descargados_hoy}/10] Registrado: {nombre_definitivo}")
 
             except Exception as err:
-                print(f"Error procesando {url_pdf}: {err}")
-            finally:
-                if os.path.exists(archivo_temporal):
-                    os.remove(archivo_temporal)
-
-    # Actualizar la página para la ejecución de mañana
-    nueva_pagina += 1
-    actualizar_tarea(fila_idx, nueva_pagina, "EN PROCESO")
-    print(f"Jornada finalizada. Mañana el bot continuará en la página {nueva_pagina}.")
-
-if __name__ == "__main__":
-    ejecutar_descargas_y_analisis()
+                print(f
