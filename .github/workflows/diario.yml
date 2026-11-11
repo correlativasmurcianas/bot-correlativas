@@ -2,9 +2,8 @@ name: Archivo Diario Murcia
 
 on:
   schedule:
-    # Se ejecuta todos los días a las 05:00 AM hora de España (04:00 UTC)
     - cron: '0 4 * * *'
-  workflow_dispatch: # Permite probarlo manualmente cuando quieras
+  workflow_dispatch:
 
 jobs:
   descarga-y-analisis:
@@ -19,9 +18,7 @@ jobs:
           python-version: '3.11'
 
       - name: Instalar librerías
-        run: |
-          pip install -r requirements.txt
-          playwright install --with-deps chromium
+        run: pip install -r requirements.txt
 
       - name: Ejecutar bot
         env:
