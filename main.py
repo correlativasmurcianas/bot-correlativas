@@ -163,39 +163,43 @@ def ejecutar_descargas_y_analisis():
         page.goto("https://archivogeneral.carm.es/archivoGeneral/arg.inicio", timeout=45000)
         time.sleep(3)
 
-        print(f"2. Localizando buscador visible para el término: '{termino}'...")
-        # Ignorar la caja de usuario oculto (#usu) y buscar el input visible
+        print(f"2. Localizando buscador visible para: '{termino}'...")
         input_busq = page.locator("input:visible:not(#usu):not([name='usu'])").first
         input_busq.fill(termino)
-        print("-> Término introducido correctamente en el buscador principal.")
 
-        # 3. Marcar SOLO documentos digitalizados
-        print("3. Filtrando por 'Documentos digitalizados'...")
+        print("3. Marcando opción 'Documentos digitalizados'...")
         try:
-            page.locator("label:has-text('Documentos digitalizados'), text='Documentos digitalizados'").first.click(timeout=4000)
-            print("-> Filtro de documentos digitalizados marcado.")
+            page.locator("label:has-text('Documentos digitalizados'), text='Documentos digitalizados'").first.click(timeout=3000)
         except Exception as e:
-            print(f"Aviso al marcar digitalizados: {e}")
+            print(f"Aviso marcando digitalizados: {e}")
 
-        # 4. Pulsar BUSCAR
-        print("4. Enviando formulario de búsqueda...")
+        print("4. Pulsando botón BUSCAR...")
         boton_buscar = page.locator("input[value*='BUSCAR' i]:visible, button:has-text('BUSCAR'):visible").first
         boton_buscar.click()
         page.wait_for_load_state("domcontentloaded")
-        time.sleep(4)
+        time.sleep(5)
 
-        # 5. Extraer enlaces a las fichas
-        print("5. Analizando resultados obtenidos...")
+        print(f"-> URL tras buscar: {page.url}")
+        print(f"-> Título de la página: {page.title()}")
+
+        # 5. Extraer cualquier elemento que sea una ficha, enlace o imagen resultante
+        print("5. Analizando resultados obtenidos en pantalla...")
         todos_enlaces = page.eval_on_selector_all("a", "elements => elements.map(e => e.href)")
-        
-        # Filtramos enlaces que apuntan a fichas o detalles de documentos
+        print(f"-> Enlaces detectados en la página: {len(todos_enlaces)}")
+
         fichas_enlaces = [
             url for url in todos_enlaces 
-            if any(k in url.lower() for k in ["detalle", "documento", "ficha", "iddetalle", "id="])
-            and not any(k in url.lower() for k in ["inicio", "contacto", "login", "registro", "logout"])
+            if any(k in url.lower() for k in ["detalle", "documento", "ficha", "iddetalle", "id=", "arg."])
+            and not any(k in url.lower() for k in ["inicio", "contacto", "login", "registro", "logout", "mapaweb", "privacidad"])
         ]
         fichas_unicas = list(dict.fromkeys(fichas_enlaces))
-        print(f"-> Se han localizado {len(fichas_unicas)} fichas con fondos documentales.")
+        print(f"-> Fichas documentales filtradas: {len(fichas_unicas)}")
+
+        if len(fichas_unicas) == 0:
+            print("\n[INFO] Esta página no contiene documentos nuevos o la búsqueda terminó.")
+            print("Fragmento del contenido web detectado:")
+            texto_visible = page.locator("body").inner_text()[:400].replace("\n", " ")
+            print(f"'{texto_visible}...'")
 
         for url_ficha in fichas_unicas:
             if descargados_hoy >= MAX_DESCARGAS_DIA:
@@ -206,7 +210,6 @@ def ejecutar_descargas_y_analisis():
                 page.goto(url_ficha, timeout=30000)
                 time.sleep(2)
 
-                # Comprobar si la ficha tiene objeto digital
                 contenido_texto = page.content()
                 if "digitalizado" not in contenido_texto.lower() and "imágenes" not in contenido_texto.lower():
                     continue
@@ -240,20 +243,19 @@ def ejecutar_descargas_y_analisis():
                 with open(archivo_temp, "wb") as f:
                     f.write(r.content)
 
-                # Análisis con IA en cascada
                 datos_ia = analizar_con_cascada(archivo_temp)
                 fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
                 periodico = datos_ia.get("periodico", "Archivo General de Murcia")
 
                 nombre_definitivo = calcular_nombre_archivo(fecha_doc, extension, archivos_existentes)
 
-                # Subir a Google Drive
+                # Subida a Drive
                 mime_type = "application/pdf" if extension == "pdf" else "image/jpeg"
                 meta_drive = {'name': nombre_definitivo, 'parents': [DRIVE_FOLDER_ID]}
                 media = MediaFileUpload(archivo_temp, mimetype=mime_type, resumable=True)
                 drive_svc.files().create(body=meta_drive, media_body=media).execute()
 
-                # Añadir filas al Sheet (A hasta I)
+                # Registro en Google Sheet
                 fecha_hoy = datetime.now().strftime("%d/%m/%Y")
                 filas_para_sheet = []
                 for item in datos_ia.get("analisis", []):
@@ -289,7 +291,7 @@ def ejecutar_descargas_y_analisis():
         browser.close()
 
     actualizar_tarea(fila_idx, pagina + 1, "EN PROCESO")
-    print("\n[FIN] Jornada completada con éxito.")
+    print("\n[FIN] Ciclo completado.")
 
 if __name__ == "__main__":
     ejecutar_descargas_y_analisis()
