@@ -2,11 +2,11 @@ import os
 import re
 import json
 import time
+import base64
 import requests
 from datetime import datetime
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
 from google import genai
 from google.genai import types
 
@@ -15,6 +15,7 @@ RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
+DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
@@ -34,10 +35,9 @@ MODELOS_GEMINI = [
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
     SA_KEY_JSON,
-    scopes=['https://www.googleapis.com/auth/drive', 'https://www.googleapis.com/auth/spreadsheets']
+    scopes=['https://www.googleapis.com/auth/spreadsheets']
 )
 
-drive_svc = build('drive', 'v3', credentials=creds)
 sheets_svc = build('sheets', 'v4', credentials=creds)
 ai_client = genai.Client(api_key=GEMINI_KEY)
 
@@ -47,7 +47,7 @@ print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
 print(f"-> Carpeta Drive: {DRIVE_FOLDER_ID}")
-print(f"-> Modelo IA: {MODELOS_GEMINI[0]}")
+print(f"-> Subida a Drive: {'Apps Script Puente Activado' if DRIVE_UPLOAD_URL else 'No configurado'}")
 print("==================================================")
 
 PROMPT_ANALISTA_MURCIANO = """
@@ -56,7 +56,7 @@ Analiza este documento/periódico histórico adjunto para 'Correlativas Murciana
 
 Reglas:
 1. PERIÓDICO / FUENTE: Identifica la cabecera (ej. 'El Liberal', 'La Paz', 'Diario de Murcia', 'La Verdad', 'Línea', 'El Eco de Cartagena').
-2. FECHA: Formato DD/MM/AAAA.
+2. FECHA: Formato DD/MM/AAAA. Si no aparece el día exacto pero ves el año (ej. 1930), usa 01/01/AAAA. No uses ceros.
 3. COFRADÍAS O GENERAL:
    - Detecta si se habla de cofradías de Murcia (Jesús/Salzillos, Sangre/Coloraos, Santo Sepulcro, Servitas, Resucitado, Perdón, Misericordia, etc.).
    - Si se nombran varias: genera un bloque individual en 'analisis' para cada una, extrayendo el resumen y la anécdota que le compete a esa hermandad.
@@ -100,6 +100,25 @@ def analizar_con_cascada(contenido_bytes, mime_type):
             
     raise Exception("Todos los modelos de Gemini fallaron.")
 
+def subir_a_drive_personal(contenido_bytes, nombre_archivo, mime_type):
+    """Sube el archivo a tu Google Drive personal a través del puente de Apps Script."""
+    if not DRIVE_UPLOAD_URL:
+        raise Exception("Falta configurar el secreto DRIVE_UPLOAD_URL en GitHub.")
+        
+    b64_data = base64.b64encode(contenido_bytes).decode("utf-8")
+    payload = {
+        "folderId": DRIVE_FOLDER_ID,
+        "fileName": nombre_archivo,
+        "mimeType": mime_type,
+        "fileBase64": b64_data
+    }
+    
+    res = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=60)
+    if res.status_code == 200:
+        return res.json()
+    else:
+        raise Exception(f"Error en Apps Script: {res.status_code} - {res.text}")
+
 def leer_archivos_existentes():
     try:
         res = sheets_svc.spreadsheets().values().get(
@@ -135,7 +154,9 @@ def actualizar_tarea(fila_num, nueva_pag, nuevo_estado):
 def calcular_nombre_archivo(fecha_str, extension, existentes):
     try:
         partes = fecha_str.split("/")
-        d, m, y = str(int(partes[0])), str(int(partes[1])), partes[2]
+        d = str(int(partes[0])) if int(partes[0]) > 0 else "1"
+        m = str(int(partes[1])) if int(partes[1]) > 0 else "1"
+        y = partes[2] if int(partes[2]) > 1000 else "1900"
         base = f"{d}-{m}-{y}.{extension}"
     except Exception:
         base = f"doc_{int(time.time())}.{extension}"
@@ -172,14 +193,10 @@ def buscar_ids_en_hemeroteca(termino, pagina):
     return [{"id": doc_id, "origen": "regional"} for doc_id in ids_unicos]
 
 def descargar_documento_autentico(doc_id, origen="regional"):
-    """
-    Descarga el facsímil auténtico (JPG de alta resolución o PDF)
-    usando los endpoints oficiales (high.raw / medium.raw) y verificando magic bytes.
-    """
     bases = [
+        "https://archivo.murcia.es/fondos",
         "http://hemeroteca.regmurcia.com",
-        "https://www.archivodemurcia.es/p_pandora4",
-        "https://archivo.murcia.es/fondos"
+        "https://www.archivodemurcia.es/p_pandora4"
     ]
     
     headers = {
@@ -190,28 +207,22 @@ def descargar_documento_autentico(doc_id, origen="regional"):
     candidatos = []
     for b in bases:
         candidatos.extend([
-            f"{b}/high.raw?id={doc_id}",
             f"{b}/medium.raw?id={doc_id}",
-            f"{b}/high.raw?id={doc_id}&page=1",
-            f"{b}/medium.raw?id={doc_id}&page=1",
+            f"{b}/high.raw?id={doc_id}",
             f"{b}/raw?id={doc_id}",
-            f"{b}/pdf.raw?id={doc_id}&lang=es"
+            f"{b}/medium.raw?id={doc_id}&page=1"
         ])
 
     for url_descarga in candidatos:
         try:
             r = requests.get(url_descarga, headers=headers, timeout=20)
             if r.status_code == 200 and len(r.content) > 2000:
-                # Comprobación de cabeceras binarias reales (NO HTML)
                 if r.content.startswith(b"\xff\xd8\xff"):
                     print(f"   -> [FACSÍMIL JPG ORIGINAL] {url_descarga} ({len(r.content)} bytes)")
                     return r.content, "jpg", "image/jpeg", url_descarga
                 elif r.content.startswith(b"%PDF"):
                     print(f"   -> [DOCUMENTO PDF ORIGINAL] {url_descarga} ({len(r.content)} bytes)")
                     return r.content, "pdf", "application/pdf", url_descarga
-                elif r.content.startswith(b"\x89PNG"):
-                    print(f"   -> [FACSÍMIL PNG ORIGINAL] {url_descarga} ({len(r.content)} bytes)")
-                    return r.content, "png", "image/png", url_descarga
         except Exception:
             continue
 
@@ -244,26 +255,21 @@ def ejecutar_descargas_y_analisis():
             print(f"   -> No se encontró imagen digital directa para {doc_id}. Saltando...")
             continue
 
-        archivo_temp = f"temp_{descargados_hoy}.{extension}"
         try:
-            with open(archivo_temp, "wb") as f:
-                f.write(contenido)
-
-            # 1. Análisis con Gemini (recibe el escaneo real, sin error 400)
+            # 1. Análisis con Gemini Flash
             datos_ia = analizar_con_cascada(contenido, mime_type)
             fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
             periodico = datos_ia.get("periodico", "Prensa de Murcia")
 
-            # 2. Nombre oficial según tu patrón (ej: 22-3-1967.jpg o 22-3-1967.pdf)
             nombre_definitivo = calcular_nombre_archivo(fecha_doc, extension, archivos_existentes)
 
-            # 3. Subir a Google Drive
-            print(f"   -> Subiendo a Drive como: {nombre_definitivo}...")
-            meta_drive = {'name': nombre_definitivo, 'parents': [DRIVE_FOLDER_ID]}
-            media = MediaFileUpload(archivo_temp, mimetype=mime_type, resumable=True)
-            drive_svc.files().create(body=meta_drive, media_body=media).execute()
+            # 2. Subir a tu Google Drive personal (usando tus 15 GB gratuitos)
+            print(f"   -> Subiendo a Drive personal como: {nombre_definitivo}...")
+            resultado_drive = subir_a_drive_personal(contenido, nombre_definitivo, mime_type)
+            enlace_drive = resultado_drive.get("url", "")
+            print(f"   -> ¡Subido a Drive con éxito! (ID: {resultado_drive.get('id')})")
 
-            # 4. Guardar en Google Sheets (Columnas A a la I)
+            # 3. Guardar en Google Sheets (Columnas A a la I)
             print("   -> Registrando en pestaña Hemeroteca...")
             fecha_hoy = datetime.now().strftime("%d/%m/%Y")
             filas_para_sheet = []
@@ -293,9 +299,6 @@ def ejecutar_descargas_y_analisis():
 
         except Exception as err:
             print(f"   -> Error procesando documento {doc_id}: {err}")
-        finally:
-            if os.path.exists(archivo_temp):
-                os.remove(archivo_temp)
 
     actualizar_tarea(fila_idx, pagina + 1, "EN PROCESO")
     print(f"\n[FIN] Ciclo completado. Mañana el bot continuará en el bloque {pagina + 1}.")
