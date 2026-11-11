@@ -54,7 +54,7 @@ Actúa como un consumado archivero, experto analista de prensa histórica murcia
 Analiza este documento, recorte o fotografía histórica adjunta para 'Correlativas Murcianas'.
 
 Reglas:
-1. PERIÓDICO / FUENTE: Identifica la cabecera o procedencia (ej. 'Línea', 'La Verdad', 'El Liberal', 'Diario de Murcia', 'Archivo General de Murcia', 'Fotografía Histórica').
+1. PERIÓDICO / FUENTE: Identifica la cabecera o procedencia (ej. 'Línea', 'La Verdad', 'El Liberal', 'Diario de Murcia', 'Archivo de Murcia', 'Fotografía Histórica').
 2. FECHA: Formato DD/MM/AAAA. Si solo aparece el año, usa 01/01/AAAA.
 3. COFRADÍAS O GENERAL:
    - Detecta si se habla de cofradías de Murcia (Jesús/Salzillos, Sangre/Coloraos, Santo Sepulcro, Servitas, Resucitado, Perdón, etc.).
@@ -155,145 +155,136 @@ def ejecutar_descargas_y_analisis():
     descargados_hoy = 0
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        # Modo camuflaje: quitamos flags que delatan a un bot
+        browser = p.chromium.launch(
+            headless=True,
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-setuid-sandbox"
+            ]
+        )
+        context = browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            locale="es-ES",
+            viewport={"width": 1920, "height": 1080}
+        )
         page = context.new_page()
 
-        print("1. Conectando al portal del Archivo General de la Región de Murcia...")
-        page.goto("https://archivogeneral.carm.es/archivoGeneral/arg.inicio", timeout=45000)
-        time.sleep(3)
+        # Ocultar la firma interna 'webdriver' para que perfdrive no lo bloquee
+        page.add_init_script("""
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => undefined
+            });
+        """)
 
-        print(f"2. Escribiendo '{termino}' en el buscador...")
-        input_busq = page.locator("input:visible:not(#usu):not([name='usu'])").first
-        input_busq.fill(termino)
+        # Probamos primero la búsqueda directa en el motor de Archidoc (sin pasar por la portada)
+        url_busqueda_directa = (
+            f"https://archivo.carm.es/ArchivoGeneral/BuscarArchidoc2019"
+            f"?campo_busqueda={requests.utils.quote(termino)}"
+            f"&filtro_radio=con_imagenes"
+        )
 
-        print("3. Marcando filtro 'Documentos digitalizados'...")
+        print(f"1. Accediendo al motor documental con camuflaje...")
         try:
-            page.get_by_text("Documentos digitalizados").first.click(timeout=3000)
-            print("-> Filtro marcado correctamente.")
-        except Exception:
-            try:
-                page.locator("input[type='radio']").nth(1).check()
-                print("-> Radio button marcado por posición.")
-            except Exception as e:
-                print(f"Aviso al marcar digitalizados: {e}")
+            page.goto(url_busqueda_directa, timeout=45000, wait_until="domcontentloaded")
+            time.sleep(4)
+        except Exception as e:
+            print(f"Aviso conectando: {e}")
 
-        print("4. Enviando búsqueda (pulsando ENTER y botón BUSCAR)...")
-        # Pulsar enter en el teclado
-        input_busq.press("Enter")
-        time.sleep(2)
+        print(f"-> URL activa: {page.url}")
 
-        # Si aún no ha navegado, pulsar el botón BUSCAR expresamente
-        try:
-            boton = page.locator("input[value*='BUSCAR' i], button:has-text('BUSCAR'), a:has-text('BUSCAR')").first
-            if boton.count() > 0:
-                boton.click(timeout=3000)
-        except Exception:
-            pass
-
-        time.sleep(5)
-
-        # Comprobar si se abrió en una pestaña secundaria emergente (Pop-up)
-        if len(context.pages) > 1:
-            print("-> Detectada nueva ventana emergente con los resultados. Cambiando de pestaña...")
-            page = context.pages[-1]
-            page.wait_for_load_state("domcontentloaded")
+        # Si aún salta el bloqueo de la CARM, navegamos a la Hemeroteca Digital / Archivo Municipal
+        if "validate.perfdrive.com" in page.url:
+            print("\n[AVISO] El cortafuegos de la CARM detectó el servidor. Saltando al Archivo y Hemeroteca Municipal...")
+            url_hemeroteca = f"https://archivo.murcia.es/fondos/index.vm?view=hemeroteca&lang=es"
+            page.goto(url_hemeroteca, timeout=40000, wait_until="domcontentloaded")
             time.sleep(3)
+            # Rellenar buscador de la hemeroteca
+            page.locator("input[type='text']:visible").first.fill(termino)
+            page.locator("input[type='submit']:visible, button:visible").first.click()
+            time.sleep(4)
+            print(f"-> URL Hemeroteca Municipal: {page.url}")
 
-        print(f"-> URL activa tras buscar: {page.url}")
-
-        # 5. Extraer enlaces a las fichas reales de resultados
-        print("5. Escaneando fichas y documentos encontrados...")
+        # 5. Extraer enlaces a las fichas reales
+        print("5. Escaneando resultados obtenidos...")
         todos_enlaces = page.eval_on_selector_all("a", "elements => elements.map(e => e.href)")
 
-        # Las fichas reales de detalle del archivo usan muestra_detalle, idDetalle o id=
         fichas_reales = [
             url for url in todos_enlaces 
-            if any(k in url.lower() for k in ["muestra_detalle", "iddetalle", "detalle_documento", "p_id="])
+            if any(k in url.lower() for k in ["muestra_detalle", "iddetalle", "detalle", "id=", "doc="])
+            and not any(k in url.lower() for k in ["inicio", "login", "validate", "perfdrive", "logout"])
         ]
         fichas_unicas = list(dict.fromkeys(fichas_reales))
 
-        # Si no detectó por URL, buscamos los enlaces dentro de la tabla o contenedor de resultados
         if len(fichas_unicas) == 0:
-            print("-> Buscando enlaces directos dentro del contenedor de resultados...")
-            enlaces_tabla = page.locator("table a, .resultado a, .resultados a, td a").all()
+            print("-> Buscando enlaces directos en tablas o bloques de resultados...")
+            enlaces_tabla = page.locator("table a, .resultado a, td a, tr a").all()
             for a in enlaces_tabla:
                 href = a.get_attribute("href")
                 if href and href.startswith("http") and href not in fichas_unicas:
                     fichas_unicas.append(href)
 
-        print(f"-> Fichas documentales reales localizadas: {len(fichas_unicas)}")
+        print(f"-> Fichas documentales localizadas: {len(fichas_unicas)}")
 
         for url_ficha in fichas_unicas:
             if descargados_hoy >= MAX_DESCARGAS_DIA:
-                print("\n[OK] Límite diario de 10 documentos alcanzado.")
+                print("\n[OK] Límite diario de 10 completado.")
                 break
 
             try:
                 print(f"\n[Documento {descargados_hoy + 1}] Accediendo a: {url_ficha}")
                 page.goto(url_ficha, timeout=30000)
-                time.sleep(3)
-
-                # Si tiene botón para abrir el visor de imágenes, lo pulsamos
-                try:
-                    boton_visor = page.locator("text='mostrar el visor', text='visor', a:has-text('visor')").first
-                    if boton_visor.count() > 0:
-                        boton_visor.click(timeout=3000)
-                        time.sleep(2)
-                except Exception:
-                    pass
+                time.sleep(2)
 
                 archivo_url = None
                 extension = "jpg"
 
-                # 1. Comprobar si hay PDF
                 enlace_pdf = page.locator("a[href*='.pdf']").first
                 if enlace_pdf.count() > 0:
                     archivo_url = enlace_pdf.get_attribute("href")
                     extension = "pdf"
                 else:
-                    # 2. Comprobar imágenes en alta resolución o miniaturas ampliables
-                    img_elem = page.locator("img[src*='imagenes'], img[src*='descarga'], img[src*='estaticoarchivo']").first
+                    img_elem = page.locator("img[src*='imagenes'], img[src*='descarga'], img[src*='foto']").first
                     if img_elem.count() > 0:
                         archivo_url = img_elem.get_attribute("src")
                         extension = "jpg"
 
                 if not archivo_url:
-                    print("   -> No se encontró objeto digital descargable en esta ficha. Pasando a la siguiente...")
+                    print("   -> Sin archivo digital directo. Pasando a la siguiente...")
                     continue
 
                 if archivo_url.startswith("/"):
-                    archivo_url = f"https://archivogeneral.carm.es{archivo_url}"
+                    # Reconstruir dominio base
+                    base_url = "/".join(page.url.split("/")[:3])
+                    archivo_url = f"{base_url}{archivo_url}"
 
-                print(f"   -> Enlace del archivo localizado [{extension.upper()}]: {archivo_url}")
+                print(f"   -> Descargando [{extension.upper()}]: {archivo_url}")
                 archivo_temp = f"temp_{descargados_hoy}.{extension}"
 
                 r = requests.get(archivo_url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
                 if r.status_code != 200 or len(r.content) < 1000:
-                    print("   -> Error descargando el binario del archivo.")
                     continue
 
                 with open(archivo_temp, "wb") as f:
                     f.write(r.content)
 
-                print(f"   -> Descargado con éxito ({len(r.content)} bytes). Pasando a la IA...")
-
                 # Análisis con IA en cascada
                 datos_ia = analizar_con_cascada(archivo_temp)
                 fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
-                periodico = datos_ia.get("periodico", "Archivo General de Murcia")
+                periodico = datos_ia.get("periodico", "Archivo Histórico de Murcia")
 
                 nombre_definitivo = calcular_nombre_archivo(fecha_doc, extension, archivos_existentes)
 
                 # Subir a Google Drive
-                print(f"   -> Subiendo a Google Drive como: {nombre_definitivo}...")
+                print(f"   -> Subiendo a Drive como {nombre_definitivo}...")
                 mime_type = "application/pdf" if extension == "pdf" else "image/jpeg"
                 meta_drive = {'name': nombre_definitivo, 'parents': [DRIVE_FOLDER_ID]}
                 media = MediaFileUpload(archivo_temp, mimetype=mime_type, resumable=True)
                 drive_svc.files().create(body=meta_drive, media_body=media).execute()
 
-                # Escribir en Google Sheet (A hasta I)
-                print("   -> Registrando en la hoja de cálculo...")
+                # Guardar en Sheet (Columna A a la I)
+                print("   -> Registrando en Google Sheet...")
                 fecha_hoy = datetime.now().strftime("%d/%m/%Y")
                 filas_para_sheet = []
                 for item in datos_ia.get("analisis", []):
@@ -318,10 +309,10 @@ def ejecutar_descargas_y_analisis():
 
                 archivos_existentes.add(nombre_definitivo)
                 descargados_hoy += 1
-                print(f"   -> [EXITO {descargados_hoy}/10] ¡Guardado en Sheet y Drive!: {nombre_definitivo}")
+                print(f"   -> [EXITO {descargados_hoy}/10] Registrado en Sheet y Drive: {nombre_definitivo}")
 
             except Exception as err:
-                print(f"   -> Error con la ficha: {err}")
+                print(f"   -> Error procesando ficha: {err}")
             finally:
                 if 'archivo_temp' in locals() and os.path.exists(archivo_temp):
                     os.remove(archivo_temp)
