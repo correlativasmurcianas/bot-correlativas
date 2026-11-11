@@ -161,36 +161,39 @@ def ejecutar_descargas_y_analisis():
 
         print("1. Conectando al portal del Archivo General de la Región de Murcia...")
         page.goto("https://archivogeneral.carm.es/archivoGeneral/arg.inicio", timeout=45000)
-        time.sleep(2)
+        time.sleep(3)
 
-        print(f"2. Rellenando término: '{termino}'...")
-        # Localizar el buscador principal
-        input_busq = page.locator("input[name*='termino'], input[id*='termino'], input[type='text']").first
+        print(f"2. Localizando buscador visible para el término: '{termino}'...")
+        # Ignorar la caja de usuario oculto (#usu) y buscar el input visible
+        input_busq = page.locator("input:visible:not(#usu):not([name='usu'])").first
         input_busq.fill(termino)
+        print("-> Término introducido correctamente en el buscador principal.")
 
-        # 3. Marcar SOLO documentos digitalizados (para no traer registros vacíos)
-        print("3. Filtrando exclusivamente por 'Documentos digitalizados'...")
+        # 3. Marcar SOLO documentos digitalizados
+        print("3. Filtrando por 'Documentos digitalizados'...")
         try:
-            page.locator("text=Documentos digitalizados").click(timeout=3000)
-        except Exception:
-            try:
-                page.locator("input[type='radio'][value*='1'], input[type='radio']:nth-child(2)").check()
-            except Exception:
-                print("Aviso: No se pudo pulsar el radio button directamente, continuando...")
+            page.locator("label:has-text('Documentos digitalizados'), text='Documentos digitalizados'").first.click(timeout=4000)
+            print("-> Filtro de documentos digitalizados marcado.")
+        except Exception as e:
+            print(f"Aviso al marcar digitalizados: {e}")
 
         # 4. Pulsar BUSCAR
         print("4. Enviando formulario de búsqueda...")
-        page.locator("input[value='BUSCAR'], button:has-text('BUSCAR'), input[type='submit']").first.click()
+        boton_buscar = page.locator("input[value*='BUSCAR' i]:visible, button:has-text('BUSCAR'):visible").first
+        boton_buscar.click()
         page.wait_for_load_state("domcontentloaded")
-        time.sleep(3)
+        time.sleep(4)
 
-        # 5. Obtener enlaces a las fichas que contienen imágenes o documentos
+        # 5. Extraer enlaces a las fichas
         print("5. Analizando resultados obtenidos...")
-        fichas_enlaces = page.eval_on_selector_all(
-            "a[href*='detalle_documento'], a[href*='arg.muestra_detalle'], a[href*='idDetalle']",
-            "elements => elements.map(e => e.href)"
-        )
-        # Quitar duplicados manteniendo orden
+        todos_enlaces = page.eval_on_selector_all("a", "elements => elements.map(e => e.href)")
+        
+        # Filtramos enlaces que apuntan a fichas o detalles de documentos
+        fichas_enlaces = [
+            url for url in todos_enlaces 
+            if any(k in url.lower() for k in ["detalle", "documento", "ficha", "iddetalle", "id="])
+            and not any(k in url.lower() for k in ["inicio", "contacto", "login", "registro", "logout"])
+        ]
         fichas_unicas = list(dict.fromkeys(fichas_enlaces))
         print(f"-> Se han localizado {len(fichas_unicas)} fichas con fondos documentales.")
 
@@ -203,22 +206,19 @@ def ejecutar_descargas_y_analisis():
                 page.goto(url_ficha, timeout=30000)
                 time.sleep(2)
 
-                # Comprobar si la ficha tiene objeto digital (fotos o PDFs)
+                # Comprobar si la ficha tiene objeto digital
                 contenido_texto = page.content()
                 if "digitalizado" not in contenido_texto.lower() and "imágenes" not in contenido_texto.lower():
                     continue
 
-                # Extraer URL directa de la imagen JPG o del PDF
                 archivo_url = None
                 extension = "jpg"
 
-                # Buscar visor o enlace a archivo
                 enlace_pdf = page.locator("a[href*='.pdf']").first
                 if enlace_pdf.count() > 0:
                     archivo_url = enlace_pdf.get_attribute("href")
                     extension = "pdf"
                 else:
-                    # Buscar imagen de alta resolución o imagen en visor
                     img_elem = page.locator("img[src*='imagenes'], img[src*='descarga'], a[href*='imagenes']").first
                     if img_elem.count() > 0:
                         archivo_url = img_elem.get_attribute("src") or img_elem.get_attribute("href")
@@ -230,7 +230,7 @@ def ejecutar_descargas_y_analisis():
                 if archivo_url.startswith("/"):
                     archivo_url = f"https://archivogeneral.carm.es{archivo_url}"
 
-                print(f"\n-> Descargando archivo digital [{extension.upper()}]: {archivo_url}")
+                print(f"\n-> Descargando archivo [{extension.upper()}]: {archivo_url}")
                 archivo_temp = f"temp_{descargados_hoy}.{extension}"
 
                 r = requests.get(archivo_url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
@@ -240,12 +240,11 @@ def ejecutar_descargas_y_analisis():
                 with open(archivo_temp, "wb") as f:
                     f.write(r.content)
 
-                # Análisis con IA especializada
+                # Análisis con IA en cascada
                 datos_ia = analizar_con_cascada(archivo_temp)
                 fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
                 periodico = datos_ia.get("periodico", "Archivo General de Murcia")
 
-                # Nombre con tu convención (ej: 22-3-1967.pdf o 22-3-1967.jpg)
                 nombre_definitivo = calcular_nombre_archivo(fecha_doc, extension, archivos_existentes)
 
                 # Subir a Google Drive
@@ -254,7 +253,7 @@ def ejecutar_descargas_y_analisis():
                 media = MediaFileUpload(archivo_temp, mimetype=mime_type, resumable=True)
                 drive_svc.files().create(body=meta_drive, media_body=media).execute()
 
-                # Añadir filas al Google Sheet (Columna A a la I)
+                # Añadir filas al Sheet (A hasta I)
                 fecha_hoy = datetime.now().strftime("%d/%m/%Y")
                 filas_para_sheet = []
                 for item in datos_ia.get("analisis", []):
@@ -267,7 +266,7 @@ def ejecutar_descargas_y_analisis():
                         item.get("anecdota", ""),
                         int(item.get("valoracion", 5)),
                         "SIN USAR",
-                        f"BOT ({fecha_hoy})"  # Columna I: marca y fecha
+                        f"BOT ({fecha_hoy})"
                     ])
 
                 sheets_svc.spreadsheets().values().append(
