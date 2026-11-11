@@ -23,12 +23,6 @@ PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
 MAX_DESCARGAS_DIA = 10
 
-MODELOS_GEMINI = [
-    "gemini-2.0-flash",
-    "gemini-1.5-flash",
-    "gemini-1.5-pro"
-]
-
 # --- 2. AUTENTICACIÓN GOOGLE ---
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -40,12 +34,28 @@ drive_svc = build('drive', 'v3', credentials=creds)
 sheets_svc = build('sheets', 'v4', credentials=creds)
 ai_client = genai.Client(api_key=GEMINI_KEY)
 
+# Detección inteligente del modelo más moderno disponible
+def obtener_modelos_gemini():
+    candidatos = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash"]
+    try:
+        modelos_remotos = list(ai_client.models.list())
+        nombres = [m.name.replace("models/", "") for m in modelos_remotos]
+        flash_activos = [n for n in nombres if "flash" in n.lower()]
+        if flash_activos:
+            return flash_activos + candidatos
+    except Exception as e:
+        print(f"Aviso consultando lista de modelos: {e}")
+    return candidatos
+
+MODELOS_GEMINI = list(dict.fromkeys(obtener_modelos_gemini()))
+
 print("==================================================")
 print("     CORRELATIVAS MURCIANAS BOT - MOTOR DIRECTO   ")
 print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
 print(f"-> Carpeta Drive: {DRIVE_FOLDER_ID}")
+print(f"-> Modelos IA detectados: {', '.join(MODELOS_GEMINI[:3])}")
 print("==================================================")
 
 PROMPT_ANALISTA_MURCIANO = """
@@ -144,10 +154,6 @@ def calcular_nombre_archivo(fecha_str, extension, existentes):
     return f"{orden}-{base}"
 
 def buscar_ids_en_hemeroteca(termino, pagina):
-    """
-    Consulta directa al motor de la Hemeroteca Regional de Murcia (Proyecto Carmesí).
-    Sin Playwright ni esperas de navegador.
-    """
     offset = (pagina - 1) * MAX_DESCARGAS_DIA
     url_busqueda = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(termino)}&lang=es&s={offset}"
     
@@ -158,11 +164,9 @@ def buscar_ids_en_hemeroteca(termino, pagina):
     print(f"1. Conectando directamente con la Hemeroteca de Murcia: {url_busqueda}")
     r = requests.get(url_busqueda, headers=headers, timeout=25)
     
-    # Extraer los identificadores de los periódicos encontrados
     ids_encontrados = re.findall(r'id=([0-9]{6,12})', r.text)
     ids_unicos = list(dict.fromkeys(ids_encontrados))
     
-    # Si la regional no tuviera resultados, consulta el Archivo Municipal de Murcia
     if not ids_unicos:
         print("-> Probando motor del Archivo Municipal de Murcia...")
         url_municipal = f"https://www.archivodemurcia.es/p_pandora4/results.vm?q={requests.utils.quote(termino)}&lang=es&s={offset}"
@@ -197,7 +201,6 @@ def ejecutar_descargas_y_analisis():
         doc_id = doc["id"]
         origen = doc["origen"]
         
-        # Enlace directo al PDF oficial del ejemplar
         if origen == "regional":
             pdf_url = f"http://hemeroteca.regmurcia.com/pdf.raw?query=id:{doc_id}&lang=es"
         else:
@@ -209,7 +212,7 @@ def ejecutar_descargas_y_analisis():
             time.sleep(2)
             r = requests.get(pdf_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
             
-            if r.status_code != 200 or len(r.content) < 5000:
+            if r.status_code != 200 or len(r.content) < 1000:
                 print("   -> Documento no disponible directamente. Saltando...")
                 continue
 
@@ -223,7 +226,7 @@ def ejecutar_descargas_y_analisis():
             fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
             periodico = datos_ia.get("periodico", "Prensa de Murcia")
 
-            # 2. Nombre con tu regla (ej: 22-3-1967.pdf)
+            # 2. Nombre según tu regla (ej: 22-3-1967.pdf)
             nombre_definitivo = calcular_nombre_archivo(fecha_doc, "pdf", archivos_existentes)
 
             # 3. Subir a Google Drive
