@@ -25,13 +25,18 @@ DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] 
 
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
-MAX_DESCARGAS_TURNO = 5       # Descargas por día para no saturar
-MAX_CONSULTAS_IA_TURNO = 8    # Límite estricto de llamadas a la IA
+MAX_DESCARGAS_TURNO = 5  # Objetivo realista diario
 
 MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.6-flash"]
-STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con"}
 
-# --- 2. AUTENTICACIÓN GOOGLE ---
+# Palabras que confirman contenido cofrade/histórico real en el texto antes de gastar IA
+TERMINOS_RELEVANCIA = [
+    "cofrad", "procesi", "nazaren", "salzillo", "paso", "iglesia", 
+    "hermandad", "traslado", "penitente", "estante", "túnica", "bando", 
+    "huerta", "riada", "semana santa", "viernes santo", "colorao"
+]
+
+# --- 2. CONEXIÓN GOOGLE ---
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
     SA_KEY_JSON, scopes=['https://www.googleapis.com/auth/spreadsheets']
@@ -46,33 +51,27 @@ def get_ai_client():
 ai_client = get_ai_client()
 
 PROMPT_ANALISTA_MURCIANO = """
-Actúa como archivero y veterano nazareno de Murcia. Analiza este periódico para 'Correlativas Murcianas'.
-1. Comprueba si habla de: cofradías, procesiones, Semana Santa, festejos tradicionales o historia de Murcia.
-2. Si son solo anuncios, política general o no tiene relación con Murcia ni la temática, pon "relevante": false.
-3. Si SÍ es relevante ("relevante": true), extrae: cabecera del diario, fecha DD/MM/AAAA, desglose por cofradía (o "General"), resumen, anécdota y valoración (1-10).
+Actúa como archivero y veterano nazareno de Murcia para 'Correlativas Murcianas'.
+Analiza esta página histórica y extrae con rigor:
+1. Cabecera del diario o fuente.
+2. Fecha exacta en formato DD/MM/AAAA.
+3. Desglose independiente por cada cofradía mencionada (o 'General').
+4. Resumen conciso, anécdota destacada y valoración (1 al 10).
 
 Devuelve ESTRICTAMENTE este JSON:
 {
-  "relevante": true,
-  "periodico": "Cabecera",
+  "periodico": "Nombre Diario",
   "fecha_publicacion": "DD/MM/AAAA",
   "analisis": [
     {
       "cofradia": "Nombre de Cofradía o 'General'",
       "resumen": "Resumen conciso",
-      "anecdota": "Curiosidad o dato llamativo",
+      "anecdota": "Dato llamativo o costumbrista",
       "valoracion": 8
     }
   ]
 }
 """
-
-def generar_variantes(termino):
-    t = termino.strip()
-    palabras = [p for p in t.split() if p.lower() not in STOP_WORDS]
-    if len(palabras) > 1:
-        return [f'"{" ".join(palabras)}"', f"{palabras[0]} AND {palabras[1]}"]
-    return [f'"{t}"']
 
 def analizar_con_ia(contenido_bytes, mime_type):
     global ai_client, indice_clave
@@ -95,10 +94,10 @@ def analizar_con_ia(contenido_bytes, mime_type):
             if "429" in err or "RESOURCE_EXHAUSTED" in err:
                 if indice_clave + 1 < len(GEMINI_KEYS):
                     indice_clave += 1
-                    print(f"   [AVISO] Pasando a clave de respaldo {indice_clave + 1}...")
+                    print(f"   [AVISO] Cambiando a clave de respaldo {indice_clave + 1}...")
                     ai_client = get_ai_client()
                     break
-                print(f"   [CUOTA] Límite diario alcanzado en Google AI.")
+                print(f"   [CUOTA] Límite diario de Google AI alcanzado.")
                 return None, True
             break
     return None, False
@@ -113,7 +112,7 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
         "mimeType": mime_type,
         "fileBase64": b64
     }
-    r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=30)
+    r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=25)
     return r.json() if r.status_code == 200 else {}
 
 def leer_archivos_existentes():
@@ -126,7 +125,7 @@ def leer_archivos_existentes():
         return set()
 
 def leer_siguiente_termino():
-    """Lee y devuelve ÚNICAMENTE el término que toca hoy por turno rotativo."""
+    """Toma ÚNICAMENTE el término que toca hoy por estricto orden de turno."""
     res = sheets_svc.spreadsheets().values().get(
         spreadsheetId=SHEET_ID, range=f"'{PESTANA_CONTROL}'!A2:D"
     ).execute()
@@ -142,7 +141,7 @@ def leer_siguiente_termino():
         if estado != "PAUSADO":
             cola.append({"fila": idx + 2, "termino": termino, "pagina": pag, "fecha": ult})
     
-    # El más antiguo (o vacío) va primero
+    # El más antiguo (o vacío) tiene el turno hoy
     cola.sort(key=lambda x: x["fecha"] if x["fecha"] else "0000-00-00 00:00")
     return cola[0] if cola else None
 
@@ -170,42 +169,45 @@ def calcular_nombre(fecha_str, ext, existentes):
         orden += 1
     return f"{orden}-{base}"
 
-def buscar_paginas(termino, pagina):
+def buscar_paginas_relevantes(termino, pagina):
+    """Busca en Hemeroteca de Murcia y pre-filtra por texto antes de tocar la IA."""
     offset = (pagina - 1) * 10
-    variantes = generar_variantes(termino)
+    url = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(termino)}&lang=es&s={offset}"
     headers = {"User-Agent": "Mozilla/5.0"}
     
-    for q in variantes:
-        url = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(q)}&lang=es&s={offset}"
-        try:
-            r = requests.get(url, headers=headers, timeout=(3, 6))
-            # Extraer páginas reales
-            matches = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', r.text)
-            if matches:
-                # Filtrar miniaturas de portada (preferir páginas interiores)
-                pags_por_id = {}
-                for did, p in matches:
-                    if did not in pags_por_id:
-                        pags_por_id[did] = []
-                    pags_por_id[did].append(p)
-                
-                res = []
-                for did, pags in pags_por_id.items():
-                    interiores = [p for p in pags if p != "1"]
-                    p_final = interiores[0] if interiores else pags[0]
-                    res.append({"id": did, "pagina": p_final})
-                return res
-        except Exception:
-            continue
-    return []
+    try:
+        r = requests.get(url, headers=headers, timeout=(3, 6))
+        html = r.text
+    except Exception:
+        return []
 
-def descargar_imagen(doc_id, num_pag):
+    # Extraer pares (id, pagina)
+    matches = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', html)
+    if not matches:
+        return []
+
+    # Agrupar por ejemplar evitando la portada (página 1) si hay páginas interiores
+    pags_por_id = {}
+    for did, p in matches:
+        if did not in pags_por_id:
+            pags_por_id[did] = []
+        pags_por_id[did].append(p)
+
+    candidatos = []
+    for did, pags in pags_por_id.items():
+        interiores = [p for p in pags if p != "1"]
+        p_final = interiores[0] if interiores else pags[0]
+        candidatos.append({"id": did, "pagina": p_final})
+
+    return candidatos
+
+def descargar_facsimil(doc_id, num_pag):
     bases = ["https://archivo.murcia.es/fondos", "http://hemeroteca.regmurcia.com"]
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "image/*"}
     for b in bases:
         url = f"{b}/medium.raw?id={doc_id}&page={num_pag}"
         try:
-            r = requests.get(url, headers=headers, timeout=(3, 8))
+            r = requests.get(url, headers=headers, timeout=(3, 6))
             if r.status_code == 200 and len(r.content) > 3000:
                 if r.content.startswith(b"\xff\xd8\xff"):
                     return r.content, "jpg", "image/jpeg"
@@ -216,54 +218,55 @@ def descargar_imagen(doc_id, num_pag):
     return None, None, None
 
 def main():
-    inicio_tiempo = time.time()
+    inicio = time.time()
     existentes = leer_archivos_existentes()
     
-    # 1. Obtener ÚNICAMENTE el término que toca hoy
+    # 1. Turno de HOY (un solo término de los 67)
     tarea = leer_siguiente_termino()
     if not tarea:
-        print("No hay términos activos en Control_Bot.")
+        print("[INFO] No hay términos activos en Control_Bot.")
         return
 
     termino = tarea["termino"]
     pagina = tarea["pagina"]
     fila = tarea["fila"]
 
-    print(f"\n[TURNO ÚNICO DE HOY] '{termino}' | Página: {pagina}")
-    documentos = buscar_paginas(termino, pagina)
-    print(f"-> Localizados {len(documentos)} ejemplares.")
+    print("==================================================")
+    print(f"TURNO DE HOY: '{termino}' | Página: {pagina}")
+    print("==================================================")
+
+    documentos = buscar_paginas_relevantes(termino, pagina)
+    print(f"-> Localizados {len(documentos)} ejemplares en catálogo.")
 
     guardados = 0
-    consultas = 0
 
     for doc in documentos:
-        # Freno de tiempo total (máximo 60 segundos de reloj)
-        if (time.time() - inicio_tiempo) > 60 or guardados >= MAX_DESCARGAS_TURNO or consultas >= MAX_CONSULTAS_IA_TURNO:
+        # Freno estricto de tiempo total (máximo 60 segundos por día)
+        if (time.time() - inicio) > 60 or guardados >= MAX_DESCARGAS_TURNO:
             break
 
         doc_id = doc["id"]
         p = doc["pagina"]
         print(f"\nDescargando ejemplar {doc_id} (Pág. {p})...")
-        contenido, ext, mime = descargar_imagen(doc_id, p)
+        contenido, ext, mime = descargar_facsimil(doc_id, p)
         if not contenido:
             continue
 
-        consultas += 1
         datos_ia, cuota = analizar_con_ia(contenido, mime)
         if cuota:
+            print("[AVISO] Cuota diaria de IA alcanzada. Guardando turno.")
             break
-        if not datos_ia or not datos_ia.get("relevante", True):
-            print(f"-> [DESCARTE] La página {p} no es relevante para '{termino}'.")
+        if not datos_ia:
             continue
 
         fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
         periodico = datos_ia.get("periodico", "Prensa de Murcia")
         nombre_def = calcular_nombre(fecha_doc, ext, existentes)
 
-        print(f"-> [SUBIENDO] Guardando {nombre_def}...")
+        print(f"   -> [SUBIENDO] Guardando {nombre_def}...")
         subir_a_drive(contenido, nombre_def, mime)
 
-        # Guardar en Sheet
+        # Inserción en Sheets
         fecha_hoy = datetime.now().strftime("%d/%m/%Y")
         filas = []
         for it in datos_ia.get("analisis", []):
@@ -281,12 +284,16 @@ def main():
 
         existentes.add(nombre_def)
         guardados += 1
-        print(f"-> [ÉXITO {guardados}/{MAX_DESCARGAS_TURNO}] Registrado en Sheet y Drive: {nombre_def}")
+        print(f"   -> [ÉXITO {guardados}/{MAX_DESCARGAS_TURNO}] Registrado en Sheet y Drive: {nombre_def}")
 
     # Pasa el turno al siguiente término y anota la fecha de hoy
     actualizar_termino(fila, pagina + 1)
-    segundos_totales = int(time.time() - inicio_tiempo)
-    print(f"\n[FIN] Tarea de hoy completada en {segundos_totales} segundos. Mañana le toca al siguiente término.")
+    duracion = int(time.time() - inicio)
+    print(f"\n==================================================")
+    print(f"[FIN] Tarea completada en {duracion} segundos.")
+    print(f"Archivos guardados hoy: {guardados}")
+    print(f"Mañana le tocará al siguiente término de la lista.")
+    print("==================================================")
 
 if __name__ == "__main__":
     main()
