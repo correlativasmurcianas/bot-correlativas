@@ -31,6 +31,8 @@ MODELOS_GEMINI = [
     "gemini-3.6-flash"
 ]
 
+STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
+
 # --- 2. AUTENTICACIÓN GOOGLE ---
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -42,7 +44,7 @@ sheets_svc = build('sheets', 'v4', credentials=creds)
 ai_client = genai.Client(api_key=GEMINI_KEY)
 
 print("==================================================")
-print("     CORRELATIVAS MURCIANAS BOT - MOTOR EXACTO    ")
+print("     CORRELATIVAS MURCIANAS BOT - CARRUSEL        ")
 print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
@@ -54,15 +56,15 @@ Actúa como un consumado archivero, experto analista de prensa histórica murcia
 Analiza con rigor esta página de periódico histórico para 'Correlativas Murcianas'.
 
 CRITERIO DE FILTRADO OBLIGATORIO:
-1. Comprueba si esta página contiene INFORMACIÓN REAL sobre:
-   - Cofradías, procesiones, cultos, traslados o Semana Santa de Murcia.
-   - O bien festejos tradicionales y sucesos históricos de Murcia (Bando de la Huerta, primavera, etc.).
+1. Comprueba si esta página contiene INFORMACIÓN REAL sobre la temática buscada:
+   - Cofradías, procesiones, cultos, traslados, devoción o Semana Santa de Murcia.
+   - O bien festejos tradicionales y sucesos históricos murcianos (Bando de la Huerta, riadas, personajes ilustres, etc.).
 2. Si la página es únicamente de anuncios comerciales, política general o noticias sin relación con Murcia ni la temática, pon estrictamente "relevante": false.
 
 Si la página SÍ es relevante ("relevante": true):
 - Identifica el diario (ej. 'El Liberal', 'La Paz', 'Diario de Murcia', 'La Verdad', 'Línea', 'El Eco de Cartagena').
 - Determina la fecha en formato DD/MM/AAAA. Si solo ves el año, usa 01/01/AAAA.
-- Si se nombran varias cofradías, genera un bloque independiente para cada una. Si habla de Murcia en general, pon "General".
+- Si se nombran varias cofradías, genera un bloque independiente para cada una. Si habla de Murcia en general sin cofradía, pon "General".
 - Valoración (1 al 10): 9-10 (hitos excepcionales o tallas maestras), 7-8 (anécdotas locales sabrosas), 5-6 (reseña ordinaria), 1-4 (notas breves).
 
 Devuelve ESTRICTAMENTE este JSON:
@@ -80,6 +82,39 @@ Devuelve ESTRICTAMENTE este JSON:
   ]
 }
 """
+
+def generar_variantes_busqueda(termino):
+    t = termino.strip()
+    palabras = [p for p in t.split() if p.lower() not in STOP_WORDS]
+    
+    expresiones_fijas = [
+        "semana santa", "santa teresa", "santo sepulcro", "padre jesus",
+        "bando de la huerta", "bando huerta", "calle traperia", "fiestas de primavera",
+        "rio segura", "puente viejo", "cofradia de jesus", "virgen de la fuensanta",
+        "teatro romea"
+    ]
+    
+    frase_fija = None
+    for exp in expresiones_fijas:
+        if exp in t.lower():
+            frase_fija = exp
+            break
+            
+    variantes = []
+    if frase_fija:
+        resto = re.sub(re.escape(frase_fija), "", t, flags=re.I).strip()
+        palabras_resto = [p for p in resto.split() if p.lower() not in STOP_WORDS and p.lower() != "murcia"]
+        if palabras_resto:
+            variantes.append(f'"{frase_fija.title()}" AND {" AND ".join(palabras_resto)}')
+        variantes.append(f'"{frase_fija.title()}"')
+    else:
+        if len(palabras) > 1:
+            variantes.append(" AND ".join(palabras))
+            variantes.append(f"{palabras[0]} AND {palabras[1]}")
+        elif len(palabras) == 1:
+            variantes.append(f'"{palabras[0]}"')
+            
+    return list(dict.fromkeys(variantes))
 
 def analizar_con_cascada(contenido_bytes, mime_type):
     part_documento = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
@@ -132,25 +167,46 @@ def leer_archivos_existentes():
         print(f"Aviso leyendo columna A: {e}")
         return set()
 
-def leer_tarea_actual():
+def leer_cola_carrusel():
+    """
+    Lee toda la lista de términos y los ordena por turno:
+    Los que nunca se han buscado van primero, luego los más antiguos.
+    Garantiza una rotación circular infinita.
+    """
     res = sheets_svc.spreadsheets().values().get(
-        spreadsheetId=SHEET_ID, range=f"'{PESTANA_CONTROL}'!A2:C"
+        spreadsheetId=SHEET_ID, range=f"'{PESTANA_CONTROL}'!A2:D"
     ).execute()
     filas = res.get('values', [])
+    
+    cola = []
     for idx, fila in enumerate(filas):
-        termino = fila[0]
+        termino = fila[0].strip() if len(fila) > 0 and fila[0] else ""
+        if not termino:
+            continue
         pag = int(fila[1]) if len(fila) > 1 and str(fila[1]).isdigit() else 1
-        estado = fila[2] if len(fila) > 2 else "PENDIENTE"
-        if estado in ["EN PROCESO", "PENDIENTE"]:
-            return idx + 2, termino, pag
-    return None, None, None
+        ultima_fecha = fila[2].strip() if len(fila) > 2 else ""
+        estado = fila[3].strip().upper() if len(fila) > 3 else "ACTIVO"
+        
+        if estado != "PAUSADO":
+            cola.append({
+                "fila_num": idx + 2,
+                "termino": termino,
+                "pagina": pag,
+                "ultima_fecha": ultima_fecha
+            })
+            
+    # Ordenar por fecha de última ejecución (los vacíos primero, luego los más viejos)
+    cola.sort(key=lambda x: x["ultima_fecha"] if x["ultima_fecha"] else "0000-00-00 00:00")
+    return cola
 
-def actualizar_tarea(fila_num, nueva_pag, nuevo_estado):
+def actualizar_progreso_termino(fila_num, nueva_pag):
+    """Guarda en qué página se quedó el término y la fecha de hoy para pasar el turno al siguiente."""
+    fecha_ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
     rango = f"'{PESTANA_CONTROL}'!B{fila_num}:C{fila_num}"
     sheets_svc.spreadsheets().values().update(
         spreadsheetId=SHEET_ID, range=rango,
         valueInputOption="USER_ENTERED",
-        body={'values': [[nueva_pag, nuevo_estado]]}
+        body={'values': [[nueva_pag, fecha_ahora]]}
     ).execute()
 
 def calcular_nombre_archivo(fecha_str, extension, existentes):
@@ -170,69 +226,47 @@ def calcular_nombre_archivo(fecha_str, extension, existentes):
         orden += 1
     return f"{orden}-{base}"
 
-def preparar_termino_busqueda(termino):
-    """
-    Formatea la consulta para la Hemeroteca de Murcia usando operadores lógicos.
-    Evita buscar 'Semana Santa Murcia' como frase pegada imposible.
-    """
-    t = termino.strip()
-    if "semana santa" in t.lower():
-        # Busca la frase exacta "Semana Santa" y además exige que hable de Murcia
-        resto = re.sub(r'semana\s+santa', '', t, flags=re.I).strip()
-        if resto:
-            return f'"Semana Santa" AND {resto}'
-        return '"Semana Santa"'
-    
-    # Para otros términos (ej. Cofradía Jesús), une las palabras con AND
-    palabras = t.split()
-    if len(palabras) > 1:
-        return " AND ".join(palabras)
-    return f'"{t}"'
-
 def buscar_paginas_exactas_en_hemeroteca(termino, pagina):
     offset = (pagina - 1) * MAX_DESCARGAS_DIA
-    termino_query = preparar_termino_busqueda(termino)
-    url_busqueda = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(termino_query)}&lang=es&s={offset}"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"}
     
-    print(f"\n-> Consultando catálogo (Página {pagina}): {url_busqueda}")
-    try:
-        r = requests.get(url_busqueda, headers=headers, timeout=25)
-        html = r.text
-    except Exception:
-        html = ""
-
-    coincidencias = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', html)
+    variantes = generar_variantes_busqueda(termino)
     
-    resultados = []
-    ejemplares_procesados = set()
-
-    for doc_id, num_pag in coincidencias:
-        if doc_id not in ejemplares_procesados:
-            ejemplares_procesados.add(doc_id)
-            resultados.append({
-                "id": doc_id,
-                "pagina": num_pag,
-                "origen": "regional"
-            })
-
-    if not resultados:
-        url_municipal = f"https://www.archivodemurcia.es/p_pandora4/results.vm?q={requests.utils.quote(termino_query)}&lang=es&s={offset}"
+    for q in variantes:
+        url_busqueda = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(q)}&lang=es&s={offset}"
         try:
-            r_mun = requests.get(url_municipal, headers=headers, timeout=25)
+            r = requests.get(url_busqueda, headers=headers, timeout=20)
+            coincidencias = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', r.text)
+            if coincidencias:
+                print(f"   [COINCIDENCIA ENCONTRADA] Consulta: {q}")
+                resultados = []
+                ejemplares_procesados = set()
+                for doc_id, num_pag in coincidencias:
+                    if doc_id not in ejemplares_procesados:
+                        ejemplares_procesados.add(doc_id)
+                        resultados.append({"id": doc_id, "pagina": num_pag, "origen": "regional"})
+                return resultados
+        except Exception:
+            pass
+
+    for q in variantes:
+        url_municipal = f"https://www.archivodemurcia.es/p_pandora4/results.vm?q={requests.utils.quote(q)}&lang=es&s={offset}"
+        try:
+            r_mun = requests.get(url_municipal, headers=headers, timeout=20)
             coincidencias_mun = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', r_mun.text)
-            for doc_id, num_pag in coincidencias_mun:
-                if doc_id not in ejemplares_procesados:
-                    ejemplares_procesados.add(doc_id)
-                    resultados.append({
-                        "id": doc_id,
-                        "pagina": num_pag,
-                        "origen": "municipal"
-                    })
+            if coincidencias_mun:
+                print(f"   [COINCIDENCIA MUNICIPAL] Consulta: {q}")
+                resultados = []
+                ejemplares_procesados = set()
+                for doc_id, num_pag in coincidencias_mun:
+                    if doc_id not in ejemplares_procesados:
+                        ejemplares_procesados.add(doc_id)
+                        resultados.append({"id": doc_id, "pagina": num_pag, "origen": "municipal"})
+                return resultados
         except Exception:
             pass
             
-    return resultados
+    return []
 
 def descargar_pagina_exacta(doc_id, num_pag, origen="regional"):
     bases = [
@@ -269,26 +303,36 @@ def ejecutar_descargas_y_analisis():
     descargados_hoy = 0
     consultas_ia_realizadas = 0
 
-    while descargados_hoy < MAX_DESCARGAS_DIA and consultas_ia_realizadas < MAX_CONSULTAS_IA_DIA:
-        fila_idx, termino, pagina = leer_tarea_actual()
-        if not termino:
-            print("\n[INFO] No hay tareas pendientes en Control_Bot.")
+    cola = leer_cola_carrusel()
+    if not cola:
+        print("\n[INFO] No hay términos activos en Control_Bot.")
+        return
+
+    print(f"\n-> Términos en la cola del carrusel: {len(cola)}")
+
+    # Recorrer los términos por orden de turno
+    for tarea in cola:
+        if descargados_hoy >= MAX_DESCARGAS_DIA or consultas_ia_realizadas >= MAX_CONSULTAS_IA_DIA:
             break
 
-        print(f"\n[BUSCANDO] '{termino}' | Página: {pagina} (Guardados: {descargados_hoy}/{MAX_DESCARGAS_DIA} | Consultas IA: {consultas_ia_realizadas}/{MAX_CONSULTAS_IA_DIA})")
-        documentos = buscar_paginas_exactas_en_hemeroteca(termino, pagina)
+        termino = tarea["termino"]
+        pagina = tarea["pagina"]
+        fila_num = tarea["fila_num"]
 
+        print(f"\n==================================================")
+        print(f"TURNO DE HOY: '{termino}' | Página: {pagina}")
+        print(f"Llevamos {descargados_hoy}/{MAX_DESCARGAS_DIA} archivos guardados hoy")
+        print(f"==================================================")
+
+        documentos = buscar_paginas_exactas_en_hemeroteca(termino, pagina)
+        
         if not documentos:
-            print(f"-> No se encontraron coincidencias para '{termino}' en la página {pagina}.")
-            if pagina > 1:
-                print("Fin de resultados para esta búsqueda. Pasando a la siguiente...")
-                actualizar_tarea(fila_idx, pagina, "COMPLETADA")
-            else:
-                print("Aviso: No se obtuvieron resultados en la página inicial. Revisa el término.")
-                actualizar_tarea(fila_idx, pagina + 1, "EN PROCESO")
+            print(f"-> Sin resultados en la página {pagina}. Pasando el turno al siguiente término...")
+            # Si no hay resultados, avanza a la siguiente página o vuelve a la 1 para rotar
+            actualizar_progreso_termino(fila_num, pagina + 1)
             continue
 
-        print(f"-> Ejemplares con página interior localizados: {len(documentos)}")
+        print(f"-> Localizados {len(documentos)} ejemplares en este turno.")
 
         for doc in documentos:
             if descargados_hoy >= MAX_DESCARGAS_DIA or consultas_ia_realizadas >= MAX_CONSULTAS_IA_DIA:
@@ -309,16 +353,15 @@ def ejecutar_descargas_y_analisis():
                 datos_ia, cuota_agotada = analizar_con_cascada(contenido, mime_type)
 
                 if cuota_agotada:
-                    print("\n[PAUSA] Cuota diaria de la IA de Google alcanzada.")
-                    print("El bot continuará automáticamente en la siguiente ejecución programada.")
-                    actualizar_tarea(fila_idx, pagina, "EN PROCESO")
+                    print("\n[PAUSA DE SEGURIDAD] Límite de cuota diaria de IA alcanzado.")
+                    actualizar_progreso_termino(fila_num, pagina)
                     return
 
                 if not datos_ia:
                     continue
 
                 if not datos_ia.get("relevante", True):
-                    print(f"   -> [DESCARTADO POR IA] La página {num_pag} no trata sobre la temática. Saltando...")
+                    print(f"   -> [DESCARTADO POR IA] La página {num_pag} no es relevante para '{termino}'. Saltando...")
                     continue
 
                 fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
@@ -326,12 +369,12 @@ def ejecutar_descargas_y_analisis():
 
                 nombre_definitivo = calcular_nombre_archivo(fecha_doc, extension, archivos_existentes)
 
-                # Subida a Drive
-                print(f"   -> [CONTENIDO VERIFICADO] Subiendo a Drive: {nombre_definitivo}...")
+                # Subida a Google Drive personal
+                print(f"   -> [VERIFICADO] Subiendo a Drive personal: {nombre_definitivo}...")
                 resultado_drive = subir_a_drive_personal(contenido, nombre_definitivo, mime_type)
                 print(f"   -> ¡Guardado en Drive! (ID: {resultado_drive.get('id')})")
 
-                # Registro en Sheets
+                # Registro en Google Sheets
                 print("   -> Registrando en pestaña Hemeroteca...")
                 fecha_hoy = datetime.now().strftime("%d/%m/%Y")
                 filas_para_sheet = []
@@ -362,9 +405,10 @@ def ejecutar_descargas_y_analisis():
             except Exception as err:
                 print(f"   -> Error procesando documento {doc_id} pág {num_pag}: {err}")
 
-        actualizar_tarea(fila_idx, pagina + 1, "EN PROCESO")
+        # Guarda la página siguiente para la próxima vuelta y marca la fecha de hoy
+        actualizar_progreso_termino(fila_num, pagina + 1)
 
-    print(f"\n[FIN] Ciclo terminado ({descargados_hoy} archivos guardados | {consultas_ia_realizadas} páginas evaluadas).")
+    print(f"\n[FIN DE LA JORNADA] Total: {descargados_hoy} archivos guardados | {consultas_ia_realizadas} páginas evaluadas.")
 
 if __name__ == "__main__":
     ejecutar_descargas_y_analisis()
