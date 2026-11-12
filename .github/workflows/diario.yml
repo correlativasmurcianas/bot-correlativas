@@ -2,7 +2,7 @@ name: Archivo Diario Murcia
 
 on:
   schedule:
-    - cron: '0 4 * * *'
+    - cron: '23 3 * * *'  # Se ejecuta a las 04:23 AM (hora española peninsular)
   workflow_dispatch:
 
 jobs:
