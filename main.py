@@ -10,7 +10,7 @@ from googleapiclient.discovery import build
 from google import genai
 from google.genai import types
 
-# --- 1. CONFIGURACIÓN ---
+# --- 1. CONFIGURACIÓN E IDENTIFICADORES ---
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -25,16 +25,11 @@ DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] 
 
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
-MAX_DESCARGAS_TURNO = 5  # Objetivo realista diario
+MAX_DESCARGAS_TURNO = 5
+MAX_CONSULTAS_IA_TURNO = 8
 
 MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.6-flash"]
-
-# Palabras que confirman contenido cofrade/histórico real en el texto antes de gastar IA
-TERMINOS_RELEVANCIA = [
-    "cofrad", "procesi", "nazaren", "salzillo", "paso", "iglesia", 
-    "hermandad", "traslado", "penitente", "estante", "túnica", "bando", 
-    "huerta", "riada", "semana santa", "viernes santo", "colorao"
-]
+STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con"}
 
 # --- 2. CONEXIÓN GOOGLE ---
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
@@ -50,13 +45,21 @@ def get_ai_client():
 
 ai_client = get_ai_client()
 
+print("==================================================")
+print("     CORRELATIVAS MURCIANAS BOT - DOBLE MOTOR     ")
+print("==================================================")
+print(f"-> Conectado como: {creds.service_account_email}")
+print(f"-> Google Sheet: {SHEET_ID}")
+print(f"-> Carpeta Drive: {DRIVE_FOLDER_ID}")
+print("==================================================")
+
 PROMPT_ANALISTA_MURCIANO = """
 Actúa como archivero y veterano nazareno de Murcia para 'Correlativas Murcianas'.
-Analiza esta página histórica y extrae con rigor:
+Analiza con rigor este documento/periódico histórico y extrae:
 1. Cabecera del diario o fuente.
-2. Fecha exacta en formato DD/MM/AAAA.
-3. Desglose independiente por cada cofradía mencionada (o 'General').
-4. Resumen conciso, anécdota destacada y valoración (1 al 10).
+2. Fecha exacta en formato DD/MM/AAAA. Si solo aparece el año, usa 01/01/AAAA.
+3. Desglose independiente por cada cofradía de Murcia mencionada (Jesús, Sangre/Coloraos, Sepulcro, Servitas, Resucitado, etc.). Si habla de Murcia en general sin cofradía, pon "General".
+4. Resumen conciso, anécdota destacada y valoración histórica (1 al 10).
 
 Devuelve ESTRICTAMENTE este JSON:
 {
@@ -65,8 +68,8 @@ Devuelve ESTRICTAMENTE este JSON:
   "analisis": [
     {
       "cofradia": "Nombre de Cofradía o 'General'",
-      "resumen": "Resumen conciso",
-      "anecdota": "Dato llamativo o costumbrista",
+      "resumen": "Resumen conciso del contenido",
+      "anecdota": "Detalle o curiosidad histórica",
       "valoracion": 8
     }
   ]
@@ -125,7 +128,6 @@ def leer_archivos_existentes():
         return set()
 
 def leer_siguiente_termino():
-    """Toma ÚNICAMENTE el término que toca hoy por estricto orden de turno."""
     res = sheets_svc.spreadsheets().values().get(
         spreadsheetId=SHEET_ID, range=f"'{PESTANA_CONTROL}'!A2:D"
     ).execute()
@@ -141,7 +143,6 @@ def leer_siguiente_termino():
         if estado != "PAUSADO":
             cola.append({"fila": idx + 2, "termino": termino, "pagina": pag, "fecha": ult})
     
-    # El más antiguo (o vacío) tiene el turno hoy
     cola.sort(key=lambda x: x["fecha"] if x["fecha"] else "0000-00-00 00:00")
     return cola[0] if cola else None
 
@@ -169,59 +170,80 @@ def calcular_nombre(fecha_str, ext, existentes):
         orden += 1
     return f"{orden}-{base}"
 
-def buscar_paginas_relevantes(termino, pagina):
-    """Busca en Hemeroteca de Murcia y pre-filtra por texto antes de tocar la IA."""
+# ==============================================================================
+# MOTOR 1: PRENSA HISTÓRICA OFICIAL (BVPH / MCU)
+# ==============================================================================
+def buscar_motor_prensahistorica(termino, pagina):
+    print(f"-> [MOTOR 1] Consultando API de Prensa Histórica de Murcia...")
+    query = f"{termino} Murcia"
+    pos = (pagina - 1) * 10
+    url = f"https://prensahistorica.mcu.es/es/consulta/resultados_ocr.do?general_ocr=on&valor={requests.utils.quote(query)}&posicion={pos}&tipoResultados=PAG"
+    headers = {"User-Agent": "Mozilla/5.0"}
+    
+    documentos = []
+    try:
+        r = requests.get(url, headers=headers, timeout=(3, 7))
+        # Extrae los IDs de imágenes de páginas que contienen la palabra resaltada
+        ids_imagenes = re.findall(r'idImagen=([0-9]+)', r.text)
+        ids_unicos = list(dict.fromkeys(ids_imagenes))
+        
+        for img_id in ids_unicos[:5]:
+            url_img = f"https://prensahistorica.mcu.es/i18n/catalogo_imagenes/imagen_id.do?idImagen={img_id}&formato=jpg"
+            documentos.append({"url": url_img, "tipo": "mcu", "id": img_id})
+    except Exception as e:
+        print(f"   Aviso Motor 1: {e}")
+        
+    return documentos
+
+# ==============================================================================
+# MOTOR 2: HEMEROTECA REGIONAL Y MUNICIPAL (PANDORA CON VALIDACIÓN OCR)
+# ==============================================================================
+def buscar_motor_pandora_con_ocr(termino, pagina):
+    print(f"-> [MOTOR 2] Consultando Hemeroteca Regional con filtro OCR previo...")
     offset = (pagina - 1) * 10
     url = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(termino)}&lang=es&s={offset}"
     headers = {"User-Agent": "Mozilla/5.0"}
     
+    documentos = []
     try:
         r = requests.get(url, headers=headers, timeout=(3, 6))
-        html = r.text
-    except Exception:
-        return []
+        matches = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', r.text)
+        
+        palabras_clave = [p.lower() for p in termino.split() if p.lower() not in STOP_WORDS]
+        vistos = set()
 
-    # Extraer pares (id, pagina)
-    matches = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', html)
-    if not matches:
-        return []
+        for did, p in matches:
+            if did in vistos:
+                continue
+            vistos.add(did)
 
-    # Agrupar por ejemplar evitando la portada (página 1) si hay páginas interiores
-    pags_por_id = {}
-    for did, p in matches:
-        if did not in pags_por_id:
-            pags_por_id[did] = []
-        pags_por_id[did].append(p)
+            # Validación previa de texto OCR (en milisegundos, coste 0)
+            url_ocr = f"http://hemeroteca.regmurcia.com/text.raw?id={did}&page={p}"
+            try:
+                r_ocr = requests.get(url_ocr, headers=headers, timeout=(2, 4))
+                texto_ocr = r_ocr.text.lower()
+                
+                # Si el texto de la página contiene alguna de las palabras clave, se aprueba
+                if any(k in texto_ocr for k in palabras_clave):
+                    print(f"   [OCR APROBADO] Ejemplar {did} (Pág. {p}) contiene el término en su texto.")
+                    url_img = f"http://hemeroteca.regmurcia.com/medium.raw?id={did}&page={p}"
+                    documentos.append({"url": url_img, "tipo": "pandora", "id": f"{did}_p{p}"})
+                else:
+                    print(f"   [OCR DESCARTADO] Ejemplar {did} (Pág. {p}) no contiene '{termino}' en su texto.")
+            except Exception:
+                continue
+    except Exception as e:
+        print(f"   Aviso Motor 2: {e}")
 
-    candidatos = []
-    for did, pags in pags_por_id.items():
-        interiores = [p for p in pags if p != "1"]
-        p_final = interiores[0] if interiores else pags[0]
-        candidatos.append({"id": did, "pagina": p_final})
+    return documentos
 
-    return candidatos
-
-def descargar_facsimil(doc_id, num_pag):
-    bases = ["https://archivo.murcia.es/fondos", "http://hemeroteca.regmurcia.com"]
-    headers = {"User-Agent": "Mozilla/5.0", "Accept": "image/*"}
-    for b in bases:
-        url = f"{b}/medium.raw?id={doc_id}&page={num_pag}"
-        try:
-            r = requests.get(url, headers=headers, timeout=(3, 6))
-            if r.status_code == 200 and len(r.content) > 3000:
-                if r.content.startswith(b"\xff\xd8\xff"):
-                    return r.content, "jpg", "image/jpeg"
-                elif r.content.startswith(b"%PDF"):
-                    return r.content, "pdf", "application/pdf"
-        except Exception:
-            continue
-    return None, None, None
-
+# ==============================================================================
+# FLUJO PRINCIPAL
+# ==============================================================================
 def main():
     inicio = time.time()
     existentes = leer_archivos_existentes()
     
-    # 1. Turno de HOY (un solo término de los 67)
     tarea = leer_siguiente_termino()
     if not tarea:
         print("[INFO] No hay términos activos en Control_Bot.")
@@ -232,26 +254,38 @@ def main():
     fila = tarea["fila"]
 
     print("==================================================")
-    print(f"TURNO DE HOY: '{termino}' | Página: {pagina}")
+    print(f"TURNO DE HOY: '{termino}' | Bloque: {pagina}")
     print("==================================================")
 
-    documentos = buscar_paginas_relevantes(termino, pagina)
-    print(f"-> Localizados {len(documentos)} ejemplares en catálogo.")
+    # 1. Probar primero el Motor 1 (Prensa Histórica Oficial)
+    documentos = buscar_motor_prensahistorica(termino, pagina)
+    
+    # 2. Si no hay resultados, activar el Motor 2 (Hemeroteca Regional con OCR)
+    if not documentos:
+        documentos = buscar_motor_pandora_con_ocr(termino, pagina)
 
+    print(f"-> Total de documentos auténticos listos para procesar: {len(documentos)}")
     guardados = 0
 
     for doc in documentos:
-        # Freno estricto de tiempo total (máximo 60 segundos por día)
         if (time.time() - inicio) > 60 or guardados >= MAX_DESCARGAS_TURNO:
             break
 
+        doc_url = doc["url"]
         doc_id = doc["id"]
-        p = doc["pagina"]
-        print(f"\nDescargando ejemplar {doc_id} (Pág. {p})...")
-        contenido, ext, mime = descargar_facsimil(doc_id, p)
-        if not contenido:
+
+        print(f"\nDescargando facsímil verificado: {doc_url}")
+        try:
+            r = requests.get(doc_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=(3, 8))
+            if r.status_code != 200 or len(r.content) < 3000:
+                continue
+            contenido = r.content
+            ext = "jpg"
+            mime = "image/jpeg"
+        except Exception:
             continue
 
+        # Análisis con IA (solo llega contenido verificado)
         datos_ia, cuota = analizar_con_ia(contenido, mime)
         if cuota:
             print("[AVISO] Cuota diaria de IA alcanzada. Guardando turno.")
@@ -260,10 +294,10 @@ def main():
             continue
 
         fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
-        periodico = datos_ia.get("periodico", "Prensa de Murcia")
+        periodico = datos_ia.get("periodico", "Prensa Histórica de Murcia")
         nombre_def = calcular_nombre(fecha_doc, ext, existentes)
 
-        print(f"   -> [SUBIENDO] Guardando {nombre_def}...")
+        print(f"   -> [GUARDANDO] Subiendo a Drive personal: {nombre_def}...")
         subir_a_drive(contenido, nombre_def, mime)
 
         # Inserción en Sheets
@@ -284,15 +318,14 @@ def main():
 
         existentes.add(nombre_def)
         guardados += 1
-        print(f"   -> [ÉXITO {guardados}/{MAX_DESCARGAS_TURNO}] Registrado en Sheet y Drive: {nombre_def}")
+        print(f"   -> [ÉXITO {guardados}/{MAX_DESCARGAS_TURNO}] Guardado en Sheet y Drive: {nombre_def}")
 
-    # Pasa el turno al siguiente término y anota la fecha de hoy
     actualizar_termino(fila, pagina + 1)
     duracion = int(time.time() - inicio)
     print(f"\n==================================================")
-    print(f"[FIN] Tarea completada en {duracion} segundos.")
+    print(f"[FIN] Turno finalizado en {duracion} segundos.")
     print(f"Archivos guardados hoy: {guardados}")
-    print(f"Mañana le tocará al siguiente término de la lista.")
+    print("Mañana le tocará al siguiente término de la lista.")
     print("==================================================")
 
 if __name__ == "__main__":
