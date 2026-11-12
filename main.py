@@ -23,7 +23,7 @@ DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] 
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
 MAX_DESCARGAS_DIA = 10
-MAX_CONSULTAS_IA_DIA = 15  # Límite de seguridad para no agotar la cuota de 20 de Google
+MAX_CONSULTAS_IA_DIA = 15
 
 MODELOS_GEMINI = [
     "gemini-3.8-flash",
@@ -42,7 +42,7 @@ sheets_svc = build('sheets', 'v4', credentials=creds)
 ai_client = genai.Client(api_key=GEMINI_KEY)
 
 print("==================================================")
-print("     CORRELATIVAS MURCIANAS BOT - MOTOR BLINDADO  ")
+print("     CORRELATIVAS MURCIANAS BOT - MOTOR EXACTO    ")
 print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
@@ -97,7 +97,7 @@ def analizar_con_cascada(contenido_bytes, mime_type):
             err_str = str(e)
             if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
                 print(f"   [CUOTA AGOTADA] El modelo {modelo} ha llegado al límite diario de Google.")
-                return None, True  # Marca de cuota agotada
+                return None, True
             print(f"   Aviso con {modelo}: {e}. Probando siguiente modelo...")
             time.sleep(2)
             
@@ -170,27 +170,44 @@ def calcular_nombre_archivo(fecha_str, extension, existentes):
         orden += 1
     return f"{orden}-{base}"
 
+def preparar_termino_busqueda(termino):
+    """
+    Formatea la consulta para la Hemeroteca de Murcia usando operadores lógicos.
+    Evita buscar 'Semana Santa Murcia' como frase pegada imposible.
+    """
+    t = termino.strip()
+    if "semana santa" in t.lower():
+        # Busca la frase exacta "Semana Santa" y además exige que hable de Murcia
+        resto = re.sub(r'semana\s+santa', '', t, flags=re.I).strip()
+        if resto:
+            return f'"Semana Santa" AND {resto}'
+        return '"Semana Santa"'
+    
+    # Para otros términos (ej. Cofradía Jesús), une las palabras con AND
+    palabras = t.split()
+    if len(palabras) > 1:
+        return " AND ".join(palabras)
+    return f'"{t}"'
+
 def buscar_paginas_exactas_en_hemeroteca(termino, pagina):
     offset = (pagina - 1) * MAX_DESCARGAS_DIA
-    termino_exacto = f'"{termino.strip()}"'
-    url_busqueda = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(termino_exacto)}&lang=es&s={offset}"
+    termino_query = preparar_termino_busqueda(termino)
+    url_busqueda = f"http://hemeroteca.regmurcia.com/results.vm?q={requests.utils.quote(termino_query)}&lang=es&s={offset}"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"}
     
-    print(f"\n-> Consultando catálogo (Bloque {pagina}): {url_busqueda}")
+    print(f"\n-> Consultando catálogo (Página {pagina}): {url_busqueda}")
     try:
         r = requests.get(url_busqueda, headers=headers, timeout=25)
         html = r.text
     except Exception:
         html = ""
 
-    # Extraer enlaces a resultados evitando la paginación interna infinita
     coincidencias = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', html)
     
     resultados = []
     ejemplares_procesados = set()
 
     for doc_id, num_pag in coincidencias:
-        # Límite de seguridad: máximo 2 páginas por cada ejemplar para no recorrer 50 páginas del mismo tomo
         if doc_id not in ejemplares_procesados:
             ejemplares_procesados.add(doc_id)
             resultados.append({
@@ -200,7 +217,7 @@ def buscar_paginas_exactas_en_hemeroteca(termino, pagina):
             })
 
     if not resultados:
-        url_municipal = f"https://www.archivodemurcia.es/p_pandora4/results.vm?q={requests.utils.quote(termino_exacto)}&lang=es&s={offset}"
+        url_municipal = f"https://www.archivodemurcia.es/p_pandora4/results.vm?q={requests.utils.quote(termino_query)}&lang=es&s={offset}"
         try:
             r_mun = requests.get(url_municipal, headers=headers, timeout=25)
             coincidencias_mun = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', r_mun.text)
@@ -255,16 +272,23 @@ def ejecutar_descargas_y_analisis():
     while descargados_hoy < MAX_DESCARGAS_DIA and consultas_ia_realizadas < MAX_CONSULTAS_IA_DIA:
         fila_idx, termino, pagina = leer_tarea_actual()
         if not termino:
-            print("\n[INFO] Todas las tareas de Control_Bot están completadas.")
+            print("\n[INFO] No hay tareas pendientes en Control_Bot.")
             break
 
-        print(f"\n[BUSCANDO] '{termino}' | Bloque: {pagina} (Descargados: {descargados_hoy}/{MAX_DESCARGAS_DIA} | Consultas IA: {consultas_ia_realizadas}/{MAX_CONSULTAS_IA_DIA})")
+        print(f"\n[BUSCANDO] '{termino}' | Página: {pagina} (Guardados: {descargados_hoy}/{MAX_DESCARGAS_DIA} | Consultas IA: {consultas_ia_realizadas}/{MAX_CONSULTAS_IA_DIA})")
         documentos = buscar_paginas_exactas_en_hemeroteca(termino, pagina)
 
         if not documentos:
-            print(f"-> Fin de resultados para '{termino}'. Pasando a la siguiente búsqueda...")
-            actualizar_tarea(fila_idx, pagina, "COMPLETADA")
+            print(f"-> No se encontraron coincidencias para '{termino}' en la página {pagina}.")
+            if pagina > 1:
+                print("Fin de resultados para esta búsqueda. Pasando a la siguiente...")
+                actualizar_tarea(fila_idx, pagina, "COMPLETADA")
+            else:
+                print("Aviso: No se obtuvieron resultados en la página inicial. Revisa el término.")
+                actualizar_tarea(fila_idx, pagina + 1, "EN PROCESO")
             continue
+
+        print(f"-> Ejemplares con página interior localizados: {len(documentos)}")
 
         for doc in documentos:
             if descargados_hoy >= MAX_DESCARGAS_DIA or consultas_ia_realizadas >= MAX_CONSULTAS_IA_DIA:
@@ -281,23 +305,20 @@ def ejecutar_descargas_y_analisis():
                 continue
 
             try:
-                # Control de cuota y llamada a IA
                 consultas_ia_realizadas += 1
                 datos_ia, cuota_agotada = analizar_con_cascada(contenido, mime_type)
 
-                # FRENO DE EMERGENCIA SI GOOGLE AGOTA LA CUOTA DEL DÍA
                 if cuota_agotada:
-                    print("\n[PAUSA DE SEGURIDAD] Cuota gratuita diaria de Google alcanzada.")
-                    print("El bot se detiene limpiamente. Continuará mañana sin gastar minutos.")
+                    print("\n[PAUSA] Cuota diaria de la IA de Google alcanzada.")
+                    print("El bot continuará automáticamente en la siguiente ejecución programada.")
                     actualizar_tarea(fila_idx, pagina, "EN PROCESO")
                     return
 
                 if not datos_ia:
                     continue
 
-                # FILTRO DE RELEVANCIA
                 if not datos_ia.get("relevante", True):
-                    print(f"   -> [DESCARTADO POR IA] La página {num_pag} no trata sobre '{termino}'. Saltando...")
+                    print(f"   -> [DESCARTADO POR IA] La página {num_pag} no trata sobre la temática. Saltando...")
                     continue
 
                 fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
@@ -305,12 +326,12 @@ def ejecutar_descargas_y_analisis():
 
                 nombre_definitivo = calcular_nombre_archivo(fecha_doc, extension, archivos_existentes)
 
-                # Subida a Google Drive
+                # Subida a Drive
                 print(f"   -> [CONTENIDO VERIFICADO] Subiendo a Drive: {nombre_definitivo}...")
                 resultado_drive = subir_a_drive_personal(contenido, nombre_definitivo, mime_type)
                 print(f"   -> ¡Guardado en Drive! (ID: {resultado_drive.get('id')})")
 
-                # Registro en Google Sheets
+                # Registro en Sheets
                 print("   -> Registrando en pestaña Hemeroteca...")
                 fecha_hoy = datetime.now().strftime("%d/%m/%Y")
                 filas_para_sheet = []
@@ -343,7 +364,7 @@ def ejecutar_descargas_y_analisis():
 
         actualizar_tarea(fila_idx, pagina + 1, "EN PROCESO")
 
-    print(f"\n[FIN] Jornada finalizada ({descargados_hoy} archivos guardados | {consultas_ia_realizadas} páginas evaluadas).")
+    print(f"\n[FIN] Ciclo terminado ({descargados_hoy} archivos guardados | {consultas_ia_realizadas} páginas evaluadas).")
 
 if __name__ == "__main__":
     ejecutar_descargas_y_analisis()
