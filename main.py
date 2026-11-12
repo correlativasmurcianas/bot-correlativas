@@ -10,7 +10,7 @@ from googleapiclient.discovery import build
 from google import genai
 from google.genai import types
 
-# --- 1. CONFIGURACIÓN E IDENTIFICADORES ---
+# --- 1. CONFIGURACIÓN ---
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -46,7 +46,7 @@ def get_ai_client():
 ai_client = get_ai_client()
 
 print("==================================================")
-print("     CORRELATIVAS MURCIANAS BOT - MOTOR PANDORA   ")
+print("     CORRELATIVAS MURCIANAS BOT - MOTOR DEFINITIVO")
 print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
@@ -58,7 +58,7 @@ Actúa como archivero y veterano nazareno de Murcia para 'Correlativas Murcianas
 Analiza con rigor esta página de periódico histórico y extrae:
 1. Cabecera del diario o fuente (ej. 'El Liberal', 'La Paz', 'Diario de Murcia', 'La Verdad', 'Línea', etc.).
 2. Fecha exacta en formato DD/MM/AAAA. Si solo aparece el año, usa 01/01/AAAA.
-3. Desglose independiente por cada cofradía de Murcia mencionada. Si habla de Murcia en general sin cofradía, pon "General".
+3. Desglose independiente por cada cofradía de Murcia mencionada (Jesús, Sangre/Coloraos, Santo Sepulcro, Servitas, etc.). Si habla de Murcia en general sin cofradía, pon "General".
 4. Resumen conciso, anécdota destacada y valoración histórica (1 al 10).
 
 Devuelve ESTRICTAMENTE este JSON:
@@ -68,8 +68,8 @@ Devuelve ESTRICTAMENTE este JSON:
   "analisis": [
     {
       "cofradia": "Nombre de Cofradía o 'General'",
-      "resumen": "Resumen conciso",
-      "anecdota": "Curiosidad histórica",
+      "resumen": "Resumen conciso del contenido",
+      "anecdota": "Curiosidad histórica o detalle costumbrista",
       "valoracion": 8
     }
   ]
@@ -127,7 +127,7 @@ def leer_archivos_existentes():
     except Exception:
         return set()
 
-def leer_siguiente_termino():
+def leer_cola_carrusel():
     res = sheets_svc.spreadsheets().values().get(
         spreadsheetId=SHEET_ID, range=f"'{PESTANA_CONTROL}'!A2:D"
     ).execute()
@@ -143,8 +143,9 @@ def leer_siguiente_termino():
         if estado != "PAUSADO":
             cola.append({"fila": idx + 2, "termino": termino, "pagina": pag, "fecha": ult})
     
+    # Ordenar por fecha de última ejecución (los vacíos primero, luego los más antiguos)
     cola.sort(key=lambda x: x["fecha"] if x["fecha"] else "0000-00-00 00:00")
-    return cola[0] if cola else None
+    return cola
 
 def actualizar_termino(fila, pag):
     ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -170,19 +171,15 @@ def calcular_nombre(fecha_str, ext, existentes):
         orden += 1
     return f"{orden}-{base}"
 
-# ==============================================================================
-# BÚSQUEDA REAL EN PANDORA (ARCHIVO MUNICIPAL Y REGIONAL)
-# ==============================================================================
-def buscar_paginas_reales_pandora(termino, pagina):
-    """
-    Usa los parámetros nativos de Pandora:
-    w = palabra clave
-    f = text (busca en el OCR)
-    g = pages (devuelve páginas sueltas, no ejemplares completos)
-    view = hemeroteca
-    """
+def buscar_paginas_reales(termino, pagina):
     offset = (pagina - 1) * 10
     headers = {"User-Agent": "Mozilla/5.0"}
+    
+    # Probar con el término limpio y con sus variantes
+    palabras = [p for p in termino.split() if p.lower() not in STOP_WORDS]
+    variantes = [termino]
+    if len(palabras) > 1:
+        variantes.append(" ".join(palabras))
     
     bases = [
         "https://www.archivodemurcia.es/p_pandora4",
@@ -191,34 +188,26 @@ def buscar_paginas_reales_pandora(termino, pagina):
     
     resultados = []
     
-    for base in bases:
-        url = f"{base}/results.vm?w={requests.utils.quote(termino)}&f=text&g=pages&view=hemeroteca&l=10&s={offset}&lang=es"
-        print(f"-> Conectando a {base} con consulta nativa: {termino}")
-        try:
-            r = requests.get(url, headers=headers, timeout=(3, 8))
-            html = r.text
-            
-            # Extraer enlaces a las páginas de resultados encontradas
-            matches = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', html)
-            
-            # Filtro de seguridad: excluir los IDs fijos de muestra que no sean parte del resultado
-            vistos = set()
-            for did, p in matches:
-                # 0000183365 y 0000183307 son los destacados fijos del pie de página
-                if did in ["0000183365", "0000183307"]:
-                    continue
-                clave = f"{did}_{p}"
-                if clave not in vistos:
-                    vistos.add(clave)
-                    resultados.append({"id": did, "pagina": p, "base": base})
-            
-            if resultados:
-                print(f"   [ÉXITO] Se han localizado {len(resultados)} páginas auténticas con coincidencias.")
-                break
-        except Exception as e:
-            print(f"   Aviso en {base}: {e}")
-
-    return resultados
+    for q in variantes:
+        for base in bases:
+            url = f"{base}/results.vm?w={requests.utils.quote(q)}&f=text&g=pages&view=hemeroteca&l=10&s={offset}&lang=es"
+            try:
+                r = requests.get(url, headers=headers, timeout=(3, 6))
+                matches = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', r.text)
+                
+                vistos = set()
+                for did, p in matches:
+                    clave = f"{did}_{p}"
+                    if clave not in vistos:
+                        vistos.add(clave)
+                        resultados.append({"id": did, "pagina": p, "base": base})
+                
+                if resultados:
+                    return resultados
+            except Exception:
+                continue
+                
+    return []
 
 def descargar_facsimil(base, doc_id, num_pag):
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "image/*"}
@@ -238,77 +227,93 @@ def main():
     inicio = time.time()
     existentes = leer_archivos_existentes()
     
-    tarea = leer_siguiente_termino()
-    if not tarea:
+    cola = leer_cola_carrusel()
+    if not cola:
         print("[INFO] No hay términos activos en Control_Bot.")
         return
 
-    termino = tarea["termino"]
-    pagina = tarea["pagina"]
-    fila = tarea["fila"]
-
     print("==================================================")
-    print(f"TURNO DE HOY: '{termino}' | Bloque catálogo: {pagina}")
+    print(f"CARRUSEL ACTIVO: {len(cola)} términos en lista")
     print("==================================================")
 
-    documentos = buscar_paginas_reales_pandora(termino, pagina)
-    print(f"-> Documentos auténticos listos: {len(documentos)}")
-    
     guardados = 0
+    consultas = 0
 
-    for doc in documentos:
-        if (time.time() - inicio) > 60 or guardados >= MAX_DESCARGAS_TURNO:
+    # RECORRE LA LISTA HASTA ENCONTRAR RESULTADOS REALES (NO SE RINDE SI UNO DA CERO)
+    for tarea in cola:
+        if guardados >= MAX_DESCARGAS_TURNO or (time.time() - inicio) > 90:
             break
 
-        doc_id = doc["id"]
-        p = doc["pagina"]
-        base = doc["base"]
+        termino = tarea["termino"]
+        pagina = tarea["pagina"]
+        fila = tarea["fila"]
 
-        print(f"\nDescargando página real del periódico: {doc_id} (Pág. {p})...")
-        contenido, ext, mime = descargar_facsimil(base, doc_id, p)
-        if not contenido:
+        print(f"\n[PROBANDO TURNO] '{termino}' | Página: {pagina}")
+        documentos = buscar_paginas_reales(termino, pagina)
+        
+        # Si este término no existe en el archivo, avanza y salta al siguiente de inmediato
+        if not documentos:
+            print(f"-> Sin resultados históricos para '{termino}'. Pasando al siguiente término de la lista...")
+            actualizar_termino(fila, pagina + 1)
             continue
 
-        datos_ia, cuota = analizar_con_ia(contenido, mime)
-        if cuota:
-            print("[AVISO] Cuota diaria de IA alcanzada. Guardando turno.")
-            break
-        if not datos_ia:
-            continue
+        print(f"-> [ÉXITO] Localizados {len(documentos)} documentos para '{termino}'. Procesando...")
 
-        fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
-        periodico = datos_ia.get("periodico", "Archivo Municipal de Murcia")
-        nombre_def = calcular_nombre(fecha_doc, ext, existentes)
+        for doc in documentos:
+            if guardados >= MAX_DESCARGAS_TURNO or consultas >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > 90:
+                break
 
-        print(f"   -> [GUARDANDO] Subiendo a Drive personal: {nombre_def}...")
-        subir_a_drive(contenido, nombre_def, mime)
+            doc_id = doc["id"]
+            p = doc["pagina"]
+            base = doc["base"]
 
-        # Inserción en Sheets
-        fecha_hoy = datetime.now().strftime("%d/%m/%Y")
-        filas = []
-        for it in datos_ia.get("analisis", []):
-            filas.append([
-                nombre_def, fecha_doc, periodico,
-                it.get("cofradia", "General"), it.get("resumen", ""),
-                it.get("anecdota", ""), int(it.get("valoracion", 5)),
-                "SIN USAR", f"BOT ({fecha_hoy})"
-            ])
+            print(f"\nDescargando página {p} del documento {doc_id}...")
+            contenido, ext, mime = descargar_facsimil(base, doc_id, p)
+            if not contenido:
+                continue
 
-        sheets_svc.spreadsheets().values().append(
-            spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A:I",
-            valueInputOption="USER_ENTERED", body={'values': filas}
-        ).execute()
+            consultas += 1
+            datos_ia, cuota = analizar_con_ia(contenido, mime)
+            if cuota:
+                print("[AVISO] Cuota diaria de IA alcanzada.")
+                actualizar_termino(fila, pagina)
+                return
+            if not datos_ia:
+                continue
 
-        existentes.add(nombre_def)
-        guardados += 1
-        print(f"   -> [ÉXITO {guardados}/{MAX_DESCARGAS_TURNO}] Guardado en Sheet y Drive: {nombre_def}")
+            fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
+            periodico = datos_ia.get("periodico", "Archivo Municipal de Murcia")
+            nombre_def = calcular_nombre(fecha_doc, ext, existentes)
 
-    actualizar_termino(fila, pagina + 1)
+            print(f"   -> Subiendo a Drive personal: {nombre_def}...")
+            subir_a_drive(contenido, nombre_def, mime)
+
+            # Inserción en Sheets
+            fecha_hoy = datetime.now().strftime("%d/%m/%Y")
+            filas = []
+            for it in datos_ia.get("analisis", []):
+                filas.append([
+                    nombre_def, fecha_doc, periodico,
+                    it.get("cofradia", "General"), it.get("resumen", ""),
+                    it.get("anecdota", ""), int(it.get("valoracion", 5)),
+                    "SIN USAR", f"BOT ({fecha_hoy})"
+                ])
+
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A:I",
+                valueInputOption="USER_ENTERED", body={'values': filas}
+            ).execute()
+
+            existentes.add(nombre_def)
+            guardados += 1
+            print(f"   -> [GUARDADO {guardados}/{MAX_DESCARGAS_TURNO}] Registrado en Sheet y Drive: {nombre_def}")
+
+        actualizar_termino(fila, pagina + 1)
+
     duracion = int(time.time() - inicio)
     print(f"\n==================================================")
-    print(f"[FIN] Turno finalizado en {duracion} segundos.")
-    print(f"Archivos guardados hoy: {guardados}")
-    print("Mañana le tocará al siguiente término de la lista.")
+    print(f"[FIN] Turno completado en {duracion} segundos.")
+    print(f"Archivos reales guardados hoy: {guardados}")
     print("==================================================")
 
 if __name__ == "__main__":
