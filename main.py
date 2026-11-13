@@ -1,5 +1,7 @@
 import os
 import re
+import io
+import sys
 import html
 import json
 import time
@@ -7,11 +9,15 @@ import base64
 import requests
 from urllib.parse import urlparse, parse_qs, urljoin, quote
 from datetime import datetime
+from PIL import Image
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from google import genai
 from google.genai import types
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)
 
 # --- 1. CONFIGURACIÓN E IDENTIFICADORES ---
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
@@ -19,6 +25,10 @@ RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
+
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 indice_clave = 0
@@ -29,13 +39,13 @@ DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] 
 
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
-MAX_DESCARGAS_TURNO = 3
-MAX_CONSULTAS_IA_TURNO = 10
+MAX_DESCARGAS_TURNO = 2
+MAX_CONSULTAS_IA_TURNO = 8
+MAX_SEGUNDOS_TURNO = 150
 
-MODELOS_GEMINI = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
+MODELOS_GEMINI = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
 
-# Corrección automática de tildes/erratas habituales en la lista de Control_Bot
 ACENTOS_HISTORICOS = {
     "caida": "caída",
     "sabado": "sábado",
@@ -56,11 +66,9 @@ ACENTOS_HISTORICOS = {
     "anton": "antón",
     "andres": "andrés",
     "agustin": "agustín",
-    "san esteban": "san esteban",
     "tranvia": "tranvía",
 }
 
-# --- TESAURO DE EQUIVALENCIAS Y VOCABULARIO HISTÓRICO MURCIANO ---
 TESAURO_MURCIANO = {
     "cabo de andas": ["cabo de varas", "mayordomo de paso", "estantes"],
     "capataz": ["cabo de varas", "mayordomo de paso"],
@@ -122,25 +130,33 @@ def get_ai_client():
 
 ai_client = get_ai_client()
 
+ias_activas = ["Gemini Flash"]
+if GITHUB_TOKEN:
+    ias_activas.append("GitHub Models (GPT-4o / GPT-4o-mini)")
+if GROQ_API_KEY:
+    ias_activas.append("Groq (Llama 4 Scout Vision + Llama 3.3 70B)")
+if OPENROUTER_API_KEY:
+    ias_activas.append("OpenRouter Free")
+
 print("==================================================")
-print("     CORRELATIVAS MURCIANAS - BUSCADOR DE PRECISIÓN")
+print("  CORRELATIVAS MURCIANAS - SISTEMA MULTI-AGENTE")
 print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
-print(f"-> Carpeta Drive: {DRIVE_FOLDER_ID}")
+print(f"-> Comité IA activo: {' | '.join(ias_activas)}")
 print("==================================================")
 
 PROMPT_ANALISTA_MURCIANO = """
 Actúa como archivero experto e historiador de la Semana Santa y tradiciones de Murcia para 'Correlativas Murcianas'.
 
-Término que estábamos buscando: "{termino}"
+Término buscado: "{termino}"
 Pista del catálogo del archivo (si aparece): "{pista_archivo}"
 
 REGLA ESTRICTA DE FILTRADO (MUY IMPORTANTE):
-1. Evalúa primero si esta página contiene REALMENTE información relevante sobre Semana Santa, cofradías, procesiones, imaginería religiosa (Salzillo, Bussi, Roque López, González Moreno, etc.) o tradiciones históricas de Murcia relacionadas con el término buscado.
-2. Si el documento NO tiene relación con Semana Santa / historia cofrade / tradiciones de Murcia (por ejemplo: anuncios comerciales, sucesos comunes, política sin relación, esquelas genéricas o texto completamente ilegible), debes poner OBLIGATORIAMENTE:
+1. Evalúa primero si esta página contiene REALMENTE información sobre Semana Santa, cofradías, procesiones, imaginería religiosa (Salzillo, Bussi, Roque López, González Moreno, etc.) o tradiciones históricas de Murcia relacionadas con el término.
+2. Si NO trata sobre Semana Santa / historia cofrade / tradiciones de Murcia (por ejemplo: anuncios comerciales, sucesos comunes, política sin relación, actas ajenas o texto completamente ilegible), responde OBLIGATORIAMENTE:
    "es_relevante": false
-   y explicar brevemente en "motivo_descarte" qué contiene realmente la página.
+   y explica en "motivo_descarte" qué contiene realmente la página.
 3. Si SÍ es relevante y legible, pon "es_relevante": true, extrae la cabecera real (ej. 'Línea', 'La Verdad', 'El Liberal', 'La Paz', 'Diario de Murcia', 'Hoja del Lunes') y la fecha exacta DD/MM/AAAA (apoyándote en la imagen y en la pista del catálogo si la página interior no lleva fecha impresa).
 
 Devuelve ESTRICTAMENTE este JSON:
@@ -161,12 +177,22 @@ Devuelve ESTRICTAMENTE este JSON:
 """
 
 
+def _extraer_json_texto(texto: str):
+    texto = (texto or "").strip()
+    try:
+        data = json.loads(texto)
+    except Exception:
+        m = re.search(r"\{[\s\S]*\}", texto)
+        if not m:
+            return None
+        data = json.loads(m.group())
+    if isinstance(data, list) and data:
+        data = data[0]
+    return data if isinstance(data, dict) else None
+
+
 def normalizar_acentos_consulta(texto: str) -> str:
-    palabras = []
-    for p in texto.strip().split():
-        p_low = p.lower()
-        palabras.append(ACENTOS_HISTORICOS.get(p_low, p))
-    return " ".join(palabras)
+    return " ".join(ACENTOS_HISTORICOS.get(p.lower(), p) for p in texto.strip().split())
 
 
 def tiene_contexto_nazareno(texto: str) -> bool:
@@ -176,13 +202,42 @@ def tiene_contexto_nazareno(texto: str) -> bool:
     return any(p in t for p in CONTEXTO_NAZARENO)
 
 
+# --- AGENTE 1: LEXICÓGRAFO HISTORIADOR (Groq / GitHub Models texto gratis) ---
+def agente_lexicografo_ia(termino: str):
+    prompt = (
+        f"Eres historiador de prensa murciana (1850-1980) y Semana Santa de Murcia. "
+        f"Para buscar '{termino}' en una hemeroteca antigua con buscador literal, dame 3 frases cortas "
+        f"(2 o 3 palabras cada una, con tildes correctas en español) que aparecieran realmente en crónicas "
+        f"de cofradías de Murcia. Devuelve SOLO un JSON: {{\"consultas\": [\"frase 1\", \"frase 2\", \"frase 3\"]}}"
+    )
+    proveedores = []
+    if GROQ_API_KEY:
+        proveedores.append(("Groq Lexicógrafo", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "llama-3.3-70b-versatile"))
+    if GITHUB_TOKEN:
+        proveedores.append(("GitHub GPT-4o-mini Lexicógrafo", "https://models.github.ai/inference/chat/completions", GITHUB_TOKEN, "openai/gpt-4o-mini"))
+
+    for nombre, url, token, modelo in proveedores:
+        try:
+            r = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json={"model": modelo, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2},
+                timeout=10,
+            )
+            if r.status_code == 200:
+                txt = r.json()["choices"][0]["message"]["content"]
+                data = _extraer_json_texto(txt)
+                if data and isinstance(data.get("consultas"), list):
+                    limpias = [str(c).strip() for c in data["consultas"] if str(c).strip()]
+                    if limpias:
+                        print(f"   [AGENTE LEXICÓGRAFO - {nombre}] Sugerencias históricas: {limpias}")
+                        return limpias[:3]
+        except Exception:
+            continue
+    return []
+
+
 def construir_consultas_pandora(termino: str):
-    """
-    Construye consultas de alta precisión para Pandora:
-      1. Frases exactas entre comillas ("...") con acentos corregidos y original
-      2. Combinaciones AND sin stop-words (de/la/el) para evitar falsos positivos
-      3. Equivalencias del tesauro murciano
-    """
     t_orig = termino.strip()
     t_norm = normalizar_acentos_consulta(t_orig)
     t_low = t_orig.lower()
@@ -192,11 +247,18 @@ def construir_consultas_pandora(termino: str):
     if t_norm_low != t_low:
         bases_texto.append(t_orig)
 
+    en_tesauro = False
     for clave, sinonimos in TESAURO_MURCIANO.items():
         if clave in t_low or clave in t_norm_low:
+            en_tesauro = True
             for s in sinonimos:
                 if s.lower() not in [b.lower() for b in bases_texto]:
                     bases_texto.append(s)
+
+    if not en_tesauro:
+        for sug in agente_lexicografo_ia(t_norm):
+            if sug.lower() not in [b.lower() for b in bases_texto]:
+                bases_texto.append(sug)
 
     consultas = []
     vistas = set()
@@ -206,72 +268,141 @@ def construir_consultas_pandora(termino: str):
             vistas.add(q_str)
             consultas.append((q_str, desc))
 
-    # 1) Frases exactas entre comillas (máxima precisión en Pandora/Lucene)
     for b in bases_texto:
         if " " in b:
-            _add(f'"{b}"', f'frase exacta "{b}"')
+            _add(f'"{b}"', f'frase "{b}"')
         else:
             _add(b, f"término '{b}'")
 
-    # 2) Palabras clave significativas SIN stop-words (Pandora usará o=AND)
-    for b in bases_texto:
+    for b in bases_texto[:3]:
         palabras = [p for p in b.split() if p.lower() not in STOP_WORDS and len(p) > 2]
         if len(palabras) >= 2:
             combo = " ".join(palabras)
-            _add(combo, f"AND palabras '{combo}'")
-            # Si las palabras pueden ser ambiguas, forzar contexto nazareno
-            if not any(p.lower() in {"salzillo", "nazareno", "cofradía", "cofradia", "viernes", "cristo", "resucitado"} for p in palabras):
-                _add(f"{combo} Semana Santa", f"AND '{combo} Semana Santa'")
+            _add(combo, f"AND '{combo}'")
 
-    return consultas[:8]
+    return consultas[:6]
 
 
-def analizar_con_ia(contenido_bytes, mime_type, termino, pista_archivo=""):
+# --- AGENTE 4: COMITÉ VISUAL MULTI-IA (Gemini -> GitHub Models GPT-4o -> Groq Vision -> OpenRouter) ---
+def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, mime_type, usar_json_mode=True):
+    if mime_type == "application/pdf":
+        return None
+    b64 = base64.b64encode(contenido_bytes).decode("utf-8")
+    payload = {
+        "model": modelo,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
+                ],
+            }
+        ],
+        "temperature": 0.2,
+    }
+    if usar_json_mode:
+        payload["response_format"] = {"type": "json_object"}
+
+    try:
+        print(f"   -> Analizando con {nombre} ({modelo})...")
+        r = requests.post(
+            url,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json=payload,
+            timeout=30,
+        )
+        if r.status_code == 200:
+            txt = r.json()["choices"][0]["message"]["content"]
+            return _extraer_json_texto(txt)
+        print(f"   [{nombre} HTTP {r.status_code}] {r.text[:140]}")
+    except Exception as e:
+        print(f"   [{nombre} ERROR] {type(e).__name__}: {e}")
+    return None
+
+
+def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""):
     global ai_client, indice_clave
-    part = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
     prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace(
         "{pista_archivo}", pista_archivo or "Sin metadatos previos"
     )
 
-    claves_totales = max(1, len(GEMINI_KEYS))
-    for _ in range(claves_totales):
-        cambio_clave = False
-        for mod in MODELOS_GEMINI:
-            for intento_503 in range(2):
+    # 1) GEMINI FLASH (rotando claves y modelos)
+    if GEMINI_KEYS:
+        part = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
+        for _ in range(len(GEMINI_KEYS)):
+            cambio_clave = False
+            for mod in MODELOS_GEMINI:
                 try:
-                    print(f"   -> Analizando con IA ({mod}, clave {indice_clave + 1})...")
+                    print(f"   -> Analizando con Gemini ({mod}, clave {indice_clave + 1})...")
                     resp = ai_client.models.generate_content(
                         model=mod,
                         contents=[part, prompt],
                         config=types.GenerateContentConfig(response_mime_type="application/json"),
                     )
-                    datos = json.loads(resp.text)
-                    if isinstance(datos, list) and datos:
-                        datos = datos[0]
-                    return datos, False
+                    datos = _extraer_json_texto(resp.text)
+                    if datos:
+                        return datos
                 except Exception as e:
                     err = str(e)
-                    print(f"   [IA ERROR {mod}] {err[:150]}")
-                    if "503" in err or "UNAVAILABLE" in err:
-                        if intento_503 == 0:
-                            time.sleep(3)
-                            continue
-                        break
+                    print(f"   [Gemini {mod}] {err[:130]}")
                     if "429" in err or "RESOURCE_EXHAUSTED" in err:
                         if indice_clave + 1 < len(GEMINI_KEYS):
                             indice_clave += 1
-                            print(f"   [AVISO] Cambiando a clave de respaldo {indice_clave + 1}...")
                             ai_client = get_ai_client()
                             cambio_clave = True
                             break
-                        print("   [CUOTA] Límite diario alcanzado en Google AI.")
-                        return None, True
-                    break
-            if cambio_clave:
+                        break
+            if not cambio_clave:
                 break
-        if not cambio_clave:
-            break
-    return None, False
+
+    # 2) GITHUB MODELS (Gratis con GITHUB_TOKEN automático en Actions)
+    if GITHUB_TOKEN:
+        for mod_gh in ["openai/gpt-4o-mini", "openai/gpt-4o"]:
+            datos = _llamar_openai_vision(
+                "GitHub Models",
+                "https://models.github.ai/inference/chat/completions",
+                GITHUB_TOKEN,
+                mod_gh,
+                prompt,
+                contenido_bytes,
+                mime_type,
+                usar_json_mode=True,
+            )
+            if datos:
+                return datos
+
+    # 3) GROQ VISION (Gratis con GROQ_API_KEY opcional)
+    if GROQ_API_KEY:
+        datos = _llamar_openai_vision(
+            "Groq Vision",
+            "https://api.groq.com/openai/v1/chat/completions",
+            GROQ_API_KEY,
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            prompt,
+            contenido_bytes,
+            mime_type,
+            usar_json_mode=True,
+        )
+        if datos:
+            return datos
+
+    # 4) OPENROUTER FREE (Gratis con OPENROUTER_API_KEY opcional)
+    if OPENROUTER_API_KEY:
+        datos = _llamar_openai_vision(
+            "OpenRouter Free",
+            "https://openrouter.ai/api/v1/chat/completions",
+            OPENROUTER_API_KEY,
+            "openrouter/free",
+            prompt,
+            contenido_bytes,
+            mime_type,
+            usar_json_mode=False,
+        )
+        if datos:
+            return datos
+
+    return None
 
 
 def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
@@ -285,14 +416,14 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
         "fileBase64": b64,
     }
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=30)
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=25)
         if r.status_code == 200:
             try:
                 return r.json()
             except Exception:
-                print(f"   [AVISO DRIVE] Respuesta no JSON: {r.text[:150]}")
+                print(f"   [AVISO DRIVE] Respuesta no JSON: {r.text[:120]}")
         else:
-            print(f"   [AVISO DRIVE] HTTP {r.status_code}: {r.text[:150]}")
+            print(f"   [AVISO DRIVE] HTTP {r.status_code}: {r.text[:120]}")
     except Exception as e:
         print(f"   [ERROR DRIVE] {type(e).__name__}: {e}")
     return {}
@@ -395,7 +526,7 @@ def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
     return interiores + portadas
 
 
-def buscar_paginas_con_sinonimos_murcianos(termino, pagina):
+def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio):
     global carm_bloqueado
     offset = (pagina - 1) * 10
     consultas = construir_consultas_pandora(termino)
@@ -404,36 +535,42 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina):
     s = _crear_sesion_cffi()
     hubo_error_red = False
 
-    # 1) ARCHIVO MUNICIPAL DE MURCIA (https://archivo.murcia.es/fondos) con o=AND y comillas
+    # 1) ARCHIVO MUNICIPAL DE MURCIA
     base_am = "https://archivo.murcia.es/fondos"
     try:
-        s.get(f"{base_am}/index.vm?view=hemeroteca&lang=es", timeout=12)
+        s.get(f"{base_am}/index.vm?view=hemeroteca&lang=es", timeout=10)
         for q, desc in consultas:
+            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                return [], hubo_error_red
             url = (
                 f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15"
                 f"&t=%2Bcreation&g=pages&s={offset}&c=1&lang=es&view=hemeroteca"
             )
-            r = s.get(url, timeout=15)
+            r = s.get(url, timeout=12)
             docs = _extraer_docs_archivo_murcia(r.text, base_am, q) if r.status_code == 200 else []
             print(f"   [Archivo Murcia] ({desc}) -> HTTP {r.status_code} | {len(docs)} páginas")
             if docs:
-                print(f"   [ÉXITO] {desc} localizó {len(docs)} páginas exactas en Archivo de Murcia.")
                 return docs, False
     except Exception as e:
         hubo_error_red = True
         print(f"   [Archivo Murcia ERROR] {type(e).__name__}: {e}")
 
-    # 2) HEMEROTECA REGIONAL (http://hemeroteca.regmurcia.com) + FILTRO OCR NAZARENO
+    # 2) HEMEROTECA REGIONAL DE MURCIA
     base_reg = "http://hemeroteca.regmurcia.com"
     try:
-        s.get(f"{base_reg}/index.vm?lang=es", timeout=12)
+        s.get(f"{base_reg}/index.vm?lang=es", timeout=10)
         for q, desc in consultas:
+            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                return [], hubo_error_red
             url = f"{base_reg}/results.vm?o=AND&w={quote(q)}&f=text&g=pages&view=hemeroteca&l=15&s={offset}&lang=es"
-            r = s.get(url, timeout=15)
+            r = s.get(url, timeout=12)
             print(f"   [RegMurcia] ({desc}) -> HTTP {r.status_code} ({len(r.text)} bytes)")
             if r.status_code == 200:
                 resultados, vistos = [], set()
-                for m in re.finditer(r'href=["\']([^"\']*(?:page|issue)\.vm[^"\']*)["\']', r.text, re.I):
+                matches = list(re.finditer(r'href=["\']([^"\']*(?:page|issue)\.vm[^"\']*)["\']', r.text, re.I))
+                for m in matches[:8]:
+                    if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                        break
                     full = urljoin(base_reg + "/", m.group(1).replace("&amp;", "&"))
                     parsed = urlparse(full)
                     qs = parse_qs(parsed.query)
@@ -445,7 +582,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina):
 
                     if "page.vm" in parsed.path:
                         try:
-                            rp = s.get(full, timeout=12)
+                            rp = s.get(full, timeout=8)
                             if not tiene_contexto_nazareno(rp.text):
                                 continue
                         except Exception:
@@ -471,14 +608,15 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina):
                             "termino_exitoso": q,
                         })
                 if resultados:
-                    print(f"   [ÉXITO] {desc} localizó {len(resultados)} páginas nazarenas en RegMurcia.")
                     return resultados, False
     except Exception as e:
         hubo_error_red = True
         print(f"   [RegMurcia ERROR] {type(e).__name__}: {e}")
 
     # 3) HISPANA SRU (Ministerio de Cultura)
-    for q, desc in consultas[:4]:
+    for q, desc in consultas[:3]:
+        if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+            return [], hubo_error_red
         try:
             q_sru = q if q.startswith('"') else f'"{q}"'
             r = s.get(
@@ -490,9 +628,9 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina):
                     "startRecord": offset + 1,
                     "maximumRecords": 10,
                 },
-                timeout=15,
+                timeout=12,
             )
-            print(f"   [Hispana SRU] ({desc}) -> HTTP {r.status_code} ({len(r.text)} bytes)")
+            print(f"   [Hispana SRU] ({desc}) -> HTTP {r.status_code}")
             if r.status_code == 200:
                 urls_raw = re.findall(
                     r'https?://archivo\.murcia\.es/fondos/(?:medium\.raw|viewer\.vm)\?id=([0-9]+)',
@@ -511,19 +649,18 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina):
                     for did in dict.fromkeys(urls_raw)
                 ]
                 if resultados:
-                    print(f"   [ÉXITO] {desc} localizó {len(resultados)} registros vía Hispana SRU.")
                     return resultados, False
         except Exception as e:
             hubo_error_red = True
             print(f"   [Hispana ERROR] {type(e).__name__}: {e}")
 
-    # 4) ARCHIVO GENERAL REGIÓN DE MURCIA (si responde sin WAF)
-    if not carm_bloqueado:
+    # 4) ARCHIVO GENERAL REGIÓN DE MURCIA (corte rápido si hay WAF)
+    if not carm_bloqueado and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
         try:
             r = s.get(
                 "https://archivogeneral.carm.es/archivoGeneral/arg.busqueda_avanzada",
                 params={"texto": f"{normalizar_acentos_consulta(termino)} semana santa"},
-                timeout=6,
+                timeout=5,
             )
             if r.status_code == 200:
                 imgs = re.findall(
@@ -545,31 +682,46 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina):
                 ]
                 if resultados:
                     return resultados, False
-        except Exception as e:
+        except Exception:
             carm_bloqueado = True
-            print(f"   [AGRM CARM] Bloqueado desde este runner ({type(e).__name__}); omitido.")
+            print("   [AGRM CARM] WAF activo desde este runner; omitido el resto del turno.")
 
     return [], hubo_error_red
+
+
+# --- AGENTE 3: OPTIMIZADOR DE FACSIMIL (Pillow) ---
+def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
+    if len(contenido) <= 2_200_000:
+        return contenido
+    try:
+        img = Image.open(io.BytesIO(contenido)).convert("RGB")
+        img.thumbnail((2200, 2200))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85, optimize=True)
+        optimizada = buf.getvalue()
+        print(f"   -> Imagen optimizada: {len(contenido)//1024} KB -> {len(optimizada)//1024} KB")
+        return optimizada
+    except Exception:
+        return contenido
 
 
 def descargar_facsimil(doc):
     s = _crear_sesion_cffi()
     s.headers.update({"Accept": "image/*,application/pdf"})
-    # Primero ALTA RESOLUCIÓN (high.raw) para que Gemini lea perfectamente fecha y texto
     for etiqueta, url in [("HIGH", doc["url_high"]), ("MEDIUM", doc["url_img"])]:
         try:
-            r = s.get(url, timeout=22)
+            r = s.get(url, timeout=14)
             tam = len(r.content)
             if r.status_code == 200 and 3000 < tam < 15_000_000:
                 if r.content.startswith(b"\xff\xd8\xff"):
                     print(f"   -> Facsímil {etiqueta} JPG descargado ({tam // 1024} KB)")
-                    return r.content, "jpg", "image/jpeg"
+                    return _optimizar_imagen_para_ia(r.content), "jpg", "image/jpeg"
                 if r.content.startswith(b"%PDF"):
                     print(f"   -> Facsímil {etiqueta} PDF descargado ({tam // 1024} KB)")
                     return r.content, "pdf", "application/pdf"
-            print(f"   [DESC DEBUG {etiqueta}] {url} -> HTTP {r.status_code}, {tam} bytes")
+            print(f"   [DESC DEBUG {etiqueta}] HTTP {r.status_code}, {tam} bytes")
         except Exception as e:
-            print(f"   [DESC ERROR {etiqueta}] {url} -> {type(e).__name__}: {e}")
+            print(f"   [DESC ERROR {etiqueta}] {type(e).__name__}: {e}")
     return None, None, None
 
 
@@ -598,14 +750,14 @@ def main():
         return
 
     print("==================================================")
-    print(f"CARRUSEL ACTIVO: {len(cola)} términos en lista")
+    print(f"CARRUSEL ACTIVO: {len(cola)} términos | Límite tiempo: {MAX_SEGUNDOS_TURNO}s")
     print("==================================================")
 
     guardados = 0
-    consultas = 0
+    consultas_ia = 0
 
     for tarea in cola:
-        if guardados >= MAX_DESCARGAS_TURNO or consultas >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > 220:
+        if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
             break
 
         termino = tarea["termino"]
@@ -613,7 +765,7 @@ def main():
         fila = tarea["fila"]
 
         print(f"\n[PROBANDO TURNO] '{termino}' | Página: {pagina}")
-        documentos, hubo_error_red = buscar_paginas_con_sinonimos_murcianos(termino, pagina)
+        documentos, hubo_error_red = buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio)
 
         if not documentos:
             if hubo_error_red:
@@ -625,10 +777,10 @@ def main():
             continue
 
         termino_usado = documentos[0].get("termino_exitoso", termino)
-        print(f"-> [DOCUMENTOS CANDIDATOS: {len(documentos)}] Usando: '{termino_usado}'")
+        print(f"-> [CANDIDATOS: {len(documentos)}] Encontrados con: '{termino_usado}'")
 
-        for doc in documentos:
-            if guardados >= MAX_DESCARGAS_TURNO or consultas >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > 220:
+        for doc in documentos[:6]:
+            if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                 break
 
             print(f"\nDescargando ({doc['fuente']}) id={doc['id']} pág={doc['pagina']}...")
@@ -639,16 +791,12 @@ def main():
             if not contenido:
                 continue
 
-            consultas += 1
-            datos_ia, cuota = analizar_con_ia(contenido, mime, termino, doc.get("pista", ""))
-            if cuota:
-                print("[AVISO] Cuota diaria de IA alcanzada.")
-                actualizar_termino(fila, pagina)
-                return
+            consultas_ia += 1
+            datos_ia = analizar_con_comite_ia(contenido, mime, termino, doc.get("pista", ""))
             if not datos_ia:
+                print("   [AVISO] Ninguna IA del comité pudo analizar este archivo.")
                 continue
 
-            # PORTERO ANTI-BASURA: solo guardar si es realmente de Semana Santa / Murcia
             if not _es_relevante(datos_ia):
                 print(f"   [DESCARTADO POR IA] No es Semana Santa/Murcia: {datos_ia.get('motivo_descarte', 'sin detalle')}")
                 continue
