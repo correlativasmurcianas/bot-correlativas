@@ -42,7 +42,7 @@ MAX_DESCARGAS_TURNO = 2
 MAX_CONSULTAS_IA_TURNO = 6
 MAX_SEGUNDOS_TURNO = 110
 
-MODELOS_GEMINI = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
 
 ACENTOS_HISTORICOS = {
@@ -139,7 +139,7 @@ ias_activas = []
 if GEMINI_KEYS:
     ias_activas.append("Gemini Flash (Visión)")
 if OPENROUTER_API_KEY:
-    ias_activas.append("OpenRouter Free (Visión + Texto)")
+    ias_activas.append("OpenRouter Free (Respaldo Visión + Texto)")
 if GROQ_API_KEY:
     ias_activas.append("Groq GPT-OSS 120B/20B (Lexicógrafo)")
 
@@ -230,11 +230,11 @@ def agente_lexicografo_ia(termino: str):
 
     for nombre, url, token, modelo in proveedores:
         try:
-            r = requests.post(
+            r = cffi_requests.post(
                 url,
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                json={"model": modelo, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2},
-                timeout=(8, 12),
+                json={"model": modelo, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 300},
+                timeout=12,
             )
             if r.status_code == 200:
                 txt = r.json()["choices"][0]["message"]["content"]
@@ -298,7 +298,7 @@ def construir_consultas_pandora(termino: str):
     return consultas[:6]
 
 
-# --- AGENTE 4: COMITÉ VISUAL MULTI-IA (Gemini Flash + OpenRouter Free) ---
+# --- AGENTE 4: COMITÉ VISUAL MULTI-IA (Gemini primero + OpenRouter con timeout duro de libcurl) ---
 def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
     global ai_client, indice_clave
     if not GEMINI_KEYS:
@@ -350,15 +350,17 @@ def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, m
             }
         ],
         "temperature": 0.2,
+        "max_tokens": 900,
     }
 
     try:
         print(f"   -> Analizando con {nombre} ({modelo})...")
-        r = requests.post(
+        # curl_cffi timeout=20 aplica límite TOTAL de pared (inmune a keep-alives infinitos)
+        r = cffi_requests.post(
             url,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             json=payload,
-            timeout=(8, 18),
+            timeout=20,
         )
         if r.status_code == 200:
             txt = r.json()["choices"][0]["message"]["content"]
@@ -369,39 +371,29 @@ def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, m
     return None
 
 
-def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo="", turno_proveedor=0, inicio=0.0):
+def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo="", inicio=0.0):
     prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace(
         "{pista_archivo}", pista_archivo or "Sin metadatos previos"
     )
 
-    proveedores = []
-    if GEMINI_KEYS:
-        proveedores.append(("Gemini", lambda: _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)))
-    if OPENROUTER_API_KEY:
-        proveedores.append((
-            "OpenRouter Free",
-            lambda: _llamar_openai_vision(
-                "OpenRouter Free",
-                "https://openrouter.ai/api/v1/chat/completions",
-                OPENROUTER_API_KEY,
-                "openrouter/free",
-                prompt,
-                contenido_bytes,
-                mime_type,
-            ),
-        ))
-
-    if not proveedores:
-        return None
-
-    inicio_idx = turno_proveedor % len(proveedores)
-    orden = proveedores[inicio_idx:] + proveedores[:inicio_idx]
-    for _, fn in orden:
-        if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
-            break
-        datos = fn()
+    if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+        datos = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
         if datos:
             return datos
+
+    if OPENROUTER_API_KEY and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+        datos = _llamar_openai_vision(
+            "OpenRouter Free",
+            "https://openrouter.ai/api/v1/chat/completions",
+            OPENROUTER_API_KEY,
+            "openrouter/free",
+            prompt,
+            contenido_bytes,
+            mime_type,
+        )
+        if datos:
+            return datos
+
     return None
 
 
@@ -810,7 +802,7 @@ def main():
                 continue
 
             datos_ia = analizar_con_comite_ia(
-                contenido, mime, termino, doc.get("pista", ""), turno_proveedor=consultas_ia, inicio=inicio
+                contenido, mime, termino, doc.get("pista", ""), inicio=inicio
             )
             consultas_ia += 1
             if not datos_ia:
