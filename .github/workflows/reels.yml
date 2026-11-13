@@ -17,11 +17,11 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Instalar FFmpeg, fuentes serif y librerías de vídeo/voz
+      - name: Instalar FFmpeg, fuentes serif y herramientas IA/vídeo gratuitas
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-liberation fonts-dejavu-core
-          pip install --no-cache-dir -U pillow edge-tts pypdfium2 requests curl_cffi google-auth google-api-python-client google-genai
+          pip install --no-cache-dir -U "google-genai>=2.25.0" pillow edge-tts pypdfium2 faster-whisper opencv-python-headless numpy requests curl_cffi google-auth google-api-python-client
 
       - name: Generar Reels pendientes en Cola_Reels
         env:
