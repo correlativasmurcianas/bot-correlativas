@@ -2,15 +2,17 @@ import os
 import re
 import io
 import sys
+import glob
 import json
 import time
 import wave
+import random
 import base64
 import asyncio
 import tempfile
 import subprocess
 from datetime import datetime
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import edge_tts
 import pypdfium2 as pdfium
 import requests
@@ -32,11 +34,16 @@ DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
 PESTANA_REELS = "Cola_Reels"
-VOZ_NARRACION = "es-ES-AlvaroNeural"
+VOZ_FALLBACK_EDGE = "es-ES-AlvaroNeural"
+
+# Música solemne libre de derechos (CC-BY 4.0 Kevin MacLeod) si no hay MP3 propio en carpeta musica/
+MUSICAS_SOLEMNES_URL = [
+    "https://incompetech.com/music/royalty-free/mp3-royaltyfree/At%20Rest.mp3",
+    "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Rites.mp3",
+]
 
 FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
 FONT_SERIF_REG = "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"
@@ -97,20 +104,24 @@ def descargar_drive_por_id(file_id: str) -> bytes:
         return b""
     s = cffi_requests.Session(impersonate="chrome")
     urls = [
+        f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
         f"https://drive.google.com/uc?export=download&id={file_id}",
         f"https://lh3.googleusercontent.com/d/{file_id}=s2400",
     ]
     for url in urls:
         try:
-            r = s.get(url, timeout=25)
+            r = s.get(url, timeout=30)
             if r.status_code == 200 and len(r.content) > 500:
                 ct = (r.headers.get("content-type") or "").lower()
                 if "text/html" not in ct:
                     return r.content
-                m = re.search(r'confirm=([0-9A-Za-z_]+)', r.text)
+                m = re.search(r'confirm=([0-9A-Za-z_\-]+)', r.text)
                 if m:
-                    r2 = s.get(f"https://drive.google.com/uc?export=download&confirm={m.group(1)}&id={file_id}", timeout=25)
-                    if r2.status_code == 200 and len(r2.content) > 500:
+                    r2 = s.get(
+                        f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm={m.group(1)}",
+                        timeout=30,
+                    )
+                    if r2.status_code == 200 and len(r2.content) > 500 and "text/html" not in (r2.headers.get("content-type") or "").lower():
                         return r2.content
         except Exception as e:
             print(f"   [Drive Download ERROR {file_id}] {e}")
@@ -136,7 +147,7 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
         "mimeType": "video/mp4",
         "fileBase64": b64,
     }
-    r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(15, 90))
+    r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(15, 110))
     if r.status_code == 200:
         return r.json()
     raise RuntimeError(f"Error subiendo Reel a Drive ({r.status_code}): {r.text[:180]}")
@@ -183,15 +194,15 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
     base_editorial = "\n".join(resumen_laminas)[:3500] or caption[:1500]
 
     prompt = (
-        f"Eres el narrador documental de 'Las Correlativas Murcianas'. "
-        f"Convierte fielmente el texto elegido por el editor sobre {cofradia} ({periodico}, {fecha_doc}) "
-        f"en un guion de locución para un Reel de Instagram de unos 35 a 45 segundos (entre 80 y 110 palabras).\n"
+        f"Eres un veterano archivero y nazareno de Murcia, narrador de documentales históricos para 'Las Correlativas Murcianas'. "
+        f"Convierte fielmente este documento elegido sobre {cofradia} ({periodico}, {fecha_doc}) "
+        f"en un guion hablado solemne y emotivo de unos 35 a 42 segundos (entre 75 y 100 palabras).\n"
         f"REGLAS ESTRICTAS:\n"
-        f"- NO inventes ningún dato fuera del texto base.\n"
-        f"- Empieza con una frase gancho potente de máximo 12 palabras.\n"
-        f"- Tono sobrio, elegante y divulgativo de archivero murciano.\n"
-        f"- Sin asteriscos, sin emojis, sin corchetes ni acotaciones; escribe SOLO el texto corrido que leerá el locutor.\n"
-        f"- Termina invitando a guardar la publicación o consultar el archivo completo en Las Correlativas Murcianas.\n\n"
+        f"- NO inventes ningún dato ni fecha fuera del texto base.\n"
+        f"- Empieza con una frase inicial corta y evocadora (máximo 10 palabras) que atrape al oído.\n"
+        f"- Usa frases bien puntuadas con pausas naturales (comas y puntos) para que suene pausado, con poso murciano y solemnidad nazarena.\n"
+        f"- Sin asteriscos, sin emojis, sin corchetes ni acotaciones; escribe SOLO el texto exacto a narrar.\n"
+        f"- Termina invitando serenamente a guardar este documento de Las Correlativas Murcianas.\n\n"
         f"TEXTO BASE:\n{base_editorial}"
     )
     guion = _llamar_ia_guion(prompt)
@@ -200,9 +211,8 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
         guion = re.sub(r"\s+", " ", guion).strip()
         return guion
 
-    # Fallback determinista directo desde las láminas
     partes = [f"{str(l.get('titulo', '')).strip()}. {str(l.get('cuerpo', '')).strip()}" for l in laminas[:4]]
-    return re.sub(r"\s+", " ", " ".join(partes))[:600]
+    return re.sub(r"\s+", " ", " ".join(partes))[:550]
 
 
 def _formato_tiempo_srt(segundos: float) -> str:
@@ -222,8 +232,65 @@ def obtener_duracion_audio(path_audio: str) -> float:
     return float(out)
 
 
+def _tts_gemini_solemne(texto: str, path_wav: str) -> bool:
+    if not GEMINI_KEYS:
+        return False
+
+    modelos_tts = [
+        ("gemini-2.5-flash-preview-tts", True),
+        ("gemini-3.8-flash-tts", False),
+        ("gemini-3.8-flash-lite-tts", False),
+    ]
+
+    for idx_k, k in enumerate(GEMINI_KEYS):
+        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=45_000))
+        for mod, acepta_instruccion in modelos_tts:
+            try:
+                contenido = (
+                    f"Lee el siguiente texto en español castellano de España, con voz grave masculina, "
+                    f"tono solemne, pausado, cálido y emotivo de documentalista histórico y nazareno:\n\n{texto}"
+                    if acepta_instruccion else texto
+                )
+                print(f"   -> Generando locución humana con {mod} (voz Charon, clave {idx_k+1})...")
+                resp = client.models.generate_content(
+                    model=mod,
+                    contents=contenido,
+                    config=types.GenerateContentConfig(
+                        response_modalities=["AUDIO"],
+                        speech_config=types.SpeechConfig(
+                            language_code="es-ES",
+                            voice_config=types.VoiceConfig(
+                                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")
+                            ),
+                        ),
+                    ),
+                )
+                cand = resp.candidates[0] if resp.candidates else None
+                parts = cand.content.parts if cand and cand.content else []
+                for part in parts:
+                    if getattr(part, "inline_data", None) and part.inline_data.data:
+                        raw = part.inline_data.data
+                        pcm = base64.b64decode(raw) if isinstance(raw, str) else raw
+                        if len(pcm) > 4000:
+                            raw_wav = path_wav + ".raw.wav"
+                            with wave.open(raw_wav, "wb") as wf:
+                                wf.setnchannels(1)
+                                wf.setsampwidth(2)
+                                wf.setframerate(24000)
+                                wf.writeframes(pcm)
+                            subprocess.run([
+                                "ffmpeg", "-y", "-i", raw_wav,
+                                "-af", "loudnorm=I=-16:TP=-1.5:LRA=9",
+                                "-ar", "44100", "-ac", "2", path_wav
+                            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            return True
+            except Exception as e:
+                print(f"   [Gemini TTS {mod}] {str(e)[:120]}")
+    return False
+
+
 async def _sintetizar_edge_tts(texto: str, path_mp3: str):
-    communicate = edge_tts.Communicate(texto, VOZ_NARRACION, rate="-4%", boundary="WordBoundary")
+    communicate = edge_tts.Communicate(texto, VOZ_FALLBACK_EDGE, rate="-3%", pitch="-3Hz", boundary="WordBoundary")
     eventos_palabras = []
     with open(path_mp3, "wb") as f_out:
         async for chunk in communicate.stream():
@@ -239,32 +306,79 @@ async def _sintetizar_edge_tts(texto: str, path_mp3: str):
     return eventos_palabras
 
 
-def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
-    eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
-    duracion = obtener_duracion_audio(path_mp3)
+def _detectar_ventana_voz(path_audio: str, dur_total: float):
+    """Detecta inicio y fin real del habla para alinear subtítulos de Gemini TTS."""
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-i", path_audio, "-af", "silencedetect=noise=-35dB:d=0.20", "-f", "null", "-"],
+            capture_output=True, text=True
+        )
+        txt = proc.stderr
+        inicio = 0.0
+        fin = dur_total
+        m_start = re.search(r"silence_start:\s*([0-9.]+).*?silence_end:\s*([0-9.]+)", txt, re.S)
+        if m_start and float(m_start.group(1)) < 0.25:
+            inicio = float(m_start.group(2))
+        ends = re.findall(r"silence_start:\s*([0-9.]+)", txt)
+        if ends and float(ends[-1]) > dur_total - 1.5 and float(ends[-1]) > inicio + 2.0:
+            fin = float(ends[-1])
+        return inicio, max(inicio + 2.0, fin)
+    except Exception:
+        return 0.0, dur_total
 
+
+def generar_voz_y_srt(texto: str, path_voz_wav: str, path_srt: str, delay_intro: float = 1.2) -> float:
+    uso_gemini = _tts_gemini_solemne(texto, path_voz_wav)
+    eventos = []
+
+    if not uso_gemini:
+        print("   -> Usando voz fallback Edge-TTS...")
+        tmp_mp3 = path_voz_wav + ".mp3"
+        eventos = asyncio.run(_sintetizar_edge_tts(texto, tmp_mp3))
+        subprocess.run([
+            "ffmpeg", "-y", "-i", tmp_mp3,
+            "-af", "loudnorm=I=-16:TP=-1.5:LRA=9",
+            "-ar", "44100", "-ac", "2", path_voz_wav
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    duracion = obtener_duracion_audio(path_voz_wav)
     bloques = []
-    if len(eventos) >= 4:
-        # Agrupar de 5 en 5 palabras para subtítulos cómodos de leer en móvil
+
+    if eventos and len(eventos) >= 4:
         grupo = []
         for ev in eventos:
             grupo.append(ev)
             if len(grupo) >= 5 or ev[2].endswith((".", ",", ";", ":", "!", "?")):
-                t_ini = grupo[0][0]
-                t_fin = max(grupo[-1][1], t_ini + 0.45)
-                linea = " ".join(g[2] for g in grupo)
-                bloques.append((t_ini, t_fin, linea))
+                t_ini = grupo[0][0] + delay_intro
+                t_fin = max(grupo[-1][1], grupo[0][0] + 0.5) + delay_intro
+                bloques.append((t_ini, t_fin, " ".join(g[2] for g in grupo)))
                 grupo = []
         if grupo:
-            bloques.append((grupo[0][0], max(grupo[-1][1], duracion), " ".join(g[2] for g in grupo)))
+            bloques.append((grupo[0][0] + delay_intro, duracion + delay_intro, " ".join(g[2] for g in grupo)))
     else:
+        t0, t1 = _detectar_ventana_voz(path_voz_wav, duracion)
+        t_activo = max(2.0, t1 - t0)
         palabras = texto.split()
-        grupos = [" ".join(palabras[i:i + 6]) for i in range(0, len(palabras), 6)]
-        total_chars = max(1, sum(len(g) for g in grupos))
-        cursor = 0.0
+        grupos = []
+        actual = []
+        for w in palabras:
+            actual.append(w)
+            if len(actual) >= 5 or w.endswith((".", ",", ";", ":", "!", "?")):
+                grupos.append(" ".join(actual))
+                actual = []
+        if actual:
+            grupos.append(" ".join(actual))
+
+        pesos = []
         for g in grupos:
-            dur_g = max(0.8, duracion * (len(g) / total_chars))
-            bloques.append((cursor, min(duracion, cursor + dur_g), g))
+            p = len(g) + (10 if g.endswith((".", "!", "?")) else (4 if g.endswith((",", ";", ":")) else 0))
+            pesos.append(max(4, p))
+        total_peso = max(1, sum(pesos))
+
+        cursor = t0 + delay_intro
+        for g, p in zip(grupos, pesos):
+            dur_g = t_activo * (p / total_peso)
+            bloques.append((cursor, cursor + max(0.55, dur_g), g))
             cursor += dur_g
 
     with open(path_srt, "w", encoding="utf-8") as f_srt:
@@ -272,6 +386,71 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
             f_srt.write(f"{i}\n{_formato_tiempo_srt(ini)} --> {_formato_tiempo_srt(fin)}\n{txt}\n\n")
 
     return duracion
+
+
+def obtener_musica_fondo(tmp_dir: str, dur_total: float) -> str:
+    # 1) Prioridad máxima: MP3/OGG/WAV subidos por ti en la carpeta musica/ del repo
+    archivos_locales = []
+    for ext in ("*.mp3", "*.ogg", "*.wav", "*.m4a"):
+        archivos_locales.extend(glob.glob(os.path.join("musica", ext)))
+    if archivos_locales:
+        elegido = random.choice(archivos_locales)
+        print(f"   -> Usando música cofrade propia del repositorio: {elegido}")
+        return elegido
+
+    # 2) Música solemne libre de derechos (CC-BY 4.0)
+    s = cffi_requests.Session(impersonate="chrome")
+    urls = list(MUSICAS_SOLEMNES_URL)
+    random.shuffle(urls)
+    for url in urls:
+        try:
+            r = s.get(url, timeout=20)
+            ct = (r.headers.get("content-type") or "").lower()
+            if r.status_code == 200 and len(r.content) > 40_000 and "text/html" not in ct:
+                out_mus = os.path.join(tmp_dir, "musica_fondo.mp3")
+                with open(out_mus, "wb") as f:
+                    f.write(r.content)
+                print("   -> Música solemne de órgano/cuerdas cargada.")
+                return out_mus
+        except Exception as e:
+            print(f"   [Musica URL AVISO] {e}")
+
+    # 3) Respaldo armónico grave en Re menor generado con FFmpeg si fallara internet
+    out_syn = os.path.join(tmp_dir, "organo_solemne.wav")
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "lavfi",
+        "-i", f"aevalsrc=0.18*sin(2*PI*73.42*t)+0.14*sin(2*PI*110*t)+0.10*sin(2*PI*146.83*t)+0.08*sin(2*PI*174.61*t):d={dur_total:.2f}",
+        "-af", "lowpass=f=380,aecho=0.8:0.88:60:0.4", out_syn
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_syn
+
+
+def _crear_fondo_pergamino_antiguo() -> Image.Image:
+    """Genera lienzo 1080x1920 con textura envejecida de archivo, viñeta cálida y doble filete."""
+    bg = Image.new("RGBA", (1080, 1920), "#ECE3D3")
+    draw = ImageDraw.Draw(bg)
+
+    # Bandas suaves de envejecido orgánico
+    for y in range(0, 1920, 6):
+        delta = int(6 * ((y % 47) / 47.0 - 0.5))
+        c = (236 + delta, 227 + delta, 211 + delta, 255)
+        draw.line([(0, y), (1080, y)], fill=c, width=6)
+
+    # Doble filete editorial granate y oro viejo
+    draw.rectangle([(36, 36), (1044, 1884)], outline="#6E2625", width=4)
+    draw.rectangle([(48, 48), (1032, 1872)], outline="#A8824A", width=2)
+    return bg
+
+
+def _pegar_con_sombra(base: Image.Image, img: Image.Image, x: int, y: int, w: int, h: int):
+    sombra = Image.new("RGBA", (w + 34, h + 34), (0, 0, 0, 0))
+    ds = ImageDraw.Draw(sombra)
+    ds.rectangle([(16, 16), (w + 18, h + 18)], fill=(35, 20, 15, 110))
+    sombra = sombra.filter(ImageFilter.GaussianBlur(12))
+    base.paste(sombra, (x - 10, y - 6), sombra)
+
+    resized = img.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
+    base.paste(resized, (x, y), resized)
 
 
 def _pegar_imagen_proporcional(canvas: Image.Image, img: Image.Image, box_x: int, box_y: int, box_w: int, box_h: int):
@@ -292,141 +471,178 @@ def _pegar_imagen_proporcional(canvas: Image.Image, img: Image.Image, box_x: int
 
 
 def _dibujar_cabecera_vertical(draw: ImageDraw.ImageDraw, cofradia: str, periodico: str, fecha_doc: str):
-    f_kicker = cargar_fuente(FONT_SERIF_BOLD, 24)
+    f_kicker = cargar_fuente(FONT_SERIF_BOLD, 22)
     f_tit = cargar_fuente(FONT_SERIF_BOLD, 34)
     f_sub = cargar_fuente(FONT_SERIF_ITALIC, 24)
 
-    draw.text((88, 92), "LAS CORRELATIVAS MURCIANAS  •  REEL DE ARCHIVO", fill="#5A4A42", font=f_kicker)
-    draw.line([(88, 132), (835, 132)], fill="#8C7369", width=2)
-    titulo = (cofradia or "SEMANA SANTA DE MURCIA").upper()[:36]
-    draw.text((88, 152), titulo, fill="#6A1B1A", font=f_tit)
-    sub = f"{periodico} ({fecha_doc})".strip(" ()")
+    draw.text((86, 88), "LAS CORRELATIVAS MURCIANAS  •  ARCHIVO HISTÓRICO", fill="#5A4A42", font=f_kicker)
+    draw.line([(86, 126), (830, 126)], fill="#A8824A", width=2)
+    titulo = (cofradia or "SEMANA SANTA DE MURCIA").upper()[:34]
+    draw.text((86, 146), titulo, fill="#6A1B1A", font=f_tit)
+    sub = f"{periodico}  ({fecha_doc})".strip(" ()")
     if sub:
-        draw.text((88, 200), sub[:52], fill="#3B322E", font=f_sub)
+        draw.text((86, 194), sub[:50], fill="#3B322E", font=f_sub)
 
 
-def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_img, cofradia: str, periodico: str, fecha_doc: str, path_mp3: str, path_srt: str, dur_audio: float, out_mp4: str):
+def _mezclar_audio_profesional(tmp_dir: str, path_voz_wav: str, path_musica: str, dur_total: float, delay_intro: float = 1.2) -> str:
+    delay_ms = int(delay_intro * 1000)
+    fade_out_st = max(0.5, dur_total - 1.8)
+    out_audio = os.path.join(tmp_dir, "audio_final.m4a")
+
+    fc = (
+        f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo,adelay={delay_ms}|{delay_ms},apad[v_pad];"
+        f"[v_pad]asplit=2[v_mix][v_sc];"
+        f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,aloop=loop=-1:size=2000000000,"
+        f"atrim=0:{dur_total:.2f},volume=0.25,afade=t=in:st=0:d=1.0,afade=t=out:st={fade_out_st:.2f}:d=1.8[mus];"
+        f"[mus][v_sc]sidechaincompress=threshold=0.02:ratio=5:attack=100:release=450[mus_duck];"
+        f"[v_mix][mus_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,atrim=0:{dur_total:.2f}[aout]"
+    )
+    subprocess.run([
+        "ffmpeg", "-y", "-i", path_voz_wav, "-i", path_musica,
+        "-filter_complex", fc, "-map", "[aout]",
+        "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k", out_audio
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_audio
+
+
+def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_img, cofradia: str, periodico: str, fecha_doc: str, path_audio_mix: str, path_srt: str, dur_total: float, out_mp4: str):
     n = len(lamina_imgs)
-    dur_total = max(dur_audio + 0.8, 12.0)
-    dur_por_lamina = max(2.2, dur_total / n)
-    frames_por_lamina = int(round(dur_por_lamina * 30))
+    fade_dur = 0.45 if n > 1 else 0.0
+    dur_clip = max(2.8, (dur_total + (n - 1) * fade_dur) / n)
+    frames_clip = int(round(dur_clip * 30))
+
+    # Marco estático transparente (overlay) con cabecera, logo, escudo y borde antiguo
+    overlay = _crear_fondo_pergamino_antiguo()
+    draw_ov = ImageDraw.Draw(overlay)
+    _dibujar_cabecera_vertical(draw_ov, cofradia, periodico, fecha_doc)
+    _pegar_imagen_proporcional(overlay, logo_img, 868, 68, 126, 126)
+    _pegar_imagen_proporcional(overlay, escudo_img, 82, 1756, 86, 86)
+    f_pie = cargar_fuente(FONT_SERIF_BOLD, 21)
+    draw_ov.text((540, 1810), "@lascorrelativasmurcianas  •  Patrimonio e Historia", fill="#5A4A42", font=f_pie, anchor="mm")
+    # Ventana central transparente donde bailarán las láminas con sombra
+    draw_ov.rectangle([(52, 275), (1028, 1345)], fill=(0, 0, 0, 0))
+    overlay_path = os.path.join(tmp_dir, "overlay_carrusel.png")
+    overlay.save(overlay_path)
 
     clips = []
     for idx, lam in enumerate(lamina_imgs):
-        frame = Image.new("RGBA", (1080, 1920), "#F4EFE6")
-        draw = ImageDraw.Draw(frame)
-        draw.rectangle([(42, 42), (1038, 1878)], outline="#6E2625", width=4)
-
-        _dibujar_cabecera_vertical(draw, cofradia, periodico, fecha_doc)
-        _pegar_imagen_proporcional(frame, logo_img, 868, 70, 126, 126)
-        _pegar_imagen_proporcional(frame, escudo_img, 82, 1756, 86, 86)
-
-        # Lámina original 1080x1080 centrada en el lienzo vertical manteniendo 100% su estética
-        lam_resized = lam.convert("RGBA").resize((976, 976), Image.Resampling.LANCZOS)
-        frame.paste(lam_resized, (52, 310), lam_resized)
-
-        f_pie = cargar_fuente(FONT_SERIF_BOLD, 22)
-        draw.text((540, 1810), "@lascorrelativasmurcianas  •  Patrimonio e Historia", fill="#5A4A42", font=f_pie, anchor="mm")
-
-        png_path = os.path.join(tmp_dir, f"frame_{idx:02d}.png")
-        frame.convert("RGB").save(png_path, quality=95)
+        # Lienzo de lámina sobre fondo pergamino + sombra realista
+        escena = _crear_fondo_pergamino_antiguo()
+        _pegar_con_sombra(escena, lam, 62, 305, 956, 956)
+        png_path = os.path.join(tmp_dir, f"escena_{idx:02d}.png")
+        escena.convert("RGB").save(png_path, quality=95)
 
         clip_path = os.path.join(tmp_dir, f"clip_{idx:02d}.mp4")
-        # Ligero zoom documental suave en cada lámina
-        vf = (
-            f"scale=2160:3840,"
-            f"zoompan=z='min(zoom+0.0007,1.07)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-            f"d={frames_por_lamina}:s=1080x1920:fps=30,format=yuv420p"
-        )
+        # Alternar movimientos cinematográficos para dinamismo visual
+        if idx == 0:
+            zp = f"z='1.0+0.12*(on/{frames_clip})':x='iw/2-(iw/zoom/2)':y='ih*0.36-(ih/zoom/2)'"
+        elif idx == n - 1:
+            zp = f"z='1.02+0.14*(on/{frames_clip})':x='iw/2-(iw/zoom/2)':y='ih*0.44-(ih/zoom/2)'"
+        elif idx % 2 == 1:
+            zp = f"z='1.09-0.08*(on/{frames_clip})':x='(iw-iw/zoom)*(0.2+0.6*(on/{frames_clip}))':y='ih/2-(ih/zoom/2)'"
+        else:
+            zp = f"z='1.02+0.09*(on/{frames_clip})':x='(iw-iw/zoom)*(0.8-0.6*(on/{frames_clip}))':y='ih/2-(ih/zoom/2)'"
+
+        vf = f"scale=2160:3840,zoompan={zp}:d={frames_clip}:s=1080x1920:fps=30,settb=AVTB,format=yuv420p"
         subprocess.run([
             "ffmpeg", "-y", "-loop", "1", "-i", png_path,
-            "-vf", vf, "-t", f"{dur_por_lamina:.2f}",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "22", clip_path
+            "-vf", vf, "-t", f"{dur_clip:.2f}",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "21", clip_path
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         clips.append(clip_path)
 
-    lista_txt = os.path.join(tmp_dir, "concat.txt")
-    with open(lista_txt, "w", encoding="utf-8") as f:
-        for c in clips:
-            f.write(f"file '{c}'\n")
-
-    raw_video = os.path.join(tmp_dir, "raw_carrusel.mp4")
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lista_txt,
-        "-c", "copy", raw_video
-    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
     srt_esc = path_srt.replace("\\", "/").replace(":", "\\:")
-    estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F5F0E6,BackColour=&HAA1D1D1D,BorderStyle=4,Outline=0,Shadow=0,MarginV=125,Alignment=2"
-    subprocess.run([
-        "ffmpeg", "-y", "-i", raw_video, "-i", path_mp3,
-        "-vf", f"subtitles='{srt_esc}':force_style='{estilo}'",
-        "-map", "0:v:0", "-map", "1:a:0",
-        "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "23",
-        "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-        "-movflags", "+faststart", "-shortest", out_mp4
-    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F5F0E6,BackColour=&HBB1A1614,BorderStyle=4,Outline=0,Shadow=0,MarginV=125,Alignment=2"
+
+    inputs_cmd = []
+    for c in clips:
+        inputs_cmd.extend(["-i", c])
+    inputs_cmd.extend(["-i", overlay_path, "-i", path_audio_mix])
+
+    fc_parts = []
+    if n == 1:
+        fc_parts.append(f"[0:v]setpts=PTS-STARTPTS[vseq];")
+    else:
+        transiciones = ["dissolve", "fade", "smoothleft", "dissolve", "fade"]
+        prev_lbl = "0:v"
+        for i in range(1, n):
+            offset = i * (dur_clip - fade_dur)
+            out_lbl = "vseq" if i == n - 1 else f"vx{i}"
+            tr = transiciones[(i - 1) % len(transiciones)]
+            fc_parts.append(f"[{prev_lbl}][{i}:v]xfade=transition={tr}:duration={fade_dur:.2f}:offset={offset:.3f}[{out_lbl}];")
+            prev_lbl = out_lbl
+
+    ov_idx = n
+    aud_idx = n + 1
+    fc_parts.append(
+        f"[vseq][{ov_idx}:v]overlay=0:0,vignette=PI/6,noise=alls=4:allf=t+u,"
+        f"subtitles='{srt_esc}':force_style='{estilo}'[vout]"
+    )
+
+    subprocess.run(
+        ["ffmpeg", "-y"] + inputs_cmd + [
+            "-filter_complex", "".join(fc_parts),
+            "-map", "[vout]", "-map", f"{aud_idx}:a",
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "22",
+            "-c:a", "copy", "-movflags", "+faststart", "-t", f"{dur_total:.2f}", out_mp4
+        ],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
 
 
-def construir_reel_periodico(tmp_dir: str, orig_img: Image.Image, logo_img, escudo_img, cofradia: str, periodico: str, fecha_doc: str, path_mp3: str, path_srt: str, dur_audio: float, out_mp4: str):
-    dur_total = max(dur_audio + 0.8, 14.0)
+def construir_reel_periodico(tmp_dir: str, orig_img: Image.Image, logo_img, escudo_img, cofradia: str, periodico: str, fecha_doc: str, path_audio_mix: str, path_srt: str, dur_total: float, out_mp4: str):
     total_frames = int(round(dur_total * 30))
 
-    # 1) Crear marco superpuesto (overlay RGBA) con ventana transparente central (70, 290) -> 940x1100
-    overlay = Image.new("RGBA", (1080, 1920), "#F4EFE6")
+    overlay = _crear_fondo_pergamino_antiguo()
     draw = ImageDraw.Draw(overlay)
-    draw.rectangle([(42, 42), (1038, 1878)], outline="#6E2625", width=4)
-
     _dibujar_cabecera_vertical(draw, cofradia, periodico, fecha_doc)
-    _pegar_imagen_proporcional(overlay, logo_img, 868, 70, 126, 126)
+    _pegar_imagen_proporcional(overlay, logo_img, 868, 68, 126, 126)
     _pegar_imagen_proporcional(overlay, escudo_img, 82, 1756, 86, 86)
 
-    # Ventana transparente para que asome el periódico animado detrás
-    draw.rectangle([(70, 285), (1010, 1385)], fill=(0, 0, 0, 0), outline="#6E2625", width=4)
-    f_pie = cargar_fuente(FONT_SERIF_BOLD, 22)
-    draw.text((540, 1810), "DOCUMENTO HISTÓRICO ORIGINAL  •  LAS CORRELATIVAS MURCIANAS", fill="#5A4A42", font=f_pie, anchor="mm")
+    # Ventana central con marco doble granate/oro para el facsímil animado
+    draw.rectangle([(64, 278), (1016, 1408)], outline="#6E2625", width=5)
+    draw.rectangle([(70, 284), (1010, 1402)], fill=(0, 0, 0, 0), outline="#A8824A", width=2)
 
-    overlay_path = os.path.join(tmp_dir, "overlay.png")
+    f_pie = cargar_fuente(FONT_SERIF_BOLD, 21)
+    draw.text((540, 1810), "DOCUMENTO HISTÓRICO ORIGINAL  •  LAS CORRELATIVAS MURCIANAS", fill="#5A4A42", font=f_pie, anchor="mm")
+    overlay_path = os.path.join(tmp_dir, "overlay_periodico.png")
     overlay.save(overlay_path)
 
-    # 2) Preparar el facsímil del periódico a alta resolución sobre un lienzo 1880x2200
-    paper_bg = Image.new("RGB", (1880, 2200), "#EAE4D8")
+    paper_bg = Image.new("RGB", (1880, 2240), "#E6DBC8")
     orig_rgb = orig_img.convert("RGB")
     ratio = orig_rgb.width / orig_rgb.height
     pw = 1820
     ph = int(pw / ratio)
-    if ph > 2140:
-        ph = 2140
+    if ph > 2180:
+        ph = 2180
         pw = int(ph * ratio)
     orig_res = orig_rgb.resize((pw, ph), Image.Resampling.LANCZOS)
-    paper_bg.paste(orig_res, ((1880 - pw) // 2, (2200 - ph) // 2))
+    paper_bg.paste(orig_res, ((1880 - pw) // 2, (2240 - ph) // 2))
 
     orig_path = os.path.join(tmp_dir, "periodico_hd.png")
     paper_bg.save(orig_path, quality=95)
 
-    # 3) Animar cámara Ken Burns recorriendo el periódico y componer con el marco + subtítulos
     srt_esc = path_srt.replace("\\", "/").replace(":", "\\:")
-    estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F5F0E6,BackColour=&HAA1D1D1D,BorderStyle=4,Outline=0,Shadow=0,MarginV=125,Alignment=2"
+    estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F5F0E6,BackColour=&HBB1A1614,BorderStyle=4,Outline=0,Shadow=0,MarginV=125,Alignment=2"
 
-    # Empieza en plano general (z=1.0) y hace zoom lento hasta 1.65x descendiendo suave por las columnas
     vf_complex = (
-        f"[0:v]scale=2820:3300,"
-        f"zoompan=z='1.0+0.65*(on/{total_frames})':"
-        f"x='(iw-iw/zoom)*(0.5+0.12*sin(on/90))':"
-        f"y='(ih-ih/zoom)*(0.12+0.65*(on/{total_frames}))':"
-        f"d={total_frames}:s=940x1100:fps=30[paper];"
-        f"color=c=#F4EFE6:s=1080x1920:d={dur_total:.2f}:r=30[base];"
-        f"[base][paper]overlay=70:285[with_paper];"
-        f"[with_paper][1:v]overlay=0:0,subtitles='{srt_esc}':force_style='{estilo}'[vout]"
+        f"[0:v]scale=2820:3360,"
+        f"zoompan=z='1.0+0.78*(on/{total_frames})':"
+        f"x='(iw-iw/zoom)*(0.5+0.14*sin(on/85))':"
+        f"y='(ih-ih/zoom)*(0.10+0.68*(on/{total_frames}))':"
+        f"d={total_frames}:s=940x1118:fps=30[paper];"
+        f"color=c=#E6DBC8:s=1080x1920:d={dur_total:.2f}:r=30[base];"
+        f"[base][paper]overlay=70:284[with_paper];"
+        f"[with_paper][1:v]overlay=0:0,vignette=PI/6,noise=alls=4:allf=t+u,"
+        f"subtitles='{srt_esc}':force_style='{estilo}'[vout]"
     )
 
     subprocess.run([
-        "ffmpeg", "-y", "-loop", "1", "-i", orig_path, "-i", overlay_path, "-i", path_mp3,
+        "ffmpeg", "-y", "-loop", "1", "-i", orig_path, "-i", overlay_path, "-i", path_audio_mix,
         "-filter_complex", vf_complex,
-        "-map", "[vout]", "-map", "2:a:0",
-        "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "23",
-        "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-        "-movflags", "+faststart", "-shortest", out_mp4
+        "-map", "[vout]", "-map", "2:a",
+        "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "22",
+        "-c:a", "copy", "-movflags", "+faststart", "-t", f"{dur_total:.2f}", out_mp4
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -454,10 +670,16 @@ def procesar_trabajo(fila: int, row: list):
     print(f"   -> Guion locución ({len(texto_locucion.split())} palabras): {texto_locucion[:110]}...")
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        path_mp3 = os.path.join(tmp_dir, "voz.mp3")
+        delay_intro = 1.2
+        path_voz = os.path.join(tmp_dir, "voz.wav")
         path_srt = os.path.join(tmp_dir, "subs.srt")
-        dur_audio = generar_audio_y_srt(texto_locucion, path_mp3, path_srt)
-        print(f"   -> Voz neuronal generada ({dur_audio:.1f}s) + subtítulos .srt sincronizados.")
+        dur_voz = generar_voz_y_srt(texto_locucion, path_voz, path_srt, delay_intro=delay_intro)
+        dur_total = max(14.0, delay_intro + dur_voz + 1.6)
+        print(f"   -> Voz lista ({dur_voz:.1f}s) | Duración total Reel: {dur_total:.1f}s")
+
+        path_musica = obtener_musica_fondo(tmp_dir, dur_total)
+        path_audio_mix = _mezclar_audio_profesional(tmp_dir, path_voz, path_musica, dur_total, delay_intro=delay_intro)
+        print("   -> Banda sonora mezclada con auto-ducking bajo la voz.")
 
         logo_bytes = descargar_drive_por_id(logo_id)
         escudo_bytes = descargar_drive_por_id(escudo_id)
@@ -472,10 +694,10 @@ def procesar_trabajo(fila: int, row: list):
             if not orig_bytes:
                 raise RuntimeError("No se pudo descargar el archivo original del periódico desde Drive.")
             orig_img = bytes_a_imagen_pil(orig_bytes)
-            print("   -> Renderizando vídeo documental Ken Burns (Periódico Antiguo Vivo)...")
+            print("   -> Renderizando documental Ken Burns (Periódico Antiguo Vivo)...")
             construir_reel_periodico(
                 tmp_dir, orig_img, logo_img, escudo_img,
-                cofradia, periodico, fecha_doc, path_mp3, path_srt, dur_audio, out_mp4
+                cofradia, periodico, fecha_doc, path_audio_mix, path_srt, dur_total, out_mp4
             )
         else:
             lamina_imgs = []
@@ -485,10 +707,10 @@ def procesar_trabajo(fila: int, row: list):
                     lamina_imgs.append(bytes_a_imagen_pil(b))
             if not lamina_imgs:
                 raise RuntimeError("No se pudieron descargar las láminas PNG desde Drive.")
-            print(f"   -> Renderizando vídeo Carrusel Animado ({len(lamina_imgs)} láminas)...")
+            print(f"   -> Renderizando Carrusel Cinematográfico ({len(lamina_imgs)} láminas con xfade)...")
             construir_reel_carrusel(
                 tmp_dir, lamina_imgs, logo_img, escudo_img,
-                cofradia, periodico, fecha_doc, path_mp3, path_srt, dur_audio, out_mp4
+                cofradia, periodico, fecha_doc, path_audio_mix, path_srt, dur_total, out_mp4
             )
 
         with open(out_mp4, "rb") as f_mp4:
@@ -504,7 +726,7 @@ def procesar_trabajo(fila: int, row: list):
 
 def main():
     print("==================================================")
-    print("  FÁBRICA DE REELS - LAS CORRELATIVAS MURCIANAS")
+    print("  FÁBRICA DE REELS v2 - LAS CORRELATIVAS MURCIANAS")
     print("==================================================")
     asegurar_pestana_reels()
 
