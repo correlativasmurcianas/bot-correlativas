@@ -39,7 +39,7 @@ DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] 
 
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
-MAX_DESCARGAS_TURNO = 2
+MAX_DESCARGAS_TURNO = 3
 MAX_CONSULTAS_IA_TURNO = 8
 MAX_SEGUNDOS_TURNO = 150
 
@@ -47,6 +47,8 @@ MODELOS_GEMINI = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
 
 ACENTOS_HISTORICOS = {
+    "oraciion": "oración",
+    "oracion": "oración",
     "caida": "caída",
     "sabado": "sábado",
     "miercoles": "miércoles",
@@ -78,6 +80,7 @@ TESAURO_MURCIANO = {
     "portadores": ["estantes"],
     "paso de la caida": ["la caída salzillo", "jesús de la caída", "paso de la caída"],
     "caida": ["la caída salzillo", "paso de la caída"],
+    "oracion en el huerto": ["oración en el huerto", "oración del huerto salzillo"],
     "coloraos": ["archicofradía de la sangre", "los coloraos", "cristo de la sangre"],
     "los colorados": ["archicofradía de la sangre", "los coloraos"],
     "salzillos": ["cofradía de jesús", "los salzillos", "nuestro padre jesús"],
@@ -111,7 +114,7 @@ CONTEXTO_NAZARENO = {
     "sepulcro", "penitente", "túnica", "tunica", "capirote", "capuz",
     "auroros", "coloraos", "sangre", "perdon", "perdón", "caridad",
     "esperanza", "misericordia", "servitas", "despojado", "caída", "caida",
-    "azotes", "yacente", "caramelos",
+    "azotes", "yacente", "caramelos", "oración", "huerto", "cena",
 }
 
 # --- 2. AUTENTICACIÓN GOOGLE ---
@@ -130,11 +133,13 @@ def get_ai_client():
 
 ai_client = get_ai_client()
 
-ias_activas = ["Gemini Flash"]
-if GITHUB_TOKEN:
-    ias_activas.append("GitHub Models (GPT-4o / GPT-4o-mini)")
+ias_activas = []
+if GEMINI_KEYS:
+    ias_activas.append("Gemini Flash")
 if GROQ_API_KEY:
     ias_activas.append("Groq (Llama 4 Scout Vision + Llama 3.3 70B)")
+if GITHUB_TOKEN:
+    ias_activas.append("GitHub Models (GPT-4o / GPT-4o-mini)")
 if OPENROUTER_API_KEY:
     ias_activas.append("OpenRouter Free")
 
@@ -157,7 +162,7 @@ REGLA ESTRICTA DE FILTRADO (MUY IMPORTANTE):
 2. Si NO trata sobre Semana Santa / historia cofrade / tradiciones de Murcia (por ejemplo: anuncios comerciales, sucesos comunes, política sin relación, actas ajenas o texto completamente ilegible), responde OBLIGATORIAMENTE:
    "es_relevante": false
    y explica en "motivo_descarte" qué contiene realmente la página.
-3. Si SÍ es relevante y legible, pon "es_relevante": true, extrae la cabecera real (ej. 'Línea', 'La Verdad', 'El Liberal', 'La Paz', 'Diario de Murcia', 'Hoja del Lunes') y la fecha exacta DD/MM/AAAA (apoyándote en la imagen y en la pista del catálogo si la página interior no lleva fecha impresa).
+3. Si SÍ es relevante y legible, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Línea', 'La Verdad', 'El Liberal', 'La Paz', 'Hoja del Lunes') y la fecha exacta DD/MM/AAAA (apoyándote en la imagen y en la pista del catálogo si la página interior no lleva fecha impresa).
 
 Devuelve ESTRICTAMENTE este JSON:
 {
@@ -185,7 +190,10 @@ def _extraer_json_texto(texto: str):
         m = re.search(r"\{[\s\S]*\}", texto)
         if not m:
             return None
-        data = json.loads(m.group())
+        try:
+            data = json.loads(m.group())
+        except Exception:
+            return None
     if isinstance(data, list) and data:
         data = data[0]
     return data if isinstance(data, dict) else None
@@ -202,19 +210,22 @@ def tiene_contexto_nazareno(texto: str) -> bool:
     return any(p in t for p in CONTEXTO_NAZARENO)
 
 
-# --- AGENTE 1: LEXICÓGRAFO HISTORIADOR (Groq / GitHub Models texto gratis) ---
+# --- AGENTE 1: LEXICÓGRAFO HISTORIADOR (Groq / GitHub Models / OpenRouter) ---
 def agente_lexicografo_ia(termino: str):
     prompt = (
         f"Eres historiador de prensa murciana (1850-1980) y Semana Santa de Murcia. "
-        f"Para buscar '{termino}' en una hemeroteca antigua con buscador literal, dame 3 frases cortas "
-        f"(2 o 3 palabras cada una, con tildes correctas en español) que aparecieran realmente en crónicas "
-        f"de cofradías de Murcia. Devuelve SOLO un JSON: {{\"consultas\": [\"frase 1\", \"frase 2\", \"frase 3\"]}}"
+        f"El término de entrada (puede tener erratas ortográficas) es: '{termino}'. "
+        f"Dame 3 frases cortas (2 o 3 palabras cada una, bien escritas con tildes en español) "
+        f"que aparecieran literalmente en crónicas de cofradías de Murcia. "
+        f"Devuelve SOLO un JSON: {{\"consultas\": [\"frase 1\", \"frase 2\", \"frase 3\"]}}"
     )
     proveedores = []
     if GROQ_API_KEY:
         proveedores.append(("Groq Lexicógrafo", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "llama-3.3-70b-versatile"))
     if GITHUB_TOKEN:
         proveedores.append(("GitHub GPT-4o-mini Lexicógrafo", "https://models.github.ai/inference/chat/completions", GITHUB_TOKEN, "openai/gpt-4o-mini"))
+    if OPENROUTER_API_KEY:
+        proveedores.append(("OpenRouter Lexicógrafo", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "openrouter/free"))
 
     for nombre, url, token, modelo in proveedores:
         try:
@@ -230,10 +241,13 @@ def agente_lexicografo_ia(termino: str):
                 if data and isinstance(data.get("consultas"), list):
                     limpias = [str(c).strip() for c in data["consultas"] if str(c).strip()]
                     if limpias:
-                        print(f"   [AGENTE LEXICÓGRAFO - {nombre}] Sugerencias históricas: {limpias}")
+                        print(f"   [AGENTE LEXICÓGRAFO - {nombre}] Sugerencias: {limpias}")
                         return limpias[:3]
-        except Exception:
-            continue
+                print(f"   [{nombre} AVISO] No devolvió JSON válido: {txt[:100]}")
+            else:
+                print(f"   [{nombre} HTTP {r.status_code}] {r.text[:120]}")
+        except Exception as e:
+            print(f"   [{nombre} ERROR] {type(e).__name__}: {e}")
     return []
 
 
@@ -283,7 +297,40 @@ def construir_consultas_pandora(termino: str):
     return consultas[:6]
 
 
-# --- AGENTE 4: COMITÉ VISUAL MULTI-IA (Gemini -> GitHub Models GPT-4o -> Groq Vision -> OpenRouter) ---
+# --- AGENTE 4: COMITÉ VISUAL MULTI-IA CON ROTACIÓN ACTIVA ---
+def _llamar_gemini_vision(prompt, contenido_bytes, mime_type):
+    global ai_client, indice_clave
+    if not GEMINI_KEYS:
+        return None
+    part = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
+    for _ in range(len(GEMINI_KEYS)):
+        cambio_clave = False
+        for mod in MODELOS_GEMINI:
+            try:
+                print(f"   -> Analizando con Gemini ({mod}, clave {indice_clave + 1})...")
+                resp = ai_client.models.generate_content(
+                    model=mod,
+                    contents=[part, prompt],
+                    config=types.GenerateContentConfig(response_mime_type="application/json"),
+                )
+                datos = _extraer_json_texto(resp.text)
+                if datos:
+                    return datos
+            except Exception as e:
+                err = str(e)
+                print(f"   [Gemini {mod}] {err[:130]}")
+                if "429" in err or "RESOURCE_EXHAUSTED" in err:
+                    if indice_clave + 1 < len(GEMINI_KEYS):
+                        indice_clave += 1
+                        ai_client = get_ai_client()
+                        cambio_clave = True
+                        break
+                    break
+        if not cambio_clave:
+            break
+    return None
+
+
 def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, mime_type, usar_json_mode=True):
     if mime_type == "application/pdf":
         return None
@@ -321,87 +368,66 @@ def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, m
     return None
 
 
-def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""):
-    global ai_client, indice_clave
+def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo="", turno_proveedor=0):
     prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace(
         "{pista_archivo}", pista_archivo or "Sin metadatos previos"
     )
 
-    # 1) GEMINI FLASH (rotando claves y modelos)
+    proveedores = []
     if GEMINI_KEYS:
-        part = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
-        for _ in range(len(GEMINI_KEYS)):
-            cambio_clave = False
-            for mod in MODELOS_GEMINI:
-                try:
-                    print(f"   -> Analizando con Gemini ({mod}, clave {indice_clave + 1})...")
-                    resp = ai_client.models.generate_content(
-                        model=mod,
-                        contents=[part, prompt],
-                        config=types.GenerateContentConfig(response_mime_type="application/json"),
-                    )
-                    datos = _extraer_json_texto(resp.text)
-                    if datos:
-                        return datos
-                except Exception as e:
-                    err = str(e)
-                    print(f"   [Gemini {mod}] {err[:130]}")
-                    if "429" in err or "RESOURCE_EXHAUSTED" in err:
-                        if indice_clave + 1 < len(GEMINI_KEYS):
-                            indice_clave += 1
-                            ai_client = get_ai_client()
-                            cambio_clave = True
-                            break
-                        break
-            if not cambio_clave:
-                break
-
-    # 2) GITHUB MODELS (Gratis con GITHUB_TOKEN automático en Actions)
-    if GITHUB_TOKEN:
-        for mod_gh in ["openai/gpt-4o-mini", "openai/gpt-4o"]:
-            datos = _llamar_openai_vision(
-                "GitHub Models",
-                "https://models.github.ai/inference/chat/completions",
-                GITHUB_TOKEN,
-                mod_gh,
+        proveedores.append(("Gemini", lambda: _llamar_gemini_vision(prompt, contenido_bytes, mime_type)))
+    if GROQ_API_KEY:
+        proveedores.append((
+            "Groq Vision",
+            lambda: _llamar_openai_vision(
+                "Groq Vision",
+                "https://api.groq.com/openai/v1/chat/completions",
+                GROQ_API_KEY,
+                "meta-llama/llama-4-scout-17b-16e-instruct",
                 prompt,
                 contenido_bytes,
                 mime_type,
-                usar_json_mode=True,
-            )
-            if datos:
-                return datos
-
-    # 3) GROQ VISION (Gratis con GROQ_API_KEY opcional)
-    if GROQ_API_KEY:
-        datos = _llamar_openai_vision(
-            "Groq Vision",
-            "https://api.groq.com/openai/v1/chat/completions",
-            GROQ_API_KEY,
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            prompt,
-            contenido_bytes,
-            mime_type,
-            usar_json_mode=True,
-        )
-        if datos:
-            return datos
-
-    # 4) OPENROUTER FREE (Gratis con OPENROUTER_API_KEY opcional)
+                True,
+            ),
+        ))
+    if GITHUB_TOKEN:
+        proveedores.append((
+            "GitHub Models",
+            lambda: _llamar_openai_vision(
+                "GitHub Models",
+                "https://models.github.ai/inference/chat/completions",
+                GITHUB_TOKEN,
+                "openai/gpt-4o-mini",
+                prompt,
+                contenido_bytes,
+                mime_type,
+                True,
+            ),
+        ))
     if OPENROUTER_API_KEY:
-        datos = _llamar_openai_vision(
+        proveedores.append((
             "OpenRouter Free",
-            "https://openrouter.ai/api/v1/chat/completions",
-            OPENROUTER_API_KEY,
-            "openrouter/free",
-            prompt,
-            contenido_bytes,
-            mime_type,
-            usar_json_mode=False,
-        )
+            lambda: _llamar_openai_vision(
+                "OpenRouter Free",
+                "https://openrouter.ai/api/v1/chat/completions",
+                OPENROUTER_API_KEY,
+                "openrouter/free",
+                prompt,
+                contenido_bytes,
+                mime_type,
+                False,
+            ),
+        ))
+
+    if not proveedores:
+        return None
+
+    inicio_idx = turno_proveedor % len(proveedores)
+    orden = proveedores[inicio_idx:] + proveedores[:inicio_idx]
+    for _, fn in orden:
+        datos = fn()
         if datos:
             return datos
-
     return None
 
 
@@ -469,7 +495,12 @@ def actualizar_termino(fila, pag):
     ).execute()
 
 
-def calcular_nombre(fecha_str, ext, existentes):
+def calcular_nombre(fecha_str, ext, existentes, pista=""):
+    # Si la IA devolvió Desconocida pero la pista de Pandora trae fecha DD/MM/AAAA, rescatarla
+    if (not fecha_str or "desconocid" in fecha_str.lower() or "1900" in fecha_str) and pista:
+        m_fecha = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
+        if m_fecha:
+            fecha_str = m_fecha.group(1)
     try:
         partes = fecha_str.split("/")
         d = str(int(partes[0])) if int(partes[0]) > 0 else "1"
@@ -495,29 +526,35 @@ def _crear_sesion_cffi():
     return s
 
 
-def _extraer_pista_html(html_text: str, pos_match: int) -> str:
-    inicio = max(0, pos_match - 450)
-    fin = min(len(html_text), pos_match + 450)
-    trozo = re.sub(r"<[^>]+>", " ", html_text[inicio:fin])
+def _extraer_pista_html(html_text: str, pos_inicio_bloque: int, pos_fin_bloque: int) -> str:
+    trozo = re.sub(r"<[^>]+>", " ", html_text[pos_inicio_bloque:pos_fin_bloque])
     trozo = html.unescape(re.sub(r"\s+", " ", trozo)).strip()
-    return trozo[:320]
+    # Buscar primero cabecera+fecha típica de Pandora ("Diario de Murcia, El > 16/1/1880 > página 4")
+    m_cat = re.search(r"([A-ZÁÉÍÓÚÑ][^>]{3,60}>\s*\d{1,2}/\d{1,2}/\d{4}[^>]{0,40})", trozo)
+    if m_cat:
+        return m_cat.group(1).strip()
+    return trozo[:300]
 
 
 def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
+    matches = list(re.finditer(r'href=["\']([^"\']*viewer\.vm[^"\']*)["\']', html_text, re.I))
     interiores, portadas, vistos = [], [], set()
-    for m in re.finditer(r'href=["\']([^"\']*viewer\.vm[^"\']*)["\']', html_text, re.I):
+    for i, m in enumerate(matches):
         h = m.group(1).replace("&amp;", "&")
         qs = parse_qs(urlparse(urljoin(base_am + "/", h)).query)
         did = (qs.get("id") or [None])[0]
         pag = (qs.get("page") or ["1"])[0]
         if did and did.isdigit() and f"{did}_{pag}" not in vistos:
             vistos.add(f"{did}_{pag}")
-            pista = _extraer_pista_html(html_text, m.start())
+            lim_izq = matches[i - 1].end() if i > 0 else max(0, m.start() - 120)
+            lim_der = matches[i + 1].start() if i + 1 < len(matches) else min(len(html_text), m.end() + 650)
+            pista = _extraer_pista_html(html_text, lim_izq, lim_der)
             item = {
                 "fuente": "Archivo Municipal de Murcia",
                 "id": did,
                 "pagina": pag,
-                "url_high": f"{base_am}/high.raw?id={did}&page={pag}",
+                # En archivo.murcia.es high.raw devuelve 0 bytes; medium.raw entrega el JPG completo legible
+                "url_high": f"{base_am}/medium.raw?id={did}&page={pag}",
                 "url_img": f"{base_am}/medium.raw?id={did}&page={pag}",
                 "pista": pista,
                 "termino_exitoso": q_usada,
@@ -568,7 +605,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio):
             if r.status_code == 200:
                 resultados, vistos = [], set()
                 matches = list(re.finditer(r'href=["\']([^"\']*(?:page|issue)\.vm[^"\']*)["\']', r.text, re.I))
-                for m in matches[:8]:
+                for idx, m in enumerate(matches[:8]):
                     if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                         break
                     full = urljoin(base_reg + "/", m.group(1).replace("&amp;", "&"))
@@ -578,7 +615,9 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio):
                     if not did or not did.isdigit() or did in vistos:
                         continue
                     vistos.add(did)
-                    pista = _extraer_pista_html(r.text, m.start())
+                    lim_izq = matches[idx - 1].end() if idx > 0 else max(0, m.start() - 120)
+                    lim_der = matches[idx + 1].start() if idx + 1 < len(matches) else min(len(r.text), m.end() + 500)
+                    pista = _extraer_pista_html(r.text, lim_izq, lim_der)
 
                     if "page.vm" in parsed.path:
                         try:
@@ -613,8 +652,8 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio):
         hubo_error_red = True
         print(f"   [RegMurcia ERROR] {type(e).__name__}: {e}")
 
-    # 3) HISPANA SRU (Ministerio de Cultura)
-    for q, desc in consultas[:3]:
+    # 3) HISPANA SRU
+    for q, desc in consultas[:2]:
         if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
             return [], hubo_error_red
         try:
@@ -641,7 +680,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio):
                         "fuente": "Hispana -> Archivo Murcia",
                         "id": did,
                         "pagina": "1",
-                        "url_high": f"https://archivo.murcia.es/fondos/high.raw?id={did}",
+                        "url_high": f"https://archivo.murcia.es/fondos/medium.raw?id={did}",
                         "url_img": f"https://archivo.murcia.es/fondos/medium.raw?id={did}",
                         "pista": f"Registro Hispana para {q}",
                         "termino_exitoso": q,
@@ -654,7 +693,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio):
             hubo_error_red = True
             print(f"   [Hispana ERROR] {type(e).__name__}: {e}")
 
-    # 4) ARCHIVO GENERAL REGIÓN DE MURCIA (corte rápido si hay WAF)
+    # 4) ARCHIVO GENERAL REGIÓN DE MURCIA
     if not carm_bloqueado and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
         try:
             r = s.get(
@@ -689,7 +728,6 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio):
     return [], hubo_error_red
 
 
-# --- AGENTE 3: OPTIMIZADOR DE FACSIMIL (Pillow) ---
 def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
     if len(contenido) <= 2_200_000:
         return contenido
@@ -698,9 +736,7 @@ def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
         img.thumbnail((2200, 2200))
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=85, optimize=True)
-        optimizada = buf.getvalue()
-        print(f"   -> Imagen optimizada: {len(contenido)//1024} KB -> {len(optimizada)//1024} KB")
-        return optimizada
+        return buf.getvalue()
     except Exception:
         return contenido
 
@@ -708,20 +744,21 @@ def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
 def descargar_facsimil(doc):
     s = _crear_sesion_cffi()
     s.headers.update({"Accept": "image/*,application/pdf"})
-    for etiqueta, url in [("HIGH", doc["url_high"]), ("MEDIUM", doc["url_img"])]:
+    urls = [doc["url_high"]] if doc["url_high"] == doc["url_img"] else [doc["url_high"], doc["url_img"]]
+    for url in urls:
         try:
             r = s.get(url, timeout=14)
             tam = len(r.content)
             if r.status_code == 200 and 3000 < tam < 15_000_000:
                 if r.content.startswith(b"\xff\xd8\xff"):
-                    print(f"   -> Facsímil {etiqueta} JPG descargado ({tam // 1024} KB)")
+                    print(f"   -> Facsímil JPG descargado ({tam // 1024} KB)")
                     return _optimizar_imagen_para_ia(r.content), "jpg", "image/jpeg"
                 if r.content.startswith(b"%PDF"):
-                    print(f"   -> Facsímil {etiqueta} PDF descargado ({tam // 1024} KB)")
+                    print(f"   -> Facsímil PDF descargado ({tam // 1024} KB)")
                     return r.content, "pdf", "application/pdf"
-            print(f"   [DESC DEBUG {etiqueta}] HTTP {r.status_code}, {tam} bytes")
+            print(f"   [DESC DEBUG] HTTP {r.status_code}, {tam} bytes")
         except Exception as e:
-            print(f"   [DESC ERROR {etiqueta}] {type(e).__name__}: {e}")
+            print(f"   [DESC ERROR] {type(e).__name__}: {e}")
     return None, None, None
 
 
@@ -791,8 +828,10 @@ def main():
             if not contenido:
                 continue
 
+            datos_ia = analizar_con_comite_ia(
+                contenido, mime, termino, doc.get("pista", ""), turno_proveedor=consultas_ia
+            )
             consultas_ia += 1
-            datos_ia = analizar_con_comite_ia(contenido, mime, termino, doc.get("pista", ""))
             if not datos_ia:
                 print("   [AVISO] Ninguna IA del comité pudo analizar este archivo.")
                 continue
@@ -803,7 +842,7 @@ def main():
 
             fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
             periodico = datos_ia.get("periodico", doc["fuente"])
-            nombre_def = calcular_nombre(fecha_doc, ext, existentes)
+            nombre_def = calcular_nombre(fecha_doc, ext, existentes, doc.get("pista", ""))
 
             print(f"   -> [RELEVANTE] Subiendo a Drive personal: {nombre_def} ({periodico} - {fecha_doc})...")
             subir_a_drive(contenido, nombre_def, mime)
