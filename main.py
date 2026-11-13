@@ -10,7 +10,7 @@ from googleapiclient.discovery import build
 from google import genai
 from google.genai import types
 
-# --- 1. CONFIGURACIÓN ---
+# --- 1. CONFIGURACIÓN E IDENTIFICADORES ---
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -31,6 +31,41 @@ MAX_CONSULTAS_IA_TURNO = 8
 MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.6-flash"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con"}
 
+# --- TESAURO DE EQUIVALENCIAS Y VOCABULARIO HISTÓRICO MURCIANO ---
+TESAURO_MURCIANO = {
+    # Figuras y oficios cofrades
+    "cabo de andas": ["cabo de varas", "mayordomo de paso", "estantes"],
+    "capataz": ["cabo de varas", "mayordomo de paso"],
+    "costalero": ["estante", "nazareno estante", "estantes"],
+    "costaleros": ["estantes", "nazarenos estantes"],
+    "portador": ["estante", "nazareno estante"],
+    "portadores": ["estantes"],
+    
+    # Cofradías y hermandades
+    "coloraos": ["archicofradía de la sangre", "los coloraos", "la sangre"],
+    "los colorados": ["archicofradía de la sangre", "los coloraos"],
+    "salzillos": ["cofradía de jesús", "los salzillos", "nuestro padre jesús"],
+    "los morados": ["cofradía de jesús", "nuestro padre jesús nazareno"],
+    "la burrica": ["entrada de jesús en jerusalén", "procesión de las palmas"],
+    "borriquita": ["entrada de jesús en jerusalén", "procesión de las palmas"],
+    "sepulcro": ["santo sepulcro", "santo entierro"],
+    "servitas": ["virgen de las angustias", "cofradía de servitas"],
+    "resucitado": ["cofradía del resucitado", "procesión del resucitado"],
+    "el perdon": ["cofradía del perdón", "san antolín"],
+    "la caridad": ["cofradía de la caridad", "santa catalina"],
+    "la esperanza": ["cofradía de la esperanza", "san pedro"],
+    "la misericordia": ["cofradía de la misericordia", "san esteban"],
+    
+    # Tradiciones, elementos y festejos murcianos
+    "caramelos": ["reparto de caramelos", "nazarenos caramelos"],
+    "monas": ["mona de pascua"],
+    "bando de la huerta": ["bando huerta", "fiestas de primavera"],
+    "riada": ["riada de santa teresa", "inundación del segura", "crecida del segura"],
+    "inundacion": ["riada de santa teresa", "crecida segura"],
+    "serenos": ["cuerpo de serenos", "sereno"],
+    "tranvia": ["tranvía de murcia", "tranvías"]
+}
+
 # --- 2. AUTENTICACIÓN GOOGLE ---
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -46,7 +81,7 @@ def get_ai_client():
 ai_client = get_ai_client()
 
 print("==================================================")
-print("     CORRELATIVAS MURCIANAS BOT - MOTOR DEFINITIVO")
+print("     CORRELATIVAS MURCIANAS - VOCABULARIO MURCIANO")
 print("==================================================")
 print(f"-> Conectado como: {creds.service_account_email}")
 print(f"-> Google Sheet: {SHEET_ID}")
@@ -58,7 +93,7 @@ Actúa como archivero y veterano nazareno de Murcia para 'Correlativas Murcianas
 Analiza con rigor esta página de periódico histórico y extrae:
 1. Cabecera del diario o fuente (ej. 'El Liberal', 'La Paz', 'Diario de Murcia', 'La Verdad', 'Línea', etc.).
 2. Fecha exacta en formato DD/MM/AAAA. Si solo aparece el año, usa 01/01/AAAA.
-3. Desglose independiente por cada cofradía de Murcia mencionada (Jesús, Sangre/Coloraos, Santo Sepulcro, Servitas, etc.). Si habla de Murcia en general sin cofradía, pon "General".
+3. Desglose independiente por cada cofradía de Murcia mencionada. Si habla de Murcia en general sin cofradía, pon "General".
 4. Resumen conciso, anécdota destacada y valoración histórica (1 al 10).
 
 Devuelve ESTRICTAMENTE este JSON:
@@ -75,6 +110,30 @@ Devuelve ESTRICTAMENTE este JSON:
   ]
 }
 """
+
+def expandir_termino_con_vocabulario_murciano(termino):
+    """
+    Traduce términos modernos o genéricos a su equivalente real en la historia de Murcia.
+    Ej: 'Cabo de andas' -> ['Cabo de andas', 'cabo de varas', 'mayordomo de paso', 'estantes']
+    """
+    t_limpio = termino.strip().lower()
+    variantes = [termino.strip()]
+    
+    # 1. Comprobar coincidencias exactas o parciales en el tesauro murciano
+    for clave, sinonimos in TESAURO_MURCIANO.items():
+        if clave in t_limpio or t_limpio in clave:
+            for s in sinonimos:
+                if s not in [v.lower() for v in variantes]:
+                    variantes.append(s.title())
+                    
+    # 2. Si no tiene sinónimos específicos, crear combinaciones de palabras sueltas sin conectores
+    palabras = [p for p in termino.split() if p.lower() not in STOP_WORDS]
+    if len(palabras) > 1:
+        frase_limpia = " ".join(palabras)
+        if frase_limpia.lower() not in [v.lower() for v in variantes]:
+            variantes.append(frase_limpia)
+
+    return list(dict.fromkeys(variantes))
 
 def analizar_con_ia(contenido_bytes, mime_type):
     global ai_client, indice_clave
@@ -143,7 +202,6 @@ def leer_cola_carrusel():
         if estado != "PAUSADO":
             cola.append({"fila": idx + 2, "termino": termino, "pagina": pag, "fecha": ult})
     
-    # Ordenar por fecha de última ejecución (los vacíos primero, luego los más antiguos)
     cola.sort(key=lambda x: x["fecha"] if x["fecha"] else "0000-00-00 00:00")
     return cola
 
@@ -171,23 +229,20 @@ def calcular_nombre(fecha_str, ext, existentes):
         orden += 1
     return f"{orden}-{base}"
 
-def buscar_paginas_reales(termino, pagina):
+def buscar_paginas_con_sinonimos_murcianos(termino, pagina):
     offset = (pagina - 1) * 10
     headers = {"User-Agent": "Mozilla/5.0"}
     
-    # Probar con el término limpio y con sus variantes
-    palabras = [p for p in termino.split() if p.lower() not in STOP_WORDS]
-    variantes = [termino]
-    if len(palabras) > 1:
-        variantes.append(" ".join(palabras))
+    # Genera el término original + sus traducciones murcianas
+    variantes = expandir_termino_con_vocabulario_murciano(termino)
+    print(f"-> Variantes y equivalencias murcianas a probar: {variantes}")
     
     bases = [
         "https://www.archivodemurcia.es/p_pandora4",
         "http://hemeroteca.regmurcia.com"
     ]
     
-    resultados = []
-    
+    # Prueba cada equivalente hasta encontrar periódicos reales
     for q in variantes:
         for base in bases:
             url = f"{base}/results.vm?w={requests.utils.quote(q)}&f=text&g=pages&view=hemeroteca&l=10&s={offset}&lang=es"
@@ -196,13 +251,15 @@ def buscar_paginas_reales(termino, pagina):
                 matches = re.findall(r'id=([0-9]{6,12})[^"\'<>]*page=([0-9]+)', r.text)
                 
                 vistos = set()
+                resultados = []
                 for did, p in matches:
                     clave = f"{did}_{p}"
                     if clave not in vistos:
                         vistos.add(clave)
-                        resultados.append({"id": did, "pagina": p, "base": base})
+                        resultados.append({"id": did, "pagina": p, "base": base, "termino_exitoso": q})
                 
                 if resultados:
+                    print(f"   [ÉXITO] '{q}' ha localizado {len(resultados)} páginas reales en {base}.")
                     return resultados
             except Exception:
                 continue
@@ -239,7 +296,6 @@ def main():
     guardados = 0
     consultas = 0
 
-    # RECORRE LA LISTA HASTA ENCONTRAR RESULTADOS REALES (NO SE RINDE SI UNO DA CERO)
     for tarea in cola:
         if guardados >= MAX_DESCARGAS_TURNO or (time.time() - inicio) > 90:
             break
@@ -249,15 +305,16 @@ def main():
         fila = tarea["fila"]
 
         print(f"\n[PROBANDO TURNO] '{termino}' | Página: {pagina}")
-        documentos = buscar_paginas_reales(termino, pagina)
+        documentos = buscar_paginas_con_sinonimos_murcianos(termino, pagina)
         
-        # Si este término no existe en el archivo, avanza y salta al siguiente de inmediato
+        # Si ni con equivalencias murcianas hay resultados, pasa al siguiente término
         if not documentos:
-            print(f"-> Sin resultados históricos para '{termino}'. Pasando al siguiente término de la lista...")
+            print(f"-> Sin resultados históricos para '{termino}' ni sus equivalencias. Pasando al siguiente...")
             actualizar_termino(fila, pagina + 1)
             continue
 
-        print(f"-> [ÉXITO] Localizados {len(documentos)} documentos para '{termino}'. Procesando...")
+        termino_usado = documentos[0].get("termino_exitoso", termino)
+        print(f"-> [DOCUMENTOS CONFIRMADOS] Procesando resultados de: '{termino_usado}'")
 
         for doc in documentos:
             if guardados >= MAX_DESCARGAS_TURNO or consultas >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > 90:
@@ -267,7 +324,7 @@ def main():
             p = doc["pagina"]
             base = doc["base"]
 
-            print(f"\nDescargando página {p} del documento {doc_id}...")
+            print(f"\nDescargando página {p} del ejemplar {doc_id}...")
             contenido, ext, mime = descargar_facsimil(base, doc_id, p)
             if not contenido:
                 continue
