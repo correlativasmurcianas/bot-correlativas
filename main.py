@@ -40,7 +40,7 @@ PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
 MAX_DESCARGAS_TURNO = 3
 MAX_CONSULTAS_IA_TURNO = 8
-MAX_SEGUNDOS_TURNO = 150
+MAX_SEGUNDOS_TURNO = 160
 
 MODELOS_GEMINI = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
@@ -117,6 +117,8 @@ CONTEXTO_NAZARENO = {
     "azotes", "yacente", "caramelos", "oración", "huerto", "cena", "verónica",
 }
 
+FALSOS_POSITIVOS_PISTA = {"hoguera", "hogueras", "verbena", "noche de san juan"}
+
 # --- 2. AUTENTICACIÓN GOOGLE ---
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -128,7 +130,8 @@ sheets_svc = build("sheets", "v4", credentials=creds)
 def get_ai_client():
     global indice_clave
     k = GEMINI_KEYS[indice_clave] if GEMINI_KEYS else ""
-    return genai.Client(api_key=k)
+    # Timeout estricto de 25 segundos (25.000 ms) para evitar bloqueos infinitos
+    return genai.Client(api_key=k, http_options=types.HttpOptions(timeout=25_000))
 
 
 ai_client = get_ai_client()
@@ -157,7 +160,7 @@ Pista del catálogo del archivo (si aparece): "{pista_archivo}"
 
 REGLA ESTRICTA DE FILTRADO (MUY IMPORTANTE):
 1. Evalúa primero si esta página contiene REALMENTE información sobre Semana Santa, cofradías, procesiones, imaginería religiosa (Salzillo, Bussi, Roque López, González Moreno, etc.) o tradiciones históricas de Murcia relacionadas con el término.
-2. Si NO trata sobre Semana Santa / historia cofrade / tradiciones de Murcia (por ejemplo: anuncios comerciales, sucesos comunes, política sin relación, actas ajenas o texto completamente ilegible), responde OBLIGATORIAMENTE:
+2. Si NO trata sobre Semana Santa / historia cofrade / tradiciones de Murcia (por ejemplo: anuncios comerciales, hogueras/verbenas de verano, sucesos comunes, política sin relación o texto ilegible), responde OBLIGATORIAMENTE:
    "es_relevante": false
    y explica en "motivo_descarte" qué contiene realmente la página.
 3. Si SÍ es relevante y legible, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Las Provincias de Levante', 'La Juventud Literaria', 'Línea', 'La Verdad', 'El Liberal', 'La Paz') y la fecha exacta DD/MM/AAAA (si la página interior no tiene fecha impresa, usa la pista del catálogo).
@@ -232,7 +235,7 @@ def agente_lexicografo_ia(termino: str):
                 url,
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                 json={"model": modelo, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2},
-                timeout=12,
+                timeout=(8, 12),
             )
             if r.status_code == 200:
                 txt = r.json()["choices"][0]["message"]["content"]
@@ -297,7 +300,7 @@ def construir_consultas_pandora(termino: str):
 
 
 # --- AGENTE 4: COMITÉ VISUAL MULTI-IA (Gemini Flash + OpenRouter Free) ---
-def _llamar_gemini_vision(prompt, contenido_bytes, mime_type):
+def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
     global ai_client, indice_clave
     if not GEMINI_KEYS:
         return None
@@ -305,6 +308,8 @@ def _llamar_gemini_vision(prompt, contenido_bytes, mime_type):
     for _ in range(len(GEMINI_KEYS)):
         cambio_clave = False
         for mod in MODELOS_GEMINI:
+            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                return None
             try:
                 print(f"   -> Analizando con Gemini ({mod}, clave {indice_clave + 1})...")
                 resp = ai_client.models.generate_content(
@@ -354,7 +359,7 @@ def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, m
             url,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             json=payload,
-            timeout=30,
+            timeout=(10, 25),
         )
         if r.status_code == 200:
             txt = r.json()["choices"][0]["message"]["content"]
@@ -365,14 +370,14 @@ def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, m
     return None
 
 
-def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo="", turno_proveedor=0):
+def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo="", turno_proveedor=0, inicio=0.0):
     prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace(
         "{pista_archivo}", pista_archivo or "Sin metadatos previos"
     )
 
     proveedores = []
     if GEMINI_KEYS:
-        proveedores.append(("Gemini", lambda: _llamar_gemini_vision(prompt, contenido_bytes, mime_type)))
+        proveedores.append(("Gemini", lambda: _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)))
     if OPENROUTER_API_KEY:
         proveedores.append((
             "OpenRouter Free",
@@ -393,6 +398,8 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
     inicio_idx = turno_proveedor % len(proveedores)
     orden = proveedores[inicio_idx:] + proveedores[:inicio_idx]
     for _, fn in orden:
+        if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+            break
         datos = fn()
         if datos:
             return datos
@@ -410,7 +417,7 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
         "fileBase64": b64,
     }
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=25)
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(10, 25))
         if r.status_code == 200:
             try:
                 return r.json()
@@ -502,9 +509,20 @@ def _extraer_pista_html(html_text: str, pos_inicio: int, pos_fin: int) -> str:
     return trozo[:320]
 
 
+def _priorizar_candidatos(docs: list[dict]) -> list[dict]:
+    """Pone primero los que tienen pistas cofrades y al final portadas o falsos positivos."""
+    def _peso(doc):
+        pista = doc.get("pista", "").lower()
+        es_portada = 1 if str(doc.get("pagina")) == "1" else 0
+        falso = 1 if any(fp in pista for fp in FALSOS_POSITIVOS_PISTA) else 0
+        tiene_cofrade = 0 if tiene_contexto_nazareno(pista) else 1
+        return (falso, tiene_cofrade, es_portada)
+    return sorted(docs, key=_peso)
+
+
 def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
     matches = list(re.finditer(r'href=["\']([^"\']*viewer\.vm[^"\']*)["\']', html_text, re.I))
-    interiores, portadas, vistos = [], [], set()
+    docs, vistos = [], set()
     for i, m in enumerate(matches):
         h = m.group(1).replace("&amp;", "&")
         qs = parse_qs(urlparse(urljoin(base_am + "/", h)).query)
@@ -515,7 +533,7 @@ def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
             lim_izq = m.end()
             lim_der = matches[i + 1].start() if i + 1 < len(matches) else min(len(html_text), m.end() + 700)
             pista = _extraer_pista_html(html_text, lim_izq, lim_der)
-            item = {
+            docs.append({
                 "fuente": "Archivo Municipal de Murcia",
                 "id": did,
                 "pagina": pag,
@@ -523,9 +541,8 @@ def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
                 "url_img": f"{base_am}/medium.raw?id={did}&page={pag}",
                 "pista": pista,
                 "termino_exitoso": q_usada,
-            }
-            (portadas if pag == "1" else interiores).append(item)
-    return interiores + portadas
+            })
+    return _priorizar_candidatos(docs)
 
 
 def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio):
@@ -612,7 +629,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio):
                             "termino_exitoso": q,
                         })
                 if resultados:
-                    return resultados, False
+                    return _priorizar_candidatos(resultados), False
     except Exception as e:
         hubo_error_red = True
         print(f"   [RegMurcia ERROR] {type(e).__name__}: {e}")
@@ -794,7 +811,7 @@ def main():
                 continue
 
             datos_ia = analizar_con_comite_ia(
-                contenido, mime, termino, doc.get("pista", ""), turno_proveedor=consultas_ia
+                contenido, mime, termino, doc.get("pista", ""), turno_proveedor=consultas_ia, inicio=inicio
             )
             consultas_ia += 1
             if not datos_ia:
