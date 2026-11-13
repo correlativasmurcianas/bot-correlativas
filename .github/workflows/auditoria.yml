@@ -1,0 +1,35 @@
+name: Auditoría Semanal Instagram
+
+on:
+  schedule:
+    - cron: '0 8 * * 0' # Todos los domingos a las 09:00 AM en invierno / 10:00 AM en verano (España)
+  workflow_dispatch:    # Botón manual para lanzarla cuando quieras
+
+jobs:
+  auditar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Descargar código del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependencias
+        run: |
+          pip install --no-cache-dir curl_cffi google-auth google-api-python-client google-genai
+
+      - name: Ejecutar Auditoría con Agentes Especialistas
+        env:
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          META_IG_ID: ${{ secrets.META_IG_ID }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: python auditor_ig.py
