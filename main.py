@@ -141,7 +141,7 @@ if GEMINI_KEYS:
 if OPENROUTER_API_KEY:
     ias_activas.append("OpenRouter Free (Respaldo Visión + Texto)")
 if GROQ_API_KEY:
-    ias_activas.append("Groq GPT-OSS 120B/20B (Lexicógrafo)")
+    ias_activas.append("Groq Llama 3.1 8B (Lexicógrafo)")
 
 print("==================================================")
 print("  CORRELATIVAS MURCIANAS - SISTEMA MULTI-AGENTE")
@@ -210,7 +210,7 @@ def tiene_contexto_nazareno(texto: str) -> bool:
     return any(p in t for p in CONTEXTO_NAZARENO)
 
 
-# --- AGENTE 1: LEXICÓGRAFO HISTORIADOR (Groq GPT-OSS 120B/20B -> OpenRouter) ---
+# --- AGENTE 1: LEXICÓGRAFO HISTORIADOR (Groq Llama 3.1 8B -> OpenRouter) ---
 def agente_lexicografo_ia(termino: str):
     prompt = (
         f"Eres historiador de prensa murciana (1850-1980) y Semana Santa de Murcia. "
@@ -223,8 +223,7 @@ def agente_lexicografo_ia(termino: str):
     )
     proveedores = []
     if GROQ_API_KEY:
-        proveedores.append(("Groq GPT-OSS-120B", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "openai/gpt-oss-120b"))
-        proveedores.append(("Groq GPT-OSS-20B", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "openai/gpt-oss-20b"))
+        proveedores.append(("Groq Llama-3.1-8B", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "llama-3.1-8b-instant"))
     if OPENROUTER_API_KEY:
         proveedores.append(("OpenRouter Lexicógrafo", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "openrouter/free"))
 
@@ -233,11 +232,11 @@ def agente_lexicografo_ia(termino: str):
             r = cffi_requests.post(
                 url,
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                json={"model": modelo, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 300},
+                json={"model": modelo, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 250},
                 timeout=12,
             )
             if r.status_code == 200:
-                txt = r.json()["choices"][0]["message"]["content"]
+                txt = r.json()["choices"][0]["message"].get("content") or ""
                 data = _extraer_json_texto(txt)
                 if data and isinstance(data.get("consultas"), list):
                     limpias = [str(c).strip() for c in data["consultas"] if str(c).strip()]
@@ -355,7 +354,6 @@ def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, m
 
     try:
         print(f"   -> Analizando con {nombre} ({modelo})...")
-        # curl_cffi timeout=20 aplica límite TOTAL de pared (inmune a keep-alives infinitos)
         r = cffi_requests.post(
             url,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -363,7 +361,7 @@ def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, m
             timeout=20,
         )
         if r.status_code == 200:
-            txt = r.json()["choices"][0]["message"]["content"]
+            txt = r.json()["choices"][0]["message"].get("content") or ""
             return _extraer_json_texto(txt)
         print(f"   [{nombre} HTTP {r.status_code}] {r.text[:140]}")
     except Exception as e:
