@@ -26,7 +26,6 @@ GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 
@@ -49,6 +48,7 @@ STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "par
 ACENTOS_HISTORICOS = {
     "oraciion": "oración",
     "oracion": "oración",
+    "veronica": "verónica",
     "caida": "caída",
     "sabado": "sábado",
     "miercoles": "miércoles",
@@ -114,7 +114,7 @@ CONTEXTO_NAZARENO = {
     "sepulcro", "penitente", "túnica", "tunica", "capirote", "capuz",
     "auroros", "coloraos", "sangre", "perdon", "perdón", "caridad",
     "esperanza", "misericordia", "servitas", "despojado", "caída", "caida",
-    "azotes", "yacente", "caramelos", "oración", "huerto", "cena",
+    "azotes", "yacente", "caramelos", "oración", "huerto", "cena", "verónica",
 }
 
 # --- 2. AUTENTICACIÓN GOOGLE ---
@@ -135,13 +135,11 @@ ai_client = get_ai_client()
 
 ias_activas = []
 if GEMINI_KEYS:
-    ias_activas.append("Gemini Flash")
-if GROQ_API_KEY:
-    ias_activas.append("Groq (Llama 4 Scout Vision + Llama 3.3 70B)")
-if GITHUB_TOKEN:
-    ias_activas.append("GitHub Models (GPT-4o / GPT-4o-mini)")
+    ias_activas.append("Gemini Flash (Visión)")
 if OPENROUTER_API_KEY:
-    ias_activas.append("OpenRouter Free")
+    ias_activas.append("OpenRouter Free (Visión + Texto)")
+if GROQ_API_KEY:
+    ias_activas.append("Groq GPT-OSS 120B/20B (Lexicógrafo)")
 
 print("==================================================")
 print("  CORRELATIVAS MURCIANAS - SISTEMA MULTI-AGENTE")
@@ -162,7 +160,7 @@ REGLA ESTRICTA DE FILTRADO (MUY IMPORTANTE):
 2. Si NO trata sobre Semana Santa / historia cofrade / tradiciones de Murcia (por ejemplo: anuncios comerciales, sucesos comunes, política sin relación, actas ajenas o texto completamente ilegible), responde OBLIGATORIAMENTE:
    "es_relevante": false
    y explica en "motivo_descarte" qué contiene realmente la página.
-3. Si SÍ es relevante y legible, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Línea', 'La Verdad', 'El Liberal', 'La Paz', 'Hoja del Lunes') y la fecha exacta DD/MM/AAAA (apoyándote en la imagen y en la pista del catálogo si la página interior no lleva fecha impresa).
+3. Si SÍ es relevante y legible, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Las Provincias de Levante', 'La Juventud Literaria', 'Línea', 'La Verdad', 'El Liberal', 'La Paz') y la fecha exacta DD/MM/AAAA (si la página interior no tiene fecha impresa, usa la pista del catálogo).
 
 Devuelve ESTRICTAMENTE este JSON:
 {
@@ -210,7 +208,7 @@ def tiene_contexto_nazareno(texto: str) -> bool:
     return any(p in t for p in CONTEXTO_NAZARENO)
 
 
-# --- AGENTE 1: LEXICÓGRAFO HISTORIADOR (Groq / GitHub Models / OpenRouter) ---
+# --- AGENTE 1: LEXICÓGRAFO HISTORIADOR (Groq GPT-OSS 120B/20B -> OpenRouter) ---
 def agente_lexicografo_ia(termino: str):
     prompt = (
         f"Eres historiador de prensa murciana (1850-1980) y Semana Santa de Murcia. "
@@ -221,9 +219,8 @@ def agente_lexicografo_ia(termino: str):
     )
     proveedores = []
     if GROQ_API_KEY:
-        proveedores.append(("Groq Lexicógrafo", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "llama-3.3-70b-versatile"))
-    if GITHUB_TOKEN:
-        proveedores.append(("GitHub GPT-4o-mini Lexicógrafo", "https://models.github.ai/inference/chat/completions", GITHUB_TOKEN, "openai/gpt-4o-mini"))
+        proveedores.append(("Groq GPT-OSS-120B", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "openai/gpt-oss-120b"))
+        proveedores.append(("Groq GPT-OSS-20B", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "openai/gpt-oss-20b"))
     if OPENROUTER_API_KEY:
         proveedores.append(("OpenRouter Lexicógrafo", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "openrouter/free"))
 
@@ -233,7 +230,7 @@ def agente_lexicografo_ia(termino: str):
                 url,
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                 json={"model": modelo, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2},
-                timeout=10,
+                timeout=12,
             )
             if r.status_code == 200:
                 txt = r.json()["choices"][0]["message"]["content"]
@@ -297,7 +294,7 @@ def construir_consultas_pandora(termino: str):
     return consultas[:6]
 
 
-# --- AGENTE 4: COMITÉ VISUAL MULTI-IA CON ROTACIÓN ACTIVA ---
+# --- AGENTE 4: COMITÉ VISUAL MULTI-IA (Gemini Flash + OpenRouter Free) ---
 def _llamar_gemini_vision(prompt, contenido_bytes, mime_type):
     global ai_client, indice_clave
     if not GEMINI_KEYS:
@@ -331,7 +328,7 @@ def _llamar_gemini_vision(prompt, contenido_bytes, mime_type):
     return None
 
 
-def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, mime_type, usar_json_mode=True):
+def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, mime_type):
     if mime_type == "application/pdf":
         return None
     b64 = base64.b64encode(contenido_bytes).decode("utf-8")
@@ -348,8 +345,6 @@ def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, m
         ],
         "temperature": 0.2,
     }
-    if usar_json_mode:
-        payload["response_format"] = {"type": "json_object"}
 
     try:
         print(f"   -> Analizando con {nombre} ({modelo})...")
@@ -376,34 +371,6 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
     proveedores = []
     if GEMINI_KEYS:
         proveedores.append(("Gemini", lambda: _llamar_gemini_vision(prompt, contenido_bytes, mime_type)))
-    if GROQ_API_KEY:
-        proveedores.append((
-            "Groq Vision",
-            lambda: _llamar_openai_vision(
-                "Groq Vision",
-                "https://api.groq.com/openai/v1/chat/completions",
-                GROQ_API_KEY,
-                "meta-llama/llama-4-scout-17b-16e-instruct",
-                prompt,
-                contenido_bytes,
-                mime_type,
-                True,
-            ),
-        ))
-    if GITHUB_TOKEN:
-        proveedores.append((
-            "GitHub Models",
-            lambda: _llamar_openai_vision(
-                "GitHub Models",
-                "https://models.github.ai/inference/chat/completions",
-                GITHUB_TOKEN,
-                "openai/gpt-4o-mini",
-                prompt,
-                contenido_bytes,
-                mime_type,
-                True,
-            ),
-        ))
     if OPENROUTER_API_KEY:
         proveedores.append((
             "OpenRouter Free",
@@ -415,7 +382,6 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
                 prompt,
                 contenido_bytes,
                 mime_type,
-                False,
             ),
         ))
 
@@ -496,7 +462,6 @@ def actualizar_termino(fila, pag):
 
 
 def calcular_nombre(fecha_str, ext, existentes, pista=""):
-    # Si la IA devolvió Desconocida pero la pista de Pandora trae fecha DD/MM/AAAA, rescatarla
     if (not fecha_str or "desconocid" in fecha_str.lower() or "1900" in fecha_str) and pista:
         m_fecha = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
         if m_fecha:
@@ -526,14 +491,13 @@ def _crear_sesion_cffi():
     return s
 
 
-def _extraer_pista_html(html_text: str, pos_inicio_bloque: int, pos_fin_bloque: int) -> str:
-    trozo = re.sub(r"<[^>]+>", " ", html_text[pos_inicio_bloque:pos_fin_bloque])
+def _extraer_pista_html(html_text: str, pos_inicio: int, pos_fin: int) -> str:
+    crudo = html_text[pos_inicio:pos_fin]
+    crudo = re.sub(r"^[^<]*>", " ", crudo)
+    crudo = re.sub(r"<[^>]*$", " ", crudo)
+    trozo = re.sub(r"<[^>]+>", " ", crudo)
     trozo = html.unescape(re.sub(r"\s+", " ", trozo)).strip()
-    # Buscar primero cabecera+fecha típica de Pandora ("Diario de Murcia, El > 16/1/1880 > página 4")
-    m_cat = re.search(r"([A-ZÁÉÍÓÚÑ][^>]{3,60}>\s*\d{1,2}/\d{1,2}/\d{4}[^>]{0,40})", trozo)
-    if m_cat:
-        return m_cat.group(1).strip()
-    return trozo[:300]
+    return trozo[:320]
 
 
 def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
@@ -546,14 +510,14 @@ def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
         pag = (qs.get("page") or ["1"])[0]
         if did and did.isdigit() and f"{did}_{pag}" not in vistos:
             vistos.add(f"{did}_{pag}")
-            lim_izq = matches[i - 1].end() if i > 0 else max(0, m.start() - 120)
-            lim_der = matches[i + 1].start() if i + 1 < len(matches) else min(len(html_text), m.end() + 650)
+            # Mirar SOLO hacia delante (desde este enlace hasta el siguiente) para no cruzar con el vecino anterior
+            lim_izq = m.end()
+            lim_der = matches[i + 1].start() if i + 1 < len(matches) else min(len(html_text), m.end() + 700)
             pista = _extraer_pista_html(html_text, lim_izq, lim_der)
             item = {
                 "fuente": "Archivo Municipal de Murcia",
                 "id": did,
                 "pagina": pag,
-                # En archivo.murcia.es high.raw devuelve 0 bytes; medium.raw entrega el JPG completo legible
                 "url_high": f"{base_am}/medium.raw?id={did}&page={pag}",
                 "url_img": f"{base_am}/medium.raw?id={did}&page={pag}",
                 "pista": pista,
@@ -615,7 +579,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio):
                     if not did or not did.isdigit() or did in vistos:
                         continue
                     vistos.add(did)
-                    lim_izq = matches[idx - 1].end() if idx > 0 else max(0, m.start() - 120)
+                    lim_izq = m.end()
                     lim_der = matches[idx + 1].start() if idx + 1 < len(matches) else min(len(r.text), m.end() + 500)
                     pista = _extraer_pista_html(r.text, lim_izq, lim_der)
 
