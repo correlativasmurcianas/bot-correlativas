@@ -117,7 +117,22 @@ CONTEXTO_NAZARENO = {
     "azotes", "yacente", "caramelos", "oración", "huerto", "cena", "verónica",
 }
 
-FALSOS_POSITIVOS_PISTA = {"hoguera", "hogueras", "verbena", "noche de san juan"}
+TERMINOS_INEQUIVOCOS = {
+    "cofradia", "cofradía", "hermandad", "salzillo", "nazareno", "nazarenos",
+    "semana santa", "procesion", "procesión", "dolorosa", "veronica", "verónica",
+    "oracion", "oración", "caida", "caída", "sepulcro", "servitas", "coloraos",
+    "resucitado", "perdon", "perdón", "caridad", "esperanza", "misericordia",
+    "estante", "estantes", "cabo de varas", "capirote", "bussi", "roque lopez",
+    "roque lópez", "san juan", "la cena", "cristo", "virgen", "auroros",
+    "tunica", "túnica", "mayordomo", "bando de la huerta", "riada",
+}
+
+FALSOS_POSITIVOS_PISTA = {
+    "hoguera", "hogueras", "verbena", "noche de san juan",
+    "boletín de minas", "paso doble", "pasodoble", "monárquicos",
+    "republicanos", "pozos artesianos", "prófugos", "requisitorias",
+    "boletín oficial de la provincia",
+}
 
 # --- 2. AUTENTICACIÓN GOOGLE ---
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
@@ -141,7 +156,7 @@ if GEMINI_KEYS:
 if OPENROUTER_API_KEY:
     ias_activas.append("OpenRouter Free (Respaldo Visión + Texto)")
 if GROQ_API_KEY:
-    ias_activas.append("Groq Llama 3.1 8B (Lexicógrafo)")
+    ias_activas.append("Groq GPT-OSS 120B (Lexicógrafo)")
 
 print("==================================================")
 print("  CORRELATIVAS MURCIANAS - SISTEMA MULTI-AGENTE")
@@ -210,7 +225,14 @@ def tiene_contexto_nazareno(texto: str) -> bool:
     return any(p in t for p in CONTEXTO_NAZARENO)
 
 
-# --- AGENTE 1: LEXICÓGRAFO HISTORIADOR (Groq Llama 3.1 8B -> OpenRouter) ---
+def es_falso_positivo_obvio(pista: str) -> bool:
+    if not pista:
+        return False
+    p = pista.lower()
+    return any(fp in p for fp in FALSOS_POSITIVOS_PISTA) and not tiene_contexto_nazareno(p)
+
+
+# --- AGENTE 1: LEXICÓGRAFO HISTORIADOR (Groq GPT-OSS 120B -> OpenRouter) ---
 def agente_lexicografo_ia(termino: str):
     prompt = (
         f"Eres historiador de prensa murciana (1850-1980) y Semana Santa de Murcia. "
@@ -223,7 +245,7 @@ def agente_lexicografo_ia(termino: str):
     )
     proveedores = []
     if GROQ_API_KEY:
-        proveedores.append(("Groq Llama-3.1-8B", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "llama-3.1-8b-instant"))
+        proveedores.append(("Groq GPT-OSS-120B", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "openai/gpt-oss-120b"))
     if OPENROUTER_API_KEY:
         proveedores.append(("OpenRouter Lexicógrafo", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "openrouter/free"))
 
@@ -232,7 +254,7 @@ def agente_lexicografo_ia(termino: str):
             r = cffi_requests.post(
                 url,
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                json={"model": modelo, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 250},
+                json={"model": modelo, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 1200},
                 timeout=12,
             )
             if r.status_code == 200:
@@ -282,22 +304,30 @@ def construir_consultas_pandora(termino: str):
             vistas.add(q_str)
             consultas.append((q_str, desc))
 
+    # Si el término es genérico (ej. "Nuevo Paso", "Nuevo Trono"), anclarlo primero a Semana Santa / cofradía
+    es_inequivoco = any(ti in t_norm_low for ti in TERMINOS_INEQUIVOCOS)
+    if not es_inequivoco:
+        _add(f'"{t_norm}" procesión', f'ancla "{t_norm}" + procesión')
+        _add(f'"{t_norm}" cofradía', f'ancla "{t_norm}" + cofradía')
+        _add(f'{t_norm} "Semana Santa"', f'ancla {t_norm} + Semana Santa')
+        _add(f'{t_norm} cofradía', f'ancla {t_norm} + cofradía')
+
     for b in bases_texto:
         if " " in b:
             _add(f'"{b}"', f'frase "{b}"')
         else:
             _add(b, f"término '{b}'")
 
-    for b in bases_texto[:3]:
+    for b in bases_texto[:2]:
         palabras = [p for p in b.split() if p.lower() not in STOP_WORDS and len(p) > 2]
         if len(palabras) >= 2:
             combo = " ".join(palabras)
             _add(combo, f"AND '{combo}'")
 
-    return consultas[:6]
+    return consultas[:7]
 
 
-# --- AGENTE 4: COMITÉ VISUAL MULTI-IA (Gemini primero + OpenRouter con timeout duro de libcurl) ---
+# --- AGENTE 4: COMITÉ VISUAL MULTI-IA ---
 def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
     global ai_client, indice_clave
     if not GEMINI_KEYS:
@@ -502,7 +532,7 @@ def _priorizar_candidatos(docs: list[dict]) -> list[dict]:
     def _peso(doc):
         pista = doc.get("pista", "").lower()
         es_portada = 1 if str(doc.get("pagina")) == "1" else 0
-        falso = 1 if any(fp in pista for fp in FALSOS_POSITIVOS_PISTA) else 0
+        falso = 1 if es_falso_positivo_obvio(pista) else 0
         tiene_cofrade = 0 if tiene_contexto_nazareno(pista) else 1
         return (falso, tiene_cofrade, es_portada)
     return sorted(docs, key=_peso)
@@ -787,20 +817,25 @@ def main():
         print(f"-> [CANDIDATOS: {len(documentos)}] Encontrados con: '{termino_usado}'")
 
         cursor_actualizado = False
-        for doc in documentos[:5]:
+        for doc in documentos[:6]:
             if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                 break
 
+            pista = doc.get("pista", "")
+            if es_falso_positivo_obvio(pista):
+                print(f"\n[OMITIDO PRE-FILTRO] Falso positivo obvio id={doc['id']}: {pista[:120]}")
+                continue
+
             print(f"\nDescargando ({doc['fuente']}) id={doc['id']} pág={doc['pagina']}...")
-            if doc.get("pista"):
-                print(f"   [PISTA CATÁLOGO] {doc['pista'][:180]}")
+            if pista:
+                print(f"   [PISTA CATÁLOGO] {pista[:180]}")
 
             contenido, ext, mime = descargar_facsimil(doc)
             if not contenido:
                 continue
 
             datos_ia = analizar_con_comite_ia(
-                contenido, mime, termino, doc.get("pista", ""), inicio=inicio
+                contenido, mime, termino, pista, inicio=inicio
             )
             consultas_ia += 1
             if not datos_ia:
@@ -813,7 +848,7 @@ def main():
 
             fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
             periodico = datos_ia.get("periodico", doc["fuente"])
-            nombre_def = calcular_nombre(fecha_doc, ext, existentes, doc.get("pista", ""))
+            nombre_def = calcular_nombre(fecha_doc, ext, existentes, pista)
 
             print(f"   -> [RELEVANTE] Subiendo a Drive personal: {nombre_def} ({periodico} - {fecha_doc})...")
             subir_a_drive(contenido, nombre_def, mime)
