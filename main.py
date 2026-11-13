@@ -215,6 +215,8 @@ def agente_lexicografo_ia(termino: str):
         f"El término de entrada (puede tener erratas ortográficas) es: '{termino}'. "
         f"Dame 3 frases cortas (2 o 3 palabras cada una, bien escritas con tildes en español) "
         f"que aparecieran literalmente en crónicas de cofradías de Murcia. "
+        f"Prohibido usar frases poéticas o genéricas como 'Gran devoción' o 'Lágrimas de fe'; "
+        f"usa únicamente advocaciones, parroquias, imagineros o sinónimos cofrades exactos de ese término en Murcia. "
         f"Devuelve SOLO un JSON: {{\"consultas\": [\"frase 1\", \"frase 2\", \"frase 3\"]}}"
     )
     proveedores = []
@@ -510,7 +512,6 @@ def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
         pag = (qs.get("page") or ["1"])[0]
         if did and did.isdigit() and f"{did}_{pag}" not in vistos:
             vistos.add(f"{did}_{pag}")
-            # Mirar SOLO hacia delante (desde este enlace hasta el siguiente) para no cruzar con el vecino anterior
             lim_izq = m.end()
             lim_der = matches[i + 1].start() if i + 1 < len(matches) else min(len(html_text), m.end() + 700)
             pista = _extraer_pista_html(html_text, lim_izq, lim_der)
