@@ -38,11 +38,11 @@ DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] 
 
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
-MAX_DESCARGAS_TURNO = 3
-MAX_CONSULTAS_IA_TURNO = 8
-MAX_SEGUNDOS_TURNO = 160
+MAX_DESCARGAS_TURNO = 2
+MAX_CONSULTAS_IA_TURNO = 6
+MAX_SEGUNDOS_TURNO = 110
 
-MODELOS_GEMINI = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash"]
+MODELOS_GEMINI = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
 
 ACENTOS_HISTORICOS = {
@@ -130,8 +130,7 @@ sheets_svc = build("sheets", "v4", credentials=creds)
 def get_ai_client():
     global indice_clave
     k = GEMINI_KEYS[indice_clave] if GEMINI_KEYS else ""
-    # Timeout estricto de 25 segundos (25.000 ms) para evitar bloqueos infinitos
-    return genai.Client(api_key=k, http_options=types.HttpOptions(timeout=25_000))
+    return genai.Client(api_key=k, http_options=types.HttpOptions(timeout=18_000))
 
 
 ai_client = get_ai_client()
@@ -163,7 +162,7 @@ REGLA ESTRICTA DE FILTRADO (MUY IMPORTANTE):
 2. Si NO trata sobre Semana Santa / historia cofrade / tradiciones de Murcia (por ejemplo: anuncios comerciales, hogueras/verbenas de verano, sucesos comunes, política sin relación o texto ilegible), responde OBLIGATORIAMENTE:
    "es_relevante": false
    y explica en "motivo_descarte" qué contiene realmente la página.
-3. Si SÍ es relevante y legible, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Las Provincias de Levante', 'La Juventud Literaria', 'Línea', 'La Verdad', 'El Liberal', 'La Paz') y la fecha exacta DD/MM/AAAA (si la página interior no tiene fecha impresa, usa la pista del catálogo).
+3. Si SÍ es relevante y legible, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Las Provincias de Levante', 'La Juventud Literaria', 'Línea', 'La Verdad', 'El Liberal', 'La Paz', 'El Tiempo') y la fecha exacta DD/MM/AAAA (si la página interior no tiene fecha impresa, usa la pista del catálogo).
 
 Devuelve ESTRICTAMENTE este JSON:
 {
@@ -359,7 +358,7 @@ def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, m
             url,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             json=payload,
-            timeout=(10, 25),
+            timeout=(8, 18),
         )
         if r.status_code == 200:
             txt = r.json()["choices"][0]["message"]["content"]
@@ -417,7 +416,7 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
         "fileBase64": b64,
     }
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(10, 25))
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(8, 22))
         if r.status_code == 200:
             try:
                 return r.json()
@@ -510,7 +509,6 @@ def _extraer_pista_html(html_text: str, pos_inicio: int, pos_fin: int) -> str:
 
 
 def _priorizar_candidatos(docs: list[dict]) -> list[dict]:
-    """Pone primero los que tienen pistas cofrades y al final portadas o falsos positivos."""
     def _peso(doc):
         pista = doc.get("pista", "").lower()
         es_portada = 1 if str(doc.get("pagina")) == "1" else 0
@@ -729,7 +727,7 @@ def descargar_facsimil(doc):
     urls = [doc["url_high"]] if doc["url_high"] == doc["url_img"] else [doc["url_high"], doc["url_img"]]
     for url in urls:
         try:
-            r = s.get(url, timeout=14)
+            r = s.get(url, timeout=12)
             tam = len(r.content)
             if r.status_code == 200 and 3000 < tam < 15_000_000:
                 if r.content.startswith(b"\xff\xd8\xff"):
@@ -798,7 +796,8 @@ def main():
         termino_usado = documentos[0].get("termino_exitoso", termino)
         print(f"-> [CANDIDATOS: {len(documentos)}] Encontrados con: '{termino_usado}'")
 
-        for doc in documentos[:6]:
+        cursor_actualizado = False
+        for doc in documentos[:5]:
             if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                 break
 
@@ -856,7 +855,12 @@ def main():
             guardados += 1
             print(f"   -> [GUARDADO {guardados}/{MAX_DESCARGAS_TURNO}] Registrado en Sheet y Drive: {nombre_def}")
 
-        actualizar_termino(fila, pagina + 1)
+            if not cursor_actualizado:
+                actualizar_termino(fila, pagina + 1)
+                cursor_actualizado = True
+
+        if not cursor_actualizado:
+            actualizar_termino(fila, pagina + 1)
 
     duracion = int(time.time() - inicio)
     print("\n==================================================")
