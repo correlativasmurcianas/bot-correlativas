@@ -103,7 +103,6 @@ def buscar_url_archivo_post(post_id: str, caption: str, prog_rows: list, hem_row
     if not DRIVE_UPLOAD_URL:
         return None, None
 
-    # 1. Buscar folderId exacto en Programadas_IG
     folder_id = ""
     for r in prog_rows[1:]:
         res_ig = str(r[9] if len(r) > 9 else "")
@@ -123,7 +122,6 @@ def buscar_url_archivo_post(post_id: str, caption: str, prog_rows: list, hem_row
         except Exception as e:
             print(f"   [Aviso Drive folderId] {e}")
 
-    # 2. Respaldo para posts antiguos: cruzar caption con Hemeroteca
     cap_low = (caption or "").lower()
     anios_cap = set(re.findall(r"\b(1[789]\d{2}|20[0-2]\d)\b", cap_low))
     palabras_cap = {w for w in re.findall(r"[a-záéíóúñ]{5,}", cap_low)}
@@ -145,7 +143,7 @@ def buscar_url_archivo_post(post_id: str, caption: str, prog_rows: list, hem_row
             mejor_score = score
             mejor_arch = arch
 
-    if mejor_score >= 5 and mejor_arch:
+    if mejor_score >= 4 and mejor_arch:
         try:
             resp = requests.get(
                 DRIVE_UPLOAD_URL,
@@ -170,17 +168,19 @@ def enviar_dm_privado(comment_id: str, texto_dm: str) -> tuple[bool, str]:
     )
     if r.status_code == 200 and "message_id" in r.text:
         return True, "OK"
-    return False, r.text[:160]
+    return False, f"HTTP {r.status_code}: {r.text[:220]}"
 
 
-def responder_comentario_publico(comment_id: str, texto: str) -> bool:
+def responder_comentario_publico(comment_id: str, texto: str) -> tuple[bool, str]:
     url = f"https://graph.facebook.com/v21.0/{comment_id}/replies"
     r = requests.post(
         url,
         data={"message": texto, "access_token": META_TOKEN},
         timeout=15,
     )
-    return r.status_code == 200
+    if r.status_code == 200:
+        return True, "OK"
+    return False, f"HTTP {r.status_code}: {r.text[:220]}"
 
 
 def main():
@@ -196,75 +196,88 @@ def main():
 
     media_resp = cffi_requests.get(
         f"https://graph.facebook.com/v21.0/{META_IG_ID}/media",
-        params={"fields": "id,caption,permalink", "limit": 12, "access_token": META_TOKEN},
+        params={"fields": "id,caption,comments_count,permalink", "limit": 20, "access_token": META_TOKEN},
         timeout=15,
     ).json()
 
     if "error" in media_resp:
         raise RuntimeError(f"Error leyendo posts: {media_resp['error']}")
 
+    posts = media_resp.get("data", [])
+    print(f"-> Posts inspeccionados: {len(posts)}")
     ahora_utc = datetime.now(timezone.utc)
     atendidos = 0
 
-    for post in media_resp.get("data", []):
+    for post in posts:
         post_id = post["id"]
         caption = post.get("caption") or ""
+        c_count = post.get("comments_count", 0)
+        if c_count == 0:
+            continue
+
         c_resp = cffi_requests.get(
             f"https://graph.facebook.com/v21.0/{post_id}/comments",
-            params={"fields": "id,text,username,timestamp,replies{username}", "limit": 25, "access_token": META_TOKEN},
+            params={"fields": "id,text,username,from{id,username},timestamp,replies{username}", "limit": 25, "access_token": META_TOKEN},
             timeout=15,
         ).json()
 
         if "error" in c_resp:
-            print(f"   [Aviso comentarios post {post_id}] {c_resp['error'].get('message')}")
+            print(f"   [ERROR META /comments post {post_id}] {c_resp['error']}")
             continue
 
-        for c in c_resp.get("data", []):
+        comentarios = c_resp.get("data", [])
+        print(f"-> Post {post_id} (comments_count={c_count}, devueltos por API={len(comentarios)})")
+
+        for c in comentarios:
             cid = str(c.get("id", ""))
-            user = str(c.get("username", "")).strip()
+            user = str(c.get("username") or (c.get("from") or {}).get("username") or "hermano").strip()
             txt = str(c.get("text", "")).strip()
-            if not cid or cid in ya_ids or user.lower() == MI_USERNAME:
+
+            if not cid or cid in ya_ids:
+                continue
+            if user.lower() == MI_USERNAME:
                 continue
 
-            # No responder si ya tiene respuesta nuestra en el hilo
             replies = (c.get("replies") or {}).get("data", [])
             if any(str(rp.get("username", "")).lower() == MI_USERNAME for rp in replies):
                 ya_ids.add(cid)
                 continue
 
-            # Ignorar comentarios muy antiguos (>6 días, límite de Meta para DM)
             try:
                 dt_c = datetime.strptime(c["timestamp"], "%Y-%m-%dT%H:%M:%S%z")
-                if (ahora_utc - dt_c).days > 6:
+                dias_ant = (ahora_utc - dt_c).days
+                if dias_ant > 6:
+                    print(f"   [Omitido por antigüedad {dias_ant}d] @{user}: {txt[:40]}")
                     continue
             except Exception:
                 pass
+
+            print(f"   -> Nuevo comentario de @{user}: \"{txt}\"")
 
             if KW_ARCHIVO.search(txt):
                 url_drive, nom_arch = buscar_url_archivo_post(post_id, caption, prog_rows, hem_rows)
                 if url_drive:
                     dm_ok, dm_err = enviar_dm_privado(
                         cid,
-                        f"¡Hola @{user}! Aquí tienes el acceso al documento histórico original ({nom_arch}) de @lascorrelativasmurcianas:\n\n{url_drive}\n\n¡Que lo disfrutes y gracias por conservar nuestra historia!"
+                        f"¡Hola @{user}! Aquí tienes el acceso al documento histórico original ({nom_arch}) de @lascorrelativasmurcianas:\n\n{url_drive}\n\n¡Gracias por conservar nuestra historia!"
                     )
                     if dm_ok:
                         pub_txt = f"¡Enviado por mensaje privado, @{user}! Revisa tus solicitudes de mensajes 📩📜"
                         tipo = "DM+PUBLICO_OK"
                     else:
                         print(f"   [Aviso DM Meta] {dm_err}")
-                        pub_txt = f"¡Aquí tienes el documento original ({nom_arch}), @{user}! Escríbenos por mensaje privado si no te abre: {url_drive}"
+                        pub_txt = f"¡Aquí tienes el documento original ({nom_arch}), @{user}! Escríbenos por privado si no se abre: {url_drive}"
                         tipo = "PUBLICO_CON_ENLACE"
                 else:
-                    pub_txt = f"¡Gracias por tu interés, @{user}! Escríbenos un mensaje directo indicando esta publicación y te pasamos el documento de nuestro archivo 📩"
+                    pub_txt = f"¡Gracias por tu interés, @{user}! Escríbenos un mensaje directo indicando esta publicación y te pasamos el documento original de nuestro archivo 📩"
                     tipo = "AVISO_DM_MANUAL"
             else:
-                # Si es solo 1-2 caracteres/emojis sin texto, omitir para no parecer spam
                 if len(re.findall(r"[A-Za-záéíóúñÁÉÍÓÚÑ]", txt)) < 3:
                     continue
                 pub_txt = llamar_ia_respuesta(txt, caption, user)
                 tipo = "CONVERSACION_IA"
 
-            ok_pub = responder_comentario_publico(cid, pub_txt)
+            ok_pub, pub_err = responder_comentario_publico(cid, pub_txt)
             if ok_pub:
                 atendidos += 1
                 ya_ids.add(cid)
@@ -274,8 +287,10 @@ def main():
                     valueInputOption="USER_ENTERED",
                     body={"values": [[cid, post_id, user, txt[:150], tipo, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
                 ).execute()
-                print(f"   -> Respondido @{user} ({tipo}): {pub_txt[:80]}")
+                print(f"   ✓ Respondido @{user} ({tipo}): {pub_txt[:80]}")
                 time.sleep(2)
+            else:
+                print(f"   [ERROR RESPUESTA PÚBLICA @{user}] {pub_err}")
 
             if atendidos >= 8:
                 break
