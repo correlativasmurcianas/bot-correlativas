@@ -158,6 +158,7 @@ def llamar_ia_json(prompt: str):
 
 
 def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
+    # 1. Priorizar marchas propias en la carpeta 'musica/' del repositorio
     if os.path.isdir("musica"):
         locales = [
             os.path.join("musica", f)
@@ -169,11 +170,40 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
             print(f"   -> Usando marcha local de carpeta musica/: {elegido}")
             return elegido, 0
 
-    os.makedirs("musica", exist_ok=True)
-    candidatas = list(MARCHAS_LIBRES)
-    random.shuffle(candidatas)
     headers = {"User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"}
 
+    # 2. Buscador en Internet Archive (marchas de banda en Dominio Público)
+    try:
+        q = 'mediatype:audio AND (title:"funeral march" OR title:"marcha" OR subject:"funeral march") AND licenseurl:*publicdomain*'
+        r_ia = requests.get(
+            "https://archive.org/advancedsearch.php",
+            params={"q": q, "fl[]": "identifier,title", "rows": 8, "output": "json"},
+            headers=headers,
+            timeout=15,
+        ).json()
+        docs = r_ia.get("response", {}).get("docs", [])
+        random.shuffle(docs)
+        for doc in docs[:3]:
+            ident = doc.get("identifier")
+            meta = requests.get(f"https://archive.org/metadata/{ident}", headers=headers, timeout=15).json()
+            for f in meta.get("files", []):
+                fname = f.get("name", "")
+                size = int(f.get("size") or 0)
+                if fname.lower().endswith((".mp3", ".ogg")) and 80_000 < size < 10_000_000:
+                    dl_url = f"https://archive.org/download/{ident}/{fname}"
+                    r_dl = requests.get(dl_url, headers=headers, timeout=30)
+                    if r_dl.status_code == 200 and len(r_dl.content) > 80_000:
+                        dest = os.path.join(tmp_dir, os.path.basename(fname))
+                        with open(dest, "wb") as fp:
+                            fp.write(r_dl.content)
+                        print(f"   -> Marcha Dominio Público de Internet Archive: {doc.get('title')} ({len(r_dl.content)//1024} KB)")
+                        return dest, 10
+    except Exception as e:
+        print(f"   [Aviso Internet Archive] {e}")
+
+    # 3. Respaldo garantizado: marchas verificadas en Wikimedia Commons
+    candidatas = list(MARCHAS_LIBRES)
+    random.shuffle(candidatas)
     for nombre, url, start_sec in candidatas:
         destino = os.path.join(tmp_dir, nombre)
         try:
@@ -410,7 +440,6 @@ def construir_story_mp4(tmp_dir: str, imagenes: list[Image.Image], etiqueta: str
     audio_idx = len(clips)
     af = f"[{audio_idx}:a]afade=t=in:st=0:d=1.0,afade=t=out:st=13.5:d=1.5,volume=0.85[aout]"
 
-    # Compresión ligera (~2.5-3.5 MB) para subir sin límites a Apps Script doPost
     subprocess.run(
         ["ffmpeg", "-y"] + inputs + [
             "-filter_complex", f"{filter_v};{af}",
