@@ -4,6 +4,7 @@ import io
 import sys
 import json
 import time
+import base64
 import random
 import tempfile
 import subprocess
@@ -25,7 +26,8 @@ RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
-DRIVE_FOLDER_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
+RAW_FOLDER_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
+DRIVE_FOLDER_ID = RAW_FOLDER_ID.split("/folders/")[-1].split("?")[0] if "/folders/" in RAW_FOLDER_ID else RAW_FOLDER_ID
 
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
@@ -39,7 +41,6 @@ FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf
 FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
 FONT_FALLBACK = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
 
-# Marchas fúnebres/procesionales verificadas en Dominio Público / CC (sin strikes de Meta)
 MARCHAS_LIBRES = [
     (
         "marcha_metal_procesional.ogg",
@@ -157,7 +158,6 @@ def llamar_ia_json(prompt: str):
 
 
 def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
-    # 1. Priorizar marchas propias en la carpeta 'musica/' si existen
     if os.path.isdir("musica"):
         locales = [
             os.path.join("musica", f)
@@ -169,7 +169,6 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
             print(f"   -> Usando marcha local de carpeta musica/: {elegido}")
             return elegido, 0
 
-    # 2. Descargar marcha solemne libre de derechos desde Wikimedia Commons
     os.makedirs("musica", exist_ok=True)
     candidatas = list(MARCHAS_LIBRES)
     random.shuffle(candidatas)
@@ -198,7 +197,6 @@ def elegir_post_y_hora_con_agentes():
     auditoria = leer_hoja("Auditoria_IG")
     aud_resumen = "\n".join([" | ".join(r[:4]) for r in auditoria[:14]])
 
-    # Evitar repetir posts usados en los últimos 21 días
     asegurar_pestana("Historial_Historias_IG", ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia"])
     hist_rows = leer_hoja("Historial_Historias_IG")
     recientes_ids = {r[0] for r in hist_rows[1:][-12:] if r}
@@ -221,8 +219,10 @@ def elegir_post_y_hora_con_agentes():
         })
 
     if not candidatos:
-        # Si ya salieron todos, permitir reciclar los más antiguos
-        candidatos = [{"id": r[0], "fecha": r[1], "formato": r[4], "views": r[5], "reach": r[6], "saved": r[7], "shares": r[8], "tasa_guardado_pct": r[12], "tasa_viralidad_pct": r[13], "gancho": r[17]} for r in metricas[1:] if r and r[0]]
+        candidatos = [
+            {"id": r[0], "fecha": r[1], "formato": r[4], "views": r[5], "reach": r[6], "saved": r[7], "shares": r[8], "tasa_guardado_pct": r[12], "tasa_viralidad_pct": r[13], "gancho": r[17]}
+            for r in metricas[1:] if r and r[0]
+        ]
 
     ahora_es = datetime.now(TZ_ES)
     prompt = f"""Eres el Comité de Especialistas en Alcance y Difusión de @lascorrelativasmurcianas.
@@ -261,7 +261,7 @@ Devuelve SOLO este JSON:
     return dec
 
 
-def descargar_imagenes_post(post_id: str, tmp_dir: str) -> list[Image.Image]:
+def descargar_imagenes_post(post_id: str) -> list[Image.Image]:
     url = f"https://graph.facebook.com/v21.0/{post_id}"
     params = {
         "fields": "id,media_type,media_product_type,media_url,thumbnail_url,children{media_type,media_url,thumbnail_url}",
@@ -274,7 +274,6 @@ def descargar_imagenes_post(post_id: str, tmp_dir: str) -> list[Image.Image]:
     urls_img = []
     if r.get("children") and r["children"].get("data"):
         hijos = r["children"]["data"]
-        # Portada + 2 láminas clave + última lámina (recorte documental)
         indices = [0]
         if len(hijos) >= 3:
             indices.append(1)
@@ -293,7 +292,7 @@ def descargar_imagenes_post(post_id: str, tmp_dir: str) -> list[Image.Image]:
             urls_img.append(u)
 
     imagenes = []
-    for idx, u in enumerate(urls_img[:4]):
+    for u in urls_img[:4]:
         resp = requests.get(u, timeout=20)
         if resp.status_code == 200 and len(resp.content) > 2000:
             im = Image.open(io.BytesIO(resp.content)).convert("RGBA")
@@ -337,32 +336,26 @@ def construir_story_mp4(tmp_dir: str, imagenes: list[Image.Image], etiqueta: str
         lienzo = Image.new("RGBA", (1080, 1920), "#221212")
         draw = ImageDraw.Draw(lienzo)
 
-        # Doble marco editorial elegante
         draw.rectangle([(34, 34), (1046, 1886)], outline="#C59B6D", width=3)
         draw.rectangle([(48, 48), (1032, 1872)], outline="#6E2625", width=2)
 
-        # Pastilla superior con etiqueta de estrategia
         et_txt = f"  {etiqueta.upper()[:34]}  "
         draw.rounded_rectangle([(200, 118), (880, 174)], radius=24, fill="#6A1B1A", outline="#C59B6D", width=2)
         draw.text((540, 146), et_txt, fill="#F5F0E6", font=f_tag, anchor="mm")
 
-        # Titular gancho en crema
         lineas_tit = envolver_texto(draw, titular, f_tit, 900)
         yt = 225
         for lin in lineas_tit:
             draw.text((540, yt), lin, fill="#F5F0E6", font=f_tit, anchor="mm")
             yt += 48
 
-        # Tarjeta estilo "Post Compartido" en pergamino
         card_x1, card_y1, card_x2, card_y2 = 90, 390, 990, 1430
         draw.rounded_rectangle([(card_x1 + 10, card_y1 + 14), (card_x2 + 10, card_y2 + 14)], radius=18, fill="#120808")
         draw.rounded_rectangle([(card_x1, card_y1), (card_x2, card_y2)], radius=18, fill="#F4EFE6", outline="#C59B6D", width=3)
 
-        # Cabecera de perfil dentro de la tarjeta
         draw.text((130, 422), "@lascorrelativasmurcianas", fill="#6A1B1A", font=f_tag)
         draw.text((950, 422), f"{idx+1}/{n}", fill="#5A4A42", font=f_sub, anchor="ra")
 
-        # Pegar imagen de la lámina dentro de la tarjeta
         box_w, box_h = 840, 840
         ratio = im.width / im.height
         w = box_w
@@ -377,13 +370,12 @@ def construir_story_mp4(tmp_dir: str, imagenes: list[Image.Image], etiqueta: str
 
         draw.text((540, 1375), "Archivo Documental de la Semana Santa de Murcia", fill="#5A4A42", font=f_sub, anchor="mm")
 
-        # Llamada visual inferior en zona segura de Instagram Stories
         draw.rounded_rectangle([(125, 1545), (955, 1665)], radius=20, fill="#F4EFE6", outline="#6E2625", width=3)
         draw.text((540, 1585), "📖 LEE EL DOCUMENTO COMPLETO EN EL PERFIL", fill="#6A1B1A", font=f_cta, anchor="mm")
         draw.text((540, 1628), "Toca @lascorrelativasmurcianas arriba para verlo", fill="#3B322E", font=f_sub, anchor="mm")
 
         png_path = os.path.join(tmp_dir, f"st_{idx:02d}.png")
-        lienzo.convert("RGB").save(png_path, quality=95)
+        lienzo.convert("RGB").save(png_path, quality=92)
 
         clip_path = os.path.join(tmp_dir, f"st_clip_{idx:02d}.mp4")
         vf = (
@@ -394,7 +386,7 @@ def construir_story_mp4(tmp_dir: str, imagenes: list[Image.Image], etiqueta: str
         subprocess.run([
             "ffmpeg", "-y", "-loop", "1", "-i", png_path,
             "-vf", vf, "-t", f"{dur_clip:.3f}", "-r", "30",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "22", clip_path
+            "-c:v", "libx264", "-preset", "fast", "-crf", "24", clip_path
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         clips.append(clip_path)
 
@@ -418,12 +410,14 @@ def construir_story_mp4(tmp_dir: str, imagenes: list[Image.Image], etiqueta: str
     audio_idx = len(clips)
     af = f"[{audio_idx}:a]afade=t=in:st=0:d=1.0,afade=t=out:st=13.5:d=1.5,volume=0.85[aout]"
 
+    # Compresión ligera (~2.5-3.5 MB) para subir sin límites a Apps Script doPost
     subprocess.run(
         ["ffmpeg", "-y"] + inputs + [
             "-filter_complex", f"{filter_v};{af}",
             "-map", "[vout]", "-map", "[aout]",
             "-t", "15.0", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "23",
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+            "-crf", "27", "-maxrate", "1800k", "-bufsize", "3600k",
             "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
             "-movflags", "+faststart", out_mp4
         ],
@@ -438,17 +432,13 @@ def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
         "folderId": DRIVE_FOLDER_ID,
         "fileName": filename,
         "mimeType": "video/mp4",
-        "fileBase64": base64_encode_str(mp4_bytes),
+        "fileBase64": base64.b64encode(mp4_bytes).decode("utf-8"),
     }
     r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(15, 90))
-    if r.status_code == 200:
+    texto = (r.text or "").strip()
+    if r.status_code == 200 and texto.startswith("{"):
         return r.json()
-    raise RuntimeError(f"Error subiendo Story a Drive ({r.status_code}): {r.text[:180]}")
-
-
-def base64_encode_str(b: bytes) -> str:
-    import base64
-    return base64.b64encode(b).decode("utf-8")
+    raise RuntimeError(f"Respuesta no válida de Apps Script (HTTP {r.status_code}, {len(mp4_bytes)//1024} KB): {texto[:300]}")
 
 
 def main():
@@ -461,7 +451,6 @@ def main():
     print(f"-> Post elegido por los Agentes: {post_id}")
     print(f"-> Estrategia: {decision.get('estrategia')} | Hora óptima ES: {decision.get('hora_es')}")
 
-    # Calcular Timestamp exacto en España (si la hora ya pasó hoy, programar en +20 min)
     ahora_es = datetime.now(TZ_ES)
     hh, mm = 20, 30
     m = re.match(r"(\d{1,2}):(\d{2})", str(decision.get("hora_es", "20:30")))
@@ -473,7 +462,7 @@ def main():
     iso_utc = dt_prog.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        imagenes = descargar_imagenes_post(post_id, tmp_dir)
+        imagenes = descargar_imagenes_post(post_id)
         audio_path, start_sec = obtener_audio_marcha(tmp_dir)
 
         nombre_mp4 = f"story_{int(time.time())}.mp4"
@@ -495,7 +484,6 @@ def main():
         res_drive = subir_story_drive(mp4_bytes, nombre_mp4)
         file_id = res_drive.get("id", "")
 
-    # Programar en Programadas_IG para que salga sola a la hora elegida
     asegurar_pestana("Programadas_IG", ["ID_Publicacion", "Cofradia", "Fecha_Programada", "Hora_Programada", "Timestamp_ISO", "Drive_Folder_Id", "File_IDs_JSON", "Caption", "Estado", "Resultado_IG", "Colaboradores"])
     id_prog = f"STORY_AUTO_{int(time.time() * 1000)}"
     titulo_cola = f"📱 STORY: {decision.get('titular_historia', 'Archivo')[:40]}"
