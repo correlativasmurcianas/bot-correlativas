@@ -1,0 +1,19 @@
+name: Vigilante Publicador Instagram
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+jobs:
+  vigilar-cola:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: Despertar activador de Apps Script
+        env:
+          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+        run: |
+          curl -sS -L --max-time 150 "${DRIVE_UPLOAD_URL}?cron=publicar"
+          echo ""
