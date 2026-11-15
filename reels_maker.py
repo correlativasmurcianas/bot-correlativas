@@ -4,6 +4,7 @@ import io
 import sys
 import json
 import time
+import random
 import base64
 import asyncio
 import tempfile
@@ -31,16 +32,19 @@ DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
 PESTANA_REELS = "Cola_Reels"
 VOZ_NARRACION = "es-ES-AlvaroNeural"
 
 FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
-FONT_SERIF_REG = "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"
 FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
 FONT_FALLBACK = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
+
+MARCHAS_LIBRES = [
+    ("marcha_metal_procesional.ogg", "https://commons.wikimedia.org/wiki/Special:FilePath/Kevin_MacLeod_-_Funeral_March_for_Brass.ogg", 0),
+    ("marcha_banda_marine.ogg", "https://commons.wikimedia.org/wiki/Special:FilePath/Siegfrieds_funeral_march_and_finale.ogg", 70),
+]
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -139,7 +143,26 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
     r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(15, 90))
     if r.status_code == 200:
         return r.json()
-    raise RuntimeError(f"Error subiendo Reel a Drive ({r.status_code}): {r.text[:180]}")
+    raise RuntimeError(f"Error subiendo MP4 a Drive ({r.status_code}): {r.text[:180]}")
+
+
+def _obtener_audio_marcha_mixto(tmp_dir: str) -> tuple[str, int]:
+    if os.path.isdir("musica"):
+        locales = [os.path.join("musica", f) for f in os.listdir("musica") if f.lower().endswith((".mp3", ".ogg", ".wav", ".m4a"))]
+        if locales:
+            return random.choice(locales), 0
+    headers = {"User-Agent": "CorrelativasMurcianasBot/1.0"}
+    for nombre, url, start_sec in MARCHAS_LIBRES:
+        dest = os.path.join(tmp_dir, nombre)
+        try:
+            r = requests.get(url, headers=headers, timeout=25, allow_redirects=True)
+            if r.status_code == 200 and len(r.content) > 50_000:
+                with open(dest, "wb") as f:
+                    f.write(r.content)
+                return dest, start_sec
+        except Exception:
+            pass
+    return "", 0
 
 
 def _llamar_ia_guion(prompt: str) -> str:
@@ -151,7 +174,6 @@ def _llamar_ia_guion(prompt: str) -> str:
                 if resp.text and len(resp.text.strip()) > 30:
                     return resp.text.strip()
             except Exception as e:
-                print(f"   [Gemini {mod} clave {idx_k+1}] {str(e)[:100]}")
                 if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
                     break
 
@@ -167,9 +189,8 @@ def _llamar_ia_guion(prompt: str) -> str:
                 txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
                 if len(txt) > 30:
                     return txt
-        except Exception as e:
-            print(f"   [Groq Guion ERROR] {e}")
-
+        except Exception:
+            pass
     return ""
 
 
@@ -303,8 +324,43 @@ def _dibujar_cabecera_vertical(draw: ImageDraw.ImageDraw, cofradia: str, periodi
         draw.text((88, 200), sub[:52], fill="#3B322E", font=f_sub)
 
 
+def construir_clip_mixto_1x1(tmp_dir: str, lam_img: Image.Image, es_portada: bool, audio_path: str, audio_start: int, out_mp4: str):
+    """Genera un clip 1080x1080 exacto manteniendo intacta la estética original de la lámina para Carrusel Mixto."""
+    dur = 5.0 if es_portada else 6.5
+    frames = int(round(dur * 30))
+
+    png_path = os.path.join(tmp_dir, f"mix_src_{'1' if es_portada else 'fin'}.png")
+    lam_img.convert("RGB").resize((1080, 1080), Image.Resampling.LANCZOS).save(png_path, quality=95)
+
+    if es_portada:
+        zp = f"z='1.0+0.16*(on/{frames})':x='(iw-iw/zoom)*0.45':y='(ih-ih/zoom)*0.22'"
+    else:
+        zp = f"z='1.0+0.24*(on/{frames})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.48'"
+
+    vf = f"scale=2160:2160,zoompan={zp}:d={frames}:s=1080x1080:fps=30,format=yuv420p"
+
+    if audio_path:
+        af = f"[1:a]aresample=48000,atrim=0:{dur:.2f},afade=t=in:st=0:d=0.6,afade=t=out:st={dur-1.0:.2f}:d=1.0,volume=0.75[aout]"
+        subprocess.run([
+            "ffmpeg", "-y", "-loop", "1", "-i", png_path, "-ss", str(audio_start), "-i", audio_path,
+            "-filter_complex", f"[0:v]{vf}[vout];{af}",
+            "-map", "[vout]", "-map", "[aout]",
+            "-t", f"{dur:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "22",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+            "-movflags", "+faststart", out_mp4
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.run([
+            "ffmpeg", "-y", "-loop", "1", "-i", png_path, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-vf", vf, "-t", f"{dur:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "22",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+            "-movflags", "+faststart", out_mp4
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_img, cofradia: str, periodico: str, fecha_doc: str, path_mp3: str, path_srt: str, dur_audio: float, out_mp4: str):
-    """Versión renovada: cámara activa por zonas + barra de lectura + transiciones cinematográficas."""
     n = len(lamina_imgs)
     dur_total = min(38.0, max(dur_audio + 0.8, 14.0))
     trans_dur = 0.40 if n > 1 else 0.0
@@ -313,7 +369,6 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_im
 
     clips = []
     for idx, lam in enumerate(lamina_imgs):
-        # 1) Marco fijo RGBA con ventana transparente central (50, 278) -> 980x980
         overlay = Image.new("RGBA", (1080, 1920), "#F4EFE6")
         draw = ImageDraw.Draw(overlay)
         draw.rectangle([(40, 40), (1040, 1880)], outline="#6E2625", width=4)
@@ -322,10 +377,8 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_im
         _pegar_imagen_proporcional(overlay, logo_img, 868, 70, 126, 126)
         _pegar_imagen_proporcional(overlay, escudo_img, 82, 1756, 86, 86)
 
-        # Ventana transparente para la lámina animada
         draw.rectangle([(50, 278), (1030, 1258)], fill=(0, 0, 0, 0), outline="#6E2625", width=4)
 
-        # Barra de progreso lectora elegante bajo la lámina
         bar_x1, bar_y1, bar_x2, bar_y2 = 110, 1296, 970, 1308
         draw.rectangle([(bar_x1, bar_y1), (bar_x2, bar_y2)], fill="#DED4C3")
         progreso_w = int((bar_x2 - bar_x1) * ((idx + 1) / n))
@@ -340,31 +393,14 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_im
         slide_path = os.path.join(tmp_dir, f"lam_{idx:02d}.png")
         lam.convert("RGB").save(slide_path, quality=95)
 
-        # 2) Movimiento de cámara documental distinto según el papel de la lámina
         if idx == 0:
-            # Portada: zoom-in directo al titular granate superior
-            zp = (
-                f"z='1.0+0.20*(on/{frames_clip})':"
-                f"x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.22'"
-            )
+            zp = f"z='1.0+0.20*(on/{frames_clip})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.22'"
         elif idx == n - 1:
-            # Última lámina: zoom-in profundo hacia el recorte histórico
-            zp = (
-                f"z='1.0+0.28*(on/{frames_clip})':"
-                f"x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.48'"
-            )
+            zp = f"z='1.0+0.28*(on/{frames_clip})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.48'"
         elif idx % 2 == 1:
-            # Pares: acercamiento lector deslizando hacia abajo por el cuerpo
-            zp = (
-                f"z='1.15':x='(iw-iw/zoom)*0.5':"
-                f"y='(ih-ih/zoom)*(0.14+0.68*(on/{frames_clip}))'"
-            )
+            zp = f"z='1.15':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*(0.14+0.68*(on/{frames_clip}))'"
         else:
-            # Impares: retroceso suave + paneo lateral elegante
-            zp = (
-                f"z='1.18-0.14*(on/{frames_clip})':"
-                f"x='(iw-iw/zoom)*(0.25+0.50*(on/{frames_clip}))':y='(ih-ih/zoom)*0.42'"
-            )
+            zp = f"z='1.18-0.14*(on/{frames_clip})':x='(iw-iw/zoom)*(0.25+0.50*(on/{frames_clip}))':y='(ih-ih/zoom)*0.42'"
 
         clip_path = os.path.join(tmp_dir, f"clip_{idx:02d}.mp4")
         vf_clip = (
@@ -382,7 +418,6 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_im
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         clips.append(clip_path)
 
-    # 3) Ensamblar con transiciones cinematográficas xfade + subtítulos + audio
     srt_esc = path_srt.replace("\\", "/").replace(":", "\\:")
     estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F5F0E6,BackColour=&HAA1D1D1D,BorderStyle=4,Outline=0,Shadow=0,MarginV=125,Alignment=2"
 
@@ -421,7 +456,6 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_im
 
 
 def construir_reel_periodico(tmp_dir: str, orig_img: Image.Image, logo_img, escudo_img, cofradia: str, periodico: str, fecha_doc: str, path_mp3: str, path_srt: str, dur_audio: float, out_mp4: str):
-    """Periódico Antiguo Vivo (se mantiene intacta la estética documental que te encantó)."""
     dur_total = min(38.0, max(dur_audio + 0.8, 14.0))
     total_frames = int(round(dur_total * 30))
 
@@ -493,20 +527,45 @@ def procesar_trabajo(fila: int, row: list):
     logo_id = row[10] if len(row) > 10 else ""
     escudo_id = row[11] if len(row) > 11 else ""
 
-    print(f"\n-> Procesando Reel {id_reel} | Modo: {modo} | Cofradía: {cofradia}")
+    print(f"\n-> Procesando {id_reel} | Modo: {modo} | Cofradía: {cofradia}")
     actualizar_fila_reel(fila, "PROCESANDO")
 
     laminas_texto = json.loads(guion_json or "[]")
     file_ids = json.loads(file_ids_json or "[]")
 
-    texto_locucion = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption)
-    print(f"   -> Guion locución ({len(texto_locucion.split())} palabras): {texto_locucion[:110]}...")
-
     with tempfile.TemporaryDirectory() as tmp_dir:
+        if modo == "MIXTO":
+            if len(file_ids) < 2:
+                raise RuntimeError("Se necesitan al menos 2 láminas para el Carrusel Mixto.")
+            b_first = descargar_drive_por_id(file_ids[0])
+            b_last = descargar_drive_por_id(file_ids[-1])
+            if not b_first or not b_last:
+                raise RuntimeError("No se pudieron descargar la portada o la lámina final desde Drive.")
+            im_first = bytes_a_imagen_pil(b_first)
+            im_last = bytes_a_imagen_pil(b_last)
+            audio_m, start_m = _obtener_audio_marcha_mixto(tmp_dir)
+
+            out_first = os.path.join(tmp_dir, "mixto_portada.mp4")
+            out_last = os.path.join(tmp_dir, "mixto_final.mp4")
+            print("   -> Renderizando clips 1:1 de Portada Viva y Lámina Final Viva...")
+            construir_clip_mixto_1x1(tmp_dir, im_first, True, audio_m, start_m, out_first)
+            construir_clip_mixto_1x1(tmp_dir, im_last, False, audio_m, start_m + 5, out_last)
+
+            with open(out_first, "rb") as f1, open(out_last, "rb") as f2:
+                r1 = subir_video_a_drive(f1.read(), folder_id, f"mixto_portada_{int(time.time())}.mp4")
+                r2 = subir_video_a_drive(f2.read(), folder_id, f"mixto_final_{int(time.time())}.mp4")
+
+            mix_ids_json = json.dumps({"vidFirst": r1.get("id", ""), "vidLast": r2.get("id", "")})
+            actualizar_fila_reel(fila, "LISTO", mix_ids_json, r1.get("url", ""))
+            print(f"   -> [LISTO] Clips 1:1 para Carrusel Mixto guardados en Drive.")
+            return
+
+        texto_locucion = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption)
+        print(f"   -> Guion locución ({len(texto_locucion.split())} palabras): {texto_locucion[:110]}...")
+
         path_mp3 = os.path.join(tmp_dir, "voz.mp3")
         path_srt = os.path.join(tmp_dir, "subs.srt")
         dur_audio = generar_audio_y_srt(texto_locucion, path_mp3, path_srt)
-        print(f"   -> Voz neuronal generada ({dur_audio:.1f}s) + subtítulos .srt sincronizados.")
 
         logo_bytes = descargar_drive_por_id(logo_id)
         escudo_bytes = descargar_drive_por_id(escudo_id)
@@ -545,15 +604,13 @@ def procesar_trabajo(fila: int, row: list):
         print(f"   -> MP4 generado ({len(mp4_bytes) // 1024} KB). Subiendo a Drive...")
 
         res_drive = subir_video_a_drive(mp4_bytes, folder_id, nombre_mp4)
-        reel_file_id = res_drive.get("id", "")
-        reel_url = res_drive.get("url", "")
-        actualizar_fila_reel(fila, "LISTO", reel_file_id, reel_url)
-        print(f"   -> [LISTO] Reel guardado en Drive: {reel_url}")
+        actualizar_fila_reel(fila, "LISTO", res_drive.get("id", ""), res_drive.get("url", ""))
+        print(f"   -> [LISTO] Reel guardado en Drive: {res_drive.get('url', '')}")
 
 
 def main():
     print("==================================================")
-    print("  FÁBRICA DE REELS - LAS CORRELATIVAS MURCIANAS")
+    print("  FÁBRICA DE REELS Y MIXTOS - LAS CORRELATIVAS")
     print("==================================================")
     asegurar_pestana_reels()
 
@@ -569,18 +626,18 @@ def main():
             pendientes.append((idx + 2, row))
 
     if not pendientes:
-        print("-> No hay Reels pendientes en 'Cola_Reels'.")
+        print("-> No hay trabajos pendientes en 'Cola_Reels'.")
         return
 
     for fila, row in pendientes[:3]:
         try:
             procesar_trabajo(fila, row)
         except Exception as e:
-            print(f"   [ERROR REEL fila {fila}] {e}")
+            print(f"   [ERROR fila {fila}] {e}")
             actualizar_fila_reel(fila, f"ERROR: {str(e)[:120]}")
 
     print("==================================================")
-    print("  FIN DE FÁBRICA DE REELS")
+    print("  FIN DE PROCESO")
     print("==================================================")
 
 
