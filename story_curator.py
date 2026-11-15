@@ -548,7 +548,6 @@ def construir_story_pro_mp4(
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
 
-    # Salvaguarda extra por si excediera 3.3 MB para Apps Script doPost
     if os.path.getsize(out_mp4) > 3_300_000:
         out_comp = out_mp4 + ".small.mp4"
         subprocess.run([
@@ -569,13 +568,40 @@ def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
         "mimeType": "video/mp4",
         "fileBase64": base64.b64encode(mp4_bytes).decode("utf-8"),
     }
-    r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(15, 90))
-    if r.status_code == 200 and r.text.strip():
-        try:
-            return r.json()
-        except Exception:
-            pass
-    raise RuntimeError(f"Error subiendo Story a Drive (HTTP {r.status_code}, {len(mp4_bytes)//1024} KB): {r.text[:250]}")
+    r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 90))
+    if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+        echo_url = r.headers["Location"]
+        for intento in range(3):
+            time.sleep(1.2 + intento * 1.0)
+            r_echo = requests.get(echo_url, timeout=20)
+            if r_echo.status_code == 200 and r_echo.text.strip().startswith("{"):
+                data = r_echo.json()
+                if data.get("error"):
+                    raise RuntimeError("Error en Apps Script doPost: " + data["error"])
+                return data
+    elif r.status_code == 200 and r.text.strip().startswith("{"):
+        data = r.json()
+        if data.get("error"):
+            raise RuntimeError("Error en Apps Script doPost: " + data["error"])
+        return data
+
+    # Rescate si doPost ya guardó el archivo pero Google devolvió HTML en el redirect echo
+    time.sleep(2.0)
+    r_find = requests.get(
+        DRIVE_UPLOAD_URL,
+        params={"buscarArchivo": filename, "folderId": DRIVE_FOLDER_ID},
+        timeout=20,
+    )
+    if r_find.status_code == 200 and r_find.text.strip().startswith("{"):
+        data_find = r_find.json()
+        if data_find.get("id"):
+            print(f"   -> Archivo recuperado en Drive: {data_find['id']}")
+            return data_find
+
+    raise RuntimeError(
+        f"Error subiendo Story a Drive (HTTP {r.status_code}, {len(mp4_bytes)//1024} KB). "
+        f"Verifica en Apps Script que 'Quién tiene acceso' sea 'Cualquier usuario'. Respuesta: {r.text[:220]}"
+    )
 
 
 def main():
