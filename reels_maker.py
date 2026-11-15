@@ -133,6 +133,32 @@ def bytes_a_imagen_pil(contenido: bytes) -> Image.Image:
 def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict:
     if not DRIVE_UPLOAD_URL:
         raise RuntimeError("Falta DRIVE_UPLOAD_URL en GitHub Secrets.")
+
+    # Salvaguarda de tamaño para no superar el límite de doPost en Google Apps Script (~5 MB JSON)
+    if len(mp4_bytes) > 3_400_000:
+        print(f"   -> Recomprimiendo vídeo ({len(mp4_bytes)//1024} KB) para subida segura...")
+        p_in = None
+        p_out = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf_in:
+                tf_in.write(mp4_bytes)
+                p_in = tf_in.name
+            p_out = p_in + ".small.mp4"
+            subprocess.run([
+                "ffmpeg", "-y", "-i", p_in,
+                "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+                "-crf", "28", "-maxrate", "820k", "-bufsize", "1640k",
+                "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", p_out
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with open(p_out, "rb") as f_s:
+                mp4_bytes = f_s.read()
+            print(f"   -> Tamaño optimizado: {len(mp4_bytes)//1024} KB")
+        finally:
+            if p_in and os.path.exists(p_in):
+                os.remove(p_in)
+            if p_out and os.path.exists(p_out):
+                os.remove(p_out)
+
     b64 = base64.b64encode(mp4_bytes).decode("utf-8")
     payload = {
         "folderId": folder_id,
@@ -141,9 +167,12 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
         "fileBase64": b64,
     }
     r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(15, 90))
-    if r.status_code == 200:
-        return r.json()
-    raise RuntimeError(f"Error subiendo MP4 a Drive ({r.status_code}): {r.text[:180]}")
+    if r.status_code == 200 and r.text.strip():
+        try:
+            return r.json()
+        except Exception:
+            pass
+    raise RuntimeError(f"Error subiendo MP4 a Drive (HTTP {r.status_code}, {len(mp4_bytes)//1024} KB): {r.text[:250]}")
 
 
 def _obtener_audio_marcha_mixto(tmp_dir: str) -> tuple[str, int]:
@@ -209,6 +238,7 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
         f"en un guion de locución para un Reel de Instagram de unos 26 a 33 segundos (entre 55 y 70 palabras exactas).\n"
         f"REGLAS ESTRICTAS:\n"
         f"- NO inventes ningún dato fuera del texto base.\n"
+        f"- Escribe en castellano correcto CON TODAS SUS TILDES y signos ¿ ¡.\n"
         f"- Empieza con una frase gancho potente de máximo 11 palabras.\n"
         f"- Tono sobrio, elegante y divulgativo de archivero murciano.\n"
         f"- Sin asteriscos, sin emojis, sin corchetes ni acotaciones; escribe SOLO el texto corrido que leerá el locutor.\n"
@@ -217,7 +247,7 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
     )
     guion = _llamar_ia_guion(prompt)
     if guion:
-        guion = re.sub(r"[*_#\[\]]", "", guion)
+        guion = re.sub(r"[*_#\[\]@]", "", guion)
         guion = re.sub(r"\s+", " ", guion).strip()
         return guion
 
@@ -346,16 +376,18 @@ def construir_clip_mixto_1x1(tmp_dir: str, lam_img: Image.Image, es_portada: boo
             "-filter_complex", f"[0:v]{vf}[vout];{af}",
             "-map", "[vout]", "-map", "[aout]",
             "-t", f"{dur:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "22",
-            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+            "-crf", "24", "-maxrate", "1200k", "-bufsize", "2400k",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
             "-movflags", "+faststart", out_mp4
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         subprocess.run([
             "ffmpeg", "-y", "-loop", "1", "-i", png_path, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
             "-vf", vf, "-t", f"{dur:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "22",
-            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+            "-crf", "24", "-maxrate", "1200k", "-bufsize", "2400k",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
             "-movflags", "+faststart", out_mp4
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -414,7 +446,7 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_im
             "ffmpeg", "-y", "-loop", "1", "-i", slide_path, "-i", overlay_path,
             "-filter_complex", vf_clip, "-map", "[v]",
             "-t", f"{dur_clip:.3f}", "-r", "30",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "22", clip_path
+            "-c:v", "libx264", "-preset", "fast", "-crf", "23", clip_path
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         clips.append(clip_path)
 
@@ -447,8 +479,9 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_im
             "-filter_complex", filter_str,
             "-map", "[vout]", "-map", f"{audio_idx}:a:0",
             "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "23",
-            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+            "-crf", "25", "-maxrate", "950k", "-bufsize", "1900k",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
             "-movflags", "+faststart", "-shortest", out_mp4
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -507,8 +540,9 @@ def construir_reel_periodico(tmp_dir: str, orig_img: Image.Image, logo_img, escu
         "-filter_complex", vf_complex,
         "-map", "[vout]", "-map", "2:a:0",
         "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-        "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "23",
-        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+        "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+        "-crf", "25", "-maxrate", "950k", "-bufsize", "1900k",
+        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
         "-movflags", "+faststart", "-shortest", out_mp4
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -557,7 +591,7 @@ def procesar_trabajo(fila: int, row: list):
 
             mix_ids_json = json.dumps({"vidFirst": r1.get("id", ""), "vidLast": r2.get("id", "")})
             actualizar_fila_reel(fila, "LISTO", mix_ids_json, r1.get("url", ""))
-            print(f"   -> [LISTO] Clips 1:1 para Carrusel Mixto guardados en Drive.")
+            print("   -> [LISTO] Clips 1:1 para Carrusel Mixto guardados en Drive.")
             return
 
         texto_locucion = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption)
