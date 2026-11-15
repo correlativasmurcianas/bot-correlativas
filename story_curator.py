@@ -299,18 +299,18 @@ def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str]:
 
 
 def redactar_guion_cliffhanger(caption_post: str) -> dict:
-    prompt = f"""Eres el Guionista Experto en Retención de Instagram Stories para @lascorrelativasmurcianas.
+    prompt = f"""Eres el Guionista Experto en Retención de Instagram Stories para Las Correlativas Murcianas.
 Lee el caption de esta publicación ya existente en nuestro muro:
 ---
 {caption_post[:1800]}
 ---
 
 TAREA:
-1. Redacta un 'titular_historia' magnético (máximo 8 palabras) que despierte intriga.
-2. Redacta una 'locucion' en español de España (ENTRE 34 Y 42 PALABRAS EXACTAS, unos 15 segundos) con estructura CLIFFHANGER para que el espectador SÍ o SÍ entre a nuestro perfil a leer el post:
+1. Redacta un 'titular_historia' magnético en castellano correcto CON TODAS SUS TILDES y signos ¿ ¡ si proceden (máximo 8 palabras) que despierte intriga.
+2. Redacta una 'locucion' en castellano perfecto CON TODAS SUS TILDES (ENTRE 34 Y 42 PALABRAS, unos 15 segundos) con estructura CLIFFHANGER para que el espectador entre a nuestro muro a leer el post:
    - Frase 1: Pregunta o dato histórico impactante (sin destripar el final).
-   - Frase 2: Un detalle real curioso del suceso/documento.
-   - Frase 3 (CIERRE OBLIGATORIO): Invita sin desvelar el desenlace a entrar al muro tocando @lascorrelativasmurcianas arriba para ver el recorte original y la historia completa.
+   - Frase 2: Un detalle real curioso del suceso o documento.
+   - Frase 3 (CIERRE OBLIGATORIO): Di literalmente que el desenlace y el recorte original están en nuestro muro y que toque en nuestro perfil arriba para leerlo (NUNCA escribas el símbolo @ ni la palabra 'arroba').
 Sin emojis, sin asteriscos, texto limpio para locutar.
 
 Devuelve SOLO JSON:
@@ -320,14 +320,14 @@ Devuelve SOLO JSON:
 }}"""
     d = llamar_ia_json(prompt)
     if d and d.get("locucion"):
-        loc = re.sub(r"[*_#\[\]]", "", d["locucion"])
+        loc = re.sub(r"[*_#\[\]@]", "", d["locucion"])
         loc = re.sub(r"\s+", " ", loc).strip()
         tit = re.sub(r"[*_#\[\]]", "", d.get("titular_historia", "Historia inédita en nuestro archivo")).strip()
         return {"titular_historia": tit, "locucion": loc}
 
     return {
-        "titular_historia": "Un hallazgo histórico que no conocías",
-        "locucion": "Este documento de la hemeroteca murciana esconde un suceso insólito de nuestra Semana Santa. Tienes el desenlace y el recorte de prensa original ya publicados en nuestro muro. Toca nuestro perfil arriba para leerlo completo.",
+        "titular_historia": "¿Qué esconde este documento murciano?",
+        "locucion": "Este documento de la hemeroteca murciana esconde un suceso insólito de nuestra Semana Santa. Tienes el desenlace y el recorte de prensa original ya publicados en nuestro muro. Toca en nuestro perfil arriba para leerlo completo.",
     }
 
 
@@ -417,7 +417,6 @@ def _preparar_fondo_vivo(portada: Image.Image) -> Image.Image:
     bg = portada.convert("RGB").resize((1080, 1920), Image.Resampling.LANCZOS)
     bg = bg.filter(ImageFilter.GaussianBlur(radius=28))
     bg = ImageEnhance.Brightness(bg).enhance(0.24)
-    # Ligero tinte burdeos nocturno encima
     capa = Image.new("RGBA", (1080, 1920), (38, 14, 14, 110))
     return Image.alpha_composite(bg.convert("RGBA"), capa)
 
@@ -434,7 +433,7 @@ def construir_story_pro_mp4(
     marcha_start: int,
     out_mp4: str,
 ):
-    dur_total = min(20.0, max(14.5, dur_voz + 1.8))
+    dur_total = min(19.0, max(14.5, dur_voz + 1.6))
     n = len(imagenes)
     trans_dur = 0.35 if n > 1 else 0.0
     dur_clip = max(2.8, (dur_total + (n - 1) * trans_dur) / n)
@@ -449,39 +448,31 @@ def construir_story_pro_mp4(
 
     clips = []
     for idx, im in enumerate(imagenes):
-        # 1) Marco RGBA con ventana transparente central (120, 460 -> 840x840) para el clip animado
         overlay = fondo_base.copy()
         draw = ImageDraw.Draw(overlay)
 
         draw.rectangle([(32, 32), (1048, 1888)], outline="#C59B6D", width=3)
-
-        # Indicador arriba a la izquierda señalando el botón de perfil en Instagram Stories
         draw.text((70, 78), "👆 TOCA EL PERFIL ARRIBA PARA VER EL POST", fill="#FFD280", font=f_sub)
 
-        # Pastilla superior
         et_txt = f"  {etiqueta.upper()[:32]}  "
         draw.rounded_rectangle([(200, 130), (880, 184)], radius=24, fill="#6A1B1A", outline="#C59B6D", width=2)
         draw.text((540, 157), et_txt, fill="#F5F0E6", font=f_tag, anchor="mm")
 
-        # Titular gancho
         lineas_tit = envolver_texto(draw, titular, f_tit, 920)
         yt = 235
         for lin in lineas_tit:
             draw.text((540, yt), lin, fill="#F5F0E6", font=f_tit, anchor="mm")
             yt += 48
 
-        # Sombra y marco de tarjeta estilo "Post Compartido" con hueco transparente en el medio
         draw.rounded_rectangle([(96, 388), (996, 1378)], radius=18, fill=(10, 4, 4, 190))
         draw.rounded_rectangle([(86, 376), (986, 1366)], radius=18, fill="#F4EFE6", outline="#C59B6D", width=3)
 
         draw.text((122, 412), "@lascorrelativasmurcianas", fill="#6A1B1A", font=f_tag)
         draw.text((950, 412), f"Lámina {idx+1}/{n}", fill="#5A4A42", font=f_sub, anchor="ra")
 
-        # Ventana transparente (116, 456 -> 840x840)
         draw.rectangle([(116, 456), (956, 1296)], fill=(0, 0, 0, 0), outline="#6E2625", width=3)
         draw.text((536, 1330), "Archivo Documental • Semana Santa de Murcia", fill="#5A4A42", font=f_sub, anchor="mm")
 
-        # Barra de llamada a la acción abajo (zona segura, debajo de los subtítulos)
         draw.rounded_rectangle([(110, 1690), (970, 1796)], radius=22, fill="#6A1B1A", outline="#C59B6D", width=3)
         draw.text((540, 1726), "📖 LEE EL DOCUMENTO COMPLETO EN EL MURO", fill="#F5F0E6", font=f_cta, anchor="mm")
         draw.text((540, 1766), "Pulsa @lascorrelativasmurcianas arriba para entrar", fill="#FFD280", font=f_sub, anchor="mm")
@@ -510,11 +501,10 @@ def construir_story_pro_mp4(
             "ffmpeg", "-y", "-loop", "1", "-i", slide_path, "-i", ov_path,
             "-filter_complex", vf_clip, "-map", "[v]",
             "-t", f"{dur_clip:.3f}", "-r", "30",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "22", clip_path
+            "-c:v", "libx264", "-preset", "fast", "-crf", "24", clip_path
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         clips.append(clip_path)
 
-    # Ensamblar con transiciones rápidas + subtítulos + voz en off + marcha de fondo
     srt_esc = path_srt.replace("\\", "/").replace(":", "\\:")
     estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F5F0E6,BackColour=&HBB181010,BorderStyle=4,Outline=0,Shadow=0,MarginV=165,Alignment=2"
 
@@ -550,12 +540,24 @@ def construir_story_pro_mp4(
             "-filter_complex", f"{filter_v};{filter_a}",
             "-map", "[vout]", "-map", "[aout]",
             "-t", f"{dur_total:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "23",
-            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+            "-crf", "26", "-maxrate", "1200k", "-bufsize", "2400k",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
             "-movflags", "+faststart", out_mp4
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
+
+    # Salvaguarda extra por si excediera 3.3 MB para Apps Script doPost
+    if os.path.getsize(out_mp4) > 3_300_000:
+        out_comp = out_mp4 + ".small.mp4"
+        subprocess.run([
+            "ffmpeg", "-y", "-i", out_mp4,
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+            "-crf", "29", "-maxrate", "950k", "-bufsize", "1900k",
+            "-c:a", "copy", "-movflags", "+faststart", out_comp
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.replace(out_comp, out_mp4)
 
 
 def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
@@ -568,9 +570,12 @@ def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
         "fileBase64": base64.b64encode(mp4_bytes).decode("utf-8"),
     }
     r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(15, 90))
-    if r.status_code == 200:
-        return r.json()
-    raise RuntimeError(f"Error subiendo Story a Drive ({r.status_code}): {r.text[:180]}")
+    if r.status_code == 200 and r.text.strip():
+        try:
+            return r.json()
+        except Exception:
+            pass
+    raise RuntimeError(f"Error subiendo Story a Drive (HTTP {r.status_code}, {len(mp4_bytes)//1024} KB): {r.text[:250]}")
 
 
 def main():
