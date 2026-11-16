@@ -134,7 +134,6 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
     if not DRIVE_UPLOAD_URL:
         raise RuntimeError("Falta DRIVE_UPLOAD_URL en GitHub Secrets.")
 
-    # Salvaguarda de tamaño para no superar el límite de doPost en Google Apps Script (~5 MB JSON)
     if len(mp4_bytes) > 3_400_000:
         print(f"   -> Recomprimiendo vídeo ({len(mp4_bytes)//1024} KB) para subida segura...")
         p_in = None
@@ -230,19 +229,20 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
         cpo = str(lam.get("cuerpo", "")).strip()
         if tit or cpo:
             resumen_laminas.append(f"Lámina {idx}: {tit}. {cpo}")
-    base_editorial = "\n".join(resumen_laminas)[:3500] or caption[:1500]
+    base_editorial = "\n".join(resumen_laminas)[:4200] or caption[:1800]
 
     prompt = (
         f"Eres el narrador documental de 'Las Correlativas Murcianas'. "
-        f"Convierte fielmente el texto elegido por el editor sobre {cofradia} ({periodico}, {fecha_doc}) "
-        f"en un guion de locución para un Reel de Instagram de unos 26 a 33 segundos (entre 55 y 70 palabras exactas).\n"
+        f"Convierte fielmente el contenido elegido sobre {cofradia} ({periodico}, {fecha_doc}) "
+        f"en un guion de locución rico en contenido para un Reel de Instagram de unos 33 a 37 segundos (entre 80 y 94 palabras exactas).\n"
         f"REGLAS ESTRICTAS:\n"
         f"- NO inventes ningún dato fuera del texto base.\n"
+        f"- Incluye 2 o 3 datos históricos concretos del documento (fechas, nombres propios, cifras, acuerdos o anécdotas singulares) para aportar mucho valor documental.\n"
         f"- Escribe en castellano correcto CON TODAS SUS TILDES y signos ¿ ¡.\n"
-        f"- Empieza con una frase gancho potente de máximo 11 palabras.\n"
+        f"- Empieza con una frase gancho potente de máximo 12 palabras.\n"
         f"- Tono sobrio, elegante y divulgativo de archivero murciano.\n"
         f"- Sin asteriscos, sin emojis, sin corchetes ni acotaciones; escribe SOLO el texto corrido que leerá el locutor.\n"
-        f"- Termina invitando a guardar la publicación en Las Correlativas Murcianas.\n\n"
+        f"- Termina invitando brevemente a guardar la publicación en Las Correlativas Murcianas.\n\n"
         f"TEXTO BASE:\n{base_editorial}"
     )
     guion = _llamar_ia_guion(prompt)
@@ -251,8 +251,8 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
         guion = re.sub(r"\s+", " ", guion).strip()
         return guion
 
-    partes = [f"{str(l.get('titulo', '')).strip()}. {str(l.get('cuerpo', '')).strip()}" for l in laminas[:3]]
-    return re.sub(r"\s+", " ", " ".join(partes))[:420]
+    partes = [f"{str(l.get('titulo', '')).strip()}. {str(l.get('cuerpo', '')).strip()}" for l in laminas[:5]]
+    return re.sub(r"\s+", " ", " ".join(partes))[:620]
 
 
 def _formato_tiempo_srt(segundos: float) -> str:
@@ -273,7 +273,7 @@ def obtener_duracion_audio(path_audio: str) -> float:
 
 
 async def _sintetizar_edge_tts(texto: str, path_mp3: str):
-    communicate = edge_tts.Communicate(texto, VOZ_NARRACION, rate="-3%", boundary="WordBoundary")
+    communicate = edge_tts.Communicate(texto, VOZ_NARRACION, rate="+0%", boundary="WordBoundary")
     eventos_palabras = []
     with open(path_mp3, "wb") as f_out:
         async for chunk in communicate.stream():
@@ -355,7 +355,6 @@ def _dibujar_cabecera_vertical(draw: ImageDraw.ImageDraw, cofradia: str, periodi
 
 
 def construir_clip_mixto_1x1(tmp_dir: str, lam_img: Image.Image, es_portada: bool, audio_path: str, audio_start: int, out_mp4: str):
-    """Genera un clip 1080x1080 exacto manteniendo intacta la estética original de la lámina para Carrusel Mixto."""
     dur = 5.0 if es_portada else 6.5
     frames = int(round(dur * 30))
 
@@ -394,7 +393,7 @@ def construir_clip_mixto_1x1(tmp_dir: str, lam_img: Image.Image, es_portada: boo
 
 def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_img, cofradia: str, periodico: str, fecha_doc: str, path_mp3: str, path_srt: str, dur_audio: float, out_mp4: str):
     n = len(lamina_imgs)
-    dur_total = min(38.0, max(dur_audio + 0.8, 14.0))
+    dur_total = min(39.2, max(dur_audio + 0.7, 16.0))
     trans_dur = 0.40 if n > 1 else 0.0
     dur_clip = max(2.2, (dur_total + (n - 1) * trans_dur) / n)
     frames_clip = int(round(dur_clip * 30))
@@ -489,7 +488,7 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_im
 
 
 def construir_reel_periodico(tmp_dir: str, orig_img: Image.Image, logo_img, escudo_img, cofradia: str, periodico: str, fecha_doc: str, path_mp3: str, path_srt: str, dur_audio: float, out_mp4: str):
-    dur_total = min(38.0, max(dur_audio + 0.8, 14.0))
+    dur_total = min(39.2, max(dur_audio + 0.7, 16.0))
     total_frames = int(round(dur_total * 30))
 
     overlay = Image.new("RGBA", (1080, 1920), "#F4EFE6")
