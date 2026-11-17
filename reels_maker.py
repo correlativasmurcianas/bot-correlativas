@@ -42,8 +42,21 @@ FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic
 FONT_FALLBACK = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
 
 MARCHAS_LIBRES = [
-    ("marcha_metal_procesional.ogg", "https://commons.wikimedia.org/wiki/Special:FilePath/Kevin_MacLeod_-_Funeral_March_for_Brass.ogg", 0),
-    ("marcha_banda_marine.ogg", "https://commons.wikimedia.org/wiki/Special:FilePath/Siegfrieds_funeral_march_and_finale.ogg", 70),
+    (
+        "marcha_metal_procesional.ogg",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Kevin_MacLeod_-_Funeral_March_for_Brass.ogg",
+        0,
+    ),
+    (
+        "marcha_banda_marine.ogg",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Siegfrieds_funeral_march_and_finale.ogg",
+        70,
+    ),
+    (
+        "marcha_funebre_chopin.ogg",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Funeral_March_Chopin_Op_72_2.ogg",
+        15,
+    ),
 ]
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
@@ -165,31 +178,64 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
         "mimeType": "video/mp4",
         "fileBase64": b64,
     }
-    r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(15, 90))
-    if r.status_code == 200 and r.text.strip():
-        try:
-            return r.json()
-        except Exception:
-            pass
+    r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 90))
+    if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+        echo_url = r.headers["Location"]
+        for intento in range(3):
+            time.sleep(1.2 + intento * 1.0)
+            r_echo = requests.get(echo_url, timeout=20)
+            if r_echo.status_code == 200 and r_echo.text.strip().startswith("{"):
+                data = r_echo.json()
+                if data.get("error"):
+                    raise RuntimeError("Error en Apps Script doPost: " + data["error"])
+                return data
+    elif r.status_code == 200 and r.text.strip().startswith("{"):
+        data = r.json()
+        if data.get("error"):
+            raise RuntimeError("Error en Apps Script doPost: " + data["error"])
+        return data
+
+    # Rescate si doPost ya creó el archivo pero Google devolvió HTML en el redirect echo
+    time.sleep(2.0)
+    r_find = requests.get(
+        DRIVE_UPLOAD_URL,
+        params={"buscarArchivo": filename, "folderId": folder_id},
+        timeout=20,
+    )
+    if r_find.status_code == 200 and r_find.text.strip().startswith("{"):
+        data_find = r_find.json()
+        if data_find.get("id"):
+            print(f"   -> Archivo recuperado en Drive: {data_find['id']}")
+            return data_find
+
     raise RuntimeError(f"Error subiendo MP4 a Drive (HTTP {r.status_code}, {len(mp4_bytes)//1024} KB): {r.text[:250]}")
 
 
-def _obtener_audio_marcha_mixto(tmp_dir: str) -> tuple[str, int]:
+def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
     if os.path.isdir("musica"):
         locales = [os.path.join("musica", f) for f in os.listdir("musica") if f.lower().endswith((".mp3", ".ogg", ".wav", ".m4a"))]
         if locales:
-            return random.choice(locales), 0
-    headers = {"User-Agent": "CorrelativasMurcianasBot/1.0"}
-    for nombre, url, start_sec in MARCHAS_LIBRES:
+            elegido = random.choice(locales)
+            print(f"   -> Usando marcha local de musica/: {elegido}")
+            return elegido, 0
+
+    candidatas = list(MARCHAS_LIBRES)
+    random.shuffle(candidatas)
+    headers = {"User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"}
+
+    for nombre, url, start_sec in candidatas:
         dest = os.path.join(tmp_dir, nombre)
         try:
-            r = requests.get(url, headers=headers, timeout=25, allow_redirects=True)
+            r = requests.get(url, headers=headers, timeout=30, allow_redirects=True)
             if r.status_code == 200 and len(r.content) > 50_000:
                 with open(dest, "wb") as f:
                     f.write(r.content)
+                print(f"   -> Marcha libre de derechos descargada: {nombre}")
                 return dest, start_sec
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [Aviso descargando marcha {nombre}] {e}")
+
+    print("   [Aviso] No se pudo descargar marcha; el Reel se generará solo con locución.")
     return "", 0
 
 
@@ -299,21 +345,21 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
         for ev in eventos:
             grupo.append(ev)
             if len(grupo) >= 5 or ev[2].endswith((".", ",", ";", ":", "!", "?")):
-                t_ini = grupo[0][0]
-                t_fin = max(grupo[-1][1], t_ini + 0.45)
+                t_ini = grupo[0][0] + 0.25
+                t_fin = max(grupo[-1][1] + 0.25, t_ini + 0.45)
                 linea = " ".join(g[2] for g in grupo)
                 bloques.append((t_ini, t_fin, linea))
                 grupo = []
         if grupo:
-            bloques.append((grupo[0][0], max(grupo[-1][1], duracion), " ".join(g[2] for g in grupo)))
+            bloques.append((grupo[0][0] + 0.25, max(grupo[-1][1] + 0.25, duracion + 0.25), " ".join(g[2] for g in grupo)))
     else:
         palabras = texto.split()
         grupos = [" ".join(palabras[i:i + 6]) for i in range(0, len(palabras), 6)]
         total_chars = max(1, sum(len(g) for g in grupos))
-        cursor = 0.0
+        cursor = 0.25
         for g in grupos:
             dur_g = max(0.8, duracion * (len(g) / total_chars))
-            bloques.append((cursor, min(duracion, cursor + dur_g), g))
+            bloques.append((cursor, cursor + dur_g, g))
             cursor += dur_g
 
     with open(path_srt, "w", encoding="utf-8") as f_srt:
@@ -391,9 +437,23 @@ def construir_clip_mixto_1x1(tmp_dir: str, lam_img: Image.Image, es_portada: boo
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_img, cofradia: str, periodico: str, fecha_doc: str, path_mp3: str, path_srt: str, dur_audio: float, out_mp4: str):
+def construir_reel_carrusel(
+    tmp_dir: str,
+    lamina_imgs: list,
+    logo_img,
+    escudo_img,
+    cofradia: str,
+    periodico: str,
+    fecha_doc: str,
+    path_mp3: str,
+    path_srt: str,
+    dur_audio: float,
+    audio_marcha: str,
+    marcha_start: int,
+    out_mp4: str,
+):
     n = len(lamina_imgs)
-    dur_total = min(39.2, max(dur_audio + 0.7, 16.0))
+    dur_total = min(39.2, max(dur_audio + 0.9, 16.0))
     trans_dur = 0.40 if n > 1 else 0.0
     dur_clip = max(2.2, (dur_total + (n - 1) * trans_dur) / n)
     frames_clip = int(round(dur_clip * 30))
@@ -456,9 +516,11 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_im
     for c in clips:
         inputs_cmd.extend(["-i", c])
     inputs_cmd.extend(["-i", path_mp3])
+    if audio_marcha:
+        inputs_cmd.extend(["-ss", str(marcha_start), "-i", audio_marcha])
 
     if len(clips) == 1:
-        filter_str = f"[0:v]subtitles='{srt_esc}':force_style='{estilo}'[vout]"
+        filter_v = f"[0:v]subtitles='{srt_esc}':force_style='{estilo}'[vout]"
     else:
         transiciones = ["slideleft", "dissolve", "slideright", "smoothup"]
         partes = [f"[{i}:v]settb=AVTB[s{i}]" for i in range(len(clips))]
@@ -470,25 +532,53 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list, logo_img, escudo_im
             partes.append(f"[{prev}][s{k + 1}]xfade=transition={tr}:duration={trans_dur:.2f}:offset={offset:.3f}[{out_lbl}]")
             prev = out_lbl
         partes.append(f"[{prev}]subtitles='{srt_esc}':force_style='{estilo}'[vout]")
-        filter_str = ";".join(partes)
+        filter_v = ";".join(partes)
 
-    audio_idx = len(clips)
+    idx_voz = len(clips)
+    if audio_marcha:
+        idx_marcha = len(clips) + 1
+        fade_out_st = max(0.5, dur_total - 1.6)
+        filter_a = (
+            f"[{idx_voz}:a]adelay=250|250,aresample=48000,volume=1.35[voz];"
+            f"[{idx_marcha}:a]aresample=48000,atrim=0:{dur_total:.2f},afade=t=in:st=0:d=1.0,afade=t=out:st={fade_out_st:.2f}:d=1.6,volume=0.22[mar];"
+            f"[voz][mar]amix=inputs=2:duration=longest:dropout_transition=2,volume=1.55[aout]"
+        )
+        filter_all = f"{filter_v};{filter_a}"
+        map_audio = "[aout]"
+    else:
+        filter_all = f"{filter_v};[{idx_voz}:a]adelay=250|250,aresample=48000[aout]"
+        map_audio = "[aout]"
+
     subprocess.run(
         ["ffmpeg", "-y"] + inputs_cmd + [
-            "-filter_complex", filter_str,
-            "-map", "[vout]", "-map", f"{audio_idx}:a:0",
-            "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+            "-filter_complex", filter_all,
+            "-map", "[vout]", "-map", map_audio,
+            "-t", f"{dur_total:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
             "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
             "-crf", "25", "-maxrate", "950k", "-bufsize", "1900k",
             "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
-            "-movflags", "+faststart", "-shortest", out_mp4
+            "-movflags", "+faststart", out_mp4
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
 
 
-def construir_reel_periodico(tmp_dir: str, orig_img: Image.Image, logo_img, escudo_img, cofradia: str, periodico: str, fecha_doc: str, path_mp3: str, path_srt: str, dur_audio: float, out_mp4: str):
-    dur_total = min(39.2, max(dur_audio + 0.7, 16.0))
+def construir_reel_periodico(
+    tmp_dir: str,
+    orig_img: Image.Image,
+    logo_img,
+    escudo_img,
+    cofradia: str,
+    periodico: str,
+    fecha_doc: str,
+    path_mp3: str,
+    path_srt: str,
+    dur_audio: float,
+    audio_marcha: str,
+    marcha_start: int,
+    out_mp4: str,
+):
+    dur_total = min(39.2, max(dur_audio + 0.9, 16.0))
     total_frames = int(round(dur_total * 30))
 
     overlay = Image.new("RGBA", (1080, 1920), "#F4EFE6")
@@ -534,16 +624,30 @@ def construir_reel_periodico(tmp_dir: str, orig_img: Image.Image, logo_img, escu
         f"[with_paper][1:v]overlay=0:0,subtitles='{srt_esc}':force_style='{estilo}'[vout]"
     )
 
-    subprocess.run([
-        "ffmpeg", "-y", "-loop", "1", "-i", orig_path, "-i", overlay_path, "-i", path_mp3,
-        "-filter_complex", vf_complex,
-        "-map", "[vout]", "-map", "2:a:0",
-        "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-        "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
-        "-crf", "25", "-maxrate", "950k", "-bufsize", "1900k",
-        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
-        "-movflags", "+faststart", "-shortest", out_mp4
-    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    inputs = ["-loop", "1", "-i", orig_path, "-i", overlay_path, "-i", path_mp3]
+    if audio_marcha:
+        inputs.extend(["-ss", str(marcha_start), "-i", audio_marcha])
+        fade_out_st = max(0.5, dur_total - 1.6)
+        af_complex = (
+            f"[2:a]adelay=250|250,aresample=48000,volume=1.35[voz];"
+            f"[3:a]aresample=48000,atrim=0:{dur_total:.2f},afade=t=in:st=0:d=1.0,afade=t=out:st={fade_out_st:.2f}:d=1.6,volume=0.22[mar];"
+            f"[voz][mar]amix=inputs=2:duration=longest:dropout_transition=2,volume=1.55[aout]"
+        )
+    else:
+        af_complex = "[2:a]adelay=250|250,aresample=48000[aout]"
+
+    subprocess.run(
+        ["ffmpeg", "-y"] + inputs + [
+            "-filter_complex", f"{vf_complex};{af_complex}",
+            "-map", "[vout]", "-map", "[aout]",
+            "-t", f"{dur_total:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+            "-crf", "25", "-maxrate", "950k", "-bufsize", "1900k",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
+            "-movflags", "+faststart", out_mp4
+        ],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
 
 
 def procesar_trabajo(fila: int, row: list):
@@ -567,6 +671,8 @@ def procesar_trabajo(fila: int, row: list):
     file_ids = json.loads(file_ids_json or "[]")
 
     with tempfile.TemporaryDirectory() as tmp_dir:
+        audio_m, start_m = obtener_audio_marcha(tmp_dir)
+
         if modo == "MIXTO":
             if len(file_ids) < 2:
                 raise RuntimeError("Se necesitan al menos 2 láminas para el Carrusel Mixto.")
@@ -576,7 +682,6 @@ def procesar_trabajo(fila: int, row: list):
                 raise RuntimeError("No se pudieron descargar la portada o la lámina final desde Drive.")
             im_first = bytes_a_imagen_pil(b_first)
             im_last = bytes_a_imagen_pil(b_last)
-            audio_m, start_m = _obtener_audio_marcha_mixto(tmp_dir)
 
             out_first = os.path.join(tmp_dir, "mixto_portada.mp4")
             out_last = os.path.join(tmp_dir, "mixto_final.mp4")
@@ -613,10 +718,11 @@ def procesar_trabajo(fila: int, row: list):
             if not orig_bytes:
                 raise RuntimeError("No se pudo descargar el archivo original del periódico desde Drive.")
             orig_img = bytes_a_imagen_pil(orig_bytes)
-            print("   -> Renderizando vídeo documental Ken Burns (Periódico Antiguo Vivo)...")
+            print("   -> Renderizando Periódico Antiguo Vivo (Ken Burns + voz + marcha de fondo)...")
             construir_reel_periodico(
                 tmp_dir, orig_img, logo_img, escudo_img,
-                cofradia, periodico, fecha_doc, path_mp3, path_srt, dur_audio, out_mp4
+                cofradia, periodico, fecha_doc, path_mp3, path_srt, dur_audio,
+                audio_m, start_m, out_mp4
             )
         else:
             lamina_imgs = []
@@ -626,10 +732,11 @@ def procesar_trabajo(fila: int, row: list):
                     lamina_imgs.append(bytes_a_imagen_pil(b))
             if not lamina_imgs:
                 raise RuntimeError("No se pudieron descargar las láminas PNG desde Drive.")
-            print(f"   -> Renderizando vídeo Carrusel Animado Dinámico ({len(lamina_imgs)} láminas)...")
+            print(f"   -> Renderizando Carrusel Animado Dinámico ({len(lamina_imgs)} láminas + voz + marcha)...")
             construir_reel_carrusel(
                 tmp_dir, lamina_imgs, logo_img, escudo_img,
-                cofradia, periodico, fecha_doc, path_mp3, path_srt, dur_audio, out_mp4
+                cofradia, periodico, fecha_doc, path_mp3, path_srt, dur_audio,
+                audio_m, start_m, out_mp4
             )
 
         with open(out_mp4, "rb") as f_mp4:
