@@ -41,6 +41,7 @@ FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf
 FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
 FONT_FALLBACK = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
 
+# Marchas procesionales de banda de metales / sinfónica libres de derechos
 MARCHAS_LIBRES = [
     (
         "marcha_metal_procesional.ogg",
@@ -50,12 +51,7 @@ MARCHAS_LIBRES = [
     (
         "marcha_banda_marine.ogg",
         "https://commons.wikimedia.org/wiki/Special:FilePath/Siegfrieds_funeral_march_and_finale.ogg",
-        70,
-    ),
-    (
-        "marcha_funebre_chopin.ogg",
-        "https://commons.wikimedia.org/wiki/Special:FilePath/Funeral_March_Chopin_Op_72_2.ogg",
-        15,
+        185,
     ),
 ]
 
@@ -195,7 +191,6 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
             raise RuntimeError("Error en Apps Script doPost: " + data["error"])
         return data
 
-    # Rescate si doPost ya creó el archivo pero Google devolvió HTML en el redirect echo
     time.sleep(2.0)
     r_find = requests.get(
         DRIVE_UPLOAD_URL,
@@ -225,15 +220,19 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
 
     for nombre, url, start_sec in candidatas:
         dest = os.path.join(tmp_dir, nombre)
-        try:
-            r = requests.get(url, headers=headers, timeout=30, allow_redirects=True)
-            if r.status_code == 200 and len(r.content) > 50_000:
-                with open(dest, "wb") as f:
-                    f.write(r.content)
-                print(f"   -> Marcha libre de derechos descargada: {nombre}")
-                return dest, start_sec
-        except Exception as e:
-            print(f"   [Aviso descargando marcha {nombre}] {e}")
+        for metodo in ("requests", "curl_cffi"):
+            try:
+                if metodo == "requests":
+                    r = requests.get(url, headers=headers, timeout=30, allow_redirects=True)
+                else:
+                    r = cffi_requests.get(url, headers=headers, impersonate="chrome", timeout=30)
+                if r.status_code == 200 and len(r.content) > 50_000:
+                    with open(dest, "wb") as f:
+                        f.write(r.content)
+                    print(f"   -> Marcha libre de derechos descargada ({len(r.content)//1024} KB): {nombre}")
+                    return dest, start_sec
+            except Exception as e:
+                print(f"   [Aviso descargando {nombre} con {metodo}] {e}")
 
     print("   [Aviso] No se pudo descargar marcha; el Reel se generará solo con locución.")
     return "", 0
@@ -400,6 +399,23 @@ def _dibujar_cabecera_vertical(draw: ImageDraw.ImageDraw, cofradia: str, periodi
         draw.text((88, 200), sub[:52], fill="#3B322E", font=f_sub)
 
 
+def _construir_filtro_audio_mezcla(idx_voz: int, idx_marcha: int | None, dur_total: float) -> str:
+    if idx_marcha is not None:
+        fade_out_st = max(0.5, dur_total - 1.6)
+        return (
+            f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=1.15[voz];"
+            f"[{idx_marcha}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,"
+            f"afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_st:.2f}:d=1.6,volume=0.38[mar];"
+            f"[voz][mar]amix=inputs=2:duration=longest:dropout_transition=0,volume=2.0[aout]"
+        )
+    return (
+        f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+        f"adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS[aout]"
+    )
+
+
 def construir_clip_mixto_1x1(tmp_dir: str, lam_img: Image.Image, es_portada: bool, audio_path: str, audio_start: int, out_mp4: str):
     dur = 5.0 if es_portada else 6.5
     frames = int(round(dur * 30))
@@ -415,7 +431,11 @@ def construir_clip_mixto_1x1(tmp_dir: str, lam_img: Image.Image, es_portada: boo
     vf = f"scale=2160:2160,zoompan={zp}:d={frames}:s=1080x1080:fps=30,format=yuv420p"
 
     if audio_path:
-        af = f"[1:a]aresample=48000,atrim=0:{dur:.2f},afade=t=in:st=0:d=0.6,afade=t=out:st={dur-1.0:.2f}:d=1.0,volume=0.75[aout]"
+        af = (
+            f"[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"atrim=0:{dur:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,"
+            f"afade=t=in:st=0:d=0.6,afade=t=out:st={dur-1.0:.2f}:d=1.0,volume=0.80[aout]"
+        )
         subprocess.run([
             "ffmpeg", "-y", "-loop", "1", "-i", png_path, "-ss", str(audio_start), "-i", audio_path,
             "-filter_complex", f"[0:v]{vf}[vout];{af}",
@@ -516,8 +536,11 @@ def construir_reel_carrusel(
     for c in clips:
         inputs_cmd.extend(["-i", c])
     inputs_cmd.extend(["-i", path_mp3])
+    idx_voz = len(clips)
+    idx_marcha = None
     if audio_marcha:
         inputs_cmd.extend(["-ss", str(marcha_start), "-i", audio_marcha])
+        idx_marcha = len(clips) + 1
 
     if len(clips) == 1:
         filter_v = f"[0:v]subtitles='{srt_esc}':force_style='{estilo}'[vout]"
@@ -534,25 +557,12 @@ def construir_reel_carrusel(
         partes.append(f"[{prev}]subtitles='{srt_esc}':force_style='{estilo}'[vout]")
         filter_v = ";".join(partes)
 
-    idx_voz = len(clips)
-    if audio_marcha:
-        idx_marcha = len(clips) + 1
-        fade_out_st = max(0.5, dur_total - 1.6)
-        filter_a = (
-            f"[{idx_voz}:a]adelay=250|250,aresample=48000,volume=1.35[voz];"
-            f"[{idx_marcha}:a]aresample=48000,atrim=0:{dur_total:.2f},afade=t=in:st=0:d=1.0,afade=t=out:st={fade_out_st:.2f}:d=1.6,volume=0.22[mar];"
-            f"[voz][mar]amix=inputs=2:duration=longest:dropout_transition=2,volume=1.55[aout]"
-        )
-        filter_all = f"{filter_v};{filter_a}"
-        map_audio = "[aout]"
-    else:
-        filter_all = f"{filter_v};[{idx_voz}:a]adelay=250|250,aresample=48000[aout]"
-        map_audio = "[aout]"
+    filter_a = _construir_filtro_audio_mezcla(idx_voz, idx_marcha, dur_total)
 
     subprocess.run(
         ["ffmpeg", "-y"] + inputs_cmd + [
-            "-filter_complex", filter_all,
-            "-map", "[vout]", "-map", map_audio,
+            "-filter_complex", f"{filter_v};{filter_a}",
+            "-map", "[vout]", "-map", "[aout]",
             "-t", f"{dur_total:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
             "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
             "-crf", "25", "-maxrate", "950k", "-bufsize", "1900k",
@@ -625,16 +635,12 @@ def construir_reel_periodico(
     )
 
     inputs = ["-loop", "1", "-i", orig_path, "-i", overlay_path, "-i", path_mp3]
+    idx_marcha = None
     if audio_marcha:
         inputs.extend(["-ss", str(marcha_start), "-i", audio_marcha])
-        fade_out_st = max(0.5, dur_total - 1.6)
-        af_complex = (
-            f"[2:a]adelay=250|250,aresample=48000,volume=1.35[voz];"
-            f"[3:a]aresample=48000,atrim=0:{dur_total:.2f},afade=t=in:st=0:d=1.0,afade=t=out:st={fade_out_st:.2f}:d=1.6,volume=0.22[mar];"
-            f"[voz][mar]amix=inputs=2:duration=longest:dropout_transition=2,volume=1.55[aout]"
-        )
-    else:
-        af_complex = "[2:a]adelay=250|250,aresample=48000[aout]"
+        idx_marcha = 3
+
+    af_complex = _construir_filtro_audio_mezcla(2, idx_marcha, dur_total)
 
     subprocess.run(
         ["ffmpeg", "-y"] + inputs + [
