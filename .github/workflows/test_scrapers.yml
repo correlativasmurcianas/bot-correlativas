@@ -1,0 +1,26 @@
+name: Test La Verdad y Archivo CARM
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-camoufox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar Camoufox
+        run: |
+          pip install "camoufox[geoip]"
+          python -m camoufox fetch
+
+      - name: Ejecutar diagnóstico
+        run: python test_laverdad_carm.py
