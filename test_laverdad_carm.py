@@ -2,108 +2,104 @@ from camoufox.sync_api import Camoufox
 
 def test_laverdad(page):
     print("\n================ 1. LA VERDAD HEMEROTECA ================")
-    page.goto("https://hemeroteca.laverdad.es/buscador", wait_until="domcontentloaded", timeout=25000)
-    page.wait_for_timeout(3000)
+    apis = []
+    def on_resp(r):
+        u = r.url
+        if "laverdad" in u and not any(u.endswith(ext) for ext in (".js", ".css", ".png", ".jpg", ".svg", ".woff2")):
+            apis.append((r.status, r.headers.get("content-type", ""), u))
 
-    # Aceptar cookies Didomi si aparece
+    page.on("response", on_resp)
+    page.goto("https://hemeroteca.laverdad.es/buscador", wait_until="domcontentloaded", timeout=25000)
+    page.wait_for_timeout(2500)
     try:
-        btn_cookies = page.locator("#didomi-notice-agree-button")
-        if btn_cookies.is_visible(timeout=4000):
-            btn_cookies.click()
-            page.wait_for_timeout(1500)
-            print("✓ Cookies Didomi aceptadas")
+        btn = page.locator("#didomi-notice-agree-button")
+        if btn.is_visible(timeout=3000):
+            btn.click()
+            page.wait_for_timeout(1000)
     except Exception:
         pass
 
-    # Listar solo inputs/botones VISIBLES
-    visibles = page.evaluate("""() => {
-        const res = [];
-        document.querySelectorAll('input, button, select, form').forEach(el => {
-            const st = window.getComputedStyle(el);
-            const r = el.getBoundingClientRect();
-            if (st.display !== 'none' && st.visibility !== 'hidden' && (r.width > 0 || el.tagName === 'FORM')) {
-                res.push({
-                    tag: el.tagName, type: el.type || '', id: el.id || '',
-                    name: el.name || '', cls: (el.className || '').toString().slice(0, 40),
-                    placeholder: el.placeholder || '',
-                    text: (el.innerText || el.value || '').trim().slice(0, 50),
-                    action: el.action || ''
-                });
-            }
+    page.locator("form.v-frm--1 input[name='query']").fill("Salzillo")
+    page.locator("form.v-frm--1 button[type='submit']").click()
+    page.wait_for_timeout(6000)
+
+    print("URL tras buscar:", page.url)
+    print("Peticiones detectadas:", apis[-10:])
+
+    # Solo enlaces dentro de <main> o fuera del header/footer
+    res_main = page.evaluate("""() => {
+        const out = [];
+        document.querySelectorAll('main a[href], article a[href], .v-rs a[href], a[href*="subedition"], a[href*="/hemeroteca/"]').forEach(a => {
+            out.push({ text: a.innerText.trim().slice(0, 80), href: a.getAttribute('href'), cls: (a.className || '').toString() });
         });
-        return res.slice(0, 30);
+        return out.slice(0, 30);
     }""")
-    print("Elementos visibles en /buscador:")
-    for v in visibles:
-        print("  ", v)
+    print(f"Enlaces en zona resultados ({len(res_main)}):")
+    for r in res_main:
+        print("  ", r)
 
-    # Probar búsqueda en el primer input visible del buscador (no el del menú oculto)
-    try:
-        inp = page.locator("main input[type='text']:visible, form[action*='hemeroteca'] input[type='text']:visible, input:visible").first
-        inp.fill("Salzillo")
-        inp.press("Enter")
-        page.wait_for_timeout(5000)
-        print(f"URL tras buscar 'Salzillo': {page.url}")
-        res_links = page.evaluate("""() => {
-            return Array.from(document.querySelectorAll('a[href]'))
-                .map(a => ({ text: a.innerText.trim().slice(0, 70), href: a.getAttribute('href') }))
-                .filter(a => a.href && (a.href.includes('hemeroteca') || a.href.includes('.html') || a.href.includes('pdf') || a.href.includes('subedition')))
-                .slice(0, 20);
+    txt_main = page.evaluate("""() => {
+        const m = document.querySelector('main') || document.body;
+        return m.innerText.replace(/\\s+/g, ' ').trim().slice(0, 800);
+    }""")
+    print("Texto en <main>:", txt_main)
+
+    # Si hay un enlace de edición/página de hemeroteca, abrirlo para ver el botón de PDF
+    cand = next((r["href"] for r in res_main if any(k in (r["href"] or "") for k in (".html", "subedition", "/20", "/19"))), None)
+    if cand:
+        url_pg = cand if cand.startswith("http") else ("https://hemeroteca.laverdad.es" + cand)
+        print("Abriendo resultado:", url_pg)
+        page.goto(url_pg, wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(4000)
+        btns = page.evaluate("""() => {
+            return Array.from(document.querySelectorAll('a[href], button'))
+                .map(el => ({
+                    tag: el.tagName,
+                    text: (el.innerText || '').trim().slice(0, 60),
+                    href: el.getAttribute('href') || '',
+                    cls: (el.className || '').toString().slice(0, 50)
+                }))
+                .filter(x => x.text || x.href.includes('pdf') || x.cls.includes('pdf') || x.cls.includes('down'))
+                .slice(0, 35);
         }""")
-        print("Resultados encontrados:")
-        for rl in res_links:
-            print("  ", rl)
-
-        # Abrir el primer resultado de página de hemeroteca si existe
-        pagina_obj = next((r["href"] for r in res_links if ".html" in r["href"] and "hemeroteca" in r["href"] or "subedition" in r["href"]), None)
-        if pagina_obj:
-            url_pg = pagina_obj if pagina_obj.startswith("http") else ("https://hemeroteca.laverdad.es" + pagina_obj)
-            print(f"Abriendo ejemplo de página: {url_pg}")
-            page.goto(url_pg, wait_until="domcontentloaded", timeout=25000)
-            page.wait_for_timeout(4000)
-            descargas = page.evaluate("""() => {
-                return Array.from(document.querySelectorAll('a[href], button, iframe, embed, img'))
-                    .map(el => ({
-                        tag: el.tagName,
-                        text: (el.innerText || el.alt || '').trim().slice(0, 50),
-                        href: el.getAttribute('href') || el.getAttribute('src') || '',
-                        cls: (el.className || '').toString().slice(0, 40)
-                    }))
-                    .filter(x => x.href.includes('pdf') || x.text.toLowerCase().includes('pdf') || x.text.toLowerCase().includes('descarg') || x.href.includes('hemeroteca'))
-                    .slice(0, 20);
-            }""")
-            print("Elementos PDF/descarga en la página de hemeroteca:")
-            for d in descargas:
-                print("  ", d)
-    except Exception as e:
-        print("Error buscando en La Verdad:", e)
+        for b in btns:
+            print("  BTN/LINK:", b)
 
 def test_carm(page):
     print("\n================ 2. ARCHIVO GENERAL CARM ================")
+    apis = []
+    page.on("response", lambda r: apis.append((r.status, r.url)) if "carm.es" in r.url and not any(r.url.endswith(e) for e in (".js", ".css", ".png", ".jpg", ".gif")) else None)
+
     page.goto("https://archivogeneral.carm.es/archivoGeneral/arg.inicio", wait_until="domcontentloaded", timeout=25000)
     page.wait_for_timeout(3000)
-    try:
-        page.locator("#filtro_radio2").check()  # Documentos digitalizados
-        page.locator("#textfield").fill("Salzillo")
-        page.locator("button:has-text('BUSCAR')").click()
-        page.wait_for_timeout(6000)
-        print(f"URL tras buscar 'Salzillo' en CARM: {page.url}")
-        res_links = page.evaluate("""() => {
-            return Array.from(document.querySelectorAll('a[href], img[src]'))
-                .map(el => ({
-                    tag: el.tagName,
-                    text: (el.innerText || el.alt || '').trim().slice(0, 70),
-                    url: el.getAttribute('href') || el.getAttribute('src') || ''
-                }))
-                .filter(x => x.url.includes('arg.') || x.url.includes('imagenes') || x.url.includes('pdf') || x.url.includes('ver') || x.url.includes('ficha'))
-                .slice(0, 25);
-        }""")
-        print("Enlaces / imágenes en resultados CARM:")
-        for r in res_links:
-            print("  ", r)
-        print("Extracto resultados:", page.inner_text("body")[:500].replace("\n", " "))
-    except Exception as e:
-        print("Error buscando en CARM:", e)
+
+    btn_html = page.locator("button:has-text('BUSCAR')").first.evaluate("el => el.outerHTML")
+    print("HTML botón BUSCAR:", btn_html)
+
+    page.locator("#filtro_radio2").check()
+    page.locator("#textfield").fill("Salzillo")
+    page.locator("button:has-text('BUSCAR')").first.click()
+    page.wait_for_timeout(7000)
+
+    print("URL tras BUSCAR en CARM:", page.url)
+    print("Peticiones CARM:", apis[-10:])
+    body_txt = page.inner_text("body").replace("\n", " ")
+    print("Texto completo CARM (desde char 450):", body_txt[450:1800])
+
+    enlaces_carm = page.evaluate("""() => {
+        return Array.from(document.querySelectorAll('a[href], img[src]'))
+            .map(el => ({
+                tag: el.tagName,
+                text: (el.innerText || el.alt || '').trim().slice(0, 60),
+                href: el.getAttribute('href') || el.getAttribute('src') || '',
+                onclick: el.getAttribute('onclick') || ''
+            }))
+            .filter(x => x.onclick || x.href.includes('detalle') || x.href.includes('ficha') || x.href.includes('doc') || x.href.includes('imagenes') || x.href.includes('ver'))
+            .slice(0, 30);
+    }""")
+    print(f"Enlaces útiles CARM ({len(enlaces_carm)}):")
+    for e in enlaces_carm:
+        print("  ", e)
 
 def main():
     with Camoufox(headless=True) as browser:
