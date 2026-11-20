@@ -237,9 +237,9 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "right hand holding a white feather quill pen writing near the lower-right of the parchment, left hand steadying the lower-left margin. Anatomically accurate 3D hands, no text."
             ),
             "prompt_i2v": (
-                "Static locked camera. The adult right hand holding the feather quill pen writes fluidly and continuously "
-                "across the parchment paper with natural wrist and finger motion, candle flame softly flickering. "
-                "Desk, window, and camera remain completely still."
+                "Static locked camera. Only the adult right hand and fingers holding the feather quill pen write fluidly and continuously "
+                "in natural cursive wrist strokes across the parchment paper, candle flame softly flickering. "
+                "Desk, window, left hand, and camera remain completely still."
             ),
             "prompt_detect": "SOLO el área limpia superior e izquierda de la página blanca/crema del pliego abierto (sin incluir la mano ni la pluma)",
             "default_zona": [1010, 220, 1340, 700],
@@ -259,8 +259,8 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "right hand holding a vintage dip pen writing near the lower-right of the page, left hand resting on the lower-left edge. Anatomically accurate 3D hands, no text."
             ),
             "prompt_i2v": (
-                "Static locked camera. The adult right hand holding the dip pen writes fluidly and continuously across the open journal page "
-                "with natural finger and wrist motion, gas lamp glow flickering softly. Desk and camera completely still."
+                "Static locked camera. Only the adult right hand and fingers holding the dip pen write fluidly and continuously in natural cursive strokes across the open journal page, "
+                "gas lamp glow flickering softly. Desk and camera completely still."
             ),
             "prompt_detect": "SOLO el área limpia superior e izquierda de la página abierta del cuaderno (sin incluir la mano ni la pluma)",
             "default_zona": [1010, 220, 1340, 700],
@@ -279,8 +279,8 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "Both realistic adult male hands with five natural fingers each in early-1900s dark suit sleeves and starched white cuffs are clearly visible inside the lower third resting on the round keys in typing position. Anatomically accurate 3D hands, no text."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the round typewriter keys, "
-                "fingers moving up and down pressing keys rhythmically throughout the shot. Typewriter body, desk, and camera completely still."
+                "Static locked camera. Both adult hands type realistically and continuously on the round typewriter keys, "
+                "individual fingers pressing down and lifting naturally in alternating rhythm. Typewriter body, desk, and camera completely still."
             ),
             "prompt_detect": "el cilindro/rodillo negro horizontal superior de la máquina de escribir donde entra el papel (sin las perillas laterales)",
             "default_zona": [1230, 345, 1320, 735],
@@ -299,8 +299,8 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "Both realistic adult male hands with five natural fingers each in vintage wool jacket sleeves and cream shirt cuffs are clearly visible inside the lower third typing on the typewriter keys. Anatomically accurate 3D hands, no text."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the typewriter keys, "
-                "fingers moving up and down pressing different keys rhythmically throughout the clip. Typewriter body, desk, and camera completely still."
+                "Static locked camera. Both adult hands type realistically and continuously on the typewriter keys, "
+                "individual fingers pressing different keys with natural human rhythm. Typewriter body, desk, and camera completely still."
             ),
             "prompt_detect": "el cilindro/rodillo negro horizontal superior de la máquina de escribir donde entra el papel (sin las perillas laterales)",
             "default_zona": [1230, 345, 1320, 735],
@@ -319,8 +319,8 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "Both realistic adult male hands with five natural fingers each in 1970s tailored jacket sleeves and dress shirt cuffs are clearly visible inside the lower third typing on the keyboard. Anatomically accurate 3D hands, no text."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the electric typewriter keyboard, "
-                "fingers moving up and down rhythmically throughout the shot. Typewriter body and camera completely still."
+                "Static locked camera. Both adult hands type realistically and continuously on the electric typewriter keyboard, "
+                "individual fingers moving smoothly with natural human typing motion. Typewriter body and camera completely still."
             ),
             "prompt_detect": "el cilindro/rodillo horizontal superior de la máquina de escribir eléctrica donde sale el papel",
             "default_zona": [1230, 345, 1320, 735],
@@ -339,8 +339,8 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "Both realistic adult male hands with five natural fingers each in 1990s rolled-up sweater sleeves are clearly visible inside the lower third typing on the keyboard without blocking the screen. Anatomically accurate 3D hands, no text on screen."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the beige mechanical keyboard, "
-                "fingers pressing different keys rhythmically throughout the video. The CRT monitor, desk, and camera remain completely still."
+                "Static locked camera. Both adult hands type realistically and continuously on the beige mechanical keyboard, "
+                "individual fingers pressing different keys naturally throughout the video. The CRT monitor, desk, and camera remain completely still."
             ),
             "prompt_detect": "SOLO el cristal oscuro interior de la pantalla del monitor CRT, excluyendo por completo el marco de plástico beige exterior",
             "default_zona": [975, 275, 1315, 805],
@@ -359,8 +359,8 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "Both realistic adult male hands with five natural fingers each in casual 2000s shirt sleeves are clearly visible inside the lower third typing on the keyboard without blocking the screen. Anatomically accurate 3D hands, no text."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the desktop keyboard, "
-                "fingers pressing keys rhythmically throughout the clip. Monitor, desk, and camera completely still."
+                "Static locked camera. Both adult hands type realistically and continuously on the desktop keyboard, "
+                "individual fingers pressing keys naturally throughout the clip. Monitor, desk, and camera completely still."
             ),
             "prompt_detect": "SOLO el panel interior de la pantalla del monitor plano, sin incluir el marco exterior",
             "default_zona": [975, 275, 1325, 805],
@@ -379,8 +379,8 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "Both realistic adult male hands with five natural fingers each in casual sleeves and wristwatch are clearly visible inside the lower third typing on the laptop keyboard without blocking the screen. Anatomically accurate 3D hands, no text."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the laptop keyboard, "
-                "multiple fingers moving up and down pressing keys throughout the clip. Laptop screen and camera completely still."
+                "Static locked camera. Both adult hands type realistically and continuously on the laptop keyboard, "
+                "individual fingers moving up and down pressing keys naturally throughout the clip. Laptop screen and camera completely still."
             ),
             "prompt_detect": "SOLO el área interior del cristal de la pantalla del portátil, excluyendo por completo el marco de plástico alrededor",
             "default_zona": [985, 285, 1315, 795],
@@ -398,8 +398,8 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "Both realistic adult male hands with five natural fingers each in contemporary casual sleeves and modern watch are clearly visible inside the lower third typing on the aluminum laptop keyboard without blocking the screen. Anatomically accurate 3D hands, no text."
         ),
         "prompt_i2v": (
-            "Static locked camera. Both adult hands type actively and continuously on the aluminum laptop keyboard, "
-            "fingers moving rhythmically pressing keys throughout the clip. Laptop screen and camera completely still."
+            "Static locked camera. Both adult hands type realistically and continuously on the aluminum laptop keyboard, "
+            "individual fingers moving naturally pressing keys throughout the clip. Laptop screen and camera completely still."
         ),
         "prompt_detect": "SOLO el rectángulo interior de la pantalla del portátil moderno, sin incluir el bisel ni la base del teclado",
         "default_zona": [985, 285, 1315, 795],
@@ -686,7 +686,7 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
         f"en un guion de locución solemne y rico en contenido para un Reel de Instagram de {palabras_objetivo}.\n"
         f"REGLAS ESTRICTAS:\n"
         f"- NO inventes ningún dato fuera del texto base.\n"
-        f"- Terminología murciana obligatoria: estantes (nunca costaleros), cabo de andas/varas (nunca capataz), mayordomo, capuz, enagüilla, senojil, paso, trono.\n"
+        f"- Nunca uses 'costaleros' ni 'capataz'; si el texto menciona portadores o responsables del paso, usa el término murciano del texto (estantes, cabo de andas/varas, mayordomo).\n"
         f"- Incluye 2 o 3 datos históricos concretos del documento (fechas, nombres propios, cifras, acuerdos o anécdotas singulares).\n"
         f"- Escribe en castellano correcto CON TODAS SUS TILDES y signos ¿ ¡.\n"
         f"- Empieza con una frase gancho potente de máximo 12 palabras.\n"
@@ -871,10 +871,6 @@ def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list:
 
 
 def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float) -> list:
-    """
-    Alineación exacta sin efecto dominó: cada bloque usa el timestamp real hablado
-    (+0.25s del adelay de FFmpeg) y JAMÁS retrasa el inicio del bloque siguiente.
-    """
     orig_words = [w for w in texto.split() if w.strip()]
     n = len(orig_words)
     if n == 0:
@@ -2322,8 +2318,12 @@ def _extraer_video_de_respuesta_gradio(res, tmp_dir: str) -> str:
     return ""
 
 
-def _decodificar_frames_video(vid_path: str, cw: int, ch: int, crop_ref: np.ndarray) -> list | None:
+def _decodificar_frames_video(vid_path: str, cw: int, ch: int, crop_ref: np.ndarray, target_fps: float = 30.0) -> list | None:
     cap = cv2.VideoCapture(vid_path)
+    src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    if src_fps < 8.0 or src_fps > 60.0:
+        src_fps = 16.0
+
     raw_frames = []
     while True:
         ok, bgr = cap.read()
@@ -2344,10 +2344,45 @@ def _decodificar_frames_video(vid_path: str, cw: int, ch: int, crop_ref: np.ndar
         gain = np.clip(ref_mean / cur_mean, 0.88, 1.14)
         aligned.append(np.clip(rf.astype(np.float32) * gain, 0, 255).astype(np.uint8))
 
-    # Bucle ping-pong continuo para evitar saltos de corte al reiniciar el ciclo
-    if len(aligned) >= 12:
-        return aligned + aligned[-2:0:-1]
-    return aligned
+    # Cierre en bucle hacia delante con fundido coseno (sin marcha atrás al escribir con pluma)
+    ov = min(8, len(aligned) // 4)
+    if ov >= 3:
+        head = aligned[:ov]
+        tail = aligned[-ov:]
+        body = aligned[ov:-ov]
+        seam = []
+        for k in range(ov):
+            w = 0.5 - 0.5 * math.cos(math.pi * (k + 1) / (ov + 1))
+            f_blend = np.clip(tail[k].astype(np.float32) * (1.0 - w) + head[k].astype(np.float32) * w, 0, 255).astype(np.uint8)
+            seam.append(f_blend)
+        loop_raw = body + seam
+    else:
+        loop_raw = aligned
+
+    # Interpolación temporal a 30 fps reales para velocidad humana natural (evita el x2 rápido de 16fps)
+    n_src = len(loop_raw)
+    if n_src >= 8 and src_fps < (target_fps - 2.0):
+        src_dur = n_src / src_fps
+        n_out = max(n_src, int(round(src_dur * target_fps)))
+        interp_frames = []
+        for k in range(n_out):
+            pos = (k / n_out) * n_src
+            i0 = int(math.floor(pos)) % n_src
+            i1 = (i0 + 1) % n_src
+            frac = pos - math.floor(pos)
+            if frac < 0.02:
+                interp_frames.append(loop_raw[i0])
+            elif frac > 0.98:
+                interp_frames.append(loop_raw[i1])
+            else:
+                bl = np.clip(
+                    loop_raw[i0].astype(np.float32) * (1.0 - frac) + loop_raw[i1].astype(np.float32) * frac,
+                    0, 255
+                ).astype(np.uint8)
+                interp_frames.append(bl)
+        return interp_frames
+
+    return loop_raw
 
 
 def _generar_video_pollinations_i2v(crop_path: str, prompt_i2v: str, tmp_dir: str, folder_id_cache: str = "") -> str:
@@ -2362,7 +2397,7 @@ def _generar_video_pollinations_i2v(crop_path: str, prompt_i2v: str, tmp_dir: st
         img_url = f"https://lh3.googleusercontent.com/d/{img_id}=s1024"
         q_p = urllib.parse.quote(prompt_i2v[:500])
         q_img = urllib.parse.quote(img_url, safe="")
-        for mod_v in ("alibaba/wan-2.2-fast", "bytedance/seedance-1-pro-fast"):
+        for mod_v in ("wan", "alibaba/wan-2.2-fast", "bytedance/seedance-2.0-fast", "bytedance/seedance-1-pro-fast"):
             try:
                 url = f"https://gen.pollinations.ai/video/{q_p}?model={mod_v}&duration=4&image={q_img}"
                 print(f"   -> Respaldo vídeo I2V en Pollinations ({mod_v})...")
@@ -2372,6 +2407,8 @@ def _generar_video_pollinations_i2v(crop_path: str, prompt_i2v: str, tmp_dir: st
                     with open(p_out, "wb") as fv:
                         fv.write(r.content)
                     return p_out
+                else:
+                    print(f"   [Aviso Pollinations I2V {mod_v} HTTP {r.status_code}] {r.text[:120]}")
             except Exception as e_m:
                 print(f"   [Aviso Pollinations I2V {mod_v}] {e_m}")
     except Exception as e:
@@ -2416,13 +2453,19 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                     pname = p.get("parameter_name")
                     p_low = str(pname).lower()
                     if "image" in p_low and "negative" not in p_low:
-                        kwargs[pname] = gradio_handle_file(crop_path)
+                        # Soporta también Last Image (FLF2V) si el Space la ofrece para cerrar el bucle perfecto
+                        if any(tag in p_low for tag in ("last", "end", "final")):
+                            kwargs[pname] = gradio_handle_file(crop_path)
+                        else:
+                            kwargs[pname] = gradio_handle_file(crop_path)
                     elif "negative" in p_low:
                         kwargs[pname] = "frozen hands, static fingers, camera pan, zoom, shake, extra fingers, deformed hands, text overlay, blur"
                     elif "prompt" in p_low:
                         kwargs[pname] = epoca["prompt_i2v"]
                     elif "duration" in p_low:
                         kwargs[pname] = 3.5
+                    elif "fps" in p_low or "fluid" in p_low:
+                        kwargs[pname] = 24
                     elif "step" in p_low:
                         kwargs[pname] = 6
                     elif "guidance" in p_low:
@@ -2446,7 +2489,7 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
 
                 loop_frames = _decodificar_frames_video(vid_path, cw, ch, crop)
                 if loop_frames:
-                    print(f"   -> ¡Manos 3D animadas con Wan 2.2 ({len(loop_frames)}f en bucle)!")
+                    print(f"   -> ¡Manos 3D animadas con Wan 2.2 ({len(loop_frames)}f a 30fps en bucle)!")
                     return loop_frames, vid_path
             except Exception as e:
                 print(f"   [Aviso Wan 2.2 {space_id}] {str(e)[:180]}")
@@ -2455,18 +2498,18 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
     if polli_vid:
         loop_frames = _decodificar_frames_video(polli_vid, cw, ch, crop)
         if loop_frames:
-            print(f"   -> ¡Manos 3D animadas con Pollinations I2V ({len(loop_frames)}f en bucle)!")
+            print(f"   -> ¡Manos 3D animadas con Pollinations I2V ({len(loop_frames)}f a 30fps en bucle)!")
             return loop_frames, polli_vid
 
     return None, ""
 
 
 def detectar_cajas_manos(room_u8: np.ndarray, epoca: dict) -> dict:
-    """Detecta [y1, x1, y2, x2] en px de mano izquierda y derecha en la parte inferior para el respaldo local."""
+    """Detecta [y1, x1, y2, x2] ajustados alrededor de cada mano (dedos + palma) para articulación realista."""
     if epoca["modo_texto"] == "cuaderno":
-        default = {"mano_izq": [1320, 140, 1860, 440], "mano_der": [1220, 490, 1860, 920]}
+        default = {"mano_izq": [1340, 150, 1850, 430], "mano_der": [1230, 500, 1850, 910]}
     else:
-        default = {"mano_izq": [1380, 140, 1880, 520], "mano_der": [1380, 560, 1880, 940]}
+        default = {"mano_izq": [1400, 160, 1880, 510], "mano_der": [1400, 570, 1880, 920]}
 
     if not GEMINI_KEYS and not GROQ_API_KEY:
         return default
@@ -2475,9 +2518,9 @@ def detectar_cajas_manos(room_u8: np.ndarray, epoca: dict) -> dict:
     Image.fromarray(room_u8).resize((432, 768), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
     prompt = (
-        "Detecta en la mitad inferior las cajas normalizadas 0..1000 [ymin, xmin, ymax, xmax] de:\n"
-        "- 'mano_izq': mano y dedos izquierdos (sin incluir todo el brazo).\n"
-        "- 'mano_der': mano y dedos derechos (si sujeta pluma, incluye también la punta de la pluma).\n"
+        "Detecta en la mitad inferior las cajas ajustadas normalizadas 0..1000 [ymin, xmin, ymax, xmax] de:\n"
+        "- 'mano_izq': dedos, nudillos y palma izquierdos (sin codo ni antebrazo lejano).\n"
+        "- 'mano_der': dedos, nudillos y palma derechos (si sujeta pluma, incluye la punta de la pluma).\n"
         "Responde SOLO JSON: {\"mano_izq\": [y1,x1,y2,x2], \"mano_der\": [y1,x1,y2,x2]}"
     )
 
@@ -2537,57 +2580,131 @@ def detectar_cajas_manos(room_u8: np.ndarray, epoca: dict) -> dict:
 
 
 def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: list, manos_boxes: dict, epoca: dict):
-    """Mueve con deformación elástica las manos reales 3D en sincronía con los trazos/teclas si Wan 2.2 falla."""
+    """
+    Cinemática articulada multi-dedo y muñeca + micro-sombra de contacto 3D
+    sincronizada con cada pulso de tecla o trazo de pluma cuando no hay vídeo Wan 2.2.
+    """
     ultimo_t = -1.0
     ultimo_key = 0
+    prev_t = -1.0
+    prev_key = 1
     for pt, k_idx, _, _ in pulsos:
         if pt <= t_sec:
-            ultimo_t = pt
             if k_idx >= 0:
+                prev_t = ultimo_t
+                prev_key = ultimo_key
                 ultimo_key = k_idx
+            ultimo_t = pt
         else:
             break
 
-    dt = t_sec - ultimo_t
-    golpe = math.exp(-dt * 24.0) if (0.0 <= dt < 0.25) else 0.0
+    def _pulso_env(dt_val: float) -> float:
+        if dt_val < 0.0 or dt_val > 0.20:
+            return 0.0
+        if dt_val < 0.035:
+            return dt_val / 0.035
+        return math.exp(-(dt_val - 0.035) * 20.0)
 
-    def _deformar_caja(box, dx: float, dy: float):
+    golpe_act = _pulso_env(t_sec - ultimo_t)
+    golpe_prev = _pulso_env(t_sec - prev_t) * 0.55
+
+    def _articular_mano_tecleo(box, es_mano_izq: bool):
         y1, x1, y2, x2 = max(1000, box[0]), max(0, box[1]), min(1920, box[2]), min(1080, box[3])
-        if (y2 - y1) < 60 or (x2 - x1) < 60:
+        if (y2 - y1) < 70 or (x2 - x1) < 70:
             return
         roi = frame_src[y1:y2, x1:x2]
         h, w = roi.shape[:2]
         xs = np.arange(w, dtype=np.float32)
         ys = np.arange(h, dtype=np.float32)
         gx, gy = np.meshgrid(xs, ys)
-        wx = np.exp(-((gx - w * 0.5) / (w * 0.36)) ** 2)
-        wy = np.exp(-((gy - h * 0.42) / (h * 0.34)) ** 2)
-        anchor_bot = np.clip((h - gy) / (h * 0.25), 0.0, 1.0)
-        peso = (wx * wy * anchor_bot).astype(np.float32)
-        map_x = gx - np.float32(dx) * peso
-        map_y = gy - np.float32(dy) * peso
-        frame_src[y1:y2, x1:x2] = cv2.remap(roi, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+        anchor_bot = np.clip((h - gy) / (h * 0.24), 0.0, 1.0)
+        # Palma y muñeca: desplazamiento lateral suave hacia la tecla activa
+        mano_act = ((ultimo_key % 2) == 0) if es_mano_izq else ((ultimo_key % 2) == 1)
+        mano_prev = ((prev_key % 2) == 0) if es_mano_izq else ((prev_key % 2) == 1)
+
+        dedo_act = (ultimo_key // 2) % 4
+        dedo_prev = (prev_key // 2) % 4
+        f_centers = (0.20, 0.40, 0.62, 0.82)
+
+        dx_palma = 8.0 * math.sin(ultimo_key * 1.45 + (0.0 if es_mano_izq else 1.1))
+        dy_resp = 1.6 * math.sin(t_sec * 2.5 + (0.0 if es_mano_izq else 0.8))
+        w_palma = np.exp(-((gx - w * 0.5) / (w * 0.42)) ** 2) * np.exp(-((gy - h * 0.55) / (h * 0.36)) ** 2) * anchor_bot
+
+        dx_field = dx_palma * w_palma
+        dy_field = dy_resp * w_palma
+        shadow_map = np.zeros((h, w), dtype=np.float32)
+
+        for idx_f, fx in enumerate(f_centers):
+            imp = 0.0
+            if mano_act:
+                if idx_f == dedo_act:
+                    imp += golpe_act
+                elif abs(idx_f - dedo_act) == 1:
+                    imp += 0.26 * golpe_act
+            if mano_prev:
+                if idx_f == dedo_prev:
+                    imp += golpe_prev
+                elif abs(idx_f - dedo_prev) == 1:
+                    imp += 0.18 * golpe_prev
+
+            if imp > 0.02:
+                wf = np.exp(-((gx - w * fx) / (w * 0.13)) ** 2) * np.exp(-((gy - h * 0.28) / (h * 0.22)) ** 2) * anchor_bot
+                dy_field += (12.0 * imp) * wf
+                dx_field += ((0.5 - fx) * 4.5 * imp) * wf
+                shadow_map += imp * np.exp(-((gx - w * fx) / (w * 0.09)) ** 2) * np.exp(-((gy - h * 0.22) / (h * 0.08)) ** 2)
+
+        remapped = cv2.remap(roi, gx - dx_field, gy - dy_field, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if np.max(shadow_map) > 0.03:
+            lum_sh = np.clip(1.0 - 0.16 * shadow_map, 0.82, 1.0)[:, :, None]
+            remapped = np.clip(remapped.astype(np.float32) * lum_sh, 0, 255).astype(np.uint8)
+        frame_src[y1:y2, x1:x2] = remapped
 
     if epoca["modo_texto"] == "cuaderno":
-        dx_r = 14.0 * math.sin(t_sec * 4.2) + 5.0 * math.sin(t_sec * 11.5)
-        dy_r = 8.0 * math.cos(t_sec * 3.1) - 4.0 * golpe
-        _deformar_caja(manos_boxes["mano_der"], dx_r, dy_r)
-        _deformar_caja(manos_boxes["mano_izq"], 2.0 * math.sin(t_sec * 1.4), 2.5 * math.cos(t_sec * 1.2))
+        # Escritura cursiva realista: avance por renglón + bucles de plumilla + salto de línea
+        y1, x1, y2, x2 = max(1000, manos_boxes["mano_der"][0]), max(0, manos_boxes["mano_der"][1]), min(1920, manos_boxes["mano_der"][2]), min(1080, manos_boxes["mano_der"][3])
+        if (y2 - y1) >= 70 and (x2 - x1) >= 70:
+            roi = frame_src[y1:y2, x1:x2]
+            h, w = roi.shape[:2]
+            xs = np.arange(w, dtype=np.float32)
+            ys = np.arange(h, dtype=np.float32)
+            gx, gy = np.meshgrid(xs, ys)
+            anchor_bot = np.clip((h - gy) / (h * 0.22), 0.0, 1.0)
+
+            fase_linea = (t_sec % 3.2) / 3.2
+            if fase_linea < 0.84:
+                avance_x = -14.0 + 28.0 * (fase_linea / 0.84)
+                bucle_x = 5.5 * math.sin(t_sec * 10.5) + 2.5 * math.cos(t_sec * 17.0)
+                bucle_y = 4.5 * math.cos(t_sec * 11.2) - 3.0 * golpe_act
+            else:
+                ret = (fase_linea - 0.84) / 0.16
+                avance_x = 14.0 - 28.0 * (0.5 - 0.5 * math.cos(math.pi * ret))
+                bucle_x = 0.0
+                bucle_y = -6.0 * math.sin(math.pi * ret)
+
+            w_punta = np.exp(-((gx - w * 0.36) / (w * 0.34)) ** 2) * np.exp(-((gy - h * 0.36) / (h * 0.32)) ** 2) * anchor_bot
+            w_pluma_top = np.exp(-((gx - w * 0.62) / (w * 0.25)) ** 2) * np.exp(-((gy - h * 0.18) / (h * 0.18)) ** 2) * anchor_bot
+            dx_f = (avance_x + bucle_x) * w_punta + (avance_x * 0.5 + bucle_x * 1.35) * w_pluma_top
+            dy_f = bucle_y * w_punta + (bucle_y * 0.7) * w_pluma_top
+            frame_src[y1:y2, x1:x2] = cv2.remap(roi, gx - dx_f, gy - dy_f, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+        # Mano izquierda apoyada con respiración sutil
+        ly1, lx1, ly2, lx2 = max(1000, manos_boxes["mano_izq"][0]), max(0, manos_boxes["mano_izq"][1]), min(1920, manos_boxes["mano_izq"][2]), min(1080, manos_boxes["mano_izq"][3])
+        if (ly2 - ly1) >= 60 and (lx2 - lx1) >= 60:
+            roi_l = frame_src[ly1:ly2, lx1:lx2]
+            hl, wl = roi_l.shape[:2]
+            gxl, gyl = np.meshgrid(np.arange(wl, dtype=np.float32), np.arange(hl, dtype=np.float32))
+            pl = np.exp(-((gxl - wl * 0.5) / (wl * 0.38)) ** 2) * np.exp(-((gyl - hl * 0.42) / (hl * 0.34)) ** 2) * np.clip((hl - gyl) / (hl * 0.24), 0.0, 1.0)
+            frame_src[ly1:ly2, lx1:lx2] = cv2.remap(roi_l, gxl - np.float32(1.8 * math.sin(t_sec * 1.4)) * pl, gyl - np.float32(2.2 * math.cos(t_sec * 1.2)) * pl, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     else:
-        es_izq = (ultimo_key % 2 == 0)
-        dy_l = (9.0 * golpe if es_izq else 0.0) + 2.5 * math.sin(t_sec * 2.8)
-        dy_r = (9.0 * golpe if not es_izq else 0.0) + 2.5 * math.cos(t_sec * 3.1)
-        dx_l = 8.0 * math.sin(ultimo_key * 1.7) * (1.0 if es_izq else 0.3)
-        dx_r = 8.0 * math.cos(ultimo_key * 1.3) * (1.0 if not es_izq else 0.3)
-        _deformar_caja(manos_boxes["mano_izq"], dx_l, dy_l)
-        _deformar_caja(manos_boxes["mano_der"], dx_r, dy_r)
+        _articular_mano_tecleo(manos_boxes["mano_izq"], True)
+        _articular_mano_tecleo(manos_boxes["mano_der"], False)
 
 
 def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, epoca: dict, tmp_dir: str, folder_id_cache: str = ""):
     W, H = 1080, 1920
     ruta_fija = f"assets/estudio_{epoca['id']}.png"
 
-    # 1) Si existe en caché permanente de Google Sheets/Drive (`Estudios_Epocas`), úsalo SIEMPRE (salvo si FORZAR_REGENERAR_ESTUDIOS=1)
     fila_cache, cache = leer_estudio_epoca_sheet(epoca["id"])
     if not FORZAR_REGENERAR_ESTUDIOS and not os.path.exists(ruta_fija) and cache and cache.get("imagen_id"):
         img_bytes = descargar_drive_por_id(cache["imagen_id"])
@@ -2613,7 +2730,6 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                         crop_ref = room_u8[y_corte_wan:1920, 0:1080]
                         wan_frames = _decodificar_frames_video(vid_tmp, 1080, 1920 - y_corte_wan, crop_ref)
 
-                # Si faltaba el vídeo de manos en caché, intentar completarlo una vez y actualizar caché
                 if wan_frames is None:
                     wan_frames, raw_vid_path = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan, folder_id_cache=folder_id_cache)
                     if wan_frames and raw_vid_path and DRIVE_UPLOAD_URL:
@@ -2627,12 +2743,11 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                             print(f"   [Aviso cacheando vídeo manos] {e_up}")
 
                 depth = estimar_profundidad_25d(room_u8)
-                print(f"   -> Usando estudio FIJO cacheado en Drive para [{epoca['nombre']}] (manos={'VIDEO_3D' if wan_frames else 'WARP_LOCAL'}).")
+                print(f"   -> Usando estudio FIJO cacheado en Drive para [{epoca['nombre']}] (manos={'VIDEO_3D_30FPS' if wan_frames else 'ARTICULADO_LOCAL'}).")
                 return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, wan_frames, y_corte_wan
             except Exception as e_c:
                 print(f"   [Aviso cargando caché de época {epoca['id']}] {e_c}")
 
-    # 2) Primera vez que se genera esta época (o usa assets/estudio_<id>.png)
     room_pil = None
     verificado_ok = False
     if os.path.exists(ruta_fija):
@@ -2652,7 +2767,6 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                 verificado_ok = True
                 break
 
-        # Si el estudio salió sin manos válidas, intentar reparar/insertar manos 3D sobre la escena con flux-2-klein-9b
         if room_pil is not None and not verificado_ok:
             print("   -> Aplicando pase de reparación de manos 3D con flux-2-klein-9b...")
             rep = _reparar_manos_en_estudio(room_pil, epoca)
@@ -2727,7 +2841,6 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
 
     wan_frames, raw_vid_path = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan, folder_id_cache=folder_id_cache)
 
-    # Guardar permanentemente en Drive + hoja Estudios_Epocas solo si las manos pasaron verificación
     if generacion_real and verificado_ok and not os.path.exists(ruta_fija) and DRIVE_UPLOAD_URL:
         try:
             buf_jpg = io.BytesIO()
@@ -3105,7 +3218,9 @@ def construir_reel_cronica_huerta(
     f_doc_start = max(f_hook_end + 120, total_frames - int(6.5 * fps))
     n_dib = max(1, len(dibujos_data))
     frames_por_dib = max(60, (f_doc_start - f_hook_end) // n_dib)
-    frames_respiro = int(0.65 * fps)
+    f_trans_in = int(0.55 * fps)   # 16f desenrollado + elevación + fundido de entrada
+    f_trans_out = int(0.55 * fps)  # 16f elevación + recogida + disolución de salida
+    f_breathe_gap = 4              # 0.13s mostrando escritorio vivo entre un papiro y otro
 
     blend_h = 1920 - y_corte_wan
     ramp_len = min(60, max(10, blend_h // 4))
@@ -3113,14 +3228,68 @@ def construir_reel_cronica_huerta(
     mask_wan = np.ones((blend_h, 1080, 1), dtype=np.float32)
     mask_wan[:ramp_len, :, 0] = v_ramp[:, None]
 
-    def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 110, y: int = 110):
+    def _ease_out_cubic(t: float) -> float:
+        t = max(0.0, min(1.0, t))
+        return 1.0 - (1.0 - t) ** 3
+
+    def _smoothstep(t: float) -> float:
+        t = max(0.0, min(1.0, t))
+        return t * t * (3.0 - 2.0 * t)
+
+    def _componer_papiro(
+        canvas_dst: np.ndarray,
+        papiro_contenido: np.ndarray,
+        x: int = 110,
+        y: int = 110,
+        alpha: float = 1.0,
+        offset_y: int = 0,
+        scale: float = 1.0,
+        unfurl: float = 1.0,
+    ):
+        if alpha <= 0.01 or unfurl <= 0.01:
+            return
         h_p, w_p = papiro_contenido.shape[:2]
-        sx1, sy1 = min(1080, x + 12), min(1920, y + 16)
-        sx2, sy2 = min(1080, x + w_p + 18), min(1920, y + h_p + 20)
-        canvas_dst[sy1:sy2, sx1:sx2] = cv2.convertScaleAbs(canvas_dst[sy1:sy2, sx1:sx2], alpha=0.42, beta=0)
-        roi = canvas_dst[y:y + h_p, x:x + w_p].astype(np.float32)
-        blended = roi * (1.0 - papiro_mask) + papiro_contenido.astype(np.float32) * papiro_mask
-        canvas_dst[y:y + h_p, x:x + w_p] = np.clip(blended, 0, 255).astype(np.uint8)
+        if abs(scale - 1.0) > 0.004:
+            nw = max(4, int(round(w_p * scale)))
+            nh = max(4, int(round(h_p * scale)))
+            pap_cur = cv2.resize(papiro_contenido, (nw, nh), interpolation=cv2.INTER_LINEAR)
+            mask_cur = cv2.resize(papiro_mask[:, :, 0], (nw, nh), interpolation=cv2.INTER_LINEAR)[:, :, None]
+        else:
+            nw, nh = w_p, h_p
+            pap_cur = papiro_contenido
+            mask_cur = papiro_mask
+
+        nx = x + (w_p - nw) // 2
+        ny = y + (h_p - nh) // 2 + int(offset_y)
+
+        if unfurl < 0.998:
+            reveal_h = nh * unfurl
+            yy = np.arange(nh, dtype=np.float32)[:, None, None]
+            feather = max(28.0, nh * 0.11)
+            scroll_m = np.clip((reveal_h - yy) / feather + 0.5, 0.0, 1.0)
+            mask_cur = mask_cur * scroll_m
+
+        eff_mask = mask_cur * float(alpha)
+
+        # Sombra suave proporcional a alpha y altura desplegada
+        sh_vis_h = int(nh * min(1.0, unfurl + 0.06))
+        shx1, shy1 = max(0, nx + 14), max(0, ny + 18)
+        shx2, shy2 = min(1080, nx + nw + 18), min(1920, ny + sh_vis_h + 20)
+        if shx2 > shx1 and shy2 > shy1:
+            sh_alpha = 1.0 - 0.52 * float(alpha) * min(1.0, unfurl + 0.15)
+            canvas_dst[shy1:shy2, shx1:shx2] = cv2.convertScaleAbs(
+                canvas_dst[shy1:shy2, shx1:shx2], alpha=sh_alpha, beta=0
+            )
+
+        dx1, dy1 = max(0, nx), max(0, ny)
+        dx2, dy2 = min(1080, nx + nw), min(1920, ny + nh)
+        if dx2 > dx1 and dy2 > dy1:
+            sx1, sy1 = dx1 - nx, dy1 - ny
+            sx2, sy2 = sx1 + (dx2 - dx1), sy1 + (dy2 - dy1)
+            roi = canvas_dst[dy1:dy2, dx1:dx2].astype(np.float32)
+            m_sl = eff_mask[sy1:sy2, sx1:sx2]
+            p_sl = pap_cur[sy1:sy2, sx1:sx2].astype(np.float32)
+            canvas_dst[dy1:dy2, dx1:dx2] = np.clip(roi * (1.0 - m_sl) + p_sl * m_sl, 0, 255).astype(np.uint8)
 
     texto_maquina = (f"{cofradia} • {periodico} ({fecha_doc}) • " + texto_locucion).upper()
     print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): {epoca['nombre']}...")
@@ -3149,31 +3318,80 @@ def construir_reel_cronica_huerta(
 
             if f_idx < f_hook_end:
                 p_loc = f_idx / max(1, f_hook_end)
-                pil_c = Image.fromarray(canvas)
-                dc = ImageDraw.Draw(pil_c)
-                dc.rectangle([(80, 745), (1000, 910)], fill="#EDE1C8", outline="#6E2625", width=4)
+                f_in_h = 14
+                if f_idx < f_in_h:
+                    e_h = _ease_out_cubic(f_idx / f_in_h)
+                    a_h = e_h
+                    dy_h = int(round((1.0 - e_h) * 34))
+                elif f_idx > (f_hook_end - f_in_h):
+                    e_h = _smoothstep((f_hook_end - f_idx) / f_in_h)
+                    a_h = e_h
+                    dy_h = -int(round((1.0 - e_h) * 26))
+                else:
+                    a_h = 1.0
+                    dy_h = 0
+
+                box_hook = Image.new("RGB", (920, 165), "#EDE1C8")
+                dh = ImageDraw.Draw(box_hook)
+                dh.rectangle([(0, 0), (919, 164)], outline="#6E2625", width=4)
                 l1 = cofradia[:32].upper()
                 l2 = f"{periodico} • {fecha_doc or 'ARCHIVO HISTÓRICO'}".strip(" •")
-                c1 = max(1, int(len(l1) * min(1.0, p_loc * 1.7)))
-                c2 = max(0, int(len(l2) * max(0.0, (p_loc - 0.35) * 1.8)))
-                dc.text((540, 804), l1[:c1] + ("_" if c1 < len(l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
+                c1 = max(1, int(len(l1) * min(1.0, p_loc * 1.9)))
+                c2 = max(0, int(len(l2) * max(0.0, (p_loc - 0.30) * 1.9)))
+                dh.text((460, 59), l1[:c1] + ("_" if c1 < len(l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
                 if c2 > 0:
-                    dc.text((540, 868), l2[:c2], fill="#3B322E", font=f_type, anchor="mm")
-                canvas = np.array(pil_c)
+                    dh.text((460, 123), l2[:c2], fill="#3B322E", font=f_type, anchor="mm")
+
+                hx1, hy1 = 80, 745 + dy_h
+                hx2, hy2 = 1000, hy1 + 165
+                if a_h > 0.02:
+                    sh_h = 1.0 - 0.42 * a_h
+                    canvas[hy1 + 10:hy2 + 12, hx1 + 10:hx2 + 12] = cv2.convertScaleAbs(
+                        canvas[hy1 + 10:hy2 + 12, hx1 + 10:hx2 + 12], alpha=sh_h, beta=0
+                    )
+                    roi_h = canvas[hy1:hy2, hx1:hx2].astype(np.float32)
+                    canvas[hy1:hy2, hx1:hx2] = np.clip(
+                        roi_h * (1.0 - a_h) + np.array(box_hook, dtype=np.float32) * a_h, 0, 255
+                    ).astype(np.uint8)
 
             elif f_idx < f_doc_start:
                 rel = f_idx - f_hook_end
                 idx_d = min(n_dib - 1, rel // frames_por_dib)
                 f_local = rel - idx_d * frames_por_dib
+                span_dib = frames_por_dib - f_breathe_gap
 
-                if f_local >= frames_respiro:
-                    p_loc = min(1.0, (f_local - frames_respiro) / max(1, frames_por_dib - frames_respiro - 1))
+                if f_local >= f_breathe_gap and span_dib > (f_trans_in + f_trans_out + 8):
+                    f_active = f_local - f_breathe_gap
+                    p_loc = min(1.0, f_active / max(1, span_dib - 1))
+
+                    # Transición profesional: desenrollado + escala + elevación al entrar / recogida + disolución al salir
+                    if f_active < f_trans_in:
+                        e_in = _ease_out_cubic(f_active / f_trans_in)
+                        alpha_p = e_in
+                        unfurl_p = 0.18 + 0.82 * e_in
+                        scale_p = 0.92 + 0.08 * e_in
+                        off_y = int(round((1.0 - e_in) * 52))
+                    elif f_active > (span_dib - f_trans_out):
+                        rem = max(0, span_dib - f_active)
+                        e_out = _smoothstep(rem / f_trans_out)
+                        alpha_p = e_out
+                        unfurl_p = 1.0
+                        scale_p = 0.95 + 0.05 * e_out
+                        off_y = -int(round((1.0 - e_out) * 44))
+                    else:
+                        alpha_p = 1.0
+                        unfurl_p = 1.0
+                        scale_p = 1.0
+                        off_y = int(round(4.0 * math.sin(f_active * 0.07)))
+
                     tit_b, rgb_d, cnt_d, escena_d_25d = dibujos_data[idx_d]
                     pap = papiro_base_rgb.copy()
 
-                    if p_loc < 0.72:
+                    # Arranca el trazado justo mientras termina de desplegarse
+                    p_anim = min(1.0, max(0.0, (f_active - 6) / max(1, span_dib - f_trans_out - 6)))
+                    if p_anim < 0.72:
                         dib = pap[110:710, 130:730].copy()
-                        p_stroke = min(1.0, p_loc / 0.48)
+                        p_stroke = min(1.0, p_anim / 0.48)
                         n_draw = max(1, int(len(cnt_d) * p_stroke))
                         cv2.drawContours(dib, cnt_d[:n_draw], -1, (58, 26, 24), 2)
 
@@ -3183,27 +3401,40 @@ def construir_reel_cronica_huerta(
                             cv2.circle(dib, (px, py), 8, (150, 75, 65), -1)
                             cv2.circle(dib, (px, py), 4, (72, 24, 24), -1)
 
-                        if p_loc > 0.44:
-                            alpha_fill = min(1.0, (p_loc - 0.44) / 0.26)
+                        if p_anim > 0.44:
+                            alpha_fill = min(1.0, (p_anim - 0.44) / 0.26)
                             dib = (dib.astype(np.float32) * (1.0 - alpha_fill) + rgb_d.astype(np.float32) * alpha_fill).astype(np.uint8)
                     else:
-                        p_25 = (p_loc - 0.72) / 0.28
+                        p_25 = (p_anim - 0.72) / 0.28
                         dib = escena_d_25d.frame(p_25, amp_x=15.0, amp_y=10.0, zoom_extra=0.08)
 
                     pap[110:710, 130:730] = dib
                     pil_p = Image.fromarray(pap)
                     dp = ImageDraw.Draw(pil_p)
-                    chars = max(1, int(len(tit_b) * min(1.0, p_loc * 2.2)))
+                    chars = max(1, int(len(tit_b) * min(1.0, p_loc * 2.4)))
                     cur = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
                     dp.text((430, 58), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
                     dp.line([(110, 88), (750, 88)], fill="#8C7369", width=2)
                     dp.text((430, 758), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
-                    _componer_papiro(canvas, np.array(pil_p), x=110, y=110)
+                    _componer_papiro(canvas, np.array(pil_p), x=110, y=110, alpha=alpha_p, offset_y=off_y, scale=scale_p, unfurl=unfurl_p)
 
             else:
-                p_loc = (f_idx - f_doc_start) / max(1, total_frames - f_doc_start - 1)
-                pap = papiro_base_rgb.copy()
+                f_doc_rel = f_idx - f_doc_start
+                p_loc = f_doc_rel / max(1, total_frames - f_doc_start - 1)
+                f_doc_in = int(0.60 * fps)
+                if f_doc_rel < f_doc_in:
+                    e_doc = _ease_out_cubic(f_doc_rel / f_doc_in)
+                    alpha_d = e_doc
+                    unfurl_d = 0.20 + 0.80 * e_doc
+                    scale_d = 0.93 + 0.07 * e_doc
+                    off_yd = int(round((1.0 - e_doc) * 48))
+                else:
+                    alpha_d = 1.0
+                    unfurl_d = 1.0
+                    scale_d = 1.0
+                    off_yd = int(round(3.0 * math.sin(f_doc_rel * 0.06)))
 
+                pap = papiro_base_rgb.copy()
                 doc_25 = escena_doc_25d.frame(p_loc, amp_x=16.0, amp_y=12.0, zoom_extra=0.12)
                 pap[88:518, 60:800] = doc_25
                 cv2.rectangle(pap, (60, 88), (800, 518), (110, 38, 37), 3)
@@ -3239,7 +3470,7 @@ def construir_reel_cronica_huerta(
                 dp.rectangle([(55, 26), (805, 74)], fill="#6E2625")
                 dp.text((430, 50), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
                 dp.text((430, 762), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
-                _componer_papiro(canvas, np.array(pil_p), x=110, y=110)
+                _componer_papiro(canvas, np.array(pil_p), x=110, y=110, alpha=alpha_d, offset_y=off_yd, scale=scale_d, unfurl=unfurl_d)
 
             proc.stdin.write(canvas.tobytes())
 
@@ -3378,7 +3609,7 @@ def procesar_trabajo(fila: int, row: list):
         print(f"   -> MP4 generado ({len(mp4_bytes) // 1024} KB). Subiendo a Drive...")
 
         res_drive = subir_video_a_drive(mp4_bytes, folder_id, nombre_mp4)
-        actualizar_fila_reel(fila, "LISTO", res_drive.get("id", ""), res_drive.get("url", ""))
+       actualizar_fila_reel(fila, "LISTO", res_drive.get("id", ""), res_drive.get("url", ""))
         print(f"   -> [LISTO] Reel guardado en Drive: {res_drive.get('url', '')}")
 
 
