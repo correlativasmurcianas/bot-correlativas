@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
 
 jobs:
-  test-camoufox:
+  test-cffi:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
 
     steps:
       - name: Descargar repositorio
@@ -17,10 +17,8 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Instalar Camoufox
-        run: |
-          pip install "camoufox[geoip]"
-          python -m camoufox fetch
+      - name: Instalar curl_cffi
+        run: pip install curl_cffi
 
       - name: Ejecutar diagnóstico
         run: python test_laverdad_carm.py
