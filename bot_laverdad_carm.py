@@ -6,7 +6,7 @@ import json
 import time
 import base64
 import requests
-import fitz  # PyMuPDF
+import pymupdf
 from bs4 import BeautifulSoup
 from urllib.parse import quote
 from datetime import datetime
@@ -39,13 +39,13 @@ DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] 
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
 
-MAX_DESCARGAS_LV = 2          # Respetamos límite gratuito (5/día en La Verdad)
+MAX_DESCARGAS_LV = 2
 MAX_DESCARGAS_CARM = 2
 MAX_DESCARGAS_TOTAL = 3
 MAX_CONSULTAS_IA_TURNO = 8
 MAX_SEGUNDOS_TURNO = 180
 
-MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
 
 ACENTOS_HISTORICOS = {
@@ -311,10 +311,18 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
     return {}
 
 
-# --- 4. ANÁLISIS IA (GEMINI + RESPALDO OPENROUTER CON CONVERSIÓN PDF->JPG) ---
+# --- 4. PRE-FILTRO PDF + ANÁLISIS IA (GEMINI + GROQ + OPENROUTER) ---
+def _extraer_texto_pdf(pdf_bytes: bytes) -> str:
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        return " ".join(p.get_text("text") or "" for p in doc).strip()
+    except Exception:
+        return ""
+
+
 def _pdf_primera_pagina_a_jpg(pdf_bytes: bytes) -> bytes | None:
     try:
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         if len(doc) == 0:
             return None
         pix = doc[0].get_pixmap(dpi=150)
@@ -371,9 +379,7 @@ def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
     return None
 
 
-def _llamar_openrouter_vision(prompt, contenido_bytes, mime_type):
-    if not OPENROUTER_API_KEY:
-        return None
+def _llamar_respaldo_vision(prompt, contenido_bytes, mime_type):
     img_bytes = contenido_bytes
     img_mime = mime_type
     if mime_type == "application/pdf":
@@ -385,12 +391,19 @@ def _llamar_openrouter_vision(prompt, contenido_bytes, mime_type):
     img_bytes = _optimizar_imagen_para_ia(img_bytes)
     b64 = base64.b64encode(img_bytes).decode("utf-8")
 
-    for modelo in ("nvidia/nemotron-3.5-super-vl:free", "openrouter/free"):
+    proveedores = []
+    if GROQ_API_KEY:
+        proveedores.append(("Groq Vision", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "qwen/qwen3.8-27b"))
+    if OPENROUTER_API_KEY:
+        proveedores.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "nvidia/nemotron-3.5-super-vl:free"))
+        proveedores.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "openrouter/free"))
+
+    for nombre, url, token, modelo in proveedores:
         try:
-            print(f"   -> Analizando con OpenRouter ({modelo})...")
+            print(f"   -> Analizando con {nombre} ({modelo})...")
             r = cffi_requests.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
+                url,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                 json={
                     "model": modelo,
                     "messages": [{
@@ -411,9 +424,9 @@ def _llamar_openrouter_vision(prompt, contenido_bytes, mime_type):
                 if datos:
                     return datos
             else:
-                print(f"   [OpenRouter {modelo} HTTP {r.status_code}] {r.text[:120]}")
+                print(f"   [{nombre} {modelo} HTTP {r.status_code}] {r.text[:120]}")
         except Exception as e:
-            print(f"   [OpenRouter ERROR] {type(e).__name__}: {e}")
+            print(f"   [{nombre} ERROR] {type(e).__name__}: {e}")
     return None
 
 
@@ -425,8 +438,8 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
         datos = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
         if datos:
             return datos
-    if OPENROUTER_API_KEY and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        return _llamar_openrouter_vision(prompt, contenido_bytes, mime_type)
+    if (GROQ_API_KEY or OPENROUTER_API_KEY) and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+        return _llamar_respaldo_vision(prompt, contenido_bytes, mime_type)
     return None
 
 
@@ -440,14 +453,23 @@ def _sesion():
     return s
 
 
+def _formatear_query_exacta_lv(q: str) -> str:
+    palabras = q.strip().split()
+    if len(palabras) >= 2 and "murcia" in [p.lower() for p in palabras]:
+        sin_murcia = " ".join(p for p in palabras if p.lower() != "murcia")
+        return f'"{sin_murcia}" Murcia' if " " in sin_murcia else q
+    return f'"{q}"' if " " in q else q
+
+
 def buscar_en_la_verdad(s, termino: str, pagina: int):
     candidatos = []
     vistos = set()
     for q in generar_variantes_termino(termino):
-        url_busq = f"https://hemeroteca.laverdad.es/buscador?query={quote(q)}&edition=MUR&page={pagina}"
+        q_exacta = _formatear_query_exacta_lv(q)
+        url_busq = f"https://hemeroteca.laverdad.es/buscador?query={quote(q_exacta)}&edition=MUR&page={pagina}"
         try:
             r = s.get(url_busq, timeout=15)
-            print(f"   [La Verdad] q='{q}' pág={pagina} -> HTTP {r.status_code}")
+            print(f"   [La Verdad] q='{q_exacta}' pág={pagina} -> HTTP {r.status_code}")
             if r.status_code != 200:
                 continue
             soup = BeautifulSoup(r.text, "html.parser")
@@ -482,15 +504,17 @@ def descargar_la_verdad(s, doc: dict):
         if r_pg.status_code != 200:
             return None, None, None
 
-        # 1) Intentar descargar el PDF oficial (máx. 5/día sin registro)
         m_pdf = re.search(r'href=["\'](https://hemeroteca\.laverdad\.es/files/download/[^"\']+\.pdf)["\']', r_pg.text)
         if m_pdf:
             r_pdf = s.get(m_pdf.group(1), headers={"Referer": url_pg}, timeout=22)
             if r_pdf.status_code == 200 and r_pdf.content.startswith(b"%PDF") and len(r_pdf.content) > 5000:
+                txt_pdf = _extraer_texto_pdf(r_pdf.content)
+                if len(txt_pdf) > 120 and not tiene_contexto_nazareno(txt_pdf):
+                    print(f"   [PRE-FILTRO PDF LV] Sin contexto cofrade/Murcia en texto OCR ({doc['fecha_pista']}); omitido sin gastar IA.")
+                    return None, None, None
                 print(f"   -> PDF La Verdad descargado ({len(r_pdf.content) // 1024} KB)")
                 return r_pdf.content, "pdf", "application/pdf"
 
-        # 2) Respaldo: imagen JPG de la página si se alcanzó el cupo diario de PDFs
         m_img = re.search(r'(?:src|href)=["\']((?:https?:)?//static\.laverdad\.es/hpdf/img/[^"\']+\.jpg)["\']', r_pg.text)
         if m_img:
             u_img = m_img.group(1)
@@ -609,7 +633,6 @@ def main():
         cands_lv = buscar_en_la_verdad(s, termino, pagina) if guardados_lv < MAX_DESCARGAS_LV else []
         cands_carm = buscar_en_carm(s, termino, pagina) if guardados_carm < MAX_DESCARGAS_CARM else []
 
-        # Intercalamos candidatos de La Verdad y CARM para equilibrar ambos archivos
         combinados = []
         for idx in range(max(len(cands_lv), len(cands_carm))):
             if idx < len(cands_lv):
@@ -622,7 +645,7 @@ def main():
             actualizar_termino_lv_carm(fila, pagina + 1)
             continue
 
-        for doc in combinados[:8]:
+        for doc in combinados[:10]:
             if guardados_total >= MAX_DESCARGAS_TOTAL or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                 break
             if doc["origen"] == "LV" and guardados_lv >= MAX_DESCARGAS_LV:
