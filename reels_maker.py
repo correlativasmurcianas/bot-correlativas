@@ -89,8 +89,11 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", "")) or "efd1615872b59df3c81add2512c09392"
 CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
 POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
-HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
+HF_TOKEN_RAW = os.environ.get("HF_TOKEN", "").strip()
+HF_TOKENS = [t.strip() for t in HF_TOKEN_RAW.split(",") if t.strip()]
+HF_TOKEN = HF_TOKENS[0] if HF_TOKENS else ""
 FORZAR_REGENERAR_ESTUDIOS = os.environ.get("FORZAR_REGENERAR_ESTUDIOS", "").strip() == "1"
+MAX_REELS_POR_EJECUCION = max(1, int(os.environ.get("MAX_REELS_POR_EJECUCION", "2") or "2"))
 
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
 MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
@@ -101,7 +104,7 @@ VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
 WAN_I2V_SPACES = [
     "zerogpu-aoti/wan2-2-fp8da-aoti-faster",
     "r3gm/wan2-2-fp8da-aoti-preview",
-    "rahul7star/wan22-AOT",
+    "dream2589632147/Dream-wan2-2-faster-Pro",
     "prithivMLmods/Wan2.2-Fast",
 ]
 
@@ -109,6 +112,12 @@ DOMINIOS_MARCA_AGUA = (
     "shutterstock", "alamy", "istockphoto", "gettyimages", "dreamstime",
     "123rf", "depositphotos", "vecteezy", "stock.adobe", "agefotostock",
     "vectorstock", "freepik", "canstockphoto", "bigstockphoto",
+)
+
+PAISES_AJENOS_WEB = (
+    "peru", "rumbosdelperu", "cuzco", "cusco", "lima", "arequipa",
+    "mexico", "colombia", "bogota", "medellin", "ecuador", "quito",
+    "argentina", "buenosaires", "chile", "bolivia", "guatemala", "venezuela",
 )
 
 STOPWORDS_ES = {
@@ -1458,12 +1467,12 @@ def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: 
     pil_img.convert("RGB").resize((480, 480), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
     prompt = (
-        f"Inspecciona esta fotografía descargada de internet para ilustrar el tema: '{query_foto}' ({contexto[:160]}).\n"
+        f"Inspecciona esta fotografía descargada de internet para ilustrar el tema en MURCIA (España): '{query_foto}' ({contexto[:160]}).\n"
         f"1) Escribe en 'que_ves' exactamente qué aparece en la imagen (máx 10 palabras).\n"
-        f"2) Devuelve valido: true ÚNICAMENTE si es una fotografía real que encaja con '{query_foto}' "
-        f"(templo/iglesia, escultura religiosa, paso de Semana Santa, calle histórica o persona/escultor relacionado) "
+        f"2) Devuelve valido: true ÚNICAMENTE si es una fotografía real que encaja con '{query_foto}' en España/Murcia "
+        f"(templo/iglesia española, escultura religiosa, paso de Semana Santa española, calle histórica o persona/escultor relacionado) "
         f"y NO tiene marcas de agua ni texto grande encima.\n"
-        f"Si ves animales, objetos sin relación, mapas, carteles, logotipos o tienes dudas, devuelve valido: false.\n"
+        f"RECHAZA (valido: false) si parece arquitectura colonial/latinoamericana (Perú, México, etc.), animales, objetos sin relación, mapas, carteles o tienes dudas.\n"
         f"Responde SOLO JSON: {{\"que_ves\": \"...\", \"valido\": true/false}}"
     )
 
@@ -1520,6 +1529,8 @@ def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: 
 
 def _titulo_relevante(titulo: str, query: str) -> bool:
     t_low = re.sub(r"[^\wáéíóúüñ\s]", " ", (titulo or "").lower())
+    if any(p in t_low for p in PAISES_AJENOS_WEB):
+        return False
     palabras_q = [
         p for p in re.findall(r"[a-záéíóúüñ]{4,}", query.lower())
         if p not in STOPWORDS_ES
@@ -1536,6 +1547,8 @@ def _descargar_imagen_url_valida(urls: list[str]) -> Image.Image | None:
             continue
         u_low = u.lower()
         if any(dom in u_low for dom in DOMINIOS_MARCA_AGUA):
+            continue
+        if any(pais in u_low for pais in PAISES_AJENOS_WEB):
             continue
         if any(u_low.split("?")[0].endswith(ext) for ext in (".svg", ".gif", ".webp")):
             continue
@@ -1917,7 +1930,6 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
 
 
 def _reparar_manos_en_estudio(cand_pil: Image.Image, epoca: dict) -> Image.Image | None:
-    """Usa flux-2-klein-9b multi-referencia para insertar o corregir manos 3D realistas en la escena."""
     if epoca["modo_texto"] == "cuaderno":
         accion = (
             "two realistic 3D adult male hands with five natural fingers each in 19th-century dark sleeves and cream linen cuffs "
@@ -2381,53 +2393,31 @@ def _decodificar_frames_video(vid_path: str, cw: int, ch: int, crop_ref: np.ndar
     return loop_raw
 
 
-def _generar_video_pollinations_i2v(crop_path: str, prompt_i2v: str, tmp_dir: str, folder_id_cache: str = "") -> str:
-    if not POLLINATIONS_API_KEY or not DRIVE_UPLOAD_URL or not folder_id_cache:
-        return ""
-    try:
-        with open(crop_path, "rb") as f_img:
-            up = subir_archivo_generico_a_drive(f_img.read(), folder_id_cache, f"tmp_wan_in_{int(time.time())}.png", "image/png")
-        img_id = up.get("id", "")
-        if not img_id:
-            return ""
-        img_url = f"https://lh3.googleusercontent.com/d/{img_id}=s1024"
-        q_p = urllib.parse.quote(prompt_i2v[:500])
-        q_img = urllib.parse.quote(img_url, safe="")
-        for mod_v in ("wan", "alibaba/wan-2.2-fast", "bytedance/seedance-2.0-fast", "bytedance/seedance-1-pro-fast"):
-            try:
-                url = f"https://gen.pollinations.ai/video/{q_p}?model={mod_v}&duration=4&image={q_img}"
-                print(f"   -> Respaldo vídeo I2V en Pollinations ({mod_v})...")
-                r = requests.get(url, headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}, timeout=150)
-                if r.status_code == 200 and len(r.content) > 20_000:
-                    p_out = os.path.join(tmp_dir, f"polli_manos_{int(time.time())}.mp4")
-                    with open(p_out, "wb") as fv:
-                        fv.write(r.content)
-                    return p_out
-                else:
-                    print(f"   [Aviso Pollinations I2V {mod_v} HTTP {r.status_code}] {r.text[:120]}")
-            except Exception as e_m:
-                print(f"   [Aviso Pollinations I2V {mod_v}] {e_m}")
-    except Exception as e:
-        print(f"   [Aviso Pollinations I2V] {e}")
-    return ""
+def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y_corte: int = 1140) -> tuple[list | None, str]:
+    """Intenta generar bucle Wan 2.2 si hay cuota ZeroGPU; si no, retorna rápido al respaldo articulado local."""
+    if GradioClient is None or gradio_handle_file is None:
+        return None, ""
 
-
-def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y_corte: int = 1140, folder_id_cache: str = "") -> tuple[list | None, str]:
     crop = room_u8[y_corte:1920, 0:1080]
     ch, cw = crop.shape[:2]
-    wan_w = 768
+    wan_w = 576
     wan_h = max(256, (int(round(wan_w * (ch / max(1, cw)))) // 16) * 16)
     crop_path = os.path.join(tmp_dir, "wan_desk_input.png")
     Image.fromarray(crop).resize((wan_w, wan_h), Image.Resampling.LANCZOS).save(crop_path)
 
-    if GradioClient is not None and gradio_handle_file is not None:
+    with open(crop_path, "rb") as f_b:
+        img_b64_uri = "data:image/png;base64," + base64.b64encode(f_b.read()).decode("utf-8")
+
+    tokens_try = HF_TOKENS if HF_TOKENS else [None]
+    for tok in tokens_try:
+        cuota_agotada = False
         for space_id in WAN_I2V_SPACES:
             try:
-                print(f"   -> Animando manos 3D con Wan 2.2 ({space_id}, y={y_corte}..1920)...")
+                print(f"   -> Intentando manos 3D Wan 2.2 ({space_id}, y={y_corte}..1920)...")
                 try:
-                    client = GradioClient(space_id, token=HF_TOKEN or None, verbose=False)
+                    client = GradioClient(space_id, token=tok, verbose=False)
                 except TypeError:
-                    client = GradioClient(space_id, hf_token=HF_TOKEN or None, verbose=False)
+                    client = GradioClient(space_id, hf_token=tok, verbose=False)
 
                 api_info = client.view_api(return_format="dict")
                 endpoints = api_info.get("named_endpoints") or {}
@@ -2447,18 +2437,22 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                 for p in chosen_params:
                     pname = p.get("parameter_name")
                     p_low = str(pname).lower()
-                    if "image" in p_low and "negative" not in p_low:
+                    if "b64" in p_low:
+                        kwargs[pname] = img_b64_uri
+                    elif "image" in p_low and "negative" not in p_low:
                         kwargs[pname] = gradio_handle_file(crop_path)
                     elif "negative" in p_low:
                         kwargs[pname] = "frozen hands, static fingers, camera pan, zoom, shake, extra fingers, deformed hands, text overlay, blur"
                     elif "prompt" in p_low:
                         kwargs[pname] = epoca["prompt_i2v"]
                     elif "duration" in p_low:
-                        kwargs[pname] = 3.5
+                        kwargs[pname] = 2.0
+                    elif "frame_multiplier" in p_low:
+                        kwargs[pname] = "32"
                     elif "fps" in p_low or "fluid" in p_low:
                         kwargs[pname] = 24
                     elif "step" in p_low:
-                        kwargs[pname] = 6
+                        kwargs[pname] = 4
                     elif "guidance" in p_low:
                         kwargs[pname] = 1.0
                     elif "width" in p_low:
@@ -2473,7 +2467,7 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                         kwargs[pname] = p.get("parameter_default")
 
                 job = client.submit(api_name=chosen_ep, **kwargs)
-                res = job.result(timeout=240)
+                res = job.result(timeout=210)
                 vid_path = _extraer_video_de_respuesta_gradio(res, tmp_dir)
                 if not vid_path:
                     continue
@@ -2483,15 +2477,15 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                     print(f"   -> ¡Manos 3D animadas con Wan 2.2 ({len(loop_frames)}f a 30fps en bucle)!")
                     return loop_frames, vid_path
             except Exception as e:
-                print(f"   [Aviso Wan 2.2 {space_id}] {str(e)[:180]}")
+                msg_e = str(e)
+                print(f"   [Aviso Wan 2.2 {space_id}] {msg_e[:160]}")
+                if "ZeroGPU quota" in msg_e or "exceeded your free" in msg_e:
+                    cuota_agotada = True
+                    break
+        if cuota_agotada:
+            continue
 
-    polli_vid = _generar_video_pollinations_i2v(crop_path, epoca["prompt_i2v"], tmp_dir, folder_id_cache=folder_id_cache)
-    if polli_vid:
-        loop_frames = _decodificar_frames_video(polli_vid, cw, ch, crop)
-        if loop_frames:
-            print(f"   -> ¡Manos 3D animadas con Pollinations I2V ({len(loop_frames)}f a 30fps en bucle)!")
-            return loop_frames, polli_vid
-
+    print("   -> Usando animación 3D articulada local integrada (sin dependencia de GPU externa).")
     return None, ""
 
 
@@ -2570,10 +2564,18 @@ def detectar_cajas_manos(room_u8: np.ndarray, epoca: dict) -> dict:
 
 
 def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: list, manos_boxes: dict, epoca: dict):
+    """
+    Cinemática 100% local (sin APIs externas):
+    - Dedos con anticipación (pre-lift) + pulsación + micro-sombra de contacto 3D.
+    - Deslizamiento suave interpolado de palma/muñeca entre teclas (sin saltos).
+    - Trazo cursivo continuo renglón a renglón + retorno en épocas de pluma.
+    """
     ultimo_t = -1.0
     ultimo_key = 0
     prev_t = -1.0
     prev_key = 1
+    prox_t = 9999.0
+    prox_key = 0
     for pt, k_idx, _, _ in pulsos:
         if pt <= t_sec:
             if k_idx >= 0:
@@ -2582,17 +2584,30 @@ def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: l
                 ultimo_key = k_idx
             ultimo_t = pt
         else:
+            if k_idx >= 0:
+                prox_t = pt
+                prox_key = k_idx
             break
 
     def _pulso_env(dt_val: float) -> float:
-        if dt_val < 0.0 or dt_val > 0.20:
+        if dt_val < 0.0 or dt_val > 0.21:
             return 0.0
-        if dt_val < 0.035:
-            return dt_val / 0.035
-        return math.exp(-(dt_val - 0.035) * 20.0)
+        if dt_val < 0.032:
+            return dt_val / 0.032
+        return math.exp(-(dt_val - 0.032) * 19.0)
+
+    def _prelift_env(dt_to_next: float) -> float:
+        if 0.0 < dt_to_next <= 0.055:
+            return math.sin(math.pi * (1.0 - dt_to_next / 0.055))
+        return 0.0
 
     golpe_act = _pulso_env(t_sec - ultimo_t)
     golpe_prev = _pulso_env(t_sec - prev_t) * 0.55
+    pre_next = _prelift_env(prox_t - t_sec)
+
+    # Interpolación suave de la posición de muñeca entre tecla anterior y actual (evita saltos bruscos)
+    glide = min(1.0, max(0.0, (t_sec - ultimo_t) / 0.11)) if ultimo_t >= 0 else 1.0
+    glide_s = glide * glide * (3.0 - 2.0 * glide)
 
     def _articular_mano_tecleo(box, es_mano_izq: bool):
         y1, x1, y2, x2 = max(1000, box[0]), max(0, box[1]), min(1920, box[2]), min(1080, box[3])
@@ -2607,15 +2622,20 @@ def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: l
         anchor_bot = np.clip((h - gy) / (h * 0.24), 0.0, 1.0)
         mano_act = ((ultimo_key % 2) == 0) if es_mano_izq else ((ultimo_key % 2) == 1)
         mano_prev = ((prev_key % 2) == 0) if es_mano_izq else ((prev_key % 2) == 1)
+        mano_next = ((prox_key % 2) == 0) if es_mano_izq else ((prox_key % 2) == 1)
 
         dedo_act = (ultimo_key // 2) % 4
         dedo_prev = (prev_key // 2) % 4
-        f_centers = (0.20, 0.40, 0.62, 0.82)
+        dedo_next = (prox_key // 2) % 4
+        f_centers = (0.20, 0.40, 0.60, 0.80)
 
-        dx_palma = 8.0 * math.sin(ultimo_key * 1.45 + (0.0 if es_mano_izq else 1.1))
-        dy_resp = 1.6 * math.sin(t_sec * 2.5 + (0.0 if es_mano_izq else 0.8))
+        fase_off = 0.0 if es_mano_izq else 1.15
+        dx_p0 = 7.5 * math.sin(prev_key * 1.45 + fase_off)
+        dx_p1 = 7.5 * math.sin(ultimo_key * 1.45 + fase_off)
+        dx_palma = dx_p0 * (1.0 - glide_s) + dx_p1 * glide_s
+        dy_resp = 1.6 * math.sin(t_sec * 2.5 + fase_off)
+
         w_palma = np.exp(-((gx - w * 0.5) / (w * 0.42)) ** 2) * np.exp(-((gy - h * 0.55) / (h * 0.36)) ** 2) * anchor_bot
-
         dx_field = dx_palma * w_palma
         dy_field = dy_resp * w_palma
         shadow_map = np.zeros((h, w), dtype=np.float32)
@@ -2626,22 +2646,25 @@ def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: l
                 if idx_f == dedo_act:
                     imp += golpe_act
                 elif abs(idx_f - dedo_act) == 1:
-                    imp += 0.26 * golpe_act
+                    imp += 0.28 * golpe_act
             if mano_prev:
                 if idx_f == dedo_prev:
                     imp += golpe_prev
                 elif abs(idx_f - dedo_prev) == 1:
                     imp += 0.18 * golpe_prev
 
-            if imp > 0.02:
+            lift = (-3.6 * pre_next) if (mano_next and idx_f == dedo_next) else 0.0
+
+            if imp > 0.02 or abs(lift) > 0.1:
                 wf = np.exp(-((gx - w * fx) / (w * 0.13)) ** 2) * np.exp(-((gy - h * 0.28) / (h * 0.22)) ** 2) * anchor_bot
-                dy_field += (12.0 * imp) * wf
+                dy_field += (12.0 * imp + lift) * wf
                 dx_field += ((0.5 - fx) * 4.5 * imp) * wf
-                shadow_map += imp * np.exp(-((gx - w * fx) / (w * 0.09)) ** 2) * np.exp(-((gy - h * 0.22) / (h * 0.08)) ** 2)
+                if imp > 0.04:
+                    shadow_map += imp * np.exp(-((gx - w * fx) / (w * 0.09)) ** 2) * np.exp(-((gy - h * 0.22) / (h * 0.08)) ** 2)
 
         remapped = cv2.remap(roi, gx - dx_field, gy - dy_field, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         if np.max(shadow_map) > 0.03:
-            lum_sh = np.clip(1.0 - 0.16 * shadow_map, 0.82, 1.0)[:, :, None]
+            lum_sh = np.clip(1.0 - 0.17 * shadow_map, 0.81, 1.0)[:, :, None]
             remapped = np.clip(remapped.astype(np.float32) * lum_sh, 0, 255).astype(np.uint8)
         frame_src[y1:y2, x1:x2] = remapped
 
@@ -2714,7 +2737,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                         wan_frames = _decodificar_frames_video(vid_tmp, 1080, 1920 - y_corte_wan, crop_ref)
 
                 if wan_frames is None:
-                    wan_frames, raw_vid_path = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan, folder_id_cache=folder_id_cache)
+                    wan_frames, raw_vid_path = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan)
                     if wan_frames and raw_vid_path and DRIVE_UPLOAD_URL:
                         try:
                             with open(raw_vid_path, "rb") as f_v:
@@ -2822,7 +2845,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
     else:
         y_corte_wan = max(950, min(1100, ty1 - 20))
 
-    wan_frames, raw_vid_path = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan, folder_id_cache=folder_id_cache)
+    wan_frames, raw_vid_path = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan)
 
     if generacion_real and verificado_ok and not os.path.exists(ruta_fija) and DRIVE_UPLOAD_URL:
         try:
@@ -3614,7 +3637,7 @@ def main():
         print("-> No hay trabajos pendientes en 'Cola_Reels'.")
         return
 
-    for fila, row in pendientes[:3]:
+    for fila, row in pendientes[:MAX_REELS_POR_EJECUCION]:
         try:
             procesar_trabajo(fila, row)
         except Exception as e:
