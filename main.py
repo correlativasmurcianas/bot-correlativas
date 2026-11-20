@@ -42,7 +42,7 @@ MAX_DESCARGAS_TURNO = 2
 MAX_CONSULTAS_IA_TURNO = 6
 MAX_SEGUNDOS_TURNO = 110
 
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
+MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
 
 ACENTOS_HISTORICOS = {
