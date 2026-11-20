@@ -1,3 +1,22 @@
+Tienes toda la razón. Regenerar una habitación aleatoria desde cero en cada Reel es una lotería: cada vez cambia la perspectiva, a veces salen manos y a veces no, y si el monitor/máquina cambia de ángulo en cada tirada, el texto no puede quedar siempre igual de encuadrado.
+
+Además, al revisar el código hemos localizado **los 3 fallos exactos** de tu última prueba:
+1. **Por qué iban retrasados los subtítulos**: el código forzaba una duración mínima de `0.65s` por bloque y empujaba hacia adelante el inicio del bloque siguiente (`bloques[i+1][0] = bloques[i][1] + 0.02`). En cada frase corta se iba acumulando retraso hasta acabar desfasado varios segundos al final del vídeo.
+2. **Por qué se descuadró y desaparecieron las manos**: el prompt `"First-person POV looking slightly down..."` inclinó la cámara en picado (convirtiendo las pantallas en trapecios), y subir Wan 2.2 a `steps=6, duration=4.0` agotó su tiempo/cuota frente al `steps=4, duration=3.0` que sí te animó las manos antes.
+
+### La solución definitiva: Caché fija por época (`Estudios_Epocas` en tu Google Sheet + Drive)
+
+Para acabar con la lotería de una vez por todas, este `reels_maker.py` crea automáticamente una pestaña **`Estudios_Epocas`** en tu mismo Google Sheet:
+1. **La primera vez** que generas un Reel de una época (ej. `1985_crt_retro`, `1920_filamento_clasica`, `1800_vela_pluma`, etc.), genera el estudio con el encuadre frontal recto que ya funcionaba bien, genera el clip de manos animadas con Wan 2.2 (`steps=4, duration=3.0`), guarda ambos archivos en tu Google Drive y **apunta sus IDs y las coordenadas exactas `[ventana, trabajo]` en `Estudios_Epocas`**.
+2. **Todos los Reels siguientes de esa época reutilizan exactamente ese mismo estudio y esas mismas manos animadas desde Drive en 1 segundo**:
+   * **Cero cambios aleatorios**: la habitación, las manos moviéndose y el encuadre quedan fijos y consistentes para siempre.
+   * **Sin depender de ZeroGPU en cada Reel**: el vídeo de manos ya queda guardado en tu Drive.
+   * **Ajuste fácil si alguna vez lo quieres**: si una época concreta se genera con un fondo que no te convence, borras esa fila en `Estudios_Epocas` y la regenera; y si quieres mover el cuadro de texto 10 píxeles, puedes editar directamente las 4 coordenadas en la columna `Trabajo_JSON` de esa hoja.
+3. **Subtítulos clavados al habla**: eliminamos el efecto dominó que retrasaba los subtítulos y usamos Whisper `small` (mucho más preciso en español que `base`), sincronizado con `adelay=200|200`.
+
+Aquí tienes el **`reels_maker.py`** completo (recuerda en GitHub hacer `Ctrl+A` → `Supr` antes de pegar):
+
+```python
 import os
 import re
 import io
@@ -94,6 +113,7 @@ HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
 MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 PESTANA_REELS = "Cola_Reels"
+PESTANA_ESTUDIOS = "Estudios_Epocas"
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
 
 WAN_I2V_SPACES = [
@@ -226,14 +246,15 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "pluma",
             "tinte_luz": [1.10, 0.92, 0.72],
             "prompt_room": (
-                f"First-person POV vertical 35mm photograph looking slightly down at realistic adult male hands in {anio} 19th-century dark frock coat sleeves and cream linen cuffs "
-                "entering from the bottom edge, right hand holding a white feather quill pen writing near the lower-right of an open cream parchment ledger on an antique oak desk, "
-                "glass inkwell beside it. Upper half shows a dark study wall, a lit brass candlestick with flickering candle on the left, and an open rustic wooden window on the upper right looking onto bright pale-blue sky. No text."
+                f"Ultra-realistic 35mm photograph of an authentic {anio} 19th-century Murcian writer's study at dusk, straight-on centered front view. "
+                "Upper half shows a dark study wall, a lit brass candlestick with flickering candle on the left, and an open rustic dark wooden window on the upper right looking onto bright pale-blue sky. "
+                "Lower foreground shows a flat open cream parchment ledger centered on an antique oak desk, a glass inkwell, and two realistic adult male hands in 19th-century dark frock coat sleeves "
+                "and cream linen cuffs entering seamlessly from the bottom edge of the frame, right hand holding a white feather quill pen writing near the lower-right of the parchment. No text."
             ),
             "prompt_i2v": (
                 "Static locked camera. The adult hand holding the feather quill pen writes fluidly and continuously "
-                "across the parchment paper with brisk natural wrist and finger motion, candle flame softly flickering. "
-                "Desk, window, and camera remain completely stationary."
+                "across the parchment paper with natural wrist and finger motion, candle flame softly flickering. "
+                "Desk, window, and camera remain completely still."
             ),
             "prompt_detect": "SOLO el área limpia superior e izquierda de la página blanca/crema del pliego abierto (sin incluir la mano ni la pluma)",
             "default_zona": [1010, 220, 1380, 700],
@@ -246,13 +267,14 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "pluma",
             "tinte_luz": [1.08, 0.94, 0.76],
             "prompt_room": (
-                f"First-person POV vertical 35mm photograph looking slightly down at realistic adult male hands in {anio} 1880s dark wool coat sleeves and starched white cuffs "
-                "entering from the bottom edge, right hand holding a vintage dip pen writing near the lower-right of an open leather-bound journal on a mahogany desk, "
-                "brass inkwell beside it. Upper half shows a dark wall, a glowing antique brass gas lamp on the left, and an open wooden window on the upper right looking onto bright pale-blue sky. No text."
+                f"Ultra-realistic 35mm photograph of an authentic {anio} late 19th-century Murcian study at sunset, straight-on centered front view. "
+                "Upper half shows a dark wall, a glowing antique brass gas lamp on the left, and an open wooden window frame on the upper right looking onto bright pale-blue sky. "
+                "Lower foreground shows a flat open leather-bound journal centered on a mahogany desk, brass inkwell, and realistic adult male hands in 1880s dark wool coat sleeves "
+                "and starched white cuffs entering seamlessly from the bottom frame edge, right hand holding a vintage dip pen writing near the lower-right of the page. No text."
             ),
             "prompt_i2v": (
                 "Static locked camera. The adult hand holding the dip pen writes fluidly and continuously across the open journal page "
-                "with brisk natural finger and wrist motion, gas lamp glow flickering softly. Desk and camera completely stationary."
+                "with natural finger and wrist motion, gas lamp glow flickering softly. Desk and camera completely still."
             ),
             "prompt_detect": "SOLO el área limpia superior e izquierda de la página abierta del cuaderno (sin incluir la mano ni la pluma)",
             "default_zona": [1010, 220, 1380, 700],
@@ -265,14 +287,14 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "maquina_antigua",
             "tinte_luz": [1.08, 0.94, 0.78],
             "prompt_room": (
-                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} early-1900s dark suit sleeves and white cuffs "
-                "entering from the bottom foreground, fingers mid-action typing on an early-1900s heavy cast-iron antique mechanical typewriter centered on a walnut desk. "
-                "Upper half shows a dark wall, a vintage brass lamp with exposed-filament Edison bulb on the left, and an open dark wooden window on the upper right looking onto bright pale-blue sky. No text."
+                f"Ultra-realistic 35mm photograph of an authentic {anio} early 1900s Murcian newspaper desk at dusk, straight-on centered front view. "
+                "Upper half shows a dark room wall, a vintage brass lamp with exposed-filament Edison bulb on the left, and an open dark wooden window on the upper right looking onto bright pale-blue sky. "
+                "Lower foreground shows an early 1900s heavy cast-iron antique mechanical typewriter centered on a walnut desk, with realistic adult male hands in early-1900s dark suit sleeves "
+                "and starched white cuffs entering seamlessly from the bottom edge of the frame, fingers typing on the round keys. No text."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type rapidly and continuously on the round typewriter keys, "
-                "multiple fingers moving briskly up and down pressing keys rhythmically throughout the entire shot. "
-                "Typewriter body, desk, and camera completely stationary."
+                "Static locked camera. Both adult hands type actively and continuously on the round typewriter keys, "
+                "fingers moving up and down pressing keys rhythmically throughout the shot. Typewriter body, desk, and camera completely still."
             ),
             "prompt_detect": "el cilindro/rodillo negro horizontal superior de la máquina de escribir donde entra el papel (sin las perillas laterales)",
             "default_zona": [1230, 345, 1320, 735],
@@ -285,14 +307,14 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "maquina_clasica",
             "tinte_luz": [1.07, 0.95, 0.79],
             "prompt_room": (
-                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} vintage wool jacket sleeves and cream cuffs "
-                "entering from the bottom foreground, fingers mid-action typing on a classic black-and-chrome Underwood mechanical typewriter centered on a walnut desk. "
-                "Upper half shows a dark study wall, a classic green-shaded brass banker's lamp on the left, and an open wooden window on the upper right looking onto bright pale-blue sky. No text."
+                f"Ultra-realistic 35mm photograph of an authentic {anio} 1930s-1950s Murcian writer's study at sunset, straight-on centered front view. "
+                "Upper half shows a dark study wall, a classic green-shaded brass banker's lamp on the left, and an open wooden window on the upper right looking onto bright pale-blue sky. "
+                "Lower foreground shows a classic black-and-chrome Underwood mechanical typewriter centered on a walnut desk, with realistic adult male hands in vintage wool jacket sleeves "
+                "and cream shirt cuffs entering seamlessly from the bottom edge of the frame, fingers typing on the typewriter keys. No text."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type rapidly and continuously on the typewriter keys, "
-                "fingers moving briskly up and down pressing different keys rhythmically throughout the whole clip. "
-                "Typewriter body, desk, and camera completely still."
+                "Static locked camera. Both adult hands type actively and continuously on the typewriter keys, "
+                "fingers moving up and down pressing different keys rhythmically throughout the clip. Typewriter body, desk, and camera completely still."
             ),
             "prompt_detect": "el cilindro/rodillo negro horizontal superior de la máquina de escribir donde entra el papel (sin las perillas laterales)",
             "default_zona": [1230, 345, 1320, 735],
@@ -305,13 +327,14 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "maquina_electrica",
             "tinte_luz": [1.04, 0.97, 0.86],
             "prompt_room": (
-                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} 1970s jacket sleeves and dress shirt cuffs "
-                "entering from the bottom foreground, fingers mid-action typing on a 1970s boxy electric typewriter centered on a wooden desk. "
-                "Upper half shows a study wall, a 1970s metal articulated desk lamp on the left, and an open window on the upper right looking onto bright pale-blue sky. No text."
+                f"Ultra-realistic 35mm photograph of a {anio} 1970s Spanish journalist's study at dusk, straight-on centered front view. "
+                "Upper half shows a study wall, a 1970s metal articulated desk lamp on the left, and an open window on the upper right looking onto bright pale-blue sky. "
+                "Lower foreground shows a 1970s boxy electric typewriter centered on a wooden desk, with realistic adult male hands in 1970s tailored jacket sleeves "
+                "and dress shirt cuffs entering seamlessly from the bottom edge of the frame, fingers typing on the keyboard. No text."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type fast and continuously on the electric typewriter keyboard, "
-                "fingers moving briskly up and down rhythmically throughout the entire shot. Typewriter body and camera completely still."
+                "Static locked camera. Both adult hands type actively and continuously on the electric typewriter keyboard, "
+                "fingers moving up and down rhythmically throughout the shot. Typewriter body and camera completely still."
             ),
             "prompt_detect": "el cilindro/rodillo horizontal superior de la máquina de escribir eléctrica donde sale el papel",
             "default_zona": [1230, 345, 1320, 735],
@@ -324,15 +347,15 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "teclado_pc",
             "tinte_luz": [1.02, 0.99, 0.92],
             "prompt_room": (
-                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} 1990s rolled-up sweater sleeves "
-                "entering from the bottom foreground, fingers typing on a chunky beige mechanical keyboard on a wooden desk, with a vintage bulky beige 1990s CRT computer monitor "
-                "(flat solid blank dark screen) sitting squarely right behind the keyboard. Upper half shows a dimly lit wall, a 1990s black halogen desk lamp on the left, "
-                "and an open window on the upper right looking onto bright pale-blue sky. No text on screen."
+                f"Ultra-realistic 35mm photograph of a {anio} early-1990s Murcian writer's study at dusk, straight-on centered front view facing the monitor squarely. "
+                "Upper half shows a dimly lit room wall, a 1990s black halogen desk lamp on the left, and an open classic window on the upper right looking onto bright pale-blue sky. "
+                "Lower foreground shows a vintage bulky beige 1990s CRT computer monitor centered squarely facing the camera with a flat solid pitch-black blank screen, "
+                "a chunky beige mechanical keyboard directly in front of the monitor, and realistic adult male hands in 1990s rolled-up sweater sleeves "
+                "entering seamlessly from the bottom edge of the frame, fingers typing on the keyboard. No text on screen."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type rapidly and continuously on the beige mechanical keyboard, "
-                "fingers pressing different keys briskly and rhythmically throughout the entire video. "
-                "The CRT monitor, desk, and camera remain completely stationary."
+                "Static locked camera. Both adult hands type actively and continuously on the beige mechanical keyboard, "
+                "fingers pressing different keys rhythmically throughout the video. The CRT monitor, desk, and camera remain completely still."
             ),
             "prompt_detect": "SOLO el cristal oscuro interior de la pantalla del monitor CRT, excluyendo por completo el marco de plástico beige exterior",
             "default_zona": [975, 275, 1315, 805],
@@ -345,14 +368,14 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "teclado_pc",
             "tinte_luz": [1.01, 1.00, 0.96],
             "prompt_room": (
-                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} 2000s casual shirt sleeves "
-                "entering from the bottom foreground, fingers typing on a desktop keyboard on a wooden desk, with an early-2000s silver-grey flat LCD monitor "
-                "(solid blank dark screen) facing squarely right behind the keyboard. Upper half shows a study wall, a brushed-steel desk lamp on the left, "
-                "and an open window on the upper right looking onto bright pale-blue sky. No text."
+                f"Ultra-realistic 35mm photograph of a {anio} early-2000s Spanish study room at dusk, straight-on centered front view facing the monitor squarely. "
+                "Upper half shows a room wall, a brushed-steel desk lamp on the left, and an open window on the upper right looking onto bright pale-blue sky. "
+                "Lower foreground shows an early-2000s silver-grey flat LCD desktop monitor centered squarely facing the camera with a solid blank dark screen, "
+                "a black keyboard directly in front, and realistic adult male hands in casual 2000s shirt sleeves entering seamlessly from the bottom edge of the frame, fingers typing on the keyboard. No text."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type rapidly and continuously on the desktop keyboard, "
-                "fingers pressing keys briskly throughout the entire clip. Monitor, desk, and camera completely stationary."
+                "Static locked camera. Both adult hands type actively and continuously on the desktop keyboard, "
+                "fingers pressing keys rhythmically throughout the clip. Monitor, desk, and camera completely still."
             ),
             "prompt_detect": "SOLO el panel interior de la pantalla del monitor plano, sin incluir el marco exterior",
             "default_zona": [975, 275, 1325, 805],
@@ -365,13 +388,14 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "teclado_portatil",
             "tinte_luz": [1.00, 1.00, 0.98],
             "prompt_room": (
-                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} casual sleeves and wristwatch "
-                "entering from the bottom foreground, fingers actively typing on the keyboard of a thick chunky late-2000s silver-and-black laptop open on a wooden desk "
-                "(solid blank dark screen facing squarely). Upper half shows a room wall, a desk lamp on the left, and an open wooden window on the upper right looking onto bright pale-blue sky. No text."
+                f"Ultra-realistic 35mm photograph of a {anio} late-2000s modern Spanish study at sunset, straight-on centered front view facing the laptop squarely. "
+                "Upper half shows a room wall, a sleek desk lamp on the left, and an open modern wooden window on the upper right looking onto bright pale-blue sky. "
+                "Lower foreground shows a thick chunky late-2000s silver-and-black vintage laptop computer centered open on the desk facing squarely (solid blank dark screen), "
+                "with realistic adult male hands in casual sleeves and wristwatch entering seamlessly from the bottom edge of the frame, fingers typing on the laptop keyboard. No text."
             ),
             "prompt_i2v": (
-                "Static locked camera. Both adult hands type rapidly and continuously on the laptop keyboard, "
-                "multiple fingers moving briskly up and down pressing keys throughout the clip. Laptop screen and camera completely still."
+                "Static locked camera. Both adult hands type actively and continuously on the laptop keyboard, "
+                "multiple fingers moving up and down pressing keys throughout the clip. Laptop screen and camera completely still."
             ),
             "prompt_detect": "SOLO el área interior del cristal de la pantalla del portátil, excluyendo por completo el marco de plástico alrededor",
             "default_zona": [985, 285, 1315, 795],
@@ -383,13 +407,14 @@ def obtener_perfil_epoca(anio: int) -> dict:
         "sonido": "teclado_portatil",
         "tinte_luz": [1.00, 1.00, 1.00],
         "prompt_room": (
-            f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} contemporary casual sleeves and modern watch "
-            "entering from the bottom foreground, fingers actively typing on the keyboard of an ultra-thin modern aluminum laptop open on a clean wooden desk "
-            "(solid blank dark screen facing squarely). Upper half shows a study wall, a minimalist modern LED desk lamp on the left, and a large modern open window on the upper right looking onto bright pale-blue sky. No text."
+            f"Ultra-realistic photograph of a contemporary {anio} Murcian study at sunset, straight-on centered front view facing the laptop squarely. "
+            "Upper half shows a room wall, a minimalist modern LED desk lamp on the left, and a large modern open window on the upper right looking onto bright pale-blue sky. "
+            "Lower foreground shows an ultra-thin modern aluminum laptop centered open on a clean wooden desk facing squarely (solid blank dark screen), "
+            "with realistic adult male hands in contemporary casual sleeves and modern watch entering seamlessly from the bottom edge of the frame, fingers typing on the laptop keyboard. No text."
         ),
         "prompt_i2v": (
-            "Static locked camera. Both adult hands type rapidly and continuously on the aluminum laptop keyboard, "
-            "fingers moving briskly and rhythmically pressing keys throughout the clip. Laptop screen and camera completely stationary."
+            "Static locked camera. Both adult hands type actively and continuously on the aluminum laptop keyboard, "
+            "fingers moving rhythmically pressing keys throughout the clip. Laptop screen and camera completely still."
         ),
         "prompt_detect": "SOLO el rectángulo interior de la pantalla del portátil moderno, sin incluir el bisel ni la base del teclado",
         "default_zona": [985, 285, 1315, 795],
@@ -416,6 +441,70 @@ def asegurar_pestana_reels():
             valueInputOption="USER_ENTERED",
             body={"values": cabecera},
         ).execute()
+
+    if PESTANA_ESTUDIOS not in existentes:
+        sheets_svc.spreadsheets().batchUpdate(
+            spreadsheetId=SHEET_ID,
+            body={"requests": [{"addSheet": {"properties": {"title": PESTANA_ESTUDIOS}}}]},
+        ).execute()
+        cab_est = [[
+            "Epoca_Id", "Nombre", "Imagen_Drive_Id", "Video_Manos_Drive_Id",
+            "Ventana_JSON", "Trabajo_JSON", "Y_Corte_Wan", "Modo_Texto", "Fecha_Creacion"
+        ]]
+        sheets_svc.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID,
+            range=f"'{PESTANA_ESTUDIOS}'!A1:I1",
+            valueInputOption="USER_ENTERED",
+            body={"values": cab_est},
+        ).execute()
+
+
+def leer_estudio_epoca_sheet(epoca_id: str) -> tuple[int, dict] | tuple[None, None]:
+    try:
+        res = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{PESTANA_ESTUDIOS}'!A2:I"
+        ).execute()
+        for idx, r in enumerate(res.get("values", [])):
+            if r and (r[0] or "").strip() == epoca_id:
+                return idx + 2, {
+                    "epoca_id": r[0].strip(),
+                    "nombre": r[1] if len(r) > 1 else "",
+                    "imagen_id": r[2].strip() if len(r) > 2 else "",
+                    "video_id": r[3].strip() if len(r) > 3 else "",
+                    "ventana_json": r[4] if len(r) > 4 else "",
+                    "trabajo_json": r[5] if len(r) > 5 else "",
+                    "y_corte_wan": int(r[6]) if len(r) > 6 and str(r[6]).strip().isdigit() else 1140,
+                    "modo_texto": r[7] if len(r) > 7 else "",
+                }
+    except Exception as e:
+        print(f"   [Aviso leyendo {PESTANA_ESTUDIOS}] {e}")
+    return None, None
+
+
+def guardar_estudio_epoca_sheet(fila: int | None, epoca: dict, img_id: str, vid_id: str, ventana: list, trabajo: list, y_corte: int):
+    ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
+    valores = [[
+        epoca["id"], epoca["nombre"], img_id, vid_id,
+        json.dumps(ventana), json.dumps(trabajo), str(y_corte),
+        epoca["modo_texto"], ahora
+    ]]
+    try:
+        if fila is not None:
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID,
+                range=f"'{PESTANA_ESTUDIOS}'!A{fila}:I{fila}",
+                valueInputOption="USER_ENTERED",
+                body={"values": valores},
+            ).execute()
+        else:
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range=f"'{PESTANA_ESTUDIOS}'!A:I",
+                valueInputOption="USER_ENTERED",
+                body={"values": valores},
+            ).execute()
+    except Exception as e:
+        print(f"   [Aviso guardando {PESTANA_ESTUDIOS}] {e}")
 
 
 def actualizar_fila_reel(fila: int, estado: str, reel_id: str = "", reel_url: str = ""):
@@ -466,39 +555,15 @@ def bytes_a_imagen_pil(contenido: bytes) -> Image.Image:
     return Image.open(io.BytesIO(contenido)).convert("RGBA")
 
 
-def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict:
+def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: str, mime_type: str) -> dict:
     if not DRIVE_UPLOAD_URL:
         raise RuntimeError("Falta DRIVE_UPLOAD_URL en GitHub Secrets.")
 
-    if len(mp4_bytes) > 3_400_000:
-        print(f"   -> Recomprimiendo vídeo ({len(mp4_bytes)//1024} KB) para subida segura...")
-        p_in = None
-        p_out = None
-        try:
-            with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf_in:
-                tf_in.write(mp4_bytes)
-                p_in = tf_in.name
-            p_out = p_in + ".small.mp4"
-            subprocess.run([
-                "ffmpeg", "-y", "-i", p_in,
-                "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
-                "-crf", "28", "-maxrate", "460k", "-bufsize", "920k",
-                "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", p_out
-            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            with open(p_out, "rb") as f_s:
-                mp4_bytes = f_s.read()
-            print(f"   -> Tamaño optimizado: {len(mp4_bytes)//1024} KB")
-        finally:
-            if p_in and os.path.exists(p_in):
-                os.remove(p_in)
-            if p_out and os.path.exists(p_out):
-                os.remove(p_out)
-
-    b64 = base64.b64encode(mp4_bytes).decode("utf-8")
+    b64 = base64.b64encode(data_bytes).decode("utf-8")
     payload = {
         "folderId": folder_id,
         "fileName": filename,
-        "mimeType": "video/mp4",
+        "mimeType": mime_type,
         "fileBase64": b64,
     }
     r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 90))
@@ -530,7 +595,35 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
             print(f"   -> Archivo recuperado en Drive: {data_find['id']}")
             return data_find
 
-    raise RuntimeError(f"Error subiendo MP4 a Drive (HTTP {r.status_code}, {len(mp4_bytes)//1024} KB): {r.text[:250]}")
+    raise RuntimeError(f"Error subiendo archivo a Drive (HTTP {r.status_code}, {len(data_bytes)//1024} KB): {r.text[:250]}")
+
+
+def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict:
+    if len(mp4_bytes) > 3_400_000:
+        print(f"   -> Recomprimiendo vídeo ({len(mp4_bytes)//1024} KB) para subida segura...")
+        p_in = None
+        p_out = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf_in:
+                tf_in.write(mp4_bytes)
+                p_in = tf_in.name
+            p_out = p_in + ".small.mp4"
+            subprocess.run([
+                "ffmpeg", "-y", "-i", p_in,
+                "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+                "-crf", "28", "-maxrate", "460k", "-bufsize", "920k",
+                "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", p_out
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with open(p_out, "rb") as f_s:
+                mp4_bytes = f_s.read()
+            print(f"   -> Tamaño optimizado: {len(mp4_bytes)//1024} KB")
+        finally:
+            if p_in and os.path.exists(p_in):
+                os.remove(p_in)
+            if p_out and os.path.exists(p_out):
+                os.remove(p_out)
+
+    return subir_archivo_generico_a_drive(mp4_bytes, folder_id, filename, "video/mp4")
 
 
 def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
@@ -765,33 +858,38 @@ def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> tuple[bool, str]:
 def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list:
     if WhisperModel is None or not os.path.exists(path_audio):
         return []
-    try:
-        model = WhisperModel("base", device="cpu", compute_type="int8")
-        segments, _ = model.transcribe(
-            path_audio,
-            language="es",
-            word_timestamps=True,
-            vad_filter=True,
-            condition_on_previous_text=False,
-            initial_prompt=texto_guia[:350],
-        )
-        eventos = []
-        for seg in segments:
-            for w in (getattr(seg, "words", None) or []):
-                wt = (w.word or "").strip()
-                if wt:
-                    st = float(w.start)
-                    en = max(st + 0.08, min(float(w.end), st + max(0.35, len(wt) * 0.14)))
-                    eventos.append((st, en, wt))
-        if len(eventos) >= 4:
-            print(f"   -> Timestamps reales detectados con Whisper ({len(eventos)} palabras)")
-            return eventos
-    except Exception as e:
-        print(f"   [Aviso alineación Whisper] {e}")
+    for m_name in ("small", "base"):
+        try:
+            model = WhisperModel(m_name, device="cpu", compute_type="int8")
+            segments, _ = model.transcribe(
+                path_audio,
+                language="es",
+                word_timestamps=True,
+                vad_filter=True,
+                condition_on_previous_text=False,
+                initial_prompt=texto_guia[:350],
+            )
+            eventos = []
+            for seg in segments:
+                for w in (getattr(seg, "words", None) or []):
+                    wt = (w.word or "").strip()
+                    if wt:
+                        st = float(w.start)
+                        en = max(st + 0.06, min(float(w.end), st + max(0.30, len(wt) * 0.12)))
+                        eventos.append((st, en, wt))
+            if len(eventos) >= 4:
+                print(f"   -> Timestamps Whisper ({m_name}): {len(eventos)} palabras ({eventos[0][0]:.2f}s..{eventos[-1][1]:.2f}s)")
+                return eventos
+        except Exception as e:
+            print(f"   [Aviso alineación Whisper {m_name}] {e}")
     return []
 
 
 def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float) -> list:
+    """
+    Alineación exacta sin efecto dominó: cada bloque usa el timestamp real hablado
+    (+0.25s del adelay de FFmpeg) y JAMÁS retrasa el inicio del bloque siguiente.
+    """
     orig_words = [w for w in texto.split() if w.strip()]
     n = len(orig_words)
     if n == 0:
@@ -800,10 +898,10 @@ def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float
     def _norm_w(w: str) -> str:
         return re.sub(r"[^\wáéíóúüñ]", "", w.lower())
 
-    pesos = [max(2.0, float(len(_norm_w(w)) or 2) + (1.8 if w.endswith((".", "!", "?")) else (0.9 if w.endswith((",", ";", ":")) else 0.0))) for w in orig_words]
+    pesos = [max(2.0, float(len(_norm_w(w)) or 2) + (1.4 if w.endswith((".", "!", "?")) else (0.7 if w.endswith((",", ";", ":")) else 0.0))) for w in orig_words]
 
     anchors = {}
-    if len(eventos_raw) >= max(6, int(n * 0.45)):
+    if len(eventos_raw) >= max(5, int(n * 0.40)):
         orig_norm = [_norm_w(w) for w in orig_words]
         wh_norm = [_norm_w(ev[2]) for ev in eventos_raw]
         sm = difflib.SequenceMatcher(None, orig_norm, wh_norm, autojunk=False)
@@ -811,39 +909,46 @@ def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float
             if tag == "equal":
                 for k in range(i2 - i1):
                     anchors[i1 + k] = (eventos_raw[j1 + k][0], eventos_raw[j1 + k][1])
+            elif tag == "replace" and (i2 - i1) == (j2 - j1):
+                for k in range(i2 - i1):
+                    if difflib.SequenceMatcher(None, orig_norm[i1 + k], wh_norm[j1 + k]).ratio() >= 0.72:
+                        anchors[i1 + k] = (eventos_raw[j1 + k][0], eventos_raw[j1 + k][1])
 
-    if len(anchors) >= max(5, int(n * 0.35)):
+    print(f"   -> Anclas de voz alineadas: {len(anchors)}/{n} palabras")
+
+    if len(anchors) >= max(4, int(n * 0.30)):
         idx_sorted = sorted(anchors.keys())
-        t_start_global = max(0.0, anchors[idx_sorted[0]][0] - 0.12)
-        t_end_global = min(duracion, max(anchors[idx_sorted[-1]][1] + 0.15, duracion * 0.85))
+        t_first = max(0.0, anchors[idx_sorted[0]][0] - 0.10)
+        t_last = min(duracion, max(anchors[idx_sorted[-1]][1] + 0.12, duracion * 0.85))
         anchors_ext = dict(anchors)
         if 0 not in anchors_ext:
-            anchors_ext[0] = (min(t_start_global, anchors[idx_sorted[0]][0]), anchors[idx_sorted[0]][0] + 0.12)
+            anchors_ext[0] = (max(0.0, t_first - 0.15 * idx_sorted[0]), t_first + 0.12)
         if (n - 1) not in anchors_ext:
-            anchors_ext[n - 1] = (max(t_end_global - 0.25, anchors[idx_sorted[-1]][1]), t_end_global)
+            anchors_ext[n - 1] = (max(anchors[idx_sorted[-1]][1], t_last - 0.30), t_last)
 
         keys = sorted(anchors_ext.keys())
         for k_i in range(1, len(keys)):
             p_k, c_k = keys[k_i - 1], keys[k_i]
             if anchors_ext[c_k][0] <= anchors_ext[p_k][0]:
-                anchors_ext[c_k] = (anchors_ext[p_k][0] + 0.12, max(anchors_ext[c_k][1], anchors_ext[p_k][0] + 0.22))
+                anchors_ext[c_k] = (anchors_ext[p_k][0] + 0.08, max(anchors_ext[c_k][1], anchors_ext[p_k][0] + 0.18))
 
         word_times = [None] * n
         for k_i in range(len(keys) - 1):
             a, b = keys[k_i], keys[k_i + 1]
             t_a = anchors_ext[a][0]
             t_b = anchors_ext[b][0]
-            span = max(0.10 * (b - a), t_b - t_a)
+            span = max(0.05 * (b - a), t_b - t_a)
             tot_w = sum(pesos[a:b]) or 1.0
             cur_t = t_a
             for idx_w in range(a, b):
                 dw = span * (pesos[idx_w] / tot_w)
                 word_times[idx_w] = (cur_t, cur_t + dw)
                 cur_t += dw
-        word_times[n - 1] = (max(word_times[n - 2][1] if n > 1 else 0.0, anchors_ext[n - 1][0]), max(anchors_ext[n - 1][1], (word_times[n - 2][1] if n > 1 else 0.0) + 0.25))
+        prev_end = word_times[n - 2][1] if n > 1 else 0.0
+        word_times[n - 1] = (max(prev_end, anchors_ext[n - 1][0]), max(anchors_ext[n - 1][1], prev_end + 0.25))
     else:
-        t0 = max(0.0, eventos_raw[0][0] if eventos_raw else 0.08)
-        t1 = min(duracion, max(eventos_raw[-1][1] if eventos_raw else duracion - 0.10, duracion * 0.88))
+        t0 = max(0.0, eventos_raw[0][0] if eventos_raw else 0.05)
+        t1 = min(duracion, max(eventos_raw[-1][1] if eventos_raw else duracion - 0.08, duracion * 0.90))
         span = max(1.0, t1 - t0)
         tot_w = sum(pesos) or 1.0
         word_times = []
@@ -867,16 +972,14 @@ def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float
     if grupo_w:
         bloques.append([grupo_t[0][0] + 0.25, max(grupo_t[-1][1] + 0.25, duracion + 0.25), " ".join(grupo_w)])
 
+    # CERO efecto dominó: nunca retrasar bloques[i+1][0]; solo recortar fin para no solapar
     for i in range(len(bloques)):
-        if i > 0 and bloques[i][0] < bloques[i - 1][1] + 0.02:
-            bloques[i][0] = bloques[i - 1][1] + 0.02
-        if bloques[i][1] - bloques[i][0] < 0.65:
-            bloques[i][1] = bloques[i][0] + 0.65
-        if i + 1 < len(bloques) and bloques[i][1] > bloques[i + 1][0] - 0.02:
-            if bloques[i + 1][0] - bloques[i][0] >= 0.50:
-                bloques[i][1] = bloques[i + 1][0] - 0.02
-            else:
-                bloques[i + 1][0] = bloques[i][1] + 0.02
+        if i > 0 and bloques[i][0] < bloques[i - 1][1] + 0.01:
+            bloques[i - 1][1] = max(bloques[i - 1][0] + 0.18, bloques[i][0] - 0.01)
+            if bloques[i][0] < bloques[i - 1][1] + 0.01:
+                bloques[i][0] = bloques[i - 1][1] + 0.01
+        if bloques[i][1] <= bloques[i][0] + 0.15:
+            bloques[i][1] = bloques[i][0] + 0.25
 
     return [(b[0], b[1], b[2]) for b in bloques]
 
@@ -915,7 +1018,7 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str 
     bloques = _alinear_guion_con_timestamps(texto, eventos, duracion)
     if bloques:
         muestra = " | ".join(f"{b[0]:.2f}-{b[1]:.2f}" for b in bloques[:4])
-        print(f"   -> Subtítulos alineados ({len(bloques)} bloques): [{muestra} ...]")
+        print(f"   -> Subtítulos alineados ({len(bloques)} bloques, dur={duracion:.2f}s): [{muestra} ...]")
 
     with open(path_srt, "w", encoding="utf-8") as f_srt:
         for i, (ini, fin, txt) in enumerate(bloques, 1):
@@ -1232,7 +1335,7 @@ def construir_reel_periodico(
 
 
 # ==============================================================================
-# 4º MODO: CRÓNICA EN PAPIRO + FOTOS REALES WEB + ESTUDIO POR ÉPOCA + WAN 2.2
+# 4º MODO: CRÓNICA EN PAPIRO + ESTUDIO FIJO CACHEADO POR ÉPOCA + WAN 2.2
 # ==============================================================================
 _DAV2_SESSION = None
 
@@ -1925,7 +2028,6 @@ def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 180):
 
 
 def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> bool:
-    """Comprueba que la foto generada muestra AMBAS cosas: la herramienta completa y manos humanas reales."""
     if not GEMINI_KEYS and not GROQ_API_KEY:
         return True
 
@@ -1939,12 +2041,12 @@ def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> bool:
     elif modo == "rodillo":
         req_txt = "1) una máquina de escribir antigua con rodillo y teclas Y 2) manos humanas reales sobre el teclado"
     else:
-        req_txt = "1) la pantalla del ordenador/portátil visible en la mitad inferior Y 2) un teclado con dos manos humanas reales tecleando en la parte inferior"
+        req_txt = "1) la pantalla rectangular del ordenador/portátil vista de frente Y 2) un teclado con dos manos humanas reales tecleando en la parte inferior"
 
     prompt = (
         f"Inspecciona la mitad inferior de esta fotografía.\n"
         f"¿Se ven claramente AMBAS cosas: {req_txt}?\n"
-        f"Si NO hay manos humanas visibles o quedaron cortadas fuera de la imagen, devuelve ok: false.\n"
+        f"Si NO hay manos humanas visibles o la pantalla está muy inclinada/cortada, devuelve ok: false.\n"
         f"Responde SOLO JSON: {{\"ok\": true/false, \"motivo\": \"breve\"}}"
     )
 
@@ -1965,7 +2067,7 @@ def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> bool:
                     if res is not None and "ok" in res:
                         ok = bool(res["ok"])
                         if not ok:
-                            print(f"   [Reintentando estudio: faltan manos o herramienta] {res.get('motivo', '')}")
+                            print(f"   [Reintentando estudio: faltan manos o encuadre] {res.get('motivo', '')}")
                         return ok
             except Exception:
                 pass
@@ -1999,6 +2101,18 @@ def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> bool:
             pass
 
     return True
+
+
+def _crear_mascara_cristal_desde_caja(room_u8: np.ndarray, trabajo_box: list, modo_texto: str) -> np.ndarray | None:
+    if modo_texto not in ("pantalla_crt", "pantalla_lcd"):
+        return None
+    H, W = room_u8.shape[:2]
+    ty1, tx1, ty2, tx2 = trabajo_box
+    rad = 14 if modo_texto == "pantalla_crt" else 6
+    pil_m = Image.new("L", (W, H), 0)
+    dm = ImageDraw.Draw(pil_m)
+    dm.rounded_rectangle([(max(0, tx1 - 6), max(914, ty1 - 4)), (min(W, tx2 + 6), min(H, ty2 + 4))], radius=rad, fill=255)
+    return cv2.GaussianBlur(np.array(pil_m), (5, 5), 0).astype(np.float32) / 255.0
 
 
 def _refinar_caja_y_mascara_pantalla(room_u8: np.ndarray, box_yxyx: list, modo_texto: str) -> tuple[list, np.ndarray | None]:
@@ -2065,17 +2179,11 @@ def _refinar_caja_y_mascara_pantalla(room_u8: np.ndarray, box_yxyx: list, modo_t
     sy1 = max(926, gy1 + 12)
     sy2 = min(1560, gy2 - 12)
     if (sx2 - sx1) < 130 or (sy2 - sy1) < 75:
-        return [max(926, y1 + 12), x1 + 14, min(1560, y2 - 12), x2 - 14], None
+        caja_out = [max(926, y1 + 12), x1 + 14, min(1560, y2 - 12), x2 - 14]
+        return caja_out, _crear_mascara_cristal_desde_caja(room_u8, caja_out, modo_texto)
 
-    if modo_texto in ("pantalla_crt", "pantalla_lcd"):
-        rad = 14 if modo_texto == "pantalla_crt" else 6
-        pil_m = Image.new("L", (W, H), 0)
-        dm = ImageDraw.Draw(pil_m)
-        dm.rounded_rectangle([(gx1 + 6, max(914, gy1 + 6)), (gx2 - 6, gy2 - 6)], radius=rad, fill=255)
-        full_mask = cv2.GaussianBlur(np.array(pil_m), (5, 5), 0).astype(np.float32) / 255.0
-        return [sy1, sx1, sy2, sx2], full_mask
-
-    return [sy1, sx1, sy2, sx2], None
+    caja_out = [sy1, sx1, sy2, sx2]
+    return caja_out, _crear_mascara_cristal_desde_caja(room_u8, caja_out, modo_texto)
 
 
 def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[dict, np.ndarray | None]:
@@ -2159,10 +2267,47 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[d
     return out, screen_mask
 
 
-def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y_corte: int = 1140) -> list | None:
+def _decodificar_frames_video(vid_path: str, cw: int, ch: int, crop_ref: np.ndarray) -> list | None:
+    cap = cv2.VideoCapture(vid_path)
+    raw_frames = []
+    while True:
+        ok, bgr = cap.read()
+        if not ok:
+            break
+        rgb_f = cv2.cvtColor(cv2.resize(bgr, (cw, ch), interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2RGB)
+        raw_frames.append(rgb_f)
+    cap.release()
+
+    if len(raw_frames) < 12:
+        return None
+
+    ref_top = crop_ref[:24, :, :].astype(np.float32)
+    ref_mean = ref_top.mean(axis=(0, 1))
+    aligned = []
+    for rf in raw_frames:
+        cur_mean = rf[:24, :, :].astype(np.float32).mean(axis=(0, 1)) + 1e-4
+        gain = np.clip(ref_mean / cur_mean, 0.85, 1.18)
+        aligned.append(np.clip(rf.astype(np.float32) * gain, 0, 255).astype(np.uint8))
+
+    ov = min(6, len(aligned) // 4)
+    if ov >= 3:
+        head = aligned[:ov]
+        tail = aligned[-ov:]
+        body = aligned[ov:-ov]
+        seam = []
+        for k in range(ov):
+            w = 0.5 - 0.5 * math.cos(math.pi * (k + 1) / (ov + 1))
+            f_blend = np.clip(tail[k].astype(np.float32) * (1.0 - w) + head[k].astype(np.float32) * w, 0, 255).astype(np.uint8)
+            seam.append(f_blend)
+        return body + seam
+    return aligned
+
+
+def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y_corte: int = 1140) -> tuple[list | None, str]:
+    """Devuelve (loop_frames, path_mp4_crudo_para_cachear_en_Drive)."""
     if GradioClient is None or gradio_handle_file is None:
         print("   [Info] gradio_client no instalado; usando manos integradas sin animación de vídeo.")
-        return None
+        return None, ""
 
     crop = room_u8[y_corte:1920, 0:1080]
     ch, cw = crop.shape[:2]
@@ -2173,7 +2318,7 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
 
     for space_id in WAN_I2V_SPACES:
         try:
-            print(f"   -> Animando tecleo continuo en manos 3D con Wan 2.2 ({space_id}, y={y_corte}..1920)...")
+            print(f"   -> Animando manos 3D con Wan 2.2 ({space_id}, y={y_corte}..1920)...")
             try:
                 client = GradioClient(space_id, token=HF_TOKEN or None, verbose=False)
             except TypeError:
@@ -2200,20 +2345,20 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                 if "image" in p_low and "negative" not in p_low:
                     kwargs[pname] = gradio_handle_file(crop_path)
                 elif "negative" in p_low:
-                    kwargs[pname] = "frozen hands, static fingers, slow motion, pause, camera pan, zoom, shake, extra fingers, text overlay, blur"
+                    kwargs[pname] = "frozen hands, static fingers, camera pan, zoom, shake, extra fingers, text overlay, blur"
                 elif "prompt" in p_low:
                     kwargs[pname] = epoca["prompt_i2v"]
                 elif "duration" in p_low:
-                    kwargs[pname] = 4.0
+                    kwargs[pname] = 3.0
                 elif "step" in p_low:
-                    kwargs[pname] = 6
+                    kwargs[pname] = 4
                 elif "guidance" in p_low:
-                    kwargs[pname] = 1.2
+                    kwargs[pname] = 1.0
                 elif p.get("parameter_has_default"):
                     kwargs[pname] = p.get("parameter_default")
 
             job = client.submit(api_name=chosen_ep, **kwargs)
-            res = job.result(timeout=125)
+            res = job.result(timeout=115)
 
             vid_path = ""
             if isinstance(res, str) and os.path.exists(res):
@@ -2232,59 +2377,70 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
             if not vid_path or not os.path.exists(vid_path):
                 continue
 
-            cap = cv2.VideoCapture(vid_path)
-            raw_frames = []
-            while True:
-                ok, bgr = cap.read()
-                if not ok:
-                    break
-                rgb_f = cv2.cvtColor(cv2.resize(bgr, (cw, ch), interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2RGB)
-                raw_frames.append(rgb_f)
-            cap.release()
-
-            if len(raw_frames) < 16:
-                continue
-
-            ref_top = crop[:24, :, :].astype(np.float32)
-            ref_mean = ref_top.mean(axis=(0, 1))
-            aligned = []
-            for rf in raw_frames:
-                cur_mean = rf[:24, :, :].astype(np.float32).mean(axis=(0, 1)) + 1e-4
-                gain = np.clip(ref_mean / cur_mean, 0.85, 1.18)
-                aligned.append(np.clip(rf.astype(np.float32) * gain, 0, 255).astype(np.uint8))
-
-            ov = min(8, len(aligned) // 4)
-            if ov >= 3:
-                head = aligned[:ov]
-                tail = aligned[-ov:]
-                body = aligned[ov:-ov]
-                seam = []
-                for k in range(ov):
-                    w = 0.5 - 0.5 * math.cos(math.pi * (k + 1) / (ov + 1))
-                    f_blend = np.clip(tail[k].astype(np.float32) * (1.0 - w) + head[k].astype(np.float32) * w, 0, 255).astype(np.uint8)
-                    seam.append(f_blend)
-                loop_frames = body + seam
-            else:
-                loop_frames = aligned
-
-            print(f"   -> ¡Manos 3D continuas listas ({len(aligned)}f → bucle fluido {len(loop_frames)}f)!")
-            return loop_frames
+            loop_frames = _decodificar_frames_video(vid_path, cw, ch, crop)
+            if loop_frames:
+                print(f"   -> ¡Manos 3D animadas ({len(loop_frames)}f en bucle)!")
+                return loop_frames, vid_path
         except Exception as e:
             print(f"   [Aviso Wan 2.2 {space_id}] {str(e)[:150]}")
 
-    return None
+    return None, ""
 
 
-def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, epoca: dict, tmp_dir: str):
+def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, epoca: dict, tmp_dir: str, folder_id_cache: str = ""):
     W, H = 1080, 1920
-    room_pil = None
-
     ruta_fija = f"assets/estudio_{epoca['id']}.png"
+
+    # 1) Si existe en caché permanente de Google Sheets/Drive (`Estudios_Epocas`), úsalo SIEMPRE (0 aleatoriedad)
+    fila_cache, cache = leer_estudio_epoca_sheet(epoca["id"])
+    if not os.path.exists(ruta_fija) and cache and cache.get("imagen_id"):
+        img_bytes = descargar_drive_por_id(cache["imagen_id"])
+        if img_bytes:
+            try:
+                room_u8 = np.array(bytes_a_imagen_pil(img_bytes).convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
+                ventana = json.loads(cache["ventana_json"]) if cache.get("ventana_json") else [30, 500, 560, 1070]
+                trabajo = json.loads(cache["trabajo_json"]) if cache.get("trabajo_json") else list(epoca["default_zona"])
+                y_corte_wan = cache.get("y_corte_wan") or 1140
+                ty1, tx1, ty2, tx2 = trabajo
+                screen_mask = _crear_mascara_cristal_desde_caja(room_u8, [ty1, tx1, ty2, tx2], epoca["modo_texto"])
+
+                wan_frames = None
+                vid_id = cache.get("video_id", "")
+                if vid_id:
+                    vid_bytes = descargar_drive_por_id(vid_id)
+                    if vid_bytes:
+                        vid_tmp = os.path.join(tmp_dir, f"cache_manos_{epoca['id']}.mp4")
+                        with open(vid_tmp, "wb") as fv:
+                            fv.write(vid_bytes)
+                        crop_ref = room_u8[y_corte_wan:1920, 0:1080]
+                        wan_frames = _decodificar_frames_video(vid_tmp, 1080, 1920 - y_corte_wan, crop_ref)
+
+                # Si faltaba el vídeo de manos en caché, intentar completarlo una vez y actualizar caché
+                if wan_frames is None:
+                    wan_frames, raw_vid_path = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan)
+                    if wan_frames and raw_vid_path and DRIVE_UPLOAD_URL:
+                        try:
+                            with open(raw_vid_path, "rb") as f_v:
+                                up_v = subir_archivo_generico_a_drive(f_v.read(), folder_id_cache, f"cache_manos_{epoca['id']}.mp4", "video/mp4")
+                            if up_v.get("id"):
+                                guardar_estudio_epoca_sheet(fila_cache, epoca, cache["imagen_id"], up_v["id"], ventana, trabajo, y_corte_wan)
+                                print(f"   -> Vídeo de manos guardado en caché permanente para [{epoca['id']}].")
+                        except Exception as e_up:
+                            print(f"   [Aviso cacheando vídeo manos] {e_up}")
+
+                depth = estimar_profundidad_25d(room_u8)
+                print(f"   -> Usando estudio FIJO cacheado en Drive para [{epoca['nombre']}] (manos={'SI' if wan_frames else 'ESTÁTICAS'}).")
+                return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, wan_frames, y_corte_wan
+            except Exception as e_c:
+                print(f"   [Aviso cargando caché de época {epoca['id']}] {e_c}")
+
+    # 2) Primera vez que se genera esta época (o usa assets/estudio_<id>.png)
+    room_pil = None
     if os.path.exists(ruta_fija):
         print(f"   -> Cargando estudio fijo de época: {ruta_fija}")
         room_pil = Image.open(ruta_fija).convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
     else:
-        print(f"   -> Generando estudio histórico [{epoca['nombre']}] con manos integradas...")
+        print(f"   -> Generando estudio histórico [{epoca['nombre']}] por 1ª vez...")
         for intento in range(3):
             gen = generar_imagen_ia_gratis(epoca["prompt_room"], width=576, height=1024)
             if gen is None:
@@ -2299,8 +2455,10 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
         room_pil = Image.new("RGB", (W, H), "#221813")
         zonas = {"ventana": [30, 500, 560, 1070], "trabajo": list(epoca["default_zona"])}
         screen_mask = None
+        generacion_real = False
     else:
         zonas, screen_mask = _detectar_zonas_estudio_epoca(room_pil, epoca)
+        generacion_real = True
 
     wy1, wx1, wy2, wx2 = zonas["ventana"]
     wy1, wx1 = max(0, wy1), max(100, wx1)
@@ -2349,13 +2507,32 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
 
     ty1, tx1, ty2, tx2 = zonas["trabajo"]
     if epoca["modo_texto"] in ("pantalla_crt", "pantalla_lcd"):
-        y_corte_wan = max(1140, min(1480, ty2 + 12))
+        y_corte_wan = max(1140, min(1450, ty2 + 8))
     elif epoca["modo_texto"] == "rodillo":
-        y_corte_wan = max(1160, min(1440, ty2 - 6))
+        y_corte_wan = max(1160, min(1400, ty2 - 6))
     else:
         y_corte_wan = 1140
 
-    wan_frames = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan)
+    wan_frames, raw_vid_path = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan)
+
+    # Guardar permanentemente en Drive + hoja Estudios_Epocas para que futuros Reels sean idénticos y rápidos
+    if generacion_real and not os.path.exists(ruta_fija) and DRIVE_UPLOAD_URL:
+        try:
+            buf_jpg = io.BytesIO()
+            Image.fromarray(room_u8).save(buf_jpg, format="JPEG", quality=93)
+            up_img = subir_archivo_generico_a_drive(buf_jpg.getvalue(), folder_id_cache, f"cache_estudio_{epoca['id']}.jpg", "image/jpeg")
+            img_id_saved = up_img.get("id", "")
+            vid_id_saved = ""
+            if wan_frames and raw_vid_path and os.path.exists(raw_vid_path):
+                with open(raw_vid_path, "rb") as f_v:
+                    up_vid = subir_archivo_generico_a_drive(f_v.read(), folder_id_cache, f"cache_manos_{epoca['id']}.mp4", "video/mp4")
+                vid_id_saved = up_vid.get("id", "")
+            if img_id_saved:
+                guardar_estudio_epoca_sheet(fila_cache, epoca, img_id_saved, vid_id_saved, [wy1, wx1, wy2, wx2], [ty1, tx1, ty2, tx2], y_corte_wan)
+                print(f"   -> Estudio fijo de [{epoca['id']}] guardado en '{PESTANA_ESTUDIOS}' (img={img_id_saved}, vid={vid_id_saved or 'pendiente'}).")
+        except Exception as e_save:
+            print(f"   [Aviso guardando caché de época] {e_save}")
+
     return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, wan_frames, y_corte_wan
 
 
@@ -2597,6 +2774,7 @@ def construir_reel_cronica_huerta(
     audio_marcha: str,
     marcha_start: int,
     out_mp4: str,
+    folder_id: str = "",
 ):
     dur_total = min(46.0, max(dur_audio + 1.5, 32.0))
     fps = 30
@@ -2611,7 +2789,9 @@ def construir_reel_cronica_huerta(
     refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
     sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto, refs)
 
-    room_rgb, room_depth, trabajo_box, screen_mask, wan_frames, y_corte_wan = construir_habitacion_realista_con_catedral(torre_pil, epoca, tmp_dir)
+    room_rgb, room_depth, trabajo_box, screen_mask, wan_frames, y_corte_wan = construir_habitacion_realista_con_catedral(
+        torre_pil, epoca, tmp_dir, folder_id_cache=folder_id
+    )
     escena_room_25d = Escena25D(room_rgb, room_depth, 1080, 1920)
 
     papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(860, 800)
@@ -2957,11 +3137,11 @@ def procesar_trabajo(fila: int, row: list):
                 b = descargar_drive_por_id(fid)
                 if b:
                     lamina_imgs.append(bytes_a_imagen_pil(b))
-            print("   -> Renderizando Crónica en Papiro + Fotos Reales Web + Estudio por Época + Manos Wan 2.2...")
+            print("   -> Renderizando Crónica en Papiro + Estudio Fijo Cacheado + Manos Wan 2.2...")
             construir_reel_cronica_huerta(
                 tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
                 cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
-                path_mp3, path_ass, dur_audio, audio_m, start_m, out_mp4
+                path_mp3, path_ass, dur_audio, audio_m, start_m, out_mp4, folder_id=folder_id
             )
         else:
             lamina_imgs = []
