@@ -66,16 +66,35 @@ WIKIMEDIA_HEADERS = {
     "User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"
 }
 
-REFERENCIAS_MURCIA_COMMONS = {
-    "estante": ["File:Estantecolorao.jpg", "File:Penitenteymayordomomorao.JPG"],
-    "jesus": ["File:Laoraciondelhuertomurcia.JPG", "File:Penitenteymayordomomorao.JPG"],
-    "sangre": ["File:Estantecolorao.jpg", "File:LasamaritanaColoraos.jpg"],
-    "salud": ["File:DSCFsanjuandelasalud.JPG", "File:Estantecolorao.jpg"],
-    "refugio": ["File:Penitentedelrefugio.JPG", "File:Estantecolorao.jpg"],
-    "resucitado": ["File:Nuestroseñorjesucristoresucitadomurcia.JPG", "File:Estantecolorao.jpg"],
-    "yacente": ["File:Penitentesdelyacente.JPG", "File:Penitenteymayordomomorao.JPG"],
-    "caridad": ["File:Procesion del Rosario (2).jpg", "File:Estantecolorao.jpg"],
-}
+TORRE_CATEDRAL_MURCIA_FILES = [
+    "File:Torre_Campanario_Catedral_de_Murcia.jpg",
+    "File:Catedral_de_murcia-2.jpg",
+    "File:Torre_Catedral_de_Murcia.JPG",
+]
+
+# Catálogo estricto paso por paso en Murcia capital (ordenado de más específico a general)
+PASOS_EXACTOS_MURCIA = [
+    (["cristo de la sangre", "preciosísima sangre", "preciosima sangre", "bussy", "sangre"],
+     ["File:Cristo_de_la_Sangre,_Nicolás_de_Bussy.jpg", "File:CristoSangre.jpg", "File:Estantecolorao.jpg"]),
+    (["samaritana"],
+     ["File:LasamaritanaColoraos.jpg", "File:Estantecolorao.jpg"]),
+    (["colorao", "colorados"],
+     ["File:Estantecolorao.jpg", "File:Cristo_de_la_Sangre,_Nicolás_de_Bussy.jpg"]),
+    (["oracion en el huerto", "oración en el huerto", "salzillo", "jesus", "jesús", "nazareno", "moraos"],
+     ["File:Laoraciondelhuertomurcia.JPG", "File:Penitenteymayordomomorao.JPG"]),
+    (["rescate"],
+     ["File:Nuestropadrejesusdelrescate.JPG", "File:Penitenteymayordomomorao.JPG"]),
+    (["salud"],
+     ["File:DSCFsanjuandelasalud.JPG", "File:Estantecolorao.jpg"]),
+    (["refugio", "silencio"],
+     ["File:Penitentedelrefugio.JPG", "File:Estantecolorao.jpg"]),
+    (["yacente"],
+     ["File:Penitentesdelyacente.JPG", "File:Penitenteymayordomomorao.JPG"]),
+    (["resucitado", "resurreccion", "resurrección"],
+     ["File:Nuestroseñorjesucristoresucitadomurcia.JPG", "File:Estantecolorao.jpg"]),
+    (["caridad"],
+     ["File:Procesion del Rosario (2).jpg", "File:Estantecolorao.jpg"]),
+]
 
 MARCHAS_LIBRES = [
     (
@@ -190,8 +209,8 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
             subprocess.run([
                 "ffmpeg", "-y", "-i", p_in,
                 "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
-                "-crf", "28", "-maxrate", "820k", "-bufsize", "1640k",
-                "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", p_out
+                "-crf", "28", "-maxrate", "620k", "-bufsize", "1240k",
+                "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", p_out
             ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             with open(p_out, "rb") as f_s:
                 mp4_bytes = f_s.read()
@@ -301,7 +320,7 @@ def _llamar_ia_guion(prompt: str) -> str:
     return ""
 
 
-def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, laminas: list, caption: str) -> str:
+def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, laminas: list, caption: str, palabras_objetivo: str = "80 y 94 palabras exactas (33 a 37 segundos)") -> str:
     resumen_laminas = []
     for idx, lam in enumerate(laminas, 1):
         tit = str(lam.get("titulo", "")).strip()
@@ -313,7 +332,7 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
     prompt = (
         f"Eres el narrador documental de 'Las Correlativas Murcianas'. "
         f"Convierte fielmente el contenido elegido sobre {cofradia} ({periodico}, {fecha_doc}) "
-        f"en un guion de locución rico en contenido para un Reel de Instagram de unos 33 a 37 segundos (entre 80 y 94 palabras exactas).\n"
+        f"en un guion de locución solemne y rico en contenido para un Reel de Instagram de {palabras_objetivo}.\n"
         f"REGLAS ESTRICTAS:\n"
         f"- NO inventes ningún dato fuera del texto base.\n"
         f"- Terminología murciana obligatoria: estantes (nunca costaleros), cabo de andas/varas (nunca capataz), mayordomo, capuz, enagüilla, senojil, paso, trono.\n"
@@ -321,7 +340,7 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
         f"- Escribe en castellano correcto CON TODAS SUS TILDES y signos ¿ ¡.\n"
         f"- Empieza con una frase gancho potente de máximo 12 palabras.\n"
         f"- Sin asteriscos, sin emojis, sin corchetes ni acotaciones; escribe SOLO el texto corrido que leerá el locutor.\n"
-        f"- Termina invitando brevemente a guardar la publicación en Las Correlativas Murcianas.\n\n"
+        f"- Termina invitando brevemente a guardar la publicación o comentar ARCHIVO en Las Correlativas Murcianas.\n\n"
         f"TEXTO BASE:\n{base_editorial}"
     )
     guion = _llamar_ia_guion(prompt)
@@ -331,7 +350,7 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
         return guion
 
     partes = [f"{str(l.get('titulo', '')).strip()}. {str(l.get('cuerpo', '')).strip()}" for l in laminas[:5]]
-    return re.sub(r"\s+", " ", " ".join(partes))[:620]
+    return re.sub(r"\s+", " ", " ".join(partes))[:750]
 
 
 def _formato_tiempo_srt(segundos: float) -> str:
@@ -341,6 +360,15 @@ def _formato_tiempo_srt(segundos: float) -> str:
     s = (ms_total % 60000) // 1000
     ms = ms_total % 1000
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _formato_tiempo_ass(segundos: float) -> str:
+    cs_total = max(0, int(round(segundos * 100)))
+    h = cs_total // 360000
+    m = (cs_total % 360000) // 6000
+    s = (cs_total % 6000) // 100
+    cs = cs_total % 100
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
 def obtener_duracion_audio(path_audio: str) -> float:
@@ -368,7 +396,7 @@ async def _sintetizar_edge_tts(texto: str, path_mp3: str):
     return eventos_palabras
 
 
-def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
+def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str = "") -> float:
     eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
     duracion = obtener_duracion_audio(path_mp3)
 
@@ -398,6 +426,25 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
     with open(path_srt, "w", encoding="utf-8") as f_srt:
         for i, (ini, fin, txt) in enumerate(bloques, 1):
             f_srt.write(f"{i}\n{_formato_tiempo_srt(ini)} --> {_formato_tiempo_srt(fin)}\n{txt}\n\n")
+
+    if path_ass:
+        ass_header = (
+            "[Script Info]\n"
+            "ScriptType: v4.00+\n"
+            "PlayResX: 1080\n"
+            "PlayResY: 1920\n"
+            "WrapStyle: 0\n\n"
+            "[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Default,Liberation Serif,44,&H00F5F0E6,&H000000FF,&H00140E0C,&HBB140E0C,1,0,0,0,100,100,0,0,4,14,0,2,70,70,75,1\n\n"
+            "[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        )
+        with open(path_ass, "w", encoding="utf-8") as f_ass:
+            f_ass.write(ass_header)
+            for ini, fin, txt in bloques:
+                txt_clean = txt.replace("\n", " ").replace("{", "(").replace("}", ")")
+                f_ass.write(f"Dialogue: 0,{_formato_tiempo_ass(ini)},{_formato_tiempo_ass(fin)},Default,,0,0,0,,{txt_clean}\n")
 
     return duracion
 
@@ -691,7 +738,7 @@ def construir_reel_periodico(
 
 
 # ==============================================================================
-# 4º MODO: CRÓNICA DE HUERTA 2.5D SOLEMNE Y NAZARENA (9:16 FULL FRAME)
+# 4º MODO: CRÓNICA EN PAPIRO + MÁQUINA ANIMADA + CATEDRAL REAL DE MURCIA
 # ==============================================================================
 _DAV2_SESSION = None
 
@@ -766,8 +813,8 @@ class Escena25D:
         self.cx = np.float32(self.w * 0.5)
         self.cy = np.float32(self.h * 0.5)
 
-    def frame(self, prog: float, amp_x: float = 24.0, amp_y: float = 14.0, zoom_extra: float = 0.08) -> np.ndarray:
-        zoom = np.float32(1.06 + zoom_extra * prog)
+    def frame(self, prog: float, amp_x: float = 20.0, amp_y: float = 12.0, zoom_extra: float = 0.08) -> np.ndarray:
+        zoom = np.float32(1.05 + zoom_extra * prog)
         sx = np.float32(amp_x * math.sin(prog * math.pi * 1.5))
         sy = np.float32(amp_y * math.cos(prog * math.pi * 1.1))
         map_x = self.cx + (self.gx - self.cx) / zoom - sx * self.d_weight
@@ -809,16 +856,27 @@ def _descargar_archivo_wikimedia(titulo_archivo: str) -> dict | None:
     return None
 
 
+def descargar_torre_catedral_murcia() -> Image.Image | None:
+    for tit in TORRE_CATEDRAL_MURCIA_FILES:
+        item = _descargar_archivo_wikimedia(tit)
+        if item and item.get("pil") is not None:
+            print(f"   -> Torre REAL de la Catedral de Murcia descargada: {tit}")
+            return item["pil"]
+    return None
+
+
 def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list:
     txt_norm = (cofradia + " " + texto_locucion).lower()
     candidatos_titulos = []
 
-    for clave, lista_f in REFERENCIAS_MURCIA_COMMONS.items():
-        if clave != "estante" and clave in txt_norm:
-            candidatos_titulos.extend(lista_f)
+    # Prioridad 1: coincidencia exacta del paso o cofradía (sin mezclar pasos ajenos como Samaritana)
+    for keywords, files in PASOS_EXACTOS_MURCIA:
+        if any(kw in txt_norm for kw in keywords):
+            candidatos_titulos.extend(files)
 
+    # Prioridad 2: búsqueda dinámica en Wikimedia Commons con tema específico
     try:
-        q_busq = f"filetype:bitmap Semana Santa Murcia {cofradia}"
+        q_busq = f"filetype:bitmap {cofradia} Murcia"
         r = requests.get(
             "https://commons.wikimedia.org/w/api.php",
             params={
@@ -839,12 +897,17 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
             pages = (r.json().get("query") or {}).get("pages") or {}
             for _, p in pages.items():
                 t = p.get("title", "")
-                if t and any(t.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png")):
+                t_low = t.lower()
+                # No meter pasos concretos ajenos (ej. Samaritana si no habla de Samaritana)
+                if "samaritana" in t_low and "samaritana" not in txt_norm:
+                    continue
+                if t and any(t_low.endswith(ext) for ext in (".jpg", ".jpeg", ".png")):
                     candidatos_titulos.append(t)
     except Exception as e:
         print(f"   [Aviso búsqueda Commons] {e}")
 
-    candidatos_titulos.extend(REFERENCIAS_MURCIA_COMMONS["estante"])
+    # Respaldo seguro: indumentaria real de estante / penitente murciano
+    candidatos_titulos.extend(["File:Estantecolorao.jpg", "File:Penitenteymayordomomorao.JPG"])
 
     vistos = set()
     refs = []
@@ -861,7 +924,7 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
     return refs
 
 
-def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str, es_huerta: bool = False) -> bool:
+def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str) -> bool:
     if not GEMINI_KEYS and not GROQ_API_KEY:
         return True
 
@@ -869,24 +932,14 @@ def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str, es_huerta: bo
     pil_img.convert("RGB").resize((512, 512), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=82)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
-    if es_huerta:
-        regla = (
-            "Inspecciona esta escena editorial vertical de una casa antigua de huerta murciana con máquina de escribir antigua y manos escribiendo. "
-            "APRUEBA (valido: true) si se ve una mesa de madera antigua o máquina de escribir vintage con ambiente solemne y tradicional (ignora pequeñas marcas o líneas ilegibles en la hoja de papel de la máquina). "
-            "RECHAZA (valido: false) SOLO si ves ordenadores modernos, teléfonos móviles, televisores o anatomías monstruosas."
-        )
-    else:
-        regla = (
-            "Eres un historiador riguroso de la Semana Santa de Murcia capital. Inspecciona esta ilustración.\n"
-            "RECHÁZALA (valido: false) SI DETECTAS CUALQUIERA DE ESTOS FALLOS:\n"
-            "1) Objetos absurdos, depósitos metálicos, tanques, bidones o cajas industriales en vez de un paso/trono barroco tradicional.\n"
-            "2) Costaleros andaluces ocultos bajo faldones largos hasta el suelo, o indumentaria que NO corresponda a la Semana Santa de Murcia "
-            "(en Murcia los estantes llevan túnica corta hasta la rodilla con enagüilla blanca, medias y esparteñas, cargando por fuera sobre varas al hombro).\n"
-            "3) Anatomías grotescas o texto moderno."
-        )
-
     prompt = (
-        f"{regla}\nContexto esperado: {contexto[:250]}.\n"
+        f"Eres un historiador estricto de la Semana Santa de Murcia capital. Inspecciona este grabado.\n"
+        f"Tema EXACTO exigido: {contexto[:250]}.\n"
+        f"RECHÁZALO (valido: false) SI DETECTAS:\n"
+        f"1) Un paso o escena que NO corresponde al tema pedido (ej. si pide Cristo de la Sangre y muestra otra escena).\n"
+        f"2) Objetos absurdos, depósitos metálicos, tanques, bidones o cajas industriales.\n"
+        f"3) Costaleros ocultos bajo faldones largos o indumentaria no murciana (en Murcia los estantes llevan túnica corta a la rodilla con enagüilla, medias y esparteñas, con varas exteriores al hombro).\n"
+        f"4) Texto moderno o deformado.\n"
         f"Responde SOLO JSON válido: {{\"valido\": true/false, \"motivo\": \"breve\"}}"
     )
 
@@ -902,8 +955,7 @@ def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str, es_huerta: bo
                 timeout=18,
             )
             if r.status_code == 200:
-                txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                res = json.loads(txt)
+                res = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
                 ok = bool(res.get("valido", True))
                 if not ok:
                     print(f"   [Auditor Visual RECHAZÓ imagen IA] {res.get('motivo', '')}")
@@ -949,17 +1001,13 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
         f"Cofradía/Tema: {cofradia} ({periodico}, {fecha_doc}).\n"
         f"Locución: {texto_locucion}\n"
         f"Hechos reales:\n{resumen}\n"
-        f"Referencias fotográficas reales:\n{notas_ref}\n\n"
-        f"Genera un JSON estricto con:\n"
-        f"1) 'escena_huerta': prompt en INGLÉS (65-85 palabras) para una composición VERTICAL 9:16 solemne y cinematográfica al estilo óleo clásico y claroscuro: "
-        f"interior en penumbra cálida de una antigua casa de la huerta de Murcia con paredes encaladas y vigas de madera; arriba una contraventana de madera entreabierta hacia naranjos al ocaso y la silueta de la torre barroca de la Catedral de Murcia; "
-        f"en primer plano inferior sobre mesa rústica de nogal, un cirio encendido en candelero antiguo, un capuz nazareno murciano doblado, y manos de cronista antiguo tecleando sobre una máquina de escribir negra de 1920 con folio pergamino crema.\n"
-        f"2) 'dibujos': array de 3 objetos alegóricos fieles al documento:\n"
-        f"   - 'titulo_breve': titular solemne en español (máx 5 palabras).\n"
-        f"   - 'usa_ref_cofrade': boolean (true si la escena muestra nazarenos, estantes o paso procesional; false si es arquitectura/prensa/documento simbólico).\n"
-        f"   - 'prompt_en': prompt en INGLÉS (55-70 palabras) en estilo '19th-century Spanish copperplate ink engraving and sepia-maroon wash on clean #F4EFE6 parchment, crisp dark sepia and maroon #6E2625 line art, generous cream margins, no text'. "
-        f"Si usa_ref_cofrade=true, describir fielmente estantes murcianos con túnica corta remangada a la rodilla, medias blancas, esparteñas, capuz cónico y dos varas exteriores al hombro cargando un paso barroco dorado de Salzillo con hachones.\n\n"
-        f"DEVUELVE SOLO JSON VÁLIDO."
+        f"Fotos reales encontradas:\n{notas_ref}\n\n"
+        f"Genera JSON con EXACTAMENTE 3 escenas de grabado sobre papiro fieles al tema EXACTO (no mezclar con otros pasos):\n"
+        f"Cada objeto en 'dibujos' tendrá:\n"
+        f"- 'titulo_breve': titular solemne en español (máx 5 palabras).\n"
+        f"- 'usa_ref_cofrade': boolean (true si muestra la imagen titular/estantes de esa cofradía usando la foto real de Wikimedia; false si es escena simbólica de prensa/archivo/ciudad de Murcia).\n"
+        f"- 'prompt_en': prompt en INGLÉS (55-70 palabras) para grabado sobre papiro antiguo crema #EDE1C8, tinta sepia oscura y granate #6E2625, estilo plumilla siglo XIX, sin texto.\n"
+        f"DEVUELVE SOLO JSON VÁLIDO: {{\"dibujos\": [...]}}"
     )
     raw = _llamar_ia_guion(prompt)
     if raw:
@@ -974,32 +1022,27 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
             print(f"   [Aviso parseando storyboard] {e}")
 
     return {
-        "escena_huerta": (
-            "Vertical 9:16 solemn chiaroscuro classical oil painting inside an old whitewashed traditional Murcian huerta farmhouse at dusk, "
-            "upper half showing open wooden shutters overlooking orange groves and the baroque bell tower of Murcia Cathedral in golden twilight, "
-            "lower foreground showing an antique dark walnut desk with a lit wax candle, a folded maroon Murcian conical nazareno capuz, and weathered hands typing on a 1920s black vintage mechanical typewriter with cream parchment paper, solemn atmosphere"
-        ),
         "dibujos": [
             {
                 "titulo_breve": f"Crónica en {periodico or 'Murcia'}",
                 "usa_ref_cofrade": False,
-                "prompt_en": "19th-century Spanish copperplate ink engraving and sepia-maroon wash isolated on clean #F4EFE6 parchment, antique cast-iron printing press, brass inkwell and baroque Murcia Cathedral bell tower silhouette, fine crosshatching, generous cream margins, no text"
+                "prompt_en": "19th-century Spanish copperplate ink engraving and sepia-maroon wash isolated on aged cream papyrus #EDE1C8, antique cast-iron printing press, brass inkwell and historic parchment sheets, fine crosshatching, generous margins, no text"
             },
             {
                 "titulo_breve": f"{cofradia[:28]}",
                 "usa_ref_cofrade": True,
-                "prompt_en": "Restyle this exact reference photograph into a 19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on clean #F4EFE6 parchment background. Keep exact Murcian estantes short tunics, white stockings, esparteñas, conical capuz and wooden carrying poles on shoulders with baroque paso, no text"
+                "prompt_en": f"Restyle this exact reference photograph of {cofradia} into a 19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, preserving exact silhouette, sacred sculpture and traditional Murcian vestments, no text"
             },
             {
-                "titulo_breve": f"Memoria de {fecha_doc or 'Murcia'}",
+                "titulo_breve": f"Tradición de {fecha_doc or 'Murcia'}",
                 "usa_ref_cofrade": True,
-                "prompt_en": "Restyle this exact reference photograph into a 19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on clean #F4EFE6 parchment background. Keep exact Murcian nazareno vestments, baroque sculpture and procession poles intact, generous cream margins, no text"
+                "prompt_en": f"Restyle this exact reference photograph into a 19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, preserving authentic Murcian estantes short tunics and wooden poles, no text"
             },
         ],
     }
 
 
-def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 896, height: int = 896) -> Image.Image | None:
+def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 860, height: int = 860) -> Image.Image | None:
     ref_pil = ref_item.get("pil")
     ref_url = ref_item.get("url", "")
 
@@ -1022,7 +1065,7 @@ def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 896,
                     if b64:
                         return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
                 else:
-                    print(f"   [CF img2img {cf_mod} HTTP {r.status_code}] {r.text[:140]}")
+                    print(f"   [CF img2img {cf_mod} HTTP {r.status_code}] {r.text[:120]}")
             except Exception as e:
                 print(f"   [CF img2img ERR] {e}")
 
@@ -1041,8 +1084,7 @@ def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 896,
     return None
 
 
-def generar_imagen_ia_gratis(prompt_en: str, width: int = 896, height: int = 896) -> Image.Image | None:
-    # 1) Cloudflare FLUX.2 [klein] 9B / 4B (soporta width x height nativo, p. ej. 768x1344 vertical 9:16)
+def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860) -> Image.Image | None:
     if CF_ACCOUNT_ID and CF_API_TOKEN:
         for cf_mod in ("@cf/black-forest-labs/flux-2-klein-9b", "@cf/black-forest-labs/flux-2-klein-4b"):
             try:
@@ -1057,28 +1099,9 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 896, height: int = 896
                     b64 = ((r.json().get("result") or {}).get("image") or "").strip()
                     if b64:
                         return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-                else:
-                    print(f"   [CF {cf_mod} HTTP {r.status_code}] {r.text[:120]}")
             except Exception as e:
                 print(f"   [CF {cf_mod} ERR] {e}")
 
-        # Respaldo FLUX.1-schnell en Cloudflare
-        try:
-            url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell"
-            r = requests.post(
-                url,
-                headers={"Authorization": f"Bearer {CF_API_TOKEN}", "Content-Type": "application/json"},
-                json={"prompt": prompt_en, "steps": 4},
-                timeout=45,
-            )
-            if r.status_code == 200:
-                b64 = ((r.json().get("result") or {}).get("image") or "").strip()
-                if b64:
-                    return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-        except Exception as e:
-            print(f"   [CF flux-1-schnell ERR] {e}")
-
-    # 2) Pollinations gen.pollinations.ai
     if POLLINATIONS_API_KEY:
         try:
             q = urllib.parse.quote(prompt_en[:600])
@@ -1087,9 +1110,8 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 896, height: int = 896
             if r.status_code == 200 and len(r.content) > 5000 and "image" in (r.headers.get("content-type") or "").lower():
                 return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
         except Exception as e:
-            print(f"   [Pollinations Key ERR] {e}")
+            print(f"   [Pollinations ERR] {e}")
 
-    # 3) Hugging Face Inference
     if HF_TOKEN:
         try:
             r = requests.post(
@@ -1101,12 +1123,11 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 896, height: int = 896
             if r.status_code == 200 and len(r.content) > 5000:
                 return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
         except Exception as e:
-            print(f"   [HF Inference ERR] {e}")
-
+            print(f"   [HF ERR] {e}")
     return None
 
 
-def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (920, 920)) -> Image.Image:
+def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (820, 820), base_rgb: tuple[int, int, int] = (237, 225, 200)) -> Image.Image:
     w_t, h_t = size
     src = pil_img.convert("RGB")
     ratio = src.width / max(1, src.height)
@@ -1117,7 +1138,7 @@ def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = 
         pw = int(ph * ratio)
     src_res = src.resize((max(1, pw), max(1, ph)), Image.Resampling.LANCZOS)
 
-    lienzo = Image.new("RGB", (w_t, h_t), (244, 239, 230))
+    lienzo = Image.new("RGB", (w_t, h_t), base_rgb)
     ox, oy = (w_t - pw) // 2, (h_t - ph) // 2
     lienzo.paste(src_res, (ox, oy))
     rgb = np.array(lienzo)
@@ -1127,76 +1148,189 @@ def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = 
     clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(gray)
     edges = cv2.adaptiveThreshold(clahe, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 13, 6)
 
-    papel = np.full((h_t, w_t, 3), (244, 239, 230), dtype=np.float32)
+    papel = np.full((h_t, w_t, 3), base_rgb, dtype=np.float32)
     grabado = papel.copy()
-    grabado[edges == 0] = (64, 28, 26)
+    grabado[edges == 0] = (58, 26, 24)
 
     lum = (clahe.astype(np.float32) / 255.0)[:, :, None]
     veladura = np.clip(papel * (0.42 + 0.58 * lum), 0, 255)
     grabado = np.clip(grabado * 0.68 + veladura * 0.32, 0, 255)
 
     yy, xx = np.ogrid[:h_t, :w_t]
-    dist = (((xx - w_t * 0.5) / (w_t * 0.46)) ** 2 + ((yy - h_t * 0.5) / (h_t * 0.46)) ** 2)
-    alpha = np.clip(1.35 - dist, 0.0, 1.0)[:, :, None].astype(np.float32)
+    dist = (((xx - w_t * 0.5) / (w_t * 0.45)) ** 2 + ((yy - h_t * 0.5) / (h_t * 0.45)) ** 2)
+    alpha = np.clip(1.32 - dist, 0.0, 1.0)[:, :, None].astype(np.float32)
     final = np.clip(papel * (1.0 - alpha) + grabado * alpha, 0, 255).astype(np.uint8)
     return Image.fromarray(final)
 
 
-def _crear_escena_huerta_respaldo(orig_img: Image.Image, refs: list, escudo_img) -> Image.Image:
-    # Fondo vertical 1080x1920 solemne en claroscuro si fallan todas las APIs de imagen
-    base = Image.new("RGB", (1080, 1920), "#1A120E")
-    if refs:
-        bg_ref = refs[0]["pil"].convert("RGB").resize((1080, 1300), Image.Resampling.LANCZOS)
-        arr = (np.array(bg_ref).astype(np.float32) * 0.42).astype(np.uint8)
-        base.paste(Image.fromarray(arr), (0, 0))
-    d = ImageDraw.Draw(base)
-    d.polygon([(0, 1180), (1080, 1120), (1080, 1920), (0, 1920)], fill="#2D1C13")
-    d.line([(0, 1180), (1080, 1120)], fill="#6E4B35", width=6)
-    grab = convertir_a_grabado_pergamino(orig_img, (680, 520))
-    base.paste(grab, (200, 1080))
-    if escudo_img:
-        _pegar_imagen_proporcional(base, escudo_img, 90, 1280, 180, 180)
-    return base
-
-
-def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 920, out_h: int = 920):
-    rgb = np.array(pil_img.convert("RGB").resize((out_w, out_h), Image.Resampling.LANCZOS))
+def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 820, out_h: int = 820, base_bg: tuple[int, int, int] = (237, 225, 200)):
+    if pil_img.mode == "RGBA":
+        bg = Image.new("RGB", pil_img.size, base_bg)
+        bg.paste(pil_img, (0, 0), pil_img)
+        pil_img = bg
+    else:
+        pil_img = pil_img.convert("RGB")
+    rgb = np.array(pil_img.resize((out_w, out_h), Image.Resampling.LANCZOS))
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     blur = cv2.GaussianBlur(gray, (3, 3), 0)
     th = cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 13, 5)
     contours, _ = cv2.findContours(th, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    filtrados = [c for c in contours if cv2.arcLength(c, False) >= 18.0]
-    filtrados.sort(key=lambda c: (cv2.boundingRect(c)[1] // 40, -cv2.arcLength(c, False)))
+    filtrados = [c for c in contours if cv2.arcLength(c, False) >= 14.0]
+    filtrados.sort(key=lambda c: (cv2.boundingRect(c)[1] // 36, -cv2.arcLength(c, False)))
     if len(filtrados) > 950:
         filtrados = filtrados[:950]
     return rgb, filtrados
 
 
-def generar_sonido_maquina_escribir(path_wav: str, dur_total: float):
+def construir_habitacion_huerta_con_catedral_real(torre_pil: Image.Image | None) -> tuple[np.ndarray, np.ndarray]:
+    W, H = 1080, 1920
+    room = Image.new("RGB", (W, H), "#1D1410")
+    dr = ImageDraw.Draw(room)
+
+    # 1) Pared encalada en penumbra cálida (arriba) y escritorio rústico de nogal de huerta (abajo)
+    for y in range(1240):
+        fac = 1.0 - 0.35 * (y / 1240.0)
+        col = (int(56 * fac), int(44 * fac), int(36 * fac))
+        dr.line([(0, y), (W, y)], fill=col)
+
+    # Viga maestra de madera arriba y zócalo encalado
+    dr.rectangle([(0, 0), (W, 56)], fill="#241710")
+    dr.line([(0, 56), (W, 56)], fill="#4A3222", width=4)
+
+    # 2) Ventana abierta de casa de huerta (derecha, y=80..540) mostrando la TORRE REAL DE LA CATEDRAL DE MURCIA
+    wx1, wy1, wx2, wy2 = 490, 78, 995, 540
+    ww, wh = wx2 - wx1, wy2 - wy1
+    if torre_pil is not None:
+        t_res = torre_pil.convert("RGB")
+        # Recorte/encaje manteniendo campanario barroco en primer plano de la ventana
+        ratio_t = t_res.width / max(1, t_res.height)
+        nw = ww
+        nh = int(nw / ratio_t)
+        if nh < wh:
+            nh = wh
+            nw = int(nh * ratio_t)
+        t_fit = t_res.resize((nw, nh), Image.Resampling.LANCZOS)
+        left = max(0, (nw - ww) // 2)
+        top = max(0, int((nh - wh) * 0.20))
+        t_crop = t_fit.crop((left, top, left + ww, top + wh))
+        # Baño cálido de ocaso huertano sobre la foto real de la Catedral
+        arr_t = np.array(t_crop).astype(np.float32)
+        warm = np.array([1.08, 0.94, 0.76], dtype=np.float32)
+        arr_t = np.clip(arr_t * warm * 0.88 + np.array([28, 18, 10]), 0, 255).astype(np.uint8)
+        room.paste(Image.fromarray(arr_t), (wx1, wy1))
+    else:
+        dr.rectangle([(wx1, wy1), (wx2, wy2)], fill="#C99B62")
+
+    # Contraventanas rústicas de madera abierta, reja murciana fina y hojas de naranjo en el alféizar
+    dr.rectangle([(wx1, wy1), (wx2, wy2)], outline="#332015", width=16)
+    dr.polygon([(wx1, wy1), (wx1 - 68, wy1 - 14), (wx1 - 68, wy2 + 16), (wx1, wy2)], fill="#3E281B", outline="#24160E")
+    dr.polygon([(wx2, wy1), (wx2 + 60, wy1 - 14), (wx2 + 60, wy2 + 16), (wx2, wy2)], fill="#3E281B", outline="#24160E")
+    for rx in range(wx1 + 64, wx2 - 30, 88):
+        dr.line([(rx, wy1 + 10), (rx, wy2 - 10)], fill="#1F1814", width=5)
+    dr.line([(wx1 + 10, wy1 + wh // 2), (wx2 - 10, wy1 + wh // 2)], fill="#1F1814", width=5)
+    # Hojas y naranjas huertanas asomando al pie de la ventana
+    for cx, cy, r_o in [(545, 515, 16), (605, 522, 18), (920, 512, 15)]:
+        dr.ellipse([(cx - 28, cy - 12), (cx + 12, cy + 14)], fill="#2A4421")
+        dr.ellipse([(cx - r_o, cy - r_o), (cx + r_o, cy + r_o)], fill="#C46A1E")
+
+    # 3) Quinqué / lámpara cálida a la izquierda proyectando luz dorada en pared y mesa
+    dr.rectangle([(155, 290), (225, 430)], fill="#C8934A", outline="#5A3C18", width=3)
+    dr.ellipse([(140, 420), (240, 480)], fill="#7A5220", outline="#3A2610", width=3)
+    dr.ellipse([(172, 330), (208, 390)], fill="#FFE4A0")
+
+    # 4) Mesa de nogal antiguo en zona media-inferior (y=1240..1920)
+    dr.polygon([(0, 1240), (W, 1240), (W, H), (0, H)], fill="#2D1D14")
+    dr.line([(0, 1240), (W, 1240)], fill="#5E402B", width=6)
+    for y_g in range(1265, H, 28):
+        dr.line([(0, y_g), (W, y_g + random.randint(-4, 4))], fill="#241710", width=2)
+
+    # Capuz nazareno granate doblado sobre el lado izquierdo de la mesa + cirio a la derecha
+    dr.polygon([(18, 1340), (230, 1370), (205, 1630), (10, 1600)], fill="#581A1A", outline="#2E0C0C")
+    dr.line([(45, 1390), (195, 1460)], fill="#782828", width=5)
+    dr.rectangle([(905, 1410), (965, 1635)], fill="#EFE5CE", outline="#B5A689", width=2)
+    dr.rectangle([(885, 1625), (985, 1655)], fill="#8C6A2E")
+    dr.ellipse([(924, 1368), (946, 1408)], fill="#FFCE6B")
+
+    arr_room = np.array(room).astype(np.float32)
+    # Grano orgánico de pintura al óleo + halo cálido alrededor de ventana y quinqué
+    rng = np.random.default_rng(7)
+    noise = rng.normal(0, 4.5, (H, W, 1)).astype(np.float32)
+    arr_room = np.clip(arr_room + noise, 0, 255).astype(np.uint8)
+
+    # Mapa de profundidad por capas reales: torre al fondo (0.08), pared (0.45), mesa/objetos (0.88)
+    depth = np.full((H, W), 0.45, dtype=np.float32)
+    depth[wy1:wy2, wx1:wx2] = 0.08
+    depth[1240:H, :] = np.linspace(0.65, 0.98, H - 1240, dtype=np.float32)[:, None]
+    depth = cv2.GaussianBlur(depth, (41, 41), 0)
+    return arr_room, depth
+
+
+def crear_mascara_papiro_envejecido(w: int = 960, h: int = 1090) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(1924)
+    # Base pergamino crema cálido con manchas sutiles de papel antiguo
+    base = np.full((h, w, 3), (237, 225, 200), dtype=np.float32)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    # Vetas y envejecido hacia los bordes del papiro
+    dx = np.minimum(xx, w - 1 - xx) / (w * 0.5)
+    dy = np.minimum(yy, h - 1 - yy) / (h * 0.5)
+    edge_dist = np.minimum(dx, dy)
+    tint_edge = np.clip(1.0 - edge_dist * 4.5, 0.0, 1.0)[:, :, None]
+    base = base * (1.0 - 0.16 * tint_edge) + np.array([150, 112, 74], dtype=np.float32) * (0.16 * tint_edge)
+    grain = rng.normal(0, 3.2, (h, w, 1)).astype(np.float32)
+    papiro_rgb = np.clip(base + grain, 0, 255).astype(np.uint8)
+
+    # Contorno irregular rasgado (papiro auténtico, sin rectángulo rígido)
+    mask = np.zeros((h, w), dtype=np.uint8)
+    pts = []
+    step = 18
+    for x in range(26, w - 26, step):
+        pts.append([x, int(18 + 7 * math.sin(x * 0.045) + rng.integers(-4, 5))])
+    for y in range(22, h - 22, step):
+        pts.append([int(w - 22 + 7 * math.cos(y * 0.04) + rng.integers(-4, 5)), y])
+    for x in range(w - 26, 26, -step):
+        pts.append([x, int(h - 20 + 7 * math.sin(x * 0.05 + 1.2) + rng.integers(-4, 5))])
+    for y in range(h - 22, 22, -step):
+        pts.append([int(22 + 7 * math.cos(y * 0.045 + 0.7) + rng.integers(-4, 5)), y])
+
+    cv2.fillPoly(mask, [np.array(pts, dtype=np.int32)], 255)
+    cv2.polylines(papiro_rgb, [np.array(pts, dtype=np.int32)], True, (125, 88, 56), 3)
+    mask_f = (cv2.GaussianBlur(mask, (5, 5), 0).astype(np.float32) / 255.0)[:, :, None]
+    return papiro_rgb, mask_f
+
+
+def generar_sonido_y_pulsos_maquina(path_wav: str, dur_total: float) -> list:
     sr = 48000
     n_samples = int(round(dur_total * sr))
     audio = np.zeros(n_samples, dtype=np.float32)
     rng = np.random.default_rng(42)
+    pulsos = []  # lista de (t_sec, key_idx, carro_norm, retorno_carro)
 
-    t = 0.25
+    t = 0.22
+    carro = 0.0
     while t < dur_total - 0.8:
-        burst_end = min(dur_total - 0.6, t + rng.uniform(1.8, 3.4))
+        burst_end = min(dur_total - 0.6, t + rng.uniform(1.8, 3.2))
         while t < burst_end:
             idx = int(t * sr)
-            click_len = int(0.018 * sr)
+            click_len = int(0.020 * sr)
             if idx + click_len < n_samples:
                 env = np.exp(-np.linspace(0, 7, click_len, dtype=np.float32))
-                noise = rng.normal(0, 0.32, click_len).astype(np.float32)
-                tone = 0.25 * np.sin(2 * np.pi * rng.uniform(850, 1450) * np.linspace(0, 0.018, click_len, dtype=np.float32))
+                noise = rng.normal(0, 0.34, click_len).astype(np.float32)
+                tone = 0.28 * np.sin(2 * np.pi * rng.uniform(850, 1450) * np.linspace(0, 0.020, click_len, dtype=np.float32))
                 audio[idx:idx + click_len] += (noise + tone) * env
-            t += float(rng.uniform(0.085, 0.165))
+            key_idx = int(rng.integers(0, 26))
+            carro = min(1.0, carro + 0.055)
+            pulsos.append((t, key_idx, carro, False))
+            t += float(rng.uniform(0.085, 0.160))
+
         idx_bell = int(t * sr)
-        bell_len = int(0.28 * sr)
+        bell_len = int(0.30 * sr)
         if idx_bell + bell_len < n_samples:
-            tb = np.linspace(0, 0.28, bell_len, dtype=np.float32)
-            bell = 0.14 * np.exp(-12 * tb) * (np.sin(2 * np.pi * 1760 * tb) + 0.5 * np.sin(2 * np.pi * 2640 * tb))
+            tb = np.linspace(0, 0.30, bell_len, dtype=np.float32)
+            bell = 0.16 * np.exp(-11 * tb) * (np.sin(2 * np.pi * 1760 * tb) + 0.5 * np.sin(2 * np.pi * 2640 * tb))
             audio[idx_bell:idx_bell + bell_len] += bell
-        t += float(rng.uniform(0.45, 0.85))
+        carro = 0.0
+        pulsos.append((t, -1, 0.0, True))
+        t += float(rng.uniform(0.38, 0.72))
 
     pcm = np.clip(audio * 32767.0, -32767, 32767).astype(np.int16)
     with wave.open(path_wav, "wb") as wf:
@@ -1204,17 +1338,139 @@ def generar_sonido_maquina_escribir(path_wav: str, dur_total: float):
         wf.setsampwidth(2)
         wf.setframerate(sr)
         wf.writeframes(pcm.tobytes())
+    return pulsos
 
 
-def _pegar_pliego_con_sombra(canvas: np.ndarray, pliego_rgb: np.ndarray, x: int, y: int):
-    h_p, w_p = pliego_rgb.shape[:2]
-    # Sombra solemne proyectada sobre el escritorio de madera
-    sx1, sy1 = max(0, x + 10), max(0, y + 14)
-    sx2, sy2 = min(1080, x + w_p + 18), min(1920, y + h_p + 20)
-    canvas[sy1:sy2, sx1:sx2] = (canvas[sy1:sy2, sx1:sx2].astype(np.float32) * 0.38).astype(np.uint8)
-    canvas[y:y + h_p, x:x + w_p] = pliego_rgb
-    cv2.rectangle(canvas, (x, y), (x + w_p, y + h_p), (110, 38, 37), 4)
-    cv2.rectangle(canvas, (x + 10, y + 10), (x + w_p - 10, y + h_p - 10), (140, 115, 105), 1)
+def dibujar_maquina_y_manos_animadas(canvas: np.ndarray, t_sec: float, pulsos: list, f_idx: int):
+    # Buscar pulso activo más reciente (dentro de 0.09s) para animar tecla, varilla y dedo
+    pulso_activo = None
+    carro_norm = 0.35
+    for pt, k_idx, c_val, is_ret in pulsos:
+        if pt <= t_sec:
+            carro_norm = c_val
+            if (t_sec - pt) <= 0.10:
+                pulso_activo = (t_sec - pt, k_idx, is_ret)
+        else:
+            break
+
+    active_key = pulso_activo[1] if pulso_activo and pulso_activo[1] >= 0 else -1
+    strike_p = max(0.0, 1.0 - (pulso_activo[0] / 0.10)) if pulso_activo else 0.0
+    is_return = bool(pulso_activo and pulso_activo[2])
+
+    cx = 540
+    base_y = 1495
+
+    # 1) CARRO MÓVIL + RODILLO + TIRA DE PAPIRO SALIENDO POR ARRIBA
+    carro_dx = int((0.5 - carro_norm) * 74)
+    rc_x = cx + carro_dx
+    # Papel en el rodillo (y=1315..1405)
+    paper_scroll = (f_idx // 24) % 14
+    cv2.rectangle(canvas, (rc_x - 140, 1320), (rc_x + 140, 1405), (235, 223, 198), -1)
+    cv2.rectangle(canvas, (rc_x - 140, 1320), (rc_x + 140, 1405), (120, 88, 56), 2)
+    for ly in range(1332 - (paper_scroll % 10), 1396, 11):
+        cv2.line(canvas, (rc_x - 115, ly), (rc_x + 95, ly), (74, 42, 36), 2)
+    # Rodillo negro y perillas laterales cromadas
+    cv2.rectangle(canvas, (rc_x - 190, 1385), (rc_x + 190, 1418), (22, 20, 19), -1)
+    cv2.rectangle(canvas, (rc_x - 216, 1390), (rc_x - 190, 1413), (155, 135, 95), -1)
+    cv2.rectangle(canvas, (rc_x + 190, 1390), (rc_x + 216, 1413), (155, 135, 95), -1)
+    # Palanca de retorno del carro (se inclina en retorno)
+    lev_dy = 12 if is_return else 0
+    cv2.line(canvas, (rc_x - 188, 1388), (rc_x - 235, 1345 + lev_dy), (185, 178, 165), 6)
+
+    # 2) CUERPO METÁLICO NEGRO/BRONCE DE LA MÁQUINA DE ESCRIBIR (y=1412..1685)
+    pts_body = np.array([[285, 1415], [795, 1415], [848, 1675], [232, 1675]], dtype=np.int32)
+    cv2.fillPoly(canvas, [pts_body], (28, 25, 24))
+    cv2.polylines(canvas, [pts_body], True, (168, 132, 72), 3)
+    # Cinta de tinta y cesta de varillas metálicas (y=1420..1492)
+    cv2.ellipse(canvas, (cx, 1468), (155, 42), 0, 180, 360, (44, 40, 38), -1)
+    for b_i in range(13):
+        ang = math.radians(205 + b_i * 11)
+        x1 = int(cx + 125 * math.cos(ang))
+        y1 = int(1478 + 34 * math.sin(ang))
+        x2 = int(cx + 72 * math.cos(ang))
+        y2 = int(1462 + 18 * math.sin(ang))
+        cv2.line(canvas, (x1, y1), (x2, y2), (145, 140, 132), 2)
+
+    # Varilla activa golpeando hacia el rodillo
+    if active_key >= 0 and strike_p > 0.15:
+        kx_a = 308 + (active_key % 9) * 58
+        tip_y = int(1465 - 58 * strike_p)
+        cv2.line(canvas, (kx_a, 1480), (cx + carro_dx // 6, tip_y), (215, 208, 195), 4)
+        cv2.circle(canvas, (cx + carro_dx // 6, tip_y), 5, (230, 180, 95), -1)
+
+    # 3) TECLADO CIRCULAR DE 3 FILAS (27 teclas con aro dorado)
+    key_coords = []
+    for row_i in range(3):
+        n_cols = 9
+        ry = 1515 + row_i * 42
+        start_x = 308 + row_i * 12
+        for col_i in range(n_cols):
+            k_id = row_i * n_cols + col_i
+            kx = start_x + col_i * 56
+            dep = 7 if (k_id == active_key and strike_p > 0.2) else 0
+            cv2.circle(canvas, (kx, ry + dep), 17, (175, 138, 72), -1)
+            cv2.circle(canvas, (kx, ry + dep), 13, (234, 224, 202) if dep == 0 else (205, 175, 130), -1)
+            key_coords.append((kx, ry + dep))
+
+    # 4) MANOS ARTICULADAS Y DEDOS PULSANDO LAS TECLAS EN VIVO
+    # Determinar objetivo de mano izquierda (teclas izq) o mano derecha (teclas der)
+    target_l = (388, 1555)
+    target_r = (685, 1555)
+    l_tap = False
+    r_tap = False
+    if 0 <= active_key < len(key_coords) and strike_p > 0.15:
+        tx, ty = key_coords[active_key]
+        if tx < cx:
+            target_l = (tx, ty)
+            l_tap = True
+        else:
+            target_r = (tx, ty)
+            r_tap = True
+
+    def _dibujar_mano(es_izq: bool, tgt: tuple[int, int], tap: bool):
+        tx, ty = tgt
+        sgn = -1 if es_izq else 1
+        # Antebrazo y puño de camisa antigua entrando desde abajo
+        wrist_x = int(cx + sgn * 165 + (tx - (cx + sgn * 150)) * 0.35)
+        wrist_y = 1692 + (5 if tap else 0)
+        arm_x = wrist_x + sgn * 95
+        arm_y = 1890
+
+        # Manga oscura + puño crema
+        cv2.line(canvas, (arm_x, arm_y), (wrist_x, wrist_y), (38, 28, 24), 78)
+        cv2.line(canvas, (wrist_x + sgn * 14, wrist_y + 28), (wrist_x, wrist_y), (225, 212, 186), 66)
+
+        # Palma
+        palm_x = int(wrist_x - sgn * 18)
+        palm_y = wrist_y - 46
+        cv2.ellipse(canvas, (palm_x, palm_y), (46, 36), sgn * 14, 0, 360, (196, 152, 118), -1)
+        cv2.ellipse(canvas, (palm_x, palm_y), (46, 36), sgn * 14, 0, 360, (125, 86, 62), 2)
+
+        # 4 dedos articulados + pulgar; el dedo índice/corazón baja al pulsar la tecla
+        offsets = [-30, -10, 12, 32] if es_izq else [-32, -12, 10, 30]
+        for fi, dx_f in enumerate(offsets):
+            fx_base = palm_x + dx_f
+            fy_base = palm_y - 22
+            if tap and fi == (2 if es_izq else 1):
+                fx_tip, fy_tip = tx, ty + 2
+                color_f = (212, 168, 132)
+            else:
+                bob = int(5 * math.sin(f_idx * 0.25 + fi + (0 if es_izq else 2)))
+                fx_tip = fx_base - sgn * 10
+                fy_tip = fy_base - 44 + bob
+                color_f = (192, 148, 114)
+            mid_x = int((fx_base + fx_tip) * 0.5)
+            mid_y = int((fy_base + fy_tip) * 0.5) - 10
+            cv2.line(canvas, (fx_base, fy_base), (mid_x, mid_y), color_f, 16)
+            cv2.line(canvas, (mid_x, mid_y), (fx_tip, fy_tip), color_f, 13)
+            cv2.circle(canvas, (fx_tip, fy_tip), 6, (226, 188, 156), -1)
+
+        # Pulgar
+        th_x, th_y = palm_x - sgn * 40, palm_y - 4
+        cv2.line(canvas, (palm_x - sgn * 18, palm_y + 8), (th_x, th_y), (186, 142, 108), 15)
+
+    _dibujar_mano(True, target_l, l_tap)
+    _dibujar_mano(False, target_r, r_tap)
 
 
 def construir_reel_cronica_huerta(
@@ -1229,34 +1485,29 @@ def construir_reel_cronica_huerta(
     texto_locucion: str,
     laminas_texto: list,
     path_mp3: str,
-    path_srt: str,
+    path_ass: str,
     dur_audio: float,
     audio_marcha: str,
     marcha_start: int,
     out_mp4: str,
 ):
-    dur_total = min(39.2, max(dur_audio + 0.9, 18.0))
+    dur_total = min(54.0, max(dur_audio + 1.8, 36.0))
     fps = 30
     total_frames = int(round(dur_total * fps))
 
-    print("   -> Buscando fotografías reales de referencia en Wikimedia Commons (Murcia)...")
+    # 1) TORRE REAL DE LA CATEDRAL DE MURCIA + HABITACIÓN DE HUERTA EN 2.5D
+    print("   -> Descargando Torre REAL de la Catedral de Murcia y referencias exactas en Wikimedia...")
+    torre_pil = descargar_torre_catedral_murcia()
     refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
     sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto, refs)
 
-    # 1) ESCENA VERTICAL 9:16 NATIVA DE HUERTA + MÁQUINA DE ESCRIBIR (768x1344 -> 1080x1920)
-    print("   -> Generando escena vertical 9:16 (casa de huerta + manos en máquina de escribir)...")
-    img_huerta = generar_imagen_ia_gratis(sb.get("escena_huerta", ""), 768, 1344)
-    if img_huerta is not None and not verificar_rigor_visual_ia(img_huerta, sb.get("escena_huerta", ""), es_huerta=True):
-        img_huerta = generar_imagen_ia_gratis(sb.get("escena_huerta", ""), 768, 1344)
-    if img_huerta is None:
-        base_ref = orig_img if orig_img is not None else (lamina_imgs[0] if lamina_imgs else Image.new("RGB", (800, 800), "#EAE4D8"))
-        img_huerta = _crear_escena_huerta_respaldo(base_ref, refs, escudo_img)
+    room_rgb, room_depth = construir_habitacion_huerta_con_catedral_real(torre_pil)
+    escena_room_25d = Escena25D(room_rgb, room_depth, 1080, 1920)
 
-    huerta_np = np.array(img_huerta.convert("RGB").resize((1080, 1920), Image.Resampling.LANCZOS))
-    depth_huerta = estimar_profundidad_25d(huerta_np)
-    escena_huerta_25d = Escena25D(huerta_np, depth_huerta, 1080, 1920)
+    # 2) PAPIRO ENVEJECIDO CON BORDES IRREGULARES (960x1090)
+    papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(960, 1090)
 
-    # 2) DIBUJOS ALEGÓRICOS GRANDES (920x920) CON RIGOR MURCIANO + RELIEVE 2.5D PROPIO
+    # 3) 3 DIBUJOS ALEGÓRICOS FIELES EN PAPIRO (820x820) + 2.5D PROPIO
     dibujos_data = []
     ref_idx = 0
     for idx_d, d_info in enumerate(sb.get("dibujos", [])[:3]):
@@ -1268,76 +1519,59 @@ def construir_reel_cronica_huerta(
         if usa_ref and refs:
             ref_actual = refs[ref_idx % len(refs)]
             ref_idx += 1
-            im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 896, 896)
-            if im_cand is not None and verificar_rigor_visual_ia(im_cand, tit_b, es_huerta=False):
-                im_d = im_cand
+            im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 820, 820)
+            if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b} ({ref_actual['titulo']})"):
+                im_d = convertir_a_grabado_pergamino(im_cand, (820, 820))
             else:
-                print(f"   -> Usando grabado directo fiel de fotografía real Wikimedia: {ref_actual['titulo']}")
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (920, 920))
+                print(f"   -> Grabado directo fiel de foto real Wikimedia: {ref_actual['titulo']}")
+                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (820, 820))
         else:
             if p_en:
-                im_cand = generar_imagen_ia_gratis(p_en, 896, 896)
-                if im_cand is not None and verificar_rigor_visual_ia(im_cand, tit_b, es_huerta=False):
-                    im_d = im_cand
+                im_cand = generar_imagen_ia_gratis(p_en, 820, 820)
+                if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b}"):
+                    im_d = convertir_a_grabado_pergamino(im_cand, (820, 820))
             if im_d is None and refs:
                 ref_actual = refs[ref_idx % len(refs)]
                 ref_idx += 1
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (920, 920))
+                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (820, 820))
 
         if im_d is None:
-            src_fallback = lamina_imgs[min(idx_d, len(lamina_imgs) - 1)] if lamina_imgs else orig_img
-            im_d = convertir_a_grabado_pergamino(src_fallback, (920, 920)) if src_fallback is not None else Image.new("RGB", (920, 920), "#F4EFE6")
+            src_fb = lamina_imgs[min(idx_d, len(lamina_imgs) - 1)] if lamina_imgs else orig_img
+            im_d = convertir_a_grabado_pergamino(src_fb, (820, 820)) if src_fb is not None else Image.new("RGB", (820, 820), "#EDE1C8")
 
-        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 920, 920)
+        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 820, 820, base_bg=(237, 225, 200))
         depth_d = estimar_profundidad_25d(rgb_d)
-        escena_d_25d = Escena25D(rgb_d, depth_d, 920, 920)
+        escena_d_25d = Escena25D(rgb_d, depth_d, 820, 820)
         dibujos_data.append((tit_b, rgb_d, cnt_d, escena_d_25d))
 
-    # 3) PRUEBA DOCUMENTAL ORIGINAL GRANDE (920x1020) EN RELIEVE 2.5D
-    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (920, 1020), "#EAE4D8"))
-    doc_np = np.array(doc_src.convert("RGB").resize((920, 1020), Image.Resampling.LANCZOS))
-    depth_doc = estimar_profundidad_25d(doc_np)
-    escena_doc_25d = Escena25D(doc_np, depth_doc, 920, 1020)
+    # 4) RECORTE ORIGINAL + LOGO CORPORATIVO + ESCUDO PARA PINTAR EN EL PAPIRO FINAL
+    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (840, 620), "#EDE1C8"))
+    doc_np = np.array(doc_src.convert("RGB").resize((840, 600), Image.Resampling.LANCZOS))
+    escena_doc_25d = Escena25D(doc_np, estimar_profundidad_25d(doc_np), 840, 600)
 
-    # 4) MARCO EDITORIAL SOLEMNE (Cabecera elegante + Logo + Escudo)
-    marco = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
-    d_m = ImageDraw.Draw(marco)
-    d_m.rectangle([(28, 28), (1052, 1892)], outline="#6E2625", width=3)
-    d_m.rectangle([(48, 48), (858, 158)], fill=(244, 239, 230, 234), outline="#6E2625", width=3)
-    f_tit_top = cargar_fuente(FONT_SERIF_BOLD, 25)
-    f_sub_top = cargar_fuente(FONT_SERIF_ITALIC, 20)
-    d_m.text((70, 68), (cofradia or "SEMANA SANTA DE MURCIA").upper()[:36], fill="#6A1B1A", font=f_tit_top)
-    sub_txt = f"{periodico} • {fecha_doc}".strip(" •")
-    if sub_txt:
-        d_m.text((70, 108), sub_txt[:48], fill="#3B322E", font=f_sub_top)
-    _pegar_imagen_proporcional(marco, logo_img, 880, 48, 140, 120)
-    _pegar_imagen_proporcional(marco, escudo_img, 54, 1756, 92, 92)
-    marco_np = np.array(marco)
-    marco_rgb = marco_np[:, :, :3].astype(np.float32)
-    marco_alpha = (marco_np[:, :, 3:4].astype(np.float32) / 255.0)
+    logo_rgb, logo_cnt = preparar_trazos_dibujo(logo_img, 240, 240, base_bg=(237, 225, 200)) if logo_img is not None else (None, [])
+    escudo_rgb, escudo_cnt = preparar_trazos_dibujo(escudo_img, 240, 240, base_bg=(237, 225, 200)) if escudo_img is not None else (None, [])
 
-    # 5) AUDIO (Voz + Máquina de escribir + Marcha) + SUBTÍTULOS EN ZONA OSCURA INFERIOR
+    # 5) AUDIO EN 3 CAPAS + SUBTÍTULOS .ASS EXACTOS AL PIE (SIN TAPAR JAMÁS EL PAPIRO)
     path_keys = os.path.join(tmp_dir, "teclas.wav")
-    generar_sonido_maquina_escribir(path_keys, dur_total)
+    pulsos = generar_sonido_y_pulsos_maquina(path_keys, dur_total)
 
-    srt_esc = path_srt.replace("\\", "/").replace(":", "\\:")
-    estilo = "FontName=Liberation Serif,FontSize=16,Bold=1,PrimaryColour=&H00F5F0E6,BackColour=&HBB1A1412,BorderStyle=4,Outline=0,Shadow=0,MarginV=190,Alignment=2"
-
+    ass_esc = path_ass.replace("\\", "/").replace(":", "\\:")
     inputs_ff = ["-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24", "-s", "1080x1920", "-r", str(fps), "-i", "-"]
     inputs_ff.extend(["-i", path_mp3, "-i", path_keys])
     if audio_marcha:
         inputs_ff.extend(["-ss", str(marcha_start), "-i", audio_marcha])
 
-    fade_st = max(0.5, dur_total - 1.6)
+    fade_st = max(0.5, dur_total - 1.8)
     if audio_marcha:
         af = (
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
             f"adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=1.30[voz];"
             f"[2:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.11[keys];"
+            f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.12[keys];"
             f"[3:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
             f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,"
-            f"afade=t=in:st=0:d=0.8,afade=t=out:st={fade_st:.2f}:d=1.6,volume=0.18[mar];"
+            f"afade=t=in:st=0:d=0.8,afade=t=out:st={fade_st:.2f}:d=1.8,volume=0.18[mar];"
             f"[voz][keys][mar]amix=inputs=3:duration=longest:dropout_transition=0,volume=2.0[aout]"
         )
     else:
@@ -1345,65 +1579,71 @@ def construir_reel_cronica_huerta(
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
             f"adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=1.25[voz];"
             f"[2:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.11[keys];"
+            f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.12[keys];"
             f"[voz][keys]amix=inputs=2:duration=longest:dropout_transition=0,volume=1.8[aout]"
         )
 
     cmd_ff = [
         "ffmpeg", "-y", *inputs_ff,
-        "-filter_complex", f"[0:v]subtitles='{srt_esc}':force_style='{estilo}'[vout];{af}",
+        "-filter_complex", f"[0:v]ass='{ass_esc}'[vout];{af}",
         "-map", "[vout]", "-map", "[aout]",
         "-t", f"{dur_total:.2f}", "-r", str(fps), "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
         "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
-        "-crf", "24", "-maxrate", "950k", "-bufsize", "1900k",
-        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
+        "-crf", "26", "-maxrate", "660k", "-bufsize", "1320k",
+        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "88k",
         "-movflags", "+faststart", out_mp4
     ]
 
-    f_type = cargar_fuente(FONT_MONO, 27)
-    f_hook = cargar_fuente(FONT_SERIF_BOLD, 33)
-    f_pie = cargar_fuente(FONT_SERIF_ITALIC, 21)
+    f_type = cargar_fuente(FONT_MONO, 28)
+    f_hook = cargar_fuente(FONT_SERIF_BOLD, 34)
+    f_pie = cargar_fuente(FONT_SERIF_ITALIC, 22)
 
-    f_hook_end = int(4.2 * fps)
-    f_doc_start = max(f_hook_end + 90, total_frames - int(4.6 * fps))
+    f_hook_end = int(4.5 * fps)
+    f_doc_start = max(f_hook_end + 120, total_frames - int(6.5 * fps))
     n_dib = max(1, len(dibujos_data))
-    frames_por_dib = max(45, (f_doc_start - f_hook_end) // n_dib)
-    frames_respiro = int(0.65 * fps)
+    frames_por_dib = max(60, (f_doc_start - f_hook_end) // n_dib)
+    frames_respiro = int(0.75 * fps)
 
-    # Viñeta oscura en el tercio inferior para dar solemnidad y legibilidad a los subtítulos
-    yy_v = np.linspace(0.0, 1.0, 1920, dtype=np.float32)[:, None, None]
-    oscur_inf = np.clip((yy_v - 0.62) / 0.38, 0.0, 1.0) * 0.48
+    def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 60, y: int = 195):
+        h_p, w_p = papiro_contenido.shape[:2]
+        # Sombra proyectada sobre mesa y pared
+        sx1, sy1 = min(1080, x + 12), min(1920, y + 16)
+        sx2, sy2 = min(1080, x + w_p + 18), min(1920, y + h_p + 20)
+        canvas_dst[sy1:sy2, sx1:sx2] = (canvas_dst[sy1:sy2, sx1:sx2].astype(np.float32) * 0.42).astype(np.uint8)
+        roi = canvas_dst[y:y + h_p, x:x + w_p].astype(np.float32)
+        blended = roi * (1.0 - papiro_mask) + papiro_contenido.astype(np.float32) * papiro_mask
+        canvas_dst[y:y + h_p, x:x + w_p] = np.clip(blended, 0, 255).astype(np.uint8)
 
-    print(f"   -> Renderizando {total_frames} frames 9:16 solemnes (2.5D full-frame + trazos monumentales)...")
+    print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): Catedral real + manos tecleando + papiros...")
     proc = subprocess.Popen(cmd_ff, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         for f_idx in range(total_frames):
+            t_sec = f_idx / fps
             t_glob = f_idx / max(1, total_frames - 1)
 
-            # Fondo vivo 9:16 en relieve 2.5D de la casa de huerta + manos en máquina de escribir
-            bg = escena_huerta_25d.frame(t_glob, amp_x=26.0, amp_y=14.0, zoom_extra=0.09)
-            if f_idx % 8 in (1, 2):
-                bg = np.roll(bg, 1, axis=0)
+            # Fondo 2.5D de la casa de huerta con la TORRE REAL de la Catedral de Murcia fuera de la ventana
+            canvas = escena_room_25d.frame(t_glob, amp_x=18.0, amp_y=10.0, zoom_extra=0.05)
+            luz_cirio = np.float32(0.96 + 0.04 * math.sin(f_idx * 0.22))
+            canvas = np.clip(canvas.astype(np.float32) * luz_cirio, 0, 255).astype(np.uint8)
 
-            # Sutil parpadeo cálido de cirio/quinqué
-            luz_cirio = np.float32(0.965 + 0.035 * math.sin(f_idx * 0.22))
+            # Dibujar la MÁQUINA DE ESCRIBIR Y MANOS ARTICULADAS ANIMADAS abajo en todos los frames
+            dibujar_maquina_y_manos_animadas(canvas, t_sec, pulsos, f_idx)
 
             if f_idx < f_hook_end:
+                # Escena apertura: se ve entera la casa de huerta, la Catedral de Murcia, el capuz y las manos tecleando
                 p_loc = f_idx / max(1, f_hook_end)
-                canvas = np.clip(bg.astype(np.float32) * luz_cirio * (1.0 - oscur_inf * 0.7), 0, 255).astype(np.uint8)
-
-                # Cartela mecanografiada en la zona inferior-media dejando lucir la escena completa
-                plaque = np.full((156, 940, 3), (244, 239, 230), dtype=np.uint8)
-                pil_p = Image.fromarray(plaque)
-                dp = ImageDraw.Draw(pil_p)
-                txt_l1 = f"{cofradia[:32].upper()}"
-                txt_l2 = f"{periodico} • {fecha_doc or 'ARCHIVO HISTÓRICO'}".strip(" •")
-                chars1 = max(1, int(len(txt_l1) * min(1.0, p_loc * 1.8)))
-                chars2 = max(0, int(len(txt_l2) * max(0.0, (p_loc - 0.35) * 1.9)))
-                dp.text((470, 56), txt_l1[:chars1] + ("_" if chars1 < len(txt_l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
-                if chars2 > 0:
-                    dp.text((470, 112), txt_l2[:chars2], fill="#3B322E", font=f_type, anchor="mm")
-                _pegar_pliego_con_sombra(canvas, np.array(pil_p), 70, 1220)
+                pil_c = Image.fromarray(canvas)
+                dc = ImageDraw.Draw(pil_c)
+                # Tira de papiro mecanografiada flotando sobre la parte baja de la ventana/pared
+                dc.rectangle([(70, 990), (1010, 1170)], fill="#EDE1C8", outline="#6E2625", width=4)
+                l1 = cofradia[:32].upper()
+                l2 = f"{periodico} • {fecha_doc or 'ARCHIVO HISTÓRICO'}".strip(" •")
+                c1 = max(1, int(len(l1) * min(1.0, p_loc * 1.7)))
+                c2 = max(0, int(len(l2) * max(0.0, (p_loc - 0.35) * 1.8)))
+                dc.text((540, 1052), l1[:c1] + ("_" if c1 < len(l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
+                if c2 > 0:
+                    dc.text((540, 1122), l2[:c2], fill="#3B322E", font=f_type, anchor="mm")
+                canvas = np.array(pil_c)
 
             elif f_idx < f_doc_start:
                 rel = f_idx - f_hook_end
@@ -1411,75 +1651,80 @@ def construir_reel_cronica_huerta(
                 f_local = rel - idx_d * frames_por_dib
 
                 if f_local < frames_respiro:
-                    # Respiro cinematográfico: vuelven las manos tecleando en la huerta mientras sube el nuevo pliego
-                    p_resp = f_local / max(1, frames_respiro - 1)
-                    canvas = np.clip(bg.astype(np.float32) * luz_cirio * (1.0 - oscur_inf * 0.7), 0, 255).astype(np.uint8)
-                    # Asoma el borde superior del pliego entrando desde abajo como hoja de máquina
-                    peek_y = int(1460 - 260 * p_resp)
-                    tit_b = dibujos_data[idx_d][0]
-                    pliego_peek = np.full((260, 980, 3), (244, 239, 230), dtype=np.uint8)
-                    pil_pk = Image.fromarray(pliego_peek)
-                    ImageDraw.Draw(pil_pk).text((490, 52), tit_b, fill="#6A1B1A", font=f_type, anchor="mm")
-                    h_vis = min(260, 1920 - peek_y)
-                    if h_vis > 20:
-                        canvas[peek_y:peek_y + h_vis, 50:1030] = np.array(pil_pk)[:h_vis, :]
-                        cv2.rectangle(canvas, (50, peek_y), (1030, peek_y + h_vis), (110, 38, 37), 3)
+                    # Respiro: ver claramente las manos tecleando y la Catedral mientras sube el siguiente papiro
+                    pass
                 else:
-                    # Escena principal del dibujo monumental (980x1160) sobre el escritorio vivo velado
                     p_loc = min(1.0, (f_local - frames_respiro) / max(1, frames_por_dib - frames_respiro - 1))
-                    canvas = np.clip(bg.astype(np.float32) * (0.52 * luz_cirio) * (1.0 - oscur_inf * 0.5), 0, 255).astype(np.uint8)
-
                     tit_b, rgb_d, cnt_d, escena_d_25d = dibujos_data[idx_d]
-                    pliego = np.full((1160, 980, 3), (244, 239, 230), dtype=np.uint8)
+                    pap = papiro_base_rgb.copy()
 
-                    # Dibujo grande 920x920: primero trazo a trazo, luego aguada + relieve 2.5D propio
+                    # Dibujo directamente sobre el papiro (820x820 en x=70..890, y=140..960)
                     if p_loc < 0.72:
-                        dib = np.full((920, 920, 3), (244, 239, 230), dtype=np.uint8)
+                        dib = pap[140:960, 70:890].copy()
                         p_stroke = min(1.0, p_loc / 0.48)
                         n_draw = max(1, int(len(cnt_d) * p_stroke))
-                        cv2.drawContours(dib, cnt_d[:n_draw], -1, (64, 28, 26), 2)
+                        cv2.drawContours(dib, cnt_d[:n_draw], -1, (58, 26, 24), 2)
 
                         if p_stroke < 0.98 and n_draw > 0 and len(cnt_d[n_draw - 1]) > 0:
                             pt = cnt_d[n_draw - 1][-1][0]
-                            px, py = int(np.clip(pt[0], 12, 905)), int(np.clip(pt[1], 12, 905))
+                            px, py = int(np.clip(pt[0], 12, 806)), int(np.clip(pt[1], 12, 806))
                             cv2.circle(dib, (px, py), 8, (110, 38, 37), -1)
-                            cv2.line(dib, (px, py), (min(912, px + 40), max(6, py - 48)), (42, 36, 33), 5)
+                            cv2.line(dib, (px, py), (min(812, px + 42), max(6, py - 50)), (42, 36, 33), 5)
 
                         if p_loc > 0.44:
                             alpha_fill = min(1.0, (p_loc - 0.44) / 0.26)
                             dib = (dib.astype(np.float32) * (1.0 - alpha_fill) + rgb_d.astype(np.float32) * alpha_fill).astype(np.uint8)
                     else:
                         p_25 = (p_loc - 0.72) / 0.28
-                        dib = escena_d_25d.frame(p_25, amp_x=16.0, amp_y=10.0, zoom_extra=0.08)
+                        dib = escena_d_25d.frame(p_25, amp_x=15.0, amp_y=10.0, zoom_extra=0.08)
 
-                    pliego[110:1030, 30:950] = dib
-                    cv2.rectangle(pliego, (30, 110), (950, 1030), (140, 115, 105), 2)
-
-                    pil_pl = Image.fromarray(pliego)
-                    dp = ImageDraw.Draw(pil_pl)
+                    pap[140:960, 70:890] = dib
+                    pil_p = Image.fromarray(pap)
+                    dp = ImageDraw.Draw(pil_p)
                     chars = max(1, int(len(tit_b) * min(1.0, p_loc * 2.2)))
                     cur = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
-                    dp.text((490, 60), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
-                    dp.line([(120, 96), (860, 96)], fill="#8C7369", width=2)
-                    dp.text((490, 1092), "LAS CORRELATIVAS MURCIANAS  •  CRÓNICA ILUSTRADA", fill="#5A4A42", font=f_pie, anchor="mm")
-                    _pegar_pliego_con_sombra(canvas, np.array(pil_pl), 50, 200)
+                    dp.text((480, 78), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
+                    dp.line([(130, 114), (830, 114)], fill="#8C7369", width=2)
+                    dp.text((480, 1020), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
+                    _componer_papiro(canvas, np.array(pil_p), x=60, y=195)
 
             else:
+                # ESCENA FINAL EN PAPIRO: recorte histórico 2.5D arriba + ESCUDO y LOGO pintados trazo a trazo abajo
                 p_loc = (f_idx - f_doc_start) / max(1, total_frames - f_doc_start - 1)
-                canvas = np.clip(bg.astype(np.float32) * (0.48 * luz_cirio) * (1.0 - oscur_inf * 0.5), 0, 255).astype(np.uint8)
+                pap = papiro_base_rgb.copy()
 
-                pliego = np.full((1160, 980, 3), (244, 239, 230), dtype=np.uint8)
-                doc_25d = escena_doc_25d.frame(p_loc, amp_x=20.0, amp_y=16.0, zoom_extra=0.14)
-                pliego[105:1125, 30:950] = doc_25d
-                cv2.rectangle(pliego, (30, 105), (950, 1125), (140, 115, 105), 2)
+                doc_25 = escena_doc_25d.frame(p_loc, amp_x=16.0, amp_y=12.0, zoom_extra=0.12)
+                pap[110:710, 60:900] = doc_25
+                cv2.rectangle(pap, (60, 110), (900, 710), (110, 38, 37), 3)
 
-                pil_pl = Image.fromarray(pliego)
-                dp = ImageDraw.Draw(pil_pl)
-                dp.rectangle([(30, 22), (950, 90)], fill="#6E2625")
-                dp.text((490, 56), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
-                _pegar_pliego_con_sombra(canvas, np.array(pil_pl), 50, 200)
+                # Pintar ESCUDO (izquierda) y LOGO CORPORATIVO (derecha) trazo a trazo sobre el papiro
+                def _pintar_emblema(em_rgb, em_cnt, bx, by):
+                    if em_rgb is None or not em_cnt:
+                        return
+                    zona = pap[by:by + 240, bx:bx + 240].copy()
+                    p_tr = min(1.0, p_loc / 0.50)
+                    nd = max(1, int(len(em_cnt) * p_tr))
+                    cv2.drawContours(zona, em_cnt[:nd], -1, (64, 28, 26), 2)
+                    if p_tr < 0.98 and nd > 0 and len(em_cnt[nd - 1]) > 0:
+                        pt = em_cnt[nd - 1][-1][0]
+                        px, py = int(np.clip(pt[0], 6, 232)), int(np.clip(pt[1], 6, 232))
+                        cv2.circle(zona, (px, py), 6, (110, 38, 37), -1)
+                        cv2.line(zona, (px, py), (min(236, px + 24), max(4, py - 28)), (42, 36, 33), 4)
+                    if p_loc > 0.45:
+                        af_e = min(1.0, (p_loc - 0.45) / 0.25)
+                        zona = (zona.astype(np.float32) * (1.0 - af_e) + em_rgb.astype(np.float32) * af_e).astype(np.uint8)
+                    pap[by:by + 240, bx:bx + 240] = zona
 
-            canvas = (canvas.astype(np.float32) * (1.0 - marco_alpha) + marco_rgb * marco_alpha).astype(np.uint8)
+                _pintar_emblema(escudo_rgb, escudo_cnt, 110, 755)
+                _pintar_emblema(logo_rgb, logo_cnt, 610, 755)
+
+                pil_p = Image.fromarray(pap)
+                dp = ImageDraw.Draw(pil_p)
+                dp.rectangle([(60, 42), (900, 98)], fill="#6E2625")
+                dp.text((480, 70), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
+                dp.text((480, 1028), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
+                _componer_papiro(canvas, np.array(pil_p), x=60, y=195)
+
             proc.stdin.write(canvas.tobytes())
 
         proc.stdin.close()
@@ -1540,12 +1785,14 @@ def procesar_trabajo(fila: int, row: list):
             print("   -> [LISTO] Clips 1:1 para Carrusel Mixto guardados en Drive.")
             return
 
-        texto_locucion = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption)
+        obj_pal = "105 y 122 palabras exactas (42 a 49 segundos)" if modo == "CRONICA_HUERTA" else "80 y 94 palabras exactas (33 a 37 segundos)"
+        texto_locucion = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption, palabras_objetivo=obj_pal)
         print(f"   -> Guion locución ({len(texto_locucion.split())} palabras): {texto_locucion[:110]}...")
 
         path_mp3 = os.path.join(tmp_dir, "voz.mp3")
         path_srt = os.path.join(tmp_dir, "subs.srt")
-        dur_audio = generar_audio_y_srt(texto_locucion, path_mp3, path_srt)
+        path_ass = os.path.join(tmp_dir, "subs.ass")
+        dur_audio = generar_audio_y_srt(texto_locucion, path_mp3, path_srt, path_ass)
 
         logo_bytes = descargar_drive_por_id(logo_id)
         escudo_bytes = descargar_drive_por_id(escudo_id)
@@ -1574,11 +1821,11 @@ def procesar_trabajo(fila: int, row: list):
                 b = descargar_drive_por_id(fid)
                 if b:
                     lamina_imgs.append(bytes_a_imagen_pil(b))
-            print("   -> Renderizando Crónica de Huerta 2.5D solemne (full-frame 9:16 + dibujos grandes)...")
+            print("   -> Renderizando Crónica en Papiro + Máquina Animada + Catedral Real de Murcia...")
             construir_reel_cronica_huerta(
                 tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
                 cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
-                path_mp3, path_srt, dur_audio, audio_m, start_m, out_mp4
+                path_mp3, path_ass, dur_audio, audio_m, start_m, out_mp4
             )
         else:
             lamina_imgs = []
