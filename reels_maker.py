@@ -33,6 +33,29 @@ except Exception:
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
+
+def _limpiar_cf_token(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"Bearer\s+([A-Za-z0-9_.\-=]+)", s)
+    if m:
+        tok = m.group(1).strip()
+        return "" if ("{" in tok or "}" in tok) else tok
+    if "\n" in s or "curl " in s or "{" in s:
+        return ""
+    return s
+
+
+def _limpiar_cf_account(raw: str) -> str:
+    s = (raw or "").strip()
+    m = re.search(r"/accounts/([a-f0-9]{32})", s)
+    if m:
+        return m.group(1)
+    m2 = re.search(r"\b([a-f0-9]{32})\b", s)
+    return m2.group(1) if m2 else ("" if ("\n" in s or " " in s) else s)
+
+
 # --- 1. CONFIGURACIÓN ---
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
@@ -43,8 +66,8 @@ GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
-CF_ACCOUNT_ID = os.environ.get("CF_ACCOUNT_ID", "").strip()
-CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "").strip()
+CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", ""))
+CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
 POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 
@@ -93,7 +116,7 @@ PASOS_EXACTOS_MURCIA = [
     (["resucitado", "resurreccion", "resurrección"],
      ["File:Nuestroseñorjesucristoresucitadomurcia.JPG", "File:Estantecolorao.jpg"]),
     (["caridad"],
-     ["File:Procesion del Rosario (2).jpg", "File:Estantecolorao.jpg"]),
+     ["File:Estantecolorao.jpg", "File:Penitenteymayordomomorao.JPG"]),
 ]
 
 MARCHAS_LIBRES = [
@@ -224,9 +247,9 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
             p_out = p_in + ".small.mp4"
             subprocess.run([
                 "ffmpeg", "-y", "-i", p_in,
-                "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
-                "-crf", "28", "-maxrate", "620k", "-bufsize", "1240k",
-                "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart", p_out
+                "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+                "-crf", "28", "-maxrate", "460k", "-bufsize", "920k",
+                "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", p_out
             ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             with open(p_out, "rb") as f_s:
                 mp4_bytes = f_s.read()
@@ -661,9 +684,9 @@ def construir_reel_carrusel(
             "-filter_complex", f"{filter_v};{filter_a}",
             "-map", "[vout]", "-map", "[aout]",
             "-t", f"{dur_total:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
-            "-crf", "25", "-maxrate", "950k", "-bufsize", "1900k",
-            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
+            "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+            "-crf", "26", "-maxrate", "520k", "-bufsize", "1040k",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "64k",
             "-movflags", "+faststart", out_mp4
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -744,9 +767,9 @@ def construir_reel_periodico(
             "-filter_complex", f"{vf_complex};{af_complex}",
             "-map", "[vout]", "-map", "[aout]",
             "-t", f"{dur_total:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-            "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
-            "-crf", "25", "-maxrate", "950k", "-bufsize", "1900k",
-            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
+            "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+            "-crf", "26", "-maxrate", "520k", "-bufsize", "1040k",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "64k",
             "-movflags", "+faststart", out_mp4
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -913,6 +936,8 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
                 t = p.get("title", "")
                 t_low = t.lower()
                 if "samaritana" in t_low and "samaritana" not in txt_norm:
+                    continue
+                if "cartagena" in t_low and "cartagena" not in txt_norm:
                     continue
                 if t and any(t_low.endswith(ext) for ext in (".jpg", ".jpeg", ".png")):
                     candidatos_titulos.append(t)
@@ -1220,12 +1245,10 @@ def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 240):
     rgb = arr[:, :, :3].copy()
     alpha_u8 = arr[:, :, 3].copy()
 
-    # Si venía sin transparencia real (JPG/PNG opaco), elimina suavemente el fondo claro
     if int(np.min(alpha_u8)) > 235:
         gray_bg = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         alpha_u8 = np.clip((244.0 - gray_bg.astype(np.float32)) * (255.0 / 38.0), 0, 255).astype(np.uint8)
 
-    # Si el emblema es muy claro (ej. logo blanco), lo entinta a granate/sepia oscuro para que luzca en el papiro
     mask_vis = alpha_u8 > 30
     if np.any(mask_vis) and float(np.mean(rgb[mask_vis])) > 205.0:
         rgb[mask_vis] = (74, 28, 26)
@@ -1249,7 +1272,6 @@ def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 240):
 
 
 def _crear_guia_espacial_estudio() -> Image.Image:
-    """Guía de composición 576x1024 para que Flux coloque ventana y máquina en sus zonas exactas."""
     W, H = 576, 1024
     g = Image.new("RGB", (W, H), "#261B15")
     d = ImageDraw.Draw(g)
@@ -1263,7 +1285,6 @@ def _crear_guia_espacial_estudio() -> Image.Image:
 
 
 def _detectar_zonas_estudio_ia(room_pil: Image.Image) -> dict:
-    """Localiza las coordenadas reales de la ventana y del rodillo de la máquina en la imagen generada."""
     default = {
         "ventana": [84, 484, 555, 994],
         "rodillo": [1345, 360, 1425, 720],
@@ -1457,10 +1478,6 @@ def generar_sonido_y_pulsos_maquina(path_wav: str, dur_total: float) -> list:
 
 
 def animar_papel_maquina_realista(canvas: np.ndarray, t_sec: float, pulsos: list, texto_muestra: str, rodillo_box: tuple[int, int, int, int]):
-    """
-    Anima el papel real saliendo del rodillo de la máquina fotorrealista
-    con texto mecanografiándose al ritmo de cada pulsación (sin manos artificiales).
-    """
     teclas = 0
     carro_norm = 0.0
     vib_y = 0
@@ -1486,8 +1503,7 @@ def animar_papel_maquina_realista(canvas: np.ndarray, t_sec: float, pulsos: list
     sy1, sy2 = max(0, py_top + 6), min(1920, py_bot + 6)
     sx1, sx2 = max(0, x1 + 6), min(1080, x2 + 6)
     if sy2 > sy1 and sx2 > sx1:
-        s_roi = canvas[sy1:sy2, sx1:sx2].astype(np.float32)
-        canvas[sy1:sy2, sx1:sx2] = np.clip(s_roi * 0.55, 0, 255).astype(np.uint8)
+        canvas[sy1:sy2, sx1:sx2] = cv2.convertScaleAbs(canvas[sy1:sy2, sx1:sx2], alpha=0.55, beta=0)
 
     pil_c = Image.fromarray(canvas)
     dc = ImageDraw.Draw(pil_c)
@@ -1521,7 +1537,7 @@ def construir_reel_cronica_huerta(
     marcha_start: int,
     out_mp4: str,
 ):
-    dur_total = min(54.0, max(dur_audio + 1.8, 36.0))
+    dur_total = min(46.0, max(dur_audio + 1.5, 32.0))
     fps = 30
     total_frames = int(round(dur_total * fps))
 
@@ -1609,14 +1625,15 @@ def construir_reel_cronica_huerta(
             f"[voz][keys]amix=inputs=2:duration=longest:dropout_transition=0,volume=1.8[aout]"
         )
 
+    # Bitrate objetivo <= 3.1 MB directo (evita recompresión extra) y preset veryfast para CPU rápida
     cmd_ff = [
         "ffmpeg", "-y", *inputs_ff,
         "-filter_complex", f"[0:v]ass='{ass_esc}'[vout];{af}",
         "-map", "[vout]", "-map", "[aout]",
         "-t", f"{dur_total:.2f}", "-r", str(fps), "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-        "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
-        "-crf", "26", "-maxrate", "660k", "-bufsize", "1320k",
-        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "88k",
+        "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+        "-crf", "26", "-maxrate", "460k", "-bufsize", "920k",
+        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "64k",
         "-movflags", "+faststart", out_mp4
     ]
 
@@ -1624,17 +1641,17 @@ def construir_reel_cronica_huerta(
     f_hook = cargar_fuente(FONT_SERIF_BOLD, 34)
     f_pie = cargar_fuente(FONT_SERIF_ITALIC, 22)
 
-    f_hook_end = int(4.5 * fps)
+    f_hook_end = int(4.2 * fps)
     f_doc_start = max(f_hook_end + 120, total_frames - int(6.5 * fps))
     n_dib = max(1, len(dibujos_data))
     frames_por_dib = max(60, (f_doc_start - f_hook_end) // n_dib)
-    frames_respiro = int(0.75 * fps)
+    frames_respiro = int(0.65 * fps)
 
     def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 60, y: int = 195):
         h_p, w_p = papiro_contenido.shape[:2]
         sx1, sy1 = min(1080, x + 12), min(1920, y + 16)
         sx2, sy2 = min(1080, x + w_p + 18), min(1920, y + h_p + 20)
-        canvas_dst[sy1:sy2, sx1:sx2] = (canvas_dst[sy1:sy2, sx1:sx2].astype(np.float32) * 0.42).astype(np.uint8)
+        canvas_dst[sy1:sy2, sx1:sx2] = cv2.convertScaleAbs(canvas_dst[sy1:sy2, sx1:sx2], alpha=0.42, beta=0)
         roi = canvas_dst[y:y + h_p, x:x + w_p].astype(np.float32)
         blended = roi * (1.0 - papiro_mask) + papiro_contenido.astype(np.float32) * papiro_mask
         canvas_dst[y:y + h_p, x:x + w_p] = np.clip(blended, 0, 255).astype(np.uint8)
@@ -1648,8 +1665,8 @@ def construir_reel_cronica_huerta(
             t_glob = f_idx / max(1, total_frames - 1)
 
             canvas = escena_room_25d.frame(t_glob, amp_x=14.0, amp_y=8.0, zoom_extra=0.04)
-            luz_cirio = np.float32(0.97 + 0.03 * math.sin(f_idx * 0.22))
-            canvas = np.clip(canvas.astype(np.float32) * luz_cirio, 0, 255).astype(np.uint8)
+            luz_cirio = 0.97 + 0.03 * math.sin(f_idx * 0.22)
+            canvas = cv2.convertScaleAbs(canvas, alpha=luz_cirio, beta=0)
 
             animar_papel_maquina_realista(canvas, t_sec, pulsos, texto_maquina, rodillo_box)
 
@@ -1807,7 +1824,7 @@ def procesar_trabajo(fila: int, row: list):
             print("   -> [LISTO] Clips 1:1 para Carrusel Mixto guardados en Drive.")
             return
 
-        obj_pal = "105 y 122 palabras exactas (42 a 49 segundos)" if modo == "CRONICA_HUERTA" else "80 y 94 palabras exactas (33 a 37 segundos)"
+        obj_pal = "95 y 112 palabras exactas (36 a 43 segundos)" if modo == "CRONICA_HUERTA" else "80 y 94 palabras exactas (33 a 37 segundos)"
         texto_locucion = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption, palabras_objetivo=obj_pal)
         print(f"   -> Guion locución ({len(texto_locucion.split())} palabras): {texto_locucion[:110]}...")
 
