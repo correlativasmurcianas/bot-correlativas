@@ -10,7 +10,6 @@ def main():
         idx = txt_js.find("function buscar_2019()")
         print("FIN DE buscar_2019():\n", txt_js[idx + 3650:idx + 4600])
 
-        # Además, probar clic con captura de popup (nueva pestaña)
         page.goto("https://archivogeneral.carm.es/archivoGeneral/arg.inicio", wait_until="domcontentloaded", timeout=25000)
         page.wait_for_timeout(3000)
         page.locator("#filtro_radio2").check()
