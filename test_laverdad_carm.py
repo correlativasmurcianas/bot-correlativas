@@ -5,8 +5,8 @@ def main():
         context = browser.new_context()
         page = context.new_page()
 
-        # 1) Probar descarga real del PDF de La Verdad y paginación
-        print("=== 1. TEST PDF LA VERDAD ===")
+        # 1) Ver paginación / filtros en La Verdad
+        print("=== 1. LA VERDAD PAGINACIÓN / BOTONES ===")
         page.goto("https://hemeroteca.laverdad.es/buscador?query=Murcia&edition=MUR", wait_until="domcontentloaded", timeout=25000)
         page.wait_for_timeout(4000)
         try:
@@ -17,47 +17,54 @@ def main():
         except Exception:
             pass
 
-        pags_busq = page.evaluate("""() => {
-            return Array.from(document.querySelectorAll('a[href]'))
-                .map(a => ({ t: a.innerText.trim().slice(0, 40), h: a.getAttribute('href'), c: (a.className || '').toString() }))
-                .filter(x => x.h && (x.h.includes('page=') || x.h.includes('buscador?') || x.c.includes('pag')))
+        info_lv = page.evaluate(r"""() => {
+            const pagBtns = Array.from(document.querySelectorAll('button, a'))
+                .map(el => ({
+                    tag: el.tagName,
+                    t: (el.innerText || '').trim().slice(0, 40),
+                    h: el.getAttribute('href') || '',
+                    c: (el.className || '').toString().slice(0, 40)
+                }))
+                .filter(x => x.c.includes('pag') || x.t === '>' || x.t === '2' || x.t.toLowerCase().includes('siguiente') || x.t.toLowerCase().includes('ver más'))
                 .slice(0, 15);
+            const totalRes = document.body.innerText.match(/(\d[\d\.]*\s+resultados|Mostrando[^\n]+)/i);
+            return { pagBtns, totalRes: totalRes ? totalRes[0] : '' };
         }""")
-        print("Paginación para 'Murcia':", pags_busq)
+        print("Total/resumen LV:", info_lv["totalRes"])
+        print("Botones paginación LV:", info_lv["pagBtns"])
 
-        url_ej = "https://hemeroteca.laverdad.es/18/09/2026/22/5928592775479cb4ed9c863d0f84760e.html?subedition=MUR"
-        page.goto(url_ej, wait_until="domcontentloaded", timeout=25000)
-        page.wait_for_timeout(4000)
+        # Probar ?page=2 en La Verdad
+        page.goto("https://hemeroteca.laverdad.es/buscador?query=Murcia&edition=MUR&page=2", wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(3000)
+        pags2 = page.evaluate(r"""() => {
+            return Array.from(document.querySelectorAll('a[href]'))
+                .map(a => a.getAttribute('href'))
+                .filter(h => h && /^\/?\d{2}\/\d{2}\/\d{4}\//.test(h))
+                .slice(0, 4);
+        }""")
+        print("Muestra página 2 (?page=2):", pags2)
 
-        loc_pdf = page.locator("a.download-paper")
-        if loc_pdf.count() > 0:
-            pdf_href = loc_pdf.first.get_attribute("href")
-            print("Enlace PDF detectado:", pdf_href)
-            if pdf_href:
-                r_pdf = context.request.get(pdf_href, headers={"Referer": url_ej})
-                body = r_pdf.body()
-                print(f"Descarga PDF -> HTTP {r_pdf.status} | {len(body)} bytes | Empieza por: {body[:12]}")
-        else:
-            print("No apareció a.download-paper:", page.inner_text("body")[:300])
-
-        # 2) Ver qué contiene script.js y qué pasa en CARM
-        print("\n=== 2. TEST SCRIPT.JS CARM ===")
-        errores_js = []
-        page.on("pageerror", lambda e: errores_js.append(str(e)))
-        page.on("console", lambda m: errores_js.append(m.text) if m.type == "error" else None)
-
+        # 2) Leer script.js y scripts de CARM en latin-1
+        print("\n=== 2. CARM SCRIPTS EN LATIN-1 ===")
         page.goto("https://archivogeneral.carm.es/archivoGeneral/arg.inicio", wait_until="domcontentloaded", timeout=25000)
         page.wait_for_timeout(3000)
-        print("Errores JS en CARM:", errores_js[:5])
 
-        r_js = context.request.get("https://archivogeneral.carm.es/js/script.js?id=22222")
-        txt_js = r_js.text()
-        print("script.js HTTP:", r_js.status, "| len:", len(txt_js))
-        idx = txt_js.find("buscar_2019")
-        if idx != -1:
-            print("Fragmento buscar_2019 en script.js:\n", txt_js[max(0, idx - 30):idx + 800])
-        else:
-            print("Primeros 400 chars de script.js:\n", txt_js[:400])
+        scripts_src = page.evaluate("""() => {
+            return Array.from(document.querySelectorAll('script')).map(s => ({
+                src: s.getAttribute('src') || '',
+                inline: s.src ? '' : s.innerText.slice(0, 200)
+            }));
+        }""")
+        print("Scripts en arg.inicio:", [s["src"] or ("INLINE: " + s["inline"][:80]) for s in scripts_src])
+
+        for s in scripts_src:
+            if s["src"] and ("carm" in s["src"] or s["src"].startswith("/") or s["src"].startswith(".")):
+                u = s["src"] if s["src"].startswith("http") else ("https://archivogeneral.carm.es" + ("" if s["src"].startswith("/") else "/archivoGeneral/") + s["src"].lstrip("./"))
+                r_s = context.request.get(u)
+                txt = r_s.body().decode("latin-1", errors="replace")
+                if "buscar_2019" in txt:
+                    idx = txt.find("buscar_2019")
+                    print(f"ENCONTRADO buscar_2019 en {u}:\n{txt[max(0, idx-30):idx+1400]}")
 
 if __name__ == "__main__":
     main()
