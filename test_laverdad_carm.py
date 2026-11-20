@@ -5,32 +5,39 @@ def test_laverdad(page):
     apis = []
     def on_resp(r):
         u = r.url
-        if "laverdad" in u and not any(u.endswith(ext) for ext in (".js", ".css", ".png", ".jpg", ".svg", ".woff2")):
+        if "laverdad" in u and not any(u.endswith(ext) for ext in (".js", ".css", ".png", ".jpg", ".svg", ".woff2", ".gif")):
             apis.append((r.status, r.headers.get("content-type", ""), u))
 
     page.on("response", on_resp)
-    page.goto("https://hemeroteca.laverdad.es/buscador", wait_until="domcontentloaded", timeout=25000)
-    page.wait_for_timeout(2500)
+    page.goto("https://hemeroteca.laverdad.es/buscador?query=Salzillo&edition=MUR", wait_until="domcontentloaded", timeout=25000)
+    page.wait_for_timeout(5000)
     try:
         btn = page.locator("#didomi-notice-agree-button")
         if btn.is_visible(timeout=3000):
             btn.click()
-            page.wait_for_timeout(1000)
+            page.wait_for_timeout(2000)
     except Exception:
         pass
 
-    page.locator("form.v-frm--1 input[name='query']").fill("Salzillo")
-    page.locator("form.v-frm--1 button[type='submit']").click()
-    page.wait_for_timeout(6000)
+    print("URL actual:", page.url)
+    print("Peticiones detectadas:", apis[-12:])
 
-    print("URL tras buscar:", page.url)
-    print("Peticiones detectadas:", apis[-10:])
+    txt_main = page.evaluate("""() => {
+        const clone = document.body.cloneNode(true);
+        clone.querySelectorAll('header, footer, nav').forEach(e => e.remove());
+        return clone.innerText.replace(/\\s+/g, ' ').trim().slice(0, 1400);
+    }""")
+    print("Texto resultados (sin header/footer):", txt_main)
 
-    # Solo enlaces dentro de <main> o fuera del header/footer
     res_main = page.evaluate("""() => {
+        const clone = document.body.cloneNode(true);
+        clone.querySelectorAll('header, footer, nav').forEach(e => e.remove());
         const out = [];
-        document.querySelectorAll('main a[href], article a[href], .v-rs a[href], a[href*="subedition"], a[href*="/hemeroteca/"]').forEach(a => {
-            out.push({ text: a.innerText.trim().slice(0, 80), href: a.getAttribute('href'), cls: (a.className || '').toString() });
+        clone.querySelectorAll('a[href]').forEach(a => {
+            const href = a.getAttribute('href') || '';
+            if (href && !href.startsWith('#') && !href.startsWith('javascript')) {
+                out.push({ text: a.innerText.trim().slice(0, 80), href: href, cls: (a.className || '').toString().slice(0, 40) });
+            }
         });
         return out.slice(0, 30);
     }""")
@@ -38,32 +45,26 @@ def test_laverdad(page):
     for r in res_main:
         print("  ", r)
 
-    txt_main = page.evaluate("""() => {
-        const m = document.querySelector('main') || document.body;
-        return m.innerText.replace(/\\s+/g, ' ').trim().slice(0, 800);
-    }""")
-    print("Texto en <main>:", txt_main)
-
-    # Si hay un enlace de edición/página de hemeroteca, abrirlo para ver el botón de PDF
-    cand = next((r["href"] for r in res_main if any(k in (r["href"] or "") for k in (".html", "subedition", "/20", "/19"))), None)
+    cand = next((r["href"] for r in res_main if any(k in (r["href"] or "") for k in ("subedition", "/20", "/19", "pdf", ".html"))), None)
     if cand:
-        url_pg = cand if cand.startswith("http") else ("https://hemeroteca.laverdad.es" + cand)
+        url_pg = cand if cand.startswith("http") else ("https://hemeroteca.laverdad.es" + ("" if cand.startswith("/") else "/") + cand)
         print("Abriendo resultado:", url_pg)
         page.goto(url_pg, wait_until="domcontentloaded", timeout=25000)
         page.wait_for_timeout(4000)
         btns = page.evaluate("""() => {
-            return Array.from(document.querySelectorAll('a[href], button'))
+            return Array.from(document.querySelectorAll('a[href], button, iframe, embed'))
                 .map(el => ({
                     tag: el.tagName,
                     text: (el.innerText || '').trim().slice(0, 60),
-                    href: el.getAttribute('href') || '',
-                    cls: (el.className || '').toString().slice(0, 50)
+                    href: el.getAttribute('href') || el.getAttribute('src') || '',
+                    cls: (el.className || '').toString().slice(0, 40)
                 }))
-                .filter(x => x.text || x.href.includes('pdf') || x.cls.includes('pdf') || x.cls.includes('down'))
-                .slice(0, 35);
+                .filter(x => x.href.includes('pdf') || x.text.toLowerCase().includes('pdf') || x.text.toLowerCase().includes('descarg') || x.tag === 'IFRAME' || x.tag === 'EMBED')
+                .slice(0, 25);
         }""")
+        print("Botones/PDF en la página:")
         for b in btns:
-            print("  BTN/LINK:", b)
+            print("  ", b)
 
 def test_carm(page):
     print("\n================ 2. ARCHIVO GENERAL CARM ================")
@@ -84,7 +85,7 @@ def test_carm(page):
     print("URL tras BUSCAR en CARM:", page.url)
     print("Peticiones CARM:", apis[-10:])
     body_txt = page.inner_text("body").replace("\n", " ")
-    print("Texto completo CARM (desde char 450):", body_txt[450:1800])
+    print("Texto completo CARM (desde char 450):", body_txt[450:2000])
 
     enlaces_carm = page.evaluate("""() => {
         return Array.from(document.querySelectorAll('a[href], img[src]'))
@@ -104,8 +105,14 @@ def test_carm(page):
 def main():
     with Camoufox(headless=True) as browser:
         page = browser.new_page()
-        test_laverdad(page)
-        test_carm(page)
+        try:
+            test_laverdad(page)
+        except Exception as e:
+            print("ERROR test_laverdad:", e)
+        try:
+            test_carm(page)
+        except Exception as e:
+            print("ERROR test_carm:", e)
 
 if __name__ == "__main__":
     main()
