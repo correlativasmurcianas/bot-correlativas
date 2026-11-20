@@ -1,22 +1,3 @@
-Tienes toda la razón. Regenerar una habitación aleatoria desde cero en cada Reel es una lotería: cada vez cambia la perspectiva, a veces salen manos y a veces no, y si el monitor/máquina cambia de ángulo en cada tirada, el texto no puede quedar siempre igual de encuadrado.
-
-Además, al revisar el código hemos localizado **los 3 fallos exactos** de tu última prueba:
-1. **Por qué iban retrasados los subtítulos**: el código forzaba una duración mínima de `0.65s` por bloque y empujaba hacia adelante el inicio del bloque siguiente (`bloques[i+1][0] = bloques[i][1] + 0.02`). En cada frase corta se iba acumulando retraso hasta acabar desfasado varios segundos al final del vídeo.
-2. **Por qué se descuadró y desaparecieron las manos**: el prompt `"First-person POV looking slightly down..."` inclinó la cámara en picado (convirtiendo las pantallas en trapecios), y subir Wan 2.2 a `steps=6, duration=4.0` agotó su tiempo/cuota frente al `steps=4, duration=3.0` que sí te animó las manos antes.
-
-### La solución definitiva: Caché fija por época (`Estudios_Epocas` en tu Google Sheet + Drive)
-
-Para acabar con la lotería de una vez por todas, este `reels_maker.py` crea automáticamente una pestaña **`Estudios_Epocas`** en tu mismo Google Sheet:
-1. **La primera vez** que generas un Reel de una época (ej. `1985_crt_retro`, `1920_filamento_clasica`, `1800_vela_pluma`, etc.), genera el estudio con el encuadre frontal recto que ya funcionaba bien, genera el clip de manos animadas con Wan 2.2 (`steps=4, duration=3.0`), guarda ambos archivos en tu Google Drive y **apunta sus IDs y las coordenadas exactas `[ventana, trabajo]` en `Estudios_Epocas`**.
-2. **Todos los Reels siguientes de esa época reutilizan exactamente ese mismo estudio y esas mismas manos animadas desde Drive en 1 segundo**:
-   * **Cero cambios aleatorios**: la habitación, las manos moviéndose y el encuadre quedan fijos y consistentes para siempre.
-   * **Sin depender de ZeroGPU en cada Reel**: el vídeo de manos ya queda guardado en tu Drive.
-   * **Ajuste fácil si alguna vez lo quieres**: si una época concreta se genera con un fondo que no te convence, borras esa fila en `Estudios_Epocas` y la regenera; y si quieres mover el cuadro de texto 10 píxeles, puedes editar directamente las 4 coordenadas en la columna `Trabajo_JSON` de esa hoja.
-3. **Subtítulos clavados al habla**: eliminamos el efecto dominó que retrasaba los subtítulos y usamos Whisper `small` (mucho más preciso en español que `base`), sincronizado con `adelay=200|200`.
-
-Aquí tienes el **`reels_maker.py`** completo (recuerda en GitHub hacer `Ctrl+A` → `Supr` antes de pegar):
-
-```python
 import os
 import re
 import io
