@@ -42,6 +42,14 @@ except Exception:
     GradioClient = None
     gradio_handle_file = None
 
+try:
+    from ddgs import DDGS
+except Exception:
+    try:
+        from duckduckgo_search import DDGS
+    except Exception:
+        DDGS = None
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -93,6 +101,12 @@ WAN_I2V_SPACES = [
     "prithivMLmods/Wan2.2-Fast",
 ]
 
+DOMINIOS_MARCA_AGUA = (
+    "shutterstock", "alamy", "istockphoto", "gettyimages", "dreamstime",
+    "123rf", "depositphotos", "vecteezy", "stock.adobe", "agefotostock",
+    "vectorstock", "freepik", "canstockphoto", "bigstockphoto",
+)
+
 FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
 FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
 FONT_MONO = "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"
@@ -105,6 +119,10 @@ DAV2_ONNX_URLS = [
 
 WIKIMEDIA_HEADERS = {
     "User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"
+}
+
+WEB_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 }
 
 TORRE_CATEDRAL_MURCIA_FILES = [
@@ -795,10 +813,6 @@ def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list:
 
 
 def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float) -> list:
-    """
-    Mapea las palabras EXACTAS del guion sobre los timestamps hablados (eliminando atascos,
-    huecos falsos o solapamientos) para que los subtítulos vayan clavados al ritmo de la voz.
-    """
     orig_words = [w for w in texto.split() if w.strip()]
     n = len(orig_words)
     if n == 0:
@@ -809,7 +823,6 @@ def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float
 
     pesos = [max(2.0, float(len(_norm_w(w)) or 2) + (1.8 if w.endswith((".", "!", "?")) else (0.9 if w.endswith((",", ";", ":")) else 0.0))) for w in orig_words]
 
-    # Extraer anclas mediante SequenceMatcher si Whisper devolvió palabras coherentes
     anchors = {}
     if len(eventos_raw) >= max(6, int(n * 0.45)):
         orig_norm = [_norm_w(w) for w in orig_words]
@@ -820,7 +833,6 @@ def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float
                 for k in range(i2 - i1):
                     anchors[i1 + k] = (eventos_raw[j1 + k][0], eventos_raw[j1 + k][1])
 
-    # Comprobar que las anclas cubren de forma razonable toda la locución
     if len(anchors) >= max(5, int(n * 0.35)):
         idx_sorted = sorted(anchors.keys())
         t_start_global = max(0.0, anchors[idx_sorted[0]][0] - 0.12)
@@ -832,7 +844,6 @@ def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float
             anchors_ext[n - 1] = (max(t_end_global - 0.25, anchors[idx_sorted[-1]][1]), t_end_global)
 
         keys = sorted(anchors_ext.keys())
-        # Asegurar monotonicidad estricta en anclas
         for k_i in range(1, len(keys)):
             p_k, c_k = keys[k_i - 1], keys[k_i]
             if anchors_ext[c_k][0] <= anchors_ext[p_k][0]:
@@ -852,7 +863,6 @@ def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float
                 cur_t += dw
         word_times[n - 1] = (max(word_times[n - 2][1] if n > 1 else 0.0, anchors_ext[n - 1][0]), max(anchors_ext[n - 1][1], (word_times[n - 2][1] if n > 1 else 0.0) + 0.25))
     else:
-        # Distribución proporcional limpia entre inicio y fin real de la voz
         t0 = max(0.0, eventos_raw[0][0] if eventos_raw else 0.08)
         t1 = min(duracion, max(eventos_raw[-1][1] if eventos_raw else duracion - 0.10, duracion * 0.88))
         span = max(1.0, t1 - t0)
@@ -864,7 +874,6 @@ def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float
             word_times.append((cur_t, cur_t + dw))
             cur_t += dw
 
-    # Agrupar en subtítulos cortos y legibles (máx 4-5 palabras o 34 chars), sin solapar jamás
     bloques = []
     grupo_w = []
     grupo_t = []
@@ -879,7 +888,6 @@ def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float
     if grupo_w:
         bloques.append([grupo_t[0][0] + 0.25, max(grupo_t[-1][1] + 0.25, duracion + 0.25), " ".join(grupo_w)])
 
-    # Garantizar cero solapamientos y duración mínima legible de cada bloque
     for i in range(len(bloques)):
         if i > 0 and bloques[i][0] < bloques[i - 1][1] + 0.02:
             bloques[i][0] = bloques[i - 1][1] + 0.02
@@ -1245,7 +1253,7 @@ def construir_reel_periodico(
 
 
 # ==============================================================================
-# 4º MODO: CRÓNICA EN PAPIRO + ESTUDIO HISTÓRICO POR ÉPOCAS + WAN 2.2 MANOS 3D
+# 4º MODO: CRÓNICA EN PAPIRO + FOTOS REALES WEB + ESTUDIO POR ÉPOCA + WAN 2.2
 # ==============================================================================
 _DAV2_SESSION = None
 
@@ -1372,6 +1380,185 @@ def descargar_torre_catedral_murcia() -> Image.Image | None:
     return None
 
 
+def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: str) -> bool:
+    """Comprueba en 1s que la foto encontrada en la web corresponde al tema real y es apta para grabado."""
+    if not GEMINI_KEYS and not GROQ_API_KEY:
+        return True
+    buf = io.BytesIO()
+    pil_img.convert("RGB").resize((480, 480), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
+    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+    prompt = (
+        f"Inspecciona esta imagen descargada de internet para ilustrar: '{query_foto}' ({contexto[:180]}).\n"
+        f"Devuelve valido: false SOLO SI:\n"
+        f"1) Tiene marcas de agua grandes de bancos de fotos, o es un cartel/infografía con mucho texto encima.\n"
+        f"2) Claramente no tiene ninguna relación con el tema pedido (por ejemplo un mapa, un logotipo o un producto comercial).\n"
+        f"Si es una fotografía real del monumento, templo, paso procesional, escultor, calle o ambiente relacionado, devuelve valido: true.\n"
+        f"Responde SOLO JSON: {{\"valido\": true/false, \"motivo\": \"breve\"}}"
+    )
+    for k in GEMINI_KEYS[:1]:
+        try:
+            r = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+                headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                json={
+                    "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 120},
+                },
+                timeout=14,
+            )
+            if r.status_code == 200:
+                res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                if res is not None:
+                    ok = bool(res.get("valido", True))
+                    if not ok:
+                        print(f"   [Filtro Web descartó foto para '{query_foto}'] {res.get('motivo', '')}")
+                    return ok
+        except Exception:
+            pass
+    return True
+
+
+def _descargar_imagen_url_valida(urls: list[str]) -> Image.Image | None:
+    for u in urls:
+        if not u or not u.startswith("http"):
+            continue
+        u_low = u.lower()
+        if any(dom in u_low for dom in DOMINIOS_MARCA_AGUA):
+            continue
+        if any(u_low.split("?")[0].endswith(ext) for ext in (".svg", ".gif", ".webp")):
+            continue
+        for fn in (
+            lambda url: requests.get(url, headers=WEB_HEADERS, timeout=12, allow_redirects=True),
+            lambda url: cffi_requests.get(url, headers=WEB_HEADERS, impersonate="chrome", timeout=12),
+        ):
+            try:
+                r = fn(u)
+                if r.status_code == 200 and len(r.content) > 12_000:
+                    ct = (r.headers.get("content-type") or "").lower()
+                    if "image" not in ct and "octet-stream" not in ct:
+                        continue
+                    im = Image.open(io.BytesIO(r.content)).convert("RGB")
+                    if im.width >= 300 and im.height >= 240:
+                        ratio = im.width / max(1, im.height)
+                        if 0.42 <= ratio <= 2.4:
+                            return im
+                    break
+            except Exception:
+                continue
+    return None
+
+
+def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set) -> Image.Image | None:
+    """
+    Busca fotografías reales en TODA la web (Bing Imágenes + DuckDuckGo + Wikipedia ES + Wikimedia)
+    para ilustrar exactamente cada escena del documento antes de convertirla en grabado.
+    """
+    q = (query_foto or "").strip()
+    if not q:
+        return None
+
+    candidatos = []
+
+    # 1) Búsqueda global en internet con DDGS (Bing Imágenes + DuckDuckGo)
+    if DDGS is not None:
+        queries_try = [q] if "murcia" in q.lower() else [f"{q} Murcia", q]
+        for q_try in queries_try:
+            for backend_opt in ("bing", "duckduckgo", "auto"):
+                try:
+                    ddgs = DDGS(timeout=12)
+                    try:
+                        res = list(ddgs.images(query=q_try, region="es-es", safesearch="moderate", max_results=8, backend=backend_opt))
+                    except TypeError:
+                        res = list(ddgs.images(q_try, region="es-es", max_results=8))
+                    for item in res:
+                        img_u = item.get("image") or ""
+                        th_u = item.get("thumbnail") or ""
+                        if img_u and img_u not in urls_usadas:
+                            candidatos.append(([img_u, th_u], f"Web/{backend_opt}"))
+                    if candidatos:
+                        break
+                except Exception:
+                    continue
+            if len(candidatos) >= 6:
+                break
+
+    # 2) Wikipedia en Español (enciclopedia oficial de monumentos, iglesias y escultores)
+    try:
+        r_wp = requests.get(
+            "https://es.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": q,
+                "gsrlimit": 4,
+                "prop": "pageimages",
+                "piprop": "original|thumbnail",
+                "pithumbsize": 1024,
+                "format": "json",
+            },
+            headers=WIKIMEDIA_HEADERS,
+            timeout=12,
+        )
+        if r_wp.status_code == 200:
+            pages = (r_wp.json().get("query") or {}).get("pages") or {}
+            for _, p in pages.items():
+                orig_u = (p.get("original") or {}).get("source") or ""
+                th_u = (p.get("thumbnail") or {}).get("source") or ""
+                u_best = th_u or orig_u
+                if u_best and u_best not in urls_usadas:
+                    candidatos.append(([u_best, orig_u], "Wikipedia-ES"))
+    except Exception:
+        pass
+
+    # 3) Wikimedia Commons búsqueda directa
+    try:
+        r_cm = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrnamespace": 6,
+                "gsrsearch": f"filetype:bitmap {q}",
+                "gsrlimit": 5,
+                "prop": "imageinfo",
+                "iiprop": "url",
+                "iiurlwidth": 1024,
+                "format": "json",
+            },
+            headers=WIKIMEDIA_HEADERS,
+            timeout=12,
+        )
+        if r_cm.status_code == 200:
+            pages = (r_cm.json().get("query") or {}).get("pages") or {}
+            for _, p in pages.items():
+                ii = (p.get("imageinfo") or [{}])[0]
+                u_c = ii.get("thumburl") or ii.get("url") or ""
+                if u_c and u_c not in urls_usadas and ("cartagena" not in u_c.lower() or "cartagena" in contexto.lower()):
+                    candidatos.append(([u_c], "Wikimedia"))
+    except Exception:
+        pass
+
+    # Probar los mejores candidatos descargando y verificando con Vision
+    revisados = 0
+    for url_pair, fuente in candidatos:
+        main_u = url_pair[0]
+        if main_u in urls_usadas:
+            continue
+        im = _descargar_imagen_url_valida(url_pair)
+        if im is None:
+            continue
+        revisados += 1
+        if _verificar_foto_web_escena(im, q, contexto):
+            urls_usadas.add(main_u)
+            print(f"   -> Foto real encontrada ({fuente}) para '{q}': {main_u[:85]}")
+            return im
+        urls_usadas.add(main_u)
+        if revisados >= 4:
+            break
+
+    return None
+
+
 def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list:
     txt_norm = (cofradia + " " + texto_locucion).lower()
     candidatos_titulos = []
@@ -1379,38 +1566,6 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
     for keywords, files in PASOS_EXACTOS_MURCIA:
         if any(kw in txt_norm for kw in keywords):
             candidatos_titulos.extend(files)
-
-    try:
-        q_busq = f"filetype:bitmap {cofradia} Murcia"
-        r = requests.get(
-            "https://commons.wikimedia.org/w/api.php",
-            params={
-                "action": "query",
-                "generator": "search",
-                "gsrnamespace": 6,
-                "gsrsearch": q_busq,
-                "gsrlimit": 5,
-                "prop": "imageinfo",
-                "iiprop": "url|extmetadata",
-                "iiurlwidth": 1024,
-                "format": "json",
-            },
-            headers=WIKIMEDIA_HEADERS,
-            timeout=20,
-        )
-        if r.status_code == 200:
-            pages = (r.json().get("query") or {}).get("pages") or {}
-            for _, p in pages.items():
-                t = p.get("title", "")
-                t_low = t.lower()
-                if "samaritana" in t_low and "samaritana" not in txt_norm:
-                    continue
-                if "cartagena" in t_low and "cartagena" not in txt_norm:
-                    continue
-                if t and any(t_low.endswith(ext) for ext in (".jpg", ".jpeg", ".png")):
-                    candidatos_titulos.append(t)
-    except Exception as e:
-        print(f"   [Aviso búsqueda Commons] {e}")
 
     candidatos_titulos.extend(["File:Estantecolorao.jpg", "File:Penitenteymayordomomorao.JPG"])
 
@@ -1423,7 +1578,6 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
         item = _descargar_archivo_wikimedia(tit)
         if item:
             refs.append(item)
-            print(f"   -> Referencia real encontrada en Wikimedia: {tit}")
         if len(refs) >= 3:
             break
     return refs
@@ -1499,19 +1653,21 @@ def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str) -> bool:
 
 def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, texto_locucion: str, laminas: list, refs: list) -> dict:
     resumen = "\n".join(f"- {str(l.get('titulo','')).strip()}: {str(l.get('cuerpo','')).strip()}" for l in laminas[:5])[:2400]
-    notas_ref = "\n".join(f"- {r['titulo']}: {r['desc']}" for r in refs if r.get("desc"))[:600]
 
     prompt = (
         f"Eres el Director de Arte Historiador de 'Las Correlativas Murcianas' (@lascorrelativasmurcianas).\n"
         f"Cofradía/Tema: {cofradia} ({periodico}, {fecha_doc}).\n"
         f"Locución: {texto_locucion}\n"
-        f"Hechos reales:\n{resumen}\n"
-        f"Fotos reales encontradas:\n{notas_ref}\n\n"
-        f"Genera JSON con EXACTAMENTE 3 escenas de grabado sobre papiro fieles al tema EXACTO (no mezclar con otros pasos):\n"
+        f"Hechos reales del documento:\n{resumen}\n\n"
+        f"Genera JSON con EXACTAMENTE 3 escenas visuales concretas fieles a los hechos del documento.\n"
         f"Cada objeto en 'dibujos' tendrá:\n"
         f"- 'titulo_breve': titular solemne en español (máx 5 palabras).\n"
-        f"- 'usa_ref_cofrade': boolean (true si muestra la imagen titular/estantes de esa cofradía usando la foto real de Wikimedia; false si es escena simbólica de prensa/archivo/ciudad de Murcia).\n"
-        f"- 'prompt_en': prompt en INGLÉS (55-70 palabras) para grabado sobre papiro antiguo crema #EDE1C8, tinta sepia oscura y granate #6E2625, estilo plumilla siglo XIX, sin texto.\n"
+        f"- 'query_foto': consulta CORTA Y CONCRETA (3-6 palabras en español) para buscar una FOTOGRAFÍA REAL en internet "
+        f"sobre esa escena exacta (ej: 'Iglesia de Santa Catalina Murcia', 'Cristo de la Caridad Murcia Semana Santa', "
+        f"'Oración en el Huerto Caridad Murcia', 'Arturo Serra escultor Murcia', 'Catedral de Murcia fachada'). "
+        f"IMPORTANTE: cada una de las 3 consultas debe buscar algo distinto y real del documento.\n"
+        f"- 'usa_ref_cofrade': boolean (true si muestra el paso/cofradía, false si muestra iglesia/escultor/calle/prensa).\n"
+        f"- 'prompt_en': prompt de respaldo en INGLÉS (50 palabras) para grabado sobre papiro #EDE1C8 tinta sepia y granate, sin texto.\n"
         f"DEVUELVE SOLO JSON VÁLIDO: {{\"dibujos\": [...]}}"
     )
     raw = _llamar_ia_guion(prompt)
@@ -1530,18 +1686,21 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
         "dibujos": [
             {
                 "titulo_breve": f"Crónica en {periodico or 'Murcia'}",
+                "query_foto": f"{cofradia} Murcia Semana Santa",
                 "usa_ref_cofrade": False,
                 "prompt_en": "19th-century Spanish copperplate ink engraving and sepia-maroon wash isolated on aged cream papyrus #EDE1C8, antique cast-iron printing press, brass inkwell and historic parchment sheets, fine crosshatching, generous margins, no text"
             },
             {
                 "titulo_breve": f"{cofradia[:28]}",
+                "query_foto": f"Paso {cofradia} Murcia",
                 "usa_ref_cofrade": True,
-                "prompt_en": f"Restyle this exact reference photograph of {cofradia} into a 19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, preserving exact silhouette, sacred sculpture and traditional Murcian vestments, no text"
+                "prompt_en": f"19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, {cofradia} Murcia procession, no text"
             },
             {
                 "titulo_breve": f"Tradición de {fecha_doc or 'Murcia'}",
+                "query_foto": "Procesión Semana Santa Murcia nazarenos",
                 "usa_ref_cofrade": True,
-                "prompt_en": "Restyle this exact reference photograph into a 19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, preserving authentic Murcian estantes short tunics and wooden poles, no text"
+                "prompt_en": "19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, authentic Murcian estantes short tunics and wooden poles, no text"
             },
         ],
     }
@@ -1746,14 +1905,9 @@ def _parsear_json_vision(txt: str) -> dict | None:
 
 
 def _refinar_caja_pantalla_cv(room_u8: np.ndarray, box_yxyx: list, modo_texto: str) -> list:
-    """
-    Ajusta el rectángulo detectado por la IA al cristal/página INTERIOR real mediante visión
-    artificial (eliminando marcos de plástico/aluminio/madera que queden alrededor).
-    """
     H, W = room_u8.shape[:2]
     y1, x1, y2, x2 = box_yxyx
     bh, bw = max(60, y2 - y1), max(80, x2 - x1)
-    # Expandir un 8% para asegurar que cubrimos el cristal real aunque la caja esté ligeramente desplazada
     ey1, ex1 = max(950, y1 - int(bh * 0.08)), max(40, x1 - int(bw * 0.08))
     ey2, ex2 = min(1680, y2 + int(bh * 0.08)), min(W - 40, x2 + int(bw * 0.08))
     if ey2 - ey1 < 60 or ex2 - ex1 < 80:
@@ -1769,15 +1923,12 @@ def _refinar_caja_pantalla_cv(room_u8: np.ndarray, box_yxyx: list, modo_texto: s
 
     if modo_texto in ("pantalla_crt", "pantalla_lcd"):
         if center_med < 110:
-            # Pantalla oscura dentro de carcasa/bisel claro u oscuro
             mask = (gray <= min(115.0, center_med + 34.0)).astype(np.uint8) * 255
         elif center_med > 160:
-            # Pantalla encendida clara dentro de bisel oscuro
             mask = (gray >= max(145.0, center_med - 36.0)).astype(np.uint8) * 255
         else:
             return box_yxyx
     else:
-        # Cuaderno/pliego claro en época de pluma
         if center_med > 130:
             mask = (gray >= max(120.0, center_med - 42.0)).astype(np.uint8) * 255
         else:
@@ -1790,7 +1941,6 @@ def _refinar_caja_pantalla_cv(room_u8: np.ndarray, box_yxyx: list, modo_texto: s
     if num_labels <= 1:
         return box_yxyx
 
-    # Elegir el componente conectado más grande que contenga o toque el centro
     best_idx = -1
     best_area = 0
     c_lbl = int(labels[rh // 2, rw // 2])
@@ -1807,7 +1957,6 @@ def _refinar_caja_pantalla_cv(room_u8: np.ndarray, box_yxyx: list, modo_texto: s
         return box_yxyx
 
     comp = (labels == best_idx)
-    # Recortar filas/columnas donde al menos el 55% pertenezca al cristal (evita picos de sombras)
     row_cov = np.mean(comp, axis=1)
     col_cov = np.mean(comp, axis=0)
     ys = np.where(row_cov >= 0.45)[0]
@@ -1893,7 +2042,6 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> dict:
                         int(y2 * 1.920), int(x2 * 1.080),
                     ]
 
-    # Refinar con visión artificial la pantalla o el cuaderno para que encaje milimétricamente
     if epoca["modo_texto"] in ("pantalla_crt", "pantalla_lcd", "cuaderno"):
         room_np = np.array(room_pil.convert("RGB"))
         out["trabajo"] = _refinar_caja_pantalla_cv(room_np, out["trabajo"], epoca["modo_texto"])
@@ -1986,7 +2134,6 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
             if len(raw_frames) < 16:
                 continue
 
-            # Igualar exposición al estudio estático
             ref_top = crop[:28, :, :].astype(np.float32)
             ref_mean = ref_top.mean(axis=(0, 1))
             aligned = []
@@ -1995,7 +2142,6 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                 gain = np.clip(ref_mean / cur_mean, 0.85, 1.18)
                 aligned.append(np.clip(rf.astype(np.float32) * gain, 0, 255).astype(np.uint8))
 
-            # Bucle continuo hacia adelante con fundido cruzado en la costura (sin parón ping-pong)
             ov = min(8, len(aligned) // 4)
             if ov >= 3:
                 head = aligned[:ov]
@@ -2262,7 +2408,6 @@ def animar_escritura_epoca(
             txt_l = lin + (cur if idx_l == len(lineas) - 1 else "")
             dc.text((sx1 + 14, sy1 + 12 + idx_l * line_h), txt_l, fill=fg_col, font=f_scr)
 
-        # Sutil brillo vítreo diagonal para integrarse en la pantalla real
         dc.polygon([(sx1 + 10, sy1 + 4), (sx1 + int((sx2 - sx1) * 0.42), sy1 + 4), (sx1 + 10, sy1 + int((sy2 - sy1) * 0.55))], fill=(255, 255, 255, 18))
         comp = Image.alpha_composite(pil_base, capa).convert("RGB")
         canvas[:] = np.array(comp)
@@ -2310,7 +2455,7 @@ def construir_reel_cronica_huerta(
     epoca = obtener_perfil_epoca(anio_doc)
     print(f"   -> Época histórica detectada: {epoca['nombre']}")
 
-    print("   -> Descargando Torre REAL de la Catedral de Murcia y referencias exactas en Wikimedia...")
+    print("   -> Descargando Torre REAL de la Catedral de Murcia...")
     torre_pil = descargar_torre_catedral_murcia()
     refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
     sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto, refs)
@@ -2318,35 +2463,39 @@ def construir_reel_cronica_huerta(
     room_rgb, room_depth, trabajo_box, wan_frames, y_corte_wan = construir_habitacion_realista_con_catedral(torre_pil, epoca, tmp_dir)
     escena_room_25d = Escena25D(room_rgb, room_depth, 1080, 1920)
 
-    # Papiro 860x840 en x=110, y=135 -> termina en y=975 (deja TODO el monitor/portátil/máquina libre)
     papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(860, 840)
 
     dibujos_data = []
+    urls_usadas = set()
     ref_idx = 0
     for idx_d, d_info in enumerate(sb.get("dibujos", [])[:3]):
         p_en = d_info.get("prompt_en", "")
         tit_b = d_info.get("titulo_breve", cofradia)[:34]
+        q_foto = d_info.get("query_foto") or f"{tit_b} {cofradia} Murcia"
         usa_ref = bool(d_info.get("usa_ref_cofrade", True))
         im_d = None
 
-        if usa_ref and refs:
+        # Prioridad 1: Foto REAL de toda la web (Bing + DuckDuckGo + Wikipedia ES + Wikimedia)
+        foto_web = buscar_foto_real_web_escena(q_foto, f"{cofradia} - {tit_b}", urls_usadas)
+        if foto_web is not None:
+            im_d = convertir_a_grabado_pergamino(foto_web, (640, 640))
+
+        # Prioridad 2: Catálogo local Wikimedia de pasos murcianos / Flux img2img
+        if im_d is None and usa_ref and refs:
             ref_actual = refs[ref_idx % len(refs)]
             ref_idx += 1
             im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 640, 640)
             if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b} ({ref_actual['titulo']})"):
                 im_d = convertir_a_grabado_pergamino(im_cand, (640, 640))
             else:
-                print(f"   -> Grabado directo fiel de foto real Wikimedia: {ref_actual['titulo']}")
+                print(f"   -> Grabado directo fiel de archivo Wikimedia: {ref_actual['titulo']}")
                 im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (640, 640))
-        else:
-            if p_en:
-                im_cand = generar_imagen_ia_gratis(p_en, 640, 640)
-                if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b}"):
-                    im_d = convertir_a_grabado_pergamino(im_cand, (640, 640))
-            if im_d is None and refs:
-                ref_actual = refs[ref_idx % len(refs)]
-                ref_idx += 1
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (640, 640))
+
+        # Prioridad 3: Generación IA de respaldo
+        if im_d is None and p_en:
+            im_cand = generar_imagen_ia_gratis(p_en, 640, 640)
+            if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b}"):
+                im_d = convertir_a_grabado_pergamino(im_cand, (640, 640))
 
         if im_d is None:
             src_fb = lamina_imgs[min(idx_d, len(lamina_imgs) - 1)] if lamina_imgs else orig_img
@@ -2439,7 +2588,6 @@ def construir_reel_cronica_huerta(
             t_glob = f_idx / max(1, total_frames - 1)
 
             if wan_frames:
-                # Velocidad 1:1 fluida para que el tecleo sea continuo y ágil
                 wf = wan_frames[f_idx % len(wan_frames)]
                 base_bot = room_rgb[y_corte_wan:1920, :].astype(np.float32)
                 escena_room_25d.img[y_corte_wan:1920, :] = np.clip(
@@ -2657,7 +2805,7 @@ def procesar_trabajo(fila: int, row: list):
                 b = descargar_drive_por_id(fid)
                 if b:
                     lamina_imgs.append(bytes_a_imagen_pil(b))
-            print("   -> Renderizando Crónica en Papiro + Estudio por Época + Manos Wan 2.2 + Catedral...")
+            print("   -> Renderizando Crónica en Papiro + Fotos Reales Web + Estudio por Época + Manos Wan 2.2...")
             construir_reel_cronica_huerta(
                 tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
                 cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
