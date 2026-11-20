@@ -30,6 +30,11 @@ try:
 except Exception:
     ort = None
 
+try:
+    from faster_whisper import WhisperModel
+except Exception:
+    WhisperModel = None
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -72,8 +77,9 @@ POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
+MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 PESTANA_REELS = "Cola_Reels"
-VOZ_NARRACION = "es-ES-AlvaroNeural"
+VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
 
 FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
 FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
@@ -95,7 +101,6 @@ TORRE_CATEDRAL_MURCIA_FILES = [
     "File:Torre_Catedral_de_Murcia.JPG",
 ]
 
-# Catálogo estricto paso por paso en Murcia capital (ordenado de más específico a general)
 PASOS_EXACTOS_MURCIA = [
     (["cristo de la sangre", "preciosísima sangre", "preciosima sangre", "bussy", "sangre"],
      ["File:Cristo_de_la_Sangre,_Nicolás_de_Bussy.jpg", "File:CristoSangre.jpg", "File:Estantecolorao.jpg"]),
@@ -418,8 +423,152 @@ def obtener_duracion_audio(path_audio: str) -> float:
     return float(out)
 
 
+def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str) -> str:
+    """Convierte WAV o PCM crudo de Gemini TTS a WAV temporal + MP3 final para FFmpeg."""
+    path_wav = path_mp3 + ".src.wav"
+    if audio_bytes.startswith(b"RIFF"):
+        with open(path_wav, "wb") as fw:
+            fw.write(audio_bytes)
+    else:
+        with wave.open(path_wav, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(audio_bytes)
+
+    subprocess.run([
+        "ffmpeg", "-y", "-i", path_wav, "-ar", "48000", "-ac", "2", "-b:a", "128k", path_mp3
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return path_wav
+
+
+def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> tuple[bool, str]:
+    """
+    Genera locución humana realista adulta en castellano de España con Gemini 3.8 Flash TTS.
+    Devuelve (exito, path_wav_temporal).
+    """
+    estilo_doc = (
+        "Mature adult male Spanish documentary narrator from Spain (authentic European Castilian "
+        "accent, never Latin American). Deep warm baritone voice, natural breathing, solemn, "
+        "authoritative yet engaging historical storytelling, clear diction and unhurried cadence."
+    )
+    for k in GEMINI_KEYS:
+        client = genai.Client(api_key=k, http_options={"api_version": "v1beta", "timeout": 60_000})
+        for mod in MODELOS_GEMINI_TTS:
+            # Ruta 1: Interactions API con speech_metadata explícito
+            try:
+                inter = client.interactions.create(
+                    model=mod,
+                    input=[{
+                        "type": "user_input",
+                        "content": [{
+                            "type": "text",
+                            "text": texto,
+                            "annotations": [{"type": "speech_metadata", "style": estilo_doc}],
+                        }],
+                    }],
+                    response_format={"type": "audio"},
+                    generation_config={"speech_config": [{"voice": "Charon"}]},
+                )
+                out_aud = getattr(inter, "output_audio", None)
+                raw_data = getattr(out_aud, "data", None) if out_aud is not None else None
+                if raw_data:
+                    audio_bytes = base64.b64decode(raw_data) if isinstance(raw_data, str) else bytes(raw_data)
+                    if len(audio_bytes) > 8000:
+                        pw = _guardar_bytes_audio_a_mp3(audio_bytes, path_mp3)
+                        print(f"   -> Locución humana realista generada con {mod} (Interactions/Charon es-ES)")
+                        return True, pw
+            except Exception as e1:
+                msg1 = str(e1)
+                if "429" in msg1 or "RESOURCE_EXHAUSTED" in msg1:
+                    break
+
+            # Ruta 2: generate_content con speech_config es-ES
+            try:
+                try:
+                    sc = types.SpeechConfig(
+                        voice_config=types.VoiceConfig(
+                            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")
+                        ),
+                        language_code="es-ES",
+                    )
+                except Exception:
+                    sc = types.SpeechConfig(
+                        voice_config=types.VoiceConfig(
+                            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")
+                        )
+                    )
+                resp = client.models.generate_content(
+                    model=mod,
+                    contents=[{
+                        "role": "user",
+                        "parts": [{"text": texto, "speech_metadata": {"style": estilo_doc}}],
+                    }],
+                    config=types.GenerateContentConfig(response_modalities=["AUDIO"], speech_config=sc),
+                )
+                for cand in (getattr(resp, "candidates", None) or []):
+                    for part in (getattr(getattr(cand, "content", None), "parts", None) or []):
+                        inl = getattr(part, "inline_data", None)
+                        if inl and getattr(inl, "data", None):
+                            pw = _guardar_bytes_audio_a_mp3(bytes(inl.data), path_mp3)
+                            print(f"   -> Locución humana realista generada con {mod} (GenerateContent/Charon es-ES)")
+                            return True, pw
+            except Exception as e2:
+                # Ruta 3: generate_content sin speech_metadata por compatibilidad SDK
+                try:
+                    resp2 = client.models.generate_content(
+                        model=mod,
+                        contents=texto,
+                        config=types.GenerateContentConfig(
+                            response_modalities=["AUDIO"],
+                            speech_config=types.SpeechConfig(
+                                voice_config=types.VoiceConfig(
+                                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")
+                                )
+                            ),
+                        ),
+                    )
+                    for cand in (getattr(resp2, "candidates", None) or []):
+                        for part in (getattr(getattr(cand, "content", None), "parts", None) or []):
+                            inl = getattr(part, "inline_data", None)
+                            if inl and getattr(inl, "data", None):
+                                pw = _guardar_bytes_audio_a_mp3(bytes(inl.data), path_mp3)
+                                print(f"   -> Locución humana realista generada con {mod} (Charon)")
+                                return True, pw
+                except Exception as e3:
+                    print(f"   [Aviso Gemini TTS {mod}] {str(e3)[:140]}")
+                    if "429" in str(e3) or "RESOURCE_EXHAUSTED" in str(e3):
+                        break
+    return False, ""
+
+
+def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list:
+    if WhisperModel is None or not os.path.exists(path_audio):
+        return []
+    try:
+        model = WhisperModel("base", device="cpu", compute_type="int8")
+        segments, _ = model.transcribe(
+            path_audio,
+            language="es",
+            word_timestamps=True,
+            initial_prompt=texto_guia[:350],
+        )
+        eventos = []
+        for seg in segments:
+            for w in (getattr(seg, "words", None) or []):
+                wt = (w.word or "").strip()
+                if wt:
+                    eventos.append((float(w.start), max(float(w.end), float(w.start) + 0.12), wt))
+        if len(eventos) >= 4:
+            print(f"   -> Subtítulos sincronizados con Whisper ({len(eventos)} palabras)")
+            return eventos
+    except Exception as e:
+        print(f"   [Aviso alineación Whisper] {e}")
+    return []
+
+
 async def _sintetizar_edge_tts(texto: str, path_mp3: str):
-    communicate = edge_tts.Communicate(texto, VOZ_NARRACION, rate="+0%", boundary="WordBoundary")
+    communicate = edge_tts.Communicate(texto, VOZ_NARRACION_RESPALDO, rate="-5%", pitch="-10Hz", boundary="WordBoundary")
     eventos_palabras = []
     with open(path_mp3, "wb") as f_out:
         async for chunk in communicate.stream():
@@ -436,7 +585,18 @@ async def _sintetizar_edge_tts(texto: str, path_mp3: str):
 
 
 def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str = "") -> float:
-    eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
+    ok_gemini, path_wav_tmp = _sintetizar_gemini_tts(texto, path_mp3)
+    if ok_gemini:
+        eventos = _extraer_timestamps_whisper(path_wav_tmp or path_mp3, texto)
+        if path_wav_tmp and os.path.exists(path_wav_tmp):
+            try:
+                os.remove(path_wav_tmp)
+            except Exception:
+                pass
+    else:
+        print("   -> Respaldo TTS: usando Edge-TTS AlvaroNeural (tono adulto pausado)...")
+        eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
+
     duracion = obtener_duracion_audio(path_mp3)
 
     bloques = []
@@ -475,7 +635,7 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str 
             "WrapStyle: 0\n\n"
             "[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            "Style: Default,Liberation Serif,44,&H00F5F0E6,&H000000FF,&H00140E0C,&HBB140E0C,1,0,0,0,100,100,0,0,4,14,0,2,70,70,75,1\n\n"
+            "Style: Default,Liberation Serif,44,&H00F5F0E6,&H000000FF,&H00140E0C,&HBB140E0C,1,0,0,0,100,100,0,0,4,14,0,2,70,70,65,1\n\n"
             "[Events]\n"
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
         )
@@ -777,7 +937,7 @@ def construir_reel_periodico(
 
 
 # ==============================================================================
-# 4º MODO: CRÓNICA EN PAPIRO + ESTUDIO FOTORREALISTA + CATEDRAL REAL DE MURCIA
+# 4º MODO: CRÓNICA EN PAPIRO + ESTUDIO FOTORREALISTA + MANOS REALES + CATEDRAL
 # ==============================================================================
 _DAV2_SESSION = None
 
@@ -1164,7 +1324,7 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
     return None
 
 
-def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (820, 820), base_rgb: tuple[int, int, int] = (237, 225, 200)) -> Image.Image:
+def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (680, 680), base_rgb: tuple[int, int, int] = (237, 225, 200)) -> Image.Image:
     w_t, h_t = size
     src = pil_img.convert("RGB")
     ratio = src.width / max(1, src.height)
@@ -1200,7 +1360,7 @@ def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = 
     return Image.fromarray(final)
 
 
-def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 820, out_h: int = 820, base_bg: tuple[int, int, int] = (237, 225, 200)):
+def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 680, out_h: int = 680, base_bg: tuple[int, int, int] = (237, 225, 200)):
     if pil_img.mode == "RGBA":
         bg = Image.new("RGB", pil_img.size, base_bg)
         bg.paste(pil_img, (0, 0), pil_img)
@@ -1219,12 +1379,7 @@ def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 820, out_h: int = 
     return rgb, filtrados
 
 
-def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 240):
-    """
-    Respeta proporción y transparencia de Logo/Escudo, extrae trazos también
-    desde el canal alfa (nunca falla con logos claros o dorados) y devuelve
-    (rgb_box, alpha_float_box, contornos).
-    """
+def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 200):
     if pil_img is None:
         return None, None, []
 
@@ -1275,19 +1430,20 @@ def _crear_guia_espacial_estudio() -> Image.Image:
     W, H = 576, 1024
     g = Image.new("RGB", (W, H), "#261B15")
     d = ImageDraw.Draw(g)
-    d.rectangle([(258, 44), (530, 296)], fill="#DCEEFF", outline="#3A2518", width=10)
+    d.rectangle([(275, 25), (560, 290)], fill="#DCEEFF", outline="#3A2518", width=10)
     d.ellipse([(68, 175), (128, 255)], fill="#F7C873")
     d.rectangle([(76, 250), (120, 315)], fill="#9C6F32")
-    d.rectangle([(0, 660), (W, H)], fill="#382418")
-    d.rectangle([(180, 725), (396, 755)], fill="#141312")
-    d.polygon([(150, 755), (426, 755), (455, 910), (121, 910)], fill="#1B1918", outline="#9A783E")
+    d.rectangle([(0, 685), (W, H)], fill="#382418")
+    d.rectangle([(180, 730), (396, 760)], fill="#141312")
+    d.polygon([(150, 760), (426, 760), (455, 915), (121, 915)], fill="#1B1918", outline="#9A783E")
     return g
 
 
 def _detectar_zonas_estudio_ia(room_pil: Image.Image) -> dict:
     default = {
-        "ventana": [84, 484, 555, 994],
-        "rodillo": [1345, 360, 1425, 720],
+        "ventana": [30, 500, 560, 1070],
+        "rodillo": [1345, 345, 1435, 735],
+        "teclado": [1460, 290, 1765, 790],
     }
     if not GEMINI_KEYS:
         return default
@@ -1296,10 +1452,11 @@ def _detectar_zonas_estudio_ia(room_pil: Image.Image) -> dict:
     room_pil.convert("RGB").resize((540, 960), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=85)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
     prompt = (
-        "Detecta en esta imagen dos cajas delimitadoras normalizadas 0..1000 [ymin, xmin, ymax, xmax]:\n"
-        "1) 'ventana': el hueco interior luminoso/cielo de la ventana abierta en la zona superior derecha.\n"
-        "2) 'rodillo': el cilindro/rodillo negro superior de la máquina de escribir donde sale el papel.\n"
-        "Responde SOLO JSON válido: {\"ventana\": [ymin, xmin, ymax, xmax], \"rodillo\": [ymin, xmin, ymax, xmax]}"
+        "Detecta en esta imagen tres cajas delimitadoras normalizadas 0..1000 [ymin, xmin, ymax, xmax]:\n"
+        "1) 'ventana': toda el área de los cristales/cielo de la ventana en la parte superior derecha.\n"
+        "2) 'rodillo': el cilindro/rodillo negro superior de la máquina de escribir donde entra el papel.\n"
+        "3) 'teclado': el bloque de las teclas redondas de la máquina de escribir en la parte inferior.\n"
+        "Responde SOLO JSON válido: {\"ventana\": [ymin, xmin, ymax, xmax], \"rodillo\": [ymin, xmin, ymax, xmax], \"teclado\": [ymin, xmin, ymax, xmax]}"
     )
     for k in GEMINI_KEYS[:1]:
         try:
@@ -1308,14 +1465,14 @@ def _detectar_zonas_estudio_ia(room_pil: Image.Image) -> dict:
                 headers={"x-goog-api-key": k, "Content-Type": "application/json"},
                 json={
                     "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 120},
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 160},
                 },
                 timeout=15,
             )
             if r.status_code == 200:
                 res = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                out = {}
-                for clave in ("ventana", "rodillo"):
+                out = dict(default)
+                for clave in ("ventana", "rodillo", "teclado"):
                     box = res.get(clave)
                     if isinstance(box, list) and len(box) == 4:
                         y1, x1, y2, x2 = [int(v) for v in box]
@@ -1324,14 +1481,201 @@ def _detectar_zonas_estudio_ia(room_pil: Image.Image) -> dict:
                                 int(y1 * 1.920), int(x1 * 1.080),
                                 int(y2 * 1.920), int(x2 * 1.080),
                             ]
-                if "ventana" in out and "rodillo" in out:
-                    return out
+                return out
         except Exception:
             pass
     return default
 
 
-def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None) -> tuple[np.ndarray, np.ndarray, tuple[int, int, int, int]]:
+def _extraer_sprite_mano(rgb_patch: np.ndarray, alpha_patch: np.ndarray, target_h: int = 230) -> tuple[np.ndarray, np.ndarray] | None:
+    ys, xs = np.where(alpha_patch > 0.25)
+    if len(ys) < 120 or len(xs) < 40:
+        return None
+    y1, y2 = int(ys.min()), int(ys.max()) + 1
+    x1, x2 = int(xs.min()), int(xs.max()) + 1
+    c_rgb = rgb_patch[y1:y2, x1:x2]
+    c_alp = alpha_patch[y1:y2, x1:x2]
+    h0, w0 = c_rgb.shape[:2]
+    if h0 < 40 or w0 < 40:
+        return None
+
+    nw = max(40, int(round(w0 * (target_h / h0))))
+    rgb_r = cv2.resize(c_rgb, (nw, target_h), interpolation=cv2.INTER_AREA)
+    alp_r = cv2.resize(c_alp, (nw, target_h), interpolation=cv2.INTER_AREA)[:, :, None].astype(np.float32)
+
+    # Igualar calidez de luz de quinqué / ocaso del estudio
+    rgb_warm = np.clip(rgb_r.astype(np.float32) * np.array([1.02, 0.90, 0.74], dtype=np.float32) * 0.90, 0, 255).astype(np.uint8)
+    return rgb_warm, alp_r
+
+
+def _verificar_manos_ia(pil_img: Image.Image) -> bool:
+    if not GEMINI_KEYS:
+        return True
+    buf = io.BytesIO()
+    pil_img.convert("RGB").resize((512, 360), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=82)
+    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+    prompt = (
+        "Inspecciona esta imagen. ¿Muestra únicamente dos manos humanas realistas con mangas oscuras de época "
+        "en postura de teclear sobre un fondo verde uniforme limpio, SIN máquina de escribir, SIN escritorio y SIN manos deformes? "
+        "Responde SOLO JSON: {\"valido\": true/false}"
+    )
+    for k in GEMINI_KEYS[:1]:
+        try:
+            r = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+                headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                json={
+                    "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 60},
+                },
+                timeout=12,
+            )
+            if r.status_code == 200:
+                return bool(json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"]).get("valido", True))
+        except Exception:
+            pass
+    return True
+
+
+def obtener_sprites_manos_realistas() -> tuple[tuple[np.ndarray, np.ndarray] | None, tuple[np.ndarray, np.ndarray] | None]:
+    """
+    Carga assets/mano_izq.png y assets/mano_der.png si existen, o genera con Flux
+    un par de manos reales de época sobre croma verde para animarlas independientemente.
+    """
+    def _cargar_png_alfa(path: str, target_h: int = 230):
+        im = Image.open(path).convert("RGBA")
+        arr = np.array(im)
+        return _extraer_sprite_mano(arr[:, :, :3], arr[:, :, 3].astype(np.float32) / 255.0, target_h)
+
+    if os.path.exists("assets/mano_izq.png") and os.path.exists("assets/mano_der.png"):
+        print("   -> Cargando sprites reales de manos desde assets/mano_*.png")
+        return _cargar_png_alfa("assets/mano_izq.png"), _cargar_png_alfa("assets/mano_der.png")
+
+    print("   -> Generando manos fotorrealistas de época para el teclado...")
+    prompt_hands = (
+        "Studio photograph of a pair of realistic adult male hands in dark brown 1920s wool jacket sleeves "
+        "and cream shirt cuffs, viewed from behind at a 45-degree typing angle, fingers curved naturally in "
+        "typing position over empty air, left hand on left half and right hand on right half with clear gap "
+        "between them, strictly isolated on a completely flat uniform solid pure chroma-key green #00FF00 "
+        "background, warm tungsten rim light, 35mm film photography, NO typewriter, NO keyboard, NO desk, NO text."
+    )
+    for intento in range(2):
+        gen = generar_imagen_ia_gratis(prompt_hands, width=768, height=512)
+        if gen is None:
+            continue
+        rgb = np.array(gen.convert("RGB"))
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        r_c, g_c, b_c = rgb[:, :, 0].astype(np.int16), rgb[:, :, 1].astype(np.int16), rgb[:, :, 2].astype(np.int16)
+
+        # Máscara croma verde robusta + comprobación de limpieza de fondo
+        is_green = (hsv[:, :, 0] >= 32) & (hsv[:, :, 0] <= 94) & (hsv[:, :, 1] >= 48) & (hsv[:, :, 2] >= 45)
+        is_green = is_green & ((g_c - r_c) > 16) & ((g_c - b_c) > 16)
+        green_ratio = float(np.mean(is_green))
+        if not (0.25 <= green_ratio <= 0.90):
+            print(f"   [Aviso manos intento {intento+1}] Fondo croma no uniforme ({green_ratio:.2f})")
+            continue
+        if not _verificar_manos_ia(gen):
+            print(f"   [Aviso manos intento {intento+1}] Auditor rechazó el recorte de manos")
+            continue
+
+        fg_mask = (~is_green).astype(np.uint8) * 255
+        kernel = np.ones((3, 3), np.uint8)
+        fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, kernel)
+        alpha = cv2.GaussianBlur(fg_mask, (5, 5), 0).astype(np.float32) / 255.0
+
+        # Supresión de halo verde (green spill removal) en bordes
+        spill = (g_c > np.maximum(r_c, b_c)) & (alpha < 0.99)
+        rgb_clean = rgb.copy()
+        rgb_clean[spill, 1] = np.clip((r_c[spill] + b_c[spill]) // 2, 0, 255).astype(np.uint8)
+
+        mid = rgb_clean.shape[1] // 2
+        s_izq = _extraer_sprite_mano(rgb_clean[:, :mid], alpha[:, :mid], target_h=235)
+        s_der = _extraer_sprite_mano(rgb_clean[:, mid:], alpha[:, mid:], target_h=235)
+        if s_izq is not None and s_der is not None:
+            print("   -> Sprites fotorrealistas de manos listos para animar sobre el teclado.")
+            return s_izq, s_der
+
+    print("   [Aviso] Se animará el teclado sin sprites de manos para mantener máximo realismo.")
+    return None, None
+
+
+def animar_manos_realistas(
+    canvas: np.ndarray,
+    t_sec: float,
+    pulsos: list,
+    teclado_box: tuple[int, int, int, int],
+    mano_izq: tuple[np.ndarray, np.ndarray] | None,
+    mano_der: tuple[np.ndarray, np.ndarray] | None,
+):
+    if mano_izq is None or mano_der is None:
+        return
+
+    ty1, tx1, ty2, tx2 = teclado_box
+    kb_cx = (tx1 + tx2) // 2
+    kb_w = max(240, tx2 - tx1)
+    kb_y = int(ty1 + (ty2 - ty1) * 0.42)
+
+    # Calcular objetivo de mano izq/der según último pulso reciente
+    dx_l, dy_l, tap_l = 0.0, 0.0, 0.0
+    dx_r, dy_r, tap_r = 0.0, 0.0, 0.0
+    for pt, k_idx, _, is_ret in pulsos:
+        if pt <= t_sec:
+            dt = t_sec - pt
+            if dt <= 0.16:
+                imp = math.sin(min(1.0, dt / 0.16) * math.pi)
+                if is_ret:
+                    dx_l, dy_l, tap_l = -42.0 * imp, -45.0 * imp, imp
+                elif k_idx >= 0:
+                    col = k_idx % 10
+                    row = (k_idx // 10) % 3
+                    if col < 5:
+                        dx_l = (col - 2.0) * (kb_w * 0.055)
+                        dy_l = (row - 1.0) * 14.0 + 10.0 * imp
+                        tap_l = imp
+                    else:
+                        dx_r = (col - 7.0) * (kb_w * 0.055)
+                        dy_r = (row - 1.0) * 14.0 + 10.0 * imp
+                        tap_r = imp
+        else:
+            break
+
+    def _pegar_mano(sprite: tuple[np.ndarray, np.ndarray], cx_tgt: int, cy_tgt: int, tap: float):
+        s_rgb, s_alp = sprite
+        sh, sw = s_rgb.shape[:2]
+        x1 = int(cx_tgt - sw // 2)
+        y1 = int(cy_tgt - int(sh * 0.22))
+        x2, y2 = x1 + sw, y1 + sh
+
+        cx1, cy1 = max(0, x1), max(0, y1)
+        cx2, cy2 = min(1080, x2), min(1920, y2)
+        if cx2 <= cx1 or cy2 <= cy1:
+            return
+        sx1, sy1 = cx1 - x1, cy1 - y1
+        sx2, sy2 = sx1 + (cx2 - cx1), sy1 + (cy2 - cy1)
+
+        # Sombra de contacto realista sobre las teclas debajo de los dedos
+        sh_y1 = max(0, cy1 + 10 - int(tap * 4))
+        sh_y2 = min(1920, cy2 + 10 - int(tap * 4))
+        sh_x1 = max(0, cx1 + 8)
+        sh_x2 = min(1080, cx2 + 8)
+        if sh_y2 > sh_y1 and sh_x2 > sh_x1:
+            a_sh = s_alp[sy1:sy1 + (sh_y2 - sh_y1), sx1:sx1 + (sh_x2 - sh_x1)]
+            if a_sh.shape[:2] == (sh_y2 - sh_y1, sh_x2 - sh_x1):
+                roi_sh = canvas[sh_y1:sh_y2, sh_x1:sh_x2].astype(np.float32)
+                canvas[sh_y1:sh_y2, sh_x1:sh_x2] = np.clip(roi_sh * (1.0 - 0.42 * a_sh), 0, 255).astype(np.uint8)
+
+        a_crop = s_alp[sy1:sy2, sx1:sx2]
+        rgb_crop = s_rgb[sy1:sy2, sx1:sx2].astype(np.float32)
+        roi = canvas[cy1:cy2, cx1:cx2].astype(np.float32)
+        canvas[cy1:cy2, cx1:cx2] = np.clip(roi * (1.0 - a_crop) + rgb_crop * a_crop, 0, 255).astype(np.uint8)
+
+    resp_l = 4.0 * math.sin(t_sec * 3.1)
+    resp_r = 4.0 * math.cos(t_sec * 2.8)
+    _pegar_mano(mano_izq, int(kb_cx - kb_w * 0.25 + dx_l), int(kb_y + dy_l + resp_l), tap_l)
+    _pegar_mano(mano_der, int(kb_cx + kb_w * 0.25 + dx_r), int(kb_y + dy_r + resp_r), tap_r)
+
+
+def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None) -> tuple[np.ndarray, np.ndarray, tuple[int, int, int, int], tuple[int, int, int, int]]:
     W, H = 1080, 1920
     room_pil = None
 
@@ -1358,18 +1702,23 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None) ->
 
     if room_pil is None:
         room_pil = Image.new("RGB", (W, H), "#221813")
-        zonas = {"ventana": [84, 484, 555, 994], "rodillo": [1345, 360, 1425, 720]}
+        zonas = {
+            "ventana": [30, 500, 560, 1070],
+            "rodillo": [1345, 345, 1435, 735],
+            "teclado": [1460, 290, 1765, 790],
+        }
     else:
         zonas = _detectar_zonas_estudio_ia(room_pil)
 
     wy1, wx1, wy2, wx2 = zonas["ventana"]
-    wy1, wx1 = max(20, wy1), max(20, wx1)
-    wy2, wx2 = min(900, wy2), min(W - 20, wx2)
+    wy1, wx1 = max(0, wy1), max(100, wx1)
+    wy2, wx2 = min(900, wy2), min(W, wx2)
     if (wx2 - wx1) < 220 or (wy2 - wy1) < 220:
-        wy1, wx1, wy2, wx2 = 84, 484, 555, 994
+        wy1, wx1, wy2, wx2 = 30, 500, 560, 1070
 
     arr_room = np.array(room_pil).astype(np.float32)
 
+    # Integración óptica real: solo sustituye los cristales luminosos del cielo (los barrotes de madera reales quedan DELANTE)
     if torre_pil is not None:
         ww, wh = wx2 - wx1, wy2 - wy1
         t_res = torre_pil.convert("RGB")
@@ -1381,30 +1730,37 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None) ->
             nw = int(nh * ratio_t)
         t_fit = t_res.resize((nw, nh), Image.Resampling.LANCZOS)
         left = max(0, (nw - ww) // 2)
-        top = max(0, int((nh - wh) * 0.18))
+        top = max(0, int((nh - wh) * 0.16))
         t_crop = t_fit.crop((left, top, left + ww, top + wh))
 
-        arr_t = cv2.GaussianBlur(np.array(t_crop), (7, 7), 0).astype(np.float32)
-        arr_t = np.clip(arr_t * np.array([1.07, 0.95, 0.79], dtype=np.float32) + np.array([18, 10, 4]), 0, 255)
+        arr_t = cv2.GaussianBlur(np.array(t_crop), (5, 5), 0).astype(np.float32)
+        arr_t = np.clip(arr_t * np.array([1.07, 0.95, 0.79], dtype=np.float32) + np.array([16, 10, 4]), 0, 255)
 
-        pad = max(8, min(18, min(ww, wh) // 10))
-        mask_w = np.zeros((wh, ww), dtype=np.float32)
-        cv2.rectangle(mask_w, (pad, pad), (ww - pad, wh - pad), 1.0, -1)
-        mask_w = cv2.GaussianBlur(mask_w, (29, 29), 0)[:, :, None]
+        roi_u8 = np.clip(arr_room[wy1:wy2, wx1:wx2], 0, 255).astype(np.uint8)
+        gray_win = cv2.cvtColor(roi_u8, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        # Detectar solo zonas claras de cielo/cristal; los marcos/barrotes oscuros se mantienen intactos
+        sky_mask = np.clip((gray_win - 95.0) / 60.0, 0.0, 1.0)
+
+        pad = max(10, min(20, min(ww, wh) // 10))
+        edge_mask = np.zeros((wh, ww), dtype=np.float32)
+        cv2.rectangle(edge_mask, (pad, pad), (ww - pad, wh - pad), 1.0, -1)
+        edge_mask = cv2.GaussianBlur(edge_mask, (27, 27), 0)
+
+        final_mask = cv2.GaussianBlur(sky_mask * edge_mask, (7, 7), 0)[:, :, None]
+        if float(np.mean(final_mask)) < 0.08:
+            final_mask = edge_mask[:, :, None]
 
         roi = arr_room[wy1:wy2, wx1:wx2]
-        arr_room[wy1:wy2, wx1:wx2] = roi * (1.0 - mask_w) + arr_t * mask_w
+        arr_room[wy1:wy2, wx1:wx2] = roi * (1.0 - final_mask) + arr_t * final_mask
 
     room_u8 = np.ascontiguousarray(np.clip(arr_room, 0, 255).astype(np.uint8))
-    if torre_pil is not None:
-        cv2.rectangle(room_u8, (wx1 + 4, wy1 + 4), (wx2 - 4, wy2 - 4), (36, 23, 16), 10)
-
     depth = estimar_profundidad_25d(room_u8)
     ry1, rx1, ry2, rx2 = zonas["rodillo"]
-    return room_u8, depth, (rx1, ry1, rx2, ry2)
+    ty1, tx1, ty2, tx2 = zonas["teclado"]
+    return room_u8, depth, (rx1, ry1, rx2, ry2), (ty1, tx1, ty2, tx2)
 
 
-def crear_mascara_papiro_envejecido(w: int = 960, h: int = 1090) -> tuple[np.ndarray, np.ndarray]:
+def crear_mascara_papiro_envejecido(w: int = 900, h: int = 920) -> tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(1924)
     base = np.full((h, w, 3), (237, 225, 200), dtype=np.float32)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
@@ -1419,14 +1775,14 @@ def crear_mascara_papiro_envejecido(w: int = 960, h: int = 1090) -> tuple[np.nda
     mask = np.zeros((h, w), dtype=np.uint8)
     pts = []
     step = 18
-    for x in range(26, w - 26, step):
-        pts.append([x, int(18 + 7 * math.sin(x * 0.045) + rng.integers(-4, 5))])
-    for y in range(22, h - 22, step):
-        pts.append([int(w - 22 + 7 * math.cos(y * 0.04) + rng.integers(-4, 5)), y])
-    for x in range(w - 26, 26, -step):
-        pts.append([x, int(h - 20 + 7 * math.sin(x * 0.05 + 1.2) + rng.integers(-4, 5))])
-    for y in range(h - 22, 22, -step):
-        pts.append([int(22 + 7 * math.cos(y * 0.045 + 0.7) + rng.integers(-4, 5)), y])
+    for x in range(24, w - 24, step):
+        pts.append([x, int(16 + 6 * math.sin(x * 0.045) + rng.integers(-4, 5))])
+    for y in range(20, h - 20, step):
+        pts.append([int(w - 20 + 6 * math.cos(y * 0.04) + rng.integers(-4, 5)), y])
+    for x in range(w - 24, 24, -step):
+        pts.append([x, int(h - 18 + 6 * math.sin(x * 0.05 + 1.2) + rng.integers(-4, 5))])
+    for y in range(h - 20, 20, -step):
+        pts.append([int(20 + 6 * math.cos(y * 0.045 + 0.7) + rng.integers(-4, 5)), y])
 
     cv2.fillPoly(mask, [np.array(pts, dtype=np.int32)], 255)
     cv2.polylines(papiro_rgb, [np.array(pts, dtype=np.int32)], True, (125, 88, 56), 3)
@@ -1453,7 +1809,7 @@ def generar_sonido_y_pulsos_maquina(path_wav: str, dur_total: float) -> list:
                 noise = rng.normal(0, 0.34, click_len).astype(np.float32)
                 tone = 0.28 * np.sin(2 * np.pi * rng.uniform(850, 1450) * np.linspace(0, 0.020, click_len, dtype=np.float32))
                 audio[idx:idx + click_len] += (noise + tone) * env
-            key_idx = int(rng.integers(0, 26))
+            key_idx = int(rng.integers(0, 30))
             carro = min(1.0, carro + 0.055)
             pulsos.append((t, key_idx, carro, False))
             t += float(rng.uniform(0.085, 0.160))
@@ -1478,6 +1834,10 @@ def generar_sonido_y_pulsos_maquina(path_wav: str, dur_total: float) -> list:
 
 
 def animar_papel_maquina_realista(canvas: np.ndarray, t_sec: float, pulsos: list, texto_muestra: str, rodillo_box: tuple[int, int, int, int]):
+    """
+    Muestra el papel saliendo del rodillo SIEMPRE por debajo del papiro (y > 1105),
+    con varias líneas nítidas mecanografiándose al ritmo del tecleo.
+    """
     teclas = 0
     carro_norm = 0.0
     vib_y = 0
@@ -1493,11 +1853,11 @@ def animar_papel_maquina_realista(canvas: np.ndarray, t_sec: float, pulsos: list
 
     rx1, ry1, rx2, ry2 = rodillo_box
     cx_base = (rx1 + rx2) // 2
-    pw = int(np.clip((rx2 - rx1) * 0.76, 220, 360))
-    cx = int(np.clip(cx_base + (0.45 - carro_norm) * 24, pw // 2 + 30, 1080 - pw // 2 - 30))
+    pw = int(np.clip((rx2 - rx1) * 0.80, 240, 380))
+    cx = int(np.clip(cx_base + (0.45 - carro_norm) * 26, pw // 2 + 30, 1080 - pw // 2 - 30))
 
-    py_bot = int(np.clip(ry1 + 12 + vib_y, 1290, 1520))
-    py_top = max(1240, py_bot - 102)
+    py_bot = int(np.clip(ry1 + 14 + vib_y, 1260, 1490))
+    py_top = max(1110, py_bot - 145)
     x1, x2 = cx - pw // 2, cx + pw // 2
 
     sy1, sy2 = max(0, py_top + 6), min(1920, py_bot + 6)
@@ -1509,9 +1869,9 @@ def animar_papel_maquina_realista(canvas: np.ndarray, t_sec: float, pulsos: list
     dc = ImageDraw.Draw(pil_c)
     dc.rectangle([(x1, py_top), (x2, py_bot)], fill="#EAE0C8", outline="#8C785E", width=2)
 
-    chars_por_linea = max(18, (pw - 28) // 10)
+    chars_por_linea = max(20, (pw - 28) // 10)
     vis = texto_muestra[:max(1, teclas)]
-    lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-3:]
+    lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-5:]
     f_mini = cargar_fuente(FONT_MONO, 16)
     for idx_l, lin in enumerate(lineas):
         dc.text((x1 + 14, py_top + 12 + idx_l * 23), lin, fill="#2A1D19", font=f_mini)
@@ -1546,10 +1906,12 @@ def construir_reel_cronica_huerta(
     refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
     sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto, refs)
 
-    room_rgb, room_depth, rodillo_box = construir_habitacion_realista_con_catedral(torre_pil)
+    room_rgb, room_depth, rodillo_box, teclado_box = construir_habitacion_realista_con_catedral(torre_pil)
     escena_room_25d = Escena25D(room_rgb, room_depth, 1080, 1920)
+    mano_izq, mano_der = obtener_sprites_manos_realistas()
 
-    papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(960, 1090)
+    # Papiro 900x920 en x=90, y=160 -> termina en y=1080, dejando libre el papel y la máquina abajo
+    papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(900, 920)
 
     dibujos_data = []
     ref_idx = 0
@@ -1562,37 +1924,37 @@ def construir_reel_cronica_huerta(
         if usa_ref and refs:
             ref_actual = refs[ref_idx % len(refs)]
             ref_idx += 1
-            im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 820, 820)
+            im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 680, 680)
             if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b} ({ref_actual['titulo']})"):
-                im_d = convertir_a_grabado_pergamino(im_cand, (820, 820))
+                im_d = convertir_a_grabado_pergamino(im_cand, (680, 680))
             else:
                 print(f"   -> Grabado directo fiel de foto real Wikimedia: {ref_actual['titulo']}")
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (820, 820))
+                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (680, 680))
         else:
             if p_en:
-                im_cand = generar_imagen_ia_gratis(p_en, 820, 820)
+                im_cand = generar_imagen_ia_gratis(p_en, 680, 680)
                 if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b}"):
-                    im_d = convertir_a_grabado_pergamino(im_cand, (820, 820))
+                    im_d = convertir_a_grabado_pergamino(im_cand, (680, 680))
             if im_d is None and refs:
                 ref_actual = refs[ref_idx % len(refs)]
                 ref_idx += 1
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (820, 820))
+                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (680, 680))
 
         if im_d is None:
             src_fb = lamina_imgs[min(idx_d, len(lamina_imgs) - 1)] if lamina_imgs else orig_img
-            im_d = convertir_a_grabado_pergamino(src_fb, (820, 820)) if src_fb is not None else Image.new("RGB", (820, 820), "#EDE1C8")
+            im_d = convertir_a_grabado_pergamino(src_fb, (680, 680)) if src_fb is not None else Image.new("RGB", (680, 680), "#EDE1C8")
 
-        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 820, 820, base_bg=(237, 225, 200))
+        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 680, 680, base_bg=(237, 225, 200))
         depth_d = estimar_profundidad_25d(rgb_d)
-        escena_d_25d = Escena25D(rgb_d, depth_d, 820, 820)
+        escena_d_25d = Escena25D(rgb_d, depth_d, 680, 680)
         dibujos_data.append((tit_b, rgb_d, cnt_d, escena_d_25d))
 
-    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (840, 620), "#EDE1C8"))
-    doc_np = np.array(doc_src.convert("RGB").resize((840, 600), Image.Resampling.LANCZOS))
-    escena_doc_25d = Escena25D(doc_np, estimar_profundidad_25d(doc_np), 840, 600)
+    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (780, 490), "#EDE1C8"))
+    doc_np = np.array(doc_src.convert("RGB").resize((780, 490), Image.Resampling.LANCZOS))
+    escena_doc_25d = Escena25D(doc_np, estimar_profundidad_25d(doc_np), 780, 490)
 
-    logo_rgb, logo_alpha, logo_cnt = preparar_emblema_pergamino(logo_img, 240)
-    escudo_rgb, escudo_alpha, escudo_cnt = preparar_emblema_pergamino(escudo_img, 240)
+    logo_rgb, logo_alpha, logo_cnt = preparar_emblema_pergamino(logo_img, 200)
+    escudo_rgb, escudo_alpha, escudo_cnt = preparar_emblema_pergamino(escudo_img, 200)
     print(f"   -> Emblemas preparados: escudo_trazos={len(escudo_cnt)} | logo_trazos={len(logo_cnt)}")
 
     path_keys = os.path.join(tmp_dir, "teclas.wav")
@@ -1625,7 +1987,6 @@ def construir_reel_cronica_huerta(
             f"[voz][keys]amix=inputs=2:duration=longest:dropout_transition=0,volume=1.8[aout]"
         )
 
-    # Bitrate objetivo <= 3.1 MB directo (evita recompresión extra) y preset veryfast para CPU rápida
     cmd_ff = [
         "ffmpeg", "-y", *inputs_ff,
         "-filter_complex", f"[0:v]ass='{ass_esc}'[vout];{af}",
@@ -1637,9 +1998,9 @@ def construir_reel_cronica_huerta(
         "-movflags", "+faststart", out_mp4
     ]
 
-    f_type = cargar_fuente(FONT_MONO, 28)
+    f_type = cargar_fuente(FONT_MONO, 25)
     f_hook = cargar_fuente(FONT_SERIF_BOLD, 34)
-    f_pie = cargar_fuente(FONT_SERIF_ITALIC, 22)
+    f_pie = cargar_fuente(FONT_SERIF_ITALIC, 21)
 
     f_hook_end = int(4.2 * fps)
     f_doc_start = max(f_hook_end + 120, total_frames - int(6.5 * fps))
@@ -1647,7 +2008,7 @@ def construir_reel_cronica_huerta(
     frames_por_dib = max(60, (f_doc_start - f_hook_end) // n_dib)
     frames_respiro = int(0.65 * fps)
 
-    def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 60, y: int = 195):
+    def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 90, y: int = 160):
         h_p, w_p = papiro_contenido.shape[:2]
         sx1, sy1 = min(1080, x + 12), min(1920, y + 16)
         sx2, sy2 = min(1080, x + w_p + 18), min(1920, y + h_p + 20)
@@ -1657,7 +2018,7 @@ def construir_reel_cronica_huerta(
         canvas_dst[y:y + h_p, x:x + w_p] = np.clip(blended, 0, 255).astype(np.uint8)
 
     texto_maquina = (f"{cofradia} • {periodico} ({fecha_doc}) • " + texto_locucion).upper()
-    print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): estudio real + Catedral + papiros...")
+    print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): estudio real + Catedral + manos + papiros...")
     proc = subprocess.Popen(cmd_ff, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         for f_idx in range(total_frames):
@@ -1669,19 +2030,20 @@ def construir_reel_cronica_huerta(
             canvas = cv2.convertScaleAbs(canvas, alpha=luz_cirio, beta=0)
 
             animar_papel_maquina_realista(canvas, t_sec, pulsos, texto_maquina, rodillo_box)
+            animar_manos_realistas(canvas, t_sec, pulsos, teclado_box, mano_izq, mano_der)
 
             if f_idx < f_hook_end:
                 p_loc = f_idx / max(1, f_hook_end)
                 pil_c = Image.fromarray(canvas)
                 dc = ImageDraw.Draw(pil_c)
-                dc.rectangle([(70, 990), (1010, 1170)], fill="#EDE1C8", outline="#6E2625", width=4)
+                dc.rectangle([(70, 910), (1010, 1080)], fill="#EDE1C8", outline="#6E2625", width=4)
                 l1 = cofradia[:32].upper()
                 l2 = f"{periodico} • {fecha_doc or 'ARCHIVO HISTÓRICO'}".strip(" •")
                 c1 = max(1, int(len(l1) * min(1.0, p_loc * 1.7)))
                 c2 = max(0, int(len(l2) * max(0.0, (p_loc - 0.35) * 1.8)))
-                dc.text((540, 1052), l1[:c1] + ("_" if c1 < len(l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
+                dc.text((540, 968), l1[:c1] + ("_" if c1 < len(l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
                 if c2 > 0:
-                    dc.text((540, 1122), l2[:c2], fill="#3B322E", font=f_type, anchor="mm")
+                    dc.text((540, 1036), l2[:c2], fill="#3B322E", font=f_type, anchor="mm")
                 canvas = np.array(pil_c)
 
             elif f_idx < f_doc_start:
@@ -1695,15 +2057,15 @@ def construir_reel_cronica_huerta(
                     pap = papiro_base_rgb.copy()
 
                     if p_loc < 0.72:
-                        dib = pap[140:960, 70:890].copy()
+                        dib = pap[128:808, 110:790].copy()
                         p_stroke = min(1.0, p_loc / 0.48)
                         n_draw = max(1, int(len(cnt_d) * p_stroke))
                         cv2.drawContours(dib, cnt_d[:n_draw], -1, (58, 26, 24), 2)
 
                         if p_stroke < 0.98 and n_draw > 0 and len(cnt_d[n_draw - 1]) > 0:
                             pt = cnt_d[n_draw - 1][-1][0]
-                            px, py = int(np.clip(pt[0], 12, 806)), int(np.clip(pt[1], 12, 806))
-                            cv2.circle(dib, (px, py), 9, (150, 75, 65), -1)
+                            px, py = int(np.clip(pt[0], 10, 668)), int(np.clip(pt[1], 10, 668))
+                            cv2.circle(dib, (px, py), 8, (150, 75, 65), -1)
                             cv2.circle(dib, (px, py), 4, (72, 24, 24), -1)
 
                         if p_loc > 0.44:
@@ -1713,28 +2075,28 @@ def construir_reel_cronica_huerta(
                         p_25 = (p_loc - 0.72) / 0.28
                         dib = escena_d_25d.frame(p_25, amp_x=15.0, amp_y=10.0, zoom_extra=0.08)
 
-                    pap[140:960, 70:890] = dib
+                    pap[128:808, 110:790] = dib
                     pil_p = Image.fromarray(pap)
                     dp = ImageDraw.Draw(pil_p)
                     chars = max(1, int(len(tit_b) * min(1.0, p_loc * 2.2)))
                     cur = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
-                    dp.text((480, 78), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
-                    dp.line([(130, 114), (830, 114)], fill="#8C7369", width=2)
-                    dp.text((480, 1020), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
-                    _componer_papiro(canvas, np.array(pil_p), x=60, y=195)
+                    dp.text((450, 68), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
+                    dp.line([(120, 102), (780, 102)], fill="#8C7369", width=2)
+                    dp.text((450, 868), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
+                    _componer_papiro(canvas, np.array(pil_p), x=90, y=160)
 
             else:
                 p_loc = (f_idx - f_doc_start) / max(1, total_frames - f_doc_start - 1)
                 pap = papiro_base_rgb.copy()
 
                 doc_25 = escena_doc_25d.frame(p_loc, amp_x=16.0, amp_y=12.0, zoom_extra=0.12)
-                pap[110:710, 60:900] = doc_25
-                cv2.rectangle(pap, (60, 110), (900, 710), (110, 38, 37), 3)
+                pap[98:588, 60:840] = doc_25
+                cv2.rectangle(pap, (60, 98), (840, 588), (110, 38, 37), 3)
 
                 def _pintar_emblema(em_rgb, em_alpha, em_cnt, bx, by):
                     if em_rgb is None or em_alpha is None:
                         return
-                    zona = pap[by:by + 240, bx:bx + 240].copy()
+                    zona = pap[by:by + 200, bx:bx + 200].copy()
 
                     if em_cnt:
                         p_tr = min(1.0, p_loc / 0.50)
@@ -1742,8 +2104,8 @@ def construir_reel_cronica_huerta(
                         cv2.drawContours(zona, em_cnt[:nd], -1, (64, 28, 26), 2)
                         if p_tr < 0.96 and len(em_cnt[nd - 1]) > 0:
                             pt = em_cnt[nd - 1][-1][0]
-                            px, py = int(np.clip(pt[0], 6, 232)), int(np.clip(pt[1], 6, 232))
-                            cv2.circle(zona, (px, py), 6, (145, 70, 62), -1)
+                            px, py = int(np.clip(pt[0], 6, 192)), int(np.clip(pt[1], 6, 192))
+                            cv2.circle(zona, (px, py), 5, (145, 70, 62), -1)
                             cv2.circle(zona, (px, py), 3, (72, 24, 24), -1)
 
                     inicio_fill = 0.28 if em_cnt else 0.0
@@ -1752,17 +2114,17 @@ def construir_reel_cronica_huerta(
                         mezcla = zona.astype(np.float32) * (1.0 - em_alpha * af_e) + em_rgb.astype(np.float32) * (em_alpha * af_e)
                         zona = np.clip(mezcla, 0, 255).astype(np.uint8)
 
-                    pap[by:by + 240, bx:bx + 240] = zona
+                    pap[by:by + 200, bx:bx + 200] = zona
 
-                _pintar_emblema(escudo_rgb, escudo_alpha, escudo_cnt, 110, 755)
-                _pintar_emblema(logo_rgb, logo_alpha, logo_cnt, 610, 755)
+                _pintar_emblema(escudo_rgb, escudo_alpha, escudo_cnt, 135, 625)
+                _pintar_emblema(logo_rgb, logo_alpha, logo_cnt, 565, 625)
 
                 pil_p = Image.fromarray(pap)
                 dp = ImageDraw.Draw(pil_p)
-                dp.rectangle([(60, 42), (900, 98)], fill="#6E2625")
-                dp.text((480, 70), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
-                dp.text((480, 1028), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
-                _componer_papiro(canvas, np.array(pil_p), x=60, y=195)
+                dp.rectangle([(60, 32), (840, 84)], fill="#6E2625")
+                dp.text((450, 58), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
+                dp.text((450, 870), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
+                _componer_papiro(canvas, np.array(pil_p), x=90, y=160)
 
             proc.stdin.write(canvas.tobytes())
 
@@ -1875,7 +2237,7 @@ def procesar_trabajo(fila: int, row: list):
                 b = descargar_drive_por_id(fid)
                 if b:
                     lamina_imgs.append(bytes_a_imagen_pil(b))
-            print("   -> Renderizando Crónica en Papiro + Estudio Fotorrealista + Catedral Real de Murcia...")
+            print("   -> Renderizando Crónica en Papiro + Estudio Fotorrealista + Manos + Catedral...")
             construir_reel_cronica_huerta(
                 tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
                 cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
