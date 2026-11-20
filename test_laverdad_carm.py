@@ -1,38 +1,35 @@
-from camoufox.sync_api import Camoufox
+import re
+from curl_cffi import requests as cffi_requests
 
 def main():
-    with Camoufox(headless=True) as browser:
-        context = browser.new_context()
-        page = context.new_page()
+    s = cffi_requests.Session(impersonate="chrome")
 
-        r_js = context.request.get("https://archivogeneral.carm.es/js/script.js?id=22222")
-        txt_js = r_js.body().decode("latin-1", errors="replace")
-        idx = txt_js.find("function buscar_2019()")
-        print("FIN DE buscar_2019():\n", txt_js[idx + 3650:idx + 4600])
+    print("=== 1. TEST DIRECTO LA VERDAD (curl_cffi) ===")
+    r1 = s.get("https://hemeroteca.laverdad.es/buscador?query=Salzillo&edition=MUR&page=1", timeout=15)
+    print("Buscador LV HTTP:", r1.status_code, "| bytes:", len(r1.text))
+    urls_mur = re.findall(r'href=["\'](/\d{2}/\d{2}/\d{4}/\d+/[^"\']+subedition=MUR)["\']', r1.text)
+    print("Páginas MUR encontradas:", urls_mur[:3])
+    if urls_mur:
+        u_pg = "https://hemeroteca.laverdad.es" + urls_mur[0]
+        r_pg = s.get(u_pg, timeout=15)
+        m_pdf = re.search(r'href=["\'](https://hemeroteca\.laverdad\.es/files/download/[^"\']+\.pdf)["\']', r_pg.text)
+        print("Página LV HTTP:", r_pg.status_code, "| PDF:", m_pdf.group(1) if m_pdf else "NO ENCONTRADO")
+        if m_pdf:
+            r_pdf = s.get(m_pdf.group(1), headers={"Referer": u_pg}, timeout=20)
+            print("Descarga PDF:", r_pdf.status_code, "| bytes:", len(r_pdf.content), "| header:", r_pdf.content[:10])
 
-        page.goto("https://archivogeneral.carm.es/archivoGeneral/arg.inicio", wait_until="domcontentloaded", timeout=25000)
-        page.wait_for_timeout(3000)
-        page.locator("#filtro_radio2").check()
-        page.locator("#textfield").fill("Salzillo")
-
-        try:
-            with context.expect_page(timeout=12000) as new_page_info:
-                page.locator("button:has-text('BUSCAR')").first.click()
-            p_res = new_page_info.value
-            p_res.wait_for_load_state("domcontentloaded", timeout=20000)
-            p_res.wait_for_timeout(4000)
-            print("URL POPUP RESULTADOS:", p_res.url)
-            print("TEXTO RESULTADOS:", p_res.inner_text("body").replace("\n", " ")[:1200])
-            enlaces = p_res.evaluate("""() => {
-                return Array.from(document.querySelectorAll('a[href], img[src]'))
-                    .map(el => ({ tag: el.tagName, t: (el.innerText || el.alt || '').trim().slice(0, 60), h: el.getAttribute('href') || el.getAttribute('src') || '' }))
-                    .filter(x => x.h.includes('arg.') || x.h.includes('imagenes') || x.h.includes('pdf') || x.h.includes('ver'))
-                    .slice(0, 25);
-            }""")
-            for e in enlaces:
-                print("  ", e)
-        except Exception as e:
-            print("Sin popup al pulsar BUSCAR:", e)
+    print("\n=== 2. TEST DIRECTO CARM (curl_cffi) ===")
+    r2 = s.get(
+        "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo",
+        params={"campo_busqueda": "Salzillo", "filtro_radio": "con_imagenes", "idses": "0", "pagina": "1", "num_docs_pagina": "10"},
+        timeout=15,
+    )
+    print("Buscador CARM HTTP:", r2.status_code, "| bytes:", len(r2.text))
+    imgs = re.findall(r'https://archivoconsulta\.carm\.es/[^"\'\s<>]+\.jpg', r2.text, re.I)
+    print("Imágenes encontradas CARM:", len(imgs), imgs[:3])
+    if imgs:
+        r_img = s.get(imgs[0], timeout=15)
+        print("Descarga JPG CARM:", r_img.status_code, "| bytes:", len(r_img.content), "| header:", r_img.content[:8])
 
 if __name__ == "__main__":
     main()
