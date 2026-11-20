@@ -17,11 +17,18 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Instalar FFmpeg, fuentes serif y herramientas IA/vídeo gratuitas
+      - name: Instalar FFmpeg y fuentes (con timeout seguro)
+        timeout-minutes: 3
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-liberation fonts-dejavu-core
-          pip install --no-cache-dir -U "google-genai>=2.25.0" pillow edge-tts pypdfium2 faster-whisper opencv-python-headless numpy onnxruntime requests curl_cffi google-auth google-api-python-client
+          if ! command -v ffmpeg >/dev/null 2>&1 || [ ! -f /usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf ]; then
+            sudo DEBIAN_FRONTEND=noninteractive timeout 60 apt-get -o Acquire::http::Timeout=15 -o Acquire::Retries=2 update -qq || true
+            sudo DEBIAN_FRONTEND=noninteractive timeout 90 apt-get -o Acquire::http::Timeout=15 -o Acquire::Retries=2 install -y -qq --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core || true
+          fi
+
+      - name: Instalar dependencias Python
+        timeout-minutes: 4
+        run: |
+          pip install --prefer-binary -q "google-genai>=2.25.0" pillow edge-tts pypdfium2 faster-whisper opencv-python-headless numpy onnxruntime requests curl_cffi google-auth google-api-python-client
 
       - name: Generar Reels pendientes en Cola_Reels
         env:
