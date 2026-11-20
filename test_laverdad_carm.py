@@ -3,7 +3,13 @@ from camoufox.sync_api import Camoufox
 def test_laverdad_pagina(page):
     print("\n================ 1. LA VERDAD - PÁGINA REAL Y PAGINACIÓN ================")
     apis = []
-    page.on("response", lambda r: apis.append((r.status, r.headers.get("content-type", ""), r.url)) if ("pdf" in r.url.lower() or "pdf" in (r.headers.get("content-type", "").lower()) or "hemeroteca.laverdad" in r.url) and not any(r.url.endswith(e) for e in (".js", ".css", ".woff2")) else None)
+    page.on(
+        "response",
+        lambda r: apis.append((r.status, r.headers.get("content-type", ""), r.url))
+        if ("pdf" in r.url.lower() or "pdf" in r.headers.get("content-type", "").lower() or "hemeroteca.laverdad" in r.url)
+        and not any(r.url.endswith(e) for e in (".js", ".css", ".woff2"))
+        else None,
+    )
 
     page.goto("https://hemeroteca.laverdad.es/buscador?query=Salzillo&edition=MUR", wait_until="domcontentloaded", timeout=25000)
     page.wait_for_timeout(4000)
@@ -15,14 +21,13 @@ def test_laverdad_pagina(page):
     except Exception:
         pass
 
-    # Ver enlaces de paginación y enlaces reales de páginas de Murcia
-    datos_busq = page.evaluate("""() => {
+    datos_busq = page.evaluate(r"""() => {
         const paginas = [];
         const paginacion = [];
         document.querySelectorAll('a[href]').forEach(a => {
             const h = a.getAttribute('href') || '';
             const t = a.innerText.trim().slice(0, 60);
-            if (/^\\/?\\d{2}\\/\\d{2}\\/\\d{4}\\//.test(h)) {
+            if (/^\/?\d{2}\/\d{2}\/\d{4}\//.test(h)) {
                 paginas.push({ text: t, href: h });
             } else if (h.includes('buscador') || h.includes('page=') || h.includes('pagina=') || (a.className || '').includes('pag')) {
                 paginacion.push({ text: t, href: h, cls: (a.className || '').toString() });
@@ -72,7 +77,6 @@ def test_carm_js(page):
     print("form_action:", info_js["form_action"], "| ses:", info_js["ses_val"])
     print("Código de buscar_2019():\n", info_js["buscar_2019"])
 
-    # Probar ejecutar búsqueda y capturar errores de consola/alert
     dialogs = []
     page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
     page.locator("#filtro_radio2").check()
