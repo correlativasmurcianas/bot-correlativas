@@ -32,6 +32,11 @@ except Exception:
     ort = None
 
 try:
+    import mediapipe as mp
+except Exception:
+    mp = None
+
+try:
     from faster_whisper import WhisperModel
 except Exception:
     WhisperModel = None
@@ -135,6 +140,8 @@ DAV2_ONNX_URLS = [
     "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx",
     "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx",
 ]
+
+MP_HAND_TASK_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 
 WIKIMEDIA_HEADERS = {
     "User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"
@@ -636,9 +643,9 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
         for metodo in ("requests", "curl_cffi"):
             try:
                 if metodo == "requests":
-                    r = requests.get(url, headers=WIKIMEDIA_HEADERS, timeout=30, allow_redirects=True)
+                    r = requests.get(url, headers=WIKIMEDIA_HEADERS, timeout=25, allow_redirects=True)
                 else:
-                    r = cffi_requests.get(url, headers=WIKIMEDIA_HEADERS, impersonate="chrome", timeout=30)
+                    r = cffi_requests.get(url, headers=WIKIMEDIA_HEADERS, impersonate="chrome", timeout=25)
                 if r.status_code == 200 and len(r.content) > 50_000:
                     with open(dest, "wb") as f:
                         f.write(r.content)
@@ -653,7 +660,7 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
 
 def _llamar_ia_guion(prompt: str) -> str:
     for k in GEMINI_KEYS:
-        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000))
+        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=18_000))
         for mod in MODELOS_GEMINI:
             try:
                 resp = client.models.generate_content(model=mod, contents=prompt)
@@ -669,7 +676,7 @@ def _llamar_ia_guion(prompt: str) -> str:
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
                 json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.3, "max_tokens": 1100},
-                timeout=20,
+                timeout=18,
             )
             if r.status_code == 200:
                 txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
@@ -758,102 +765,71 @@ def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str) -> str:
 
 
 def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> tuple[bool, str]:
-    estilo_doc = (
-        "Mature adult male Spanish documentary narrator from Spain (authentic European Castilian "
-        "accent, never Latin American). Deep warm baritone voice, natural breathing, solemn, "
-        "authoritative yet engaging historical storytelling, clear diction and unhurried cadence."
-    )
-    for k in GEMINI_KEYS:
-        client = genai.Client(api_key=k, http_options={"api_version": "v1beta", "timeout": 60_000})
-        for mod in MODELOS_GEMINI_TTS:
-            try:
-                inter = client.interactions.create(
-                    model=mod,
-                    input=[{
-                        "type": "user_input",
-                        "content": [{
-                            "type": "text",
-                            "text": texto,
-                            "annotations": [{"type": "speech_metadata", "style": estilo_doc}],
-                        }],
-                    }],
-                    response_format={"type": "audio"},
-                    generation_config={"speech_config": [{"voice": "Charon"}]},
-                )
-                out_aud = getattr(inter, "output_audio", None)
-                raw_data = getattr(out_aud, "data", None) if out_aud is not None else None
-                if raw_data:
-                    audio_bytes = base64.b64decode(raw_data) if isinstance(raw_data, str) else bytes(raw_data)
-                    if len(audio_bytes) > 8000:
-                        pw = _guardar_bytes_audio_a_mp3(audio_bytes, path_mp3)
-                        print(f"   -> Locución humana realista generada con {mod} (Interactions/Charon es-ES)")
-                        return True, pw
-            except Exception as e1:
-                if "429" in str(e1) or "RESOURCE_EXHAUSTED" in str(e1):
-                    break
+    """Llamada REST directa con timeout estricto de socket (16s) y tope global de 26s para evitar cuelgues."""
+    if not GEMINI_KEYS:
+        return False, ""
 
+    t_inicio = time.monotonic()
+    prompt_tts = (
+        "Narrador documental español de España (acento castellano europeo, barítono adulto, solemne, claro y pausado). "
+        "Lee literalmente el siguiente texto sin añadir ni omitir palabras:\n\n" + texto
+    )
+
+    for idx_k, k in enumerate(GEMINI_KEYS):
+        if (time.monotonic() - t_inicio) > 26.0:
+            print("   [Aviso Gemini TTS] Tope de 26s alcanzado; cambiando rápido a respaldo Edge-TTS.")
+            break
+        for mod in MODELOS_GEMINI_TTS:
+            if (time.monotonic() - t_inicio) > 26.0:
+                break
+            print(f"   -> Solicitando locución TTS ({mod}, clave #{idx_k + 1})...")
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent"
+            payload = {
+                "contents": [{"role": "user", "parts": [{"text": prompt_tts}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {
+                            "prebuiltVoiceConfig": {"voiceName": "Charon"}
+                        }
+                    },
+                },
+            }
             try:
-                try:
-                    sc = types.SpeechConfig(
-                        voice_config=types.VoiceConfig(
-                            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")
-                        ),
-                        language_code="es-ES",
-                    )
-                except Exception:
-                    sc = types.SpeechConfig(
-                        voice_config=types.VoiceConfig(
-                            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")
-                        )
-                    )
-                resp = client.models.generate_content(
-                    model=mod,
-                    contents=[{
-                        "role": "user",
-                        "parts": [{"text": texto, "speech_metadata": {"style": estilo_doc}}],
-                    }],
-                    config=types.GenerateContentConfig(response_modalities=["AUDIO"], speech_config=sc),
+                r = requests.post(
+                    url,
+                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=(5, 16),
                 )
-                for cand in (getattr(resp, "candidates", None) or []):
-                    for part in (getattr(getattr(cand, "content", None), "parts", None) or []):
-                        inl = getattr(part, "inline_data", None)
-                        if inl and getattr(inl, "data", None):
-                            pw = _guardar_bytes_audio_a_mp3(bytes(inl.data), path_mp3)
-                            print(f"   -> Locución humana realista generada con {mod} (GenerateContent/Charon es-ES)")
-                            return True, pw
-            except Exception:
-                try:
-                    resp2 = client.models.generate_content(
-                        model=mod,
-                        contents=texto,
-                        config=types.GenerateContentConfig(
-                            response_modalities=["AUDIO"],
-                            speech_config=types.SpeechConfig(
-                                voice_config=types.VoiceConfig(
-                                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")
-                                )
-                            ),
-                        ),
-                    )
-                    for cand in (getattr(resp2, "candidates", None) or []):
-                        for part in (getattr(getattr(cand, "content", None), "parts", None) or []):
-                            inl = getattr(part, "inline_data", None)
-                            if inl and getattr(inl, "data", None):
-                                pw = _guardar_bytes_audio_a_mp3(bytes(inl.data), path_mp3)
-                                print(f"   -> Locución humana realista generada con {mod} (Charon)")
-                                return True, pw
-                except Exception as e3:
-                    print(f"   [Aviso Gemini TTS {mod}] {str(e3)[:140]}")
-                    if "429" in str(e3) or "RESOURCE_EXHAUSTED" in str(e3):
+                if r.status_code == 200:
+                    data_j = r.json()
+                    for cand in (data_j.get("candidates") or []):
+                        for part in ((cand.get("content") or {}).get("parts") or []):
+                            b64_aud = ((part.get("inlineData") or {}).get("data") or "").strip()
+                            if b64_aud:
+                                audio_bytes = base64.b64decode(b64_aud)
+                                if len(audio_bytes) > 8000:
+                                    pw = _guardar_bytes_audio_a_mp3(audio_bytes, path_mp3)
+                                    print(f"   -> Locución humana generada con {mod} en {time.monotonic() - t_inicio:.1f}s")
+                                    return True, pw
+                    print(f"   [Aviso Gemini TTS {mod}] Respuesta sin audio inline.")
+                else:
+                    print(f"   [Aviso Gemini TTS {mod} HTTP {r.status_code}] {r.text[:140]}")
+                    if r.status_code in (400, 403, 429):
                         break
+            except Exception as e:
+                print(f"   [Aviso Gemini TTS {mod}] {str(e)[:120]}")
     return False, ""
 
 
 def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list:
     if WhisperModel is None or not os.path.exists(path_audio):
         return []
-    for m_name in ("small", "base"):
+    for m_name in ("base", "tiny"):
         try:
+            t0 = time.monotonic()
+            print(f"   -> Alineando subtítulos con Whisper ({m_name})...")
             model = WhisperModel(m_name, device="cpu", compute_type="int8")
             segments, _ = model.transcribe(
                 path_audio,
@@ -872,7 +848,7 @@ def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list:
                         en = max(st + 0.06, min(float(w.end), st + max(0.30, len(wt) * 0.12)))
                         eventos.append((st, en, wt))
             if len(eventos) >= 4:
-                print(f"   -> Timestamps Whisper ({m_name}): {len(eventos)} palabras ({eventos[0][0]:.2f}s..{eventos[-1][1]:.2f}s)")
+                print(f"   -> Timestamps Whisper ({m_name}) listos en {time.monotonic() - t0:.1f}s: {len(eventos)} palabras")
                 return eventos
         except Exception as e:
             print(f"   [Aviso alineación Whisper {m_name}] {e}")
@@ -1000,7 +976,7 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str 
             except Exception:
                 pass
     else:
-        print("   -> Respaldo TTS: usando Edge-TTS AlvaroNeural (tono adulto pausado)...")
+        print("   -> Respaldo TTS: usando Edge-TTS AlvaroNeural (rápido y con marcas exactas)...")
         eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
 
     duracion = obtener_duracion_audio(path_mp3)
@@ -1322,7 +1298,7 @@ def construir_reel_periodico(
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
     # ==============================================================================
-# 4º MODO: CRÓNICA EN PAPIRO + ESTUDIO FIJO CACHEADO POR ÉPOCA + MANOS 3D
+# 4º MODO: CRÓNICA EN PAPIRO + ESTUDIO FIJO CACHEADO + MEDIAPIPE 21-PUNTOS 3D
 # ==============================================================================
 _DAV2_SESSION = None
 
@@ -2394,7 +2370,7 @@ def _decodificar_frames_video(vid_path: str, cw: int, ch: int, crop_ref: np.ndar
 
 
 def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y_corte: int = 1140) -> tuple[list | None, str]:
-    """Intenta generar bucle Wan 2.2 si hay cuota ZeroGPU; si no, retorna rápido al respaldo articulado local."""
+    """Intenta Wan 2.2 si hay cuota ZeroGPU; si no, retorna en segundos al motor MediaPipe/OpenCV 3D."""
     if GradioClient is None or gradio_handle_file is None:
         return None, ""
 
@@ -2467,7 +2443,7 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                         kwargs[pname] = p.get("parameter_default")
 
                 job = client.submit(api_name=chosen_ep, **kwargs)
-                res = job.result(timeout=210)
+                res = job.result(timeout=180)
                 vid_path = _extraer_video_de_respuesta_gradio(res, tmp_dir)
                 if not vid_path:
                     continue
@@ -2478,15 +2454,64 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                     return loop_frames, vid_path
             except Exception as e:
                 msg_e = str(e)
-                print(f"   [Aviso Wan 2.2 {space_id}] {msg_e[:160]}")
+                print(f"   [Aviso Wan 2.2 {space_id}] {msg_e[:150]}")
                 if "ZeroGPU quota" in msg_e or "exceeded your free" in msg_e:
                     cuota_agotada = True
                     break
         if cuota_agotada:
             continue
 
-    print("   -> Usando animación 3D articulada local integrada (sin dependencia de GPU externa).")
     return None, ""
+
+
+def _detectar_mediapipe_manos(room_u8: np.ndarray, y_ini: int = 960) -> list:
+    """Detecta los 21 puntos óseos reales de cada mano usando MediaPipe (Tasks >=0.10.30 o Solutions <=0.10.21)."""
+    if mp is None:
+        return []
+    crop = np.ascontiguousarray(room_u8[y_ini:1920, 0:1080])
+    ch, cw = crop.shape[:2]
+    detectadas = []
+
+    try:
+        if hasattr(mp, "tasks") and hasattr(mp.tasks, "vision") and hasattr(mp.tasks.vision, "HandLandmarker"):
+            task_path = os.path.join(tempfile.gettempdir(), "hand_landmarker.task")
+            if not os.path.exists(task_path) or os.path.getsize(task_path) < 100_000:
+                print("   -> Descargando modelo MediaPipe HandLandmarker (7.5 MB)...")
+                r = requests.get(MP_HAND_TASK_URL, timeout=25)
+                if r.status_code == 200 and len(r.content) > 100_000:
+                    with open(task_path, "wb") as ft:
+                        ft.write(r.content)
+            if os.path.exists(task_path) and os.path.getsize(task_path) > 100_000:
+                BaseOptions = mp.tasks.BaseOptions
+                HandLandmarker = mp.tasks.vision.HandLandmarker
+                HandLandmarkerOptions = mp.tasks.vision.HandLandmarkerOptions
+                VisionRunningMode = mp.tasks.vision.RunningMode
+                opts = HandLandmarkerOptions(
+                    base_options=BaseOptions(model_asset_path=task_path),
+                    running_mode=VisionRunningMode.IMAGE,
+                    num_hands=2,
+                    min_hand_detection_confidence=0.25,
+                )
+                with HandLandmarker.create_from_options(opts) as landmarker:
+                    mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=crop)
+                    res = landmarker.detect(mp_img)
+                    for lms in (res.hand_landmarks or []):
+                        pts = [(float(lm.x) * cw, float(lm.y) * ch + y_ini) for lm in lms]
+                        if len(pts) >= 21:
+                            detectadas.append(pts)
+        elif hasattr(mp, "solutions") and hasattr(mp.solutions, "hands"):
+            with mp.solutions.hands.Hands(static_image_mode=True, max_num_hands=2, min_detection_confidence=0.25) as hands:
+                res = hands.process(crop)
+                for h_lms in (res.multi_hand_landmarks or []):
+                    pts = [(float(lm.x) * cw, float(lm.y) * ch + y_ini) for lm in h_lms.landmark]
+                    if len(pts) >= 21:
+                        detectadas.append(pts)
+    except Exception as e:
+        print(f"   [Aviso MediaPipe HandLandmarker] {e}")
+
+    if detectadas:
+        print(f"   -> MediaPipe detectó {len(detectadas)} mano(s) con 21 puntos óseos reales.")
+    return detectadas
 
 
 def detectar_cajas_manos(room_u8: np.ndarray, epoca: dict) -> dict:
@@ -2563,148 +2588,239 @@ def detectar_cajas_manos(room_u8: np.ndarray, epoca: dict) -> dict:
     return default
 
 
-def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: list, manos_boxes: dict, epoca: dict):
+class AnimadorManos3D:
     """
-    Cinemática 100% local (sin APIs externas):
-    - Dedos con anticipación (pre-lift) + pulsación + micro-sombra de contacto 3D.
-    - Deslizamiento suave interpolado de palma/muñeca entre teclas (sin saltos).
-    - Trazo cursivo continuo renglón a renglón + retorno en épocas de pluma.
+    Precalcula los campos óseos reales de cada dedo (vía MediaPipe 21-puntos o cajas Vision)
+    UNA SOLA VEZ antes del bucle de vídeo, logrando articulación anatómica real en <2ms/frame.
     """
-    ultimo_t = -1.0
-    ultimo_key = 0
-    prev_t = -1.0
-    prev_key = 1
-    prox_t = 9999.0
-    prox_key = 0
-    for pt, k_idx, _, _ in pulsos:
-        if pt <= t_sec:
-            if k_idx >= 0:
-                prev_t = ultimo_t
-                prev_key = ultimo_key
-                ultimo_key = k_idx
-            ultimo_t = pt
-        else:
-            if k_idx >= 0:
-                prox_t = pt
-                prox_key = k_idx
-            break
+    def __init__(self, room_u8: np.ndarray, epoca: dict):
+        self.modo = epoca["modo_texto"]
+        self.manos = {}
 
-    def _pulso_env(dt_val: float) -> float:
-        if dt_val < 0.0 or dt_val > 0.21:
-            return 0.0
-        if dt_val < 0.032:
-            return dt_val / 0.032
-        return math.exp(-(dt_val - 0.032) * 19.0)
+        lms_list = _detectar_mediapipe_manos(room_u8, y_ini=960)
+        cajas_vis = detectar_cajas_manos(room_u8, epoca)
 
-    def _prelift_env(dt_to_next: float) -> float:
-        if 0.0 < dt_to_next <= 0.055:
-            return math.sin(math.pi * (1.0 - dt_to_next / 0.055))
-        return 0.0
-
-    golpe_act = _pulso_env(t_sec - ultimo_t)
-    golpe_prev = _pulso_env(t_sec - prev_t) * 0.55
-    pre_next = _prelift_env(prox_t - t_sec)
-
-    # Interpolación suave de la posición de muñeca entre tecla anterior y actual (evita saltos bruscos)
-    glide = min(1.0, max(0.0, (t_sec - ultimo_t) / 0.11)) if ultimo_t >= 0 else 1.0
-    glide_s = glide * glide * (3.0 - 2.0 * glide)
-
-    def _articular_mano_tecleo(box, es_mano_izq: bool):
-        y1, x1, y2, x2 = max(1000, box[0]), max(0, box[1]), min(1920, box[2]), min(1080, box[3])
-        if (y2 - y1) < 70 or (x2 - x1) < 70:
-            return
-        roi = frame_src[y1:y2, x1:x2]
-        h, w = roi.shape[:2]
-        xs = np.arange(w, dtype=np.float32)
-        ys = np.arange(h, dtype=np.float32)
-        gx, gy = np.meshgrid(xs, ys)
-
-        anchor_bot = np.clip((h - gy) / (h * 0.24), 0.0, 1.0)
-        mano_act = ((ultimo_key % 2) == 0) if es_mano_izq else ((ultimo_key % 2) == 1)
-        mano_prev = ((prev_key % 2) == 0) if es_mano_izq else ((prev_key % 2) == 1)
-        mano_next = ((prox_key % 2) == 0) if es_mano_izq else ((prox_key % 2) == 1)
-
-        dedo_act = (ultimo_key // 2) % 4
-        dedo_prev = (prev_key // 2) % 4
-        dedo_next = (prox_key // 2) % 4
-        f_centers = (0.20, 0.40, 0.60, 0.80)
-
-        fase_off = 0.0 if es_mano_izq else 1.15
-        dx_p0 = 7.5 * math.sin(prev_key * 1.45 + fase_off)
-        dx_p1 = 7.5 * math.sin(ultimo_key * 1.45 + fase_off)
-        dx_palma = dx_p0 * (1.0 - glide_s) + dx_p1 * glide_s
-        dy_resp = 1.6 * math.sin(t_sec * 2.5 + fase_off)
-
-        w_palma = np.exp(-((gx - w * 0.5) / (w * 0.42)) ** 2) * np.exp(-((gy - h * 0.55) / (h * 0.36)) ** 2) * anchor_bot
-        dx_field = dx_palma * w_palma
-        dy_field = dy_resp * w_palma
-        shadow_map = np.zeros((h, w), dtype=np.float32)
-
-        for idx_f, fx in enumerate(f_centers):
-            imp = 0.0
-            if mano_act:
-                if idx_f == dedo_act:
-                    imp += golpe_act
-                elif abs(idx_f - dedo_act) == 1:
-                    imp += 0.28 * golpe_act
-            if mano_prev:
-                if idx_f == dedo_prev:
-                    imp += golpe_prev
-                elif abs(idx_f - dedo_prev) == 1:
-                    imp += 0.18 * golpe_prev
-
-            lift = (-3.6 * pre_next) if (mano_next and idx_f == dedo_next) else 0.0
-
-            if imp > 0.02 or abs(lift) > 0.1:
-                wf = np.exp(-((gx - w * fx) / (w * 0.13)) ** 2) * np.exp(-((gy - h * 0.28) / (h * 0.22)) ** 2) * anchor_bot
-                dy_field += (12.0 * imp + lift) * wf
-                dx_field += ((0.5 - fx) * 4.5 * imp) * wf
-                if imp > 0.04:
-                    shadow_map += imp * np.exp(-((gx - w * fx) / (w * 0.09)) ** 2) * np.exp(-((gy - h * 0.22) / (h * 0.08)) ** 2)
-
-        remapped = cv2.remap(roi, gx - dx_field, gy - dy_field, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        if np.max(shadow_map) > 0.03:
-            lum_sh = np.clip(1.0 - 0.17 * shadow_map, 0.81, 1.0)[:, :, None]
-            remapped = np.clip(remapped.astype(np.float32) * lum_sh, 0, 255).astype(np.uint8)
-        frame_src[y1:y2, x1:x2] = remapped
-
-    if epoca["modo_texto"] == "cuaderno":
-        y1, x1, y2, x2 = max(1000, manos_boxes["mano_der"][0]), max(0, manos_boxes["mano_der"][1]), min(1920, manos_boxes["mano_der"][2]), min(1080, manos_boxes["mano_der"][3])
-        if (y2 - y1) >= 70 and (x2 - x1) >= 70:
-            roi = frame_src[y1:y2, x1:x2]
-            h, w = roi.shape[:2]
-            xs = np.arange(w, dtype=np.float32)
-            ys = np.arange(h, dtype=np.float32)
-            gx, gy = np.meshgrid(xs, ys)
-            anchor_bot = np.clip((h - gy) / (h * 0.22), 0.0, 1.0)
-
-            fase_linea = (t_sec % 3.2) / 3.2
-            if fase_linea < 0.84:
-                avance_x = -14.0 + 28.0 * (fase_linea / 0.84)
-                bucle_x = 5.5 * math.sin(t_sec * 10.5) + 2.5 * math.cos(t_sec * 17.0)
-                bucle_y = 4.5 * math.cos(t_sec * 11.2) - 3.0 * golpe_act
+        mp_izq, mp_der = None, None
+        if len(lms_list) >= 2:
+            lms_sorted = sorted(lms_list, key=lambda pts: float(np.mean([p[0] for p in pts])))
+            mp_izq, mp_der = lms_sorted[0], lms_sorted[-1]
+        elif len(lms_list) == 1:
+            cx = float(np.mean([p[0] for p in lms_list[0]]))
+            if cx < 540.0:
+                mp_izq = lms_list[0]
             else:
-                ret = (fase_linea - 0.84) / 0.16
-                avance_x = 14.0 - 28.0 * (0.5 - 0.5 * math.cos(math.pi * ret))
-                bucle_x = 0.0
-                bucle_y = -6.0 * math.sin(math.pi * ret)
+                mp_der = lms_list[0]
 
-            w_punta = np.exp(-((gx - w * 0.36) / (w * 0.34)) ** 2) * np.exp(-((gy - h * 0.36) / (h * 0.32)) ** 2) * anchor_bot
-            w_pluma_top = np.exp(-((gx - w * 0.62) / (w * 0.25)) ** 2) * np.exp(-((gy - h * 0.18) / (h * 0.18)) ** 2) * anchor_bot
-            dx_f = (avance_x + bucle_x) * w_punta + (avance_x * 0.5 + bucle_x * 1.35) * w_pluma_top
-            dy_f = bucle_y * w_punta + (bucle_y * 0.7) * w_pluma_top
-            frame_src[y1:y2, x1:x2] = cv2.remap(roi, gx - dx_f, gy - dy_f, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        self._preparar_mano("izq", mp_izq, cajas_vis["mano_izq"])
+        self._preparar_mano("der", mp_der, cajas_vis["mano_der"])
 
-        ly1, lx1, ly2, lx2 = max(1000, manos_boxes["mano_izq"][0]), max(0, manos_boxes["mano_izq"][1]), min(1920, manos_boxes["mano_izq"][2]), min(1080, manos_boxes["mano_izq"][3])
-        if (ly2 - ly1) >= 60 and (lx2 - lx1) >= 60:
-            roi_l = frame_src[ly1:ly2, lx1:lx2]
-            hl, wl = roi_l.shape[:2]
-            gxl, gyl = np.meshgrid(np.arange(wl, dtype=np.float32), np.arange(hl, dtype=np.float32))
-            pl = np.exp(-((gxl - wl * 0.5) / (wl * 0.38)) ** 2) * np.exp(-((gyl - hl * 0.42) / (hl * 0.34)) ** 2) * np.clip((hl - gyl) / (hl * 0.24), 0.0, 1.0)
-            frame_src[ly1:ly2, lx1:lx2] = cv2.remap(roi_l, gxl - np.float32(1.8 * math.sin(t_sec * 1.4)) * pl, gyl - np.float32(2.2 * math.cos(t_sec * 1.2)) * pl, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    else:
-        _articular_mano_tecleo(manos_boxes["mano_izq"], True)
-        _articular_mano_tecleo(manos_boxes["mano_der"], False)
+    def _preparar_mano(self, nombre: str, pts_21: list | None, box_fallback: list):
+        if pts_21 is not None:
+            xs_p = [p[0] for p in pts_21]
+            ys_p = [p[1] for p in pts_21]
+            x1 = max(0, int(min(xs_p)) - 42)
+            y1 = max(980, int(min(ys_p)) - 48)
+            x2 = min(1080, int(max(xs_p)) + 42)
+            y2 = min(1920, int(max(ys_p)) + 52)
+        else:
+            y1, x1, y2, x2 = max(980, box_fallback[0]), max(0, box_fallback[1]), min(1920, box_fallback[2]), min(1080, box_fallback[3])
+
+        h, w = y2 - y1, x2 - x1
+        if h < 65 or w < 65:
+            return
+
+        gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        anchor_bot = np.clip((h - gy) / (h * 0.24), 0.0, 1.0).astype(np.float32)
+
+        if pts_21 is not None:
+            # Pares reales (nudillo MCP, punta TIP) para Índice(5-8), Corazón(9-12), Anular(13-16), Meñique(17-20)
+            pares_dedos = [(5, 8), (9, 12), (13, 16), (17, 20)]
+            if nombre == "der":
+                pares_dedos = list(reversed(pares_dedos))
+            px = float(np.mean([pts_21[i][0] for i in (0, 5, 9, 13, 17)])) - x1
+            py = float(np.mean([pts_21[i][1] for i in (0, 5, 9, 13, 17)])) - y1
+            pen_x = float((pts_21[4][0] + pts_21[8][0]) * 0.5) - x1
+            pen_y = float((pts_21[4][1] + pts_21[8][1]) * 0.5) - y1
+        else:
+            pares_dedos = None
+            px, py = w * 0.5, h * 0.56
+            pen_x, pen_y = w * 0.36, h * 0.36
+
+        w_palma = (
+            np.exp(-((gx - px) / (w * 0.42)) ** 2)
+            * np.exp(-((gy - py) / (h * 0.36)) ** 2)
+            * anchor_bot
+        ).astype(np.float32)
+
+        dedos_campos = []
+        finger_rad = max(14.0, w * 0.115)
+        for i_f in range(4):
+            if pts_21 is not None:
+                k_idx, t_idx = pares_dedos[i_f]
+                kx, ky = pts_21[k_idx][0] - x1, pts_21[k_idx][1] - y1
+                tx, ty = pts_21[t_idx][0] - x1, pts_21[t_idx][1] - y1
+            else:
+                fx = (0.20, 0.40, 0.60, 0.80)[i_f] * w
+                kx, ky = fx, h * 0.44
+                tx, ty = fx, h * 0.18
+
+            vx, vy = tx - kx, ty - ky
+            l2 = max(16.0, vx * vx + vy * vy)
+            proj = np.clip(((gx - kx) * vx + (gy - ky) * vy) / l2, 0.0, 1.05)
+            dist2 = (gx - (kx + proj * vx)) ** 2 + (gy - (ky + proj * vy)) ** 2
+            wf = (
+                np.exp(-dist2 / (2.0 * finger_rad * finger_rad))
+                * np.clip(proj * 2.0, 0.0, 1.0)
+                * anchor_bot
+            ).astype(np.float32)
+            sh = (
+                np.exp(-((gx - tx) ** 2 + (gy - (ty + 5.0)) ** 2) / (2.0 * (finger_rad * 0.72) ** 2))
+            ).astype(np.float32)
+            length = math.sqrt(l2)
+            ux, uy = vx / max(1.0, length), vy / max(1.0, length)
+            dedos_campos.append((wf, sh, ux, uy))
+
+        w_punta = (
+            np.exp(-((gx - pen_x) / (w * 0.34)) ** 2)
+            * np.exp(-((gy - pen_y) / (h * 0.32)) ** 2)
+            * anchor_bot
+        ).astype(np.float32)
+        w_pluma_top = (
+            np.exp(-((gx - min(w * 0.85, pen_x + w * 0.24)) / (w * 0.25)) ** 2)
+            * np.exp(-((gy - max(h * 0.10, pen_y - h * 0.20)) / (h * 0.18)) ** 2)
+            * anchor_bot
+        ).astype(np.float32)
+
+        self.manos[nombre] = {
+            "box": (y1, x1, y2, x2),
+            "gx": gx,
+            "gy": gy,
+            "w_palma": w_palma,
+            "dedos": dedos_campos,
+            "w_punta": w_punta,
+            "w_pluma_top": w_pluma_top,
+        }
+
+    def aplicar(self, frame_src: np.ndarray, t_sec: float, pulsos: list):
+        ultimo_t = -1.0
+        ultimo_key = 0
+        prev_t = -1.0
+        prev_key = 1
+        prox_t = 9999.0
+        prox_key = 0
+        for pt, k_idx, _, _ in pulsos:
+            if pt <= t_sec:
+                if k_idx >= 0:
+                    prev_t = ultimo_t
+                    prev_key = ultimo_key
+                    ultimo_key = k_idx
+                ultimo_t = pt
+            else:
+                if k_idx >= 0:
+                    prox_t = pt
+                    prox_key = k_idx
+                break
+
+        def _pulso_env(dt_val: float) -> float:
+            if dt_val < 0.0 or dt_val > 0.21:
+                return 0.0
+            if dt_val < 0.032:
+                return dt_val / 0.032
+            return math.exp(-(dt_val - 0.032) * 19.0)
+
+        golpe_act = _pulso_env(t_sec - ultimo_t)
+        golpe_prev = _pulso_env(t_sec - prev_t) * 0.55
+        dt_next = prox_t - t_sec
+        pre_next = math.sin(math.pi * (1.0 - dt_next / 0.055)) if (0.0 < dt_next <= 0.055) else 0.0
+
+        glide = min(1.0, max(0.0, (t_sec - ultimo_t) / 0.11)) if ultimo_t >= 0 else 1.0
+        glide_s = glide * glide * (3.0 - 2.0 * glide)
+
+        if self.modo == "cuaderno":
+            m_der = self.manos.get("der")
+            if m_der is not None:
+                y1, x1, y2, x2 = m_der["box"]
+                fase_linea = (t_sec % 3.2) / 3.2
+                if fase_linea < 0.84:
+                    avance_x = -14.0 + 28.0 * (fase_linea / 0.84)
+                    bucle_x = 5.5 * math.sin(t_sec * 10.5) + 2.5 * math.cos(t_sec * 17.0)
+                    bucle_y = 4.5 * math.cos(t_sec * 11.2) - 3.0 * golpe_act
+                else:
+                    ret = (fase_linea - 0.84) / 0.16
+                    avance_x = 14.0 - 28.0 * (0.5 - 0.5 * math.cos(math.pi * ret))
+                    bucle_x = 0.0
+                    bucle_y = -6.0 * math.sin(math.pi * ret)
+
+                dx_f = np.float32(avance_x + bucle_x) * m_der["w_punta"] + np.float32(avance_x * 0.5 + bucle_x * 1.35) * m_der["w_pluma_top"]
+                dy_f = np.float32(bucle_y) * m_der["w_punta"] + np.float32(bucle_y * 0.7) * m_der["w_pluma_top"]
+                frame_src[y1:y2, x1:x2] = cv2.remap(
+                    frame_src[y1:y2, x1:x2], m_der["gx"] - dx_f, m_der["gy"] - dy_f,
+                    interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+                )
+
+            m_izq = self.manos.get("izq")
+            if m_izq is not None:
+                y1, x1, y2, x2 = m_izq["box"]
+                dx_l = np.float32(1.8 * math.sin(t_sec * 1.4)) * m_izq["w_palma"]
+                dy_l = np.float32(2.2 * math.cos(t_sec * 1.2)) * m_izq["w_palma"]
+                frame_src[y1:y2, x1:x2] = cv2.remap(
+                    frame_src[y1:y2, x1:x2], m_izq["gx"] - dx_l, m_izq["gy"] - dy_l,
+                    interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+                )
+            return
+
+        for nombre in ("izq", "der"):
+            m_data = self.manos.get(nombre)
+            if m_data is None:
+                continue
+            es_izq = (nombre == "izq")
+            y1, x1, y2, x2 = m_data["box"]
+            roi = frame_src[y1:y2, x1:x2]
+
+            mano_act = ((ultimo_key % 2) == 0) if es_izq else ((ultimo_key % 2) == 1)
+            mano_prev = ((prev_key % 2) == 0) if es_izq else ((prev_key % 2) == 1)
+            mano_next = ((prox_key % 2) == 0) if es_izq else ((prox_key % 2) == 1)
+            dedo_act = (ultimo_key // 2) % 4
+            dedo_prev = (prev_key // 2) % 4
+            dedo_next = (prox_key // 2) % 4
+
+            fase_off = 0.0 if es_izq else 1.15
+            dx_palma = (7.5 * math.sin(prev_key * 1.45 + fase_off)) * (1.0 - glide_s) + (7.5 * math.sin(ultimo_key * 1.45 + fase_off)) * glide_s
+            dy_resp = 1.6 * math.sin(t_sec * 2.5 + fase_off)
+
+            dx_field = np.float32(dx_palma) * m_data["w_palma"]
+            dy_field = np.float32(dy_resp) * m_data["w_palma"]
+            shadow_map = None
+
+            for idx_f, (wf, sh, ux, uy) in enumerate(m_data["dedos"]):
+                imp = 0.0
+                if mano_act:
+                    if idx_f == dedo_act:
+                        imp += golpe_act
+                    elif abs(idx_f - dedo_act) == 1:
+                        imp += 0.28 * golpe_act
+                if mano_prev:
+                    if idx_f == dedo_prev:
+                        imp += golpe_prev
+                    elif abs(idx_f - dedo_prev) == 1:
+                        imp += 0.18 * golpe_prev
+                lift = (-3.6 * pre_next) if (mano_next and idx_f == dedo_next) else 0.0
+
+                if imp > 0.02 or abs(lift) > 0.1:
+                    mag = 12.0 * imp + lift
+                    dx_field += np.float32(mag * ux * 0.28) * wf
+                    dy_field += np.float32(mag * max(0.78, abs(uy))) * wf
+                    if imp > 0.04:
+                        if shadow_map is None:
+                            shadow_map = np.float32(imp) * sh
+                        else:
+                            shadow_map += np.float32(imp) * sh
+
+            remapped = cv2.remap(roi, m_data["gx"] - dx_field, m_data["gy"] - dy_field, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            if shadow_map is not None:
+                lum_sh = np.clip(1.0 - 0.17 * shadow_map, 0.81, 1.0)[:, :, None]
+                remapped = np.clip(remapped.astype(np.float32) * lum_sh, 0, 255).astype(np.uint8)
+            frame_src[y1:y2, x1:x2] = remapped
 
 
 def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, epoca: dict, tmp_dir: str, folder_id_cache: str = ""):
@@ -2749,7 +2865,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                             print(f"   [Aviso cacheando vídeo manos] {e_up}")
 
                 depth = estimar_profundidad_25d(room_u8)
-                print(f"   -> Usando estudio FIJO cacheado en Drive para [{epoca['nombre']}] (manos={'VIDEO_3D_30FPS' if wan_frames else 'ARTICULADO_LOCAL'}).")
+                print(f"   -> Usando estudio FIJO cacheado en Drive para [{epoca['nombre']}] (manos={'VIDEO_3D_30FPS' if wan_frames else 'MEDIAPIPE_3D_LOCAL'}).")
                 return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, wan_frames, y_corte_wan
             except Exception as e_c:
                 print(f"   [Aviso cargando caché de época {epoca['id']}] {e_c}")
@@ -3123,10 +3239,14 @@ def construir_reel_cronica_huerta(
     room_rgb, room_depth, trabajo_box, screen_mask, wan_frames, y_corte_wan = construir_habitacion_realista_con_catedral(
         torre_pil, epoca, tmp_dir, folder_id_cache=folder_id
     )
-    manos_boxes = detectar_cajas_manos(room_rgb, epoca) if not wan_frames else {}
+    animador_local = AnimadorManos3D(room_rgb, epoca) if not wan_frames else None
     escena_room_25d = Escena25D(room_rgb, room_depth, 1080, 1920)
 
     papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(860, 800)
+
+    f_type = cargar_fuente(FONT_MONO, 24)
+    f_hook = cargar_fuente(FONT_SERIF_BOLD, 34)
+    f_pie = cargar_fuente(FONT_SERIF_ITALIC, 20)
 
     dibujos_data = []
     urls_usadas = set()
@@ -3165,11 +3285,30 @@ def construir_reel_cronica_huerta(
         rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 600, 600, base_bg=(237, 225, 200))
         depth_d = estimar_profundidad_25d(rgb_d)
         escena_d_25d = Escena25D(rgb_d, depth_d, 600, 600)
-        dibujos_data.append((tit_b, rgb_d, cnt_d, escena_d_25d))
+
+        # Pre-renderiza la base estática del papiro (línea + pie + versión con titular completo) para ahorrar cientos de PIL/frame
+        pil_base_d = Image.fromarray(papiro_base_rgb.copy())
+        dp_b = ImageDraw.Draw(pil_base_d)
+        dp_b.line([(110, 88), (750, 88)], fill="#8C7369", width=2)
+        dp_b.text((430, 758), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
+        pap_sin_tit = np.array(pil_base_d)
+
+        dp_b.text((430, 58), tit_b, fill="#6A1B1A", font=f_type, anchor="mm")
+        pap_tit_completo = np.array(pil_base_d)
+
+        dibujos_data.append((tit_b, rgb_d, cnt_d, escena_d_25d, pap_sin_tit, pap_tit_completo))
 
     doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (740, 430), "#EDE1C8"))
     doc_np = np.array(doc_src.convert("RGB").resize((740, 430), Image.Resampling.LANCZOS))
     escena_doc_25d = Escena25D(doc_np, estimar_profundidad_25d(doc_np), 740, 430)
+
+    # Pre-renderiza la plantilla estática del papiro final (cabecera y pie fijos)
+    pil_doc_tpl = Image.fromarray(papiro_base_rgb.copy())
+    dp_doc = ImageDraw.Draw(pil_doc_tpl)
+    dp_doc.rectangle([(55, 26), (805, 74)], fill="#6E2625")
+    dp_doc.text((430, 50), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
+    dp_doc.text((430, 762), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
+    pap_doc_base = np.array(pil_doc_tpl)
 
     logo_rgb, logo_alpha, logo_cnt = preparar_emblema_pergamino(logo_img, 180)
     escudo_rgb, escudo_alpha, escudo_cnt = preparar_emblema_pergamino(escudo_img, 180)
@@ -3215,10 +3354,6 @@ def construir_reel_cronica_huerta(
         "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "64k",
         "-movflags", "+faststart", out_mp4
     ]
-
-    f_type = cargar_fuente(FONT_MONO, 24)
-    f_hook = cargar_fuente(FONT_SERIF_BOLD, 34)
-    f_pie = cargar_fuente(FONT_SERIF_ITALIC, 20)
 
     f_hook_end = int(4.2 * fps)
     f_doc_start = max(f_hook_end + 120, total_frames - int(6.5 * fps))
@@ -3298,6 +3433,7 @@ def construir_reel_cronica_huerta(
 
     texto_maquina = (f"{cofradia} • {periodico} ({fecha_doc}) • " + texto_locucion).upper()
     print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): {epoca['nombre']}...")
+    t_render0 = time.monotonic()
     proc = subprocess.Popen(cmd_ff, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         for f_idx in range(total_frames):
@@ -3311,15 +3447,16 @@ def construir_reel_cronica_huerta(
                 frame_src[y_corte_wan:1920, :] = np.clip(
                     base_bot * (1.0 - mask_wan) + wf.astype(np.float32) * mask_wan, 0, 255
                 ).astype(np.uint8)
-            else:
-                animar_manos_locales_fallback(frame_src, t_sec, pulsos, manos_boxes, epoca)
+            elif animador_local is not None:
+                animador_local.aplicar(frame_src, t_sec, pulsos)
 
             animar_escritura_epoca(frame_src, t_sec, pulsos, texto_maquina, trabajo_box, screen_mask, epoca, f_idx)
             escena_room_25d.img = frame_src
 
             canvas = escena_room_25d.frame(t_glob, amp_x=12.0, amp_y=6.0, zoom_extra=0.04)
             luz_var = 0.97 + 0.03 * math.sin(f_idx * 0.22)
-            canvas = cv2.convertScaleAbs(canvas, alpha=luz_var, beta=0)
+            if abs(luz_var - 1.0) >= 0.008:
+                canvas = cv2.convertScaleAbs(canvas, alpha=luz_var, beta=0)
 
             if f_idx < f_hook_end:
                 p_loc = f_idx / max(1, f_hook_end)
@@ -3388,8 +3525,16 @@ def construir_reel_cronica_huerta(
                         scale_p = 1.0
                         off_y = int(round(4.0 * math.sin(f_active * 0.07)))
 
-                    tit_b, rgb_d, cnt_d, escena_d_25d = dibujos_data[idx_d]
-                    pap = papiro_base_rgb.copy()
+                    tit_b, rgb_d, cnt_d, escena_d_25d, pap_sin_tit, pap_tit_completo = dibujos_data[idx_d]
+                    chars = max(1, int(len(tit_b) * min(1.0, p_loc * 2.4)))
+                    if chars >= len(tit_b):
+                        pap = pap_tit_completo.copy()
+                    else:
+                        pil_p = Image.fromarray(pap_sin_tit.copy())
+                        dp = ImageDraw.Draw(pil_p)
+                        cur = "_" if (f_idx % 10 < 5) else ""
+                        dp.text((430, 58), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
+                        pap = np.array(pil_p)
 
                     p_anim = min(1.0, max(0.0, (f_active - 6) / max(1, span_dib - f_trans_out - 6)))
                     if p_anim < 0.72:
@@ -3412,14 +3557,7 @@ def construir_reel_cronica_huerta(
                         dib = escena_d_25d.frame(p_25, amp_x=15.0, amp_y=10.0, zoom_extra=0.08)
 
                     pap[110:710, 130:730] = dib
-                    pil_p = Image.fromarray(pap)
-                    dp = ImageDraw.Draw(pil_p)
-                    chars = max(1, int(len(tit_b) * min(1.0, p_loc * 2.4)))
-                    cur = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
-                    dp.text((430, 58), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
-                    dp.line([(110, 88), (750, 88)], fill="#8C7369", width=2)
-                    dp.text((430, 758), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
-                    _componer_papiro(canvas, np.array(pil_p), x=110, y=110, alpha=alpha_p, offset_y=off_y, scale=scale_p, unfurl=unfurl_p)
+                    _componer_papiro(canvas, pap, x=110, y=110, alpha=alpha_p, offset_y=off_y, scale=scale_p, unfurl=unfurl_p)
 
             else:
                 f_doc_rel = f_idx - f_doc_start
@@ -3437,7 +3575,7 @@ def construir_reel_cronica_huerta(
                     scale_d = 1.0
                     off_yd = int(round(3.0 * math.sin(f_doc_rel * 0.06)))
 
-                pap = papiro_base_rgb.copy()
+                pap = pap_doc_base.copy()
                 doc_25 = escena_doc_25d.frame(p_loc, amp_x=16.0, amp_y=12.0, zoom_extra=0.12)
                 pap[88:518, 60:800] = doc_25
                 cv2.rectangle(pap, (60, 88), (800, 518), (110, 38, 37), 3)
@@ -3467,13 +3605,7 @@ def construir_reel_cronica_huerta(
 
                 _pintar_emblema(escudo_rgb, escudo_alpha, escudo_cnt, 135, 550)
                 _pintar_emblema(logo_rgb, logo_alpha, logo_cnt, 545, 550)
-
-                pil_p = Image.fromarray(pap)
-                dp = ImageDraw.Draw(pil_p)
-                dp.rectangle([(55, 26), (805, 74)], fill="#6E2625")
-                dp.text((430, 50), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
-                dp.text((430, 762), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
-                _componer_papiro(canvas, np.array(pil_p), x=110, y=110, alpha=alpha_d, offset_y=off_yd, scale=scale_d, unfurl=unfurl_d)
+                _componer_papiro(canvas, pap, x=110, y=110, alpha=alpha_d, offset_y=off_yd, scale=scale_d, unfurl=unfurl_d)
 
             proc.stdin.write(canvas.tobytes())
 
@@ -3482,6 +3614,7 @@ def construir_reel_cronica_huerta(
         ret = proc.wait()
         if ret != 0:
             raise RuntimeError(f"FFmpeg falló en CRONICA_HUERTA ({ret}): {stderr_out[-350:]}")
+        print(f"   -> Vídeo renderizado en {time.monotonic() - t_render0:.1f}s.")
     finally:
         if proc.stdin and not proc.stdin.closed:
             proc.stdin.close()
@@ -3651,3 +3784,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
