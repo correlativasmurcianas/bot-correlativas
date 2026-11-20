@@ -226,12 +226,9 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "pluma",
             "tinte_luz": [1.10, 0.92, 0.72],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} 19th-century Murcian writer's study at dusk, straight-on centered composition. "
-                "Upper half shows a dark study wall and an open rustic dark wooden window on the upper right looking onto a bright empty pale-blue sky, "
-                "with a lit brass candlestick and flickering wax candle on the left. "
-                "Lower foreground shows a heavy antique dark oak desk with a flat open cream parchment ledger in the center-left, a glass inkwell, "
-                "and realistic adult male hands in 19th-century dark frock coat sleeves and cream linen cuffs entering seamlessly from the bottom edge, "
-                "right hand holding a white feather quill pen writing near the lower-right corner of the parchment. No text, shallow depth of field."
+                f"First-person POV vertical 35mm photograph looking slightly down at realistic adult male hands in {anio} 19th-century dark frock coat sleeves and cream linen cuffs "
+                "entering from the bottom edge, right hand holding a white feather quill pen writing near the lower-right of an open cream parchment ledger on an antique oak desk, "
+                "glass inkwell beside it. Upper half shows a dark study wall, a lit brass candlestick with flickering candle on the left, and an open rustic wooden window on the upper right looking onto bright pale-blue sky. No text."
             ),
             "prompt_i2v": (
                 "Static locked camera. The adult hand holding the feather quill pen writes fluidly and continuously "
@@ -249,12 +246,9 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "pluma",
             "tinte_luz": [1.08, 0.94, 0.76],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} late 19th-century Murcian study at sunset, straight-on centered composition. "
-                "Upper half shows a dark wall with an open wooden window frame on the upper right looking onto a bright empty pale-blue sky, "
-                "and a glowing antique brass gas desk lamp on the left. "
-                "Lower foreground shows an antique mahogany desk with a flat open leather-bound journal in the center-left, brass inkwell, and realistic adult "
-                "male hands in 1880s dark wool coat sleeves and starched white cuffs entering from the bottom frame edge, "
-                "right hand holding a vintage dip pen writing near the lower-right corner of the page. No text, 35mm film photography."
+                f"First-person POV vertical 35mm photograph looking slightly down at realistic adult male hands in {anio} 1880s dark wool coat sleeves and starched white cuffs "
+                "entering from the bottom edge, right hand holding a vintage dip pen writing near the lower-right of an open leather-bound journal on a mahogany desk, "
+                "brass inkwell beside it. Upper half shows a dark wall, a glowing antique brass gas lamp on the left, and an open wooden window on the upper right looking onto bright pale-blue sky. No text."
             ),
             "prompt_i2v": (
                 "Static locked camera. The adult hand holding the dip pen writes fluidly and continuously across the open journal page "
@@ -271,12 +265,9 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "maquina_antigua",
             "tinte_luz": [1.08, 0.94, 0.78],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} early 1900s Murcian newspaper desk at dusk, straight-on centered view. "
-                "Upper half shows a dark room wall with an open dark wooden window on the upper right looking onto a bright empty pale-blue sky, "
-                "and a vintage brass desk lamp with exposed-filament Edison bulb on the left. "
-                "Lower foreground shows an early 1900s heavy cast-iron antique mechanical typewriter centered on a dark walnut desk, "
-                "with realistic adult male hands in early-1900s dark suit sleeves and starched white cuffs entering seamlessly from "
-                "the bottom edge of the frame, fingers mid-action typing on the round keys. No text, 35mm photography."
+                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} early-1900s dark suit sleeves and white cuffs "
+                "entering from the bottom foreground, fingers mid-action typing on an early-1900s heavy cast-iron antique mechanical typewriter centered on a walnut desk. "
+                "Upper half shows a dark wall, a vintage brass lamp with exposed-filament Edison bulb on the left, and an open dark wooden window on the upper right looking onto bright pale-blue sky. No text."
             ),
             "prompt_i2v": (
                 "Static locked camera. Both adult hands type rapidly and continuously on the round typewriter keys, "
@@ -294,12 +285,9 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "maquina_clasica",
             "tinte_luz": [1.07, 0.95, 0.79],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} 1930s-1950s Murcian writer's study at sunset, straight-on centered view. "
-                "Upper half shows a dark study wall with an open wooden window on the upper right looking onto a bright empty pale-blue sky, "
-                "and a classic green-shaded brass banker's lamp on the left. "
-                "Lower foreground shows a classic black-and-chrome mechanical typewriter (Underwood/Remington style) centered on a walnut desk, "
-                "with realistic adult male hands in vintage wool jacket sleeves and cream shirt cuffs entering seamlessly from the "
-                "bottom edge of the frame, fingers mid-action typing on the typewriter keys. No text, 35mm film photography."
+                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} vintage wool jacket sleeves and cream cuffs "
+                "entering from the bottom foreground, fingers mid-action typing on a classic black-and-chrome Underwood mechanical typewriter centered on a walnut desk. "
+                "Upper half shows a dark study wall, a classic green-shaded brass banker's lamp on the left, and an open wooden window on the upper right looking onto bright pale-blue sky. No text."
             ),
             "prompt_i2v": (
                 "Static locked camera. Both adult hands type rapidly and continuously on the typewriter keys, "
@@ -317,12 +305,9 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "maquina_electrica",
             "tinte_luz": [1.04, 0.97, 0.86],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} 1970s Spanish journalist's study at dusk, straight-on centered view. "
-                "Upper half shows a study wall with an open wooden/metal window frame on the upper right looking onto a bright empty pale-blue sky, "
-                "and a 1970s metal articulated desk lamp on the left. "
-                "Lower foreground shows a 1970s boxy electric typewriter centered on a wooden desk, "
-                "with realistic adult male hands in 1970s tailored jacket sleeves and dress shirt cuffs entering seamlessly from "
-                "the bottom edge of the frame, fingers mid-action typing on the keyboard. No text, 35mm photography."
+                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} 1970s jacket sleeves and dress shirt cuffs "
+                "entering from the bottom foreground, fingers mid-action typing on a 1970s boxy electric typewriter centered on a wooden desk. "
+                "Upper half shows a study wall, a 1970s metal articulated desk lamp on the left, and an open window on the upper right looking onto bright pale-blue sky. No text."
             ),
             "prompt_i2v": (
                 "Static locked camera. Both adult hands type fast and continuously on the electric typewriter keyboard, "
@@ -339,12 +324,10 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "teclado_pc",
             "tinte_luz": [1.02, 0.99, 0.92],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} early-1990s Murcian writer's study at dusk, straight-on centered front view facing the monitor directly. "
-                "Upper half shows a dimly lit room wall with an open classic window on the upper right looking onto a bright empty pale-blue sky, "
-                "and a 1990s black halogen desk lamp on the left. "
-                "Lower foreground shows a vintage bulky beige 1990s CRT desktop monitor centered on the desk facing squarely straight toward the camera with a flat solid pitch-black blank screen, "
-                "a chunky beige mechanical keyboard directly in front of the monitor, and realistic adult male hands in 1990s rolled-up sweater sleeves "
-                "entering seamlessly from the bottom edge of the frame, fingers typing briskly on the keyboard. No text on screen, 35mm film."
+                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} 1990s rolled-up sweater sleeves "
+                "entering from the bottom foreground, fingers typing on a chunky beige mechanical keyboard on a wooden desk, with a vintage bulky beige 1990s CRT computer monitor "
+                "(flat solid blank dark screen) sitting squarely right behind the keyboard. Upper half shows a dimly lit wall, a 1990s black halogen desk lamp on the left, "
+                "and an open window on the upper right looking onto bright pale-blue sky. No text on screen."
             ),
             "prompt_i2v": (
                 "Static locked camera. Both adult hands type rapidly and continuously on the beige mechanical keyboard, "
@@ -362,12 +345,10 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "teclado_pc",
             "tinte_luz": [1.01, 1.00, 0.96],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} early-2000s Spanish study room at dusk, straight-on centered front view facing the monitor directly. "
-                "Upper half shows a room wall with an open window on the upper right looking onto a bright empty pale-blue sky, "
-                "and an early-2000s brushed-steel desk lamp on the left. "
-                "Lower foreground shows an early-2000s silver-grey flat LCD desktop monitor centered facing squarely toward the camera with a solid blank dark screen, "
-                "a black keyboard in front, and realistic adult male hands in casual 2000s shirt sleeves entering seamlessly "
-                "from the bottom edge of the frame, fingers typing briskly on the keyboard. No text, sharp photography."
+                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} 2000s casual shirt sleeves "
+                "entering from the bottom foreground, fingers typing on a desktop keyboard on a wooden desk, with an early-2000s silver-grey flat LCD monitor "
+                "(solid blank dark screen) facing squarely right behind the keyboard. Upper half shows a study wall, a brushed-steel desk lamp on the left, "
+                "and an open window on the upper right looking onto bright pale-blue sky. No text."
             ),
             "prompt_i2v": (
                 "Static locked camera. Both adult hands type rapidly and continuously on the desktop keyboard, "
@@ -384,12 +365,9 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "teclado_portatil",
             "tinte_luz": [1.00, 1.00, 0.98],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} late-2000s modern Spanish study at sunset, straight-on centered front view facing the laptop directly. "
-                "Upper half shows a room wall with an open modern wooden window on the upper right looking onto a bright empty pale-blue sky, "
-                "and a sleek desk lamp on the left. "
-                "Lower foreground shows a thick chunky late-2000s silver-and-black vintage laptop computer open on the desk facing straight toward the camera "
-                "(solid blank dark screen), with realistic adult male hands in casual sleeves and wristwatch entering seamlessly from the "
-                "bottom edge of the frame, fingers actively typing on the laptop keyboard. No text, realistic photography."
+                f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} casual sleeves and wristwatch "
+                "entering from the bottom foreground, fingers actively typing on the keyboard of a thick chunky late-2000s silver-and-black laptop open on a wooden desk "
+                "(solid blank dark screen facing squarely). Upper half shows a room wall, a desk lamp on the left, and an open wooden window on the upper right looking onto bright pale-blue sky. No text."
             ),
             "prompt_i2v": (
                 "Static locked camera. Both adult hands type rapidly and continuously on the laptop keyboard, "
@@ -405,12 +383,9 @@ def obtener_perfil_epoca(anio: int) -> dict:
         "sonido": "teclado_portatil",
         "tinte_luz": [1.00, 1.00, 1.00],
         "prompt_room": (
-            f"Ultra-realistic photograph of a contemporary {anio} Murcian study at sunset, straight-on centered front view facing the laptop directly. "
-            "Upper half shows a room wall with a large modern open window on the upper right looking onto a bright empty pale-blue sky, "
-            "and a sleek minimalist modern LED desk lamp on the left. "
-            "Lower foreground shows an ultra-thin modern aluminum laptop open on a clean wooden desk facing straight toward the camera (solid blank dark screen), "
-            "with realistic adult male hands in contemporary casual sleeves and modern watch entering seamlessly from "
-            "the bottom edge of the frame, fingers actively typing on the laptop keyboard. No text, crisp 35mm photography."
+            f"First-person POV vertical 35mm photograph looking slightly down at two realistic adult male hands in {anio} contemporary casual sleeves and modern watch "
+            "entering from the bottom foreground, fingers actively typing on the keyboard of an ultra-thin modern aluminum laptop open on a clean wooden desk "
+            "(solid blank dark screen facing squarely). Upper half shows a study wall, a minimalist modern LED desk lamp on the left, and a large modern open window on the upper right looking onto bright pale-blue sky. No text."
         ),
         "prompt_i2v": (
             "Static locked camera. Both adult hands type rapidly and continuously on the aluminum laptop keyboard, "
@@ -1824,7 +1799,8 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
     if POLLINATIONS_API_KEY:
         try:
             q = urllib.parse.quote(prompt_en[:600])
-            url = f"https://gen.pollinations.ai/image/{q}?model=flux&width={width}&height={height}&nologo=true"
+            seed_val = random.randint(1, 999999)
+            url = f"https://gen.pollinations.ai/image/{q}?model=flux&width={width}&height={height}&seed={seed_val}&nologo=true"
             r = requests.get(url, headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}, timeout=50)
             if r.status_code == 200 and len(r.content) > 5000 and "image" in (r.headers.get("content-type") or "").lower():
                 return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
@@ -1948,12 +1924,84 @@ def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 180):
     return rgb, alpha_f, filtrados
 
 
+def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> bool:
+    """Comprueba que la foto generada muestra AMBAS cosas: la herramienta completa y manos humanas reales."""
+    if not GEMINI_KEYS and not GROQ_API_KEY:
+        return True
+
+    buf = io.BytesIO()
+    room_pil.convert("RGB").resize((432, 768), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
+    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+
+    modo = epoca["modo_texto"]
+    if modo == "cuaderno":
+        req_txt = "1) un pliego/cuaderno de papel claro abierto sobre la mesa Y 2) una mano humana real sujetando una pluma"
+    elif modo == "rodillo":
+        req_txt = "1) una máquina de escribir antigua con rodillo y teclas Y 2) manos humanas reales sobre el teclado"
+    else:
+        req_txt = "1) la pantalla del ordenador/portátil visible en la mitad inferior Y 2) un teclado con dos manos humanas reales tecleando en la parte inferior"
+
+    prompt = (
+        f"Inspecciona la mitad inferior de esta fotografía.\n"
+        f"¿Se ven claramente AMBAS cosas: {req_txt}?\n"
+        f"Si NO hay manos humanas visibles o quedaron cortadas fuera de la imagen, devuelve ok: false.\n"
+        f"Responde SOLO JSON: {{\"ok\": true/false, \"motivo\": \"breve\"}}"
+    )
+
+    for k in GEMINI_KEYS[:1]:
+        for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
+                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                    json={
+                        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
+                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 90},
+                    },
+                    timeout=12,
+                )
+                if r.status_code == 200:
+                    res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                    if res is not None and "ok" in res:
+                        ok = bool(res["ok"])
+                        if not ok:
+                            print(f"   [Reintentando estudio: faltan manos o herramienta] {res.get('motivo', '')}")
+                        return ok
+            except Exception:
+                pass
+
+    if GROQ_API_KEY:
+        try:
+            r = cffi_requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+                json={
+                    "model": "qwen/qwen3.8-27b",
+                    "temperature": 0.0,
+                    "max_tokens": 90,
+                    "reasoning_effort": "none",
+                    "response_format": {"type": "json_object"},
+                    "messages": [{"role": "user", "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    ]}],
+                },
+                timeout=12,
+            )
+            if r.status_code == 200:
+                res = _parsear_json_vision(r.json()["choices"][0]["message"]["content"])
+                if res is not None and "ok" in res:
+                    ok = bool(res["ok"])
+                    if not ok:
+                        print(f"   [Reintentando estudio Groq: faltan manos] {res.get('motivo', '')}")
+                    return ok
+        except Exception:
+            pass
+
+    return True
+
+
 def _refinar_caja_y_mascara_pantalla(room_u8: np.ndarray, box_yxyx: list, modo_texto: str) -> tuple[list, np.ndarray | None]:
-    """
-    Trazado de rayos en 4 direcciones desde el centro de la pantalla/página hacia fuera:
-    se detiene al tocar el PRIMER borde del marco/bisel, evitando que sombras oscuras de la pared
-    se mezclen con el cristal interior del monitor o portátil.
-    """
     H, W = room_u8.shape[:2]
     y1, x1, y2, x2 = box_yxyx
     y1 = max(890, min(y1, 1450))
@@ -1966,23 +2014,19 @@ def _refinar_caja_y_mascara_pantalla(room_u8: np.ndarray, box_yxyx: list, modo_t
     cx = (x1 + x2) // 2
     cy = (y1 + y2) // 2
 
-    # Muestra central segura (24% central)
     c_patch = gray[max(0, cy - int(bh * 0.12)):min(H, cy + int(bh * 0.12)),
                    max(0, cx - int(bw * 0.12)):min(W, cx + int(bw * 0.12))]
     center_med = float(np.median(c_patch))
 
-    # Límites máximos permitidos para caminar desde el centro
     lim_l = max(80, x1 - int(bw * 0.12))
     lim_r = min(W - 80, x2 + int(bw * 0.12))
     lim_u = max(890, y1 - int(bh * 0.12))
     lim_d = min(1580, y2 + int(bh * 0.12))
 
-    # Bandas de muestreo centrales
     by1, by2 = max(0, cy - int(bh * 0.18)), min(H, cy + int(bh * 0.18))
     bx1, bx2 = max(0, cx - int(bw * 0.18)), min(W, cx + int(bw * 0.18))
     umbral = 26.0 if modo_texto in ("pantalla_crt", "pantalla_lcd") else 30.0
 
-    # Caminar a la izquierda
     gx1 = lim_l
     for x in range(cx, lim_l, -2):
         val = float(np.median(gray[by1:by2, max(0, x - 2):x + 1]))
@@ -1990,7 +2034,6 @@ def _refinar_caja_y_mascara_pantalla(room_u8: np.ndarray, box_yxyx: list, modo_t
             gx1 = x + 4
             break
 
-    # Caminar a la derecha
     gx2 = lim_r
     for x in range(cx, lim_r, 2):
         val = float(np.median(gray[by1:by2, x:min(W, x + 3)]))
@@ -1998,7 +2041,6 @@ def _refinar_caja_y_mascara_pantalla(room_u8: np.ndarray, box_yxyx: list, modo_t
             gx2 = x - 4
             break
 
-    # Caminar hacia arriba
     gy1 = lim_u
     for y in range(cy, lim_u, -2):
         val = float(np.median(gray[max(0, y - 2):y + 1, bx1:bx2]))
@@ -2006,7 +2048,6 @@ def _refinar_caja_y_mascara_pantalla(room_u8: np.ndarray, box_yxyx: list, modo_t
             gy1 = y + 4
             break
 
-    # Caminar hacia abajo
     gy2 = lim_d
     for y in range(cy, lim_d, 2):
         val = float(np.median(gray[y:min(H, y + 3), bx1:bx2]))
@@ -2014,16 +2055,14 @@ def _refinar_caja_y_mascara_pantalla(room_u8: np.ndarray, box_yxyx: list, modo_t
             gy2 = y - 4
             break
 
-    # Validar dimensiones razonables; si quedó demasiado pequeño, usar la caja original con margen
     if (gx2 - gx1) < 150:
         gx1, gx2 = x1 + 12, x2 - 12
     if (gy2 - gy1) < 95:
         gy1, gy2 = y1 + 10, y2 - 10
 
-    # Margen interior de seguridad para que nunca roce el borde del bisel
     sx1 = max(100, gx1 + 14)
     sx2 = min(980, gx2 - 14)
-    sy1 = max(926, gy1 + 12)  # Siempre por debajo del papiro (y=910)
+    sy1 = max(926, gy1 + 12)
     sy2 = min(1560, gy2 - 12)
     if (sx2 - sx1) < 130 or (sy2 - sy1) < 75:
         return [max(926, y1 + 12), x1 + 14, min(1560, y2 - 12), x2 - 14], None
@@ -2246,9 +2285,15 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
         room_pil = Image.open(ruta_fija).convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
     else:
         print(f"   -> Generando estudio histórico [{epoca['nombre']}] con manos integradas...")
-        gen = generar_imagen_ia_gratis(epoca["prompt_room"], width=576, height=1024)
-        if gen is not None:
-            room_pil = gen.resize((W, H), Image.Resampling.LANCZOS)
+        for intento in range(3):
+            gen = generar_imagen_ia_gratis(epoca["prompt_room"], width=576, height=1024)
+            if gen is None:
+                continue
+            cand = gen.resize((W, H), Image.Resampling.LANCZOS)
+            room_pil = cand
+            if _verificar_estudio_con_manos(cand, epoca):
+                print(f"   -> Estudio verificado con manos visibles (intento {intento + 1}).")
+                break
 
     if room_pil is None:
         room_pil = Image.new("RGB", (W, H), "#221813")
@@ -2531,7 +2576,6 @@ def animar_escritura_epoca(
         t_rgb = t_arr[:, :, :3].astype(np.float32)
         t_alp = (t_arr[:, :, 3].astype(np.float32) / 255.0)[:, :, None]
         roi_p = frame_src[sy1:sy2, sx1:sx2].astype(np.float32)
-        # Mezcla orgánica de tinta sobre la textura del papel
         ink_blend = np.minimum(roi_p, t_rgb)
         frame_src[sy1:sy2, sx1:sx2] = np.clip(roi_p * (1.0 - t_alp * 0.85) + ink_blend * (t_alp * 0.85), 0, 255).astype(np.uint8)
 
