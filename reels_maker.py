@@ -107,6 +107,12 @@ DOMINIOS_MARCA_AGUA = (
     "vectorstock", "freepik", "canstockphoto", "bigstockphoto",
 )
 
+STOPWORDS_ES = {
+    "de", "la", "el", "en", "los", "las", "del", "al", "un", "una", "unos",
+    "unas", "por", "para", "con", "sin", "sobre", "san", "santa", "santo",
+    "murcia", "semana", "iglesia", "paso", "foto", "imagen",
+}
+
 FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
 FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
 FONT_MONO = "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"
@@ -220,13 +226,12 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "pluma",
             "tinte_luz": [1.10, 0.92, 0.72],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} 19th-century Murcian writer's study at dusk. "
-                "Upper right corner: an open rustic dark wooden window with shutters looking onto a bright empty pale-blue sky. "
-                "Left side: a lit brass candlestick with a flickering wax candle casting warm golden light. "
-                "Lower half below y=55%: a heavy antique dark oak desk with an open cream parchment manuscript ledger, a glass inkwell, "
-                "and realistic adult male hands in 19th-century dark frock coat sleeves and cream linen cuffs entering seamlessly "
-                "from the bottom frame edge, right hand holding a white feather quill pen actively writing on the parchment. "
-                "No text, rich historical film photography, shallow depth of field."
+                f"Ultra-realistic 35mm photograph of an authentic {anio} 19th-century Murcian writer's study at dusk, straight-on centered composition. "
+                "Upper half shows a dark study wall and an open rustic dark wooden window on the upper right looking onto a bright empty pale-blue sky, "
+                "with a lit brass candlestick and flickering wax candle on the left. "
+                "Lower foreground shows a heavy antique dark oak desk with a flat open cream parchment ledger in the center, a glass inkwell, "
+                "and realistic adult male hands in 19th-century dark frock coat sleeves and cream linen cuffs entering seamlessly from the bottom edge, "
+                "right hand holding a white feather quill pen writing on the parchment. No text, shallow depth of field."
             ),
             "prompt_i2v": (
                 "Static locked camera. The adult hand holding the feather quill pen writes fluidly and continuously "
@@ -234,7 +239,7 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "Desk, window, and camera remain completely stationary."
             ),
             "prompt_detect": "el área interior de la página blanca o crema del pliego/cuaderno abierto sobre la mesa",
-            "default_zona": [1080, 260, 1430, 780],
+            "default_zona": [1040, 260, 1400, 780],
         }
     if anio <= 1894:
         return {
@@ -244,19 +249,19 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "pluma",
             "tinte_luz": [1.08, 0.94, 0.76],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} late 19th-century Murcian study at sunset. "
-                "Upper right corner: an open wooden window frame looking onto a bright empty pale-blue sky. "
-                "Left side: a glowing antique brass desk gas lamp with glass shade casting warm amber light. "
-                "Lower half below y=55%: an antique mahogany desk with a leather-bound open journal, brass inkwell, and realistic adult "
+                f"Ultra-realistic 35mm photograph of an authentic {anio} late 19th-century Murcian study at sunset, straight-on centered composition. "
+                "Upper half shows a dark wall with an open wooden window frame on the upper right looking onto a bright empty pale-blue sky, "
+                "and a glowing antique brass gas desk lamp on the left. "
+                "Lower foreground shows an antique mahogany desk with a flat open leather-bound journal in the center, brass inkwell, and realistic adult "
                 "male hands in 1880s dark wool coat sleeves and starched white cuffs entering from the bottom frame edge, "
-                "right hand holding a vintage dip pen actively writing on the paper. No text, 35mm film photography."
+                "right hand holding a vintage dip pen writing on the paper. No text, 35mm film photography."
             ),
             "prompt_i2v": (
                 "Static locked camera. The adult hand holding the dip pen writes fluidly and continuously across the open journal page "
                 "with brisk natural finger and wrist motion, gas lamp glow flickering softly. Desk and camera completely stationary."
             ),
             "prompt_detect": "el área interior de la página abierta del cuaderno donde escribe la pluma",
-            "default_zona": [1080, 260, 1430, 780],
+            "default_zona": [1040, 260, 1400, 780],
         }
     if anio <= 1919:
         return {
@@ -266,10 +271,10 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "maquina_antigua",
             "tinte_luz": [1.08, 0.94, 0.78],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} early 1900s Murcian newspaper desk at dusk. "
-                "Upper right corner: an open dark wooden window looking onto a bright empty pale-blue sky. "
-                "Left side: a vintage brass desk lamp with a glowing exposed-filament Edison bulb. "
-                "Lower half below y=58%: an early 1900s heavy cast-iron antique mechanical typewriter centered on a dark walnut desk, "
+                f"Ultra-realistic 35mm photograph of an authentic {anio} early 1900s Murcian newspaper desk at dusk, straight-on centered view. "
+                "Upper half shows a dark room wall with an open dark wooden window on the upper right looking onto a bright empty pale-blue sky, "
+                "and a vintage brass desk lamp with exposed-filament Edison bulb on the left. "
+                "Lower foreground shows an early 1900s heavy cast-iron antique mechanical typewriter centered on a dark walnut desk, "
                 "with realistic adult male hands in early-1900s dark suit sleeves and starched white cuffs entering seamlessly from "
                 "the bottom edge of the frame, fingers mid-action typing on the round keys. No text, 35mm photography."
             ),
@@ -279,7 +284,7 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "Typewriter body, desk, and camera completely stationary."
             ),
             "prompt_detect": "el cilindro/rodillo negro horizontal superior de la máquina de escribir donde entra el papel",
-            "default_zona": [1260, 345, 1345, 735],
+            "default_zona": [1230, 345, 1320, 735],
         }
     if anio <= 1959:
         return {
@@ -289,10 +294,10 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "maquina_clasica",
             "tinte_luz": [1.07, 0.95, 0.79],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} 1930s-1950s Murcian writer's study at sunset. "
-                "Upper right corner: an open wooden window looking onto a bright empty pale-blue sky. "
-                "Left side: a classic green-shaded brass banker's lamp with warm filament bulb glow. "
-                "Lower half below y=58%: a classic black-and-chrome mechanical typewriter (Underwood/Remington style) on a walnut desk, "
+                f"Ultra-realistic 35mm photograph of an authentic {anio} 1930s-1950s Murcian writer's study at sunset, straight-on centered view. "
+                "Upper half shows a dark study wall with an open wooden window on the upper right looking onto a bright empty pale-blue sky, "
+                "and a classic green-shaded brass banker's lamp on the left. "
+                "Lower foreground shows a classic black-and-chrome mechanical typewriter (Underwood/Remington style) centered on a walnut desk, "
                 "with realistic adult male hands in vintage wool jacket sleeves and cream shirt cuffs entering seamlessly from the "
                 "bottom edge of the frame, fingers mid-action typing on the typewriter keys. No text, 35mm film photography."
             ),
@@ -302,7 +307,7 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "Typewriter body, desk, and camera completely still."
             ),
             "prompt_detect": "el cilindro/rodillo negro horizontal superior de la máquina de escribir donde entra el papel",
-            "default_zona": [1260, 345, 1345, 735],
+            "default_zona": [1230, 345, 1320, 735],
         }
     if anio <= 1984:
         return {
@@ -312,10 +317,10 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "maquina_electrica",
             "tinte_luz": [1.04, 0.97, 0.86],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} 1970s Spanish journalist's study at dusk. "
-                "Upper right corner: an open wooden/metal window frame looking onto a bright empty pale-blue sky. "
-                "Left side: a 1970s metal articulated desk lamp with warm incandescent bulb glow. "
-                "Lower half below y=58%: a 1970s boxy electric typewriter (Olivetti/IBM style) on a wooden desk, "
+                f"Ultra-realistic 35mm photograph of a {anio} 1970s Spanish journalist's study at dusk, straight-on centered view. "
+                "Upper half shows a study wall with an open wooden/metal window frame on the upper right looking onto a bright empty pale-blue sky, "
+                "and a 1970s metal articulated desk lamp on the left. "
+                "Lower foreground shows a 1970s boxy electric typewriter centered on a wooden desk, "
                 "with realistic adult male hands in 1970s tailored jacket sleeves and dress shirt cuffs entering seamlessly from "
                 "the bottom edge of the frame, fingers mid-action typing on the keyboard. No text, 35mm photography."
             ),
@@ -324,7 +329,7 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "fingers moving briskly up and down rhythmically throughout the entire shot. Typewriter body and camera completely still."
             ),
             "prompt_detect": "el cilindro/rodillo horizontal superior de la máquina de escribir eléctrica donde sale el papel",
-            "default_zona": [1260, 345, 1345, 735],
+            "default_zona": [1230, 345, 1320, 735],
         }
     if anio <= 1996:
         return {
@@ -334,13 +339,12 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "teclado_pc",
             "tinte_luz": [1.02, 0.99, 0.92],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} early-1990s Murcian writer's study at dusk. "
-                "Upper right corner: an open classic window looking onto a bright empty pale-blue sky. "
-                "Left side: a 1990s black halogen desk lamp casting warm light. "
-                "Lower half strictly below y=53%: a vintage bulky beige 1990s CRT desktop computer monitor with a solid blank dark screen "
-                "in the lower-middle desk, a chunky beige mechanical keyboard in front of it, and realistic adult male hands in 1990s "
-                "rolled-up sweater sleeves entering seamlessly from the bottom edge of the frame, fingers typing briskly on the keyboard. "
-                "No text on screen, 35mm film."
+                f"Ultra-realistic 35mm photograph of a {anio} early-1990s Murcian writer's study at dusk, straight-on centered front view facing the monitor directly. "
+                "Upper half shows a dimly lit room wall with an open classic window on the upper right looking onto a bright empty pale-blue sky, "
+                "and a 1990s black halogen desk lamp on the left. "
+                "Lower foreground shows a vintage bulky beige 1990s CRT desktop monitor centered on the desk facing squarely straight toward the camera with a flat solid pitch-black blank screen, "
+                "a chunky beige mechanical keyboard directly in front of the monitor, and realistic adult male hands in 1990s rolled-up sweater sleeves "
+                "entering seamlessly from the bottom edge of the frame, fingers typing briskly on the keyboard. No text on screen, 35mm film."
             ),
             "prompt_i2v": (
                 "Static locked camera. Both adult hands type rapidly and continuously on the beige mechanical keyboard, "
@@ -348,7 +352,7 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "The CRT monitor, desk, and camera remain completely stationary."
             ),
             "prompt_detect": "SOLO el cristal oscuro interior de la pantalla del monitor CRT, excluyendo por completo el marco de plástico beige exterior",
-            "default_zona": [1085, 315, 1385, 765],
+            "default_zona": [1030, 315, 1340, 765],
         }
     if anio <= 2004:
         return {
@@ -358,11 +362,11 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "teclado_pc",
             "tinte_luz": [1.01, 1.00, 0.96],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} early-2000s Spanish study room at dusk. "
-                "Upper right corner: an open window looking onto a bright empty pale-blue sky. "
-                "Left side: an early-2000s brushed-steel desk lamp casting warm light. "
-                "Lower half strictly below y=53%: an early-2000s silver-grey flat LCD desktop monitor (solid blank dark screen) "
-                "with black keyboard in front, and realistic adult male hands in casual 2000s shirt sleeves entering seamlessly "
+                f"Ultra-realistic 35mm photograph of a {anio} early-2000s Spanish study room at dusk, straight-on centered front view facing the monitor directly. "
+                "Upper half shows a room wall with an open window on the upper right looking onto a bright empty pale-blue sky, "
+                "and an early-2000s brushed-steel desk lamp on the left. "
+                "Lower foreground shows an early-2000s silver-grey flat LCD desktop monitor centered facing squarely toward the camera with a solid blank dark screen, "
+                "a black keyboard in front, and realistic adult male hands in casual 2000s shirt sleeves entering seamlessly "
                 "from the bottom edge of the frame, fingers typing briskly on the keyboard. No text, sharp photography."
             ),
             "prompt_i2v": (
@@ -370,7 +374,7 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "fingers pressing keys briskly throughout the entire clip. Monitor, desk, and camera completely stationary."
             ),
             "prompt_detect": "SOLO el panel interior de la pantalla del monitor plano, sin incluir el marco exterior",
-            "default_zona": [1085, 295, 1390, 785],
+            "default_zona": [1030, 295, 1340, 785],
         }
     if anio <= 2013:
         return {
@@ -380,11 +384,11 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "sonido": "teclado_portatil",
             "tinte_luz": [1.00, 1.00, 0.98],
             "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} late-2000s modern Spanish study at sunset. "
-                "Upper right corner: an open modern wooden window looking onto a bright empty pale-blue sky. "
-                "Left side: a sleek desk lamp casting warm light. "
-                "Lower half strictly below y=53%: a thick chunky late-2000s silver-and-black vintage laptop computer open on the desk "
-                "(blank dark screen), with realistic adult male hands in casual sleeves and wristwatch entering seamlessly from the "
+                f"Ultra-realistic 35mm photograph of a {anio} late-2000s modern Spanish study at sunset, straight-on centered front view facing the laptop directly. "
+                "Upper half shows a room wall with an open modern wooden window on the upper right looking onto a bright empty pale-blue sky, "
+                "and a sleek desk lamp on the left. "
+                "Lower foreground shows a thick chunky late-2000s silver-and-black vintage laptop computer open on the desk facing straight toward the camera "
+                "(solid blank dark screen), with realistic adult male hands in casual sleeves and wristwatch entering seamlessly from the "
                 "bottom edge of the frame, fingers actively typing on the laptop keyboard. No text, realistic photography."
             ),
             "prompt_i2v": (
@@ -392,7 +396,7 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 "multiple fingers moving briskly up and down pressing keys throughout the clip. Laptop screen and camera completely still."
             ),
             "prompt_detect": "SOLO el área interior del cristal de la pantalla del portátil, excluyendo por completo el marco de plástico alrededor",
-            "default_zona": [1085, 310, 1380, 770],
+            "default_zona": [1030, 310, 1330, 770],
         }
     return {
         "id": "2014_portatil_led",
@@ -401,10 +405,10 @@ def obtener_perfil_epoca(anio: int) -> dict:
         "sonido": "teclado_portatil",
         "tinte_luz": [1.00, 1.00, 1.00],
         "prompt_room": (
-            f"Ultra-realistic photograph of a contemporary {anio} Murcian study at sunset. "
-            "Upper right corner: a large modern open window looking onto a bright empty pale-blue sky. "
-            "Left side: a sleek minimalist modern LED desk lamp casting warm-neutral studio light. "
-            "Lower half strictly below y=53%: an ultra-thin modern aluminum laptop open on a clean wooden desk (blank dark screen), "
+            f"Ultra-realistic photograph of a contemporary {anio} Murcian study at sunset, straight-on centered front view facing the laptop directly. "
+            "Upper half shows a room wall with a large modern open window on the upper right looking onto a bright empty pale-blue sky, "
+            "and a sleek minimalist modern LED desk lamp on the left. "
+            "Lower foreground shows an ultra-thin modern aluminum laptop open on a clean wooden desk facing straight toward the camera (solid blank dark screen), "
             "with realistic adult male hands in contemporary casual sleeves and modern watch entering seamlessly from "
             "the bottom edge of the frame, fingers actively typing on the laptop keyboard. No text, crisp 35mm photography."
         ),
@@ -413,7 +417,7 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "fingers moving briskly and rhythmically pressing keys throughout the clip. Laptop screen and camera completely stationary."
         ),
         "prompt_detect": "SOLO el rectángulo interior de la pantalla del portátil moderno, sin incluir el bisel ni la base del teclado",
-        "default_zona": [1085, 310, 1380, 770],
+        "default_zona": [1030, 310, 1330, 770],
     }
 
 
@@ -1380,42 +1384,98 @@ def descargar_torre_catedral_murcia() -> Image.Image | None:
     return None
 
 
+def _parsear_json_vision(txt: str) -> dict | None:
+    try:
+        limpio = txt.replace("```json", "").replace("```", "").strip()
+        p, u = limpio.find("{"), limpio.rfind("}")
+        if p != -1 and u > p:
+            return json.loads(limpio[p:u + 1])
+    except Exception:
+        pass
+    return None
+
+
 def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: str) -> bool:
-    """Comprueba en 1s que la foto encontrada en la web corresponde al tema real y es apta para grabado."""
+    """
+    Verificación ESTRICTA: la IA debe describir qué ve en la imagen y solo aprobar
+    si coincide claramente con el tema buscado. Si falla la verificación, devuelve False.
+    """
     if not GEMINI_KEYS and not GROQ_API_KEY:
-        return True
+        return False
     buf = io.BytesIO()
     pil_img.convert("RGB").resize((480, 480), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
     prompt = (
-        f"Inspecciona esta imagen descargada de internet para ilustrar: '{query_foto}' ({contexto[:180]}).\n"
-        f"Devuelve valido: false SOLO SI:\n"
-        f"1) Tiene marcas de agua grandes de bancos de fotos, o es un cartel/infografía con mucho texto encima.\n"
-        f"2) Claramente no tiene ninguna relación con el tema pedido (por ejemplo un mapa, un logotipo o un producto comercial).\n"
-        f"Si es una fotografía real del monumento, templo, paso procesional, escultor, calle o ambiente relacionado, devuelve valido: true.\n"
-        f"Responde SOLO JSON: {{\"valido\": true/false, \"motivo\": \"breve\"}}"
+        f"Inspecciona esta fotografía descargada de internet para ilustrar el tema: '{query_foto}' ({contexto[:160]}).\n"
+        f"1) Escribe en 'que_ves' exactamente qué aparece en la imagen (máx 10 palabras).\n"
+        f"2) Devuelve valido: true ÚNICAMENTE si es una fotografía real que encaja con '{query_foto}' "
+        f"(templo/iglesia, escultura religiosa, paso de Semana Santa, calle histórica o persona/escultor relacionado) "
+        f"y NO tiene marcas de agua ni texto grande encima.\n"
+        f"Si ves animales, objetos sin relación, mapas, carteles, logotipos o tienes dudas, devuelve valido: false.\n"
+        f"Responde SOLO JSON: {{\"que_ves\": \"...\", \"valido\": true/false}}"
     )
+
     for k in GEMINI_KEYS[:1]:
+        for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
+                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                    json={
+                        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
+                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 120},
+                    },
+                    timeout=14,
+                )
+                if r.status_code == 200:
+                    res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                    if res is not None and "valido" in res:
+                        ok = bool(res["valido"])
+                        print(f"   [Filtro Web '{query_foto}'] vio='{res.get('que_ves', '')}' -> valido={ok}")
+                        return ok
+            except Exception:
+                pass
+
+    if GROQ_API_KEY:
         try:
-            r = requests.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
-                headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+            r = cffi_requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
                 json={
-                    "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 120},
+                    "model": "qwen/qwen3.8-27b",
+                    "temperature": 0.0,
+                    "max_tokens": 120,
+                    "reasoning_effort": "none",
+                    "response_format": {"type": "json_object"},
+                    "messages": [{"role": "user", "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    ]}],
                 },
                 timeout=14,
             )
             if r.status_code == 200:
-                res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                if res is not None:
-                    ok = bool(res.get("valido", True))
-                    if not ok:
-                        print(f"   [Filtro Web descartó foto para '{query_foto}'] {res.get('motivo', '')}")
+                res = _parsear_json_vision(r.json()["choices"][0]["message"]["content"])
+                if res is not None and "valido" in res:
+                    ok = bool(res["valido"])
+                    print(f"   [Filtro Web Groq '{query_foto}'] vio='{res.get('que_ves', '')}' -> valido={ok}")
                     return ok
         except Exception:
             pass
-    return True
+
+    return False
+
+
+def _titulo_relevante(titulo: str, query: str) -> bool:
+    t_low = re.sub(r"[^\wáéíóúüñ\s]", " ", (titulo or "").lower())
+    palabras_q = [
+        p for p in re.findall(r"[a-záéíóúüñ]{4,}", query.lower())
+        if p not in STOPWORDS_ES
+    ]
+    if not palabras_q:
+        return True
+    coinciden = sum(1 for p in palabras_q if p in t_low)
+    return coinciden >= 1
 
 
 def _descargar_imagen_url_valida(urls: list[str]) -> Image.Image | None:
@@ -1433,14 +1493,14 @@ def _descargar_imagen_url_valida(urls: list[str]) -> Image.Image | None:
         ):
             try:
                 r = fn(u)
-                if r.status_code == 200 and len(r.content) > 12_000:
+                if r.status_code == 200 and len(r.content) > 14_000:
                     ct = (r.headers.get("content-type") or "").lower()
                     if "image" not in ct and "octet-stream" not in ct:
                         continue
                     im = Image.open(io.BytesIO(r.content)).convert("RGB")
-                    if im.width >= 300 and im.height >= 240:
+                    if im.width >= 320 and im.height >= 240:
                         ratio = im.width / max(1, im.height)
-                        if 0.42 <= ratio <= 2.4:
+                        if 0.45 <= ratio <= 2.3:
                             return im
                     break
             except Exception:
@@ -1449,17 +1509,12 @@ def _descargar_imagen_url_valida(urls: list[str]) -> Image.Image | None:
 
 
 def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set) -> Image.Image | None:
-    """
-    Busca fotografías reales en TODA la web (Bing Imágenes + DuckDuckGo + Wikipedia ES + Wikimedia)
-    para ilustrar exactamente cada escena del documento antes de convertirla en grabado.
-    """
     q = (query_foto or "").strip()
     if not q:
         return None
 
     candidatos = []
 
-    # 1) Búsqueda global en internet con DDGS (Bing Imágenes + DuckDuckGo)
     if DDGS is not None:
         queries_try = [q] if "murcia" in q.lower() else [f"{q} Murcia", q]
         for q_try in queries_try:
@@ -1467,13 +1522,14 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
                 try:
                     ddgs = DDGS(timeout=12)
                     try:
-                        res = list(ddgs.images(query=q_try, region="es-es", safesearch="moderate", max_results=8, backend=backend_opt))
+                        res = list(ddgs.images(query=q_try, region="es-es", safesearch="moderate", max_results=10, backend=backend_opt))
                     except TypeError:
-                        res = list(ddgs.images(q_try, region="es-es", max_results=8))
+                        res = list(ddgs.images(q_try, region="es-es", max_results=10))
                     for item in res:
                         img_u = item.get("image") or ""
                         th_u = item.get("thumbnail") or ""
-                        if img_u and img_u not in urls_usadas:
+                        tit = item.get("title") or ""
+                        if img_u and img_u not in urls_usadas and (_titulo_relevante(tit + " " + img_u, q_try)):
                             candidatos.append(([img_u, th_u], f"Web/{backend_opt}"))
                     if candidatos:
                         break
@@ -1482,7 +1538,7 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
             if len(candidatos) >= 6:
                 break
 
-    # 2) Wikipedia en Español (enciclopedia oficial de monumentos, iglesias y escultores)
+    # Wikipedia ES solo si el TÍTULO del artículo encaja con las palabras clave
     try:
         r_wp = requests.get(
             "https://es.wikipedia.org/w/api.php",
@@ -1490,7 +1546,7 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
                 "action": "query",
                 "generator": "search",
                 "gsrsearch": q,
-                "gsrlimit": 4,
+                "gsrlimit": 5,
                 "prop": "pageimages",
                 "piprop": "original|thumbnail",
                 "pithumbsize": 1024,
@@ -1502,15 +1558,18 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
         if r_wp.status_code == 200:
             pages = (r_wp.json().get("query") or {}).get("pages") or {}
             for _, p in pages.items():
+                wp_title = p.get("title", "")
+                if not _titulo_relevante(wp_title, q):
+                    continue
                 orig_u = (p.get("original") or {}).get("source") or ""
                 th_u = (p.get("thumbnail") or {}).get("source") or ""
                 u_best = th_u or orig_u
                 if u_best and u_best not in urls_usadas:
-                    candidatos.append(([u_best, orig_u], "Wikipedia-ES"))
+                    candidatos.append(([u_best, orig_u], f"Wikipedia-ES:{wp_title}"))
     except Exception:
         pass
 
-    # 3) Wikimedia Commons búsqueda directa
+    # Wikimedia Commons solo si el título del archivo encaja con las palabras clave
     try:
         r_cm = requests.get(
             "https://commons.wikimedia.org/w/api.php",
@@ -1519,7 +1578,7 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
                 "generator": "search",
                 "gsrnamespace": 6,
                 "gsrsearch": f"filetype:bitmap {q}",
-                "gsrlimit": 5,
+                "gsrlimit": 6,
                 "prop": "imageinfo",
                 "iiprop": "url",
                 "iiurlwidth": 1024,
@@ -1531,6 +1590,9 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
         if r_cm.status_code == 200:
             pages = (r_cm.json().get("query") or {}).get("pages") or {}
             for _, p in pages.items():
+                cm_title = p.get("title", "")
+                if not _titulo_relevante(cm_title, q):
+                    continue
                 ii = (p.get("imageinfo") or [{}])[0]
                 u_c = ii.get("thumburl") or ii.get("url") or ""
                 if u_c and u_c not in urls_usadas and ("cartagena" not in u_c.lower() or "cartagena" in contexto.lower()):
@@ -1538,7 +1600,6 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
     except Exception:
         pass
 
-    # Probar los mejores candidatos descargando y verificando con Vision
     revisados = 0
     for url_pair, fuente in candidatos:
         main_u = url_pair[0]
@@ -1550,10 +1611,10 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
         revisados += 1
         if _verificar_foto_web_escena(im, q, contexto):
             urls_usadas.add(main_u)
-            print(f"   -> Foto real encontrada ({fuente}) para '{q}': {main_u[:85]}")
+            print(f"   -> Foto real VERIFICADA ({fuente}) para '{q}': {main_u[:85]}")
             return im
         urls_usadas.add(main_u)
-        if revisados >= 4:
+        if revisados >= 5:
             break
 
     return None
@@ -1595,7 +1656,7 @@ def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str) -> bool:
         f"Eres un historiador estricto de la Semana Santa de Murcia capital. Inspecciona este grabado.\n"
         f"Tema EXACTO exigido: {contexto[:250]}.\n"
         f"RECHÁZALO (valido: false) SI DETECTAS:\n"
-        f"1) Un paso o escena que NO corresponde al tema pedido (ej. si pide Cristo de la Sangre y muestra otra escena).\n"
+        f"1) Un paso, edificio o escena que NO corresponde al tema pedido (ni animales ni escenas ajenas).\n"
         f"2) Objetos absurdos, depósitos metálicos, tanques, bidones o cajas industriales.\n"
         f"3) Costaleros ocultos bajo faldones largos o indumentaria no murciana (en Murcia los estantes llevan túnica corta a la rodilla con enagüilla, medias y esparteñas, con varas exteriores al hombro).\n"
         f"4) Texto moderno o deformado.\n"
@@ -1662,10 +1723,10 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
         f"Genera JSON con EXACTAMENTE 3 escenas visuales concretas fieles a los hechos del documento.\n"
         f"Cada objeto en 'dibujos' tendrá:\n"
         f"- 'titulo_breve': titular solemne en español (máx 5 palabras).\n"
-        f"- 'query_foto': consulta CORTA Y CONCRETA (3-6 palabras en español) para buscar una FOTOGRAFÍA REAL en internet "
-        f"sobre esa escena exacta (ej: 'Iglesia de Santa Catalina Murcia', 'Cristo de la Caridad Murcia Semana Santa', "
-        f"'Oración en el Huerto Caridad Murcia', 'Arturo Serra escultor Murcia', 'Catedral de Murcia fachada'). "
-        f"IMPORTANTE: cada una de las 3 consultas debe buscar algo distinto y real del documento.\n"
+        f"- 'query_foto': consulta CORTA Y CONCRETA DE SUSTANTIVOS REALES EN ESPAÑOL (3-6 palabras) para buscar una FOTOGRAFÍA REAL "
+        f"de ese lugar, iglesia, escultor o paso en Murcia (ej: 'Iglesia Santa Catalina Murcia fachada', "
+        f"'Cristo de la Caridad Murcia procesión', 'Oración en el Huerto Caridad Murcia', 'Arturo Serra escultor Murcia', 'Catedral de Murcia interior'). "
+        f"NUNCA pongas palabras abstractas ni frases genéricas; cada una de las 3 consultas debe buscar un elemento visual distinto del documento.\n"
         f"- 'usa_ref_cofrade': boolean (true si muestra el paso/cofradía, false si muestra iglesia/escultor/calle/prensa).\n"
         f"- 'prompt_en': prompt de respaldo en INGLÉS (50 palabras) para grabado sobre papiro #EDE1C8 tinta sepia y granate, sin texto.\n"
         f"DEVUELVE SOLO JSON VÁLIDO: {{\"dibujos\": [...]}}"
@@ -1698,7 +1759,7 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
             },
             {
                 "titulo_breve": f"Tradición de {fecha_doc or 'Murcia'}",
-                "query_foto": "Procesión Semana Santa Murcia nazarenos",
+                "query_foto": "Semana Santa Murcia procesión estantes",
                 "usa_ref_cofrade": True,
                 "prompt_en": "19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, authentic Murcian estantes short tunics and wooden poles, no text"
             },
@@ -1791,7 +1852,7 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
     return None
 
 
-def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (640, 640), base_rgb: tuple[int, int, int] = (237, 225, 200)) -> Image.Image:
+def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (600, 600), base_rgb: tuple[int, int, int] = (237, 225, 200)) -> Image.Image:
     w_t, h_t = size
     src = pil_img.convert("RGB")
     ratio = src.width / max(1, src.height)
@@ -1827,7 +1888,7 @@ def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = 
     return Image.fromarray(final)
 
 
-def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 640, out_h: int = 640, base_bg: tuple[int, int, int] = (237, 225, 200)):
+def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 600, out_h: int = 600, base_bg: tuple[int, int, int] = (237, 225, 200)):
     if pil_img.mode == "RGBA":
         bg = Image.new("RGB", pil_img.size, base_bg)
         bg.paste(pil_img, (0, 0), pil_img)
@@ -1846,7 +1907,7 @@ def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 640, out_h: int = 
     return rgb, filtrados
 
 
-def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 190):
+def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 180):
     if pil_img is None:
         return None, None, []
 
@@ -1893,25 +1954,18 @@ def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 190):
     return rgb, alpha_f, filtrados
 
 
-def _parsear_json_vision(txt: str) -> dict | None:
-    try:
-        limpio = txt.replace("```json", "").replace("```", "").strip()
-        p, u = limpio.find("{"), limpio.rfind("}")
-        if p != -1 and u > p:
-            return json.loads(limpio[p:u + 1])
-    except Exception:
-        pass
-    return None
-
-
-def _refinar_caja_pantalla_cv(room_u8: np.ndarray, box_yxyx: list, modo_texto: str) -> list:
+def _refinar_caja_y_mascara_pantalla(room_u8: np.ndarray, box_yxyx: list, modo_texto: str) -> tuple[list, np.ndarray | None]:
+    """
+    Detecta la forma exacta del cristal del monitor/portátil (o página en cuaderno) dentro del
+    área estimada y devuelve (caja_interior, mascara_1920x1080_float32) para no tapar nunca el bisel.
+    """
     H, W = room_u8.shape[:2]
     y1, x1, y2, x2 = box_yxyx
-    bh, bw = max(60, y2 - y1), max(80, x2 - x1)
-    ey1, ex1 = max(950, y1 - int(bh * 0.08)), max(40, x1 - int(bw * 0.08))
-    ey2, ex2 = min(1680, y2 + int(bh * 0.08)), min(W - 40, x2 + int(bw * 0.08))
-    if ey2 - ey1 < 60 or ex2 - ex1 < 80:
-        return box_yxyx
+    bh, bw = max(70, y2 - y1), max(100, x2 - x1)
+    ey1, ex1 = max(860, y1 - int(bh * 0.14)), max(60, x1 - int(bw * 0.14))
+    ey2, ex2 = min(1620, y2 + int(bh * 0.14)), min(W - 60, x2 + int(bw * 0.14))
+    if ey2 - ey1 < 70 or ex2 - ex1 < 100:
+        return box_yxyx, None
 
     roi = room_u8[ey1:ey2, ex1:ex2]
     gray = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY)
@@ -1922,58 +1976,70 @@ def _refinar_caja_pantalla_cv(room_u8: np.ndarray, box_yxyx: list, modo_texto: s
     center_med = float(np.median(gray[cy1:cy2, cx1:cx2]))
 
     if modo_texto in ("pantalla_crt", "pantalla_lcd"):
-        if center_med < 110:
-            mask = (gray <= min(115.0, center_med + 34.0)).astype(np.uint8) * 255
-        elif center_med > 160:
-            mask = (gray >= max(145.0, center_med - 36.0)).astype(np.uint8) * 255
+        if center_med < 115:
+            mask = (gray <= min(118.0, center_med + 34.0)).astype(np.uint8) * 255
+        elif center_med > 155:
+            mask = (gray >= max(140.0, center_med - 36.0)).astype(np.uint8) * 255
         else:
-            return box_yxyx
+            return box_yxyx, None
     else:
         if center_med > 130:
             mask = (gray >= max(120.0, center_med - 42.0)).astype(np.uint8) * 255
         else:
-            return box_yxyx
+            return box_yxyx, None
 
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
 
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
     if num_labels <= 1:
-        return box_yxyx
+        return box_yxyx, None
 
     best_idx = -1
     best_area = 0
     c_lbl = int(labels[rh // 2, rw // 2])
-    if c_lbl > 0 and stats[c_lbl, cv2.CC_STAT_AREA] > (rh * rw * 0.12):
+    if c_lbl > 0 and stats[c_lbl, cv2.CC_STAT_AREA] > (rh * rw * 0.10):
         best_idx = c_lbl
     else:
         for lbl_i in range(1, num_labels):
             area = int(stats[lbl_i, cv2.CC_STAT_AREA])
-            if area > best_area and area > (rh * rw * 0.14):
+            if area > best_area and area > (rh * rw * 0.12):
                 best_area = area
                 best_idx = lbl_i
 
     if best_idx <= 0:
-        return box_yxyx
+        return box_yxyx, None
 
-    comp = (labels == best_idx)
-    row_cov = np.mean(comp, axis=1)
-    col_cov = np.mean(comp, axis=0)
-    ys = np.where(row_cov >= 0.45)[0]
-    xs = np.where(col_cov >= 0.45)[0]
-    if len(ys) < 45 or len(xs) < 70:
-        return box_yxyx
+    comp_u8 = (labels == best_idx).astype(np.uint8) * 255
+    # Erosionar hacia adentro 6px para quedar estrictamente dentro del bisel del monitor
+    comp_eroded = cv2.erode(comp_u8, np.ones((11, 11), np.uint8), iterations=1)
+    if int(np.sum(comp_eroded > 0)) < (rh * rw * 0.08):
+        comp_eroded = comp_u8
 
-    ny1 = ey1 + int(ys[0]) + 6
-    ny2 = ey1 + int(ys[-1]) - 6
-    nx1 = ex1 + int(xs[0]) + 6
-    nx2 = ex1 + int(xs[-1]) - 6
-    if (ny2 - ny1) >= 70 and (nx2 - nx1) >= 120:
-        return [ny1, nx1, ny2, nx2]
-    return box_yxyx
+    row_cov = np.mean(comp_eroded > 0, axis=1)
+    col_cov = np.mean(comp_eroded > 0, axis=0)
+    ys = np.where(row_cov >= 0.40)[0]
+    xs = np.where(col_cov >= 0.40)[0]
+    if len(ys) < 45 or len(xs) < 80:
+        return box_yxyx, None
+
+    ny1 = ey1 + int(ys[0]) + 4
+    ny2 = ey1 + int(ys[-1]) - 4
+    nx1 = ex1 + int(xs[0]) + 4
+    nx2 = ex1 + int(xs[-1]) - 4
+    if (ny2 - ny1) < 65 or (nx2 - nx1) < 110:
+        return box_yxyx, None
+
+    if modo_texto in ("pantalla_crt", "pantalla_lcd"):
+        full_mask = np.zeros((H, W), dtype=np.float32)
+        soft_comp = cv2.GaussianBlur(comp_eroded, (7, 7), 0).astype(np.float32) / 255.0
+        full_mask[ey1:ey2, ex1:ex2] = soft_comp
+        return [ny1, nx1, ny2, nx2], full_mask
+
+    return [ny1, nx1, ny2, nx2], None
 
 
-def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> dict:
+def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[dict, np.ndarray | None]:
     default = {
         "ventana": [30, 500, 560, 1070],
         "trabajo": list(epoca["default_zona"]),
@@ -1990,22 +2056,25 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> dict:
 
     res = None
     for k in GEMINI_KEYS[:1]:
-        try:
-            r = requests.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
-                headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                json={
-                    "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 150},
-                },
-                timeout=15,
-            )
-            if r.status_code == 200:
-                res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                if res:
-                    break
-        except Exception:
-            pass
+        for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
+                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                    json={
+                        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
+                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 150},
+                    },
+                    timeout=15,
+                )
+                if r.status_code == 200:
+                    res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                    if res:
+                        break
+            except Exception:
+                pass
+        if res:
+            break
 
     if res is None and GROQ_API_KEY:
         try:
@@ -2042,12 +2111,13 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> dict:
                         int(y2 * 1.920), int(x2 * 1.080),
                     ]
 
+    screen_mask = None
     if epoca["modo_texto"] in ("pantalla_crt", "pantalla_lcd", "cuaderno"):
         room_np = np.array(room_pil.convert("RGB"))
-        out["trabajo"] = _refinar_caja_pantalla_cv(room_np, out["trabajo"], epoca["modo_texto"])
+        out["trabajo"], screen_mask = _refinar_caja_y_mascara_pantalla(room_np, out["trabajo"], epoca["modo_texto"])
 
-    print(f"   -> Zonas estudio ajustadas: ventana={out['ventana']} | trabajo={out['trabajo']}")
-    return out
+    print(f"   -> Zonas estudio ajustadas: ventana={out['ventana']} | trabajo={out['trabajo']} | mask={'SI' if screen_mask is not None else 'NO'}")
+    return out, screen_mask
 
 
 def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y_corte: int = 1140) -> list | None:
@@ -2057,12 +2127,14 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
 
     crop = room_u8[y_corte:1920, 0:1080]
     ch, cw = crop.shape[:2]
+    wan_w = 768
+    wan_h = max(256, (int(round(wan_w * (ch / max(1, cw)))) // 16) * 16)
     crop_path = os.path.join(tmp_dir, "wan_desk_input.png")
-    Image.fromarray(crop).resize((768, 544), Image.Resampling.LANCZOS).save(crop_path)
+    Image.fromarray(crop).resize((wan_w, wan_h), Image.Resampling.LANCZOS).save(crop_path)
 
     for space_id in WAN_I2V_SPACES:
         try:
-            print(f"   -> Animando tecleo continuo en manos 3D con Wan 2.2 ({space_id})...")
+            print(f"   -> Animando tecleo continuo en manos 3D con Wan 2.2 ({space_id}, y={y_corte}..1920)...")
             try:
                 client = GradioClient(space_id, token=HF_TOKEN or None, verbose=False)
             except TypeError:
@@ -2134,11 +2206,11 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
             if len(raw_frames) < 16:
                 continue
 
-            ref_top = crop[:28, :, :].astype(np.float32)
+            ref_top = crop[:24, :, :].astype(np.float32)
             ref_mean = ref_top.mean(axis=(0, 1))
             aligned = []
             for rf in raw_frames:
-                cur_mean = rf[:28, :, :].astype(np.float32).mean(axis=(0, 1)) + 1e-4
+                cur_mean = rf[:24, :, :].astype(np.float32).mean(axis=(0, 1)) + 1e-4
                 gain = np.clip(ref_mean / cur_mean, 0.85, 1.18)
                 aligned.append(np.clip(rf.astype(np.float32) * gain, 0, 255).astype(np.uint8))
 
@@ -2166,7 +2238,6 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
 
 def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, epoca: dict, tmp_dir: str):
     W, H = 1080, 1920
-    y_corte_wan = 1140
     room_pil = None
 
     ruta_fija = f"assets/estudio_{epoca['id']}.png"
@@ -2182,8 +2253,9 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
     if room_pil is None:
         room_pil = Image.new("RGB", (W, H), "#221813")
         zonas = {"ventana": [30, 500, 560, 1070], "trabajo": list(epoca["default_zona"])}
+        screen_mask = None
     else:
-        zonas = _detectar_zonas_estudio_epoca(room_pil, epoca)
+        zonas, screen_mask = _detectar_zonas_estudio_epoca(room_pil, epoca)
 
     wy1, wx1, wy2, wx2 = zonas["ventana"]
     wy1, wx1 = max(0, wy1), max(100, wx1)
@@ -2229,13 +2301,19 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
 
     room_u8 = np.ascontiguousarray(np.clip(arr_room, 0, 255).astype(np.uint8))
     depth = estimar_profundidad_25d(room_u8)
-    wan_frames = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan)
 
     ty1, tx1, ty2, tx2 = zonas["trabajo"]
-    return room_u8, depth, (tx1, ty1, tx2, ty2), wan_frames, y_corte_wan
+    if epoca["modo_texto"] in ("pantalla_crt", "pantalla_lcd"):
+        # Wan 2.2 solo anima el teclado y las manos debajo de la pantalla (la pantalla permanece 100% nítida)
+        y_corte_wan = max(1140, min(1480, ty2 + 8))
+    else:
+        y_corte_wan = 1140
+
+    wan_frames = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan)
+    return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, wan_frames, y_corte_wan
 
 
-def crear_mascara_papiro_envejecido(w: int = 860, h: int = 840) -> tuple[np.ndarray, np.ndarray]:
+def crear_mascara_papiro_envejecido(w: int = 860, h: int = 800) -> tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(1924)
     base = np.full((h, w, 3), (237, 225, 200), dtype=np.float32)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
@@ -2251,11 +2329,11 @@ def crear_mascara_papiro_envejecido(w: int = 860, h: int = 840) -> tuple[np.ndar
     pts = []
     step = 18
     for x in range(22, w - 22, step):
-        pts.append([x, int(15 + 5 * math.sin(x * 0.045) + rng.integers(-4, 5))])
+        pts.append([x, int(14 + 5 * math.sin(x * 0.045) + rng.integers(-4, 5))])
     for y in range(18, h - 18, step):
         pts.append([int(w - 18 + 5 * math.cos(y * 0.04) + rng.integers(-4, 5)), y])
     for x in range(w - 22, 22, -step):
-        pts.append([x, int(h - 16 + 5 * math.sin(x * 0.05 + 1.2) + rng.integers(-4, 5))])
+        pts.append([x, int(h - 15 + 5 * math.sin(x * 0.05 + 1.2) + rng.integers(-4, 5))])
     for y in range(h - 18, 18, -step):
         pts.append([int(18 + 5 * math.cos(y * 0.045 + 0.7) + rng.integers(-4, 5)), y])
 
@@ -2331,14 +2409,19 @@ def generar_sonido_escritura_epoca(path_wav: str, dur_total: float, tipo_sonido:
 
 
 def animar_escritura_epoca(
-    canvas: np.ndarray,
+    frame_src: np.ndarray,
     t_sec: float,
     pulsos: list,
     texto_muestra: str,
     zona_box: tuple[int, int, int, int],
+    screen_mask: np.ndarray | None,
     epoca: dict,
     f_idx: int,
 ):
+    """
+    Dibuja directamente sobre `frame_src` (ANTES del parallax 2.5D de cámara),
+    de modo que el texto/pantalla/papel se mueve soldado al monitor o máquina sin desplazarse nunca.
+    """
     teclas = 0
     carro_norm = 0.0
     vib_y = 0
@@ -2361,16 +2444,16 @@ def animar_escritura_epoca(
         cx_base = (zx1 + zx2) // 2
         pw = int(np.clip((zx2 - zx1) * 0.80, 240, 380))
         cx = int(np.clip(cx_base + (0.45 - carro_norm) * 26, pw // 2 + 30, 1080 - pw // 2 - 30))
-        py_bot = int(np.clip(zy1 + 14 + vib_y, 1140, 1480))
-        py_top = max(1000, py_bot - 140)
+        py_bot = int(np.clip(zy1 + 14 + vib_y, 1080, 1460))
+        py_top = max(940, py_bot - 140)
         x1, x2 = cx - pw // 2, cx + pw // 2
 
         sy1, sy2 = max(0, py_top + 6), min(1920, py_bot + 6)
         sx1, sx2 = max(0, x1 + 6), min(1080, x2 + 6)
         if sy2 > sy1 and sx2 > sx1:
-            canvas[sy1:sy2, sx1:sx2] = cv2.convertScaleAbs(canvas[sy1:sy2, sx1:sx2], alpha=0.55, beta=0)
+            frame_src[sy1:sy2, sx1:sx2] = cv2.convertScaleAbs(frame_src[sy1:sy2, sx1:sx2], alpha=0.55, beta=0)
 
-        pil_c = Image.fromarray(canvas)
+        pil_c = Image.fromarray(frame_src)
         dc = ImageDraw.Draw(pil_c)
         dc.rectangle([(x1, py_top), (x2, py_bot)], fill="#EAE0C8", outline="#8C785E", width=2)
         chars_por_linea = max(20, (pw - 28) // 10)
@@ -2379,46 +2462,65 @@ def animar_escritura_epoca(
         for idx_l, lin in enumerate(lineas):
             txt_l = lin + (cur if idx_l == len(lineas) - 1 else "")
             dc.text((x1 + 14, py_top + 12 + idx_l * 23), txt_l, fill="#2A1D19", font=f_mini)
-        canvas[:] = np.array(pil_c)
+        frame_src[:] = np.array(pil_c)
 
     elif modo_txt in ("pantalla_crt", "pantalla_lcd"):
         sx1 = max(80, min(zx1, 900))
-        sx2 = min(1000, max(zx2, sx1 + 160))
-        sy1 = max(995, min(zy1, 1450))
-        sy2 = min(1580, max(zy2, sy1 + 100))
+        sx2 = min(1000, max(zx2, sx1 + 140))
+        sy1 = max(920, min(zy1, 1450))
+        sy2 = min(1580, max(zy2, sy1 + 90))
 
         es_crt = (modo_txt == "pantalla_crt")
-        bg_col = (10, 34, 19, 224) if es_crt else (244, 240, 232, 232)
-        fg_col = (128, 255, 162, 255) if es_crt else (28, 26, 24, 255)
-        border_col = (24, 72, 42, 210) if es_crt else (95, 95, 95, 190)
+        # Detectar si el cristal real de la foto es claro u oscuro para elegir contraste legible
+        patch_gray = cv2.cvtColor(frame_src[sy1:sy2, sx1:sx2], cv2.COLOR_RGB2GRAY)
+        cristal_claro = (not es_crt) and (float(np.median(patch_gray)) > 140.0)
 
-        pil_base = Image.fromarray(canvas).convert("RGBA")
-        capa = Image.new("RGBA", pil_base.size, (0, 0, 0, 0))
-        dc = ImageDraw.Draw(capa)
-        rad = 16 if es_crt else 5
-        dc.rounded_rectangle([(sx1, sy1), (sx2, sy2)], radius=rad, fill=bg_col, outline=border_col, width=2)
+        # Renderizar SOLO el texto en capa transparente y recortarlo con `screen_mask` del cristal real
+        txt_rgba = Image.new("RGBA", (sx2 - sx1, sy2 - sy1), (0, 0, 0, 0))
+        dc = ImageDraw.Draw(txt_rgba)
+        if es_crt:
+            tint_rgb = np.array([10.0, 38.0, 20.0], dtype=np.float32)
+            fg_col = (138, 255, 172, 245)
+        elif cristal_claro:
+            tint_rgb = np.array([242.0, 238.0, 228.0], dtype=np.float32)
+            fg_col = (24, 22, 20, 245)
+        else:
+            tint_rgb = np.array([18.0, 26.0, 36.0], dtype=np.float32)
+            fg_col = (232, 238, 246, 245)
 
-        font_sz = 15 if (sx2 - sx1) < 380 else 16
-        chars_por_linea = max(16, (sx2 - sx1 - 28) // (font_sz - 6))
+        font_sz = 14 if (sx2 - sx1) < 340 else 16
+        chars_por_linea = max(14, (sx2 - sx1 - 24) // max(8, font_sz - 6))
         line_h = font_sz + 6
-        max_lin = max(3, (sy2 - sy1 - 22) // line_h)
+        max_lin = max(3, (sy2 - sy1 - 20) // line_h)
         lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-max_lin:]
         f_scr = cargar_fuente(FONT_MONO, font_sz)
         for idx_l, lin in enumerate(lineas):
             txt_l = lin + (cur if idx_l == len(lineas) - 1 else "")
-            dc.text((sx1 + 14, sy1 + 12 + idx_l * line_h), txt_l, fill=fg_col, font=f_scr)
+            dc.text((12, 10 + idx_l * line_h), txt_l, fill=fg_col, font=f_scr)
 
-        dc.polygon([(sx1 + 10, sy1 + 4), (sx1 + int((sx2 - sx1) * 0.42), sy1 + 4), (sx1 + 10, sy1 + int((sy2 - sy1) * 0.55))], fill=(255, 255, 255, 18))
-        comp = Image.alpha_composite(pil_base, capa).convert("RGB")
-        canvas[:] = np.array(comp)
+        txt_arr = np.array(txt_rgba)
+        txt_rgb = txt_arr[:, :, :3].astype(np.float32)
+        txt_alp = (txt_arr[:, :, 3].astype(np.float32) / 255.0)[:, :, None]
+
+        roi_orig = frame_src[sy1:sy2, sx1:sx2].astype(np.float32)
+        if screen_mask is not None:
+            m_roi = screen_mask[sy1:sy2, sx1:sx2, None]
+        else:
+            m_roi = np.ones((sy2 - sy1, sx2 - sx1, 1), dtype=np.float32) * 0.90
+
+        # Tinte sutil dentro del cristal real (conserva reflejos y biseles reales de la foto)
+        glass_tinted = roi_orig * (1.0 - 0.45 * m_roi) + tint_rgb * (0.45 * m_roi)
+        # Letras nítidas recortadas por la máscara del cristal
+        final_roi = glass_tinted * (1.0 - txt_alp * m_roi) + txt_rgb * (txt_alp * m_roi)
+        frame_src[sy1:sy2, sx1:sx2] = np.clip(final_roi, 0, 255).astype(np.uint8)
 
     else:
         sx1 = max(100, min(zx1 + 10, 760))
         sx2 = min(940, max(zx2 - 10, sx1 + 200))
-        sy1 = max(1005, min(zy1 + 10, 1460))
+        sy1 = max(940, min(zy1 + 10, 1460))
         sy2 = min(1580, max(zy2 - 10, sy1 + 120))
 
-        pil_c = Image.fromarray(canvas)
+        pil_c = Image.fromarray(frame_src)
         dc = ImageDraw.Draw(pil_c)
         chars_por_linea = max(20, (sx2 - sx1 - 24) // 10)
         max_lin = max(3, (sy2 - sy1 - 20) // 24)
@@ -2426,7 +2528,7 @@ def animar_escritura_epoca(
         f_man = cargar_fuente(FONT_SERIF_ITALIC, 18)
         for idx_l, lin in enumerate(lineas):
             dc.text((sx1 + 12, sy1 + 10 + idx_l * 24), lin, fill="#3D2218", font=f_man)
-        canvas[:] = np.array(pil_c)
+        frame_src[:] = np.array(pil_c)
 
 
 def construir_reel_cronica_huerta(
@@ -2460,10 +2562,11 @@ def construir_reel_cronica_huerta(
     refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
     sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto, refs)
 
-    room_rgb, room_depth, trabajo_box, wan_frames, y_corte_wan = construir_habitacion_realista_con_catedral(torre_pil, epoca, tmp_dir)
+    room_rgb, room_depth, trabajo_box, screen_mask, wan_frames, y_corte_wan = construir_habitacion_realista_con_catedral(torre_pil, epoca, tmp_dir)
     escena_room_25d = Escena25D(room_rgb, room_depth, 1080, 1920)
 
-    papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(860, 840)
+    # Papiro 860x800 en x=110, y=110 -> termina en y=910 (deja TODO el monitor/portátil/máquina libre)
+    papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(860, 800)
 
     dibujos_data = []
     urls_usadas = set()
@@ -2475,43 +2578,44 @@ def construir_reel_cronica_huerta(
         usa_ref = bool(d_info.get("usa_ref_cofrade", True))
         im_d = None
 
-        # Prioridad 1: Foto REAL de toda la web (Bing + DuckDuckGo + Wikipedia ES + Wikimedia)
+        # Prioridad 1: Foto REAL de la web estrictamente validada por Vision
         foto_web = buscar_foto_real_web_escena(q_foto, f"{cofradia} - {tit_b}", urls_usadas)
         if foto_web is not None:
-            im_d = convertir_a_grabado_pergamino(foto_web, (640, 640))
+            im_d = convertir_a_grabado_pergamino(foto_web, (600, 600))
 
-        # Prioridad 2: Catálogo local Wikimedia de pasos murcianos / Flux img2img
-        if im_d is None and usa_ref and refs:
+        # Prioridad 2: Catálogo verificado Wikimedia de Murcia / Flux img2img con foto real
+        if im_d is None and refs:
             ref_actual = refs[ref_idx % len(refs)]
             ref_idx += 1
-            im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 640, 640)
-            if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b} ({ref_actual['titulo']})"):
-                im_d = convertir_a_grabado_pergamino(im_cand, (640, 640))
-            else:
-                print(f"   -> Grabado directo fiel de archivo Wikimedia: {ref_actual['titulo']}")
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (640, 640))
+            if usa_ref:
+                im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 600, 600)
+                if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b} ({ref_actual['titulo']})"):
+                    im_d = convertir_a_grabado_pergamino(im_cand, (600, 600))
+            if im_d is None:
+                print(f"   -> Grabado directo fiel de catálogo real Murcia: {ref_actual['titulo']}")
+                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (600, 600))
 
-        # Prioridad 3: Generación IA de respaldo
+        # Prioridad 3: Generación IA de respaldo verificada
         if im_d is None and p_en:
-            im_cand = generar_imagen_ia_gratis(p_en, 640, 640)
+            im_cand = generar_imagen_ia_gratis(p_en, 600, 600)
             if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b}"):
-                im_d = convertir_a_grabado_pergamino(im_cand, (640, 640))
+                im_d = convertir_a_grabado_pergamino(im_cand, (600, 600))
 
         if im_d is None:
             src_fb = lamina_imgs[min(idx_d, len(lamina_imgs) - 1)] if lamina_imgs else orig_img
-            im_d = convertir_a_grabado_pergamino(src_fb, (640, 640)) if src_fb is not None else Image.new("RGB", (640, 640), "#EDE1C8")
+            im_d = convertir_a_grabado_pergamino(src_fb, (600, 600)) if src_fb is not None else Image.new("RGB", (600, 600), "#EDE1C8")
 
-        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 640, 640, base_bg=(237, 225, 200))
+        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 600, 600, base_bg=(237, 225, 200))
         depth_d = estimar_profundidad_25d(rgb_d)
-        escena_d_25d = Escena25D(rgb_d, depth_d, 640, 640)
+        escena_d_25d = Escena25D(rgb_d, depth_d, 600, 600)
         dibujos_data.append((tit_b, rgb_d, cnt_d, escena_d_25d))
 
-    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (750, 450), "#EDE1C8"))
-    doc_np = np.array(doc_src.convert("RGB").resize((750, 450), Image.Resampling.LANCZOS))
-    escena_doc_25d = Escena25D(doc_np, estimar_profundidad_25d(doc_np), 750, 450)
+    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (740, 430), "#EDE1C8"))
+    doc_np = np.array(doc_src.convert("RGB").resize((740, 430), Image.Resampling.LANCZOS))
+    escena_doc_25d = Escena25D(doc_np, estimar_profundidad_25d(doc_np), 740, 430)
 
-    logo_rgb, logo_alpha, logo_cnt = preparar_emblema_pergamino(logo_img, 190)
-    escudo_rgb, escudo_alpha, escudo_cnt = preparar_emblema_pergamino(escudo_img, 190)
+    logo_rgb, logo_alpha, logo_cnt = preparar_emblema_pergamino(logo_img, 180)
+    escudo_rgb, escudo_alpha, escudo_cnt = preparar_emblema_pergamino(escudo_img, 180)
     print(f"   -> Emblemas preparados: escudo_trazos={len(escudo_cnt)} | logo_trazos={len(logo_cnt)}")
 
     path_keys = os.path.join(tmp_dir, "escritura.wav")
@@ -2566,11 +2670,12 @@ def construir_reel_cronica_huerta(
     frames_respiro = int(0.65 * fps)
 
     blend_h = 1920 - y_corte_wan
-    v_ramp = np.linspace(0.0, 1.0, 80, dtype=np.float32)
+    ramp_len = min(60, max(10, blend_h // 4))
+    v_ramp = np.linspace(0.0, 1.0, ramp_len, dtype=np.float32)
     mask_wan = np.ones((blend_h, 1080, 1), dtype=np.float32)
-    mask_wan[:80, :, 0] = v_ramp[:, None]
+    mask_wan[:ramp_len, :, 0] = v_ramp[:, None]
 
-    def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 110, y: int = 135):
+    def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 110, y: int = 110):
         h_p, w_p = papiro_contenido.shape[:2]
         sx1, sy1 = min(1080, x + 12), min(1920, y + 16)
         sx2, sy2 = min(1080, x + w_p + 18), min(1920, y + h_p + 20)
@@ -2587,31 +2692,34 @@ def construir_reel_cronica_huerta(
             t_sec = f_idx / fps
             t_glob = f_idx / max(1, total_frames - 1)
 
+            # Componer primero manos + texto sobre la geometría original, y luego aplicar 2.5D a todo junto
+            frame_src = room_rgb.copy()
             if wan_frames:
                 wf = wan_frames[f_idx % len(wan_frames)]
-                base_bot = room_rgb[y_corte_wan:1920, :].astype(np.float32)
-                escena_room_25d.img[y_corte_wan:1920, :] = np.clip(
+                base_bot = frame_src[y_corte_wan:1920, :].astype(np.float32)
+                frame_src[y_corte_wan:1920, :] = np.clip(
                     base_bot * (1.0 - mask_wan) + wf.astype(np.float32) * mask_wan, 0, 255
                 ).astype(np.uint8)
 
-            canvas = escena_room_25d.frame(t_glob, amp_x=13.0, amp_y=7.0, zoom_extra=0.04)
+            animar_escritura_epoca(frame_src, t_sec, pulsos, texto_maquina, trabajo_box, screen_mask, epoca, f_idx)
+            escena_room_25d.img = frame_src
+
+            canvas = escena_room_25d.frame(t_glob, amp_x=12.0, amp_y=6.0, zoom_extra=0.04)
             luz_var = 0.97 + 0.03 * math.sin(f_idx * 0.22)
             canvas = cv2.convertScaleAbs(canvas, alpha=luz_var, beta=0)
-
-            animar_escritura_epoca(canvas, t_sec, pulsos, texto_maquina, trabajo_box, epoca, f_idx)
 
             if f_idx < f_hook_end:
                 p_loc = f_idx / max(1, f_hook_end)
                 pil_c = Image.fromarray(canvas)
                 dc = ImageDraw.Draw(pil_c)
-                dc.rectangle([(80, 810), (1000, 975)], fill="#EDE1C8", outline="#6E2625", width=4)
+                dc.rectangle([(80, 745), (1000, 910)], fill="#EDE1C8", outline="#6E2625", width=4)
                 l1 = cofradia[:32].upper()
                 l2 = f"{periodico} • {fecha_doc or 'ARCHIVO HISTÓRICO'}".strip(" •")
                 c1 = max(1, int(len(l1) * min(1.0, p_loc * 1.7)))
                 c2 = max(0, int(len(l2) * max(0.0, (p_loc - 0.35) * 1.8)))
-                dc.text((540, 868), l1[:c1] + ("_" if c1 < len(l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
+                dc.text((540, 804), l1[:c1] + ("_" if c1 < len(l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
                 if c2 > 0:
-                    dc.text((540, 932), l2[:c2], fill="#3B322E", font=f_type, anchor="mm")
+                    dc.text((540, 868), l2[:c2], fill="#3B322E", font=f_type, anchor="mm")
                 canvas = np.array(pil_c)
 
             elif f_idx < f_doc_start:
@@ -2625,14 +2733,14 @@ def construir_reel_cronica_huerta(
                     pap = papiro_base_rgb.copy()
 
                     if p_loc < 0.72:
-                        dib = pap[116:756, 110:750].copy()
+                        dib = pap[110:710, 130:730].copy()
                         p_stroke = min(1.0, p_loc / 0.48)
                         n_draw = max(1, int(len(cnt_d) * p_stroke))
                         cv2.drawContours(dib, cnt_d[:n_draw], -1, (58, 26, 24), 2)
 
                         if p_stroke < 0.98 and n_draw > 0 and len(cnt_d[n_draw - 1]) > 0:
                             pt = cnt_d[n_draw - 1][-1][0]
-                            px, py = int(np.clip(pt[0], 10, 628)), int(np.clip(pt[1], 10, 628))
+                            px, py = int(np.clip(pt[0], 10, 588)), int(np.clip(pt[1], 10, 588))
                             cv2.circle(dib, (px, py), 8, (150, 75, 65), -1)
                             cv2.circle(dib, (px, py), 4, (72, 24, 24), -1)
 
@@ -2643,28 +2751,28 @@ def construir_reel_cronica_huerta(
                         p_25 = (p_loc - 0.72) / 0.28
                         dib = escena_d_25d.frame(p_25, amp_x=15.0, amp_y=10.0, zoom_extra=0.08)
 
-                    pap[116:756, 110:750] = dib
+                    pap[110:710, 130:730] = dib
                     pil_p = Image.fromarray(pap)
                     dp = ImageDraw.Draw(pil_p)
                     chars = max(1, int(len(tit_b) * min(1.0, p_loc * 2.2)))
                     cur = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
-                    dp.text((430, 62), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
-                    dp.line([(110, 94), (750, 94)], fill="#8C7369", width=2)
-                    dp.text((430, 796), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
-                    _componer_papiro(canvas, np.array(pil_p), x=110, y=135)
+                    dp.text((430, 58), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
+                    dp.line([(110, 88), (750, 88)], fill="#8C7369", width=2)
+                    dp.text((430, 758), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
+                    _componer_papiro(canvas, np.array(pil_p), x=110, y=110)
 
             else:
                 p_loc = (f_idx - f_doc_start) / max(1, total_frames - f_doc_start - 1)
                 pap = papiro_base_rgb.copy()
 
                 doc_25 = escena_doc_25d.frame(p_loc, amp_x=16.0, amp_y=12.0, zoom_extra=0.12)
-                pap[92:542, 55:805] = doc_25
-                cv2.rectangle(pap, (55, 92), (805, 542), (110, 38, 37), 3)
+                pap[88:518, 60:800] = doc_25
+                cv2.rectangle(pap, (60, 88), (800, 518), (110, 38, 37), 3)
 
                 def _pintar_emblema(em_rgb, em_alpha, em_cnt, bx, by):
                     if em_rgb is None or em_alpha is None:
                         return
-                    zona = pap[by:by + 190, bx:bx + 190].copy()
+                    zona = pap[by:by + 180, bx:bx + 180].copy()
 
                     if em_cnt:
                         p_tr = min(1.0, p_loc / 0.50)
@@ -2672,7 +2780,7 @@ def construir_reel_cronica_huerta(
                         cv2.drawContours(zona, em_cnt[:nd], -1, (64, 28, 26), 2)
                         if p_tr < 0.96 and len(em_cnt[nd - 1]) > 0:
                             pt = em_cnt[nd - 1][-1][0]
-                            px, py = int(np.clip(pt[0], 6, 182)), int(np.clip(pt[1], 6, 182))
+                            px, py = int(np.clip(pt[0], 6, 172)), int(np.clip(pt[1], 6, 172))
                             cv2.circle(zona, (px, py), 5, (145, 70, 62), -1)
                             cv2.circle(zona, (px, py), 3, (72, 24, 24), -1)
 
@@ -2682,17 +2790,17 @@ def construir_reel_cronica_huerta(
                         mezcla = zona.astype(np.float32) * (1.0 - em_alpha * af_e) + em_rgb.astype(np.float32) * (em_alpha * af_e)
                         zona = np.clip(mezcla, 0, 255).astype(np.uint8)
 
-                    pap[by:by + 190, bx:bx + 190] = zona
+                    pap[by:by + 180, bx:bx + 180] = zona
 
-                _pintar_emblema(escudo_rgb, escudo_alpha, escudo_cnt, 130, 576)
-                _pintar_emblema(logo_rgb, logo_alpha, logo_cnt, 540, 576)
+                _pintar_emblema(escudo_rgb, escudo_alpha, escudo_cnt, 135, 550)
+                _pintar_emblema(logo_rgb, logo_alpha, logo_cnt, 545, 550)
 
                 pil_p = Image.fromarray(pap)
                 dp = ImageDraw.Draw(pil_p)
-                dp.rectangle([(55, 28), (805, 78)], fill="#6E2625")
-                dp.text((430, 53), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
-                dp.text((430, 798), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
-                _componer_papiro(canvas, np.array(pil_p), x=110, y=135)
+                dp.rectangle([(55, 26), (805, 74)], fill="#6E2625")
+                dp.text((430, 50), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
+                dp.text((430, 762), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
+                _componer_papiro(canvas, np.array(pil_p), x=110, y=110)
 
             proc.stdin.write(canvas.tobytes())
 
