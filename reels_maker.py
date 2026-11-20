@@ -35,6 +35,12 @@ try:
 except Exception:
     WhisperModel = None
 
+try:
+    from gradio_client import Client as GradioClient, handle_file as gradio_handle_file
+except Exception:
+    GradioClient = None
+    gradio_handle_file = None
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -71,7 +77,7 @@ GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
-CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", ""))
+CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", "")) or "efd1615872b59df3c81add2512c09392"
 CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
 POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
@@ -80,6 +86,11 @@ MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash
 MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 PESTANA_REELS = "Cola_Reels"
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
+
+WAN_I2V_SPACES = [
+    "zerogpu-aoti/wan2-2-fp8da-aoti-faster",
+    "prithivMLmods/Wan2.2-Fast",
+]
 
 FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
 FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
@@ -165,6 +176,199 @@ def extraer_drive_id(valor: str) -> str:
     if m:
         return m.group(1)
     return v
+
+
+def extraer_anio_documento(fecha_doc: str, cofradia: str = "", laminas_texto: list | None = None) -> int:
+    fuentes = [fecha_doc or "", cofradia or ""]
+    if laminas_texto:
+        for l in laminas_texto[:4]:
+            fuentes.append(f"{l.get('titulo', '')} {l.get('cuerpo', '')}")
+    for txt in fuentes:
+        m = re.search(r"\b(18\d{2}|19\d{2}|20[0-2]\d)\b", str(txt))
+        if m:
+            return int(m.group(1))
+    if "siglo xix" in (fecha_doc or "").lower():
+        return 1865
+    return 1925
+
+
+def obtener_perfil_epoca(anio: int) -> dict:
+    """
+    Devuelve la ambientación histórica exacta (1800 hasta hoy):
+    iluminación, herramienta de escritura, vestimenta de las manos,
+    zona donde aparece el texto animado y tipo de sonido.
+    """
+    if anio <= 1864:
+        return {
+            "id": "1800_vela_pluma",
+            "nombre": f"Siglo XIX ({anio}) • Vela y Pluma",
+            "modo_texto": "cuaderno",
+            "sonido": "pluma",
+            "tinte_luz": [1.10, 0.92, 0.72],
+            "prompt_room": (
+                f"Ultra-realistic 35mm photograph of an authentic {anio} 19th-century Murcian writer's study at dusk. "
+                "Upper right corner: an open rustic dark wooden window with shutters looking onto a bright empty pale-blue sky. "
+                "Left side: a lit brass candlestick with a flickering wax candle casting warm golden light. "
+                "Lower foreground: a heavy antique dark oak desk with an open cream parchment manuscript ledger, a glass inkwell, "
+                "and realistic adult male hands in 19th-century dark frock coat sleeves and cream linen cuffs entering seamlessly "
+                "from the bottom frame edge, right hand naturally holding a white feather quill pen writing on the parchment. "
+                "No text, rich historical film photography, shallow depth of field."
+            ),
+            "prompt_i2v": "Static locked camera, realistic adult hand gently writing cursive script with the feather quill pen on the parchment paper, candle flame softly flickering, desk and camera completely still.",
+            "prompt_detect": "el pliego o cuaderno de pergamino abierto sobre la mesa donde escribe la pluma",
+            "default_zona": [1170, 250, 1510, 790],
+        }
+    if anio <= 1894:
+        return {
+            "id": "1865_gas_pluma",
+            "nombre": f"Finales s. XIX ({anio}) • Lámpara de Gas y Pluma",
+            "modo_texto": "cuaderno",
+            "sonido": "pluma",
+            "tinte_luz": [1.08, 0.94, 0.76],
+            "prompt_room": (
+                f"Ultra-realistic 35mm photograph of an authentic {anio} late 19th-century Murcian study at sunset. "
+                "Upper right corner: an open wooden window frame looking onto a bright empty pale-blue sky. "
+                "Left side: a glowing antique brass wall/desk gas lamp with glass shade casting warm amber light. "
+                "Lower foreground: an antique mahogany desk with a leather-bound open journal, brass inkwell, and realistic adult "
+                "male hands in 1880s dark wool coat sleeves and starched white cuffs entering from the bottom frame edge, "
+                "right hand holding a vintage dip pen writing on the paper. No text, 35mm film photography."
+            ),
+            "prompt_i2v": "Static locked camera, realistic adult hand writing smoothly with the fountain pen across the journal page, warm gas lamp glow flickering softly, camera completely still.",
+            "prompt_detect": "la página de papel abierta sobre el escritorio donde escribe la pluma",
+            "default_zona": [1170, 250, 1510, 790],
+        }
+    if anio <= 1919:
+        return {
+            "id": "1895_edison_maquina_antigua",
+            "nombre": f"Principios s. XX ({anio}) • Bombilla Edison y Máquina 1900",
+            "modo_texto": "rodillo",
+            "sonido": "maquina_antigua",
+            "tinte_luz": [1.08, 0.94, 0.78],
+            "prompt_room": (
+                f"Ultra-realistic 35mm photograph of an authentic {anio} early 1900s Murcian newspaper desk at dusk. "
+                "Upper right corner: an open dark wooden window looking onto a bright empty pale-blue sky. "
+                "Left side: a vintage brass desk lamp with a glowing exposed-filament Edison bulb. "
+                "Lower foreground: an early 1900s heavy cast-iron antique mechanical typewriter centered on a dark walnut desk, "
+                "with realistic adult male hands in early-1900s dark suit sleeves and starched white cuffs entering seamlessly from "
+                "the bottom edge of the frame, fingers resting naturally on the round typewriter keys. No text, 35mm photography."
+            ),
+            "prompt_i2v": "Static locked camera, realistic adult hands typing naturally on the antique typewriter keys with subtle finger presses, warm Edison bulb light steady, camera completely still.",
+            "prompt_detect": "el cilindro/rodillo negro superior de la máquina de escribir donde sale el papel",
+            "default_zona": [1320, 345, 1410, 735],
+        }
+    if anio <= 1959:
+        return {
+            "id": "1920_filamento_clasica",
+            "nombre": f"Época Clásica ({anio}) • Lámpara Filamento y Máquina Clásica",
+            "modo_texto": "rodillo",
+            "sonido": "maquina_clasica",
+            "tinte_luz": [1.07, 0.95, 0.79],
+            "prompt_room": (
+                f"Ultra-realistic 35mm photograph of an authentic {anio} 1930s-1950s Murcian writer's study at sunset. "
+                "Upper right corner: an open wooden window looking onto a bright empty pale-blue sky. "
+                "Left side: a classic green-shaded brass banker's lamp with warm filament bulb glow. "
+                "Lower foreground: a classic black-and-chrome mechanical typewriter (Underwood/Remington style) on a walnut desk, "
+                "with realistic adult male hands in vintage wool jacket sleeves and cream shirt cuffs entering seamlessly from the "
+                "bottom edge of the frame, fingers poised naturally on the typewriter keys. No text, 35mm film photography."
+            ),
+            "prompt_i2v": "Static locked camera, realistic adult hands typing smoothly on the vintage typewriter keys, subtle finger motion, warm lamp light, desk and camera completely still.",
+            "prompt_detect": "el cilindro/rodillo negro superior de la máquina de escribir donde sale el papel",
+            "default_zona": [1320, 345, 1410, 735],
+        }
+    if anio <= 1984:
+        return {
+            "id": "1960_flexo_electrica",
+            "nombre": f"Años 60-80 ({anio}) • Flexo Clásico y Máquina Eléctrica",
+            "modo_texto": "rodillo",
+            "sonido": "maquina_electrica",
+            "tinte_luz": [1.04, 0.97, 0.86],
+            "prompt_room": (
+                f"Ultra-realistic 35mm photograph of a {anio} 1970s Spanish journalist's study at dusk. "
+                "Upper right corner: an open wooden/metal window frame looking onto a bright empty pale-blue sky. "
+                "Left side: a 1970s metal articulated desk lamp with warm incandescent bulb glow. "
+                "Lower foreground: a modern 1970s boxy electric typewriter (Olivetti/IBM style) on a wooden desk, "
+                "with realistic adult male hands in 1970s tailored jacket sleeves and dress shirt cuffs entering seamlessly from "
+                "the bottom edge of the frame, fingers typing on the keyboard. No text, 35mm photography."
+            ),
+            "prompt_i2v": "Static locked camera, realistic adult hands typing quickly on the electric typewriter keyboard, subtle finger motion, camera and desk completely still.",
+            "prompt_detect": "el cilindro/rodillo superior de la máquina de escribir eléctrica donde sale el papel",
+            "default_zona": [1320, 345, 1410, 735],
+        }
+    if anio <= 1996:
+        return {
+            "id": "1985_crt_retro",
+            "nombre": f"Años 80-90 ({anio}) • Flexo Halógeno y PC CRT Antiguo",
+            "modo_texto": "pantalla_crt",
+            "sonido": "teclado_pc",
+            "tinte_luz": [1.02, 0.99, 0.92],
+            "prompt_room": (
+                f"Ultra-realistic 35mm photograph of a {anio} early-1990s Murcian writer's study at dusk. "
+                "Upper right corner: an open classic window looking onto a bright empty pale-blue sky. "
+                "Left side: a 1990s black halogen desk lamp casting warm light. "
+                "Lower foreground: a vintage bulky beige 1990s CRT desktop computer monitor (screen dark blank) placed at y=60-75% height "
+                "with a chunky beige mechanical keyboard in front, and realistic adult male hands in 1990s rolled-up shirt/sweater "
+                "sleeves entering seamlessly from the bottom edge of the frame, fingers resting on the keyboard. No text, 35mm film."
+            ),
+            "prompt_i2v": "Static locked camera, realistic adult hands typing naturally on the beige mechanical computer keyboard, subtle finger presses, monitor and camera completely still.",
+            "prompt_detect": "el área interior rectangular oscura de la pantalla del monitor CRT del ordenador",
+            "default_zona": [1155, 290, 1495, 790],
+        }
+    if anio <= 2004:
+        return {
+            "id": "1997_pc_nuevo",
+            "nombre": f"Cambio de Siglo ({anio}) • Lámpara Moderna y PC Pantalla Plana",
+            "modo_texto": "pantalla_lcd",
+            "sonido": "teclado_pc",
+            "tinte_luz": [1.01, 1.00, 0.96],
+            "prompt_room": (
+                f"Ultra-realistic 35mm photograph of a {anio} early-2000s Spanish study room at dusk. "
+                "Upper right corner: an open window looking onto a bright empty pale-blue sky. "
+                "Left side: an early-2000s brushed-steel desk lamp casting warm light. "
+                "Lower foreground: an early-2000s silver-grey flat LCD desktop monitor (blank screen) with black keyboard on the desk, "
+                "and realistic adult male hands in casual 2000s button-down shirt sleeves entering seamlessly from the bottom edge "
+                "of the frame, fingers resting on the keyboard. No text, sharp photography."
+            ),
+            "prompt_i2v": "Static locked camera, realistic adult hands typing naturally on the desktop keyboard, subtle finger presses, screen and camera completely still.",
+            "prompt_detect": "el rectángulo interior de la pantalla del monitor plano sobre el escritorio",
+            "default_zona": [1150, 275, 1485, 805],
+        }
+    if anio <= 2013:
+        return {
+            "id": "2005_portatil_antiguo",
+            "nombre": f"Años 2005-2013 ({anio}) • Portátil Antiguo Grueso",
+            "modo_texto": "pantalla_lcd",
+            "sonido": "teclado_portatil",
+            "tinte_luz": [1.00, 1.00, 0.98],
+            "prompt_room": (
+                f"Ultra-realistic 35mm photograph of a {anio} late-2000s modern Spanish study at sunset. "
+                "Upper right corner: an open modern wooden window looking onto a bright empty pale-blue sky. "
+                "Left side: a sleek desk lamp casting warm light. "
+                "Lower foreground: a thick chunky late-2000s silver-and-black vintage laptop computer open on the desk (screen blank), "
+                "with realistic adult male hands in casual sleeves and wristwatch entering seamlessly from the bottom edge of the frame, "
+                "fingers typing on the laptop keyboard. No text, realistic photography."
+            ),
+            "prompt_i2v": "Static locked camera, realistic adult hands typing naturally on the vintage laptop keyboard, subtle finger motion, laptop screen and camera completely still.",
+            "prompt_detect": "el área rectangular interior de la pantalla abierta del ordenador portátil",
+            "default_zona": [1155, 290, 1465, 790],
+        }
+    return {
+        "id": "2014_portatil_led",
+        "nombre": f"Época Actual ({anio}) • Foco LED y Portátil Moderno",
+        "modo_texto": "pantalla_lcd",
+        "sonido": "teclado_portatil",
+        "tinte_luz": [1.00, 1.00, 1.00],
+        "prompt_room": (
+            f"Ultra-realistic photograph of a contemporary {anio} Murcian study at sunset. "
+            "Upper right corner: a large modern open window looking onto a bright empty pale-blue sky. "
+            "Left side: a sleek minimalist modern LED desk lamp casting warm-neutral studio light. "
+            "Lower foreground: an ultra-thin modern aluminum laptop open on a clean wooden desk (screen blank), "
+            "with realistic adult male hands in contemporary casual sweater/shirt sleeves and modern watch entering seamlessly from "
+            "the bottom edge of the frame, fingers typing on the laptop keyboard. No text, crisp 35mm photography."
+        ),
+        "prompt_i2v": "Static locked camera, realistic adult hands typing smoothly on the modern aluminum laptop keyboard, natural finger movement, laptop screen and camera completely still.",
+        "prompt_detect": "el área rectangular interior de la pantalla abierta del ordenador portátil moderno",
+        "default_zona": [1155, 290, 1465, 790],
+    }
 
 
 def asegurar_pestana_reels():
@@ -424,7 +628,6 @@ def obtener_duracion_audio(path_audio: str) -> float:
 
 
 def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str) -> str:
-    """Convierte WAV o PCM crudo de Gemini TTS a WAV temporal + MP3 final para FFmpeg."""
     path_wav = path_mp3 + ".src.wav"
     if audio_bytes.startswith(b"RIFF"):
         with open(path_wav, "wb") as fw:
@@ -443,10 +646,6 @@ def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str) -> str:
 
 
 def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> tuple[bool, str]:
-    """
-    Genera locución humana realista adulta en castellano de España con Gemini 3.8 Flash TTS.
-    Devuelve (exito, path_wav_temporal).
-    """
     estilo_doc = (
         "Mature adult male Spanish documentary narrator from Spain (authentic European Castilian "
         "accent, never Latin American). Deep warm baritone voice, natural breathing, solemn, "
@@ -455,7 +654,6 @@ def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> tuple[bool, str]:
     for k in GEMINI_KEYS:
         client = genai.Client(api_key=k, http_options={"api_version": "v1beta", "timeout": 60_000})
         for mod in MODELOS_GEMINI_TTS:
-            # Ruta 1: Interactions API con speech_metadata explícito
             try:
                 inter = client.interactions.create(
                     model=mod,
@@ -479,11 +677,9 @@ def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> tuple[bool, str]:
                         print(f"   -> Locución humana realista generada con {mod} (Interactions/Charon es-ES)")
                         return True, pw
             except Exception as e1:
-                msg1 = str(e1)
-                if "429" in msg1 or "RESOURCE_EXHAUSTED" in msg1:
+                if "429" in str(e1) or "RESOURCE_EXHAUSTED" in str(e1):
                     break
 
-            # Ruta 2: generate_content con speech_config es-ES
             try:
                 try:
                     sc = types.SpeechConfig(
@@ -513,8 +709,7 @@ def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> tuple[bool, str]:
                             pw = _guardar_bytes_audio_a_mp3(bytes(inl.data), path_mp3)
                             print(f"   -> Locución humana realista generada con {mod} (GenerateContent/Charon es-ES)")
                             return True, pw
-            except Exception as e2:
-                # Ruta 3: generate_content sin speech_metadata por compatibilidad SDK
+            except Exception:
                 try:
                     resp2 = client.models.generate_content(
                         model=mod,
@@ -937,7 +1132,7 @@ def construir_reel_periodico(
 
 
 # ==============================================================================
-# 4º MODO: CRÓNICA EN PAPIRO + ESTUDIO FOTORREALISTA + MANOS REALES + CATEDRAL
+# 4º MODO: CRÓNICA EN PAPIRO + ESTUDIO HISTÓRICO POR ÉPOCAS + WAN 2.2 MANOS 3D
 # ==============================================================================
 _DAV2_SESSION = None
 
@@ -1426,24 +1621,10 @@ def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 200):
     return rgb, alpha_f, filtrados
 
 
-def _crear_guia_espacial_estudio() -> Image.Image:
-    W, H = 576, 1024
-    g = Image.new("RGB", (W, H), "#261B15")
-    d = ImageDraw.Draw(g)
-    d.rectangle([(275, 25), (560, 290)], fill="#DCEEFF", outline="#3A2518", width=10)
-    d.ellipse([(68, 175), (128, 255)], fill="#F7C873")
-    d.rectangle([(76, 250), (120, 315)], fill="#9C6F32")
-    d.rectangle([(0, 685), (W, H)], fill="#382418")
-    d.rectangle([(180, 730), (396, 760)], fill="#141312")
-    d.polygon([(150, 760), (426, 760), (455, 915), (121, 915)], fill="#1B1918", outline="#9A783E")
-    return g
-
-
-def _detectar_zonas_estudio_ia(room_pil: Image.Image) -> dict:
+def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> dict:
     default = {
         "ventana": [30, 500, 560, 1070],
-        "rodillo": [1345, 345, 1435, 735],
-        "teclado": [1460, 290, 1765, 790],
+        "trabajo": list(epoca["default_zona"]),
     }
     if not GEMINI_KEYS:
         return default
@@ -1452,11 +1633,10 @@ def _detectar_zonas_estudio_ia(room_pil: Image.Image) -> dict:
     room_pil.convert("RGB").resize((540, 960), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=85)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
     prompt = (
-        "Detecta en esta imagen tres cajas delimitadoras normalizadas 0..1000 [ymin, xmin, ymax, xmax]:\n"
-        "1) 'ventana': toda el área de los cristales/cielo de la ventana en la parte superior derecha.\n"
-        "2) 'rodillo': el cilindro/rodillo negro superior de la máquina de escribir donde entra el papel.\n"
-        "3) 'teclado': el bloque de las teclas redondas de la máquina de escribir en la parte inferior.\n"
-        "Responde SOLO JSON válido: {\"ventana\": [ymin, xmin, ymax, xmax], \"rodillo\": [ymin, xmin, ymax, xmax], \"teclado\": [ymin, xmin, ymax, xmax]}"
+        "Detecta en esta imagen dos cajas delimitadoras normalizadas 0..1000 [ymin, xmin, ymax, xmax]:\n"
+        "1) 'ventana': el área de los cristales/cielo de la ventana en la parte superior derecha.\n"
+        f"2) 'trabajo': {epoca['prompt_detect']}.\n"
+        "Responde SOLO JSON válido: {\"ventana\": [ymin, xmin, ymax, xmax], \"trabajo\": [ymin, xmin, ymax, xmax]}"
     )
     for k in GEMINI_KEYS[:1]:
         try:
@@ -1465,14 +1645,14 @@ def _detectar_zonas_estudio_ia(room_pil: Image.Image) -> dict:
                 headers={"x-goog-api-key": k, "Content-Type": "application/json"},
                 json={
                     "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 160},
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 140},
                 },
                 timeout=15,
             )
             if r.status_code == 200:
                 res = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
                 out = dict(default)
-                for clave in ("ventana", "rodillo", "teclado"):
+                for clave in ("ventana", "trabajo"):
                     box = res.get(clave)
                     if isinstance(box, list) and len(box) == 4:
                         y1, x1, y2, x2 = [int(v) for v in box]
@@ -1487,228 +1667,127 @@ def _detectar_zonas_estudio_ia(room_pil: Image.Image) -> dict:
     return default
 
 
-def _extraer_sprite_mano(rgb_patch: np.ndarray, alpha_patch: np.ndarray, target_h: int = 230) -> tuple[np.ndarray, np.ndarray] | None:
-    ys, xs = np.where(alpha_patch > 0.25)
-    if len(ys) < 120 or len(xs) < 40:
-        return None
-    y1, y2 = int(ys.min()), int(ys.max()) + 1
-    x1, x2 = int(xs.min()), int(xs.max()) + 1
-    c_rgb = rgb_patch[y1:y2, x1:x2]
-    c_alp = alpha_patch[y1:y2, x1:x2]
-    h0, w0 = c_rgb.shape[:2]
-    if h0 < 40 or w0 < 40:
+def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y_corte: int = 1140) -> list | None:
+    if GradioClient is None or gradio_handle_file is None:
+        print("   [Info] gradio_client no instalado; usando manos integradas sin animación de vídeo.")
         return None
 
-    nw = max(40, int(round(w0 * (target_h / h0))))
-    rgb_r = cv2.resize(c_rgb, (nw, target_h), interpolation=cv2.INTER_AREA)
-    alp_r = cv2.resize(c_alp, (nw, target_h), interpolation=cv2.INTER_AREA)[:, :, None].astype(np.float32)
+    crop = room_u8[y_corte:1920, 0:1080]
+    ch, cw = crop.shape[:2]
+    crop_path = os.path.join(tmp_dir, "wan_desk_input.png")
+    Image.fromarray(crop).resize((768, 544), Image.Resampling.LANCZOS).save(crop_path)
 
-    # Igualar calidez de luz de quinqué / ocaso del estudio
-    rgb_warm = np.clip(rgb_r.astype(np.float32) * np.array([1.02, 0.90, 0.74], dtype=np.float32) * 0.90, 0, 255).astype(np.uint8)
-    return rgb_warm, alp_r
-
-
-def _verificar_manos_ia(pil_img: Image.Image) -> bool:
-    if not GEMINI_KEYS:
-        return True
-    buf = io.BytesIO()
-    pil_img.convert("RGB").resize((512, 360), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=82)
-    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
-    prompt = (
-        "Inspecciona esta imagen. ¿Muestra únicamente dos manos humanas realistas con mangas oscuras de época "
-        "en postura de teclear sobre un fondo verde uniforme limpio, SIN máquina de escribir, SIN escritorio y SIN manos deformes? "
-        "Responde SOLO JSON: {\"valido\": true/false}"
-    )
-    for k in GEMINI_KEYS[:1]:
+    for space_id in WAN_I2V_SPACES:
         try:
-            r = requests.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
-                headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                json={
-                    "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 60},
-                },
-                timeout=12,
-            )
-            if r.status_code == 200:
-                return bool(json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"]).get("valido", True))
-        except Exception:
-            pass
-    return True
+            print(f"   -> Animando manos reales con Wan 2.2 ({space_id})...")
+            try:
+                client = GradioClient(space_id, token=HF_TOKEN or None, verbose=False)
+            except TypeError:
+                client = GradioClient(space_id, hf_token=HF_TOKEN or None, verbose=False)
+
+            api_info = client.view_api(return_format="dict")
+            endpoints = api_info.get("named_endpoints") or {}
+            chosen_ep = None
+            chosen_params = []
+            for ep_name, ep_data in endpoints.items():
+                plist = ep_data.get("parameters") or []
+                names = [str(p.get("parameter_name", "")).lower() for p in plist]
+                if any("image" in n for n in names) and any("prompt" in n for n in names):
+                    chosen_ep = ep_name
+                    chosen_params = plist
+                    break
+            if not chosen_ep:
+                continue
+
+            kwargs = {}
+            for p in chosen_params:
+                pname = p.get("parameter_name")
+                p_low = str(pname).lower()
+                if "image" in p_low and "negative" not in p_low:
+                    kwargs[pname] = gradio_handle_file(crop_path)
+                elif "negative" in p_low:
+                    kwargs[pname] = "camera pan, zoom, shake, distorted hands, extra fingers, text overlay, blur"
+                elif "prompt" in p_low:
+                    kwargs[pname] = epoca["prompt_i2v"]
+                elif "duration" in p_low:
+                    kwargs[pname] = 3.0
+                elif "step" in p_low:
+                    kwargs[pname] = 4
+                elif "guidance" in p_low:
+                    kwargs[pname] = 1.0
+                elif p.get("parameter_has_default"):
+                    kwargs[pname] = p.get("parameter_default")
+
+            job = client.submit(api_name=chosen_ep, **kwargs)
+            res = job.result(timeout=110)
+
+            vid_path = ""
+            if isinstance(res, str) and os.path.exists(res):
+                vid_path = res
+            elif isinstance(res, dict):
+                vid_path = res.get("video") or res.get("path") or ""
+            elif isinstance(res, (tuple, list)):
+                for item in res:
+                    if isinstance(item, str) and item.lower().endswith((".mp4", ".webm", ".mov")) and os.path.exists(item):
+                        vid_path = item
+                        break
+                    if isinstance(item, dict) and (item.get("video") or item.get("path")):
+                        vid_path = item.get("video") or item.get("path")
+                        break
+
+            if not vid_path or not os.path.exists(vid_path):
+                continue
+
+            cap = cv2.VideoCapture(vid_path)
+            raw_frames = []
+            while True:
+                ok, bgr = cap.read()
+                if not ok:
+                    break
+                rgb_f = cv2.cvtColor(cv2.resize(bgr, (cw, ch), interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2RGB)
+                raw_frames.append(rgb_f)
+            cap.release()
+
+            if len(raw_frames) < 12:
+                continue
+
+            ref_top = crop[:28, :, :].astype(np.float32)
+            ref_mean = ref_top.mean(axis=(0, 1))
+            aligned = []
+            for rf in raw_frames:
+                cur_mean = rf[:28, :, :].astype(np.float32).mean(axis=(0, 1)) + 1e-4
+                gain = np.clip(ref_mean / cur_mean, 0.85, 1.18)
+                aligned.append(np.clip(rf.astype(np.float32) * gain, 0, 255).astype(np.uint8))
+
+            loop_frames = aligned + aligned[-2:0:-1]
+            print(f"   -> ¡Manos 3D reales animadas con Wan 2.2 ({len(aligned)} frames → bucle {len(loop_frames)}f)!")
+            return loop_frames
+        except Exception as e:
+            print(f"   [Aviso Wan 2.2 {space_id}] {str(e)[:150]}")
+
+    return None
 
 
-def obtener_sprites_manos_realistas() -> tuple[tuple[np.ndarray, np.ndarray] | None, tuple[np.ndarray, np.ndarray] | None]:
-    """
-    Carga assets/mano_izq.png y assets/mano_der.png si existen, o genera con Flux
-    un par de manos reales de época sobre croma verde para animarlas independientemente.
-    """
-    def _cargar_png_alfa(path: str, target_h: int = 230):
-        im = Image.open(path).convert("RGBA")
-        arr = np.array(im)
-        return _extraer_sprite_mano(arr[:, :, :3], arr[:, :, 3].astype(np.float32) / 255.0, target_h)
-
-    if os.path.exists("assets/mano_izq.png") and os.path.exists("assets/mano_der.png"):
-        print("   -> Cargando sprites reales de manos desde assets/mano_*.png")
-        return _cargar_png_alfa("assets/mano_izq.png"), _cargar_png_alfa("assets/mano_der.png")
-
-    print("   -> Generando manos fotorrealistas de época para el teclado...")
-    prompt_hands = (
-        "Studio photograph of a pair of realistic adult male hands in dark brown 1920s wool jacket sleeves "
-        "and cream shirt cuffs, viewed from behind at a 45-degree typing angle, fingers curved naturally in "
-        "typing position over empty air, left hand on left half and right hand on right half with clear gap "
-        "between them, strictly isolated on a completely flat uniform solid pure chroma-key green #00FF00 "
-        "background, warm tungsten rim light, 35mm film photography, NO typewriter, NO keyboard, NO desk, NO text."
-    )
-    for intento in range(2):
-        gen = generar_imagen_ia_gratis(prompt_hands, width=768, height=512)
-        if gen is None:
-            continue
-        rgb = np.array(gen.convert("RGB"))
-        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-        r_c, g_c, b_c = rgb[:, :, 0].astype(np.int16), rgb[:, :, 1].astype(np.int16), rgb[:, :, 2].astype(np.int16)
-
-        # Máscara croma verde robusta + comprobación de limpieza de fondo
-        is_green = (hsv[:, :, 0] >= 32) & (hsv[:, :, 0] <= 94) & (hsv[:, :, 1] >= 48) & (hsv[:, :, 2] >= 45)
-        is_green = is_green & ((g_c - r_c) > 16) & ((g_c - b_c) > 16)
-        green_ratio = float(np.mean(is_green))
-        if not (0.25 <= green_ratio <= 0.90):
-            print(f"   [Aviso manos intento {intento+1}] Fondo croma no uniforme ({green_ratio:.2f})")
-            continue
-        if not _verificar_manos_ia(gen):
-            print(f"   [Aviso manos intento {intento+1}] Auditor rechazó el recorte de manos")
-            continue
-
-        fg_mask = (~is_green).astype(np.uint8) * 255
-        kernel = np.ones((3, 3), np.uint8)
-        fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, kernel)
-        alpha = cv2.GaussianBlur(fg_mask, (5, 5), 0).astype(np.float32) / 255.0
-
-        # Supresión de halo verde (green spill removal) en bordes
-        spill = (g_c > np.maximum(r_c, b_c)) & (alpha < 0.99)
-        rgb_clean = rgb.copy()
-        rgb_clean[spill, 1] = np.clip((r_c[spill] + b_c[spill]) // 2, 0, 255).astype(np.uint8)
-
-        mid = rgb_clean.shape[1] // 2
-        s_izq = _extraer_sprite_mano(rgb_clean[:, :mid], alpha[:, :mid], target_h=235)
-        s_der = _extraer_sprite_mano(rgb_clean[:, mid:], alpha[:, mid:], target_h=235)
-        if s_izq is not None and s_der is not None:
-            print("   -> Sprites fotorrealistas de manos listos para animar sobre el teclado.")
-            return s_izq, s_der
-
-    print("   [Aviso] Se animará el teclado sin sprites de manos para mantener máximo realismo.")
-    return None, None
-
-
-def animar_manos_realistas(
-    canvas: np.ndarray,
-    t_sec: float,
-    pulsos: list,
-    teclado_box: tuple[int, int, int, int],
-    mano_izq: tuple[np.ndarray, np.ndarray] | None,
-    mano_der: tuple[np.ndarray, np.ndarray] | None,
-):
-    if mano_izq is None or mano_der is None:
-        return
-
-    ty1, tx1, ty2, tx2 = teclado_box
-    kb_cx = (tx1 + tx2) // 2
-    kb_w = max(240, tx2 - tx1)
-    kb_y = int(ty1 + (ty2 - ty1) * 0.42)
-
-    # Calcular objetivo de mano izq/der según último pulso reciente
-    dx_l, dy_l, tap_l = 0.0, 0.0, 0.0
-    dx_r, dy_r, tap_r = 0.0, 0.0, 0.0
-    for pt, k_idx, _, is_ret in pulsos:
-        if pt <= t_sec:
-            dt = t_sec - pt
-            if dt <= 0.16:
-                imp = math.sin(min(1.0, dt / 0.16) * math.pi)
-                if is_ret:
-                    dx_l, dy_l, tap_l = -42.0 * imp, -45.0 * imp, imp
-                elif k_idx >= 0:
-                    col = k_idx % 10
-                    row = (k_idx // 10) % 3
-                    if col < 5:
-                        dx_l = (col - 2.0) * (kb_w * 0.055)
-                        dy_l = (row - 1.0) * 14.0 + 10.0 * imp
-                        tap_l = imp
-                    else:
-                        dx_r = (col - 7.0) * (kb_w * 0.055)
-                        dy_r = (row - 1.0) * 14.0 + 10.0 * imp
-                        tap_r = imp
-        else:
-            break
-
-    def _pegar_mano(sprite: tuple[np.ndarray, np.ndarray], cx_tgt: int, cy_tgt: int, tap: float):
-        s_rgb, s_alp = sprite
-        sh, sw = s_rgb.shape[:2]
-        x1 = int(cx_tgt - sw // 2)
-        y1 = int(cy_tgt - int(sh * 0.22))
-        x2, y2 = x1 + sw, y1 + sh
-
-        cx1, cy1 = max(0, x1), max(0, y1)
-        cx2, cy2 = min(1080, x2), min(1920, y2)
-        if cx2 <= cx1 or cy2 <= cy1:
-            return
-        sx1, sy1 = cx1 - x1, cy1 - y1
-        sx2, sy2 = sx1 + (cx2 - cx1), sy1 + (cy2 - cy1)
-
-        # Sombra de contacto realista sobre las teclas debajo de los dedos
-        sh_y1 = max(0, cy1 + 10 - int(tap * 4))
-        sh_y2 = min(1920, cy2 + 10 - int(tap * 4))
-        sh_x1 = max(0, cx1 + 8)
-        sh_x2 = min(1080, cx2 + 8)
-        if sh_y2 > sh_y1 and sh_x2 > sh_x1:
-            a_sh = s_alp[sy1:sy1 + (sh_y2 - sh_y1), sx1:sx1 + (sh_x2 - sh_x1)]
-            if a_sh.shape[:2] == (sh_y2 - sh_y1, sh_x2 - sh_x1):
-                roi_sh = canvas[sh_y1:sh_y2, sh_x1:sh_x2].astype(np.float32)
-                canvas[sh_y1:sh_y2, sh_x1:sh_x2] = np.clip(roi_sh * (1.0 - 0.42 * a_sh), 0, 255).astype(np.uint8)
-
-        a_crop = s_alp[sy1:sy2, sx1:sx2]
-        rgb_crop = s_rgb[sy1:sy2, sx1:sx2].astype(np.float32)
-        roi = canvas[cy1:cy2, cx1:cx2].astype(np.float32)
-        canvas[cy1:cy2, cx1:cx2] = np.clip(roi * (1.0 - a_crop) + rgb_crop * a_crop, 0, 255).astype(np.uint8)
-
-    resp_l = 4.0 * math.sin(t_sec * 3.1)
-    resp_r = 4.0 * math.cos(t_sec * 2.8)
-    _pegar_mano(mano_izq, int(kb_cx - kb_w * 0.25 + dx_l), int(kb_y + dy_l + resp_l), tap_l)
-    _pegar_mano(mano_der, int(kb_cx + kb_w * 0.25 + dx_r), int(kb_y + dy_r + resp_r), tap_r)
-
-
-def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None) -> tuple[np.ndarray, np.ndarray, tuple[int, int, int, int], tuple[int, int, int, int]]:
+def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, epoca: dict, tmp_dir: str):
     W, H = 1080, 1920
+    y_corte_wan = 1140
     room_pil = None
 
-    if os.path.exists("assets/estudio_murcia.png"):
-        print("   -> Cargando estudio fotorrealista fijo desde assets/estudio_murcia.png")
-        room_pil = Image.open("assets/estudio_murcia.png").convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
+    ruta_fija = f"assets/estudio_{epoca['id']}.png"
+    if os.path.exists(ruta_fija):
+        print(f"   -> Cargando estudio fijo de época: {ruta_fija}")
+        room_pil = Image.open(ruta_fija).convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
     else:
-        print("   -> Generando estudio histórico fotorrealista con Flux...")
-        guia = _crear_guia_espacial_estudio()
-        prompt_room = (
-            "Transform this layout into an ultra-realistic 35mm photograph of a historic 1920s Murcian "
-            "writer's study at golden sunset. Keep the exact spatial positions: an open rustic dark wooden "
-            "window in the upper right showing a bright empty pale-blue sky, a warm glowing brass oil lamp "
-            "on the left, a dark antique walnut wooden desk across the lower third, and an authentic 1920s "
-            "black and brass Underwood mechanical typewriter centered on the desk in the foreground. "
-            "Rich photographic textures, natural wood grain, realistic metallic reflections on keys and platen roller, "
-            "warm candlelight chiaroscuro, shallow depth of field, NO people, NO hands, NO text."
-        )
-        gen = generar_imagen_img2img_ref({"pil": guia, "url": ""}, prompt_room, width=576, height=1024)
-        if gen is None:
-            gen = generar_imagen_ia_gratis(prompt_room, width=576, height=1024)
+        print(f"   -> Generando estudio histórico [{epoca['nombre']}] con manos integradas...")
+        gen = generar_imagen_ia_gratis(epoca["prompt_room"], width=576, height=1024)
         if gen is not None:
             room_pil = gen.resize((W, H), Image.Resampling.LANCZOS)
 
     if room_pil is None:
         room_pil = Image.new("RGB", (W, H), "#221813")
-        zonas = {
-            "ventana": [30, 500, 560, 1070],
-            "rodillo": [1345, 345, 1435, 735],
-            "teclado": [1460, 290, 1765, 790],
-        }
+        zonas = {"ventana": [30, 500, 560, 1070], "trabajo": list(epoca["default_zona"])}
     else:
-        zonas = _detectar_zonas_estudio_ia(room_pil)
+        zonas = _detectar_zonas_estudio_epoca(room_pil, epoca)
 
     wy1, wx1, wy2, wx2 = zonas["ventana"]
     wy1, wx1 = max(0, wy1), max(100, wx1)
@@ -1718,7 +1797,6 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None) ->
 
     arr_room = np.array(room_pil).astype(np.float32)
 
-    # Integración óptica real: solo sustituye los cristales luminosos del cielo (los barrotes de madera reales quedan DELANTE)
     if torre_pil is not None:
         ww, wh = wx2 - wx1, wy2 - wy1
         t_res = torre_pil.convert("RGB")
@@ -1733,12 +1811,12 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None) ->
         top = max(0, int((nh - wh) * 0.16))
         t_crop = t_fit.crop((left, top, left + ww, top + wh))
 
+        tinte = np.array(epoca["tinte_luz"], dtype=np.float32)
         arr_t = cv2.GaussianBlur(np.array(t_crop), (5, 5), 0).astype(np.float32)
-        arr_t = np.clip(arr_t * np.array([1.07, 0.95, 0.79], dtype=np.float32) + np.array([16, 10, 4]), 0, 255)
+        arr_t = np.clip(arr_t * tinte + np.array([12, 8, 4]), 0, 255)
 
         roi_u8 = np.clip(arr_room[wy1:wy2, wx1:wx2], 0, 255).astype(np.uint8)
         gray_win = cv2.cvtColor(roi_u8, cv2.COLOR_RGB2GRAY).astype(np.float32)
-        # Detectar solo zonas claras de cielo/cristal; los marcos/barrotes oscuros se mantienen intactos
         sky_mask = np.clip((gray_win - 95.0) / 60.0, 0.0, 1.0)
 
         pad = max(10, min(20, min(ww, wh) // 10))
@@ -1755,9 +1833,10 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None) ->
 
     room_u8 = np.ascontiguousarray(np.clip(arr_room, 0, 255).astype(np.uint8))
     depth = estimar_profundidad_25d(room_u8)
-    ry1, rx1, ry2, rx2 = zonas["rodillo"]
-    ty1, tx1, ty2, tx2 = zonas["teclado"]
-    return room_u8, depth, (rx1, ry1, rx2, ry2), (ty1, tx1, ty2, tx2)
+    wan_frames = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan)
+
+    ty1, tx1, ty2, tx2 = zonas["trabajo"]
+    return room_u8, depth, (tx1, ty1, tx2, ty2), wan_frames, y_corte_wan
 
 
 def crear_mascara_papiro_envejecido(w: int = 900, h: int = 920) -> tuple[np.ndarray, np.ndarray]:
@@ -1790,7 +1869,7 @@ def crear_mascara_papiro_envejecido(w: int = 900, h: int = 920) -> tuple[np.ndar
     return papiro_rgb, mask_f
 
 
-def generar_sonido_y_pulsos_maquina(path_wav: str, dur_total: float) -> list:
+def generar_sonido_escritura_epoca(path_wav: str, dur_total: float, tipo_sonido: str) -> list:
     sr = 48000
     n_samples = int(round(dur_total * sr))
     audio = np.zeros(n_samples, dtype=np.float32)
@@ -1799,30 +1878,52 @@ def generar_sonido_y_pulsos_maquina(path_wav: str, dur_total: float) -> list:
 
     t = 0.22
     carro = 0.0
-    while t < dur_total - 0.8:
-        burst_end = min(dur_total - 0.6, t + rng.uniform(1.8, 3.2))
-        while t < burst_end:
+    if tipo_sonido == "pluma":
+        while t < dur_total - 0.5:
             idx = int(t * sr)
-            click_len = int(0.020 * sr)
-            if idx + click_len < n_samples:
-                env = np.exp(-np.linspace(0, 7, click_len, dtype=np.float32))
-                noise = rng.normal(0, 0.34, click_len).astype(np.float32)
-                tone = 0.28 * np.sin(2 * np.pi * rng.uniform(850, 1450) * np.linspace(0, 0.020, click_len, dtype=np.float32))
-                audio[idx:idx + click_len] += (noise + tone) * env
-            key_idx = int(rng.integers(0, 30))
-            carro = min(1.0, carro + 0.055)
-            pulsos.append((t, key_idx, carro, False))
-            t += float(rng.uniform(0.085, 0.160))
+            stroke_len = int(0.065 * sr)
+            if idx + stroke_len < n_samples:
+                env = np.sin(np.linspace(0, np.pi, stroke_len, dtype=np.float32)) ** 1.5
+                raw_n = rng.normal(0, 0.14, stroke_len).astype(np.float32)
+                brush = np.convolve(raw_n, np.ones(11, dtype=np.float32) / 11.0, mode="same")
+                audio[idx:idx + stroke_len] += (raw_n - brush) * 0.65 * env
+            pulsos.append((t, 0, 0.0, False))
+            t += float(rng.uniform(0.07, 0.13))
+    else:
+        es_pc = tipo_sonido in ("teclado_pc", "teclado_portatil")
+        es_silencioso = (tipo_sonido == "teclado_portatil")
+        freq_base = (650, 950) if tipo_sonido == "maquina_antigua" else (
+            (900, 1400) if tipo_sonido in ("maquina_clasica", "maquina_electrica") else (380, 620)
+        )
+        amp_click = 0.15 if es_silencioso else (0.24 if es_pc else 0.34)
 
-        idx_bell = int(t * sr)
-        bell_len = int(0.30 * sr)
-        if idx_bell + bell_len < n_samples:
-            tb = np.linspace(0, 0.30, bell_len, dtype=np.float32)
-            bell = 0.16 * np.exp(-11 * tb) * (np.sin(2 * np.pi * 1760 * tb) + 0.5 * np.sin(2 * np.pi * 2640 * tb))
-            audio[idx_bell:idx_bell + bell_len] += bell
-        carro = 0.0
-        pulsos.append((t, -1, 0.0, True))
-        t += float(rng.uniform(0.38, 0.72))
+        while t < dur_total - 0.8:
+            burst_end = min(dur_total - 0.6, t + rng.uniform(1.8, 3.2))
+            while t < burst_end:
+                idx = int(t * sr)
+                click_len = int((0.014 if es_silencioso else 0.020) * sr)
+                if idx + click_len < n_samples:
+                    env = np.exp(-np.linspace(0, 8, click_len, dtype=np.float32))
+                    noise = rng.normal(0, amp_click, click_len).astype(np.float32)
+                    tone = (amp_click * 0.7) * np.sin(
+                        2 * np.pi * rng.uniform(*freq_base) * np.linspace(0, click_len / sr, click_len, dtype=np.float32)
+                    )
+                    audio[idx:idx + click_len] += (noise + tone) * env
+                key_idx = int(rng.integers(0, 30))
+                carro = min(1.0, carro + 0.055)
+                pulsos.append((t, key_idx, carro, False))
+                t += float(rng.uniform(0.075, 0.145) if tipo_sonido in ("maquina_electrica", "teclado_portatil") else rng.uniform(0.085, 0.160))
+
+            if not es_pc:
+                idx_bell = int(t * sr)
+                bell_len = int(0.30 * sr)
+                if idx_bell + bell_len < n_samples:
+                    tb = np.linspace(0, 0.30, bell_len, dtype=np.float32)
+                    bell = 0.16 * np.exp(-11 * tb) * (np.sin(2 * np.pi * 1760 * tb) + 0.5 * np.sin(2 * np.pi * 2640 * tb))
+                    audio[idx_bell:idx_bell + bell_len] += bell
+            carro = 0.0
+            pulsos.append((t, -1, 0.0, not es_pc))
+            t += float(rng.uniform(0.32, 0.62))
 
     pcm = np.clip(audio * 32767.0, -32767, 32767).astype(np.int16)
     with wave.open(path_wav, "wb") as wf:
@@ -1833,11 +1934,15 @@ def generar_sonido_y_pulsos_maquina(path_wav: str, dur_total: float) -> list:
     return pulsos
 
 
-def animar_papel_maquina_realista(canvas: np.ndarray, t_sec: float, pulsos: list, texto_muestra: str, rodillo_box: tuple[int, int, int, int]):
-    """
-    Muestra el papel saliendo del rodillo SIEMPRE por debajo del papiro (y > 1105),
-    con varias líneas nítidas mecanografiándose al ritmo del tecleo.
-    """
+def animar_escritura_epoca(
+    canvas: np.ndarray,
+    t_sec: float,
+    pulsos: list,
+    texto_muestra: str,
+    zona_box: tuple[int, int, int, int],
+    epoca: dict,
+    f_idx: int,
+):
     teclas = 0
     carro_norm = 0.0
     vib_y = 0
@@ -1851,32 +1956,73 @@ def animar_papel_maquina_realista(canvas: np.ndarray, t_sec: float, pulsos: list
         else:
             break
 
-    rx1, ry1, rx2, ry2 = rodillo_box
-    cx_base = (rx1 + rx2) // 2
-    pw = int(np.clip((rx2 - rx1) * 0.80, 240, 380))
-    cx = int(np.clip(cx_base + (0.45 - carro_norm) * 26, pw // 2 + 30, 1080 - pw // 2 - 30))
-
-    py_bot = int(np.clip(ry1 + 14 + vib_y, 1260, 1490))
-    py_top = max(1110, py_bot - 145)
-    x1, x2 = cx - pw // 2, cx + pw // 2
-
-    sy1, sy2 = max(0, py_top + 6), min(1920, py_bot + 6)
-    sx1, sx2 = max(0, x1 + 6), min(1080, x2 + 6)
-    if sy2 > sy1 and sx2 > sx1:
-        canvas[sy1:sy2, sx1:sx2] = cv2.convertScaleAbs(canvas[sy1:sy2, sx1:sx2], alpha=0.55, beta=0)
-
-    pil_c = Image.fromarray(canvas)
-    dc = ImageDraw.Draw(pil_c)
-    dc.rectangle([(x1, py_top), (x2, py_bot)], fill="#EAE0C8", outline="#8C785E", width=2)
-
-    chars_por_linea = max(20, (pw - 28) // 10)
+    modo_txt = epoca["modo_texto"]
+    zx1, zy1, zx2, zy2 = zona_box
+    cur = "_" if (f_idx % 12 < 6) else ""
     vis = texto_muestra[:max(1, teclas)]
-    lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-5:]
-    f_mini = cargar_fuente(FONT_MONO, 16)
-    for idx_l, lin in enumerate(lineas):
-        dc.text((x1 + 14, py_top + 12 + idx_l * 23), lin, fill="#2A1D19", font=f_mini)
 
-    canvas[:] = np.array(pil_c)
+    if modo_txt == "rodillo":
+        cx_base = (zx1 + zx2) // 2
+        pw = int(np.clip((zx2 - zx1) * 0.80, 240, 380))
+        cx = int(np.clip(cx_base + (0.45 - carro_norm) * 26, pw // 2 + 30, 1080 - pw // 2 - 30))
+        py_bot = int(np.clip(zy1 + 14 + vib_y, 1255, 1490))
+        py_top = max(1110, py_bot - 140)
+        x1, x2 = cx - pw // 2, cx + pw // 2
+
+        sy1, sy2 = max(0, py_top + 6), min(1920, py_bot + 6)
+        sx1, sx2 = max(0, x1 + 6), min(1080, x2 + 6)
+        if sy2 > sy1 and sx2 > sx1:
+            canvas[sy1:sy2, sx1:sx2] = cv2.convertScaleAbs(canvas[sy1:sy2, sx1:sx2], alpha=0.55, beta=0)
+
+        pil_c = Image.fromarray(canvas)
+        dc = ImageDraw.Draw(pil_c)
+        dc.rectangle([(x1, py_top), (x2, py_bot)], fill="#EAE0C8", outline="#8C785E", width=2)
+        chars_por_linea = max(20, (pw - 28) // 10)
+        lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-5:]
+        f_mini = cargar_fuente(FONT_MONO, 16)
+        for idx_l, lin in enumerate(lineas):
+            txt_l = lin + (cur if idx_l == len(lineas) - 1 else "")
+            dc.text((x1 + 14, py_top + 12 + idx_l * 23), txt_l, fill="#2A1D19", font=f_mini)
+        canvas[:] = np.array(pil_c)
+
+    elif modo_txt in ("pantalla_crt", "pantalla_lcd"):
+        sx1 = max(120, min(zx1 + 14, 900))
+        sx2 = min(960, max(zx2 - 14, sx1 + 180))
+        sy1 = max(1115, min(zy1 + 12, 1450))
+        sy2 = min(1560, max(zy2 - 12, sy1 + 130))
+
+        es_crt = (modo_txt == "pantalla_crt")
+        bg_col = "#0B2014" if es_crt else "#F3EFE6"
+        fg_col = "#7CFF9E" if es_crt else "#1F1D1B"
+        border_col = "#1D4A2E" if es_crt else "#555555"
+
+        pil_c = Image.fromarray(canvas)
+        dc = ImageDraw.Draw(pil_c)
+        dc.rectangle([(sx1, sy1), (sx2, sy2)], fill=bg_col, outline=border_col, width=2)
+        chars_por_linea = max(18, (sx2 - sx1 - 24) // 10)
+        max_lin = max(3, (sy2 - sy1 - 20) // 22)
+        lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-max_lin:]
+        f_scr = cargar_fuente(FONT_MONO, 16)
+        for idx_l, lin in enumerate(lineas):
+            txt_l = lin + (cur if idx_l == len(lineas) - 1 else "")
+            dc.text((sx1 + 12, sy1 + 10 + idx_l * 22), txt_l, fill=fg_col, font=f_scr)
+        canvas[:] = np.array(pil_c)
+
+    else:
+        sx1 = max(140, min(zx1 + 20, 760))
+        sx2 = min(900, max(zx2 - 20, sx1 + 240))
+        sy1 = max(1120, min(zy1 + 16, 1460))
+        sy2 = min(1560, max(zy2 - 16, sy1 + 140))
+
+        pil_c = Image.fromarray(canvas)
+        dc = ImageDraw.Draw(pil_c)
+        chars_por_linea = max(22, (sx2 - sx1 - 24) // 10)
+        max_lin = max(3, (sy2 - sy1 - 20) // 24)
+        lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-max_lin:]
+        f_man = cargar_fuente(FONT_SERIF_ITALIC, 18)
+        for idx_l, lin in enumerate(lineas):
+            dc.text((sx1 + 12, sy1 + 10 + idx_l * 24), lin, fill="#3D2218", font=f_man)
+        canvas[:] = np.array(pil_c)
 
 
 def construir_reel_cronica_huerta(
@@ -1901,16 +2047,18 @@ def construir_reel_cronica_huerta(
     fps = 30
     total_frames = int(round(dur_total * fps))
 
+    anio_doc = extraer_anio_documento(fecha_doc, cofradia, laminas_texto)
+    epoca = obtener_perfil_epoca(anio_doc)
+    print(f"   -> Época histórica detectada: {epoca['nombre']}")
+
     print("   -> Descargando Torre REAL de la Catedral de Murcia y referencias exactas en Wikimedia...")
     torre_pil = descargar_torre_catedral_murcia()
     refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
     sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto, refs)
 
-    room_rgb, room_depth, rodillo_box, teclado_box = construir_habitacion_realista_con_catedral(torre_pil)
+    room_rgb, room_depth, trabajo_box, wan_frames, y_corte_wan = construir_habitacion_realista_con_catedral(torre_pil, epoca, tmp_dir)
     escena_room_25d = Escena25D(room_rgb, room_depth, 1080, 1920)
-    mano_izq, mano_der = obtener_sprites_manos_realistas()
 
-    # Papiro 900x920 en x=90, y=160 -> termina en y=1080, dejando libre el papel y la máquina abajo
     papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(900, 920)
 
     dibujos_data = []
@@ -1957,8 +2105,8 @@ def construir_reel_cronica_huerta(
     escudo_rgb, escudo_alpha, escudo_cnt = preparar_emblema_pergamino(escudo_img, 200)
     print(f"   -> Emblemas preparados: escudo_trazos={len(escudo_cnt)} | logo_trazos={len(logo_cnt)}")
 
-    path_keys = os.path.join(tmp_dir, "teclas.wav")
-    pulsos = generar_sonido_y_pulsos_maquina(path_keys, dur_total)
+    path_keys = os.path.join(tmp_dir, "escritura.wav")
+    pulsos = generar_sonido_escritura_epoca(path_keys, dur_total, epoca["sonido"])
 
     ass_esc = path_ass.replace("\\", "/").replace(":", "\\:")
     inputs_ff = ["-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24", "-s", "1080x1920", "-r", str(fps), "-i", "-"]
@@ -2008,6 +2156,11 @@ def construir_reel_cronica_huerta(
     frames_por_dib = max(60, (f_doc_start - f_hook_end) // n_dib)
     frames_respiro = int(0.65 * fps)
 
+    blend_h = 1920 - y_corte_wan
+    v_ramp = np.linspace(0.0, 1.0, 80, dtype=np.float32)
+    mask_wan = np.ones((blend_h, 1080, 1), dtype=np.float32)
+    mask_wan[:80, :, 0] = v_ramp[:, None]
+
     def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 90, y: int = 160):
         h_p, w_p = papiro_contenido.shape[:2]
         sx1, sy1 = min(1080, x + 12), min(1920, y + 16)
@@ -2018,19 +2171,25 @@ def construir_reel_cronica_huerta(
         canvas_dst[y:y + h_p, x:x + w_p] = np.clip(blended, 0, 255).astype(np.uint8)
 
     texto_maquina = (f"{cofradia} • {periodico} ({fecha_doc}) • " + texto_locucion).upper()
-    print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): estudio real + Catedral + manos + papiros...")
+    print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): {epoca['nombre']}...")
     proc = subprocess.Popen(cmd_ff, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         for f_idx in range(total_frames):
             t_sec = f_idx / fps
             t_glob = f_idx / max(1, total_frames - 1)
 
-            canvas = escena_room_25d.frame(t_glob, amp_x=14.0, amp_y=8.0, zoom_extra=0.04)
-            luz_cirio = 0.97 + 0.03 * math.sin(f_idx * 0.22)
-            canvas = cv2.convertScaleAbs(canvas, alpha=luz_cirio, beta=0)
+            if wan_frames:
+                wf = wan_frames[(f_idx // 2) % len(wan_frames)]
+                base_bot = room_rgb[y_corte_wan:1920, :].astype(np.float32)
+                escena_room_25d.img[y_corte_wan:1920, :] = np.clip(
+                    base_bot * (1.0 - mask_wan) + wf.astype(np.float32) * mask_wan, 0, 255
+                ).astype(np.uint8)
 
-            animar_papel_maquina_realista(canvas, t_sec, pulsos, texto_maquina, rodillo_box)
-            animar_manos_realistas(canvas, t_sec, pulsos, teclado_box, mano_izq, mano_der)
+            canvas = escena_room_25d.frame(t_glob, amp_x=13.0, amp_y=7.0, zoom_extra=0.04)
+            luz_var = 0.97 + 0.03 * math.sin(f_idx * 0.22)
+            canvas = cv2.convertScaleAbs(canvas, alpha=luz_var, beta=0)
+
+            animar_escritura_epoca(canvas, t_sec, pulsos, texto_maquina, trabajo_box, epoca, f_idx)
 
             if f_idx < f_hook_end:
                 p_loc = f_idx / max(1, f_hook_end)
@@ -2237,7 +2396,7 @@ def procesar_trabajo(fila: int, row: list):
                 b = descargar_drive_por_id(fid)
                 if b:
                     lamina_imgs.append(bytes_a_imagen_pil(b))
-            print("   -> Renderizando Crónica en Papiro + Estudio Fotorrealista + Manos + Catedral...")
+            print("   -> Renderizando Crónica en Papiro + Estudio por Época + Manos Wan 2.2 + Catedral...")
             construir_reel_cronica_huerta(
                 tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
                 cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
