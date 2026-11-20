@@ -9,6 +9,7 @@ import wave
 import random
 import base64
 import asyncio
+import difflib
 import tempfile
 import subprocess
 import urllib.parse
@@ -193,11 +194,6 @@ def extraer_anio_documento(fecha_doc: str, cofradia: str = "", laminas_texto: li
 
 
 def obtener_perfil_epoca(anio: int) -> dict:
-    """
-    Devuelve la ambientación histórica exacta (1800 hasta hoy):
-    iluminación, herramienta de escritura, vestimenta de las manos,
-    zona donde aparece el texto animado y tipo de sonido.
-    """
     if anio <= 1864:
         return {
             "id": "1800_vela_pluma",
@@ -209,14 +205,18 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 f"Ultra-realistic 35mm photograph of an authentic {anio} 19th-century Murcian writer's study at dusk. "
                 "Upper right corner: an open rustic dark wooden window with shutters looking onto a bright empty pale-blue sky. "
                 "Left side: a lit brass candlestick with a flickering wax candle casting warm golden light. "
-                "Lower foreground: a heavy antique dark oak desk with an open cream parchment manuscript ledger, a glass inkwell, "
+                "Lower half below y=55%: a heavy antique dark oak desk with an open cream parchment manuscript ledger, a glass inkwell, "
                 "and realistic adult male hands in 19th-century dark frock coat sleeves and cream linen cuffs entering seamlessly "
-                "from the bottom frame edge, right hand naturally holding a white feather quill pen writing on the parchment. "
+                "from the bottom frame edge, right hand holding a white feather quill pen actively writing on the parchment. "
                 "No text, rich historical film photography, shallow depth of field."
             ),
-            "prompt_i2v": "Static locked camera, realistic adult hand gently writing cursive script with the feather quill pen on the parchment paper, candle flame softly flickering, desk and camera completely still.",
-            "prompt_detect": "el pliego o cuaderno de pergamino abierto sobre la mesa donde escribe la pluma",
-            "default_zona": [1170, 250, 1510, 790],
+            "prompt_i2v": (
+                "Static locked camera. The adult hand holding the feather quill pen writes fluidly and continuously "
+                "across the parchment paper with brisk natural wrist and finger motion, candle flame softly flickering. "
+                "Desk, window, and camera remain completely stationary."
+            ),
+            "prompt_detect": "el área interior de la página blanca o crema del pliego/cuaderno abierto sobre la mesa",
+            "default_zona": [1080, 260, 1430, 780],
         }
     if anio <= 1894:
         return {
@@ -228,14 +228,17 @@ def obtener_perfil_epoca(anio: int) -> dict:
             "prompt_room": (
                 f"Ultra-realistic 35mm photograph of an authentic {anio} late 19th-century Murcian study at sunset. "
                 "Upper right corner: an open wooden window frame looking onto a bright empty pale-blue sky. "
-                "Left side: a glowing antique brass wall/desk gas lamp with glass shade casting warm amber light. "
-                "Lower foreground: an antique mahogany desk with a leather-bound open journal, brass inkwell, and realistic adult "
+                "Left side: a glowing antique brass desk gas lamp with glass shade casting warm amber light. "
+                "Lower half below y=55%: an antique mahogany desk with a leather-bound open journal, brass inkwell, and realistic adult "
                 "male hands in 1880s dark wool coat sleeves and starched white cuffs entering from the bottom frame edge, "
-                "right hand holding a vintage dip pen writing on the paper. No text, 35mm film photography."
+                "right hand holding a vintage dip pen actively writing on the paper. No text, 35mm film photography."
             ),
-            "prompt_i2v": "Static locked camera, realistic adult hand writing smoothly with the fountain pen across the journal page, warm gas lamp glow flickering softly, camera completely still.",
-            "prompt_detect": "la página de papel abierta sobre el escritorio donde escribe la pluma",
-            "default_zona": [1170, 250, 1510, 790],
+            "prompt_i2v": (
+                "Static locked camera. The adult hand holding the dip pen writes fluidly and continuously across the open journal page "
+                "with brisk natural finger and wrist motion, gas lamp glow flickering softly. Desk and camera completely stationary."
+            ),
+            "prompt_detect": "el área interior de la página abierta del cuaderno donde escribe la pluma",
+            "default_zona": [1080, 260, 1430, 780],
         }
     if anio <= 1919:
         return {
@@ -248,13 +251,17 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 f"Ultra-realistic 35mm photograph of an authentic {anio} early 1900s Murcian newspaper desk at dusk. "
                 "Upper right corner: an open dark wooden window looking onto a bright empty pale-blue sky. "
                 "Left side: a vintage brass desk lamp with a glowing exposed-filament Edison bulb. "
-                "Lower foreground: an early 1900s heavy cast-iron antique mechanical typewriter centered on a dark walnut desk, "
+                "Lower half below y=58%: an early 1900s heavy cast-iron antique mechanical typewriter centered on a dark walnut desk, "
                 "with realistic adult male hands in early-1900s dark suit sleeves and starched white cuffs entering seamlessly from "
-                "the bottom edge of the frame, fingers resting naturally on the round typewriter keys. No text, 35mm photography."
+                "the bottom edge of the frame, fingers mid-action typing on the round keys. No text, 35mm photography."
             ),
-            "prompt_i2v": "Static locked camera, realistic adult hands typing naturally on the antique typewriter keys with subtle finger presses, warm Edison bulb light steady, camera completely still.",
-            "prompt_detect": "el cilindro/rodillo negro superior de la máquina de escribir donde sale el papel",
-            "default_zona": [1320, 345, 1410, 735],
+            "prompt_i2v": (
+                "Static locked camera. Both adult hands type rapidly and continuously on the round typewriter keys, "
+                "multiple fingers moving briskly up and down pressing keys rhythmically throughout the entire shot. "
+                "Typewriter body, desk, and camera completely stationary."
+            ),
+            "prompt_detect": "el cilindro/rodillo negro horizontal superior de la máquina de escribir donde entra el papel",
+            "default_zona": [1260, 345, 1345, 735],
         }
     if anio <= 1959:
         return {
@@ -267,13 +274,17 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 f"Ultra-realistic 35mm photograph of an authentic {anio} 1930s-1950s Murcian writer's study at sunset. "
                 "Upper right corner: an open wooden window looking onto a bright empty pale-blue sky. "
                 "Left side: a classic green-shaded brass banker's lamp with warm filament bulb glow. "
-                "Lower foreground: a classic black-and-chrome mechanical typewriter (Underwood/Remington style) on a walnut desk, "
+                "Lower half below y=58%: a classic black-and-chrome mechanical typewriter (Underwood/Remington style) on a walnut desk, "
                 "with realistic adult male hands in vintage wool jacket sleeves and cream shirt cuffs entering seamlessly from the "
-                "bottom edge of the frame, fingers poised naturally on the typewriter keys. No text, 35mm film photography."
+                "bottom edge of the frame, fingers mid-action typing on the typewriter keys. No text, 35mm film photography."
             ),
-            "prompt_i2v": "Static locked camera, realistic adult hands typing smoothly on the vintage typewriter keys, subtle finger motion, warm lamp light, desk and camera completely still.",
-            "prompt_detect": "el cilindro/rodillo negro superior de la máquina de escribir donde sale el papel",
-            "default_zona": [1320, 345, 1410, 735],
+            "prompt_i2v": (
+                "Static locked camera. Both adult hands type rapidly and continuously on the typewriter keys, "
+                "fingers moving briskly up and down pressing different keys rhythmically throughout the whole clip. "
+                "Typewriter body, desk, and camera completely still."
+            ),
+            "prompt_detect": "el cilindro/rodillo negro horizontal superior de la máquina de escribir donde entra el papel",
+            "default_zona": [1260, 345, 1345, 735],
         }
     if anio <= 1984:
         return {
@@ -286,13 +297,16 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 f"Ultra-realistic 35mm photograph of a {anio} 1970s Spanish journalist's study at dusk. "
                 "Upper right corner: an open wooden/metal window frame looking onto a bright empty pale-blue sky. "
                 "Left side: a 1970s metal articulated desk lamp with warm incandescent bulb glow. "
-                "Lower foreground: a modern 1970s boxy electric typewriter (Olivetti/IBM style) on a wooden desk, "
+                "Lower half below y=58%: a 1970s boxy electric typewriter (Olivetti/IBM style) on a wooden desk, "
                 "with realistic adult male hands in 1970s tailored jacket sleeves and dress shirt cuffs entering seamlessly from "
-                "the bottom edge of the frame, fingers typing on the keyboard. No text, 35mm photography."
+                "the bottom edge of the frame, fingers mid-action typing on the keyboard. No text, 35mm photography."
             ),
-            "prompt_i2v": "Static locked camera, realistic adult hands typing quickly on the electric typewriter keyboard, subtle finger motion, camera and desk completely still.",
-            "prompt_detect": "el cilindro/rodillo superior de la máquina de escribir eléctrica donde sale el papel",
-            "default_zona": [1320, 345, 1410, 735],
+            "prompt_i2v": (
+                "Static locked camera. Both adult hands type fast and continuously on the electric typewriter keyboard, "
+                "fingers moving briskly up and down rhythmically throughout the entire shot. Typewriter body and camera completely still."
+            ),
+            "prompt_detect": "el cilindro/rodillo horizontal superior de la máquina de escribir eléctrica donde sale el papel",
+            "default_zona": [1260, 345, 1345, 735],
         }
     if anio <= 1996:
         return {
@@ -305,13 +319,18 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 f"Ultra-realistic 35mm photograph of a {anio} early-1990s Murcian writer's study at dusk. "
                 "Upper right corner: an open classic window looking onto a bright empty pale-blue sky. "
                 "Left side: a 1990s black halogen desk lamp casting warm light. "
-                "Lower foreground: a vintage bulky beige 1990s CRT desktop computer monitor (screen dark blank) placed at y=60-75% height "
-                "with a chunky beige mechanical keyboard in front, and realistic adult male hands in 1990s rolled-up shirt/sweater "
-                "sleeves entering seamlessly from the bottom edge of the frame, fingers resting on the keyboard. No text, 35mm film."
+                "Lower half strictly below y=53%: a vintage bulky beige 1990s CRT desktop computer monitor with a solid blank dark screen "
+                "in the lower-middle desk, a chunky beige mechanical keyboard in front of it, and realistic adult male hands in 1990s "
+                "rolled-up sweater sleeves entering seamlessly from the bottom edge of the frame, fingers typing briskly on the keyboard. "
+                "No text on screen, 35mm film."
             ),
-            "prompt_i2v": "Static locked camera, realistic adult hands typing naturally on the beige mechanical computer keyboard, subtle finger presses, monitor and camera completely still.",
-            "prompt_detect": "el área interior rectangular oscura de la pantalla del monitor CRT del ordenador",
-            "default_zona": [1155, 290, 1495, 790],
+            "prompt_i2v": (
+                "Static locked camera. Both adult hands type rapidly and continuously on the beige mechanical keyboard, "
+                "fingers pressing different keys briskly and rhythmically throughout the entire video. "
+                "The CRT monitor, desk, and camera remain completely stationary."
+            ),
+            "prompt_detect": "SOLO el cristal oscuro interior de la pantalla del monitor CRT, excluyendo por completo el marco de plástico beige exterior",
+            "default_zona": [1085, 315, 1385, 765],
         }
     if anio <= 2004:
         return {
@@ -324,13 +343,16 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 f"Ultra-realistic 35mm photograph of a {anio} early-2000s Spanish study room at dusk. "
                 "Upper right corner: an open window looking onto a bright empty pale-blue sky. "
                 "Left side: an early-2000s brushed-steel desk lamp casting warm light. "
-                "Lower foreground: an early-2000s silver-grey flat LCD desktop monitor (blank screen) with black keyboard on the desk, "
-                "and realistic adult male hands in casual 2000s button-down shirt sleeves entering seamlessly from the bottom edge "
-                "of the frame, fingers resting on the keyboard. No text, sharp photography."
+                "Lower half strictly below y=53%: an early-2000s silver-grey flat LCD desktop monitor (solid blank dark screen) "
+                "with black keyboard in front, and realistic adult male hands in casual 2000s shirt sleeves entering seamlessly "
+                "from the bottom edge of the frame, fingers typing briskly on the keyboard. No text, sharp photography."
             ),
-            "prompt_i2v": "Static locked camera, realistic adult hands typing naturally on the desktop keyboard, subtle finger presses, screen and camera completely still.",
-            "prompt_detect": "el rectángulo interior de la pantalla del monitor plano sobre el escritorio",
-            "default_zona": [1150, 275, 1485, 805],
+            "prompt_i2v": (
+                "Static locked camera. Both adult hands type rapidly and continuously on the desktop keyboard, "
+                "fingers pressing keys briskly throughout the entire clip. Monitor, desk, and camera completely stationary."
+            ),
+            "prompt_detect": "SOLO el panel interior de la pantalla del monitor plano, sin incluir el marco exterior",
+            "default_zona": [1085, 295, 1390, 785],
         }
     if anio <= 2013:
         return {
@@ -343,13 +365,16 @@ def obtener_perfil_epoca(anio: int) -> dict:
                 f"Ultra-realistic 35mm photograph of a {anio} late-2000s modern Spanish study at sunset. "
                 "Upper right corner: an open modern wooden window looking onto a bright empty pale-blue sky. "
                 "Left side: a sleek desk lamp casting warm light. "
-                "Lower foreground: a thick chunky late-2000s silver-and-black vintage laptop computer open on the desk (screen blank), "
-                "with realistic adult male hands in casual sleeves and wristwatch entering seamlessly from the bottom edge of the frame, "
-                "fingers typing on the laptop keyboard. No text, realistic photography."
+                "Lower half strictly below y=53%: a thick chunky late-2000s silver-and-black vintage laptop computer open on the desk "
+                "(blank dark screen), with realistic adult male hands in casual sleeves and wristwatch entering seamlessly from the "
+                "bottom edge of the frame, fingers actively typing on the laptop keyboard. No text, realistic photography."
             ),
-            "prompt_i2v": "Static locked camera, realistic adult hands typing naturally on the vintage laptop keyboard, subtle finger motion, laptop screen and camera completely still.",
-            "prompt_detect": "el área rectangular interior de la pantalla abierta del ordenador portátil",
-            "default_zona": [1155, 290, 1465, 790],
+            "prompt_i2v": (
+                "Static locked camera. Both adult hands type rapidly and continuously on the laptop keyboard, "
+                "multiple fingers moving briskly up and down pressing keys throughout the clip. Laptop screen and camera completely still."
+            ),
+            "prompt_detect": "SOLO el área interior del cristal de la pantalla del portátil, excluyendo por completo el marco de plástico alrededor",
+            "default_zona": [1085, 310, 1380, 770],
         }
     return {
         "id": "2014_portatil_led",
@@ -361,13 +386,16 @@ def obtener_perfil_epoca(anio: int) -> dict:
             f"Ultra-realistic photograph of a contemporary {anio} Murcian study at sunset. "
             "Upper right corner: a large modern open window looking onto a bright empty pale-blue sky. "
             "Left side: a sleek minimalist modern LED desk lamp casting warm-neutral studio light. "
-            "Lower foreground: an ultra-thin modern aluminum laptop open on a clean wooden desk (screen blank), "
-            "with realistic adult male hands in contemporary casual sweater/shirt sleeves and modern watch entering seamlessly from "
-            "the bottom edge of the frame, fingers typing on the laptop keyboard. No text, crisp 35mm photography."
+            "Lower half strictly below y=53%: an ultra-thin modern aluminum laptop open on a clean wooden desk (blank dark screen), "
+            "with realistic adult male hands in contemporary casual sleeves and modern watch entering seamlessly from "
+            "the bottom edge of the frame, fingers actively typing on the laptop keyboard. No text, crisp 35mm photography."
         ),
-        "prompt_i2v": "Static locked camera, realistic adult hands typing smoothly on the modern aluminum laptop keyboard, natural finger movement, laptop screen and camera completely still.",
-        "prompt_detect": "el área rectangular interior de la pantalla abierta del ordenador portátil moderno",
-        "default_zona": [1155, 290, 1465, 790],
+        "prompt_i2v": (
+            "Static locked camera. Both adult hands type rapidly and continuously on the aluminum laptop keyboard, "
+            "fingers moving briskly and rhythmically pressing keys throughout the clip. Laptop screen and camera completely stationary."
+        ),
+        "prompt_detect": "SOLO el rectángulo interior de la pantalla del portátil moderno, sin incluir el bisel ni la base del teclado",
+        "default_zona": [1085, 310, 1380, 770],
     }
 
 
@@ -746,6 +774,8 @@ def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list:
             path_audio,
             language="es",
             word_timestamps=True,
+            vad_filter=True,
+            condition_on_previous_text=False,
             initial_prompt=texto_guia[:350],
         )
         eventos = []
@@ -753,13 +783,115 @@ def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list:
             for w in (getattr(seg, "words", None) or []):
                 wt = (w.word or "").strip()
                 if wt:
-                    eventos.append((float(w.start), max(float(w.end), float(w.start) + 0.12), wt))
+                    st = float(w.start)
+                    en = max(st + 0.08, min(float(w.end), st + max(0.35, len(wt) * 0.14)))
+                    eventos.append((st, en, wt))
         if len(eventos) >= 4:
-            print(f"   -> Subtítulos sincronizados con Whisper ({len(eventos)} palabras)")
+            print(f"   -> Timestamps reales detectados con Whisper ({len(eventos)} palabras)")
             return eventos
     except Exception as e:
         print(f"   [Aviso alineación Whisper] {e}")
     return []
+
+
+def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float) -> list:
+    """
+    Mapea las palabras EXACTAS del guion sobre los timestamps hablados (eliminando atascos,
+    huecos falsos o solapamientos) para que los subtítulos vayan clavados al ritmo de la voz.
+    """
+    orig_words = [w for w in texto.split() if w.strip()]
+    n = len(orig_words)
+    if n == 0:
+        return []
+
+    def _norm_w(w: str) -> str:
+        return re.sub(r"[^\wáéíóúüñ]", "", w.lower())
+
+    pesos = [max(2.0, float(len(_norm_w(w)) or 2) + (1.8 if w.endswith((".", "!", "?")) else (0.9 if w.endswith((",", ";", ":")) else 0.0))) for w in orig_words]
+
+    # Extraer anclas mediante SequenceMatcher si Whisper devolvió palabras coherentes
+    anchors = {}
+    if len(eventos_raw) >= max(6, int(n * 0.45)):
+        orig_norm = [_norm_w(w) for w in orig_words]
+        wh_norm = [_norm_w(ev[2]) for ev in eventos_raw]
+        sm = difflib.SequenceMatcher(None, orig_norm, wh_norm, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                for k in range(i2 - i1):
+                    anchors[i1 + k] = (eventos_raw[j1 + k][0], eventos_raw[j1 + k][1])
+
+    # Comprobar que las anclas cubren de forma razonable toda la locución
+    if len(anchors) >= max(5, int(n * 0.35)):
+        idx_sorted = sorted(anchors.keys())
+        t_start_global = max(0.0, anchors[idx_sorted[0]][0] - 0.12)
+        t_end_global = min(duracion, max(anchors[idx_sorted[-1]][1] + 0.15, duracion * 0.85))
+        anchors_ext = dict(anchors)
+        if 0 not in anchors_ext:
+            anchors_ext[0] = (min(t_start_global, anchors[idx_sorted[0]][0]), anchors[idx_sorted[0]][0] + 0.12)
+        if (n - 1) not in anchors_ext:
+            anchors_ext[n - 1] = (max(t_end_global - 0.25, anchors[idx_sorted[-1]][1]), t_end_global)
+
+        keys = sorted(anchors_ext.keys())
+        # Asegurar monotonicidad estricta en anclas
+        for k_i in range(1, len(keys)):
+            p_k, c_k = keys[k_i - 1], keys[k_i]
+            if anchors_ext[c_k][0] <= anchors_ext[p_k][0]:
+                anchors_ext[c_k] = (anchors_ext[p_k][0] + 0.12, max(anchors_ext[c_k][1], anchors_ext[p_k][0] + 0.22))
+
+        word_times = [None] * n
+        for k_i in range(len(keys) - 1):
+            a, b = keys[k_i], keys[k_i + 1]
+            t_a = anchors_ext[a][0]
+            t_b = anchors_ext[b][0]
+            span = max(0.10 * (b - a), t_b - t_a)
+            tot_w = sum(pesos[a:b]) or 1.0
+            cur_t = t_a
+            for idx_w in range(a, b):
+                dw = span * (pesos[idx_w] / tot_w)
+                word_times[idx_w] = (cur_t, cur_t + dw)
+                cur_t += dw
+        word_times[n - 1] = (max(word_times[n - 2][1] if n > 1 else 0.0, anchors_ext[n - 1][0]), max(anchors_ext[n - 1][1], (word_times[n - 2][1] if n > 1 else 0.0) + 0.25))
+    else:
+        # Distribución proporcional limpia entre inicio y fin real de la voz
+        t0 = max(0.0, eventos_raw[0][0] if eventos_raw else 0.08)
+        t1 = min(duracion, max(eventos_raw[-1][1] if eventos_raw else duracion - 0.10, duracion * 0.88))
+        span = max(1.0, t1 - t0)
+        tot_w = sum(pesos) or 1.0
+        word_times = []
+        cur_t = t0
+        for idx_w in range(n):
+            dw = span * (pesos[idx_w] / tot_w)
+            word_times.append((cur_t, cur_t + dw))
+            cur_t += dw
+
+    # Agrupar en subtítulos cortos y legibles (máx 4-5 palabras o 34 chars), sin solapar jamás
+    bloques = []
+    grupo_w = []
+    grupo_t = []
+    for w, (ws, we) in zip(orig_words, word_times):
+        grupo_w.append(w)
+        grupo_t.append((ws, we))
+        linea_actual = " ".join(grupo_w)
+        corta_puntuacion = w.endswith((".", ",", ";", ":", "!", "?")) and len(grupo_w) >= 2
+        if len(grupo_w) >= 5 or len(linea_actual) >= 34 or corta_puntuacion:
+            bloques.append([grupo_t[0][0] + 0.25, grupo_t[-1][1] + 0.25, linea_actual])
+            grupo_w, grupo_t = [], []
+    if grupo_w:
+        bloques.append([grupo_t[0][0] + 0.25, max(grupo_t[-1][1] + 0.25, duracion + 0.25), " ".join(grupo_w)])
+
+    # Garantizar cero solapamientos y duración mínima legible de cada bloque
+    for i in range(len(bloques)):
+        if i > 0 and bloques[i][0] < bloques[i - 1][1] + 0.02:
+            bloques[i][0] = bloques[i - 1][1] + 0.02
+        if bloques[i][1] - bloques[i][0] < 0.65:
+            bloques[i][1] = bloques[i][0] + 0.65
+        if i + 1 < len(bloques) and bloques[i][1] > bloques[i + 1][0] - 0.02:
+            if bloques[i + 1][0] - bloques[i][0] >= 0.50:
+                bloques[i][1] = bloques[i + 1][0] - 0.02
+            else:
+                bloques[i + 1][0] = bloques[i][1] + 0.02
+
+    return [(b[0], b[1], b[2]) for b in bloques]
 
 
 async def _sintetizar_edge_tts(texto: str, path_mp3: str):
@@ -793,29 +925,10 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str 
         eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
 
     duracion = obtener_duracion_audio(path_mp3)
-
-    bloques = []
-    if len(eventos) >= 4:
-        grupo = []
-        for ev in eventos:
-            grupo.append(ev)
-            if len(grupo) >= 5 or ev[2].endswith((".", ",", ";", ":", "!", "?")):
-                t_ini = grupo[0][0] + 0.25
-                t_fin = max(grupo[-1][1] + 0.25, t_ini + 0.45)
-                linea = " ".join(g[2] for g in grupo)
-                bloques.append((t_ini, t_fin, linea))
-                grupo = []
-        if grupo:
-            bloques.append((grupo[0][0] + 0.25, max(grupo[-1][1] + 0.25, duracion + 0.25), " ".join(g[2] for g in grupo)))
-    else:
-        palabras = texto.split()
-        grupos = [" ".join(palabras[i:i + 6]) for i in range(0, len(palabras), 6)]
-        total_chars = max(1, sum(len(g) for g in grupos))
-        cursor = 0.25
-        for g in grupos:
-            dur_g = max(0.8, duracion * (len(g) / total_chars))
-            bloques.append((cursor, cursor + dur_g, g))
-            cursor += dur_g
+    bloques = _alinear_guion_con_timestamps(texto, eventos, duracion)
+    if bloques:
+        muestra = " | ".join(f"{b[0]:.2f}-{b[1]:.2f}" for b in bloques[:4])
+        print(f"   -> Subtítulos alineados ({len(bloques)} bloques): [{muestra} ...]")
 
     with open(path_srt, "w", encoding="utf-8") as f_srt:
         for i, (ini, fin, txt) in enumerate(bloques, 1):
@@ -830,7 +943,7 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str 
             "WrapStyle: 0\n\n"
             "[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            "Style: Default,Liberation Serif,44,&H00F5F0E6,&H000000FF,&H00140E0C,&HBB140E0C,1,0,0,0,100,100,0,0,4,14,0,2,70,70,65,1\n\n"
+            "Style: Default,Liberation Serif,44,&H00F5F0E6,&H000000FF,&H00140E0C,&HBB140E0C,1,0,0,0,100,100,0,0,4,14,0,2,70,70,58,1\n\n"
             "[Events]\n"
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
         )
@@ -1519,7 +1632,7 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
     return None
 
 
-def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (680, 680), base_rgb: tuple[int, int, int] = (237, 225, 200)) -> Image.Image:
+def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (640, 640), base_rgb: tuple[int, int, int] = (237, 225, 200)) -> Image.Image:
     w_t, h_t = size
     src = pil_img.convert("RGB")
     ratio = src.width / max(1, src.height)
@@ -1555,7 +1668,7 @@ def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = 
     return Image.fromarray(final)
 
 
-def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 680, out_h: int = 680, base_bg: tuple[int, int, int] = (237, 225, 200)):
+def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 640, out_h: int = 640, base_bg: tuple[int, int, int] = (237, 225, 200)):
     if pil_img.mode == "RGBA":
         bg = Image.new("RGB", pil_img.size, base_bg)
         bg.paste(pil_img, (0, 0), pil_img)
@@ -1574,7 +1687,7 @@ def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 680, out_h: int = 
     return rgb, filtrados
 
 
-def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 200):
+def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 190):
     if pil_img is None:
         return None, None, []
 
@@ -1621,14 +1734,101 @@ def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 200):
     return rgb, alpha_f, filtrados
 
 
+def _parsear_json_vision(txt: str) -> dict | None:
+    try:
+        limpio = txt.replace("```json", "").replace("```", "").strip()
+        p, u = limpio.find("{"), limpio.rfind("}")
+        if p != -1 and u > p:
+            return json.loads(limpio[p:u + 1])
+    except Exception:
+        pass
+    return None
+
+
+def _refinar_caja_pantalla_cv(room_u8: np.ndarray, box_yxyx: list, modo_texto: str) -> list:
+    """
+    Ajusta el rectángulo detectado por la IA al cristal/página INTERIOR real mediante visión
+    artificial (eliminando marcos de plástico/aluminio/madera que queden alrededor).
+    """
+    H, W = room_u8.shape[:2]
+    y1, x1, y2, x2 = box_yxyx
+    bh, bw = max(60, y2 - y1), max(80, x2 - x1)
+    # Expandir un 8% para asegurar que cubrimos el cristal real aunque la caja esté ligeramente desplazada
+    ey1, ex1 = max(950, y1 - int(bh * 0.08)), max(40, x1 - int(bw * 0.08))
+    ey2, ex2 = min(1680, y2 + int(bh * 0.08)), min(W - 40, x2 + int(bw * 0.08))
+    if ey2 - ey1 < 60 or ex2 - ex1 < 80:
+        return box_yxyx
+
+    roi = room_u8[ey1:ey2, ex1:ex2]
+    gray = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY)
+    rh, rw = gray.shape
+
+    cy1, cy2 = int(rh * 0.30), int(rh * 0.70)
+    cx1, cx2 = int(rw * 0.30), int(rw * 0.70)
+    center_med = float(np.median(gray[cy1:cy2, cx1:cx2]))
+
+    if modo_texto in ("pantalla_crt", "pantalla_lcd"):
+        if center_med < 110:
+            # Pantalla oscura dentro de carcasa/bisel claro u oscuro
+            mask = (gray <= min(115.0, center_med + 34.0)).astype(np.uint8) * 255
+        elif center_med > 160:
+            # Pantalla encendida clara dentro de bisel oscuro
+            mask = (gray >= max(145.0, center_med - 36.0)).astype(np.uint8) * 255
+        else:
+            return box_yxyx
+    else:
+        # Cuaderno/pliego claro en época de pluma
+        if center_med > 130:
+            mask = (gray >= max(120.0, center_med - 42.0)).astype(np.uint8) * 255
+        else:
+            return box_yxyx
+
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    if num_labels <= 1:
+        return box_yxyx
+
+    # Elegir el componente conectado más grande que contenga o toque el centro
+    best_idx = -1
+    best_area = 0
+    c_lbl = int(labels[rh // 2, rw // 2])
+    if c_lbl > 0 and stats[c_lbl, cv2.CC_STAT_AREA] > (rh * rw * 0.12):
+        best_idx = c_lbl
+    else:
+        for lbl_i in range(1, num_labels):
+            area = int(stats[lbl_i, cv2.CC_STAT_AREA])
+            if area > best_area and area > (rh * rw * 0.14):
+                best_area = area
+                best_idx = lbl_i
+
+    if best_idx <= 0:
+        return box_yxyx
+
+    comp = (labels == best_idx)
+    # Recortar filas/columnas donde al menos el 55% pertenezca al cristal (evita picos de sombras)
+    row_cov = np.mean(comp, axis=1)
+    col_cov = np.mean(comp, axis=0)
+    ys = np.where(row_cov >= 0.45)[0]
+    xs = np.where(col_cov >= 0.45)[0]
+    if len(ys) < 45 or len(xs) < 70:
+        return box_yxyx
+
+    ny1 = ey1 + int(ys[0]) + 6
+    ny2 = ey1 + int(ys[-1]) - 6
+    nx1 = ex1 + int(xs[0]) + 6
+    nx2 = ex1 + int(xs[-1]) - 6
+    if (ny2 - ny1) >= 70 and (nx2 - nx1) >= 120:
+        return [ny1, nx1, ny2, nx2]
+    return box_yxyx
+
+
 def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> dict:
     default = {
         "ventana": [30, 500, 560, 1070],
         "trabajo": list(epoca["default_zona"]),
     }
-    if not GEMINI_KEYS:
-        return default
-
     buf = io.BytesIO()
     room_pil.convert("RGB").resize((540, 960), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=85)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
@@ -1638,6 +1838,8 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> dict:
         f"2) 'trabajo': {epoca['prompt_detect']}.\n"
         "Responde SOLO JSON válido: {\"ventana\": [ymin, xmin, ymax, xmax], \"trabajo\": [ymin, xmin, ymax, xmax]}"
     )
+
+    res = None
     for k in GEMINI_KEYS[:1]:
         try:
             r = requests.post(
@@ -1645,26 +1847,59 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> dict:
                 headers={"x-goog-api-key": k, "Content-Type": "application/json"},
                 json={
                     "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 140},
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 150},
                 },
                 timeout=15,
             )
             if r.status_code == 200:
-                res = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                out = dict(default)
-                for clave in ("ventana", "trabajo"):
-                    box = res.get(clave)
-                    if isinstance(box, list) and len(box) == 4:
-                        y1, x1, y2, x2 = [int(v) for v in box]
-                        if 0 <= y1 < y2 <= 1000 and 0 <= x1 < x2 <= 1000:
-                            out[clave] = [
-                                int(y1 * 1.920), int(x1 * 1.080),
-                                int(y2 * 1.920), int(x2 * 1.080),
-                            ]
-                return out
+                res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                if res:
+                    break
         except Exception:
             pass
-    return default
+
+    if res is None and GROQ_API_KEY:
+        try:
+            r = cffi_requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+                json={
+                    "model": "qwen/qwen3.8-27b",
+                    "temperature": 0.0,
+                    "max_tokens": 150,
+                    "reasoning_effort": "none",
+                    "response_format": {"type": "json_object"},
+                    "messages": [{"role": "user", "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    ]}],
+                },
+                timeout=15,
+            )
+            if r.status_code == 200:
+                res = _parsear_json_vision(r.json()["choices"][0]["message"]["content"])
+        except Exception:
+            pass
+
+    out = dict(default)
+    if res:
+        for clave in ("ventana", "trabajo"):
+            box = res.get(clave)
+            if isinstance(box, list) and len(box) == 4:
+                y1, x1, y2, x2 = [int(v) for v in box]
+                if 0 <= y1 < y2 <= 1000 and 0 <= x1 < x2 <= 1000:
+                    out[clave] = [
+                        int(y1 * 1.920), int(x1 * 1.080),
+                        int(y2 * 1.920), int(x2 * 1.080),
+                    ]
+
+    # Refinar con visión artificial la pantalla o el cuaderno para que encaje milimétricamente
+    if epoca["modo_texto"] in ("pantalla_crt", "pantalla_lcd", "cuaderno"):
+        room_np = np.array(room_pil.convert("RGB"))
+        out["trabajo"] = _refinar_caja_pantalla_cv(room_np, out["trabajo"], epoca["modo_texto"])
+
+    print(f"   -> Zonas estudio ajustadas: ventana={out['ventana']} | trabajo={out['trabajo']}")
+    return out
 
 
 def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y_corte: int = 1140) -> list | None:
@@ -1679,7 +1914,7 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
 
     for space_id in WAN_I2V_SPACES:
         try:
-            print(f"   -> Animando manos reales con Wan 2.2 ({space_id})...")
+            print(f"   -> Animando tecleo continuo en manos 3D con Wan 2.2 ({space_id})...")
             try:
                 client = GradioClient(space_id, token=HF_TOKEN or None, verbose=False)
             except TypeError:
@@ -1706,20 +1941,20 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                 if "image" in p_low and "negative" not in p_low:
                     kwargs[pname] = gradio_handle_file(crop_path)
                 elif "negative" in p_low:
-                    kwargs[pname] = "camera pan, zoom, shake, distorted hands, extra fingers, text overlay, blur"
+                    kwargs[pname] = "frozen hands, static fingers, slow motion, pause, camera pan, zoom, shake, extra fingers, text overlay, blur"
                 elif "prompt" in p_low:
                     kwargs[pname] = epoca["prompt_i2v"]
                 elif "duration" in p_low:
-                    kwargs[pname] = 3.0
+                    kwargs[pname] = 4.0
                 elif "step" in p_low:
-                    kwargs[pname] = 4
+                    kwargs[pname] = 6
                 elif "guidance" in p_low:
-                    kwargs[pname] = 1.0
+                    kwargs[pname] = 1.2
                 elif p.get("parameter_has_default"):
                     kwargs[pname] = p.get("parameter_default")
 
             job = client.submit(api_name=chosen_ep, **kwargs)
-            res = job.result(timeout=110)
+            res = job.result(timeout=125)
 
             vid_path = ""
             if isinstance(res, str) and os.path.exists(res):
@@ -1748,9 +1983,10 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                 raw_frames.append(rgb_f)
             cap.release()
 
-            if len(raw_frames) < 12:
+            if len(raw_frames) < 16:
                 continue
 
+            # Igualar exposición al estudio estático
             ref_top = crop[:28, :, :].astype(np.float32)
             ref_mean = ref_top.mean(axis=(0, 1))
             aligned = []
@@ -1759,8 +1995,22 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                 gain = np.clip(ref_mean / cur_mean, 0.85, 1.18)
                 aligned.append(np.clip(rf.astype(np.float32) * gain, 0, 255).astype(np.uint8))
 
-            loop_frames = aligned + aligned[-2:0:-1]
-            print(f"   -> ¡Manos 3D reales animadas con Wan 2.2 ({len(aligned)} frames → bucle {len(loop_frames)}f)!")
+            # Bucle continuo hacia adelante con fundido cruzado en la costura (sin parón ping-pong)
+            ov = min(8, len(aligned) // 4)
+            if ov >= 3:
+                head = aligned[:ov]
+                tail = aligned[-ov:]
+                body = aligned[ov:-ov]
+                seam = []
+                for k in range(ov):
+                    w = 0.5 - 0.5 * math.cos(math.pi * (k + 1) / (ov + 1))
+                    f_blend = np.clip(tail[k].astype(np.float32) * (1.0 - w) + head[k].astype(np.float32) * w, 0, 255).astype(np.uint8)
+                    seam.append(f_blend)
+                loop_frames = body + seam
+            else:
+                loop_frames = aligned
+
+            print(f"   -> ¡Manos 3D continuas listas ({len(aligned)}f → bucle fluido {len(loop_frames)}f)!")
             return loop_frames
         except Exception as e:
             print(f"   [Aviso Wan 2.2 {space_id}] {str(e)[:150]}")
@@ -1839,7 +2089,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
     return room_u8, depth, (tx1, ty1, tx2, ty2), wan_frames, y_corte_wan
 
 
-def crear_mascara_papiro_envejecido(w: int = 900, h: int = 920) -> tuple[np.ndarray, np.ndarray]:
+def crear_mascara_papiro_envejecido(w: int = 860, h: int = 840) -> tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(1924)
     base = np.full((h, w, 3), (237, 225, 200), dtype=np.float32)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
@@ -1854,14 +2104,14 @@ def crear_mascara_papiro_envejecido(w: int = 900, h: int = 920) -> tuple[np.ndar
     mask = np.zeros((h, w), dtype=np.uint8)
     pts = []
     step = 18
-    for x in range(24, w - 24, step):
-        pts.append([x, int(16 + 6 * math.sin(x * 0.045) + rng.integers(-4, 5))])
-    for y in range(20, h - 20, step):
-        pts.append([int(w - 20 + 6 * math.cos(y * 0.04) + rng.integers(-4, 5)), y])
-    for x in range(w - 24, 24, -step):
-        pts.append([x, int(h - 18 + 6 * math.sin(x * 0.05 + 1.2) + rng.integers(-4, 5))])
-    for y in range(h - 20, 20, -step):
-        pts.append([int(20 + 6 * math.cos(y * 0.045 + 0.7) + rng.integers(-4, 5)), y])
+    for x in range(22, w - 22, step):
+        pts.append([x, int(15 + 5 * math.sin(x * 0.045) + rng.integers(-4, 5))])
+    for y in range(18, h - 18, step):
+        pts.append([int(w - 18 + 5 * math.cos(y * 0.04) + rng.integers(-4, 5)), y])
+    for x in range(w - 22, 22, -step):
+        pts.append([x, int(h - 16 + 5 * math.sin(x * 0.05 + 1.2) + rng.integers(-4, 5))])
+    for y in range(h - 18, 18, -step):
+        pts.append([int(18 + 5 * math.cos(y * 0.045 + 0.7) + rng.integers(-4, 5)), y])
 
     cv2.fillPoly(mask, [np.array(pts, dtype=np.int32)], 255)
     cv2.polylines(papiro_rgb, [np.array(pts, dtype=np.int32)], True, (125, 88, 56), 3)
@@ -1965,8 +2215,8 @@ def animar_escritura_epoca(
         cx_base = (zx1 + zx2) // 2
         pw = int(np.clip((zx2 - zx1) * 0.80, 240, 380))
         cx = int(np.clip(cx_base + (0.45 - carro_norm) * 26, pw // 2 + 30, 1080 - pw // 2 - 30))
-        py_bot = int(np.clip(zy1 + 14 + vib_y, 1255, 1490))
-        py_top = max(1110, py_bot - 140)
+        py_bot = int(np.clip(zy1 + 14 + vib_y, 1140, 1480))
+        py_top = max(1000, py_bot - 140)
         x1, x2 = cx - pw // 2, cx + pw // 2
 
         sy1, sy2 = max(0, py_top + 6), min(1920, py_bot + 6)
@@ -1986,37 +2236,46 @@ def animar_escritura_epoca(
         canvas[:] = np.array(pil_c)
 
     elif modo_txt in ("pantalla_crt", "pantalla_lcd"):
-        sx1 = max(120, min(zx1 + 14, 900))
-        sx2 = min(960, max(zx2 - 14, sx1 + 180))
-        sy1 = max(1115, min(zy1 + 12, 1450))
-        sy2 = min(1560, max(zy2 - 12, sy1 + 130))
+        sx1 = max(80, min(zx1, 900))
+        sx2 = min(1000, max(zx2, sx1 + 160))
+        sy1 = max(995, min(zy1, 1450))
+        sy2 = min(1580, max(zy2, sy1 + 100))
 
         es_crt = (modo_txt == "pantalla_crt")
-        bg_col = "#0B2014" if es_crt else "#F3EFE6"
-        fg_col = "#7CFF9E" if es_crt else "#1F1D1B"
-        border_col = "#1D4A2E" if es_crt else "#555555"
+        bg_col = (10, 34, 19, 224) if es_crt else (244, 240, 232, 232)
+        fg_col = (128, 255, 162, 255) if es_crt else (28, 26, 24, 255)
+        border_col = (24, 72, 42, 210) if es_crt else (95, 95, 95, 190)
 
-        pil_c = Image.fromarray(canvas)
-        dc = ImageDraw.Draw(pil_c)
-        dc.rectangle([(sx1, sy1), (sx2, sy2)], fill=bg_col, outline=border_col, width=2)
-        chars_por_linea = max(18, (sx2 - sx1 - 24) // 10)
-        max_lin = max(3, (sy2 - sy1 - 20) // 22)
+        pil_base = Image.fromarray(canvas).convert("RGBA")
+        capa = Image.new("RGBA", pil_base.size, (0, 0, 0, 0))
+        dc = ImageDraw.Draw(capa)
+        rad = 16 if es_crt else 5
+        dc.rounded_rectangle([(sx1, sy1), (sx2, sy2)], radius=rad, fill=bg_col, outline=border_col, width=2)
+
+        font_sz = 15 if (sx2 - sx1) < 380 else 16
+        chars_por_linea = max(16, (sx2 - sx1 - 28) // (font_sz - 6))
+        line_h = font_sz + 6
+        max_lin = max(3, (sy2 - sy1 - 22) // line_h)
         lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-max_lin:]
-        f_scr = cargar_fuente(FONT_MONO, 16)
+        f_scr = cargar_fuente(FONT_MONO, font_sz)
         for idx_l, lin in enumerate(lineas):
             txt_l = lin + (cur if idx_l == len(lineas) - 1 else "")
-            dc.text((sx1 + 12, sy1 + 10 + idx_l * 22), txt_l, fill=fg_col, font=f_scr)
-        canvas[:] = np.array(pil_c)
+            dc.text((sx1 + 14, sy1 + 12 + idx_l * line_h), txt_l, fill=fg_col, font=f_scr)
+
+        # Sutil brillo vítreo diagonal para integrarse en la pantalla real
+        dc.polygon([(sx1 + 10, sy1 + 4), (sx1 + int((sx2 - sx1) * 0.42), sy1 + 4), (sx1 + 10, sy1 + int((sy2 - sy1) * 0.55))], fill=(255, 255, 255, 18))
+        comp = Image.alpha_composite(pil_base, capa).convert("RGB")
+        canvas[:] = np.array(comp)
 
     else:
-        sx1 = max(140, min(zx1 + 20, 760))
-        sx2 = min(900, max(zx2 - 20, sx1 + 240))
-        sy1 = max(1120, min(zy1 + 16, 1460))
-        sy2 = min(1560, max(zy2 - 16, sy1 + 140))
+        sx1 = max(100, min(zx1 + 10, 760))
+        sx2 = min(940, max(zx2 - 10, sx1 + 200))
+        sy1 = max(1005, min(zy1 + 10, 1460))
+        sy2 = min(1580, max(zy2 - 10, sy1 + 120))
 
         pil_c = Image.fromarray(canvas)
         dc = ImageDraw.Draw(pil_c)
-        chars_por_linea = max(22, (sx2 - sx1 - 24) // 10)
+        chars_por_linea = max(20, (sx2 - sx1 - 24) // 10)
         max_lin = max(3, (sy2 - sy1 - 20) // 24)
         lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-max_lin:]
         f_man = cargar_fuente(FONT_SERIF_ITALIC, 18)
@@ -2059,7 +2318,8 @@ def construir_reel_cronica_huerta(
     room_rgb, room_depth, trabajo_box, wan_frames, y_corte_wan = construir_habitacion_realista_con_catedral(torre_pil, epoca, tmp_dir)
     escena_room_25d = Escena25D(room_rgb, room_depth, 1080, 1920)
 
-    papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(900, 920)
+    # Papiro 860x840 en x=110, y=135 -> termina en y=975 (deja TODO el monitor/portátil/máquina libre)
+    papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(860, 840)
 
     dibujos_data = []
     ref_idx = 0
@@ -2072,37 +2332,37 @@ def construir_reel_cronica_huerta(
         if usa_ref and refs:
             ref_actual = refs[ref_idx % len(refs)]
             ref_idx += 1
-            im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 680, 680)
+            im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 640, 640)
             if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b} ({ref_actual['titulo']})"):
-                im_d = convertir_a_grabado_pergamino(im_cand, (680, 680))
+                im_d = convertir_a_grabado_pergamino(im_cand, (640, 640))
             else:
                 print(f"   -> Grabado directo fiel de foto real Wikimedia: {ref_actual['titulo']}")
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (680, 680))
+                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (640, 640))
         else:
             if p_en:
-                im_cand = generar_imagen_ia_gratis(p_en, 680, 680)
+                im_cand = generar_imagen_ia_gratis(p_en, 640, 640)
                 if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b}"):
-                    im_d = convertir_a_grabado_pergamino(im_cand, (680, 680))
+                    im_d = convertir_a_grabado_pergamino(im_cand, (640, 640))
             if im_d is None and refs:
                 ref_actual = refs[ref_idx % len(refs)]
                 ref_idx += 1
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (680, 680))
+                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (640, 640))
 
         if im_d is None:
             src_fb = lamina_imgs[min(idx_d, len(lamina_imgs) - 1)] if lamina_imgs else orig_img
-            im_d = convertir_a_grabado_pergamino(src_fb, (680, 680)) if src_fb is not None else Image.new("RGB", (680, 680), "#EDE1C8")
+            im_d = convertir_a_grabado_pergamino(src_fb, (640, 640)) if src_fb is not None else Image.new("RGB", (640, 640), "#EDE1C8")
 
-        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 680, 680, base_bg=(237, 225, 200))
+        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 640, 640, base_bg=(237, 225, 200))
         depth_d = estimar_profundidad_25d(rgb_d)
-        escena_d_25d = Escena25D(rgb_d, depth_d, 680, 680)
+        escena_d_25d = Escena25D(rgb_d, depth_d, 640, 640)
         dibujos_data.append((tit_b, rgb_d, cnt_d, escena_d_25d))
 
-    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (780, 490), "#EDE1C8"))
-    doc_np = np.array(doc_src.convert("RGB").resize((780, 490), Image.Resampling.LANCZOS))
-    escena_doc_25d = Escena25D(doc_np, estimar_profundidad_25d(doc_np), 780, 490)
+    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (750, 450), "#EDE1C8"))
+    doc_np = np.array(doc_src.convert("RGB").resize((750, 450), Image.Resampling.LANCZOS))
+    escena_doc_25d = Escena25D(doc_np, estimar_profundidad_25d(doc_np), 750, 450)
 
-    logo_rgb, logo_alpha, logo_cnt = preparar_emblema_pergamino(logo_img, 200)
-    escudo_rgb, escudo_alpha, escudo_cnt = preparar_emblema_pergamino(escudo_img, 200)
+    logo_rgb, logo_alpha, logo_cnt = preparar_emblema_pergamino(logo_img, 190)
+    escudo_rgb, escudo_alpha, escudo_cnt = preparar_emblema_pergamino(escudo_img, 190)
     print(f"   -> Emblemas preparados: escudo_trazos={len(escudo_cnt)} | logo_trazos={len(logo_cnt)}")
 
     path_keys = os.path.join(tmp_dir, "escritura.wav")
@@ -2146,9 +2406,9 @@ def construir_reel_cronica_huerta(
         "-movflags", "+faststart", out_mp4
     ]
 
-    f_type = cargar_fuente(FONT_MONO, 25)
+    f_type = cargar_fuente(FONT_MONO, 24)
     f_hook = cargar_fuente(FONT_SERIF_BOLD, 34)
-    f_pie = cargar_fuente(FONT_SERIF_ITALIC, 21)
+    f_pie = cargar_fuente(FONT_SERIF_ITALIC, 20)
 
     f_hook_end = int(4.2 * fps)
     f_doc_start = max(f_hook_end + 120, total_frames - int(6.5 * fps))
@@ -2161,7 +2421,7 @@ def construir_reel_cronica_huerta(
     mask_wan = np.ones((blend_h, 1080, 1), dtype=np.float32)
     mask_wan[:80, :, 0] = v_ramp[:, None]
 
-    def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 90, y: int = 160):
+    def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 110, y: int = 135):
         h_p, w_p = papiro_contenido.shape[:2]
         sx1, sy1 = min(1080, x + 12), min(1920, y + 16)
         sx2, sy2 = min(1080, x + w_p + 18), min(1920, y + h_p + 20)
@@ -2179,7 +2439,8 @@ def construir_reel_cronica_huerta(
             t_glob = f_idx / max(1, total_frames - 1)
 
             if wan_frames:
-                wf = wan_frames[(f_idx // 2) % len(wan_frames)]
+                # Velocidad 1:1 fluida para que el tecleo sea continuo y ágil
+                wf = wan_frames[f_idx % len(wan_frames)]
                 base_bot = room_rgb[y_corte_wan:1920, :].astype(np.float32)
                 escena_room_25d.img[y_corte_wan:1920, :] = np.clip(
                     base_bot * (1.0 - mask_wan) + wf.astype(np.float32) * mask_wan, 0, 255
@@ -2195,14 +2456,14 @@ def construir_reel_cronica_huerta(
                 p_loc = f_idx / max(1, f_hook_end)
                 pil_c = Image.fromarray(canvas)
                 dc = ImageDraw.Draw(pil_c)
-                dc.rectangle([(70, 910), (1010, 1080)], fill="#EDE1C8", outline="#6E2625", width=4)
+                dc.rectangle([(80, 810), (1000, 975)], fill="#EDE1C8", outline="#6E2625", width=4)
                 l1 = cofradia[:32].upper()
                 l2 = f"{periodico} • {fecha_doc or 'ARCHIVO HISTÓRICO'}".strip(" •")
                 c1 = max(1, int(len(l1) * min(1.0, p_loc * 1.7)))
                 c2 = max(0, int(len(l2) * max(0.0, (p_loc - 0.35) * 1.8)))
-                dc.text((540, 968), l1[:c1] + ("_" if c1 < len(l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
+                dc.text((540, 868), l1[:c1] + ("_" if c1 < len(l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
                 if c2 > 0:
-                    dc.text((540, 1036), l2[:c2], fill="#3B322E", font=f_type, anchor="mm")
+                    dc.text((540, 932), l2[:c2], fill="#3B322E", font=f_type, anchor="mm")
                 canvas = np.array(pil_c)
 
             elif f_idx < f_doc_start:
@@ -2216,14 +2477,14 @@ def construir_reel_cronica_huerta(
                     pap = papiro_base_rgb.copy()
 
                     if p_loc < 0.72:
-                        dib = pap[128:808, 110:790].copy()
+                        dib = pap[116:756, 110:750].copy()
                         p_stroke = min(1.0, p_loc / 0.48)
                         n_draw = max(1, int(len(cnt_d) * p_stroke))
                         cv2.drawContours(dib, cnt_d[:n_draw], -1, (58, 26, 24), 2)
 
                         if p_stroke < 0.98 and n_draw > 0 and len(cnt_d[n_draw - 1]) > 0:
                             pt = cnt_d[n_draw - 1][-1][0]
-                            px, py = int(np.clip(pt[0], 10, 668)), int(np.clip(pt[1], 10, 668))
+                            px, py = int(np.clip(pt[0], 10, 628)), int(np.clip(pt[1], 10, 628))
                             cv2.circle(dib, (px, py), 8, (150, 75, 65), -1)
                             cv2.circle(dib, (px, py), 4, (72, 24, 24), -1)
 
@@ -2234,28 +2495,28 @@ def construir_reel_cronica_huerta(
                         p_25 = (p_loc - 0.72) / 0.28
                         dib = escena_d_25d.frame(p_25, amp_x=15.0, amp_y=10.0, zoom_extra=0.08)
 
-                    pap[128:808, 110:790] = dib
+                    pap[116:756, 110:750] = dib
                     pil_p = Image.fromarray(pap)
                     dp = ImageDraw.Draw(pil_p)
                     chars = max(1, int(len(tit_b) * min(1.0, p_loc * 2.2)))
                     cur = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
-                    dp.text((450, 68), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
-                    dp.line([(120, 102), (780, 102)], fill="#8C7369", width=2)
-                    dp.text((450, 868), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
-                    _componer_papiro(canvas, np.array(pil_p), x=90, y=160)
+                    dp.text((430, 62), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
+                    dp.line([(110, 94), (750, 94)], fill="#8C7369", width=2)
+                    dp.text((430, 796), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
+                    _componer_papiro(canvas, np.array(pil_p), x=110, y=135)
 
             else:
                 p_loc = (f_idx - f_doc_start) / max(1, total_frames - f_doc_start - 1)
                 pap = papiro_base_rgb.copy()
 
                 doc_25 = escena_doc_25d.frame(p_loc, amp_x=16.0, amp_y=12.0, zoom_extra=0.12)
-                pap[98:588, 60:840] = doc_25
-                cv2.rectangle(pap, (60, 98), (840, 588), (110, 38, 37), 3)
+                pap[92:542, 55:805] = doc_25
+                cv2.rectangle(pap, (55, 92), (805, 542), (110, 38, 37), 3)
 
                 def _pintar_emblema(em_rgb, em_alpha, em_cnt, bx, by):
                     if em_rgb is None or em_alpha is None:
                         return
-                    zona = pap[by:by + 200, bx:bx + 200].copy()
+                    zona = pap[by:by + 190, bx:bx + 190].copy()
 
                     if em_cnt:
                         p_tr = min(1.0, p_loc / 0.50)
@@ -2263,7 +2524,7 @@ def construir_reel_cronica_huerta(
                         cv2.drawContours(zona, em_cnt[:nd], -1, (64, 28, 26), 2)
                         if p_tr < 0.96 and len(em_cnt[nd - 1]) > 0:
                             pt = em_cnt[nd - 1][-1][0]
-                            px, py = int(np.clip(pt[0], 6, 192)), int(np.clip(pt[1], 6, 192))
+                            px, py = int(np.clip(pt[0], 6, 182)), int(np.clip(pt[1], 6, 182))
                             cv2.circle(zona, (px, py), 5, (145, 70, 62), -1)
                             cv2.circle(zona, (px, py), 3, (72, 24, 24), -1)
 
@@ -2273,17 +2534,17 @@ def construir_reel_cronica_huerta(
                         mezcla = zona.astype(np.float32) * (1.0 - em_alpha * af_e) + em_rgb.astype(np.float32) * (em_alpha * af_e)
                         zona = np.clip(mezcla, 0, 255).astype(np.uint8)
 
-                    pap[by:by + 200, bx:bx + 200] = zona
+                    pap[by:by + 190, bx:bx + 190] = zona
 
-                _pintar_emblema(escudo_rgb, escudo_alpha, escudo_cnt, 135, 625)
-                _pintar_emblema(logo_rgb, logo_alpha, logo_cnt, 565, 625)
+                _pintar_emblema(escudo_rgb, escudo_alpha, escudo_cnt, 130, 576)
+                _pintar_emblema(logo_rgb, logo_alpha, logo_cnt, 540, 576)
 
                 pil_p = Image.fromarray(pap)
                 dp = ImageDraw.Draw(pil_p)
-                dp.rectangle([(60, 32), (840, 84)], fill="#6E2625")
-                dp.text((450, 58), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
-                dp.text((450, 870), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
-                _componer_papiro(canvas, np.array(pil_p), x=90, y=160)
+                dp.rectangle([(55, 28), (805, 78)], fill="#6E2625")
+                dp.text((430, 53), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
+                dp.text((430, 798), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
+                _componer_papiro(canvas, np.array(pil_p), x=110, y=135)
 
             proc.stdin.write(canvas.tobytes())
 
