@@ -66,14 +66,13 @@ WIKIMEDIA_HEADERS = {
     "User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"
 }
 
-# Fotografías reales verificadas en Wikimedia Commons de Semana Santa de Murcia capital
 REFERENCIAS_MURCIA_COMMONS = {
     "estante": ["File:Estantecolorao.jpg", "File:Penitenteymayordomomorao.JPG"],
     "jesus": ["File:Laoraciondelhuertomurcia.JPG", "File:Penitenteymayordomomorao.JPG"],
     "sangre": ["File:Estantecolorao.jpg", "File:LasamaritanaColoraos.jpg"],
     "salud": ["File:DSCFsanjuandelasalud.JPG", "File:Estantecolorao.jpg"],
     "refugio": ["File:Penitentedelrefugio.JPG", "File:Estantecolorao.jpg"],
-    "resucitado": ["File:Nuestro_se%C3%B1or_jesucristo_resucitado_murcia.JPG", "File:Nuestroseñorjesucristoresucitadomurcia.JPG", "File:Estantecolorao.jpg"],
+    "resucitado": ["File:Nuestroseñorjesucristoresucitadomurcia.JPG", "File:Estantecolorao.jpg"],
     "yacente": ["File:Penitentesdelyacente.JPG", "File:Penitenteymayordomomorao.JPG"],
     "caridad": ["File:Procesion del Rosario (2).jpg", "File:Estantecolorao.jpg"],
 }
@@ -692,12 +691,12 @@ def construir_reel_periodico(
 
 
 # ==============================================================================
-# 4º MODO: CRÓNICA DE HUERTA 2.5D CON INVESTIGACIÓN HISTÓRICA RIGUROSA EN MURCIA
+# 4º MODO: CRÓNICA DE HUERTA 2.5D SOLEMNE Y NAZARENA (9:16 FULL FRAME)
 # ==============================================================================
 _DAV2_SESSION = None
 
 
-def _obtener_sesion_depth_anything(tmp_dir: str):
+def _obtener_sesion_depth_anything():
     global _DAV2_SESSION
     if _DAV2_SESSION is not None:
         return _DAV2_SESSION
@@ -727,9 +726,9 @@ def _obtener_sesion_depth_anything(tmp_dir: str):
         return None
 
 
-def estimar_profundidad_25d(img_rgb: np.ndarray, tmp_dir: str) -> np.ndarray:
+def estimar_profundidad_25d(img_rgb: np.ndarray) -> np.ndarray:
     h, w = img_rgb.shape[:2]
-    sess = _obtener_sesion_depth_anything(tmp_dir)
+    sess = _obtener_sesion_depth_anything()
     if sess is not None:
         try:
             in_name = sess.get_inputs()[0].name
@@ -753,21 +752,27 @@ def estimar_profundidad_25d(img_rgb: np.ndarray, tmp_dir: str) -> np.ndarray:
     return np.repeat(grad, w, axis=1)
 
 
-def render_frame_paralaje_25d(img_rgb: np.ndarray, depth: np.ndarray, out_w: int, out_h: int, prog: float, amp_x: float = 22.0, amp_y: float = 12.0, zoom_extra: float = 0.08) -> np.ndarray:
-    h, w = img_rgb.shape[:2]
-    zoom = 1.07 + zoom_extra * prog
-    shift_x = amp_x * math.sin(prog * math.pi * 1.6)
-    shift_y = amp_y * math.cos(prog * math.pi * 1.2)
+class Escena25D:
+    def __init__(self, img_rgb: np.ndarray, depth: np.ndarray, out_w: int, out_h: int):
+        self.img = img_rgb
+        self.h, self.w = img_rgb.shape[:2]
+        self.out_w = out_w
+        self.out_h = out_h
+        xs = np.linspace(0, self.w - 1, out_w, dtype=np.float32)
+        ys = np.linspace(0, self.h - 1, out_h, dtype=np.float32)
+        self.gx, self.gy = np.meshgrid(xs, ys)
+        d_res = cv2.resize(depth, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+        self.d_weight = (0.20 + 0.80 * d_res).astype(np.float32)
+        self.cx = np.float32(self.w * 0.5)
+        self.cy = np.float32(self.h * 0.5)
 
-    xs = np.linspace(0, w - 1, out_w, dtype=np.float32)
-    ys = np.linspace(0, h - 1, out_h, dtype=np.float32)
-    grid_x, grid_y = np.meshgrid(xs, ys)
-
-    d_resized = cv2.resize(depth, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
-    cx, cy = w * 0.5, h * 0.5
-    map_x = cx + (grid_x - cx) / zoom - shift_x * (0.25 + 0.75 * d_resized)
-    map_y = cy + (grid_y - cy) / zoom - shift_y * (0.25 + 0.75 * d_resized)
-    return cv2.remap(img_rgb, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+    def frame(self, prog: float, amp_x: float = 24.0, amp_y: float = 14.0, zoom_extra: float = 0.08) -> np.ndarray:
+        zoom = np.float32(1.06 + zoom_extra * prog)
+        sx = np.float32(amp_x * math.sin(prog * math.pi * 1.5))
+        sy = np.float32(amp_y * math.cos(prog * math.pi * 1.1))
+        map_x = self.cx + (self.gx - self.cx) / zoom - sx * self.d_weight
+        map_y = self.cy + (self.gy - self.cy) / zoom - sy * self.d_weight
+        return cv2.remap(self.img, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
 
 
 def _descargar_archivo_wikimedia(titulo_archivo: str) -> dict | None:
@@ -812,7 +817,6 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
         if clave != "estante" and clave in txt_norm:
             candidatos_titulos.extend(lista_f)
 
-    # Búsqueda dinámica en Wikimedia Commons sobre Semana Santa de Murcia + cofradía
     try:
         q_busq = f"filetype:bitmap Semana Santa Murcia {cofradia}"
         r = requests.get(
@@ -840,7 +844,6 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
     except Exception as e:
         print(f"   [Aviso búsqueda Commons] {e}")
 
-    # Garantizar siempre referencias canónicas reales de estantes y mayordomos murcianos
     candidatos_titulos.extend(REFERENCIAS_MURCIA_COMMONS["estante"])
 
     vistos = set()
@@ -868,9 +871,9 @@ def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str, es_huerta: bo
 
     if es_huerta:
         regla = (
-            "Verifica si esta imagen es adecuada para una escena histórica seria de una casa antigua de huerta murciana "
-            "con máquina de escribir y estética editorial clásica. Rechaza si tiene texto deformado/absurdo, elementos modernos "
-            "(portátiles, pantallas) o artefactos grotescos."
+            "Inspecciona esta escena editorial vertical de una casa antigua de huerta murciana con máquina de escribir antigua y manos escribiendo. "
+            "APRUEBA (valido: true) si se ve una mesa de madera antigua o máquina de escribir vintage con ambiente solemne y tradicional (ignora pequeñas marcas o líneas ilegibles en la hoja de papel de la máquina). "
+            "RECHAZA (valido: false) SOLO si ves ordenadores modernos, teléfonos móviles, televisores o anatomías monstruosas."
         )
     else:
         regla = (
@@ -879,7 +882,7 @@ def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str, es_huerta: bo
             "1) Objetos absurdos, depósitos metálicos, tanques, bidones o cajas industriales en vez de un paso/trono barroco tradicional.\n"
             "2) Costaleros andaluces ocultos bajo faldones largos hasta el suelo, o indumentaria que NO corresponda a la Semana Santa de Murcia "
             "(en Murcia los estantes llevan túnica corta hasta la rodilla con enagüilla blanca, medias y esparteñas, cargando por fuera sobre varas al hombro).\n"
-            "3) Anatomías grotescas o texto inventado ilegible."
+            "3) Anatomías grotescas o texto moderno."
         )
 
     prompt = (
@@ -946,16 +949,16 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
         f"Cofradía/Tema: {cofradia} ({periodico}, {fecha_doc}).\n"
         f"Locución: {texto_locucion}\n"
         f"Hechos reales:\n{resumen}\n"
-        f"Referencias fotográficas reales encontradas en Wikimedia:\n{notas_ref}\n\n"
+        f"Referencias fotográficas reales:\n{notas_ref}\n\n"
         f"Genera un JSON estricto con:\n"
-        f"1) 'escena_huerta': prompt en INGLÉS (60-80 palabras) para una escena pintada editorial clásica: "
-        f"interior de casa tradicional de la huerta de Murcia con pared encalada, ventana de madera abierta hacia naranjos y torre barroca de la Catedral de Murcia al fondo; "
-        f"en primer plano mesa rústica con lámpara cálida de aceite, manos de periodista de 1920 escribiendo en máquina de escribir vintage con folio pergamino crema y un capuz murciano doblado al lado. Sin texto.\n"
-        f"2) 'dibujos': array de 3 objetos alegóricos fieles a lo que cuenta el documento:\n"
-        f"   - 'titulo_breve': titular en español (máx 5 palabras).\n"
-        f"   - 'usa_ref_cofrade': boolean (true si la escena muestra nazarenos, estantes o paso procesional; false si es arquitectura/prensa/documento/objeto simbólico sin figuras procesionales).\n"
+        f"1) 'escena_huerta': prompt en INGLÉS (65-85 palabras) para una composición VERTICAL 9:16 solemne y cinematográfica al estilo óleo clásico y claroscuro: "
+        f"interior en penumbra cálida de una antigua casa de la huerta de Murcia con paredes encaladas y vigas de madera; arriba una contraventana de madera entreabierta hacia naranjos al ocaso y la silueta de la torre barroca de la Catedral de Murcia; "
+        f"en primer plano inferior sobre mesa rústica de nogal, un cirio encendido en candelero antiguo, un capuz nazareno murciano doblado, y manos de cronista antiguo tecleando sobre una máquina de escribir negra de 1920 con folio pergamino crema.\n"
+        f"2) 'dibujos': array de 3 objetos alegóricos fieles al documento:\n"
+        f"   - 'titulo_breve': titular solemne en español (máx 5 palabras).\n"
+        f"   - 'usa_ref_cofrade': boolean (true si la escena muestra nazarenos, estantes o paso procesional; false si es arquitectura/prensa/documento simbólico).\n"
         f"   - 'prompt_en': prompt en INGLÉS (55-70 palabras) en estilo '19th-century Spanish copperplate ink engraving and sepia-maroon wash on clean #F4EFE6 parchment, crisp dark sepia and maroon #6E2625 line art, generous cream margins, no text'. "
-        f"Si usa_ref_cofrade=true, describir fielmente la fotografía de referencia: estantes murcianos con túnica corta remangada a la rodilla, medias blancas, esparteñas, capuz cónico y dos varas de madera exteriores al hombro cargando un paso barroco dorado de Salzillo con hachones (NUNCA depósitos ni costaleros bajo faldones).\n\n"
+        f"Si usa_ref_cofrade=true, describir fielmente estantes murcianos con túnica corta remangada a la rodilla, medias blancas, esparteñas, capuz cónico y dos varas exteriores al hombro cargando un paso barroco dorado de Salzillo con hachones.\n\n"
         f"DEVUELVE SOLO JSON VÁLIDO."
     )
     raw = _llamar_ia_guion(prompt)
@@ -972,9 +975,9 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
 
     return {
         "escena_huerta": (
-            "Warm classical editorial painting of an antique wooden desk inside an old whitewashed Murcian huerta farmhouse, "
-            "period journalist hands typing on a vintage black mechanical typewriter with cream parchment sheet, warm brass oil lamp and folded Murcian conical capuz beside it, "
-            "open wooden shutters showing orange trees and baroque bell tower of Murcia Cathedral in soft golden sunlight, no text"
+            "Vertical 9:16 solemn chiaroscuro classical oil painting inside an old whitewashed traditional Murcian huerta farmhouse at dusk, "
+            "upper half showing open wooden shutters overlooking orange groves and the baroque bell tower of Murcia Cathedral in golden twilight, "
+            "lower foreground showing an antique dark walnut desk with a lit wax candle, a folded maroon Murcian conical nazareno capuz, and weathered hands typing on a 1920s black vintage mechanical typewriter with cream parchment paper, solemn atmosphere"
         ),
         "dibujos": [
             {
@@ -996,11 +999,10 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
     }
 
 
-def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 768, height: int = 768) -> Image.Image | None:
+def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 896, height: int = 896) -> Image.Image | None:
     ref_pil = ref_item.get("pil")
     ref_url = ref_item.get("url", "")
 
-    # 1) Cloudflare Workers AI FLUX.2 [klein] 9B / 4B (multipart input_image_0)
     if CF_ACCOUNT_ID and CF_API_TOKEN and ref_pil is not None:
         buf = io.BytesIO()
         ref_pil.convert("RGB").resize((width, height), Image.Resampling.LANCZOS).save(buf, format="PNG")
@@ -1024,7 +1026,6 @@ def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 768,
             except Exception as e:
                 print(f"   [CF img2img ERR] {e}")
 
-    # 2) Pollinations gen.pollinations.ai con image=<url_wikimedia>
     if POLLINATIONS_API_KEY and ref_url:
         for p_mod in ("flux-2-klein-4b", "flux"):
             try:
@@ -1040,8 +1041,28 @@ def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 768,
     return None
 
 
-def generar_imagen_ia_gratis(prompt_en: str, width: int = 768, height: int = 768) -> Image.Image | None:
+def generar_imagen_ia_gratis(prompt_en: str, width: int = 896, height: int = 896) -> Image.Image | None:
+    # 1) Cloudflare FLUX.2 [klein] 9B / 4B (soporta width x height nativo, p. ej. 768x1344 vertical 9:16)
     if CF_ACCOUNT_ID and CF_API_TOKEN:
+        for cf_mod in ("@cf/black-forest-labs/flux-2-klein-9b", "@cf/black-forest-labs/flux-2-klein-4b"):
+            try:
+                url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{cf_mod}"
+                r = requests.post(
+                    url,
+                    headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
+                    files={"prompt": (None, prompt_en[:1400]), "width": (None, str(width)), "height": (None, str(height))},
+                    timeout=55,
+                )
+                if r.status_code == 200:
+                    b64 = ((r.json().get("result") or {}).get("image") or "").strip()
+                    if b64:
+                        return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                else:
+                    print(f"   [CF {cf_mod} HTTP {r.status_code}] {r.text[:120]}")
+            except Exception as e:
+                print(f"   [CF {cf_mod} ERR] {e}")
+
+        # Respaldo FLUX.1-schnell en Cloudflare
         try:
             url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell"
             r = requests.post(
@@ -1054,11 +1075,10 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 768, height: int = 768
                 b64 = ((r.json().get("result") or {}).get("image") or "").strip()
                 if b64:
                     return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-            else:
-                print(f"   [CF Workers AI HTTP {r.status_code}] {r.text[:120]}")
         except Exception as e:
-            print(f"   [CF Workers AI ERR] {e}")
+            print(f"   [CF flux-1-schnell ERR] {e}")
 
+    # 2) Pollinations gen.pollinations.ai
     if POLLINATIONS_API_KEY:
         try:
             q = urllib.parse.quote(prompt_en[:600])
@@ -1069,6 +1089,7 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 768, height: int = 768
         except Exception as e:
             print(f"   [Pollinations Key ERR] {e}")
 
+    # 3) Hugging Face Inference
     if HF_TOKEN:
         try:
             r = requests.post(
@@ -1085,15 +1106,14 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 768, height: int = 768
     return None
 
 
-def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (860, 860)) -> Image.Image:
+def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (920, 920)) -> Image.Image:
     w_t, h_t = size
     src = pil_img.convert("RGB")
-    # Encajar proporcionalmente dentro de lienzo crema #F4EFE6 con margenes generosos
     ratio = src.width / max(1, src.height)
-    pw = int(w_t * 0.90)
+    pw = int(w_t * 0.92)
     ph = int(pw / ratio)
-    if ph > int(h_t * 0.90):
-        ph = int(h_t * 0.90)
+    if ph > int(h_t * 0.92):
+        ph = int(h_t * 0.92)
         pw = int(ph * ratio)
     src_res = src.resize((max(1, pw), max(1, ph)), Image.Resampling.LANCZOS)
 
@@ -1107,18 +1127,14 @@ def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = 
     clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(gray)
     edges = cv2.adaptiveThreshold(clahe, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 13, 6)
 
-    # Tinta sepia-granate sobre pergamino #F4EFE6 con suavizado eliptico en bordes
     papel = np.full((h_t, w_t, 3), (244, 239, 230), dtype=np.float32)
     grabado = papel.copy()
-    mask_ink = edges == 0
-    grabado[mask_ink] = (68, 30, 28)
+    grabado[edges == 0] = (64, 28, 26)
 
-    # Veladura tonal sepia/granate segun luminancia real
     lum = (clahe.astype(np.float32) / 255.0)[:, :, None]
-    veladura = np.clip(papel * (0.45 + 0.55 * lum), 0, 255)
+    veladura = np.clip(papel * (0.42 + 0.58 * lum), 0, 255)
     grabado = np.clip(grabado * 0.68 + veladura * 0.32, 0, 255)
 
-    # Viñeta eliptica suave para integrar el grabado al folio sin corte brusco
     yy, xx = np.ogrid[:h_t, :w_t]
     dist = (((xx - w_t * 0.5) / (w_t * 0.46)) ** 2 + ((yy - h_t * 0.5) / (h_t * 0.46)) ** 2)
     alpha = np.clip(1.35 - dist, 0.0, 1.0)[:, :, None].astype(np.float32)
@@ -1126,22 +1142,24 @@ def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = 
     return Image.fromarray(final)
 
 
-def _crear_escena_huerta_respaldo(orig_img: Image.Image, escudo_img) -> Image.Image:
-    base = Image.new("RGB", (1080, 720), "#2B1E17")
+def _crear_escena_huerta_respaldo(orig_img: Image.Image, refs: list, escudo_img) -> Image.Image:
+    # Fondo vertical 1080x1920 solemne en claroscuro si fallan todas las APIs de imagen
+    base = Image.new("RGB", (1080, 1920), "#1A120E")
+    if refs:
+        bg_ref = refs[0]["pil"].convert("RGB").resize((1080, 1300), Image.Resampling.LANCZOS)
+        arr = (np.array(bg_ref).astype(np.float32) * 0.42).astype(np.uint8)
+        base.paste(Image.fromarray(arr), (0, 0))
     d = ImageDraw.Draw(base)
-    d.rectangle([(580, 35), (1020, 420)], fill="#E9D6A8", outline="#4A3222", width=14)
-    d.line([(800, 35), (800, 420)], fill="#4A3222", width=10)
-    d.line([(580, 225), (1020, 225)], fill="#4A3222", width=10)
-    d.polygon([(0, 410), (1080, 410), (1080, 720), (0, 720)], fill="#4A3022")
-    d.line([(0, 410), (1080, 410)], fill="#6E4B35", width=6)
-    grab = convertir_a_grabado_pergamino(orig_img, (480, 340))
-    base.paste(grab, (300, 320))
+    d.polygon([(0, 1180), (1080, 1120), (1080, 1920), (0, 1920)], fill="#2D1C13")
+    d.line([(0, 1180), (1080, 1120)], fill="#6E4B35", width=6)
+    grab = convertir_a_grabado_pergamino(orig_img, (680, 520))
+    base.paste(grab, (200, 1080))
     if escudo_img:
-        _pegar_imagen_proporcional(base, escudo_img, 70, 460, 150, 150)
+        _pegar_imagen_proporcional(base, escudo_img, 90, 1280, 180, 180)
     return base
 
 
-def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 860, out_h: int = 860):
+def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 920, out_h: int = 920):
     rgb = np.array(pil_img.convert("RGB").resize((out_w, out_h), Image.Resampling.LANCZOS))
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     blur = cv2.GaussianBlur(gray, (3, 3), 0)
@@ -1149,8 +1167,8 @@ def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 860, out_h: int = 
     contours, _ = cv2.findContours(th, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     filtrados = [c for c in contours if cv2.arcLength(c, False) >= 18.0]
     filtrados.sort(key=lambda c: (cv2.boundingRect(c)[1] // 40, -cv2.arcLength(c, False)))
-    if len(filtrados) > 900:
-        filtrados = filtrados[:900]
+    if len(filtrados) > 950:
+        filtrados = filtrados[:950]
     return rgb, filtrados
 
 
@@ -1188,6 +1206,17 @@ def generar_sonido_maquina_escribir(path_wav: str, dur_total: float):
         wf.writeframes(pcm.tobytes())
 
 
+def _pegar_pliego_con_sombra(canvas: np.ndarray, pliego_rgb: np.ndarray, x: int, y: int):
+    h_p, w_p = pliego_rgb.shape[:2]
+    # Sombra solemne proyectada sobre el escritorio de madera
+    sx1, sy1 = max(0, x + 10), max(0, y + 14)
+    sx2, sy2 = min(1080, x + w_p + 18), min(1920, y + h_p + 20)
+    canvas[sy1:sy2, sx1:sx2] = (canvas[sy1:sy2, sx1:sx2].astype(np.float32) * 0.38).astype(np.uint8)
+    canvas[y:y + h_p, x:x + w_p] = pliego_rgb
+    cv2.rectangle(canvas, (x, y), (x + w_p, y + h_p), (110, 38, 37), 4)
+    cv2.rectangle(canvas, (x + 10, y + 10), (x + w_p - 10, y + h_p - 10), (140, 115, 105), 1)
+
+
 def construir_reel_cronica_huerta(
     tmp_dir: str,
     orig_img: Image.Image | None,
@@ -1210,23 +1239,24 @@ def construir_reel_cronica_huerta(
     fps = 30
     total_frames = int(round(dur_total * fps))
 
-    # 1) INVESTIGACIÓN REAL EN WIKIMEDIA COMMONS ANTES DE GENERAR NADA
     print("   -> Buscando fotografías reales de referencia en Wikimedia Commons (Murcia)...")
     refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
-
     sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto, refs)
 
-    print("   -> Generando escena huerta + validando rigor histórico con IA...")
-    img_huerta = generar_imagen_ia_gratis(sb.get("escena_huerta", ""), 1024, 680)
+    # 1) ESCENA VERTICAL 9:16 NATIVA DE HUERTA + MÁQUINA DE ESCRIBIR (768x1344 -> 1080x1920)
+    print("   -> Generando escena vertical 9:16 (casa de huerta + manos en máquina de escribir)...")
+    img_huerta = generar_imagen_ia_gratis(sb.get("escena_huerta", ""), 768, 1344)
     if img_huerta is not None and not verificar_rigor_visual_ia(img_huerta, sb.get("escena_huerta", ""), es_huerta=True):
-        img_huerta = None
+        img_huerta = generar_imagen_ia_gratis(sb.get("escena_huerta", ""), 768, 1344)
     if img_huerta is None:
         base_ref = orig_img if orig_img is not None else (lamina_imgs[0] if lamina_imgs else Image.new("RGB", (800, 800), "#EAE4D8"))
-        img_huerta = _crear_escena_huerta_respaldo(base_ref, escudo_img)
+        img_huerta = _crear_escena_huerta_respaldo(base_ref, refs, escudo_img)
 
-    huerta_np = np.array(img_huerta.convert("RGB").resize((1080, 720), Image.Resampling.LANCZOS))
-    depth_huerta = estimar_profundidad_25d(huerta_np, tmp_dir)
+    huerta_np = np.array(img_huerta.convert("RGB").resize((1080, 1920), Image.Resampling.LANCZOS))
+    depth_huerta = estimar_profundidad_25d(huerta_np)
+    escena_huerta_25d = Escena25D(huerta_np, depth_huerta, 1080, 1920)
 
+    # 2) DIBUJOS ALEGÓRICOS GRANDES (920x920) CON RIGOR MURCIANO + RELIEVE 2.5D PROPIO
     dibujos_data = []
     ref_idx = 0
     for idx_d, d_info in enumerate(sb.get("dibujos", [])[:3]):
@@ -1238,56 +1268,60 @@ def construir_reel_cronica_huerta(
         if usa_ref and refs:
             ref_actual = refs[ref_idx % len(refs)]
             ref_idx += 1
-            # Primero intentar img2img guiado por la foto real de Murcia + Auditor Visual
-            im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 768, 768)
+            im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 896, 896)
             if im_cand is not None and verificar_rigor_visual_ia(im_cand, tit_b, es_huerta=False):
                 im_d = im_cand
             else:
-                # Si la IA falla o alucina algo no murciano, grabado directo de la foto real de Murcia
                 print(f"   -> Usando grabado directo fiel de fotografía real Wikimedia: {ref_actual['titulo']}")
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (860, 860))
+                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (920, 920))
         else:
             if p_en:
-                im_cand = generar_imagen_ia_gratis(p_en, 768, 768)
+                im_cand = generar_imagen_ia_gratis(p_en, 896, 896)
                 if im_cand is not None and verificar_rigor_visual_ia(im_cand, tit_b, es_huerta=False):
                     im_d = im_cand
             if im_d is None and refs:
                 ref_actual = refs[ref_idx % len(refs)]
                 ref_idx += 1
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (860, 860))
+                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (920, 920))
 
         if im_d is None:
             src_fallback = lamina_imgs[min(idx_d, len(lamina_imgs) - 1)] if lamina_imgs else orig_img
-            im_d = convertir_a_grabado_pergamino(src_fallback, (860, 860)) if src_fallback is not None else Image.new("RGB", (860, 860), "#F4EFE6")
+            im_d = convertir_a_grabado_pergamino(src_fallback, (920, 920)) if src_fallback is not None else Image.new("RGB", (920, 920), "#F4EFE6")
 
-        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 860, 860)
-        dibujos_data.append((tit_b, rgb_d, cnt_d))
+        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 920, 920)
+        depth_d = estimar_profundidad_25d(rgb_d)
+        escena_d_25d = Escena25D(rgb_d, depth_d, 920, 920)
+        dibujos_data.append((tit_b, rgb_d, cnt_d, escena_d_25d))
 
-    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (860, 860), "#EAE4D8"))
-    doc_np = np.array(doc_src.convert("RGB").resize((920, 920), Image.Resampling.LANCZOS))
-    depth_doc = estimar_profundidad_25d(doc_np, tmp_dir)
+    # 3) PRUEBA DOCUMENTAL ORIGINAL GRANDE (920x1020) EN RELIEVE 2.5D
+    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (920, 1020), "#EAE4D8"))
+    doc_np = np.array(doc_src.convert("RGB").resize((920, 1020), Image.Resampling.LANCZOS))
+    depth_doc = estimar_profundidad_25d(doc_np)
+    escena_doc_25d = Escena25D(doc_np, depth_doc, 920, 1020)
 
+    # 4) MARCO EDITORIAL SOLEMNE (Cabecera elegante + Logo + Escudo)
     marco = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
     d_m = ImageDraw.Draw(marco)
-    d_m.rectangle([(36, 36), (1044, 1884)], outline="#6E2625", width=4)
-    _pegar_imagen_proporcional(marco, logo_img, 886, 56, 118, 118)
-    _pegar_imagen_proporcional(marco, escudo_img, 72, 1768, 84, 84)
+    d_m.rectangle([(28, 28), (1052, 1892)], outline="#6E2625", width=3)
+    d_m.rectangle([(48, 48), (858, 158)], fill=(244, 239, 230, 234), outline="#6E2625", width=3)
     f_tit_top = cargar_fuente(FONT_SERIF_BOLD, 25)
-    f_sub_top = cargar_fuente(FONT_SERIF_ITALIC, 21)
-    d_m.rectangle([(64, 58), (856, 152)], fill=(244, 239, 230, 228), outline="#6E2625", width=2)
-    d_m.text((84, 74), (cofradia or "SEMANA SANTA DE MURCIA").upper()[:36], fill="#6A1B1A", font=f_tit_top)
+    f_sub_top = cargar_fuente(FONT_SERIF_ITALIC, 20)
+    d_m.text((70, 68), (cofradia or "SEMANA SANTA DE MURCIA").upper()[:36], fill="#6A1B1A", font=f_tit_top)
     sub_txt = f"{periodico} • {fecha_doc}".strip(" •")
     if sub_txt:
-        d_m.text((84, 110), sub_txt[:48], fill="#3B322E", font=f_sub_top)
+        d_m.text((70, 108), sub_txt[:48], fill="#3B322E", font=f_sub_top)
+    _pegar_imagen_proporcional(marco, logo_img, 880, 48, 140, 120)
+    _pegar_imagen_proporcional(marco, escudo_img, 54, 1756, 92, 92)
     marco_np = np.array(marco)
-    marco_rgb = marco_np[:, :, :3]
+    marco_rgb = marco_np[:, :, :3].astype(np.float32)
     marco_alpha = (marco_np[:, :, 3:4].astype(np.float32) / 255.0)
 
+    # 5) AUDIO (Voz + Máquina de escribir + Marcha) + SUBTÍTULOS EN ZONA OSCURA INFERIOR
     path_keys = os.path.join(tmp_dir, "teclas.wav")
     generar_sonido_maquina_escribir(path_keys, dur_total)
 
     srt_esc = path_srt.replace("\\", "/").replace(":", "\\:")
-    estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F5F0E6,BackColour=&HAA1D1D1D,BorderStyle=4,Outline=0,Shadow=0,MarginV=120,Alignment=2"
+    estilo = "FontName=Liberation Serif,FontSize=16,Bold=1,PrimaryColour=&H00F5F0E6,BackColour=&HBB1A1412,BorderStyle=4,Outline=0,Shadow=0,MarginV=190,Alignment=2"
 
     inputs_ff = ["-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24", "-s", "1080x1920", "-r", str(fps), "-i", "-"]
     inputs_ff.extend(["-i", path_mp3, "-i", path_keys])
@@ -1327,91 +1361,125 @@ def construir_reel_cronica_huerta(
     ]
 
     f_type = cargar_fuente(FONT_MONO, 27)
-    f_hook = cargar_fuente(FONT_SERIF_BOLD, 34)
+    f_hook = cargar_fuente(FONT_SERIF_BOLD, 33)
+    f_pie = cargar_fuente(FONT_SERIF_ITALIC, 21)
 
-    f_hook_end = int(3.6 * fps)
-    f_doc_start = max(f_hook_end + 60, total_frames - int(4.5 * fps))
+    f_hook_end = int(4.2 * fps)
+    f_doc_start = max(f_hook_end + 90, total_frames - int(4.6 * fps))
     n_dib = max(1, len(dibujos_data))
-    frames_por_dib = max(30, (f_doc_start - f_hook_end) // n_dib)
+    frames_por_dib = max(45, (f_doc_start - f_hook_end) // n_dib)
+    frames_respiro = int(0.65 * fps)
 
-    print(f"   -> Renderizando {total_frames} frames 2.5D + trazos en vivo directo a FFmpeg...")
+    # Viñeta oscura en el tercio inferior para dar solemnidad y legibilidad a los subtítulos
+    yy_v = np.linspace(0.0, 1.0, 1920, dtype=np.float32)[:, None, None]
+    oscur_inf = np.clip((yy_v - 0.62) / 0.38, 0.0, 1.0) * 0.48
+
+    print(f"   -> Renderizando {total_frames} frames 9:16 solemnes (2.5D full-frame + trazos monumentales)...")
     proc = subprocess.Popen(cmd_ff, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         for f_idx in range(total_frames):
             t_glob = f_idx / max(1, total_frames - 1)
-            canvas = np.full((1920, 1080, 3), (244, 239, 230), dtype=np.uint8)
 
-            top_25d = render_frame_paralaje_25d(huerta_np, depth_huerta, 1080, 620, t_glob, amp_x=24.0, amp_y=12.0, zoom_extra=0.09)
-            if f_idx % 7 in (1, 2):
-                top_25d = np.roll(top_25d, 1, axis=0)
-            canvas[0:620, 0:1080] = top_25d
-            grad_alpha = np.linspace(0.0, 1.0, 110, dtype=np.float32)[:, None, None]
-            canvas[510:620, 0:1080] = (
-                canvas[510:620, 0:1080].astype(np.float32) * (1.0 - grad_alpha)
-                + np.array([244, 239, 230], dtype=np.float32) * grad_alpha
-            ).astype(np.uint8)
+            # Fondo vivo 9:16 en relieve 2.5D de la casa de huerta + manos en máquina de escribir
+            bg = escena_huerta_25d.frame(t_glob, amp_x=26.0, amp_y=14.0, zoom_extra=0.09)
+            if f_idx % 8 in (1, 2):
+                bg = np.roll(bg, 1, axis=0)
+
+            # Sutil parpadeo cálido de cirio/quinqué
+            luz_cirio = np.float32(0.965 + 0.035 * math.sin(f_idx * 0.22))
 
             if f_idx < f_hook_end:
                 p_loc = f_idx / max(1, f_hook_end)
-                zoom_huerta = render_frame_paralaje_25d(huerta_np, depth_huerta, 960, 740, p_loc, amp_x=30.0, amp_y=16.0, zoom_extra=0.14)
-                canvas[620:1360, 60:1020] = zoom_huerta
-                cv2.rectangle(canvas, (60, 620), (1020, 1360), (110, 38, 37), 4)
+                canvas = np.clip(bg.astype(np.float32) * luz_cirio * (1.0 - oscur_inf * 0.7), 0, 255).astype(np.uint8)
 
-                pil_t = Image.fromarray(canvas)
-                dt = ImageDraw.Draw(pil_t)
-                txt_full = f"{cofradia[:30].upper()} • {fecha_doc or 'ARCHIVO HISTÓRICO'}"
-                chars = max(1, int(len(txt_full) * min(1.0, p_loc * 1.4)))
-                dt.rectangle([(90, 1388), (990, 1466)], fill="#F4EFE6", outline="#6E2625", width=3)
-                dt.text((540, 1427), txt_full[:chars] + ("_" if f_idx % 12 < 6 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
-                canvas = np.array(pil_t)
+                # Cartela mecanografiada en la zona inferior-media dejando lucir la escena completa
+                plaque = np.full((156, 940, 3), (244, 239, 230), dtype=np.uint8)
+                pil_p = Image.fromarray(plaque)
+                dp = ImageDraw.Draw(pil_p)
+                txt_l1 = f"{cofradia[:32].upper()}"
+                txt_l2 = f"{periodico} • {fecha_doc or 'ARCHIVO HISTÓRICO'}".strip(" •")
+                chars1 = max(1, int(len(txt_l1) * min(1.0, p_loc * 1.8)))
+                chars2 = max(0, int(len(txt_l2) * max(0.0, (p_loc - 0.35) * 1.9)))
+                dp.text((470, 56), txt_l1[:chars1] + ("_" if chars1 < len(txt_l1) and f_idx % 10 < 5 else ""), fill="#6A1B1A", font=f_hook, anchor="mm")
+                if chars2 > 0:
+                    dp.text((470, 112), txt_l2[:chars2], fill="#3B322E", font=f_type, anchor="mm")
+                _pegar_pliego_con_sombra(canvas, np.array(pil_p), 70, 1220)
 
             elif f_idx < f_doc_start:
                 rel = f_idx - f_hook_end
                 idx_d = min(n_dib - 1, rel // frames_por_dib)
                 f_local = rel - idx_d * frames_por_dib
-                p_loc = min(1.0, f_local / max(1, frames_por_dib - 1))
 
-                tit_b, rgb_d, cnt_d = dibujos_data[idx_d]
-                papel = np.full((860, 860, 3), (244, 239, 230), dtype=np.uint8)
+                if f_local < frames_respiro:
+                    # Respiro cinematográfico: vuelven las manos tecleando en la huerta mientras sube el nuevo pliego
+                    p_resp = f_local / max(1, frames_respiro - 1)
+                    canvas = np.clip(bg.astype(np.float32) * luz_cirio * (1.0 - oscur_inf * 0.7), 0, 255).astype(np.uint8)
+                    # Asoma el borde superior del pliego entrando desde abajo como hoja de máquina
+                    peek_y = int(1460 - 260 * p_resp)
+                    tit_b = dibujos_data[idx_d][0]
+                    pliego_peek = np.full((260, 980, 3), (244, 239, 230), dtype=np.uint8)
+                    pil_pk = Image.fromarray(pliego_peek)
+                    ImageDraw.Draw(pil_pk).text((490, 52), tit_b, fill="#6A1B1A", font=f_type, anchor="mm")
+                    h_vis = min(260, 1920 - peek_y)
+                    if h_vis > 20:
+                        canvas[peek_y:peek_y + h_vis, 50:1030] = np.array(pil_pk)[:h_vis, :]
+                        cv2.rectangle(canvas, (50, peek_y), (1030, peek_y + h_vis), (110, 38, 37), 3)
+                else:
+                    # Escena principal del dibujo monumental (980x1160) sobre el escritorio vivo velado
+                    p_loc = min(1.0, (f_local - frames_respiro) / max(1, frames_por_dib - frames_respiro - 1))
+                    canvas = np.clip(bg.astype(np.float32) * (0.52 * luz_cirio) * (1.0 - oscur_inf * 0.5), 0, 255).astype(np.uint8)
 
-                p_stroke = min(1.0, p_loc / 0.52)
-                n_draw = max(1, int(len(cnt_d) * p_stroke))
-                cv2.drawContours(papel, cnt_d[:n_draw], -1, (68, 34, 32), 2)
+                    tit_b, rgb_d, cnt_d, escena_d_25d = dibujos_data[idx_d]
+                    pliego = np.full((1160, 980, 3), (244, 239, 230), dtype=np.uint8)
 
-                if p_stroke < 0.98 and n_draw > 0 and len(cnt_d[n_draw - 1]) > 0:
-                    pt = cnt_d[n_draw - 1][-1][0]
-                    px, py = int(np.clip(pt[0], 10, 845)), int(np.clip(pt[1], 10, 845))
-                    cv2.circle(papel, (px, py), 7, (110, 38, 37), -1)
-                    cv2.line(papel, (px, py), (min(855, px + 36), max(5, py - 42)), (42, 36, 33), 4)
+                    # Dibujo grande 920x920: primero trazo a trazo, luego aguada + relieve 2.5D propio
+                    if p_loc < 0.72:
+                        dib = np.full((920, 920, 3), (244, 239, 230), dtype=np.uint8)
+                        p_stroke = min(1.0, p_loc / 0.48)
+                        n_draw = max(1, int(len(cnt_d) * p_stroke))
+                        cv2.drawContours(dib, cnt_d[:n_draw], -1, (64, 28, 26), 2)
 
-                if p_loc > 0.45:
-                    alpha_fill = min(1.0, (p_loc - 0.45) / 0.30)
-                    papel = (papel.astype(np.float32) * (1.0 - alpha_fill) + rgb_d.astype(np.float32) * alpha_fill).astype(np.uint8)
+                        if p_stroke < 0.98 and n_draw > 0 and len(cnt_d[n_draw - 1]) > 0:
+                            pt = cnt_d[n_draw - 1][-1][0]
+                            px, py = int(np.clip(pt[0], 12, 905)), int(np.clip(pt[1], 12, 905))
+                            cv2.circle(dib, (px, py), 8, (110, 38, 37), -1)
+                            cv2.line(dib, (px, py), (min(912, px + 40), max(6, py - 48)), (42, 36, 33), 5)
 
-                canvas[600:1460, 110:970] = papel
-                cv2.rectangle(canvas, (110, 600), (970, 1460), (110, 38, 37), 4)
+                        if p_loc > 0.44:
+                            alpha_fill = min(1.0, (p_loc - 0.44) / 0.26)
+                            dib = (dib.astype(np.float32) * (1.0 - alpha_fill) + rgb_d.astype(np.float32) * alpha_fill).astype(np.uint8)
+                    else:
+                        p_25 = (p_loc - 0.72) / 0.28
+                        dib = escena_d_25d.frame(p_25, amp_x=16.0, amp_y=10.0, zoom_extra=0.08)
 
-                pil_t = Image.fromarray(canvas)
-                dt = ImageDraw.Draw(pil_t)
-                chars = max(1, int(len(tit_b) * min(1.0, p_loc * 1.9)))
-                cursor_ch = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
-                dt.rectangle([(110, 536), (970, 594)], fill="#F4EFE6", outline="#8C7369", width=2)
-                dt.text((540, 565), tit_b[:chars] + cursor_ch, fill="#3B322E", font=f_type, anchor="mm")
-                canvas = np.array(pil_t)
+                    pliego[110:1030, 30:950] = dib
+                    cv2.rectangle(pliego, (30, 110), (950, 1030), (140, 115, 105), 2)
+
+                    pil_pl = Image.fromarray(pliego)
+                    dp = ImageDraw.Draw(pil_pl)
+                    chars = max(1, int(len(tit_b) * min(1.0, p_loc * 2.2)))
+                    cur = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
+                    dp.text((490, 60), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
+                    dp.line([(120, 96), (860, 96)], fill="#8C7369", width=2)
+                    dp.text((490, 1092), "LAS CORRELATIVAS MURCIANAS  •  CRÓNICA ILUSTRADA", fill="#5A4A42", font=f_pie, anchor="mm")
+                    _pegar_pliego_con_sombra(canvas, np.array(pil_pl), 50, 200)
 
             else:
                 p_loc = (f_idx - f_doc_start) / max(1, total_frames - f_doc_start - 1)
-                doc_25d = render_frame_paralaje_25d(doc_np, depth_doc, 880, 880, p_loc, amp_x=22.0, amp_y=18.0, zoom_extra=0.14)
-                canvas[590:1470, 100:980] = doc_25d
-                cv2.rectangle(canvas, (100, 590), (980, 1470), (110, 38, 37), 4)
+                canvas = np.clip(bg.astype(np.float32) * (0.48 * luz_cirio) * (1.0 - oscur_inf * 0.5), 0, 255).astype(np.uint8)
 
-                pil_t = Image.fromarray(canvas)
-                dt = ImageDraw.Draw(pil_t)
-                dt.rectangle([(100, 536), (980, 586)], fill="#6E2625")
-                dt.text((540, 561), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
-                canvas = np.array(pil_t)
+                pliego = np.full((1160, 980, 3), (244, 239, 230), dtype=np.uint8)
+                doc_25d = escena_doc_25d.frame(p_loc, amp_x=20.0, amp_y=16.0, zoom_extra=0.14)
+                pliego[105:1125, 30:950] = doc_25d
+                cv2.rectangle(pliego, (30, 105), (950, 1125), (140, 115, 105), 2)
 
-            canvas = (canvas.astype(np.float32) * (1.0 - marco_alpha) + marco_rgb.astype(np.float32) * marco_alpha).astype(np.uint8)
+                pil_pl = Image.fromarray(pliego)
+                dp = ImageDraw.Draw(pil_pl)
+                dp.rectangle([(30, 22), (950, 90)], fill="#6E2625")
+                dp.text((490, 56), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
+                _pegar_pliego_con_sombra(canvas, np.array(pil_pl), 50, 200)
+
+            canvas = (canvas.astype(np.float32) * (1.0 - marco_alpha) + marco_rgb * marco_alpha).astype(np.uint8)
             proc.stdin.write(canvas.tobytes())
 
         proc.stdin.close()
@@ -1506,7 +1574,7 @@ def procesar_trabajo(fila: int, row: list):
                 b = descargar_drive_por_id(fid)
                 if b:
                     lamina_imgs.append(bytes_a_imagen_pil(b))
-            print("   -> Renderizando Crónica de Huerta 2.5D con referencias reales de Murcia...")
+            print("   -> Renderizando Crónica de Huerta 2.5D solemne (full-frame 9:16 + dibujos grandes)...")
             construir_reel_cronica_huerta(
                 tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
                 cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
