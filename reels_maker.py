@@ -1312,9 +1312,7 @@ def construir_reel_periodico(
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
-
-
-# ==============================================================================
+    # ==============================================================================
 # 4º MODO: CRÓNICA EN PAPIRO + ESTUDIO FIJO CACHEADO POR ÉPOCA + MANOS 3D
 # ==============================================================================
 _DAV2_SESSION = None
@@ -2344,7 +2342,6 @@ def _decodificar_frames_video(vid_path: str, cw: int, ch: int, crop_ref: np.ndar
         gain = np.clip(ref_mean / cur_mean, 0.88, 1.14)
         aligned.append(np.clip(rf.astype(np.float32) * gain, 0, 255).astype(np.uint8))
 
-    # Cierre en bucle hacia delante con fundido coseno (sin marcha atrás al escribir con pluma)
     ov = min(8, len(aligned) // 4)
     if ov >= 3:
         head = aligned[:ov]
@@ -2359,7 +2356,6 @@ def _decodificar_frames_video(vid_path: str, cw: int, ch: int, crop_ref: np.ndar
     else:
         loop_raw = aligned
 
-    # Interpolación temporal a 30 fps reales para velocidad humana natural (evita el x2 rápido de 16fps)
     n_src = len(loop_raw)
     if n_src >= 8 and src_fps < (target_fps - 2.0):
         src_dur = n_src / src_fps
@@ -2417,7 +2413,6 @@ def _generar_video_pollinations_i2v(crop_path: str, prompt_i2v: str, tmp_dir: st
 
 
 def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y_corte: int = 1140, folder_id_cache: str = "") -> tuple[list | None, str]:
-    """Devuelve (loop_frames, path_mp4_crudo_para_cachear_en_Drive)."""
     crop = room_u8[y_corte:1920, 0:1080]
     ch, cw = crop.shape[:2]
     wan_w = 768
@@ -2453,11 +2448,7 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
                     pname = p.get("parameter_name")
                     p_low = str(pname).lower()
                     if "image" in p_low and "negative" not in p_low:
-                        # Soporta también Last Image (FLF2V) si el Space la ofrece para cerrar el bucle perfecto
-                        if any(tag in p_low for tag in ("last", "end", "final")):
-                            kwargs[pname] = gradio_handle_file(crop_path)
-                        else:
-                            kwargs[pname] = gradio_handle_file(crop_path)
+                        kwargs[pname] = gradio_handle_file(crop_path)
                     elif "negative" in p_low:
                         kwargs[pname] = "frozen hands, static fingers, camera pan, zoom, shake, extra fingers, deformed hands, text overlay, blur"
                     elif "prompt" in p_low:
@@ -2505,7 +2496,6 @@ def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y
 
 
 def detectar_cajas_manos(room_u8: np.ndarray, epoca: dict) -> dict:
-    """Detecta [y1, x1, y2, x2] ajustados alrededor de cada mano (dedos + palma) para articulación realista."""
     if epoca["modo_texto"] == "cuaderno":
         default = {"mano_izq": [1340, 150, 1850, 430], "mano_der": [1230, 500, 1850, 910]}
     else:
@@ -2580,10 +2570,6 @@ def detectar_cajas_manos(room_u8: np.ndarray, epoca: dict) -> dict:
 
 
 def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: list, manos_boxes: dict, epoca: dict):
-    """
-    Cinemática articulada multi-dedo y muñeca + micro-sombra de contacto 3D
-    sincronizada con cada pulso de tecla o trazo de pluma cuando no hay vídeo Wan 2.2.
-    """
     ultimo_t = -1.0
     ultimo_key = 0
     prev_t = -1.0
@@ -2619,7 +2605,6 @@ def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: l
         gx, gy = np.meshgrid(xs, ys)
 
         anchor_bot = np.clip((h - gy) / (h * 0.24), 0.0, 1.0)
-        # Palma y muñeca: desplazamiento lateral suave hacia la tecla activa
         mano_act = ((ultimo_key % 2) == 0) if es_mano_izq else ((ultimo_key % 2) == 1)
         mano_prev = ((prev_key % 2) == 0) if es_mano_izq else ((prev_key % 2) == 1)
 
@@ -2661,7 +2646,6 @@ def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: l
         frame_src[y1:y2, x1:x2] = remapped
 
     if epoca["modo_texto"] == "cuaderno":
-        # Escritura cursiva realista: avance por renglón + bucles de plumilla + salto de línea
         y1, x1, y2, x2 = max(1000, manos_boxes["mano_der"][0]), max(0, manos_boxes["mano_der"][1]), min(1920, manos_boxes["mano_der"][2]), min(1080, manos_boxes["mano_der"][3])
         if (y2 - y1) >= 70 and (x2 - x1) >= 70:
             roi = frame_src[y1:y2, x1:x2]
@@ -2688,7 +2672,6 @@ def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: l
             dy_f = bucle_y * w_punta + (bucle_y * 0.7) * w_pluma_top
             frame_src[y1:y2, x1:x2] = cv2.remap(roi, gx - dx_f, gy - dy_f, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
-        # Mano izquierda apoyada con respiración sutil
         ly1, lx1, ly2, lx2 = max(1000, manos_boxes["mano_izq"][0]), max(0, manos_boxes["mano_izq"][1]), min(1920, manos_boxes["mano_izq"][2]), min(1080, manos_boxes["mano_izq"][3])
         if (ly2 - ly1) >= 60 and (lx2 - lx1) >= 60:
             roi_l = frame_src[ly1:ly2, lx1:lx2]
@@ -3218,9 +3201,9 @@ def construir_reel_cronica_huerta(
     f_doc_start = max(f_hook_end + 120, total_frames - int(6.5 * fps))
     n_dib = max(1, len(dibujos_data))
     frames_por_dib = max(60, (f_doc_start - f_hook_end) // n_dib)
-    f_trans_in = int(0.55 * fps)   # 16f desenrollado + elevación + fundido de entrada
-    f_trans_out = int(0.55 * fps)  # 16f elevación + recogida + disolución de salida
-    f_breathe_gap = 4              # 0.13s mostrando escritorio vivo entre un papiro y otro
+    f_trans_in = int(0.55 * fps)
+    f_trans_out = int(0.55 * fps)
+    f_breathe_gap = 4
 
     blend_h = 1920 - y_corte_wan
     ramp_len = min(60, max(10, blend_h // 4))
@@ -3271,7 +3254,6 @@ def construir_reel_cronica_huerta(
 
         eff_mask = mask_cur * float(alpha)
 
-        # Sombra suave proporcional a alpha y altura desplegada
         sh_vis_h = int(nh * min(1.0, unfurl + 0.06))
         shx1, shy1 = max(0, nx + 14), max(0, ny + 18)
         shx2, shy2 = min(1080, nx + nw + 18), min(1920, ny + sh_vis_h + 20)
@@ -3364,7 +3346,6 @@ def construir_reel_cronica_huerta(
                     f_active = f_local - f_breathe_gap
                     p_loc = min(1.0, f_active / max(1, span_dib - 1))
 
-                    # Transición profesional: desenrollado + escala + elevación al entrar / recogida + disolución al salir
                     if f_active < f_trans_in:
                         e_in = _ease_out_cubic(f_active / f_trans_in)
                         alpha_p = e_in
@@ -3387,7 +3368,6 @@ def construir_reel_cronica_huerta(
                     tit_b, rgb_d, cnt_d, escena_d_25d = dibujos_data[idx_d]
                     pap = papiro_base_rgb.copy()
 
-                    # Arranca el trazado justo mientras termina de desplegarse
                     p_anim = min(1.0, max(0.0, (f_active - 6) / max(1, span_dib - f_trans_out - 6)))
                     if p_anim < 0.72:
                         dib = pap[110:710, 130:730].copy()
@@ -3609,7 +3589,7 @@ def procesar_trabajo(fila: int, row: list):
         print(f"   -> MP4 generado ({len(mp4_bytes) // 1024} KB). Subiendo a Drive...")
 
         res_drive = subir_video_a_drive(mp4_bytes, folder_id, nombre_mp4)
-       actualizar_fila_reel(fila, "LISTO", res_drive.get("id", ""), res_drive.get("url", ""))
+        actualizar_fila_reel(fila, "LISTO", res_drive.get("id", ""), res_drive.get("url", ""))
         print(f"   -> [LISTO] Reel guardado en Drive: {res_drive.get('url', '')}")
 
 
