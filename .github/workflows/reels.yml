@@ -6,7 +6,7 @@ on:
 jobs:
   crear-reels:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
 
     steps:
       - name: Descargar código del repositorio
