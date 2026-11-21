@@ -1376,13 +1376,11 @@ def _reparar_manos_en_estudio(cand_pil: Image.Image, epoca: dict) -> Image.Image
 
 def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> tuple[bool, list]:
     room_u8 = np.array(room_pil.convert("RGB").resize((1080, 1920), Image.Resampling.LANCZOS))
-    # 1) Validación matemática 0-tokens con MediaPipe 21 puntos (descarta manos al revés o ausentes)
     ok_mp, pts_manos, mot_mp = ev.detectar_y_validar_manos_21pts(room_u8, epoca["modo_texto"])
     if not ok_mp:
         print(f"   [MediaPipe 21pt RECHAZÓ estudio] {mot_mp}")
         return False, pts_manos
 
-    # 2) Validación visual de dispositivo/encuadre con IA
     if not GEMINI_KEYS and not GROQ_API_KEY:
         return True, pts_manos
 
@@ -1534,7 +1532,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
     else:
         print(f"   -> Generando estudio histórico [{epoca['nombre']}]...")
         for intento in range(3):
-            gen = ev.generar_imagen_ia_gratis(epoca["prompt_room"], width=576, height=1024, seed=random.randint(1, 2_147_483_647))
+            gen = generar_imagen_ia_gratis(epoca["prompt_room"], width=576, height=1024, seed=random.randint(1, 2_147_483_647))
             if gen is None:
                 continue
             cand = gen.resize((W, H), Image.Resampling.LANCZOS)
@@ -1547,7 +1545,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
 
         if room_pil is not None and not verificado_ok:
             print("   -> Aplicando reparación de manos en 1ª persona con flux-2-klein-9b...")
-            rep = ev._reparar_manos_en_estudio(room_pil, epoca)
+            rep = _reparar_manos_en_estudio(room_pil, epoca)
             if rep is not None:
                 cand_rep = rep.resize((W, H), Image.Resampling.LANCZOS)
                 ok_v, pts_v = _verificar_estudio_con_manos(cand_rep, epoca)
@@ -1621,7 +1619,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
             img_id_saved = up_img.get("id", "")
             if img_id_saved:
                 estado_ap = "SI" if verificado_ok else "REVISAR_MANOS"
-                guardar_estudio_epoca_sheet(fila_cache, epoca, img_id_saved, "", [wy1, wx1, wy2, wx2], [ty1, tx1, ty2, ty2], 1140, aprobado=estado_ap)
+                guardar_estudio_epoca_sheet(fila_cache, epoca, img_id_saved, "", [wy1, wx1, wy2, wx2], [ty1, tx1, ty2, tx2], 1140, aprobado=estado_ap)
                 print(f"   -> Estudio [{epoca['id']}] guardado en Drive: https://drive.google.com/file/d/{img_id_saved}/view")
         except Exception as e_save:
             print(f"   [Aviso guardando caché de época] {e_save}")
@@ -1890,11 +1888,8 @@ def construir_reel_cronica_huerta(
             t_glob = f_idx / max(1, total_frames - 1)
 
             frame_src = room_rgb.copy()
-            # 1) Manos animadas mediante 21 puntos de MediaPipe (sobre la foto real 35mm)
             ev.animar_manos_con_21_puntos(frame_src, t_sec, pulsos, anim_manos, {}, epoca)
-            # 2) Texto proyectado en perspectiva 3D sobre pantalla/cuaderno/rodillo
             ev.animar_escritura_epoca_perspectiva(frame_src, t_sec, pulsos, texto_maquina, trabajo_box, quad_pts, screen_mask, epoca, f_idx)
-            # 3) Atmósfera realista de época (vela+humo / polvo en ventana / CRT)
             ev.aplicar_efectos_atmosfera_epoca(frame_src, f_idx, atm_info, trabajo_box)
 
             escena_room_25d.img = frame_src
@@ -2211,4 +2206,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
