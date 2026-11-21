@@ -16,7 +16,7 @@ import urllib.parse
 from datetime import datetime
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 import edge_tts
 import pypdfium2 as pdfium
 import requests
@@ -26,32 +26,25 @@ from googleapiclient.discovery import build
 from google import genai
 from google.genai import types
 
-try:
-    import onnxruntime as ort
-except Exception:
-    ort = None
+import estudio_vivo as ev
 
 try:
     from faster_whisper import WhisperModel
 except Exception:
     WhisperModel = None
 
-try:
-    from gradio_client import Client as GradioClient, handle_file as gradio_handle_file
-except Exception:
-    GradioClient = None
-    gradio_handle_file = None
-
-try:
-    from ddgs import DDGS
-except Exception:
-    try:
-        from duckduckgo_search import DDGS
-    except Exception:
-        DDGS = None
-
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
+
+# --- 1. CONFIGURACIÓN ---
+RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
+SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
+SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
+DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
+
+GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
 
 def _limpiar_cf_token(raw: str) -> str:
@@ -76,93 +69,19 @@ def _limpiar_cf_account(raw: str) -> str:
     return m2.group(1) if m2 else ("" if ("\n" in s or " " in s) else s)
 
 
-# --- 1. CONFIGURACIÓN ---
-RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
-SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
-SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
-DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
-
-GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-
 CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", "")) or "efd1615872b59df3c81add2512c09392"
 CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
 POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 FORZAR_REGENERAR_ESTUDIOS = os.environ.get("FORZAR_REGENERAR_ESTUDIOS", "").strip() == "1"
+ACCION_REELS = os.environ.get("ACCION_REELS", "generar_reels").strip().lower()
+SOLO_EPOCA = os.environ.get("SOLO_EPOCA", "").strip()
 
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
 MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 PESTANA_REELS = "Cola_Reels"
 PESTANA_ESTUDIOS = "Estudios_Epocas"
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
-
-WAN_I2V_SPACES = [
-    "zerogpu-aoti/wan2-2-fp8da-aoti-faster",
-    "r3gm/wan2-2-fp8da-aoti-preview",
-    "rahul7star/wan22-AOT",
-    "prithivMLmods/Wan2.2-Fast",
-]
-
-DOMINIOS_MARCA_AGUA = (
-    "shutterstock", "alamy", "istockphoto", "gettyimages", "dreamstime",
-    "123rf", "depositphotos", "vecteezy", "stock.adobe", "agefotostock",
-    "vectorstock", "freepik", "canstockphoto", "bigstockphoto",
-)
-
-STOPWORDS_ES = {
-    "de", "la", "el", "en", "los", "las", "del", "al", "un", "una", "unos",
-    "unas", "por", "para", "con", "sin", "sobre", "san", "santa", "santo",
-    "murcia", "semana", "iglesia", "paso", "foto", "imagen",
-}
-
-FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
-FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
-FONT_MONO = "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"
-FONT_FALLBACK = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
-
-DAV2_ONNX_URLS = [
-    "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx",
-    "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx",
-]
-
-WIKIMEDIA_HEADERS = {
-    "User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"
-}
-
-WEB_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-}
-
-TORRE_CATEDRAL_MURCIA_FILES = [
-    "File:Torre_Campanario_Catedral_de_Murcia.jpg",
-    "File:Catedral_de_murcia-2.jpg",
-    "File:Torre_Catedral_de_Murcia.JPG",
-]
-
-PASOS_EXACTOS_MURCIA = [
-    (["cristo de la sangre", "preciosísima sangre", "preciosima sangre", "bussy", "sangre"],
-     ["File:Cristo_de_la_Sangre,_Nicolás_de_Bussy.jpg", "File:CristoSangre.jpg", "File:Estantecolorao.jpg"]),
-    (["samaritana"],
-     ["File:LasamaritanaColoraos.jpg", "File:Estantecolorao.jpg"]),
-    (["colorao", "colorados"],
-     ["File:Estantecolorao.jpg", "File:Cristo_de_la_Sangre,_Nicolás_de_Bussy.jpg"]),
-    (["oracion en el huerto", "oración en el huerto", "salzillo", "jesus", "jesús", "nazareno", "moraos"],
-     ["File:Laoraciondelhuertomurcia.JPG", "File:Penitenteymayordomomorao.JPG"]),
-    (["rescate"],
-     ["File:Nuestropadrejesusdelrescate.JPG", "File:Penitenteymayordomomorao.JPG"]),
-    (["salud"],
-     ["File:DSCFsanjuandelasalud.JPG", "File:Estantecolorao.jpg"]),
-    (["refugio", "silencio"],
-     ["File:Penitentedelrefugio.JPG", "File:Estantecolorao.jpg"]),
-    (["yacente"],
-     ["File:Penitentesdelyacente.JPG", "File:Penitenteymayordomomorao.JPG"]),
-    (["resucitado", "resurreccion", "resurrección"],
-     ["File:Nuestroseñorjesucristoresucitadomurcia.JPG", "File:Estantecolorao.jpg"]),
-    (["caridad"],
-     ["File:Estantecolorao.jpg", "File:Penitenteymayordomomorao.JPG"]),
-]
 
 MARCHAS_LIBRES = [
     (
@@ -184,16 +103,6 @@ creds = service_account.Credentials.from_service_account_info(
 sheets_svc = build("sheets", "v4", credentials=creds)
 
 
-def cargar_fuente(path: str, size: int):
-    for p in (path, FONT_FALLBACK):
-        if os.path.exists(p):
-            try:
-                return ImageFont.truetype(p, size)
-            except Exception:
-                pass
-    return ImageFont.load_default()
-
-
 def extraer_drive_id(valor: str) -> str:
     v = (valor or "").strip()
     if not v:
@@ -205,205 +114,6 @@ def extraer_drive_id(valor: str) -> str:
     if m:
         return m.group(1)
     return v
-
-
-def extraer_anio_documento(fecha_doc: str, cofradia: str = "", laminas_texto: list | None = None) -> int:
-    fuentes = [fecha_doc or "", cofradia or ""]
-    if laminas_texto:
-        for l in laminas_texto[:4]:
-            fuentes.append(f"{l.get('titulo', '')} {l.get('cuerpo', '')}")
-    for txt in fuentes:
-        m = re.search(r"\b(18\d{2}|19\d{2}|20[0-2]\d)\b", str(txt))
-        if m:
-            return int(m.group(1))
-    if "siglo xix" in (fecha_doc or "").lower():
-        return 1865
-    return 1925
-
-
-def obtener_perfil_epoca(anio: int) -> dict:
-    if anio <= 1864:
-        return {
-            "id": "1800_vela_pluma",
-            "nombre": f"Siglo XIX ({anio}) • Vela y Pluma",
-            "modo_texto": "cuaderno",
-            "sonido": "pluma",
-            "tinte_luz": [1.10, 0.92, 0.72],
-            "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} 19th-century Murcian writer's study at dusk, slightly elevated 30-degree POV looking down at the desk. "
-                "Upper half shows a dark study wall, a lit brass candlestick with flickering candle on the left, and an open rustic dark wooden window on the upper right looking onto bright pale-blue sky. "
-                "Lower foreground shows a flat open cream parchment ledger centered on an antique oak desk and a glass inkwell. "
-                "Fully visible inside the lower third foreground are two realistic adult male hands with five natural fingers each in 19th-century dark frock coat sleeves and cream linen cuffs, "
-                "right hand holding a white feather quill pen writing near the lower-right of the parchment, left hand steadying the lower-left margin. Anatomically accurate 3D hands, no text."
-            ),
-            "prompt_i2v": (
-                "Static locked camera. The adult right hand holding the feather quill pen writes fluidly and continuously "
-                "across the parchment paper with natural wrist and finger motion, candle flame softly flickering. "
-                "Desk, window, and camera remain completely still."
-            ),
-            "prompt_detect": "SOLO el área limpia superior e izquierda de la página blanca/crema del pliego abierto (sin incluir la mano ni la pluma)",
-            "default_zona": [1010, 220, 1340, 700],
-        }
-    if anio <= 1894:
-        return {
-            "id": "1865_gas_pluma",
-            "nombre": f"Finales s. XIX ({anio}) • Lámpara de Gas y Pluma",
-            "modo_texto": "cuaderno",
-            "sonido": "pluma",
-            "tinte_luz": [1.08, 0.94, 0.76],
-            "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} late 19th-century Murcian study at sunset, slightly elevated 30-degree POV looking down at the desk. "
-                "Upper half shows a dark wall, a glowing antique brass gas lamp on the left, and an open wooden window frame on the upper right looking onto bright pale-blue sky. "
-                "Lower foreground shows a flat open leather-bound journal centered on a mahogany desk and a brass inkwell. "
-                "Fully visible inside the lower third foreground are two realistic adult male hands with five natural fingers each in 1880s dark wool coat sleeves and starched white cuffs, "
-                "right hand holding a vintage dip pen writing near the lower-right of the page, left hand resting on the lower-left edge. Anatomically accurate 3D hands, no text."
-            ),
-            "prompt_i2v": (
-                "Static locked camera. The adult right hand holding the dip pen writes fluidly and continuously across the open journal page "
-                "with natural finger and wrist motion, gas lamp glow flickering softly. Desk and camera completely still."
-            ),
-            "prompt_detect": "SOLO el área limpia superior e izquierda de la página abierta del cuaderno (sin incluir la mano ni la pluma)",
-            "default_zona": [1010, 220, 1340, 700],
-        }
-    if anio <= 1919:
-        return {
-            "id": "1895_edison_maquina_antigua",
-            "nombre": f"Principios s. XX ({anio}) • Bombilla Edison y Máquina 1900",
-            "modo_texto": "rodillo",
-            "sonido": "maquina_antigua",
-            "tinte_luz": [1.08, 0.94, 0.78],
-            "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} early 1900s Murcian newspaper desk at dusk, slightly elevated front POV so both the roller and the entire keyboard are fully visible. "
-                "Upper half shows a dark room wall, a vintage brass lamp with exposed-filament Edison bulb on the left, and an open dark wooden window on the upper right looking onto bright pale-blue sky. "
-                "Lower foreground shows an early 1900s heavy cast-iron antique mechanical typewriter centered on a walnut desk. "
-                "Both realistic adult male hands with five natural fingers each in early-1900s dark suit sleeves and starched white cuffs are clearly visible inside the lower third resting on the round keys in typing position. Anatomically accurate 3D hands, no text."
-            ),
-            "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the round typewriter keys, "
-                "fingers moving up and down pressing keys rhythmically throughout the shot. Typewriter body, desk, and camera completely still."
-            ),
-            "prompt_detect": "el cilindro/rodillo negro horizontal superior de la máquina de escribir donde entra el papel (sin las perillas laterales)",
-            "default_zona": [1230, 345, 1320, 735],
-        }
-    if anio <= 1959:
-        return {
-            "id": "1920_filamento_clasica",
-            "nombre": f"Época Clásica ({anio}) • Lámpara Filamento y Máquina Clásica",
-            "modo_texto": "rodillo",
-            "sonido": "maquina_clasica",
-            "tinte_luz": [1.07, 0.95, 0.79],
-            "prompt_room": (
-                f"Ultra-realistic 35mm photograph of an authentic {anio} 1930s-1950s Murcian writer's study at sunset, slightly elevated front POV so both the roller and the entire keyboard are fully visible. "
-                "Upper half shows a dark study wall, a classic green-shaded brass banker's lamp on the left, and an open wooden window on the upper right looking onto bright pale-blue sky. "
-                "Lower foreground shows a classic black-and-chrome Underwood mechanical typewriter centered on a walnut desk. "
-                "Both realistic adult male hands with five natural fingers each in vintage wool jacket sleeves and cream shirt cuffs are clearly visible inside the lower third typing on the typewriter keys. Anatomically accurate 3D hands, no text."
-            ),
-            "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the typewriter keys, "
-                "fingers moving up and down pressing different keys rhythmically throughout the clip. Typewriter body, desk, and camera completely still."
-            ),
-            "prompt_detect": "el cilindro/rodillo negro horizontal superior de la máquina de escribir donde entra el papel (sin las perillas laterales)",
-            "default_zona": [1230, 345, 1320, 735],
-        }
-    if anio <= 1984:
-        return {
-            "id": "1960_flexo_electrica",
-            "nombre": f"Años 60-80 ({anio}) • Flexo Clásico y Máquina Eléctrica",
-            "modo_texto": "rodillo",
-            "sonido": "maquina_electrica",
-            "tinte_luz": [1.04, 0.97, 0.86],
-            "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} 1970s Spanish journalist's study at dusk, slightly elevated front POV so both the roller and the entire keyboard are fully visible. "
-                "Upper half shows a study wall, a 1970s metal articulated desk lamp on the left, and an open window on the upper right looking onto bright pale-blue sky. "
-                "Lower foreground shows a 1970s boxy electric typewriter centered on a wooden desk. "
-                "Both realistic adult male hands with five natural fingers each in 1970s tailored jacket sleeves and dress shirt cuffs are clearly visible inside the lower third typing on the keyboard. Anatomically accurate 3D hands, no text."
-            ),
-            "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the electric typewriter keyboard, "
-                "fingers moving up and down rhythmically throughout the shot. Typewriter body and camera completely still."
-            ),
-            "prompt_detect": "el cilindro/rodillo horizontal superior de la máquina de escribir eléctrica donde sale el papel",
-            "default_zona": [1230, 345, 1320, 735],
-        }
-    if anio <= 1996:
-        return {
-            "id": "1985_crt_retro",
-            "nombre": f"Años 80-90 ({anio}) • Flexo Halógeno y PC CRT Antiguo",
-            "modo_texto": "pantalla_crt",
-            "sonido": "teclado_pc",
-            "tinte_luz": [1.02, 0.99, 0.92],
-            "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} early-1990s Murcian writer's study at dusk, slightly elevated front POV facing the monitor squarely so both the screen and entire keyboard are fully visible. "
-                "Upper half shows a dimly lit room wall, a 1990s black halogen desk lamp on the left, and an open classic window on the upper right looking onto bright pale-blue sky. "
-                "Lower foreground shows a vintage bulky beige 1990s CRT computer monitor centered squarely facing the camera with a flat solid pitch-black blank screen, and a chunky beige mechanical keyboard directly in front of the monitor. "
-                "Both realistic adult male hands with five natural fingers each in 1990s rolled-up sweater sleeves are clearly visible inside the lower third typing on the keyboard without blocking the screen. Anatomically accurate 3D hands, no text on screen."
-            ),
-            "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the beige mechanical keyboard, "
-                "fingers pressing different keys rhythmically throughout the video. The CRT monitor, desk, and camera remain completely still."
-            ),
-            "prompt_detect": "SOLO el cristal oscuro interior de la pantalla del monitor CRT, excluyendo por completo el marco de plástico beige exterior",
-            "default_zona": [975, 275, 1315, 805],
-        }
-    if anio <= 2004:
-        return {
-            "id": "1997_pc_nuevo",
-            "nombre": f"Cambio de Siglo ({anio}) • Lámpara Moderna y PC Pantalla Plana",
-            "modo_texto": "pantalla_lcd",
-            "sonido": "teclado_pc",
-            "tinte_luz": [1.01, 1.00, 0.96],
-            "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} early-2000s Spanish study room at dusk, slightly elevated front POV facing the monitor squarely so both the screen and entire keyboard are fully visible. "
-                "Upper half shows a room wall, a brushed-steel desk lamp on the left, and an open window on the upper right looking onto bright pale-blue sky. "
-                "Lower foreground shows an early-2000s silver-grey flat LCD desktop monitor centered squarely facing the camera with a solid blank dark screen, and a black keyboard directly in front. "
-                "Both realistic adult male hands with five natural fingers each in casual 2000s shirt sleeves are clearly visible inside the lower third typing on the keyboard without blocking the screen. Anatomically accurate 3D hands, no text."
-            ),
-            "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the desktop keyboard, "
-                "fingers pressing keys rhythmically throughout the clip. Monitor, desk, and camera completely still."
-            ),
-            "prompt_detect": "SOLO el panel interior de la pantalla del monitor plano, sin incluir el marco exterior",
-            "default_zona": [975, 275, 1325, 805],
-        }
-    if anio <= 2013:
-        return {
-            "id": "2005_portatil_antiguo",
-            "nombre": f"Años 2005-2013 ({anio}) • Portátil Antiguo Grueso",
-            "modo_texto": "pantalla_lcd",
-            "sonido": "teclado_portatil",
-            "tinte_luz": [1.00, 1.00, 0.98],
-            "prompt_room": (
-                f"Ultra-realistic 35mm photograph of a {anio} late-2000s modern Spanish study at sunset, slightly elevated front POV facing the laptop squarely so both the screen and laptop keyboard are fully visible. "
-                "Upper half shows a room wall, a sleek desk lamp on the left, and an open modern wooden window on the upper right looking onto bright pale-blue sky. "
-                "Lower foreground shows a thick chunky late-2000s silver-and-black vintage laptop computer centered open on the desk facing squarely (solid blank dark screen). "
-                "Both realistic adult male hands with five natural fingers each in casual sleeves and wristwatch are clearly visible inside the lower third typing on the laptop keyboard without blocking the screen. Anatomically accurate 3D hands, no text."
-            ),
-            "prompt_i2v": (
-                "Static locked camera. Both adult hands type actively and continuously on the laptop keyboard, "
-                "multiple fingers moving up and down pressing keys throughout the clip. Laptop screen and camera completely still."
-            ),
-            "prompt_detect": "SOLO el área interior del cristal de la pantalla del portátil, excluyendo por completo el marco de plástico alrededor",
-            "default_zona": [985, 285, 1315, 795],
-        }
-    return {
-        "id": "2014_portatil_led",
-        "nombre": f"Época Actual ({anio}) • Foco LED y Portátil Moderno",
-        "modo_texto": "pantalla_lcd",
-        "sonido": "teclado_portatil",
-        "tinte_luz": [1.00, 1.00, 1.00],
-        "prompt_room": (
-            f"Ultra-realistic photograph of a contemporary {anio} Murcian study at sunset, slightly elevated front POV facing the laptop squarely so both the screen and laptop keyboard are fully visible. "
-            "Upper half shows a room wall, a minimalist modern LED desk lamp on the left, and a large modern open window on the upper right looking onto bright pale-blue sky. "
-            "Lower foreground shows an ultra-thin modern aluminum laptop centered open on a clean wooden desk facing squarely (solid blank dark screen). "
-            "Both realistic adult male hands with five natural fingers each in contemporary casual sleeves and modern watch are clearly visible inside the lower third typing on the aluminum laptop keyboard without blocking the screen. Anatomically accurate 3D hands, no text."
-        ),
-        "prompt_i2v": (
-            "Static locked camera. Both adult hands type actively and continuously on the aluminum laptop keyboard, "
-            "fingers moving rhythmically pressing keys throughout the clip. Laptop screen and camera completely still."
-        ),
-        "prompt_detect": "SOLO el rectángulo interior de la pantalla del portátil moderno, sin incluir el bisel ni la base del teclado",
-        "default_zona": [985, 285, 1315, 795],
-    }
 
 
 def asegurar_pestana_reels():
@@ -434,11 +144,12 @@ def asegurar_pestana_reels():
         ).execute()
         cab_est = [[
             "Epoca_Id", "Nombre", "Imagen_Drive_Id", "Video_Manos_Drive_Id",
-            "Ventana_JSON", "Trabajo_JSON", "Y_Corte_Wan", "Modo_Texto", "Fecha_Creacion"
+            "Ventana_JSON", "Trabajo_JSON", "Y_Corte_Wan", "Modo_Texto", "Fecha_Creacion",
+            "Ver_Imagen", "Aprobado"
         ]]
         sheets_svc.spreadsheets().values().update(
             spreadsheetId=SHEET_ID,
-            range=f"'{PESTANA_ESTUDIOS}'!A1:I1",
+            range=f"'{PESTANA_ESTUDIOS}'!A1:K1",
             valueInputOption="USER_ENTERED",
             body={"values": cab_est},
         ).execute()
@@ -447,7 +158,7 @@ def asegurar_pestana_reels():
 def leer_estudio_epoca_sheet(epoca_id: str) -> tuple[int, dict] | tuple[None, None]:
     try:
         res = sheets_svc.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID, range=f"'{PESTANA_ESTUDIOS}'!A2:I"
+            spreadsheetId=SHEET_ID, range=f"'{PESTANA_ESTUDIOS}'!A2:K"
         ).execute()
         for idx, r in enumerate(res.get("values", [])):
             if r and (r[0] or "").strip() == epoca_id:
@@ -460,31 +171,34 @@ def leer_estudio_epoca_sheet(epoca_id: str) -> tuple[int, dict] | tuple[None, No
                     "trabajo_json": r[5] if len(r) > 5 else "",
                     "y_corte_wan": int(r[6]) if len(r) > 6 and str(r[6]).strip().isdigit() else 1140,
                     "modo_texto": r[7] if len(r) > 7 else "",
+                    "ver_url": r[9] if len(r) > 9 else "",
+                    "aprobado": (r[10] if len(r) > 10 else "").strip().upper(),
                 }
     except Exception as e:
         print(f"   [Aviso leyendo {PESTANA_ESTUDIOS}] {e}")
     return None, None
 
 
-def guardar_estudio_epoca_sheet(fila: int | None, epoca: dict, img_id: str, vid_id: str, ventana: list, trabajo: list, y_corte: int):
+def guardar_estudio_epoca_sheet(fila: int | None, epoca: dict, img_id: str, vid_id: str, ventana: list, trabajo: list, y_corte: int, aprobado: str = "PENDIENTE_REVISION"):
     ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
+    url_ver = f"https://drive.google.com/file/d/{img_id}/view" if img_id else ""
     valores = [[
         epoca["id"], epoca["nombre"], img_id, vid_id,
         json.dumps(ventana), json.dumps(trabajo), str(y_corte),
-        epoca["modo_texto"], ahora
+        epoca["modo_texto"], ahora, url_ver, aprobado
     ]]
     try:
         if fila is not None:
             sheets_svc.spreadsheets().values().update(
                 spreadsheetId=SHEET_ID,
-                range=f"'{PESTANA_ESTUDIOS}'!A{fila}:I{fila}",
+                range=f"'{PESTANA_ESTUDIOS}'!A{fila}:K{fila}",
                 valueInputOption="USER_ENTERED",
                 body={"values": valores},
             ).execute()
         else:
             sheets_svc.spreadsheets().values().append(
                 spreadsheetId=SHEET_ID,
-                range=f"'{PESTANA_ESTUDIOS}'!A:I",
+                range=f"'{PESTANA_ESTUDIOS}'!A:K",
                 valueInputOption="USER_ENTERED",
                 body={"values": valores},
             ).execute()
@@ -535,8 +249,7 @@ def bytes_a_imagen_pil(contenido: bytes) -> Image.Image:
     if contenido.startswith(b"%PDF"):
         pdf = pdfium.PdfDocument(contenido)
         page = pdf[0]
-        pil_img = page.render(scale=2.5).to_pil()
-        return pil_img.convert("RGB")
+        return page.render(scale=2.5).to_pil().convert("RGB")
     return Image.open(io.BytesIO(contenido)).convert("RGBA")
 
 
@@ -546,7 +259,7 @@ def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: 
 
     b64 = base64.b64encode(data_bytes).decode("utf-8")
     payload = {
-        "folderId": folder_id,
+        "folderId": folder_id or "HISTORIAS_IG",
         "fileName": filename,
         "mimeType": mime_type,
         "fileBase64": b64,
@@ -571,7 +284,7 @@ def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: 
     time.sleep(2.0)
     r_find = requests.get(
         DRIVE_UPLOAD_URL,
-        params={"buscarArchivo": filename, "folderId": folder_id},
+        params={"buscarArchivo": filename, "folderId": folder_id or ""},
         timeout=20,
     )
     if r_find.status_code == 200 and r_find.text.strip().startswith("{"):
@@ -627,27 +340,30 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
         for metodo in ("requests", "curl_cffi"):
             try:
                 if metodo == "requests":
-                    r = requests.get(url, headers=WIKIMEDIA_HEADERS, timeout=30, allow_redirects=True)
+                    r = requests.get(url, headers=ev.WIKIMEDIA_HEADERS, timeout=30, allow_redirects=True)
                 else:
-                    r = cffi_requests.get(url, headers=WIKIMEDIA_HEADERS, impersonate="chrome", timeout=30)
+                    r = cffi_requests.get(url, headers=ev.WIKIMEDIA_HEADERS, impersonate="chrome", timeout=30)
                 if r.status_code == 200 and len(r.content) > 50_000:
                     with open(dest, "wb") as f:
                         f.write(r.content)
-                    print(f"   -> Marcha libre de derechos descargada ({len(r.content)//1024} KB): {nombre}")
+                    print(f"   -> Marcha libre descargada ({len(r.content)//1024} KB): {nombre}")
                     return dest, start_sec
             except Exception as e:
                 print(f"   [Aviso descargando {nombre} con {metodo}] {e}")
 
-    print("   [Aviso] No se pudo descargar marcha; el Reel se generará solo con locución.")
     return "", 0
 
 
-def _llamar_ia_guion(prompt: str) -> str:
+def _llamar_ia_guion(prompt: str, temp: float = 0.05) -> str:
     for k in GEMINI_KEYS:
         client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000))
         for mod in MODELOS_GEMINI:
             try:
-                resp = client.models.generate_content(model=mod, contents=prompt)
+                resp = client.models.generate_content(
+                    model=mod,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(temperature=temp),
+                )
                 if resp.text and len(resp.text.strip()) > 30:
                     return resp.text.strip()
             except Exception as e:
@@ -659,7 +375,7 @@ def _llamar_ia_guion(prompt: str) -> str:
             r = cffi_requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.3, "max_tokens": 1100},
+                json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": temp, "max_tokens": 1100},
                 timeout=20,
             )
             if r.status_code == 200:
@@ -678,23 +394,24 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
         cpo = str(lam.get("cuerpo", "")).strip()
         if tit or cpo:
             resumen_laminas.append(f"Lámina {idx}: {tit}. {cpo}")
-    base_editorial = "\n".join(resumen_laminas)[:4200] or caption[:1800]
+    base_laminas = "\n".join(resumen_laminas)[:4200]
+    base_caption = (caption or "").strip()[:1400]
+    base_editorial = (base_laminas + ("\n\nCAPTION VERIFICADO:\n" + base_caption if base_caption else "")).strip()
 
     prompt = (
         f"Eres el narrador documental de 'Las Correlativas Murcianas'. "
-        f"Convierte fielmente el contenido elegido sobre {cofradia} ({periodico}, {fecha_doc}) "
-        f"en un guion de locución solemne y rico en contenido para un Reel de Instagram de {palabras_objetivo}.\n"
-        f"REGLAS ESTRICTAS:\n"
-        f"- NO inventes ningún dato fuera del texto base.\n"
+        f"Redacta el guion de locución para un Reel sobre {cofradia} ({periodico}, {fecha_doc}) "
+        f"de entre {palabras_objetivo}.\n"
+        f"REGLAS INQUEBRANTABLES (CERO INVENCIÓN):\n"
+        f"- PROHIBIDO INVENTAR o añadir cualquier dato, fecha, año, nombre, calle, cifra, iglesia o anécdota que NO aparezca literalmente en el TEXTO BASE.\n"
+        f"- Si un dato no está escrito abajo, NO lo menciones ni lo supongas.\n"
         f"- Terminología murciana obligatoria: estantes (nunca costaleros), cabo de andas/varas (nunca capataz), mayordomo, capuz, enagüilla, senojil, paso, trono.\n"
-        f"- Incluye 2 o 3 datos históricos concretos del documento (fechas, nombres propios, cifras, acuerdos o anécdotas singulares).\n"
         f"- Escribe en castellano correcto CON TODAS SUS TILDES y signos ¿ ¡.\n"
-        f"- Empieza con una frase gancho potente de máximo 12 palabras.\n"
-        f"- Sin asteriscos, sin emojis, sin corchetes ni acotaciones; escribe SOLO el texto corrido que leerá el locutor.\n"
-        f"- Termina invitando brevemente a guardar la publicación o comentar ARCHIVO en Las Correlativas Murcianas.\n\n"
-        f"TEXTO BASE:\n{base_editorial}"
+        f"- Empieza con una frase gancho fiel al documento (máximo 12 palabras) y termina invitando brevemente a guardar o comentar ARCHIVO.\n"
+        f"- Sin asteriscos, emojis, corchetes ni acotaciones; SOLO texto corrido para leer.\n\n"
+        f"TEXTO BASE VERIFICADO:\n{base_editorial}"
     )
-    guion = _llamar_ia_guion(prompt)
+    guion = _llamar_ia_guion(prompt, temp=0.05)
     if guion:
         guion = re.sub(r"[*_#\[\]@]", "", guion)
         guion = re.sub(r"\s+", " ", guion).strip()
@@ -748,6 +465,7 @@ def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str) -> str:
     return path_wav
 
 
+# --- VOZ BLINDADA (NO MODIFICAR) ---
 def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> tuple[bool, str]:
     estilo_doc = (
         "Mature adult male Spanish documentary narrator from Spain (authentic European Castilian "
@@ -871,10 +589,6 @@ def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list:
 
 
 def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float) -> list:
-    """
-    Alineación exacta sin efecto dominó: cada bloque usa el timestamp real hablado
-    (+0.25s del adelay de FFmpeg) y JAMÁS retrasa el inicio del bloque siguiente.
-    """
     orig_words = [w for w in texto.split() if w.strip()]
     n = len(orig_words)
     if n == 0:
@@ -888,7 +602,7 @@ def _alinear_guion_con_timestamps(texto: str, eventos_raw: list, duracion: float
     anchors = {}
     if len(eventos_raw) >= max(5, int(n * 0.40)):
         orig_norm = [_norm_w(w) for w in orig_words]
-        wh_norm = [_norm_w(ev[2]) for ev in eventos_raw]
+        wh_norm = [_norm_w(ev_w[2]) for ev_w in eventos_raw]
         sm = difflib.SequenceMatcher(None, orig_norm, wh_norm, autojunk=False)
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
             if tag == "equal":
@@ -1017,7 +731,7 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str 
             "WrapStyle: 0\n\n"
             "[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            "Style: Default,Liberation Serif,44,&H00F5F0E6,&H000000FF,&H00140E0C,&HBB140E0C,1,0,0,0,100,100,0,0,4,14,0,2,70,70,58,1\n\n"
+            "Style: Default,Liberation Serif,42,&H00F5F0E6,&H000000FF,&H00140E0C,&HBB140E0C,1,0,0,0,100,100,0,0,4,14,0,2,65,65,335,1\n\n"
             "[Events]\n"
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
         )
@@ -1048,9 +762,9 @@ def _pegar_imagen_proporcional(canvas: Image.Image, img: Image.Image, box_x: int
 
 
 def _dibujar_cabecera_vertical(draw: ImageDraw.ImageDraw, cofradia: str, periodico: str, fecha_doc: str):
-    f_kicker = cargar_fuente(FONT_SERIF_BOLD, 24)
-    f_tit = cargar_fuente(FONT_SERIF_BOLD, 34)
-    f_sub = cargar_fuente(FONT_SERIF_ITALIC, 24)
+    f_kicker = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 24)
+    f_tit = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 34)
+    f_sub = ev.cargar_fuente(ev.FONT_SERIF_ITALIC, 24)
 
     draw.text((88, 92), "LAS CORRELATIVAS MURCIANAS  •  REEL DE ARCHIVO", fill="#5A4A42", font=f_kicker)
     draw.line([(88, 132), (835, 132)], fill="#8C7369", width=2)
@@ -1157,7 +871,7 @@ def construir_reel_carrusel(
         progreso_w = int((bar_x2 - bar_x1) * ((idx + 1) / n))
         draw.rectangle([(bar_x1, bar_y1), (bar_x1 + progreso_w, bar_y2)], fill="#6E2625")
 
-        f_ind = cargar_fuente(FONT_SERIF_BOLD, 20)
+        f_ind = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 20)
         draw.text((540, 1336), f"LÁMINA {idx + 1} DE {n}  •  @lascorrelativasmurcianas", fill="#5A4A42", font=f_ind, anchor="mm")
 
         overlay_path = os.path.join(tmp_dir, f"ov_{idx:02d}.png")
@@ -1262,7 +976,7 @@ def construir_reel_periodico(
     _pegar_imagen_proporcional(overlay, escudo_img, 82, 1756, 86, 86)
 
     draw.rectangle([(70, 285), (1010, 1385)], fill=(0, 0, 0, 0), outline="#6E2625", width=4)
-    f_pie = cargar_fuente(FONT_SERIF_BOLD, 22)
+    f_pie = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 22)
     draw.text((540, 1810), "DOCUMENTO HISTÓRICO ORIGINAL  •  LAS CORRELATIVAS MURCIANAS", fill="#5A4A42", font=f_pie, anchor="mm")
 
     overlay_path = os.path.join(tmp_dir, "overlay.png")
@@ -1319,90 +1033,8 @@ def construir_reel_periodico(
 
 
 # ==============================================================================
-# 4º MODO: CRÓNICA EN PAPIRO + ESTUDIO FIJO CACHEADO POR ÉPOCA + MANOS 3D
+# 4º MODO: CRÓNICA EN PAPIRO + AMBIENTACIÓN REALISTA POR ÉPOCA + MEDIAPIPE 21 PTS
 # ==============================================================================
-_DAV2_SESSION = None
-
-
-def _obtener_sesion_depth_anything():
-    global _DAV2_SESSION
-    if _DAV2_SESSION is not None:
-        return _DAV2_SESSION
-    if ort is None:
-        return None
-    cache_path = os.path.join(tempfile.gettempdir(), "dav2_small_fp16.onnx")
-    if not os.path.exists(cache_path) or os.path.getsize(cache_path) < 1_000_000:
-        for url in DAV2_ONNX_URLS:
-            try:
-                print("   -> Descargando Depth Anything V2 Small ONNX...")
-                r = requests.get(url, timeout=90, allow_redirects=True)
-                if r.status_code == 200 and len(r.content) > 5_000_000:
-                    with open(cache_path, "wb") as f_m:
-                        f_m.write(r.content)
-                    break
-            except Exception as e:
-                print(f"   [Aviso descarga DAV2] {e}")
-    if not os.path.exists(cache_path) or os.path.getsize(cache_path) < 1_000_000:
-        return None
-    try:
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = max(1, os.cpu_count() or 2)
-        _DAV2_SESSION = ort.InferenceSession(cache_path, sess_options=opts, providers=["CPUExecutionProvider"])
-        return _DAV2_SESSION
-    except Exception as e:
-        print(f"   [Aviso inicializando ONNX Runtime] {e}")
-        return None
-
-
-def estimar_profundidad_25d(img_rgb: np.ndarray) -> np.ndarray:
-    h, w = img_rgb.shape[:2]
-    sess = _obtener_sesion_depth_anything()
-    if sess is not None:
-        try:
-            in_name = sess.get_inputs()[0].name
-            th = max(140, (min(364, h) // 14) * 14)
-            tw = max(140, (int(round(th * (w / max(1, h)))) // 14) * 14)
-            tw = min(518, max(140, tw))
-            resized = cv2.resize(img_rgb, (tw, th), interpolation=cv2.INTER_CUBIC).astype(np.float32) / 255.0
-            mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-            std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-            norm = (resized - mean) / std
-            inp = np.transpose(norm, (2, 0, 1))[None, ...].astype(np.float32)
-            depth = sess.run(None, {in_name: inp})[0][0]
-            d_min, d_max = float(depth.min()), float(depth.max())
-            d_norm = (depth - d_min) / max(1e-6, d_max - d_min)
-            d_full = cv2.resize(d_norm.astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
-            return cv2.GaussianBlur(d_full, (31, 31), 0)
-        except Exception as e:
-            print(f"   [Aviso inferencia DAV2] {e}")
-
-    grad = np.linspace(0.15, 0.95, h, dtype=np.float32)[:, None]
-    return np.repeat(grad, w, axis=1)
-
-
-class Escena25D:
-    def __init__(self, img_rgb: np.ndarray, depth: np.ndarray, out_w: int, out_h: int):
-        self.img = img_rgb
-        self.h, self.w = img_rgb.shape[:2]
-        self.out_w = out_w
-        self.out_h = out_h
-        xs = np.linspace(0, self.w - 1, out_w, dtype=np.float32)
-        ys = np.linspace(0, self.h - 1, out_h, dtype=np.float32)
-        self.gx, self.gy = np.meshgrid(xs, ys)
-        d_res = cv2.resize(depth, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
-        self.d_weight = (0.20 + 0.80 * d_res).astype(np.float32)
-        self.cx = np.float32(self.w * 0.5)
-        self.cy = np.float32(self.h * 0.5)
-
-    def frame(self, prog: float, amp_x: float = 20.0, amp_y: float = 12.0, zoom_extra: float = 0.08) -> np.ndarray:
-        zoom = np.float32(1.05 + zoom_extra * prog)
-        sx = np.float32(amp_x * math.sin(prog * math.pi * 1.5))
-        sy = np.float32(amp_y * math.cos(prog * math.pi * 1.1))
-        map_x = self.cx + (self.gx - self.cx) / zoom - sx * self.d_weight
-        map_y = self.cy + (self.gy - self.cy) / zoom - sy * self.d_weight
-        return cv2.remap(self.img, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
-
-
 def _descargar_archivo_wikimedia(titulo_archivo: str) -> dict | None:
     try:
         r = requests.get(
@@ -1415,7 +1047,7 @@ def _descargar_archivo_wikimedia(titulo_archivo: str) -> dict | None:
                 "iiurlwidth": 1024,
                 "format": "json",
             },
-            headers=WIKIMEDIA_HEADERS,
+            headers=ev.WIKIMEDIA_HEADERS,
             timeout=20,
         )
         if r.status_code != 200:
@@ -1426,11 +1058,12 @@ def _descargar_archivo_wikimedia(titulo_archivo: str) -> dict | None:
             img_url = ii.get("thumburl") or ii.get("url")
             if not img_url:
                 continue
-            r_img = requests.get(img_url, headers=WIKIMEDIA_HEADERS, timeout=25)
+            r_img = requests.get(img_url, headers=ev.WIKIMEDIA_HEADERS, timeout=25)
             if r_img.status_code == 200 and len(r_img.content) > 5000:
                 pil_ref = Image.open(io.BytesIO(r_img.content)).convert("RGB")
                 desc_meta = (((ii.get("extmetadata") or {}).get("ImageDescription") or {}).get("value") or "")
-                desc_clean = re.sub(r"<[^>]+>", " ", desc_meta).strip()[:280]
+                cats_meta = (((ii.get("extmetadata") or {}).get("Categories") or {}).get("value") or "")
+                desc_clean = re.sub(r"<[^>]+>", " ", f"{desc_meta} {cats_meta}").strip()[:350]
                 return {"titulo": titulo_archivo, "url": img_url, "pil": pil_ref, "desc": desc_clean}
     except Exception as e:
         print(f"   [Aviso descargando ref Wikimedia {titulo_archivo}] {e}")
@@ -1438,12 +1071,25 @@ def _descargar_archivo_wikimedia(titulo_archivo: str) -> dict | None:
 
 
 def descargar_torre_catedral_murcia() -> Image.Image | None:
-    for tit in TORRE_CATEDRAL_MURCIA_FILES:
+    for tit in ev.TORRE_CATEDRAL_MURCIA_FILES:
         item = _descargar_archivo_wikimedia(tit)
         if item and item.get("pil") is not None:
             print(f"   -> Torre REAL de la Catedral de Murcia descargada: {tit}")
             return item["pil"]
     return None
+
+
+def _contiene_lugar_foraneo(texto: str, contexto_permitido: str = "") -> bool:
+    t_low = (texto or "").lower()
+    ctx_low = (contexto_permitido or "").lower()
+    for lug in ev.LUGARES_FORANEOS_PROHIBIDOS:
+        if re.search(rf"\b{re.escape(lug)}\b", t_low) and lug not in ctx_low:
+            return True
+    if "cartagena" in t_low and "cartagena" not in ctx_low:
+        return True
+    if "lorca" in t_low and "lorca" not in ctx_low:
+        return True
+    return False
 
 
 def _parsear_json_vision(txt: str) -> dict | None:
@@ -1464,15 +1110,13 @@ def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: 
     pil_img.convert("RGB").resize((480, 480), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
     prompt = (
-        f"Inspecciona esta fotografía descargada de internet para ilustrar el tema: '{query_foto}' ({contexto[:160]}).\n"
+        f"Eres un verificador histórico de la ciudad de MURCIA (España). Inspecciona esta fotografía descargada para: '{query_foto}' ({contexto[:160]}).\n"
         f"1) Escribe en 'que_ves' exactamente qué aparece en la imagen (máx 10 palabras).\n"
-        f"2) Devuelve valido: true ÚNICAMENTE si es una fotografía real que encaja con '{query_foto}' "
-        f"(templo/iglesia, escultura religiosa, paso de Semana Santa, calle histórica o persona/escultor relacionado) "
-        f"y NO tiene marcas de agua ni texto grande encima.\n"
-        f"Si ves animales, objetos sin relación, mapas, carteles, logotipos o tienes dudas, devuelve valido: false.\n"
+        f"2) Devuelve valido: true ÚNICAMENTE si corresponde a arquitectura española/murciana, paso o escultura de la Semana Santa de Murcia o personaje español relacionado, "
+        f"SIN marcas de agua ni texto grande encima.\n"
+        f"RECHAZA (valido: false) si parece arquitectura colonial hispanoamericana (Perú, México, Andes), si muestra animales/objetos ajenos, carteles modernos, mapas o si tienes dudas de que sea de Murcia.\n"
         f"Responde SOLO JSON: {{\"que_ves\": \"...\", \"valido\": true/false}}"
     )
-
     for k in GEMINI_KEYS[:1]:
         for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
             try:
@@ -1493,22 +1137,15 @@ def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: 
                         return ok
             except Exception:
                 pass
-
     if GROQ_API_KEY:
         try:
             r = cffi_requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
                 json={
-                    "model": "qwen/qwen3.8-27b",
-                    "temperature": 0.0,
-                    "max_tokens": 120,
-                    "reasoning_effort": "none",
-                    "response_format": {"type": "json_object"},
-                    "messages": [{"role": "user", "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                    ]}],
+                    "model": "qwen/qwen3.8-27b", "temperature": 0.0, "max_tokens": 120,
+                    "reasoning_effort": "none", "response_format": {"type": "json_object"},
+                    "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}],
                 },
                 timeout=14,
             )
@@ -1520,65 +1157,60 @@ def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: 
                     return ok
         except Exception:
             pass
-
     return False
-
-
-def _titulo_relevante(titulo: str, query: str) -> bool:
-    t_low = re.sub(r"[^\wáéíóúüñ\s]", " ", (titulo or "").lower())
-    palabras_q = [
-        p for p in re.findall(r"[a-záéíóúüñ]{4,}", query.lower())
-        if p not in STOPWORDS_ES
-    ]
-    if not palabras_q:
-        return True
-    coinciden = sum(1 for p in palabras_q if p in t_low)
-    return coinciden >= 1
-
-
-def _descargar_imagen_url_valida(urls: list[str]) -> Image.Image | None:
-    for u in urls:
-        if not u or not u.startswith("http"):
-            continue
-        u_low = u.lower()
-        if any(dom in u_low for dom in DOMINIOS_MARCA_AGUA):
-            continue
-        if any(u_low.split("?")[0].endswith(ext) for ext in (".svg", ".gif", ".webp")):
-            continue
-        for fn in (
-            lambda url: requests.get(url, headers=WEB_HEADERS, timeout=12, allow_redirects=True),
-            lambda url: cffi_requests.get(url, headers=WEB_HEADERS, impersonate="chrome", timeout=12),
-        ):
-            try:
-                r = fn(u)
-                if r.status_code == 200 and len(r.content) > 14_000:
-                    ct = (r.headers.get("content-type") or "").lower()
-                    if "image" not in ct and "octet-stream" not in ct:
-                        continue
-                    im = Image.open(io.BytesIO(r.content)).convert("RGB")
-                    if im.width >= 320 and im.height >= 240:
-                        ratio = im.width / max(1, im.height)
-                        if 0.45 <= ratio <= 2.3:
-                            return im
-                    break
-            except Exception:
-                continue
-    return None
 
 
 def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set) -> Image.Image | None:
     q = (query_foto or "").strip()
     if not q:
         return None
-
+    if "murcia" not in q.lower():
+        q = f"{q} Murcia"
     candidatos = []
 
-    if DDGS is not None:
-        queries_try = [q] if "murcia" in q.lower() else [f"{q} Murcia", q]
-        for q_try in queries_try:
+    try:
+        r_wp = requests.get(
+            "https://es.wikipedia.org/w/api.php",
+            params={"action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": 5, "prop": "pageimages|extracts", "piprop": "original|thumbnail", "pithumbsize": 1024, "exintro": 1, "explaintext": 1, "exchars": 350, "format": "json"},
+            headers=ev.WIKIMEDIA_HEADERS, timeout=12,
+        )
+        if r_wp.status_code == 200:
+            for _, p in ((r_wp.json().get("query") or {}).get("pages") or {}).items():
+                wp_title = p.get("title", "")
+                texto_wp = f"{wp_title} {p.get('extract', '')}"
+                if _contiene_lugar_foraneo(texto_wp, contexto) or "murcia" not in texto_wp.lower():
+                    continue
+                u_best = (p.get("thumbnail") or {}).get("source") or (p.get("original") or {}).get("source") or ""
+                if u_best and u_best not in urls_usadas and not _contiene_lugar_foraneo(u_best, contexto):
+                    candidatos.append(([u_best], f"Wikipedia-ES:{wp_title}"))
+    except Exception:
+        pass
+
+    try:
+        r_cm = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={"action": "query", "generator": "search", "gsrnamespace": 6, "gsrsearch": f"filetype:bitmap {q}", "gsrlimit": 8, "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": 1024, "format": "json"},
+            headers=ev.WIKIMEDIA_HEADERS, timeout=12,
+        )
+        if r_cm.status_code == 200:
+            for _, p in ((r_cm.json().get("query") or {}).get("pages") or {}).items():
+                cm_title = p.get("title", "")
+                ii = (p.get("imageinfo") or [{}])[0]
+                ext = ii.get("extmetadata") or {}
+                meta_txt = f"{cm_title} {(ext.get('ImageDescription') or {}).get('value', '')} {(ext.get('Categories') or {}).get('value', '')}"
+                if _contiene_lugar_foraneo(meta_txt, contexto) or "murcia" not in meta_txt.lower():
+                    continue
+                u_c = ii.get("thumburl") or ii.get("url") or ""
+                if u_c and u_c not in urls_usadas:
+                    candidatos.append(([u_c], f"Wikimedia:{cm_title}"))
+    except Exception:
+        pass
+
+    if ev.DDGS is not None and len(candidatos) < 4:
+        for q_try in (f'"{q}" España', q):
             for backend_opt in ("bing", "duckduckgo", "auto"):
                 try:
-                    ddgs = DDGS(timeout=12)
+                    ddgs = ev.DDGS(timeout=12)
                     try:
                         res = list(ddgs.images(query=q_try, region="es-es", safesearch="moderate", max_results=10, backend=backend_opt))
                     except TypeError:
@@ -1586,8 +1218,8 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
                     for item in res:
                         img_u = item.get("image") or ""
                         th_u = item.get("thumbnail") or ""
-                        tit = item.get("title") or ""
-                        if img_u and img_u not in urls_usadas and (_titulo_relevante(tit + " " + img_u, q_try)):
+                        tit = f"{item.get('title') or ''} {item.get('source') or ''} {img_u}"
+                        if img_u and img_u not in urls_usadas and not _contiene_lugar_foraneo(tit, contexto) and "murcia" in tit.lower():
                             candidatos.append(([img_u, th_u], f"Web/{backend_opt}"))
                     if candidatos:
                         break
@@ -1596,94 +1228,43 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
             if len(candidatos) >= 6:
                 break
 
-    try:
-        r_wp = requests.get(
-            "https://es.wikipedia.org/w/api.php",
-            params={
-                "action": "query",
-                "generator": "search",
-                "gsrsearch": q,
-                "gsrlimit": 5,
-                "prop": "pageimages",
-                "piprop": "original|thumbnail",
-                "pithumbsize": 1024,
-                "format": "json",
-            },
-            headers=WIKIMEDIA_HEADERS,
-            timeout=12,
-        )
-        if r_wp.status_code == 200:
-            pages = (r_wp.json().get("query") or {}).get("pages") or {}
-            for _, p in pages.items():
-                wp_title = p.get("title", "")
-                if not _titulo_relevante(wp_title, q):
-                    continue
-                orig_u = (p.get("original") or {}).get("source") or ""
-                th_u = (p.get("thumbnail") or {}).get("source") or ""
-                u_best = th_u or orig_u
-                if u_best and u_best not in urls_usadas:
-                    candidatos.append(([u_best, orig_u], f"Wikipedia-ES:{wp_title}"))
-    except Exception:
-        pass
-
-    try:
-        r_cm = requests.get(
-            "https://commons.wikimedia.org/w/api.php",
-            params={
-                "action": "query",
-                "generator": "search",
-                "gsrnamespace": 6,
-                "gsrsearch": f"filetype:bitmap {q}",
-                "gsrlimit": 6,
-                "prop": "imageinfo",
-                "iiprop": "url",
-                "iiurlwidth": 1024,
-                "format": "json",
-            },
-            headers=WIKIMEDIA_HEADERS,
-            timeout=12,
-        )
-        if r_cm.status_code == 200:
-            pages = (r_cm.json().get("query") or {}).get("pages") or {}
-            for _, p in pages.items():
-                cm_title = p.get("title", "")
-                if not _titulo_relevante(cm_title, q):
-                    continue
-                ii = (p.get("imageinfo") or [{}])[0]
-                u_c = ii.get("thumburl") or ii.get("url") or ""
-                if u_c and u_c not in urls_usadas and ("cartagena" not in u_c.lower() or "cartagena" in contexto.lower()):
-                    candidatos.append(([u_c], "Wikimedia"))
-    except Exception:
-        pass
-
     revisados = 0
     for url_pair, fuente in candidatos:
         main_u = url_pair[0]
         if main_u in urls_usadas:
             continue
-        im = _descargar_imagen_url_valida(url_pair)
+        im = None
+        for u in url_pair:
+            if not u or not u.startswith("http") or any(dom in u.lower() for dom in ev.DOMINIOS_MARCA_AGUA):
+                continue
+            try:
+                r = requests.get(u, headers=ev.WEB_HEADERS, timeout=12, allow_redirects=True)
+                if r.status_code == 200 and len(r.content) > 14_000 and "image" in (r.headers.get("content-type") or "").lower():
+                    tmp_im = Image.open(io.BytesIO(r.content)).convert("RGB")
+                    if tmp_im.width >= 320 and tmp_im.height >= 240 and 0.45 <= (tmp_im.width / max(1, tmp_im.height)) <= 2.3:
+                        im = tmp_im
+                        break
+            except Exception:
+                pass
         if im is None:
             continue
         revisados += 1
         if _verificar_foto_web_escena(im, q, contexto):
             urls_usadas.add(main_u)
-            print(f"   -> Foto real VERIFICADA ({fuente}) para '{q}': {main_u[:85]}")
+            print(f"   -> Foto real VERIFICADA ({fuente}) para '{q}'")
             return im
         urls_usadas.add(main_u)
         if revisados >= 5:
             break
-
     return None
 
 
 def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list:
     txt_norm = (cofradia + " " + texto_locucion).lower()
     candidatos_titulos = []
-
-    for keywords, files in PASOS_EXACTOS_MURCIA:
+    for keywords, files in ev.PASOS_EXACTOS_MURCIA:
         if any(kw in txt_norm for kw in keywords):
             candidatos_titulos.extend(files)
-
     candidatos_titulos.extend(["File:Estantecolorao.jpg", "File:Penitenteymayordomomorao.JPG"])
 
     vistos = set()
@@ -1695,138 +1276,14 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
         item = _descargar_archivo_wikimedia(tit)
         if item:
             refs.append(item)
-        if len(refs) >= 3:
+        if len(refs) >= 4:
             break
     return refs
-
-
-def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str) -> bool:
-    if not GEMINI_KEYS and not GROQ_API_KEY:
-        return True
-
-    buf = io.BytesIO()
-    pil_img.convert("RGB").resize((512, 512), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=82)
-    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
-
-    prompt = (
-        f"Eres un historiador estricto de la Semana Santa de Murcia capital. Inspecciona este grabado.\n"
-        f"Tema EXACTO exigido: {contexto[:250]}.\n"
-        f"RECHÁZALO (valido: false) SI DETECTAS:\n"
-        f"1) Un paso, edificio o escena que NO corresponde al tema pedido (ni animales ni escenas ajenas).\n"
-        f"2) Objetos absurdos, depósitos metálicos, tanques, bidones o cajas industriales.\n"
-        f"3) Costaleros ocultos bajo faldones largos o indumentaria no murciana (en Murcia los estantes llevan túnica corta a la rodilla con enagüilla, medias y esparteñas, con varas exteriores al hombro).\n"
-        f"4) Texto moderno o deformado.\n"
-        f"Responde SOLO JSON válido: {{\"valido\": true/false, \"motivo\": \"breve\"}}"
-    )
-
-    for k in GEMINI_KEYS[:1]:
-        try:
-            r = requests.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
-                headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                json={
-                    "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 150},
-                },
-                timeout=18,
-            )
-            if r.status_code == 200:
-                res = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                ok = bool(res.get("valido", True))
-                if not ok:
-                    print(f"   [Auditor Visual RECHAZÓ imagen IA] {res.get('motivo', '')}")
-                return ok
-        except Exception:
-            pass
-
-    if GROQ_API_KEY:
-        try:
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={
-                    "model": "qwen/qwen3.8-27b",
-                    "temperature": 0.0,
-                    "max_tokens": 150,
-                    "reasoning_effort": "none",
-                    "response_format": {"type": "json_object"},
-                    "messages": [{"role": "user", "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                    ]}],
-                },
-                timeout=18,
-            )
-            if r.status_code == 200:
-                res = json.loads(r.json()["choices"][0]["message"]["content"])
-                ok = bool(res.get("valido", True))
-                if not ok:
-                    print(f"   [Auditor Visual Groq RECHAZÓ imagen IA] {res.get('motivo', '')}")
-                return ok
-        except Exception:
-            pass
-    return True
-
-
-def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, texto_locucion: str, laminas: list, refs: list) -> dict:
-    resumen = "\n".join(f"- {str(l.get('titulo','')).strip()}: {str(l.get('cuerpo','')).strip()}" for l in laminas[:5])[:2400]
-
-    prompt = (
-        f"Eres el Director de Arte Historiador de 'Las Correlativas Murcianas' (@lascorrelativasmurcianas).\n"
-        f"Cofradía/Tema: {cofradia} ({periodico}, {fecha_doc}).\n"
-        f"Locución: {texto_locucion}\n"
-        f"Hechos reales del documento:\n{resumen}\n\n"
-        f"Genera JSON con EXACTAMENTE 3 escenas visuales concretas fieles a los hechos del documento.\n"
-        f"Cada objeto en 'dibujos' tendrá:\n"
-        f"- 'titulo_breve': titular solemne en español (máx 5 palabras).\n"
-        f"- 'query_foto': consulta CORTA Y CONCRETA DE SUSTANTIVOS REALES EN ESPAÑOL (3-6 palabras) para buscar una FOTOGRAFÍA REAL "
-        f"de ese lugar, iglesia, escultor o paso en Murcia (ej: 'Iglesia Santa Catalina Murcia fachada', "
-        f"'Cristo de la Caridad Murcia procesión', 'Oración en el Huerto Caridad Murcia', 'Arturo Serra escultor Murcia', 'Catedral de Murcia interior'). "
-        f"NUNCA pongas palabras abstractas ni frases genéricas; cada una de las 3 consultas debe buscar un elemento visual distinto del documento.\n"
-        f"- 'usa_ref_cofrade': boolean (true si muestra el paso/cofradía, false si muestra iglesia/escultor/calle/prensa).\n"
-        f"- 'prompt_en': prompt de respaldo en INGLÉS (50 palabras) para grabado sobre papiro #EDE1C8 tinta sepia y granate, sin texto.\n"
-        f"DEVUELVE SOLO JSON VÁLIDO: {{\"dibujos\": [...]}}"
-    )
-    raw = _llamar_ia_guion(prompt)
-    if raw:
-        try:
-            limpio = raw.replace("```json", "").replace("```", "").strip()
-            p, u = limpio.find("{"), limpio.rfind("}")
-            if p != -1 and u > p:
-                data = json.loads(limpio[p:u + 1])
-                if isinstance(data.get("dibujos"), list) and len(data["dibujos"]) >= 2:
-                    return data
-        except Exception as e:
-            print(f"   [Aviso parseando storyboard] {e}")
-
-    return {
-        "dibujos": [
-            {
-                "titulo_breve": f"Crónica en {periodico or 'Murcia'}",
-                "query_foto": f"{cofradia} Murcia Semana Santa",
-                "usa_ref_cofrade": False,
-                "prompt_en": "19th-century Spanish copperplate ink engraving and sepia-maroon wash isolated on aged cream papyrus #EDE1C8, antique cast-iron printing press, brass inkwell and historic parchment sheets, fine crosshatching, generous margins, no text"
-            },
-            {
-                "titulo_breve": f"{cofradia[:28]}",
-                "query_foto": f"Paso {cofradia} Murcia",
-                "usa_ref_cofrade": True,
-                "prompt_en": f"19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, {cofradia} Murcia procession, no text"
-            },
-            {
-                "titulo_breve": f"Tradición de {fecha_doc or 'Murcia'}",
-                "query_foto": "Semana Santa Murcia procesión estantes",
-                "usa_ref_cofrade": True,
-                "prompt_en": "19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, authentic Murcian estantes short tunics and wooden poles, no text"
-            },
-        ],
-    }
 
 
 def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 860, height: int = 860) -> Image.Image | None:
     ref_pil = ref_item.get("pil")
     ref_url = ref_item.get("url", "")
-
     if CF_ACCOUNT_ID and CF_API_TOKEN and ref_pil is not None:
         buf = io.BytesIO()
         ref_pil.convert("RGB").resize((width, height), Image.Resampling.LANCZOS).save(buf, format="PNG")
@@ -1839,21 +1296,13 @@ def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 860,
                     url,
                     headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
                     files={"input_image_0": ("ref.png", png_bytes, "image/png")},
-                    data={
-                        "prompt": prompt_en[:1200],
-                        "width": str(width),
-                        "height": str(height),
-                        "seed": str(seed_val),
-                        "guidance": "4.5",
-                    },
+                    data={"prompt": prompt_en[:1200], "width": str(width), "height": str(height), "seed": str(seed_val), "guidance": "4.5"},
                     timeout=55,
                 )
                 if r.status_code == 200:
                     b64 = ((r.json().get("result") or {}).get("image") or "").strip()
                     if b64:
                         return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-                else:
-                    print(f"   [CF img2img {cf_mod} HTTP {r.status_code}] {r.text[:120]}")
             except Exception as e:
                 print(f"   [CF img2img ERR] {e}")
 
@@ -1866,9 +1315,8 @@ def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 860,
                 r = requests.get(url, headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}, timeout=55)
                 if r.status_code == 200 and len(r.content) > 5000 and "image" in (r.headers.get("content-type") or "").lower():
                     return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-            except Exception as e:
-                print(f"   [Pollinations img2img ERR] {e}")
-
+            except Exception:
+                pass
     return None
 
 
@@ -1881,13 +1329,7 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
                 r = requests.post(
                     url,
                     headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
-                    files={
-                        "prompt": (None, prompt_en[:1400]),
-                        "width": (None, str(width)),
-                        "height": (None, str(height)),
-                        "seed": (None, str(seed_val)),
-                        "guidance": (None, "4.5"),
-                    },
+                    files={"prompt": (None, prompt_en[:1400]), "width": (None, str(width)), "height": (None, str(height)), "seed": (None, str(seed_val)), "guidance": (None, "4.5")},
                     timeout=55,
                 )
                 if r.status_code == 200:
@@ -1904,319 +1346,85 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
             r = requests.get(url, headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}, timeout=50)
             if r.status_code == 200 and len(r.content) > 5000 and "image" in (r.headers.get("content-type") or "").lower():
                 return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-        except Exception as e:
-            print(f"   [Pollinations ERR] {e}")
+        except Exception:
+            pass
 
     if HF_TOKEN:
         try:
             r = requests.post(
                 "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
                 headers={"Authorization": f"Bearer {HF_TOKEN}"},
-                json={"inputs": prompt_en},
-                timeout=50,
+                json={"inputs": prompt_en}, timeout=50,
             )
             if r.status_code == 200 and len(r.content) > 5000:
                 return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-        except Exception as e:
-            print(f"   [HF ERR] {e}")
+        except Exception:
+            pass
     return None
 
 
 def _reparar_manos_en_estudio(cand_pil: Image.Image, epoca: dict) -> Image.Image | None:
-    """Usa flux-2-klein-9b multi-referencia para insertar o corregir manos 3D realistas en la escena."""
     if epoca["modo_texto"] == "cuaderno":
-        accion = (
-            "two realistic 3D adult male hands with five natural fingers each in 19th-century dark sleeves and cream linen cuffs "
-            "fully visible inside the lower third, right hand holding the feather quill/dip pen touching the lower-right of the open parchment, "
-            "left hand resting gently on the lower-left edge of the desk"
-        )
+        accion = f"{ev.POV_MANOS_PRIMERA_PERSONA} in 19th-century sleeves and cuffs, right hand holding feather quill writing on lower-right parchment"
     elif epoca["modo_texto"] == "rodillo":
-        accion = (
-            "two realistic 3D adult male hands with five natural fingers each in period sleeves and cuffs "
-            "fully visible inside the lower third, fingers resting curved naturally on the typewriter keys ready to type"
-        )
+        accion = f"{ev.POV_MANOS_PRIMERA_PERSONA} in period sleeves and cuffs, fingers curved naturally over the typewriter keys"
     else:
-        accion = (
-            "two realistic 3D adult male hands with five natural fingers each in period sleeves "
-            "fully visible inside the lower third, fingers resting naturally on the keyboard keys without covering the monitor screen"
-        )
-
-    prompt_edit = (
-        f"Keep the exact room, window, lamp, desk, and device from image 0 unchanged. "
-        f"In the lower third foreground, clearly render {accion}. "
-        f"Photorealistic 35mm lighting matching the room, anatomically accurate human hands, no text."
-    )
+        accion = f"{ev.POV_MANOS_PRIMERA_PERSONA} in period sleeves, fingers resting naturally on the keyboard keys without covering the monitor"
+    prompt_edit = f"Keep the exact room, window, lamp, desk, and device from image 0 unchanged. Replace the hands in the lower third foreground with {accion}. Photorealistic 35mm lighting, no text."
     return generar_imagen_img2img_ref({"pil": cand_pil}, prompt_edit, width=576, height=1024)
 
 
-def convertir_a_grabado_pergamino(pil_img: Image.Image, size: tuple[int, int] = (600, 600), base_rgb: tuple[int, int, int] = (237, 225, 200)) -> Image.Image:
-    w_t, h_t = size
-    src = pil_img.convert("RGB")
-    ratio = src.width / max(1, src.height)
-    pw = int(w_t * 0.92)
-    ph = int(pw / ratio)
-    if ph > int(h_t * 0.92):
-        ph = int(h_t * 0.92)
-        pw = int(ph * ratio)
-    src_res = src.resize((max(1, pw), max(1, ph)), Image.Resampling.LANCZOS)
+def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> tuple[bool, list]:
+    room_u8 = np.array(room_pil.convert("RGB").resize((1080, 1920), Image.Resampling.LANCZOS))
+    # 1) Validación matemática 0-tokens con MediaPipe 21 puntos (descarta manos al revés o ausentes)
+    ok_mp, pts_manos, mot_mp = ev.detectar_y_validar_manos_21pts(room_u8, epoca["modo_texto"])
+    if not ok_mp:
+        print(f"   [MediaPipe 21pt RECHAZÓ estudio] {mot_mp}")
+        return False, pts_manos
 
-    lienzo = Image.new("RGB", (w_t, h_t), base_rgb)
-    ox, oy = (w_t - pw) // 2, (h_t - ph) // 2
-    lienzo.paste(src_res, (ox, oy))
-    rgb = np.array(lienzo)
-
-    smooth = cv2.bilateralFilter(rgb, 9, 55, 55)
-    gray = cv2.cvtColor(smooth, cv2.COLOR_RGB2GRAY)
-    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(gray)
-    edges = cv2.adaptiveThreshold(clahe, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 13, 6)
-
-    papel = np.full((h_t, w_t, 3), base_rgb, dtype=np.float32)
-    grabado = papel.copy()
-    grabado[edges == 0] = (58, 26, 24)
-
-    lum = (clahe.astype(np.float32) / 255.0)[:, :, None]
-    veladura = np.clip(papel * (0.42 + 0.58 * lum), 0, 255)
-    grabado = np.clip(grabado * 0.68 + veladura * 0.32, 0, 255)
-
-    yy, xx = np.ogrid[:h_t, :w_t]
-    dist = (((xx - w_t * 0.5) / (w_t * 0.45)) ** 2 + ((yy - h_t * 0.5) / (h_t * 0.45)) ** 2)
-    alpha = np.clip(1.32 - dist, 0.0, 1.0)[:, :, None].astype(np.float32)
-    final = np.clip(papel * (1.0 - alpha) + grabado * alpha, 0, 255).astype(np.uint8)
-    return Image.fromarray(final)
-
-
-def preparar_trazos_dibujo(pil_img: Image.Image, out_w: int = 600, out_h: int = 600, base_bg: tuple[int, int, int] = (237, 225, 200)):
-    if pil_img.mode == "RGBA":
-        bg = Image.new("RGB", pil_img.size, base_bg)
-        bg.paste(pil_img, (0, 0), pil_img)
-        pil_img = bg
-    else:
-        pil_img = pil_img.convert("RGB")
-    rgb = np.array(pil_img.resize((out_w, out_h), Image.Resampling.LANCZOS))
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    blur = cv2.GaussianBlur(gray, (3, 3), 0)
-    th = cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 13, 5)
-    contours, _ = cv2.findContours(th, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    filtrados = [c for c in contours if cv2.arcLength(c, False) >= 14.0]
-    filtrados.sort(key=lambda c: (cv2.boundingRect(c)[1] // 36, -cv2.arcLength(c, False)))
-    if len(filtrados) > 950:
-        filtrados = filtrados[:950]
-    return rgb, filtrados
-
-
-def preparar_emblema_pergamino(pil_img: Image.Image, box_size: int = 180):
-    if pil_img is None:
-        return None, None, []
-
-    rgba = pil_img.convert("RGBA")
-    ratio = rgba.width / max(1, rgba.height)
-    if ratio >= 1.0:
-        nw = box_size
-        nh = max(1, int(round(box_size / ratio)))
-    else:
-        nh = box_size
-        nw = max(1, int(round(box_size * ratio)))
-
-    resized = rgba.resize((nw, nh), Image.Resampling.LANCZOS)
-    lienzo = Image.new("RGBA", (box_size, box_size), (0, 0, 0, 0))
-    lienzo.paste(resized, ((box_size - nw) // 2, (box_size - nh) // 2), resized)
-
-    arr = np.array(lienzo)
-    rgb = arr[:, :, :3].copy()
-    alpha_u8 = arr[:, :, 3].copy()
-
-    if int(np.min(alpha_u8)) > 235:
-        gray_bg = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-        alpha_u8 = np.clip((244.0 - gray_bg.astype(np.float32)) * (255.0 / 38.0), 0, 255).astype(np.uint8)
-
-    mask_vis = alpha_u8 > 30
-    if np.any(mask_vis) and float(np.mean(rgb[mask_vis])) > 205.0:
-        rgb[mask_vis] = (74, 28, 26)
-
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    blur = cv2.GaussianBlur(gray, (3, 3), 0)
-    th = cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 13, 4)
-    canny = cv2.Canny(blur, 45, 130)
-    alpha_edges = cv2.Canny(alpha_u8, 40, 120)
-    combined = cv2.bitwise_or(cv2.bitwise_or(th, canny), alpha_edges)
-    combined = cv2.bitwise_and(combined, combined, mask=(alpha_u8 > 20).astype(np.uint8))
-
-    contours, _ = cv2.findContours(combined, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    filtrados = [c for c in contours if cv2.arcLength(c, False) >= 8.0]
-    filtrados.sort(key=lambda c: (cv2.boundingRect(c)[1] // 24, -cv2.arcLength(c, False)))
-    if len(filtrados) > 700:
-        filtrados = filtrados[:700]
-
-    alpha_f = (alpha_u8.astype(np.float32) / 255.0)[:, :, None]
-    return rgb, alpha_f, filtrados
-
-
-def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> bool:
+    # 2) Validación visual de dispositivo/encuadre con IA
     if not GEMINI_KEYS and not GROQ_API_KEY:
-        return True
+        return True, pts_manos
 
     buf = io.BytesIO()
     room_pil.convert("RGB").resize((432, 768), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
     modo = epoca["modo_texto"]
-    if modo == "cuaderno":
-        req_txt = "1) un pliego/cuaderno de papel claro abierto sobre la mesa Y 2) manos humanas reales (al menos la derecha sujetando una pluma sobre el papel)"
-    elif modo == "rodillo":
-        req_txt = "1) una máquina de escribir antigua con rodillo y teclas Y 2) dos manos humanas reales sobre el teclado"
-    else:
-        req_txt = "1) la pantalla rectangular del ordenador/portátil vista de frente Y 2) un teclado con dos manos humanas reales tecleando en la parte inferior"
-
+    req_txt = (
+        "un pliego/cuaderno claro abierto sobre la mesa" if modo == "cuaderno"
+        else ("una máquina de escribir antigua con rodillo y teclas" if modo == "rodillo"
+              else "la pantalla rectangular del ordenador/portátil vista de frente y su teclado")
+    )
     prompt = (
-        f"Inspecciona la mitad inferior de esta fotografía.\n"
-        f"¿Cumple TODAS estas condiciones?: A) Se ven claramente {req_txt}; "
-        f"B) Las manos tienen anatomía humana normal (sin muñones ni dedos fusionados o deformes) y están enteras dentro del tercio inferior; "
-        f"C) NO tapan el área de lectura de la pantalla o el texto superior.\n"
-        f"Si falta alguna mano, están cortadas o deformadas, o la pantalla está muy inclinada, devuelve ok: false.\n"
+        f"Inspecciona esta foto de estudio de época ({epoca['nombre']}).\n"
+        f"RECHAZA (ok: false) si:\n"
+        f"1) No se ve claramente {req_txt}.\n"
+        f"2) Las manos están AL REVÉS (palmas mirando a la cámara o dedos entrando desde arriba/lados), deformes o tienen dedos de más.\n"
+        f"3) La mano tapa la pantalla o el centro del cuaderno.\n"
         f"Responde SOLO JSON: {{\"ok\": true/false, \"motivo\": \"breve\"}}"
     )
-
     for k in GEMINI_KEYS[:1]:
-        for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
-            try:
-                r = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
-                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                    json={
-                        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 90},
-                    },
-                    timeout=12,
-                )
-                if r.status_code == 200:
-                    res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                    if res is not None and "ok" in res:
-                        ok = bool(res["ok"])
-                        if not ok:
-                            print(f"   [Reintentando estudio: faltan manos o encuadre] {res.get('motivo', '')}")
-                        return ok
-            except Exception:
-                pass
-
-    if GROQ_API_KEY:
         try:
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={
-                    "model": "qwen/qwen3.8-27b",
-                    "temperature": 0.0,
-                    "max_tokens": 90,
-                    "reasoning_effort": "none",
-                    "response_format": {"type": "json_object"},
-                    "messages": [{"role": "user", "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                    ]}],
-                },
+            r = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+                headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                json={"contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 90}},
                 timeout=12,
             )
             if r.status_code == 200:
-                res = _parsear_json_vision(r.json()["choices"][0]["message"]["content"])
+                res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
                 if res is not None and "ok" in res:
-                    ok = bool(res["ok"])
-                    if not ok:
-                        print(f"   [Reintentando estudio Groq: faltan manos] {res.get('motivo', '')}")
-                    return ok
+                    if not res["ok"]:
+                        print(f"   [Auditor IA RECHAZÓ estudio] {res.get('motivo', '')}")
+                    return bool(res["ok"]), pts_manos
         except Exception:
             pass
-
-    return True
-
-
-def _crear_mascara_cristal_desde_caja(room_u8: np.ndarray, trabajo_box: list, modo_texto: str) -> np.ndarray | None:
-    if modo_texto not in ("pantalla_crt", "pantalla_lcd"):
-        return None
-    H, W = room_u8.shape[:2]
-    ty1, tx1, ty2, tx2 = trabajo_box
-    rad = 14 if modo_texto == "pantalla_crt" else 6
-    pil_m = Image.new("L", (W, H), 0)
-    dm = ImageDraw.Draw(pil_m)
-    dm.rounded_rectangle([(max(0, tx1 - 6), max(914, ty1 - 4)), (min(W, tx2 + 6), min(H, ty2 + 4))], radius=rad, fill=255)
-    return cv2.GaussianBlur(np.array(pil_m), (5, 5), 0).astype(np.float32) / 255.0
+    return True, pts_manos
 
 
-def _refinar_caja_y_mascara_pantalla(room_u8: np.ndarray, box_yxyx: list, modo_texto: str) -> tuple[list, np.ndarray | None]:
-    H, W = room_u8.shape[:2]
-    y1, x1, y2, x2 = box_yxyx
-    y1 = max(890, min(y1, 1450))
-    y2 = max(y1 + 80, min(y2, 1600))
-    x1 = max(110, min(x1, 760))
-    x2 = max(x1 + 120, min(x2, 970))
-
-    gray = cv2.cvtColor(room_u8, cv2.COLOR_RGB2GRAY).astype(np.float32)
-    bh, bw = y2 - y1, x2 - x1
-    cx = (x1 + x2) // 2
-    cy = (y1 + y2) // 2
-
-    c_patch = gray[max(0, cy - int(bh * 0.12)):min(H, cy + int(bh * 0.12)),
-                   max(0, cx - int(bw * 0.12)):min(W, cx + int(bw * 0.12))]
-    center_med = float(np.median(c_patch))
-
-    lim_l = max(80, x1 - int(bw * 0.12))
-    lim_r = min(W - 80, x2 + int(bw * 0.12))
-    lim_u = max(890, y1 - int(bh * 0.12))
-    lim_d = min(1580, y2 + int(bh * 0.12))
-
-    by1, by2 = max(0, cy - int(bh * 0.18)), min(H, cy + int(bh * 0.18))
-    bx1, bx2 = max(0, cx - int(bw * 0.18)), min(W, cx + int(bw * 0.18))
-    umbral = 26.0 if modo_texto in ("pantalla_crt", "pantalla_lcd") else 30.0
-
-    gx1 = lim_l
-    for x in range(cx, lim_l, -2):
-        val = float(np.median(gray[by1:by2, max(0, x - 2):x + 1]))
-        if abs(val - center_med) > umbral:
-            gx1 = x + 4
-            break
-
-    gx2 = lim_r
-    for x in range(cx, lim_r, 2):
-        val = float(np.median(gray[by1:by2, x:min(W, x + 3)]))
-        if abs(val - center_med) > umbral:
-            gx2 = x - 4
-            break
-
-    gy1 = lim_u
-    for y in range(cy, lim_u, -2):
-        val = float(np.median(gray[max(0, y - 2):y + 1, bx1:bx2]))
-        if abs(val - center_med) > umbral:
-            gy1 = y + 4
-            break
-
-    gy2 = lim_d
-    for y in range(cy, lim_d, 2):
-        val = float(np.median(gray[y:min(H, y + 3), bx1:bx2]))
-        if abs(val - center_med) > umbral:
-            gy2 = y - 4
-            break
-
-    if (gx2 - gx1) < 150:
-        gx1, gx2 = x1 + 12, x2 - 12
-    if (gy2 - gy1) < 95:
-        gy1, gy2 = y1 + 10, y2 - 10
-
-    sx1 = max(100, gx1 + 14)
-    sx2 = min(980, gx2 - 14)
-    sy1 = max(926, gy1 + 12)
-    sy2 = min(1560, gy2 - 12)
-    if (sx2 - sx1) < 130 or (sy2 - sy1) < 75:
-        caja_out = [max(926, y1 + 12), x1 + 14, min(1560, y2 - 12), x2 - 14]
-        return caja_out, _crear_mascara_cristal_desde_caja(room_u8, caja_out, modo_texto)
-
-    caja_out = [sy1, sx1, sy2, sx2]
-    return caja_out, _crear_mascara_cristal_desde_caja(room_u8, caja_out, modo_texto)
-
-
-def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[dict, np.ndarray | None]:
-    default = {
-        "ventana": [30, 500, 560, 1070],
-        "trabajo": list(epoca["default_zona"]),
-    }
+def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[dict, np.ndarray | None, np.ndarray | None]:
+    default = {"ventana": [30, 500, 560, 1070], "trabajo": list(epoca["default_zona"])}
     buf = io.BytesIO()
     room_pil.convert("RGB").resize((540, 960), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=85)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
@@ -2234,10 +1442,7 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[d
                 r = requests.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
                     headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                    json={
-                        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 150},
-                    },
+                    json={"contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 150}},
                     timeout=15,
                 )
                 if r.status_code == 200:
@@ -2254,17 +1459,7 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[d
             r = cffi_requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={
-                    "model": "qwen/qwen3.8-27b",
-                    "temperature": 0.0,
-                    "max_tokens": 150,
-                    "reasoning_effort": "none",
-                    "response_format": {"type": "json_object"},
-                    "messages": [{"role": "user", "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                    ]}],
-                },
+                json={"model": "qwen/qwen3.8-27b", "temperature": 0.0, "max_tokens": 150, "reasoning_effort": "none", "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}]},
                 timeout=15,
             )
             if r.status_code == 200:
@@ -2279,397 +1474,95 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[d
             if isinstance(box, list) and len(box) == 4:
                 y1, x1, y2, x2 = [int(v) for v in box]
                 if 0 <= y1 < y2 <= 1000 and 0 <= x1 < x2 <= 1000:
-                    out[clave] = [
-                        int(y1 * 1.920), int(x1 * 1.080),
-                        int(y2 * 1.920), int(x2 * 1.080),
-                    ]
+                    out[clave] = [int(y1 * 1.920), int(x1 * 1.080), int(y2 * 1.920), int(x2 * 1.080)]
 
+    room_np = np.array(room_pil.convert("RGB"))
+    ty1, tx1, ty2, tx2 = out["trabajo"]
+    quad_pts = ev.detectar_quad_superficie(room_np, (tx1, ty1, tx2, ty2), epoca["modo_texto"])
     screen_mask = None
-    if epoca["modo_texto"] in ("pantalla_crt", "pantalla_lcd", "cuaderno"):
-        room_np = np.array(room_pil.convert("RGB"))
-        out["trabajo"], screen_mask = _refinar_caja_y_mascara_pantalla(room_np, out["trabajo"], epoca["modo_texto"])
+    if quad_pts is not None:
+        m_u8 = np.zeros((1920, 1080), dtype=np.uint8)
+        cv2.fillPoly(m_u8, [quad_pts.astype(np.int32)], 255)
+        screen_mask = cv2.GaussianBlur(m_u8, (5, 5), 0).astype(np.float32) / 255.0
+        xs_q, ys_q = quad_pts[:, 0], quad_pts[:, 1]
+        out["trabajo"] = [int(np.min(ys_q)), int(np.min(xs_q)), int(np.max(ys_q)), int(np.max(xs_q))]
 
-    print(f"   -> Zonas estudio ajustadas: ventana={out['ventana']} | trabajo={out['trabajo']} | mask={'SI' if screen_mask is not None else 'NO'}")
-    return out, screen_mask
-
-
-def _extraer_video_de_respuesta_gradio(res, tmp_dir: str) -> str:
-    if isinstance(res, str):
-        if os.path.exists(res):
-            return res
-        if res.startswith("http"):
-            try:
-                r = requests.get(res, timeout=30)
-                if r.status_code == 200 and len(r.content) > 10_000:
-                    p_dl = os.path.join(tmp_dir, f"wan_dl_{int(time.time() * 1000)}.mp4")
-                    with open(p_dl, "wb") as f:
-                        f.write(r.content)
-                    return p_dl
-            except Exception:
-                pass
-        return ""
-    if isinstance(res, dict):
-        for k in ("video", "path", "url"):
-            if k in res and res[k] is not None:
-                p = _extraer_video_de_respuesta_gradio(res[k], tmp_dir)
-                if p:
-                    return p
-    if isinstance(res, (tuple, list)):
-        for item in res:
-            p = _extraer_video_de_respuesta_gradio(item, tmp_dir)
-            if p:
-                return p
-    return ""
+    print(f"   -> Zonas estudio: ventana={out['ventana']} | trabajo={out['trabajo']} | quad={'SI' if quad_pts is not None else 'NO'}")
+    return out, screen_mask, quad_pts
 
 
-def _decodificar_frames_video(vid_path: str, cw: int, ch: int, crop_ref: np.ndarray) -> list | None:
-    cap = cv2.VideoCapture(vid_path)
-    raw_frames = []
-    while True:
-        ok, bgr = cap.read()
-        if not ok:
-            break
-        rgb_f = cv2.cvtColor(cv2.resize(bgr, (cw, ch), interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2RGB)
-        raw_frames.append(rgb_f)
-    cap.release()
-
-    if len(raw_frames) < 10:
-        return None
-
-    ref_top = crop_ref[:24, :, :].astype(np.float32)
-    ref_mean = ref_top.mean(axis=(0, 1))
-    aligned = []
-    for rf in raw_frames:
-        cur_mean = rf[:24, :, :].astype(np.float32).mean(axis=(0, 1)) + 1e-4
-        gain = np.clip(ref_mean / cur_mean, 0.88, 1.14)
-        aligned.append(np.clip(rf.astype(np.float32) * gain, 0, 255).astype(np.uint8))
-
-    # Bucle ping-pong continuo para evitar saltos de corte al reiniciar el ciclo
-    if len(aligned) >= 12:
-        return aligned + aligned[-2:0:-1]
-    return aligned
-
-
-def _generar_video_pollinations_i2v(crop_path: str, prompt_i2v: str, tmp_dir: str, folder_id_cache: str = "") -> str:
-    if not POLLINATIONS_API_KEY or not DRIVE_UPLOAD_URL or not folder_id_cache:
-        return ""
-    try:
-        with open(crop_path, "rb") as f_img:
-            up = subir_archivo_generico_a_drive(f_img.read(), folder_id_cache, f"tmp_wan_in_{int(time.time())}.png", "image/png")
-        img_id = up.get("id", "")
-        if not img_id:
-            return ""
-        img_url = f"https://lh3.googleusercontent.com/d/{img_id}=s1024"
-        q_p = urllib.parse.quote(prompt_i2v[:500])
-        q_img = urllib.parse.quote(img_url, safe="")
-        for mod_v in ("alibaba/wan-2.2-fast", "bytedance/seedance-1-pro-fast"):
-            try:
-                url = f"https://gen.pollinations.ai/video/{q_p}?model={mod_v}&duration=4&image={q_img}"
-                print(f"   -> Respaldo vídeo I2V en Pollinations ({mod_v})...")
-                r = requests.get(url, headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}, timeout=150)
-                if r.status_code == 200 and len(r.content) > 20_000:
-                    p_out = os.path.join(tmp_dir, f"polli_manos_{int(time.time())}.mp4")
-                    with open(p_out, "wb") as fv:
-                        fv.write(r.content)
-                    return p_out
-            except Exception as e_m:
-                print(f"   [Aviso Pollinations I2V {mod_v}] {e_m}")
-    except Exception as e:
-        print(f"   [Aviso Pollinations I2V] {e}")
-    return ""
-
-
-def _generar_bucle_manos_wan22(room_u8: np.ndarray, epoca: dict, tmp_dir: str, y_corte: int = 1140, folder_id_cache: str = "") -> tuple[list | None, str]:
-    """Devuelve (loop_frames, path_mp4_crudo_para_cachear_en_Drive)."""
-    crop = room_u8[y_corte:1920, 0:1080]
-    ch, cw = crop.shape[:2]
-    wan_w = 768
-    wan_h = max(256, (int(round(wan_w * (ch / max(1, cw)))) // 16) * 16)
-    crop_path = os.path.join(tmp_dir, "wan_desk_input.png")
-    Image.fromarray(crop).resize((wan_w, wan_h), Image.Resampling.LANCZOS).save(crop_path)
-
-    if GradioClient is not None and gradio_handle_file is not None:
-        for space_id in WAN_I2V_SPACES:
-            try:
-                print(f"   -> Animando manos 3D con Wan 2.2 ({space_id}, y={y_corte}..1920)...")
-                try:
-                    client = GradioClient(space_id, token=HF_TOKEN or None, verbose=False)
-                except TypeError:
-                    client = GradioClient(space_id, hf_token=HF_TOKEN or None, verbose=False)
-
-                api_info = client.view_api(return_format="dict")
-                endpoints = api_info.get("named_endpoints") or {}
-                candidatos_ep = []
-                for ep_name, ep_data in endpoints.items():
-                    plist = ep_data.get("parameters") or []
-                    names = [str(p.get("parameter_name", "")).lower() for p in plist]
-                    if any("image" in n for n in names) and any("prompt" in n for n in names):
-                        prio = 0 if any(k in ep_name.lower() for k in ("generate", "predict", "infer", "run")) else 1
-                        candidatos_ep.append((prio, ep_name, plist))
-                if not candidatos_ep:
-                    continue
-                candidatos_ep.sort(key=lambda x: x[0])
-                _, chosen_ep, chosen_params = candidatos_ep[0]
-
-                kwargs = {}
-                for p in chosen_params:
-                    pname = p.get("parameter_name")
-                    p_low = str(pname).lower()
-                    if "image" in p_low and "negative" not in p_low:
-                        kwargs[pname] = gradio_handle_file(crop_path)
-                    elif "negative" in p_low:
-                        kwargs[pname] = "frozen hands, static fingers, camera pan, zoom, shake, extra fingers, deformed hands, text overlay, blur"
-                    elif "prompt" in p_low:
-                        kwargs[pname] = epoca["prompt_i2v"]
-                    elif "duration" in p_low:
-                        kwargs[pname] = 3.5
-                    elif "step" in p_low:
-                        kwargs[pname] = 6
-                    elif "guidance" in p_low:
-                        kwargs[pname] = 1.0
-                    elif "width" in p_low:
-                        kwargs[pname] = wan_w
-                    elif "height" in p_low:
-                        kwargs[pname] = wan_h
-                    elif "random" in p_low:
-                        kwargs[pname] = True
-                    elif "seed" in p_low:
-                        kwargs[pname] = random.randint(1, 999999)
-                    elif p.get("parameter_has_default"):
-                        kwargs[pname] = p.get("parameter_default")
-
-                job = client.submit(api_name=chosen_ep, **kwargs)
-                res = job.result(timeout=240)
-                vid_path = _extraer_video_de_respuesta_gradio(res, tmp_dir)
-                if not vid_path:
-                    continue
-
-                loop_frames = _decodificar_frames_video(vid_path, cw, ch, crop)
-                if loop_frames:
-                    print(f"   -> ¡Manos 3D animadas con Wan 2.2 ({len(loop_frames)}f en bucle)!")
-                    return loop_frames, vid_path
-            except Exception as e:
-                print(f"   [Aviso Wan 2.2 {space_id}] {str(e)[:180]}")
-
-    polli_vid = _generar_video_pollinations_i2v(crop_path, epoca["prompt_i2v"], tmp_dir, folder_id_cache=folder_id_cache)
-    if polli_vid:
-        loop_frames = _decodificar_frames_video(polli_vid, cw, ch, crop)
-        if loop_frames:
-            print(f"   -> ¡Manos 3D animadas con Pollinations I2V ({len(loop_frames)}f en bucle)!")
-            return loop_frames, polli_vid
-
-    return None, ""
-
-
-def detectar_cajas_manos(room_u8: np.ndarray, epoca: dict) -> dict:
-    """Detecta [y1, x1, y2, x2] en px de mano izquierda y derecha en la parte inferior para el respaldo local."""
-    if epoca["modo_texto"] == "cuaderno":
-        default = {"mano_izq": [1320, 140, 1860, 440], "mano_der": [1220, 490, 1860, 920]}
-    else:
-        default = {"mano_izq": [1380, 140, 1880, 520], "mano_der": [1380, 560, 1880, 940]}
-
-    if not GEMINI_KEYS and not GROQ_API_KEY:
-        return default
-
-    buf = io.BytesIO()
-    Image.fromarray(room_u8).resize((432, 768), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
-    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
-    prompt = (
-        "Detecta en la mitad inferior las cajas normalizadas 0..1000 [ymin, xmin, ymax, xmax] de:\n"
-        "- 'mano_izq': mano y dedos izquierdos (sin incluir todo el brazo).\n"
-        "- 'mano_der': mano y dedos derechos (si sujeta pluma, incluye también la punta de la pluma).\n"
-        "Responde SOLO JSON: {\"mano_izq\": [y1,x1,y2,x2], \"mano_der\": [y1,x1,y2,x2]}"
-    )
-
-    res = None
-    for k in GEMINI_KEYS[:1]:
-        for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
-            try:
-                r = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
-                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                    json={
-                        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 120},
-                    },
-                    timeout=12,
-                )
-                if r.status_code == 200:
-                    res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                    if res:
-                        break
-            except Exception:
-                pass
-        if res:
-            break
-
-    if res is None and GROQ_API_KEY:
-        try:
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={
-                    "model": "qwen/qwen3.8-27b",
-                    "temperature": 0.0,
-                    "max_tokens": 120,
-                    "reasoning_effort": "none",
-                    "response_format": {"type": "json_object"},
-                    "messages": [{"role": "user", "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                    ]}],
-                },
-                timeout=12,
-            )
-            if r.status_code == 200:
-                res = _parsear_json_vision(r.json()["choices"][0]["message"]["content"])
-        except Exception:
-            pass
-
-    if res:
-        for k_m in ("mano_izq", "mano_der"):
-            box = res.get(k_m)
-            if isinstance(box, list) and len(box) == 4:
-                y1, x1, y2, x2 = [int(v) for v in box]
-                if 450 <= y1 < y2 <= 1000 and 0 <= x1 < x2 <= 1000:
-                    default[k_m] = [int(y1 * 1.92), int(x1 * 1.08), int(y2 * 1.92), int(x2 * 1.08)]
-    return default
-
-
-def animar_manos_locales_fallback(frame_src: np.ndarray, t_sec: float, pulsos: list, manos_boxes: dict, epoca: dict):
-    """Mueve con deformación elástica las manos reales 3D en sincronía con los trazos/teclas si Wan 2.2 falla."""
-    ultimo_t = -1.0
-    ultimo_key = 0
-    for pt, k_idx, _, _ in pulsos:
-        if pt <= t_sec:
-            ultimo_t = pt
-            if k_idx >= 0:
-                ultimo_key = k_idx
-        else:
-            break
-
-    dt = t_sec - ultimo_t
-    golpe = math.exp(-dt * 24.0) if (0.0 <= dt < 0.25) else 0.0
-
-    def _deformar_caja(box, dx: float, dy: float):
-        y1, x1, y2, x2 = max(1000, box[0]), max(0, box[1]), min(1920, box[2]), min(1080, box[3])
-        if (y2 - y1) < 60 or (x2 - x1) < 60:
-            return
-        roi = frame_src[y1:y2, x1:x2]
-        h, w = roi.shape[:2]
-        xs = np.arange(w, dtype=np.float32)
-        ys = np.arange(h, dtype=np.float32)
-        gx, gy = np.meshgrid(xs, ys)
-        wx = np.exp(-((gx - w * 0.5) / (w * 0.36)) ** 2)
-        wy = np.exp(-((gy - h * 0.42) / (h * 0.34)) ** 2)
-        anchor_bot = np.clip((h - gy) / (h * 0.25), 0.0, 1.0)
-        peso = (wx * wy * anchor_bot).astype(np.float32)
-        map_x = gx - np.float32(dx) * peso
-        map_y = gy - np.float32(dy) * peso
-        frame_src[y1:y2, x1:x2] = cv2.remap(roi, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-
-    if epoca["modo_texto"] == "cuaderno":
-        dx_r = 14.0 * math.sin(t_sec * 4.2) + 5.0 * math.sin(t_sec * 11.5)
-        dy_r = 8.0 * math.cos(t_sec * 3.1) - 4.0 * golpe
-        _deformar_caja(manos_boxes["mano_der"], dx_r, dy_r)
-        _deformar_caja(manos_boxes["mano_izq"], 2.0 * math.sin(t_sec * 1.4), 2.5 * math.cos(t_sec * 1.2))
-    else:
-        es_izq = (ultimo_key % 2 == 0)
-        dy_l = (9.0 * golpe if es_izq else 0.0) + 2.5 * math.sin(t_sec * 2.8)
-        dy_r = (9.0 * golpe if not es_izq else 0.0) + 2.5 * math.cos(t_sec * 3.1)
-        dx_l = 8.0 * math.sin(ultimo_key * 1.7) * (1.0 if es_izq else 0.3)
-        dx_r = 8.0 * math.cos(ultimo_key * 1.3) * (1.0 if not es_izq else 0.3)
-        _deformar_caja(manos_boxes["mano_izq"], dx_l, dy_l)
-        _deformar_caja(manos_boxes["mano_der"], dx_r, dy_r)
-
-
-def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, epoca: dict, tmp_dir: str, folder_id_cache: str = ""):
+def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, epoca: dict, tmp_dir: str, folder_id_cache: str = "", forzar_esta: bool = False):
     W, H = 1080, 1920
     ruta_fija = f"assets/estudio_{epoca['id']}.png"
 
-    # 1) Si existe en caché permanente de Google Sheets/Drive (`Estudios_Epocas`), úsalo SIEMPRE (salvo si FORZAR_REGENERAR_ESTUDIOS=1)
     fila_cache, cache = leer_estudio_epoca_sheet(epoca["id"])
-    if not FORZAR_REGENERAR_ESTUDIOS and not os.path.exists(ruta_fija) and cache and cache.get("imagen_id"):
+    es_blindada = (epoca["id"] in ev.EPOCAS_BLINDADAS) and not (ACCION_REELS == "regenerar_epoca" and SOLO_EPOCA == epoca["id"])
+    rechazada = (cache is not None and cache.get("aprobado") == "RECHAZAR" and not es_blindada)
+    usar_cache = (cache is not None and cache.get("imagen_id") and not forzar_esta and not rechazada and not FORZAR_REGENERAR_ESTUDIOS) or (es_blindada and cache and cache.get("imagen_id"))
+
+    if not os.path.exists(ruta_fija) and usar_cache:
         img_bytes = descargar_drive_por_id(cache["imagen_id"])
         if img_bytes:
             try:
                 room_u8 = np.array(bytes_a_imagen_pil(img_bytes).convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
-                ventana = json.loads(cache["ventana_json"]) if cache.get("ventana_json") else [30, 500, 560, 1070]
                 trabajo = json.loads(cache["trabajo_json"]) if cache.get("trabajo_json") else list(epoca["default_zona"])
-                y_corte_wan = cache.get("y_corte_wan") or 1140
                 ty1, tx1, ty2, tx2 = trabajo
-                if epoca["modo_texto"] == "cuaderno" and y_corte_wan > 1100:
-                    y_corte_wan = max(950, min(1100, ty1 - 20))
-                screen_mask = _crear_mascara_cristal_desde_caja(room_u8, [ty1, tx1, ty2, tx2], epoca["modo_texto"])
+                quad_pts = ev.detectar_quad_superficie(room_u8, (tx1, ty1, tx2, ty2), epoca["modo_texto"])
+                screen_mask = None
+                if quad_pts is not None:
+                    m_u8 = np.zeros((1920, 1080), dtype=np.uint8)
+                    cv2.fillPoly(m_u8, [quad_pts.astype(np.int32)], 255)
+                    screen_mask = cv2.GaussianBlur(m_u8, (5, 5), 0).astype(np.float32) / 255.0
 
-                wan_frames = None
-                vid_id = cache.get("video_id", "")
-                if vid_id:
-                    vid_bytes = descargar_drive_por_id(vid_id)
-                    if vid_bytes:
-                        vid_tmp = os.path.join(tmp_dir, f"cache_manos_{epoca['id']}.mp4")
-                        with open(vid_tmp, "wb") as fv:
-                            fv.write(vid_bytes)
-                        crop_ref = room_u8[y_corte_wan:1920, 0:1080]
-                        wan_frames = _decodificar_frames_video(vid_tmp, 1080, 1920 - y_corte_wan, crop_ref)
-
-                # Si faltaba el vídeo de manos en caché, intentar completarlo una vez y actualizar caché
-                if wan_frames is None:
-                    wan_frames, raw_vid_path = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan, folder_id_cache=folder_id_cache)
-                    if wan_frames and raw_vid_path and DRIVE_UPLOAD_URL:
-                        try:
-                            with open(raw_vid_path, "rb") as f_v:
-                                up_v = subir_archivo_generico_a_drive(f_v.read(), folder_id_cache, f"cache_manos_{epoca['id']}.mp4", "video/mp4")
-                            if up_v.get("id"):
-                                guardar_estudio_epoca_sheet(fila_cache, epoca, cache["imagen_id"], up_v["id"], ventana, trabajo, y_corte_wan)
-                                print(f"   -> Vídeo de manos guardado en caché permanente para [{epoca['id']}].")
-                        except Exception as e_up:
-                            print(f"   [Aviso cacheando vídeo manos] {e_up}")
-
-                depth = estimar_profundidad_25d(room_u8)
-                print(f"   -> Usando estudio FIJO cacheado en Drive para [{epoca['nombre']}] (manos={'VIDEO_3D' if wan_frames else 'WARP_LOCAL'}).")
-                return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, wan_frames, y_corte_wan
+                _, pts_manos, _ = ev.detectar_y_validar_manos_21pts(room_u8, epoca["modo_texto"])
+                anim_manos = ev.preparar_animador_manos_21pts(room_u8, pts_manos)
+                depth = ev.estimar_profundidad_25d(room_u8)
+                atm_info = ev.preparar_atmosfera_epoca(room_u8, epoca)
+                print(f"   -> Estudio FIJO cacheado [{epoca['nombre']}] | MediaPipe 21pt manos={len(anim_manos)}")
+                return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, quad_pts, anim_manos, atm_info
             except Exception as e_c:
                 print(f"   [Aviso cargando caché de época {epoca['id']}] {e_c}")
 
-    # 2) Primera vez que se genera esta época (o usa assets/estudio_<id>.png)
     room_pil = None
     verificado_ok = False
+    pts_manos = []
     if os.path.exists(ruta_fija):
-        print(f"   -> Cargando estudio fijo de época: {ruta_fija}")
+        print(f"   -> Cargando estudio fijo local: {ruta_fija}")
         room_pil = Image.open(ruta_fija).convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
+        _, pts_manos, _ = ev.detectar_y_validar_manos_21pts(np.array(room_pil), epoca["modo_texto"])
         verificado_ok = True
     else:
-        print(f"   -> Generando estudio histórico [{epoca['nombre']}] por 1ª vez...")
+        print(f"   -> Generando estudio histórico [{epoca['nombre']}]...")
         for intento in range(3):
-            gen = generar_imagen_ia_gratis(epoca["prompt_room"], width=576, height=1024, seed=random.randint(1, 2_147_483_647))
+            gen = ev.generar_imagen_ia_gratis(epoca["prompt_room"], width=576, height=1024, seed=random.randint(1, 2_147_483_647))
             if gen is None:
                 continue
             cand = gen.resize((W, H), Image.Resampling.LANCZOS)
             room_pil = cand
-            if _verificar_estudio_con_manos(cand, epoca):
-                print(f"   -> Estudio verificado con manos visibles (intento {intento + 1}).")
+            ok_v, pts_v = _verificar_estudio_con_manos(cand, epoca)
+            if ok_v:
+                pts_manos = pts_v
                 verificado_ok = True
                 break
 
-        # Si el estudio salió sin manos válidas, intentar reparar/insertar manos 3D sobre la escena con flux-2-klein-9b
         if room_pil is not None and not verificado_ok:
-            print("   -> Aplicando pase de reparación de manos 3D con flux-2-klein-9b...")
-            rep = _reparar_manos_en_estudio(room_pil, epoca)
+            print("   -> Aplicando reparación de manos en 1ª persona con flux-2-klein-9b...")
+            rep = ev._reparar_manos_en_estudio(room_pil, epoca)
             if rep is not None:
                 cand_rep = rep.resize((W, H), Image.Resampling.LANCZOS)
-                if _verificar_estudio_con_manos(cand_rep, epoca):
+                ok_v, pts_v = _verificar_estudio_con_manos(cand_rep, epoca)
+                if ok_v:
                     room_pil = cand_rep
+                    pts_manos = pts_v
                     verificado_ok = True
-                    print("   -> ¡Manos 3D reparadas y verificadas!")
 
     if room_pil is None:
         room_pil = Image.new("RGB", (W, H), "#221813")
         zonas = {"ventana": [30, 500, 560, 1070], "trabajo": list(epoca["default_zona"])}
-        screen_mask = None
+        screen_mask, quad_pts = None, None
         generacion_real = False
     else:
-        zonas, screen_mask = _detectar_zonas_estudio_epoca(room_pil, epoca)
+        zonas, screen_mask, quad_pts = _detectar_zonas_estudio_epoca(room_pil, epoca)
         generacion_real = True
 
     wy1, wx1, wy2, wx2 = zonas["ventana"]
@@ -2715,258 +1608,129 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
         arr_room[wy1:wy2, wx1:wx2] = roi * (1.0 - final_mask) + arr_t * final_mask
 
     room_u8 = np.ascontiguousarray(np.clip(arr_room, 0, 255).astype(np.uint8))
-    depth = estimar_profundidad_25d(room_u8)
-
+    depth = ev.estimar_profundidad_25d(room_u8)
+    anim_manos = ev.preparar_animador_manos_21pts(room_u8, pts_manos)
+    atm_info = ev.preparar_atmosfera_epoca(room_u8, epoca)
     ty1, tx1, ty2, tx2 = zonas["trabajo"]
-    if epoca["modo_texto"] in ("pantalla_crt", "pantalla_lcd"):
-        y_corte_wan = max(1140, min(1450, ty2 + 8))
-    elif epoca["modo_texto"] == "rodillo":
-        y_corte_wan = max(1160, min(1380, ty2 + 4))
-    else:
-        y_corte_wan = max(950, min(1100, ty1 - 20))
 
-    wan_frames, raw_vid_path = _generar_bucle_manos_wan22(room_u8, epoca, tmp_dir, y_corte=y_corte_wan, folder_id_cache=folder_id_cache)
-
-    # Guardar permanentemente en Drive + hoja Estudios_Epocas solo si las manos pasaron verificación
-    if generacion_real and verificado_ok and not os.path.exists(ruta_fija) and DRIVE_UPLOAD_URL:
+    if generacion_real and not os.path.exists(ruta_fija) and DRIVE_UPLOAD_URL:
         try:
             buf_jpg = io.BytesIO()
             Image.fromarray(room_u8).save(buf_jpg, format="JPEG", quality=93)
             up_img = subir_archivo_generico_a_drive(buf_jpg.getvalue(), folder_id_cache, f"cache_estudio_{epoca['id']}.jpg", "image/jpeg")
             img_id_saved = up_img.get("id", "")
-            vid_id_saved = ""
-            if wan_frames and raw_vid_path and os.path.exists(raw_vid_path):
-                with open(raw_vid_path, "rb") as f_v:
-                    up_vid = subir_archivo_generico_a_drive(f_v.read(), folder_id_cache, f"cache_manos_{epoca['id']}.mp4", "video/mp4")
-                vid_id_saved = up_vid.get("id", "")
             if img_id_saved:
-                guardar_estudio_epoca_sheet(fila_cache, epoca, img_id_saved, vid_id_saved, [wy1, wx1, wy2, wx2], [ty1, tx1, ty2, tx2], y_corte_wan)
-                print(f"   -> Estudio fijo de [{epoca['id']}] guardado en '{PESTANA_ESTUDIOS}' (img={img_id_saved}, vid={vid_id_saved or 'pendiente'}).")
+                estado_ap = "SI" if verificado_ok else "REVISAR_MANOS"
+                guardar_estudio_epoca_sheet(fila_cache, epoca, img_id_saved, "", [wy1, wx1, wy2, wx2], [ty1, tx1, ty2, ty2], 1140, aprobado=estado_ap)
+                print(f"   -> Estudio [{epoca['id']}] guardado en Drive: https://drive.google.com/file/d/{img_id_saved}/view")
         except Exception as e_save:
             print(f"   [Aviso guardando caché de época] {e_save}")
 
-    return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, wan_frames, y_corte_wan
+    return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, quad_pts, anim_manos, atm_info
 
 
-def crear_mascara_papiro_envejecido(w: int = 860, h: int = 800) -> tuple[np.ndarray, np.ndarray]:
-    rng = np.random.default_rng(1924)
-    base = np.full((h, w, 3), (237, 225, 200), dtype=np.float32)
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    dx = np.minimum(xx, w - 1 - xx) / (w * 0.5)
-    dy = np.minimum(yy, h - 1 - yy) / (h * 0.5)
-    edge_dist = np.minimum(dx, dy)
-    tint_edge = np.clip(1.0 - edge_dist * 4.5, 0.0, 1.0)[:, :, None]
-    base = base * (1.0 - 0.16 * tint_edge) + np.array([150, 112, 74], dtype=np.float32) * (0.16 * tint_edge)
-    grain = rng.normal(0, 3.2, (h, w, 1)).astype(np.float32)
-    papiro_rgb = np.clip(base + grain, 0, 255).astype(np.uint8)
+def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, texto_locucion: str, laminas: list) -> dict:
+    resumen = "\n".join(f"- {str(l.get('titulo','')).strip()}: {str(l.get('cuerpo','')).strip()}" for l in laminas[:5])[:2400]
 
-    mask = np.zeros((h, w), dtype=np.uint8)
-    pts = []
-    step = 18
-    for x in range(22, w - 22, step):
-        pts.append([x, int(14 + 5 * math.sin(x * 0.045) + rng.integers(-4, 5))])
-    for y in range(18, h - 18, step):
-        pts.append([int(w - 18 + 5 * math.cos(y * 0.04) + rng.integers(-4, 5)), y])
-    for x in range(w - 22, 22, -step):
-        pts.append([x, int(h - 15 + 5 * math.sin(x * 0.05 + 1.2) + rng.integers(-4, 5))])
-    for y in range(h - 18, 18, -step):
-        pts.append([int(18 + 5 * math.cos(y * 0.045 + 0.7) + rng.integers(-4, 5)), y])
+    prompt = (
+        f"Eres el Director de Arte Historiador de 'Las Correlativas Murcianas'.\n"
+        f"Cofradía/Tema: {cofradia} ({periodico}, {fecha_doc}).\n"
+        f"Locución verificada: {texto_locucion}\n"
+        f"Hechos reales del documento:\n{resumen}\n\n"
+        f"REGLA ESTRICTA DE FIDELIDAD: cíñete EXCLUSIVAMENTE a las iglesias, pasos, escultores y hechos reales que aparecen arriba. "
+        f"NO inventes lugares, NO cambies de advocación y ubica SIEMPRE la búsqueda en Murcia (España).\n"
+        f"Genera JSON con EXACTAMENTE 3 escenas visuales concretas fieles a los hechos del documento.\n"
+        f"Cada objeto en 'dibujos' tendrá:\n"
+        f"- 'titulo_breve': titular solemne en español (máx 5 palabras).\n"
+        f"- 'query_foto': consulta CORTA (3-6 palabras) en español incluyendo 'Murcia' para buscar una FOTOGRAFÍA REAL de ese lugar, iglesia, escultor o paso de Murcia.\n"
+        f"- 'usa_ref_cofrade': boolean (true si muestra el paso/cofradía, false si muestra iglesia/escultor/calle/prensa).\n"
+        f"- 'prompt_en': prompt de respaldo en INGLÉS (50 palabras) para grabado sobre papiro #EDE1C8 tinta sepia y granate, sin texto.\n"
+        f"DEVUELVE SOLO JSON VÁLIDO: {{\"dibujos\": [...]}}"
+    )
+    raw = _llamar_ia_guion(prompt, temp=0.05)
+    if raw:
+        try:
+            limpio = raw.replace("```json", "").replace("```", "").strip()
+            p, u = limpio.find("{"), limpio.rfind("}")
+            if p != -1 and u > p:
+                data = json.loads(limpio[p:u + 1])
+                if isinstance(data.get("dibujos"), list) and len(data["dibujos"]) >= 2:
+                    return data
+        except Exception as e:
+            print(f"   [Aviso parseando storyboard] {e}")
 
-    cv2.fillPoly(mask, [np.array(pts, dtype=np.int32)], 255)
-    cv2.polylines(papiro_rgb, [np.array(pts, dtype=np.int32)], True, (125, 88, 56), 3)
-    mask_f = (cv2.GaussianBlur(mask, (5, 5), 0).astype(np.float32) / 255.0)[:, :, None]
-    return papiro_rgb, mask_f
-
-
-def generar_sonido_escritura_epoca(path_wav: str, dur_total: float, tipo_sonido: str) -> list:
-    sr = 48000
-    n_samples = int(round(dur_total * sr))
-    audio = np.zeros(n_samples, dtype=np.float32)
-    rng = np.random.default_rng(42)
-    pulsos = []
-
-    t = 0.22
-    carro = 0.0
-    if tipo_sonido == "pluma":
-        while t < dur_total - 0.5:
-            idx = int(t * sr)
-            stroke_len = int(0.065 * sr)
-            if idx + stroke_len < n_samples:
-                env = np.sin(np.linspace(0, np.pi, stroke_len, dtype=np.float32)) ** 1.5
-                raw_n = rng.normal(0, 0.14, stroke_len).astype(np.float32)
-                brush = np.convolve(raw_n, np.ones(11, dtype=np.float32) / 11.0, mode="same")
-                audio[idx:idx + stroke_len] += (raw_n - brush) * 0.65 * env
-            pulsos.append((t, 0, 0.0, False))
-            t += float(rng.uniform(0.07, 0.13))
-    else:
-        es_pc = tipo_sonido in ("teclado_pc", "teclado_portatil")
-        es_silencioso = (tipo_sonido == "teclado_portatil")
-        freq_base = (650, 950) if tipo_sonido == "maquina_antigua" else (
-            (900, 1400) if tipo_sonido in ("maquina_clasica", "maquina_electrica") else (380, 620)
-        )
-        amp_click = 0.15 if es_silencioso else (0.24 if es_pc else 0.34)
-
-        while t < dur_total - 0.8:
-            burst_end = min(dur_total - 0.6, t + rng.uniform(1.8, 3.2))
-            while t < burst_end:
-                idx = int(t * sr)
-                click_len = int((0.014 if es_silencioso else 0.020) * sr)
-                if idx + click_len < n_samples:
-                    env = np.exp(-np.linspace(0, 8, click_len, dtype=np.float32))
-                    noise = rng.normal(0, amp_click, click_len).astype(np.float32)
-                    tone = (amp_click * 0.7) * np.sin(
-                        2 * np.pi * rng.uniform(*freq_base) * np.linspace(0, click_len / sr, click_len, dtype=np.float32)
-                    )
-                    audio[idx:idx + click_len] += (noise + tone) * env
-                key_idx = int(rng.integers(0, 30))
-                carro = min(1.0, carro + 0.055)
-                pulsos.append((t, key_idx, carro, False))
-                t += float(rng.uniform(0.075, 0.145) if tipo_sonido in ("maquina_electrica", "teclado_portatil") else rng.uniform(0.085, 0.160))
-
-            if not es_pc:
-                idx_bell = int(t * sr)
-                bell_len = int(0.30 * sr)
-                if idx_bell + bell_len < n_samples:
-                    tb = np.linspace(0, 0.30, bell_len, dtype=np.float32)
-                    bell = 0.16 * np.exp(-11 * tb) * (np.sin(2 * np.pi * 1760 * tb) + 0.5 * np.sin(2 * np.pi * 2640 * tb))
-                    audio[idx_bell:idx_bell + bell_len] += bell
-            carro = 0.0
-            pulsos.append((t, -1, 0.0, not es_pc))
-            t += float(rng.uniform(0.32, 0.62))
-
-    pcm = np.clip(audio * 32767.0, -32767, 32767).astype(np.int16)
-    with wave.open(path_wav, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(pcm.tobytes())
-    return pulsos
+    return {
+        "dibujos": [
+            {
+                "titulo_breve": f"Crónica en {periodico or 'Murcia'}",
+                "query_foto": f"{cofradia} Murcia Semana Santa",
+                "usa_ref_cofrade": False,
+                "prompt_en": "19th-century Spanish copperplate ink engraving and sepia-maroon wash isolated on aged cream papyrus #EDE1C8, antique cast-iron printing press and historic parchment sheets, no text"
+            },
+            {
+                "titulo_breve": f"{cofradia[:28]}",
+                "query_foto": f"Paso {cofradia} Murcia",
+                "usa_ref_cofrade": True,
+                "prompt_en": f"19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, {cofradia} Murcia procession, no text"
+            },
+            {
+                "titulo_breve": f"Tradición de {fecha_doc or 'Murcia'}",
+                "query_foto": "Semana Santa Murcia procesión estantes",
+                "usa_ref_cofrade": True,
+                "prompt_en": "19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, authentic Murcian estantes short tunics and wooden poles, no text"
+            },
+        ],
+    }
 
 
-def animar_escritura_epoca(
-    frame_src: np.ndarray,
-    t_sec: float,
-    pulsos: list,
-    texto_muestra: str,
-    zona_box: tuple[int, int, int, int],
-    screen_mask: np.ndarray | None,
-    epoca: dict,
-    f_idx: int,
-):
-    teclas = 0
-    carro_norm = 0.0
-    vib_y = 0
-    for pt, k_idx, c_val, _ in pulsos:
-        if pt <= t_sec:
-            if k_idx >= 0:
-                teclas += 1
-            carro_norm = c_val
-            if (t_sec - pt) <= 0.055:
-                vib_y = -2
-        else:
-            break
+def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str) -> bool:
+    if not GEMINI_KEYS and not GROQ_API_KEY:
+        return True
+    buf = io.BytesIO()
+    pil_img.convert("RGB").resize((512, 512), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=82)
+    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
-    modo_txt = epoca["modo_texto"]
-    zx1, zy1, zx2, zy2 = zona_box
-    cur = "_" if (f_idx % 12 < 6) else ""
-    vis = texto_muestra[:max(1, teclas)]
+    prompt = (
+        f"Eres un historiador estricto de la Semana Santa de Murcia capital. Inspecciona este grabado.\n"
+        f"Tema EXACTO exigido: {contexto[:250]}.\n"
+        f"RECHÁZALO (valido: false) SI DETECTAS:\n"
+        f"1) Un paso, edificio o escena que NO corresponde al tema pedido (ni arquitectura colonial hispanoamericana, ni animales ni escenas ajenas).\n"
+        f"2) Objetos absurdos, depósitos metálicos o indumentaria andaluza oculta bajo faldones largos.\n"
+        f"3) Texto moderno o deformado.\n"
+        f"Responde SOLO JSON válido: {{\"valido\": true/false, \"motivo\": \"breve\"}}"
+    )
+    for k in GEMINI_KEYS[:1]:
+        try:
+            r = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+                headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                json={"contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 120}},
+                timeout=16,
+            )
+            if r.status_code == 200:
+                res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                if res is not None and "valido" in res:
+                    return bool(res["valido"])
+        except Exception:
+            pass
+    return True
 
-    if modo_txt == "rodillo":
-        cx_base = (zx1 + zx2) // 2
-        pw = int(np.clip((zx2 - zx1) * 0.74, 240, 360))
-        cx = int(np.clip(cx_base + (0.45 - carro_norm) * 24, pw // 2 + 40, 1080 - pw // 2 - 40))
-        py_bot = int(np.clip(zy1 + 14 + vib_y, 1080, 1460))
-        py_top = max(926, py_bot - 140)
-        x1, x2 = cx - pw // 2, cx + pw // 2
 
-        sy1, sy2 = max(0, py_top + 6), min(1920, py_bot + 6)
-        sx1, sx2 = max(0, x1 + 6), min(1080, x2 + 6)
-        if sy2 > sy1 and sx2 > sx1:
-            frame_src[sy1:sy2, sx1:sx2] = cv2.convertScaleAbs(frame_src[sy1:sy2, sx1:sx2], alpha=0.55, beta=0)
+def encajar_documento_proporcional_en_papiro(doc_pil: Image.Image, box_w: int = 740, box_h: int = 440) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """Encaja el recorte original SIN DEFORMARLO dentro de (box_w x box_h) y devuelve (img_np, rect_marco_documento)."""
+    src = doc_pil.convert("RGB")
+    ratio = src.width / max(1, src.height)
+    pw = box_w
+    ph = int(round(pw / ratio))
+    if ph > box_h:
+        ph = box_h
+        pw = max(1, int(round(ph * ratio)))
+    ox = (box_w - pw) // 2
+    oy = (box_h - ph) // 2
 
-        pil_c = Image.fromarray(frame_src)
-        dc = ImageDraw.Draw(pil_c)
-        dc.rectangle([(x1, py_top), (x2, py_bot)], fill="#EAE0C8", outline="#8C785E", width=2)
-        chars_por_linea = max(18, (pw - 28) // 10)
-        lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-5:]
-        f_mini = cargar_fuente(FONT_MONO, 16)
-        for idx_l, lin in enumerate(lineas):
-            txt_l = lin + (cur if idx_l == len(lineas) - 1 else "")
-            dc.text((x1 + 14, py_top + 12 + idx_l * 23), txt_l, fill="#2A1D19", font=f_mini)
-        frame_src[:] = np.array(pil_c)
-
-    elif modo_txt in ("pantalla_crt", "pantalla_lcd"):
-        sx1 = max(100, min(zx1, 880))
-        sx2 = min(980, max(zx2, sx1 + 140))
-        sy1 = max(926, min(zy1, 1440))
-        sy2 = min(1560, max(zy2, sy1 + 85))
-
-        es_crt = (modo_txt == "pantalla_crt")
-        patch_gray = cv2.cvtColor(frame_src[sy1:sy2, sx1:sx2], cv2.COLOR_RGB2GRAY)
-        cristal_claro = (not es_crt) and (float(np.median(patch_gray)) > 140.0)
-
-        txt_rgba = Image.new("RGBA", (sx2 - sx1, sy2 - sy1), (0, 0, 0, 0))
-        dc = ImageDraw.Draw(txt_rgba)
-        if es_crt:
-            tint_rgb = np.array([10.0, 38.0, 20.0], dtype=np.float32)
-            fg_col = (140, 255, 174, 248)
-        elif cristal_claro:
-            tint_rgb = np.array([242.0, 238.0, 228.0], dtype=np.float32)
-            fg_col = (24, 22, 20, 248)
-        else:
-            tint_rgb = np.array([18.0, 26.0, 36.0], dtype=np.float32)
-            fg_col = (232, 238, 246, 248)
-
-        w_box = sx2 - sx1
-        h_box = sy2 - sy1
-        font_sz = 14 if w_box < 360 else 15
-        pad_x = 16
-        pad_y = 16
-        char_w = max(8.5, font_sz * 0.62)
-        chars_por_linea = max(14, int((w_box - 2 * pad_x) / char_w))
-        line_h = font_sz + 7
-        max_lin = max(3, (h_box - 2 * pad_y) // line_h)
-        lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-max_lin:]
-        f_scr = cargar_fuente(FONT_MONO, font_sz)
-        for idx_l, lin in enumerate(lineas):
-            txt_l = lin + (cur if idx_l == len(lineas) - 1 else "")
-            dc.text((pad_x, pad_y + idx_l * line_h), txt_l, fill=fg_col, font=f_scr)
-
-        txt_arr = np.array(txt_rgba)
-        txt_rgb = txt_arr[:, :, :3].astype(np.float32)
-        txt_alp = (txt_arr[:, :, 3].astype(np.float32) / 255.0)[:, :, None]
-
-        roi_orig = frame_src[sy1:sy2, sx1:sx2].astype(np.float32)
-        if screen_mask is not None:
-            m_roi = screen_mask[sy1:sy2, sx1:sx2, None]
-        else:
-            m_roi = np.ones((sy2 - sy1, sx2 - sx1, 1), dtype=np.float32) * 0.90
-
-        glass_tinted = roi_orig * (1.0 - 0.42 * m_roi) + tint_rgb * (0.42 * m_roi)
-        final_roi = glass_tinted * (1.0 - txt_alp * m_roi) + txt_rgb * (txt_alp * m_roi)
-        frame_src[sy1:sy2, sx1:sx2] = np.clip(final_roi, 0, 255).astype(np.uint8)
-
-    else:
-        sx1 = max(110, min(zx1, 740))
-        sx2 = min(920, max(zx2, sx1 + 180))
-        sy1 = max(926, min(zy1, 1440))
-        sy2 = min(1560, max(zy2, sy1 + 100))
-
-        txt_rgba = Image.new("RGBA", (sx2 - sx1, sy2 - sy1), (0, 0, 0, 0))
-        dc = ImageDraw.Draw(txt_rgba)
-        chars_por_linea = max(18, int((sx2 - sx1 - 24) / 9.5))
-        max_lin = max(3, (sy2 - sy1 - 20) // 24)
-        lineas = [vis[i:i + chars_por_linea] for i in range(0, len(vis), chars_por_linea)][-max_lin:]
-        f_man = cargar_fuente(FONT_SERIF_ITALIC, 18)
-        for idx_l, lin in enumerate(lineas):
-            dc.text((12, 10 + idx_l * 24), lin, fill=(58, 30, 20, 225), font=f_man)
-
-        t_arr = np.array(txt_rgba)
-        t_rgb = t_arr[:, :, :3].astype(np.float32)
-        t_alp = (t_arr[:, :, 3].astype(np.float32) / 255.0)[:, :, None]
-        roi_p = frame_src[sy1:sy2, sx1:sx2].astype(np.float32)
-        ink_blend = np.minimum(roi_p, t_rgb)
-        frame_src[sy1:sy2, sx1:sx2] = np.clip(roi_p * (1.0 - t_alp * 0.85) + ink_blend * (t_alp * 0.85), 0, 255).astype(np.uint8)
+    lienzo = Image.new("RGB", (box_w, box_h), (237, 225, 200))
+    lienzo.paste(src.resize((pw, ph), Image.Resampling.LANCZOS), (ox, oy))
+    return np.array(lienzo), (ox, oy, ox + pw, oy + ph)
 
 
 def construir_reel_cronica_huerta(
@@ -2988,26 +1752,25 @@ def construir_reel_cronica_huerta(
     out_mp4: str,
     folder_id: str = "",
 ):
-    dur_total = min(46.0, max(dur_audio + 1.5, 32.0))
+    # +3 segundos adicionales en la escena final (9.5s de escena final, hold solemne al terminar la voz)
+    dur_total = min(54.0, max(dur_audio + 4.5, 38.0))
     fps = 30
     total_frames = int(round(dur_total * fps))
 
-    anio_doc = extraer_anio_documento(fecha_doc, cofradia, laminas_texto)
-    epoca = obtener_perfil_epoca(anio_doc)
+    anio_doc = ev.extraer_anio_documento(fecha_doc, cofradia, laminas_texto)
+    epoca = ev.obtener_perfil_epoca(anio_doc)
     print(f"   -> Época histórica detectada: {epoca['nombre']}")
 
-    print("   -> Descargando Torre REAL de la Catedral de Murcia...")
     torre_pil = descargar_torre_catedral_murcia()
     refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
-    sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto, refs)
+    sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto)
 
-    room_rgb, room_depth, trabajo_box, screen_mask, wan_frames, y_corte_wan = construir_habitacion_realista_con_catedral(
+    room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info = construir_habitacion_realista_con_catedral(
         torre_pil, epoca, tmp_dir, folder_id_cache=folder_id
     )
-    manos_boxes = detectar_cajas_manos(room_rgb, epoca) if not wan_frames else {}
-    escena_room_25d = Escena25D(room_rgb, room_depth, 1080, 1920)
+    escena_room_25d = ev.Escena25D(room_rgb, room_depth, 1080, 1920, base_zoom=1.03)
 
-    papiro_base_rgb, papiro_mask = crear_mascara_papiro_envejecido(860, 800)
+    papiro_base_rgb, papiro_mask = ev.crear_mascara_papiro_envejecido(860, 810)
 
     dibujos_data = []
     urls_usadas = set()
@@ -3021,7 +1784,7 @@ def construir_reel_cronica_huerta(
 
         foto_web = buscar_foto_real_web_escena(q_foto, f"{cofradia} - {tit_b}", urls_usadas)
         if foto_web is not None:
-            im_d = convertir_a_grabado_pergamino(foto_web, (600, 600))
+            im_d = ev.convertir_a_grabado_pergamino(foto_web, (600, 600))
 
         if im_d is None and refs:
             ref_actual = refs[ref_idx % len(refs)]
@@ -3029,35 +1792,36 @@ def construir_reel_cronica_huerta(
             if usa_ref:
                 im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 600, 600)
                 if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b} ({ref_actual['titulo']})"):
-                    im_d = convertir_a_grabado_pergamino(im_cand, (600, 600))
+                    im_d = ev.convertir_a_grabado_pergamino(im_cand, (600, 600))
             if im_d is None:
                 print(f"   -> Grabado directo fiel de catálogo real Murcia: {ref_actual['titulo']}")
-                im_d = convertir_a_grabado_pergamino(ref_actual["pil"], (600, 600))
+                im_d = ev.convertir_a_grabado_pergamino(ref_actual["pil"], (600, 600))
 
         if im_d is None and p_en:
             im_cand = generar_imagen_ia_gratis(p_en, 600, 600)
             if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b}"):
-                im_d = convertir_a_grabado_pergamino(im_cand, (600, 600))
+                im_d = ev.convertir_a_grabado_pergamino(im_cand, (600, 600))
 
         if im_d is None:
             src_fb = lamina_imgs[min(idx_d, len(lamina_imgs) - 1)] if lamina_imgs else orig_img
-            im_d = convertir_a_grabado_pergamino(src_fb, (600, 600)) if src_fb is not None else Image.new("RGB", (600, 600), "#EDE1C8")
+            im_d = ev.convertir_a_grabado_pergamino(src_fb, (600, 600)) if src_fb is not None else Image.new("RGB", (600, 600), "#EDE1C8")
 
-        rgb_d, cnt_d = preparar_trazos_dibujo(im_d, 600, 600, base_bg=(237, 225, 200))
-        depth_d = estimar_profundidad_25d(rgb_d)
-        escena_d_25d = Escena25D(rgb_d, depth_d, 600, 600)
+        rgb_d, cnt_d = ev.preparar_trazos_dibujo(im_d, 600, 600, base_bg=(237, 225, 200))
+        depth_d = ev.estimar_profundidad_25d(rgb_d)
+        escena_d_25d = ev.Escena25D(rgb_d, depth_d, 600, 600, base_zoom=1.00)
         dibujos_data.append((tit_b, rgb_d, cnt_d, escena_d_25d))
 
-    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (740, 430), "#EDE1C8"))
-    doc_np = np.array(doc_src.convert("RGB").resize((740, 430), Image.Resampling.LANCZOS))
-    escena_doc_25d = Escena25D(doc_np, estimar_profundidad_25d(doc_np), 740, 430)
+    # Documento real ajustado PROPORCIONALMENTE (sin deformar jamás el archivo original)
+    doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (740, 440), "#EDE1C8"))
+    doc_np, doc_rect_local = encajar_documento_proporcional_en_papiro(doc_src, 740, 440)
+    escena_doc_25d = ev.Escena25D(doc_np, ev.estimar_profundidad_25d(doc_np), 740, 440, base_zoom=1.00)
 
-    logo_rgb, logo_alpha, logo_cnt = preparar_emblema_pergamino(logo_img, 180)
-    escudo_rgb, escudo_alpha, escudo_cnt = preparar_emblema_pergamino(escudo_img, 180)
-    print(f"   -> Emblemas preparados: escudo_trazos={len(escudo_cnt)} | logo_trazos={len(logo_cnt)}")
+    logo_rgb, logo_alpha, logo_cnt = ev.preparar_emblema_pergamino(logo_img, 180)
+    escudo_rgb, escudo_alpha, escudo_cnt = ev.preparar_emblema_pergamino(escudo_img, 180)
+    print(f"   -> Emblemas listos: escudo_trazos={len(escudo_cnt)} | logo_trazos={len(logo_cnt)}")
 
     path_keys = os.path.join(tmp_dir, "escritura.wav")
-    pulsos = generar_sonido_escritura_epoca(path_keys, dur_total, epoca["sonido"])
+    pulsos = ev.generar_sonido_escritura_epoca(path_keys, dur_total, epoca["sonido"])
 
     ass_esc = path_ass.replace("\\", "/").replace(":", "\\:")
     inputs_ff = ["-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24", "-s", "1080x1920", "-r", str(fps), "-i", "-"]
@@ -3065,7 +1829,7 @@ def construir_reel_cronica_huerta(
     if audio_marcha:
         inputs_ff.extend(["-ss", str(marcha_start), "-i", audio_marcha])
 
-    fade_st = max(0.5, dur_total - 1.8)
+    fade_st = max(0.5, dur_total - 2.2)
     if audio_marcha:
         af = (
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
@@ -3074,7 +1838,7 @@ def construir_reel_cronica_huerta(
             f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.12[keys];"
             f"[3:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
             f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,"
-            f"afade=t=in:st=0:d=0.8,afade=t=out:st={fade_st:.2f}:d=1.8,volume=0.18[mar];"
+            f"afade=t=in:st=0:d=0.8,afade=t=out:st={fade_st:.2f}:d=2.2,volume=0.18[mar];"
             f"[voz][keys][mar]amix=inputs=3:duration=longest:dropout_transition=0,volume=2.0[aout]"
         )
     else:
@@ -3097,23 +1861,18 @@ def construir_reel_cronica_huerta(
         "-movflags", "+faststart", out_mp4
     ]
 
-    f_type = cargar_fuente(FONT_MONO, 24)
-    f_hook = cargar_fuente(FONT_SERIF_BOLD, 34)
-    f_pie = cargar_fuente(FONT_SERIF_ITALIC, 20)
+    f_type = ev.cargar_fuente(ev.FONT_MONO, 24)
+    f_hook = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 34)
+    f_pie = ev.cargar_fuente(ev.FONT_SERIF_ITALIC, 20)
 
     f_hook_end = int(4.2 * fps)
-    f_doc_start = max(f_hook_end + 120, total_frames - int(6.5 * fps))
+    # 9.5 segundos para la escena final (+3s extra sobre los 6.5s anteriores)
+    f_doc_start = max(f_hook_end + 120, total_frames - int(9.5 * fps))
     n_dib = max(1, len(dibujos_data))
     frames_por_dib = max(60, (f_doc_start - f_hook_end) // n_dib)
     frames_respiro = int(0.65 * fps)
 
-    blend_h = 1920 - y_corte_wan
-    ramp_len = min(60, max(10, blend_h // 4))
-    v_ramp = np.linspace(0.0, 1.0, ramp_len, dtype=np.float32)
-    mask_wan = np.ones((blend_h, 1080, 1), dtype=np.float32)
-    mask_wan[:ramp_len, :, 0] = v_ramp[:, None]
-
-    def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 110, y: int = 110):
+    def _componer_papiro(canvas_dst: np.ndarray, papiro_contenido: np.ndarray, x: int = 110, y: int = 105):
         h_p, w_p = papiro_contenido.shape[:2]
         sx1, sy1 = min(1080, x + 12), min(1920, y + 16)
         sx2, sy2 = min(1080, x + w_p + 18), min(1920, y + h_p + 20)
@@ -3123,7 +1882,7 @@ def construir_reel_cronica_huerta(
         canvas_dst[y:y + h_p, x:x + w_p] = np.clip(blended, 0, 255).astype(np.uint8)
 
     texto_maquina = (f"{cofradia} • {periodico} ({fecha_doc}) • " + texto_locucion).upper()
-    print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): {epoca['nombre']}...")
+    print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): {epoca['nombre']} (escena final={((total_frames - f_doc_start) / fps):.1f}s)...")
     proc = subprocess.Popen(cmd_ff, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         for f_idx in range(total_frames):
@@ -3131,18 +1890,14 @@ def construir_reel_cronica_huerta(
             t_glob = f_idx / max(1, total_frames - 1)
 
             frame_src = room_rgb.copy()
-            if wan_frames:
-                wf = wan_frames[f_idx % len(wan_frames)]
-                base_bot = frame_src[y_corte_wan:1920, :].astype(np.float32)
-                frame_src[y_corte_wan:1920, :] = np.clip(
-                    base_bot * (1.0 - mask_wan) + wf.astype(np.float32) * mask_wan, 0, 255
-                ).astype(np.uint8)
-            else:
-                animar_manos_locales_fallback(frame_src, t_sec, pulsos, manos_boxes, epoca)
+            # 1) Manos animadas mediante 21 puntos de MediaPipe (sobre la foto real 35mm)
+            ev.animar_manos_con_21_puntos(frame_src, t_sec, pulsos, anim_manos, {}, epoca)
+            # 2) Texto proyectado en perspectiva 3D sobre pantalla/cuaderno/rodillo
+            ev.animar_escritura_epoca_perspectiva(frame_src, t_sec, pulsos, texto_maquina, trabajo_box, quad_pts, screen_mask, epoca, f_idx)
+            # 3) Atmósfera realista de época (vela+humo / polvo en ventana / CRT)
+            ev.aplicar_efectos_atmosfera_epoca(frame_src, f_idx, atm_info, trabajo_box)
 
-            animar_escritura_epoca(frame_src, t_sec, pulsos, texto_maquina, trabajo_box, screen_mask, epoca, f_idx)
             escena_room_25d.img = frame_src
-
             canvas = escena_room_25d.frame(t_glob, amp_x=12.0, amp_y=6.0, zoom_extra=0.04)
             luz_var = 0.97 + 0.03 * math.sin(f_idx * 0.22)
             canvas = cv2.convertScaleAbs(canvas, alpha=luz_var, beta=0)
@@ -3197,16 +1952,18 @@ def construir_reel_cronica_huerta(
                     cur = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
                     dp.text((430, 58), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
                     dp.line([(110, 88), (750, 88)], fill="#8C7369", width=2)
-                    dp.text((430, 758), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
-                    _componer_papiro(canvas, np.array(pil_p), x=110, y=110)
+                    dp.text((430, 764), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
+                    _componer_papiro(canvas, np.array(pil_p), x=110, y=105)
 
             else:
+                # ESCENA FINAL SOLEMNE (9.5s): documento real sin deformar + Escudo y Logo pintados + hold final
                 p_loc = (f_idx - f_doc_start) / max(1, total_frames - f_doc_start - 1)
                 pap = papiro_base_rgb.copy()
 
-                doc_25 = escena_doc_25d.frame(p_loc, amp_x=16.0, amp_y=12.0, zoom_extra=0.12)
-                pap[88:518, 60:800] = doc_25
-                cv2.rectangle(pap, (60, 88), (800, 518), (110, 38, 37), 3)
+                doc_25 = escena_doc_25d.frame(p_loc, amp_x=14.0, amp_y=10.0, zoom_extra=0.08)
+                pap[88:528, 60:800] = doc_25
+                rx1, ry1, rx2, ry2 = doc_rect_local
+                cv2.rectangle(pap, (60 + rx1, 88 + ry1), (60 + rx2, 88 + ry2), (110, 38, 37), 3)
 
                 def _pintar_emblema(em_rgb, em_alpha, em_cnt, bx, by):
                     if em_rgb is None or em_alpha is None:
@@ -3214,7 +1971,7 @@ def construir_reel_cronica_huerta(
                     zona = pap[by:by + 180, bx:bx + 180].copy()
 
                     if em_cnt:
-                        p_tr = min(1.0, p_loc / 0.50)
+                        p_tr = min(1.0, p_loc / 0.38)
                         nd = max(1, int(len(em_cnt) * p_tr))
                         cv2.drawContours(zona, em_cnt[:nd], -1, (64, 28, 26), 2)
                         if p_tr < 0.96 and len(em_cnt[nd - 1]) > 0:
@@ -3223,23 +1980,23 @@ def construir_reel_cronica_huerta(
                             cv2.circle(zona, (px, py), 5, (145, 70, 62), -1)
                             cv2.circle(zona, (px, py), 3, (72, 24, 24), -1)
 
-                    inicio_fill = 0.28 if em_cnt else 0.0
+                    inicio_fill = 0.22 if em_cnt else 0.0
                     if p_loc >= inicio_fill:
-                        af_e = min(1.0, (p_loc - inicio_fill) / 0.34)
+                        af_e = min(1.0, (p_loc - inicio_fill) / 0.28)
                         mezcla = zona.astype(np.float32) * (1.0 - em_alpha * af_e) + em_rgb.astype(np.float32) * (em_alpha * af_e)
                         zona = np.clip(mezcla, 0, 255).astype(np.uint8)
 
                     pap[by:by + 180, bx:bx + 180] = zona
 
-                _pintar_emblema(escudo_rgb, escudo_alpha, escudo_cnt, 135, 550)
-                _pintar_emblema(logo_rgb, logo_alpha, logo_cnt, 545, 550)
+                _pintar_emblema(escudo_rgb, escudo_alpha, escudo_cnt, 135, 558)
+                _pintar_emblema(logo_rgb, logo_alpha, logo_cnt, 545, 558)
 
                 pil_p = Image.fromarray(pap)
                 dp = ImageDraw.Draw(pil_p)
                 dp.rectangle([(55, 26), (805, 74)], fill="#6E2625")
                 dp.text((430, 50), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
-                dp.text((430, 762), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
-                _componer_papiro(canvas, np.array(pil_p), x=110, y=110)
+                dp.text((430, 770), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
+                _componer_papiro(canvas, np.array(pil_p), x=110, y=105)
 
             proc.stdin.write(canvas.tobytes())
 
@@ -3316,19 +2073,8 @@ def procesar_trabajo(fila: int, row: list):
         escudo_bytes = descargar_drive_por_id(escudo_id_c)
         print(f"   -> Logo ID={logo_id_c or 'VACÍO'} ({len(logo_bytes)} B) | Escudo ID={escudo_id_c or 'VACÍO'} ({len(escudo_bytes)} B)")
 
-        logo_img = None
-        if logo_bytes:
-            try:
-                logo_img = bytes_a_imagen_pil(logo_bytes)
-            except Exception as e:
-                print(f"   [Aviso abriendo Logo] {e}")
-
-        escudo_img = None
-        if escudo_bytes:
-            try:
-                escudo_img = bytes_a_imagen_pil(escudo_bytes)
-            except Exception as e:
-                print(f"   [Aviso abriendo Escudo] {e}")
+        logo_img = bytes_a_imagen_pil(logo_bytes) if logo_bytes else None
+        escudo_img = bytes_a_imagen_pil(escudo_bytes) if escudo_bytes else None
 
         nombre_mp4 = f"reel_{modo.lower()}_{int(time.time())}.mp4"
         out_mp4 = os.path.join(tmp_dir, nombre_mp4)
@@ -3352,7 +2098,7 @@ def procesar_trabajo(fila: int, row: list):
                 b = descargar_drive_por_id(fid)
                 if b:
                     lamina_imgs.append(bytes_a_imagen_pil(b))
-            print("   -> Renderizando Crónica en Papiro + Estudio Fijo Cacheado + Manos 3D...")
+            print("   -> Renderizando Crónica en Papiro + Estudio 21pt MediaPipe + Documento Fiel...")
             construir_reel_cronica_huerta(
                 tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
                 cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
@@ -3382,11 +2128,59 @@ def procesar_trabajo(fila: int, row: list):
         print(f"   -> [LISTO] Reel guardado en Drive: {res_drive.get('url', '')}")
 
 
+def _obtener_folder_destino_estudios() -> str:
+    try:
+        res = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!F2:F20"
+        ).execute()
+        for r in res.get("values", []):
+            if r and (r[0] or "").strip():
+                return r[0].strip()
+    except Exception:
+        pass
+    return "HISTORIAS_IG"
+
+
+def preparar_estudios_catalogo(solo_epoca: str = ""):
+    print("-> Modo PREPARACIÓN Y REVISIÓN DE AMBIENTACIONES POR ÉPOCA")
+    torre_pil = descargar_torre_catedral_murcia()
+    folder_dest = _obtener_folder_destino_estudios()
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        for anio in ev.ANIOS_CATALOGO_EPOCAS:
+            epoca = ev.obtener_perfil_epoca(anio)
+            ep_id = epoca["id"]
+            if solo_epoca and ep_id != solo_epoca:
+                continue
+            if not solo_epoca and ep_id in ev.EPOCAS_BLINDADAS:
+                print(f"   -> [{ep_id}] BLINDADA (1980-1990 aprobada), no se toca.")
+                continue
+
+            forzar = (solo_epoca == ep_id)
+            print(f"\n   === Procesando época: {epoca['nombre']} ({ep_id}) ===")
+            construir_habitacion_realista_con_catedral(
+                torre_pil, epoca, tmp_dir, folder_id_cache=folder_dest, forzar_esta=forzar
+            )
+
+    print("\n-> Revisa la pestaña 'Estudios_Epocas' en tu Google Sheet (columna J: Ver_Imagen).")
+    print("   Si alguna no te convence, pon 'RECHAZAR' en su columna K o lanza accion='regenerar_epoca' con su Epoca_Id.")
+
+
 def main():
     print("==================================================")
-    print("  FÁBRICA DE REELS Y MIXTOS - LAS CORRELATIVAS")
+    print(f"  FÁBRICA DE REELS Y ESTUDIOS ({ACCION_REELS.upper()})")
     print("==================================================")
     asegurar_pestana_reels()
+
+    if ACCION_REELS == "preparar_estudios":
+        preparar_estudios_catalogo("")
+        return
+
+    if ACCION_REELS == "regenerar_epoca":
+        if not SOLO_EPOCA:
+            raise RuntimeError("Debes indicar 'solo_epoca' (ej: 1920_filamento_clasica) para regenerar.")
+        preparar_estudios_catalogo(SOLO_EPOCA)
+        return
 
     res = sheets_svc.spreadsheets().values().get(
         spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!A2:P"
@@ -3417,3 +2211,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
