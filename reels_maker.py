@@ -145,20 +145,30 @@ def asegurar_pestana_reels():
         cab_est = [[
             "Epoca_Id", "Nombre", "Imagen_Drive_Id", "Video_Manos_Drive_Id",
             "Ventana_JSON", "Trabajo_JSON", "Y_Corte_Wan", "Modo_Texto", "Fecha_Creacion",
-            "Ver_Imagen", "Aprobado"
+            "Ver_Imagen", "Aprobado", "Ver_Video"
         ]]
         sheets_svc.spreadsheets().values().update(
             spreadsheetId=SHEET_ID,
-            range=f"'{PESTANA_ESTUDIOS}'!A1:K1",
+            range=f"'{PESTANA_ESTUDIOS}'!A1:L1",
             valueInputOption="USER_ENTERED",
             body={"values": cab_est},
         ).execute()
+    else:
+        try:
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID,
+                range=f"'{PESTANA_ESTUDIOS}'!L1",
+                valueInputOption="USER_ENTERED",
+                body={"values": [["Ver_Video"]]},
+            ).execute()
+        except Exception:
+            pass
 
 
 def leer_estudio_epoca_sheet(epoca_id: str) -> tuple[int, dict] | tuple[None, None]:
     try:
         res = sheets_svc.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID, range=f"'{PESTANA_ESTUDIOS}'!A2:K"
+            spreadsheetId=SHEET_ID, range=f"'{PESTANA_ESTUDIOS}'!A2:L"
         ).execute()
         for idx, r in enumerate(res.get("values", [])):
             if r and (r[0] or "").strip() == epoca_id:
@@ -170,9 +180,10 @@ def leer_estudio_epoca_sheet(epoca_id: str) -> tuple[int, dict] | tuple[None, No
                     "ventana_json": r[4] if len(r) > 4 else "",
                     "trabajo_json": r[5] if len(r) > 5 else "",
                     "y_corte_wan": int(r[6]) if len(r) > 6 and str(r[6]).strip().isdigit() else 1140,
-                    "modo_texto": r[7] if len(r) > 7 else "",
+                    "modo_texto": (r[7] if len(r) > 7 else "").strip(),
                     "ver_url": r[9] if len(r) > 9 else "",
                     "aprobado": (r[10] if len(r) > 10 else "").strip().upper(),
+                    "ver_video": r[11] if len(r) > 11 else "",
                 }
     except Exception as e:
         print(f"   [Aviso leyendo {PESTANA_ESTUDIOS}] {e}")
@@ -182,28 +193,81 @@ def leer_estudio_epoca_sheet(epoca_id: str) -> tuple[int, dict] | tuple[None, No
 def guardar_estudio_epoca_sheet(fila: int | None, epoca: dict, img_id: str, vid_id: str, ventana: list, trabajo: list, y_corte: int, aprobado: str = "PENDIENTE_REVISION"):
     ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
     url_ver = f"https://drive.google.com/file/d/{img_id}/view" if img_id else ""
+    url_vid = f"https://drive.google.com/file/d/{vid_id}/view" if vid_id else ""
     valores = [[
         epoca["id"], epoca["nombre"], img_id, vid_id,
         json.dumps(ventana), json.dumps(trabajo), str(y_corte),
-        epoca["modo_texto"], ahora, url_ver, aprobado
+        epoca["modo_texto"], ahora, url_ver, aprobado, url_vid
     ]]
     try:
         if fila is not None:
             sheets_svc.spreadsheets().values().update(
                 spreadsheetId=SHEET_ID,
-                range=f"'{PESTANA_ESTUDIOS}'!A{fila}:K{fila}",
+                range=f"'{PESTANA_ESTUDIOS}'!A{fila}:L{fila}",
                 valueInputOption="USER_ENTERED",
                 body={"values": valores},
             ).execute()
         else:
             sheets_svc.spreadsheets().values().append(
                 spreadsheetId=SHEET_ID,
-                range=f"'{PESTANA_ESTUDIOS}'!A:K",
+                range=f"'{PESTANA_ESTUDIOS}'!A:L",
                 valueInputOption="USER_ENTERED",
                 body={"values": valores},
             ).execute()
     except Exception as e:
         print(f"   [Aviso guardando {PESTANA_ESTUDIOS}] {e}")
+
+
+def actualizar_video_estudio_sheet(epoca_id: str, vid_id: str):
+    if not vid_id:
+        return
+    fila, _ = leer_estudio_epoca_sheet(epoca_id)
+    if fila is None:
+        return
+    url_vid = f"https://drive.google.com/file/d/{vid_id}/view"
+    try:
+        sheets_svc.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID,
+            range=f"'{PESTANA_ESTUDIOS}'!D{fila}",
+            valueInputOption="USER_ENTERED",
+            body={"values": [[vid_id]]},
+        ).execute()
+        sheets_svc.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID,
+            range=f"'{PESTANA_ESTUDIOS}'!L{fila}",
+            valueInputOption="USER_ENTERED",
+            body={"values": [[url_vid]]},
+        ).execute()
+    except Exception as e:
+        print(f"   [Aviso actualizando vídeo en {PESTANA_ESTUDIOS}] {e}")
+
+
+def intercambiar_estudios_en_sheet(id_a: str, id_b: str):
+    fa, ca = leer_estudio_epoca_sheet(id_a)
+    fb, cb = leer_estudio_epoca_sheet(id_b)
+    if not ca or not cb:
+        raise RuntimeError(f"No se encontraron ambas épocas en '{PESTANA_ESTUDIOS}': {id_a}, {id_b}")
+
+    def _escribir_par(fila, c_src):
+        sheets_svc.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID,
+            range=f"'{PESTANA_ESTUDIOS}'!C{fila}:H{fila}",
+            valueInputOption="USER_ENTERED",
+            body={"values": [[
+                c_src["imagen_id"], c_src["video_id"], c_src["ventana_json"],
+                c_src["trabajo_json"], str(c_src["y_corte_wan"]), c_src["modo_texto"]
+            ]]},
+        ).execute()
+        sheets_svc.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID,
+            range=f"'{PESTANA_ESTUDIOS}'!J{fila}:L{fila}",
+            valueInputOption="USER_ENTERED",
+            body={"values": [[c_src["ver_url"], c_src["aprobado"], c_src["ver_video"]]]},
+        ).execute()
+
+    _escribir_par(fa, cb)
+    _escribir_par(fb, ca)
+    print(f"   -> Intercambio completado en '{PESTANA_ESTUDIOS}': {id_a} <-> {id_b}")
 
 
 def actualizar_fila_reel(fila: int, estado: str, reel_id: str = "", reel_url: str = ""):
@@ -1503,21 +1567,34 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
         if img_bytes:
             try:
                 room_u8 = np.array(bytes_a_imagen_pil(img_bytes).convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
-                trabajo = json.loads(cache["trabajo_json"]) if cache.get("trabajo_json") else list(epoca["default_zona"])
+                epoca_eff = dict(epoca)
+                if cache.get("modo_texto") in ("cuaderno", "rodillo", "pantalla_crt", "pantalla_lcd"):
+                    epoca_eff["modo_texto"] = cache["modo_texto"]
+                    if cache["modo_texto"] == "cuaderno":
+                        epoca_eff["sonido"] = "pluma"
+                    elif cache["modo_texto"] == "rodillo" and epoca_eff["sonido"] == "pluma":
+                        epoca_eff["sonido"] = "maquina_antigua"
+
+                trabajo = json.loads(cache["trabajo_json"]) if cache.get("trabajo_json") else list(epoca_eff["default_zona"])
                 ty1, tx1, ty2, tx2 = trabajo
-                quad_pts = ev.detectar_quad_superficie(room_u8, (tx1, ty1, tx2, ty2), epoca["modo_texto"])
+                tx1 = max(40, min(int(tx1), 880))
+                tx2 = min(1040, max(int(tx2), tx1 + 140))
+                ty1 = max(600, min(int(ty1), 1500))
+                ty2 = min(1680, max(int(ty2), ty1 + 70))
+
+                quad_pts = ev.detectar_quad_superficie(room_u8, (tx1, ty1, tx2, ty2), epoca_eff["modo_texto"])
                 screen_mask = None
                 if quad_pts is not None:
                     m_u8 = np.zeros((1920, 1080), dtype=np.uint8)
                     cv2.fillPoly(m_u8, [quad_pts.astype(np.int32)], 255)
                     screen_mask = cv2.GaussianBlur(m_u8, (5, 5), 0).astype(np.float32) / 255.0
 
-                _, pts_manos, _ = ev.detectar_y_validar_manos_21pts(room_u8, epoca["modo_texto"])
+                _, pts_manos, _ = ev.detectar_y_validar_manos_21pts(room_u8, epoca_eff["modo_texto"])
                 anim_manos = ev.preparar_animador_manos_21pts(room_u8, pts_manos)
                 depth = ev.estimar_profundidad_25d(room_u8)
-                atm_info = ev.preparar_atmosfera_epoca(room_u8, epoca)
-                print(f"   -> Estudio FIJO cacheado [{epoca['nombre']}] | MediaPipe 21pt manos={len(anim_manos)}")
-                return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, quad_pts, anim_manos, atm_info
+                atm_info = ev.preparar_atmosfera_epoca(room_u8, epoca_eff)
+                print(f"   -> Estudio FIJO cacheado [{epoca_eff['nombre']}] ({epoca_eff['modo_texto']}) | MediaPipe 21pt manos={len(anim_manos)}")
+                return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, quad_pts, anim_manos, atm_info, epoca_eff
             except Exception as e_c:
                 print(f"   [Aviso cargando caché de época {epoca['id']}] {e_c}")
 
@@ -1619,12 +1696,99 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
             img_id_saved = up_img.get("id", "")
             if img_id_saved:
                 estado_ap = "SI" if verificado_ok else "REVISAR_MANOS"
-                guardar_estudio_epoca_sheet(fila_cache, epoca, img_id_saved, "", [wy1, wx1, wy2, wx2], [ty1, tx1, ty2, tx2], 1140, aprobado=estado_ap)
+                vid_prev = (cache.get("video_id", "") if cache else "")
+                guardar_estudio_epoca_sheet(fila_cache, epoca, img_id_saved, vid_prev, [wy1, wx1, wy2, wx2], [ty1, tx1, ty2, tx2], 1140, aprobado=estado_ap)
                 print(f"   -> Estudio [{epoca['id']}] guardado en Drive: https://drive.google.com/file/d/{img_id_saved}/view")
         except Exception as e_save:
             print(f"   [Aviso guardando caché de época] {e_save}")
 
-    return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, quad_pts, anim_manos, atm_info
+    return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, quad_pts, anim_manos, atm_info, dict(epoca)
+
+
+def generar_preview_estudio_mp4(
+    tmp_dir: str,
+    epoca: dict,
+    room_rgb: np.ndarray,
+    room_depth: np.ndarray,
+    trabajo_box: tuple[int, int, int, int],
+    screen_mask: np.ndarray | None,
+    quad_pts: np.ndarray | None,
+    anim_manos: list,
+    atm_info: dict,
+    folder_id_cache: str,
+) -> str:
+    """Renderiza un clip MP4 de 5s con manos MediaPipe 21pt, texto en perspectiva y atmósfera real para revisión visual."""
+    if not DRIVE_UPLOAD_URL:
+        return ""
+
+    dur = 5.0
+    fps = 30
+    total_frames = int(round(dur * fps))
+    path_keys = os.path.join(tmp_dir, f"prev_keys_{epoca['id']}.wav")
+    pulsos = ev.generar_sonido_escritura_epoca(path_keys, dur, epoca["sonido"])
+    out_mp4 = os.path.join(tmp_dir, f"preview_{epoca['id']}.mp4")
+
+    cmd_ff = [
+        "ffmpeg", "-y",
+        "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24", "-s", "1080x1920", "-r", str(fps), "-i", "-",
+        "-i", path_keys,
+        "-filter_complex", f"[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=0:{dur:.2f},volume=0.85[aout]",
+        "-map", "0:v", "-map", "[aout]",
+        "-t", f"{dur:.2f}", "-r", str(fps),
+        "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+        "-crf", "26", "-maxrate", "700k", "-bufsize", "1400k",
+        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "64k",
+        "-movflags", "+faststart", out_mp4
+    ]
+
+    escena_25d = ev.Escena25D(room_rgb, room_depth, 1080, 1920, base_zoom=1.03)
+    texto_demo = (
+        f"ARCHIVO HISTÓRICO DE MURCIA • {epoca['nombre'].upper()} • "
+        "SEMANA SANTA DE MURCIA • LOS ESTANTES Y CABOS DE ANDAS EN LA CRÓNICA ANTIGUA..."
+    )
+    f_badge = ev.cargar_fuente(ev.FONT_MONO, 20)
+
+    print(f"   -> Generando preview animado 5s [{epoca['id']}] (manos={len(anim_manos)})...")
+    proc = subprocess.Popen(cmd_ff, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        for f_idx in range(total_frames):
+            t_sec = f_idx / fps
+            t_glob = f_idx / max(1, total_frames - 1)
+            frame_src = room_rgb.copy()
+            ev.animar_manos_con_21_puntos(frame_src, t_sec, pulsos, anim_manos, {}, epoca)
+            ev.animar_escritura_epoca_perspectiva(frame_src, t_sec, pulsos, texto_demo, trabajo_box, quad_pts, screen_mask, epoca, f_idx)
+            ev.aplicar_efectos_atmosfera_epoca(frame_src, f_idx, atm_info, trabajo_box)
+
+            escena_25d.img = frame_src
+            canvas = escena_25d.frame(t_glob, amp_x=11.0, amp_y=6.0, zoom_extra=0.04)
+
+            pil_b = Image.fromarray(canvas)
+            db = ImageDraw.Draw(pil_b)
+            db.rectangle([(26, 28), (620, 74)], fill="#1B1412", outline="#E5D8BF", width=2)
+            db.text((40, 51), f"PREVIEW • {epoca['id']} • manos={len(anim_manos)}", fill="#F4EFE6", font=f_badge, anchor="lm")
+            proc.stdin.write(np.array(pil_b).tobytes())
+
+        proc.stdin.close()
+        stderr_out = proc.stderr.read().decode("utf-8", errors="ignore")
+        ret = proc.wait()
+        if ret != 0:
+            print(f"   [Aviso preview FFmpeg {epoca['id']}] {stderr_out[-250:]}")
+            return ""
+    finally:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+
+    try:
+        with open(out_mp4, "rb") as fv:
+            up_vid = subir_video_a_drive(fv.read(), folder_id_cache, f"preview_estudio_{epoca['id']}.mp4")
+        vid_id = up_vid.get("id", "")
+        if vid_id:
+            actualizar_video_estudio_sheet(epoca["id"], vid_id)
+            print(f"   -> Vídeo preview [{epoca['id']}] listo: https://drive.google.com/file/d/{vid_id}/view")
+        return vid_id
+    except Exception as e_up:
+        print(f"   [Aviso subiendo preview {epoca['id']}] {e_up}")
+        return ""
 
 
 def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, texto_locucion: str, laminas: list) -> dict:
@@ -1750,7 +1914,6 @@ def construir_reel_cronica_huerta(
     out_mp4: str,
     folder_id: str = "",
 ):
-    # +3 segundos adicionales en la escena final (9.5s de escena final, hold solemne al terminar la voz)
     dur_total = min(54.0, max(dur_audio + 4.5, 38.0))
     fps = 30
     total_frames = int(round(dur_total * fps))
@@ -1763,7 +1926,7 @@ def construir_reel_cronica_huerta(
     refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
     sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto)
 
-    room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info = construir_habitacion_realista_con_catedral(
+    room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, epoca = construir_habitacion_realista_con_catedral(
         torre_pil, epoca, tmp_dir, folder_id_cache=folder_id
     )
     escena_room_25d = ev.Escena25D(room_rgb, room_depth, 1080, 1920, base_zoom=1.03)
@@ -1809,7 +1972,6 @@ def construir_reel_cronica_huerta(
         escena_d_25d = ev.Escena25D(rgb_d, depth_d, 600, 600, base_zoom=1.00)
         dibujos_data.append((tit_b, rgb_d, cnt_d, escena_d_25d))
 
-    # Documento real ajustado PROPORCIONALMENTE (sin deformar jamás el archivo original)
     doc_src = orig_img if orig_img is not None else (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (740, 440), "#EDE1C8"))
     doc_np, doc_rect_local = encajar_documento_proporcional_en_papiro(doc_src, 740, 440)
     escena_doc_25d = ev.Escena25D(doc_np, ev.estimar_profundidad_25d(doc_np), 740, 440, base_zoom=1.00)
@@ -1864,7 +2026,6 @@ def construir_reel_cronica_huerta(
     f_pie = ev.cargar_fuente(ev.FONT_SERIF_ITALIC, 20)
 
     f_hook_end = int(4.2 * fps)
-    # 9.5 segundos para la escena final (+3s extra sobre los 6.5s anteriores)
     f_doc_start = max(f_hook_end + 120, total_frames - int(9.5 * fps))
     n_dib = max(1, len(dibujos_data))
     frames_por_dib = max(60, (f_doc_start - f_hook_end) // n_dib)
@@ -1951,7 +2112,6 @@ def construir_reel_cronica_huerta(
                     _componer_papiro(canvas, np.array(pil_p), x=110, y=105)
 
             else:
-                # ESCENA FINAL SOLEMNE (9.5s): documento real sin deformar + Escudo y Logo pintados + hold final
                 p_loc = (f_idx - f_doc_start) / max(1, total_frames - f_doc_start - 1)
                 pap = papiro_base_rgb.copy()
 
@@ -2137,27 +2297,44 @@ def _obtener_folder_destino_estudios() -> str:
 
 
 def preparar_estudios_catalogo(solo_epoca: str = ""):
-    print("-> Modo PREPARACIÓN Y REVISIÓN DE AMBIENTACIONES POR ÉPOCA")
+    print("-> Modo PREPARACIÓN Y REVISIÓN DE AMBIENTACIONES Y ANIMACIÓN POR ÉPOCA")
     torre_pil = descargar_torre_catedral_murcia()
     folder_dest = _obtener_folder_destino_estudios()
+
+    filtro_epocas = None
+    if solo_epoca.startswith("swap:"):
+        pares = [x.strip() for x in solo_epoca.split(":", 1)[1].split(",") if x.strip()]
+        if len(pares) != 2:
+            raise RuntimeError("Formato inválido para swap. Usa: swap:1865_gas_pluma,1895_edison_maquina_antigua")
+        intercambiar_estudios_en_sheet(pares[0], pares[1])
+        filtro_epocas = set(pares)
+    elif solo_epoca:
+        filtro_epocas = {solo_epoca}
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         for anio in ev.ANIOS_CATALOGO_EPOCAS:
             epoca = ev.obtener_perfil_epoca(anio)
             ep_id = epoca["id"]
-            if solo_epoca and ep_id != solo_epoca:
-                continue
-            if not solo_epoca and ep_id in ev.EPOCAS_BLINDADAS:
-                print(f"   -> [{ep_id}] BLINDADA (1980-1990 aprobada), no se toca.")
+            if filtro_epocas is not None and ep_id not in filtro_epocas:
                 continue
 
-            forzar = (solo_epoca == ep_id)
-            print(f"\n   === Procesando época: {epoca['nombre']} ({ep_id}) ===")
-            construir_habitacion_realista_con_catedral(
+            if not solo_epoca and ep_id in ev.EPOCAS_BLINDADAS:
+                print(f"\n   === [{ep_id}] BLINDADA (imagen fija intacta) -> generando preview animado ===")
+                forzar = False
+            else:
+                forzar = (solo_epoca == ep_id)
+                print(f"\n   === Procesando época: {epoca['nombre']} ({ep_id}) ===")
+
+            room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, epoca_eff = construir_habitacion_realista_con_catedral(
                 torre_pil, epoca, tmp_dir, folder_id_cache=folder_dest, forzar_esta=forzar
             )
+            generar_preview_estudio_mp4(
+                tmp_dir, epoca_eff, room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, folder_dest
+            )
 
-    print("\n-> Revisa la pestaña 'Estudios_Epocas' en tu Google Sheet (columna J: Ver_Imagen).")
+    print("\n-> Revisa la pestaña 'Estudios_Epocas' en tu Google Sheet:")
+    print("   - Columna J (Ver_Imagen): foto fija")
+    print("   - Columna L (Ver_Video): clip animado de 5s con manos 21pt y elementos")
     print("   Si alguna no te convence, pon 'RECHAZAR' en su columna K o lanza accion='regenerar_epoca' con su Epoca_Id.")
 
 
@@ -2173,7 +2350,7 @@ def main():
 
     if ACCION_REELS == "regenerar_epoca":
         if not SOLO_EPOCA:
-            raise RuntimeError("Debes indicar 'solo_epoca' (ej: 1920_filamento_clasica) para regenerar.")
+            raise RuntimeError("Debes indicar 'solo_epoca' (ej: 1920_filamento_clasica o swap:1865_gas_pluma,1895_edison_maquina_antigua).")
         preparar_estudios_catalogo(SOLO_EPOCA)
         return
 
