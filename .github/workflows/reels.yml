@@ -1,63 +1,69 @@
-name: Fábrica de Reels Instagram
+name: Fábrica de Reels y Estudios
 
 on:
   workflow_dispatch:
     inputs:
       accion:
-        description: 'Acción a ejecutar'
+        description: "Acción a ejecutar"
         required: true
-        default: 'generar_reels'
+        default: "generar_reels"
         type: choice
         options:
           - generar_reels
           - preparar_estudios
           - regenerar_epoca
       solo_epoca:
-        description: 'ID de época (solo si accion = regenerar_epoca, ej: 1920_filamento_clasica)'
+        description: "Epoca_Id para regenerar (ej: 1920_filamento_clasica) o swap:idA,idB"
         required: false
-        default: ''
+        default: ""
         type: string
 
 jobs:
-  crear-reels:
+  fabricar-reels:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
 
     steps:
-      - name: Descargar código del repositorio
+      - name: Clonar repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Python
+      - name: Configurar Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
+          cache: "pip"
 
-      - name: Instalar FFmpeg y fuentes (con timeout seguro)
-        timeout-minutes: 3
+      - name: Instalar dependencias del sistema (MediaPipe EGL, FFmpeg y fuentes)
         run: |
-          if ! command -v ffmpeg >/dev/null 2>&1 || [ ! -f /usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf ]; then
-            sudo DEBIAN_FRONTEND=noninteractive timeout 60 apt-get -o Acquire::http::Timeout=15 -o Acquire::Retries=2 update -qq || true
-            sudo DEBIAN_FRONTEND=noninteractive timeout 90 apt-get -o Acquire::http::Timeout=15 -o Acquire::Retries=2 install -y -qq --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core || true
-          fi
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libegl1 libgles2 libgl1 libglib2.0-0 fonts-liberation fonts-dejavu-core
 
       - name: Instalar dependencias Python
-        timeout-minutes: 4
         run: |
-          pip install --prefer-binary -q "google-genai>=2.25.0" pillow edge-tts pypdfium2 faster-whisper opencv-python-headless numpy onnxruntime mediapipe requests curl_cffi google-auth google-api-python-client ddgs
-      - name: Instalar librerías gráficas headless para MediaPipe y FFmpeg
-       run: |
-           sudo apt-get update
-           sudo apt-get install -y ffmpeg libegl1 libgles2 libgl1 libglib2.0-0
+          python -m pip install --upgrade pip
+          pip install \
+            opencv-python-headless \
+            numpy \
+            pillow \
+            requests \
+            curl_cffi \
+            edge-tts \
+            pypdfium2 \
+            google-genai \
+            google-auth \
+            google-api-python-client \
+            faster-whisper \
+            onnxruntime \
+            mediapipe \
+            ddgs
 
-
-      - name: Ejecutar Fábrica de Reels / Estudios
+      - name: Ejecutar Fábrica de Reels y Estudios
         env:
           SHEET_ID: ${{ secrets.SHEET_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
