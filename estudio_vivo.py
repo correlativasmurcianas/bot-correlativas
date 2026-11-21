@@ -468,7 +468,6 @@ def detectar_y_validar_manos_21pts(room_u8: np.ndarray, modo_texto: str) -> tupl
         pts_manos = _detectar_mp_en_recorte(lm_obj, crop, 0, y_ini)
         req_hands = 1 if modo_texto == "cuaderno" else 2
 
-        # Escaneo complementario izquierda / derecha con realce suave si alguna mano quedó oculta en sombra
         if len(pts_manos) < req_hands:
             mitad_l = crop[:, :620]
             mitad_r = crop[:, 460:]
@@ -489,7 +488,7 @@ def detectar_y_validar_manos_21pts(room_u8: np.ndarray, modo_texto: str) -> tupl
     if len(pts_manos) < req_hands:
         return False, pts_manos, f"Solo detectadas {len(pts_manos)}/{req_hands} manos válidas"
 
-   for idx_h, arr in enumerate(pts_manos):
+    for idx_h, arr in enumerate(pts_manos):
         wrist_y = float(arr[0, 1])
         mcp9_y = float(arr[9, 1])
         tip8_y = float(arr[8, 1])
@@ -505,6 +504,7 @@ def detectar_y_validar_manos_21pts(room_u8: np.ndarray, modo_texto: str) -> tupl
             return False, pts_manos, f"Mano {idx_h + 1} invertida/al revés (wrist_y={wrist_y:.0f} <= mcp_y={mcp9_y:.0f})"
         if tip8_y >= wrist_y - 18.0:
             return False, pts_manos, f"Dedos de mano {idx_h + 1} apuntando hacia la cámara"
+
     pts_manos.sort(key=lambda a: float(a[0, 0]))
     print(f"   -> MediaPipe 21pt OK: {len(pts_manos)} mano(s) en postura natural hacia el escritorio.")
     return True, pts_manos, "ok"
@@ -543,7 +543,6 @@ def preparar_animador_manos_21pts(room_u8: np.ndarray, pts_manos: list) -> list:
             tx, ty = float(arr[j_tip, 0]), float(arr[j_tip, 1])
             cx_f, cy_f = (px * 0.35 + tx * 0.65), (py * 0.35 + ty * 0.65)
             r_sig = max(14.0, hand_scale * 0.22)
-            # Gradiente desde nudillo (0) a punta (1.15) para flexión real del dedo
             dist_knuckle = np.clip((my - gy) / max(18.0, my - ty + 8.0), 0.15, 1.25)
             w_f = np.exp(-(((gx - cx_f) ** 2 + (gy - cy_f) ** 2) / (2.0 * r_sig * r_sig))) * anchor * dist_knuckle
             finger_weights.append(np.clip(w_f, 0.0, 1.25).astype(np.float32))
@@ -619,7 +618,6 @@ def animar_manos_con_21_puntos(frame_src: np.ndarray, t_sec: float, pulsos: list
         map_y = gy - dy_tot
         remapped = cv2.remap(roi, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
-        # Sombra sutil bajo la yema del dedo que pulsa la tecla para mayor realismo 3D
         if epoca["modo_texto"] != "cuaderno" and golpe > 0.25:
             es_mano_activa = (len(anim_manos) == 1) or ((ultimo_key % 2 == 0) == (h_idx == 0))
             if es_mano_activa and h_data.get("finger_tips"):
@@ -815,7 +813,6 @@ def animar_escritura_epoca_perspectiva(
             txt_l = lin + (cur if idx_l == len(lineas) - 1 else "")
             dc.text((x1 + 14, py_top + 12 + idx_l * 23), txt_l, fill="#241915", font=f_mini)
         arr_p = np.array(pil_c)
-        # Sombra cilíndrica realista donde la hoja entra en el rodillo de la máquina
         sh_y1 = max(py_top, py_bot - 22)
         if py_bot > sh_y1:
             grad_r = np.linspace(1.0, 0.72, py_bot - sh_y1, dtype=np.float32)[:, None, None]
