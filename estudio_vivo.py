@@ -511,10 +511,6 @@ def detectar_y_validar_manos_21pts(room_u8: np.ndarray, modo_texto: str) -> tupl
 
 
 def preparar_animador_manos_21pts(room_u8: np.ndarray, pts_manos: list) -> list:
-    """
-    Precalcula máscaras articulares dedo a dedo alrededor de los 21 puntos de MediaPipe
-    para animar tecleo/escritura fotorrealista con anclaje real en muñeca y nudillos.
-    """
     H, W = room_u8.shape[:2]
     canales = []
     dedos_idx = [(5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20)]
@@ -593,13 +589,13 @@ def animar_manos_con_21_puntos(frame_src: np.ndarray, t_sec: float, pulsos: list
 
         if epoca["modo_texto"] == "cuaderno":
             if h_data["es_der"] or len(anim_manos) == 1:
-                sweep_x = (carro_norm - 0.5) * 28.0
-                vx = sweep_x + 11.0 * math.sin(t_sec * 5.2) + 4.5 * math.sin(t_sec * 14.0)
-                vy = 6.5 * math.cos(t_sec * 3.8) - 4.0 * golpe
-                dx_tot += vx * (0.62 * h_data["palm_weight"] + 0.65 * h_data["finger_weights"][0])
-                dy_tot += vy * (0.62 * h_data["palm_weight"] + 0.65 * h_data["finger_weights"][0])
+                sweep_x = (carro_norm - 0.5) * 34.0
+                vx = sweep_x + 12.0 * math.sin(t_sec * 4.2)
+                vy = 7.0 * math.cos(t_sec * 2.8) - 3.5 * golpe
+                dx_tot += vx * (0.65 * h_data["palm_weight"] + 0.65 * h_data["finger_weights"][0])
+                dy_tot += vy * (0.65 * h_data["palm_weight"] + 0.65 * h_data["finger_weights"][0])
             else:
-                dy_tot += (3.0 * math.sin(t_sec * 1.7)) * h_data["palm_weight"]
+                dy_tot += (2.5 * math.sin(t_sec * 1.5)) * h_data["palm_weight"]
         else:
             es_mano_activa = (len(anim_manos) == 1) or ((ultimo_key % 2 == 0) == (h_idx == 0))
             dedo_activo = (ultimo_key // 2) % len(h_data["finger_weights"])
@@ -633,7 +629,6 @@ def animar_manos_con_21_puntos(frame_src: np.ndarray, t_sec: float, pulsos: list
 # DETECCIÓN DE CUADRILÁTERO EN PERSPECTIVA + ATMÓSFERA REAL
 # ========================================================
 def detectar_quad_superficie(room_u8: np.ndarray, trabajo_box: tuple[int, int, int, int], modo_texto: str) -> np.ndarray | None:
-    """Detecta las 4 esquinas reales [TL, TR, BR, BL] del monitor o cuaderno dentro de trabajo_box."""
     if modo_texto not in ("pantalla_crt", "pantalla_lcd", "cuaderno"):
         return None
     tx1, ty1, tx2, ty2 = trabajo_box
@@ -681,7 +676,6 @@ def detectar_quad_superficie(room_u8: np.ndarray, trabajo_box: tuple[int, int, i
 
 
 def preparar_atmosfera_epoca(room_u8: np.ndarray, epoca: dict) -> dict:
-    """Prepara foco de vela/lámpara, humo o motas de polvo según la época."""
     atm = epoca.get("atmosfera", "polvo")
     info = {"tipo": atm, "flame_pt": (195, 340), "motes": []}
 
@@ -904,8 +898,8 @@ def crear_mascara_papiro_envejecido(w: int = 860, h: int = 810) -> tuple[np.ndar
     rng = np.random.default_rng(1840)
     base = np.full((h, w, 3), (237.0, 225.0, 200.0), dtype=np.float32)
 
-    noise = rng.normal(0.0, 4.2, (h // 4, w // 4, 1)).astype(np.float32)
-    noise_up = cv2.resize(noise, (w, h), interpolation=cv2.INTER_LINEAR)
+    noise = rng.normal(0.0, 4.2, (h // 4, w // 4)).astype(np.float32)
+    noise_up = cv2.resize(noise, (w, h), interpolation=cv2.INTER_LINEAR)[:, :, None]
     ys = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
     xs = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
     vig = np.clip((xs * xs * 0.55 + ys * ys * 0.55), 0.0, 1.0)[:, :, None]
