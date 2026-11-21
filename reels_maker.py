@@ -1345,49 +1345,102 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
     return refs
 
 
-def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 860, height: int = 860, guidance: float = 4.5) -> Image.Image | None:
+def _llamar_cloudflare_flux_edit(cf_mod: str, png_bytes: bytes, prompt_en: str, width: int, height: int, seed_val: int, guidance: float) -> Image.Image | None:
+    if not (CF_ACCOUNT_ID and CF_API_TOKEN):
+        return None
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{cf_mod}"
+    for ow, oh in ((width, height), (512, 896)):
+        try:
+            r = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
+                files={"input_image_0": ("ref.png", png_bytes, "image/png")},
+                data={"prompt": prompt_en[:1200], "width": str(ow), "height": str(oh), "seed": str(seed_val), "guidance": str(guidance)},
+                timeout=65,
+            )
+            if r.status_code == 200:
+                ct = (r.headers.get("content-type") or "").lower()
+                if "image" in ct and len(r.content) > 5000:
+                    return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                b64 = ((r.json().get("result") or {}).get("image") or "").strip()
+                if b64:
+                    return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+            print(f"   [CF {cf_mod} {ow}x{oh} HTTP {r.status_code}] {r.text[:180]}")
+        except Exception as e:
+            print(f"   [CF {cf_mod} ERR] {e}")
+    return None
+
+
+def _llamar_pollinations_edit(p_mod: str, ref_url: str, prompt_en: str, width: int, height: int, seed_val: int) -> Image.Image | None:
+    if not (POLLINATIONS_API_KEY and ref_url):
+        return None
+    try:
+        q_p = urllib.parse.quote(prompt_en[:650])
+        q_img = urllib.parse.quote(ref_url, safe="")
+        url = f"https://gen.pollinations.ai/image/{q_p}?model={p_mod}&width={width}&height={height}&seed={seed_val}&nologo=true&image={q_img}"
+        r = requests.get(url, headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}, timeout=65)
+        if r.status_code == 200 and len(r.content) > 5000 and "image" in (r.headers.get("content-type") or "").lower():
+            return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+        print(f"   [Pollinations {p_mod} HTTP {r.status_code}] {r.text[:160]}")
+    except Exception as e:
+        print(f"   [Pollinations {p_mod} ERR] {e}")
+    return None
+
+
+def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 860, height: int = 860, guidance: float = 4.5, motor_pref: str = "auto") -> Image.Image | None:
     ref_pil = ref_item.get("pil")
     ref_url = ref_item.get("url", "")
-    if CF_ACCOUNT_ID and CF_API_TOKEN and ref_pil is not None:
-        buf = io.BytesIO()
-        ref_pil.convert("RGB").resize((width, height), Image.Resampling.LANCZOS).save(buf, format="PNG")
-        png_bytes = buf.getvalue()
-        seed_val = random.randint(1, 2_147_483_647)
-        for cf_mod in ("@cf/black-forest-labs/flux-2-klein-9b", "@cf/black-forest-labs/flux-2-klein-4b"):
-            try:
-                url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{cf_mod}"
-                r = requests.post(
-                    url,
-                    headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
-                    files={"input_image_0": ("ref.png", png_bytes, "image/png")},
-                    data={"prompt": prompt_en[:1200], "width": str(width), "height": str(height), "seed": str(seed_val), "guidance": str(guidance)},
-                    timeout=55,
-                )
-                if r.status_code == 200:
-                    b64 = ((r.json().get("result") or {}).get("image") or "").strip()
-                    if b64:
-                        return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-            except Exception as e:
-                print(f"   [CF img2img ERR] {e}")
+    seed_val = random.randint(1, 2_147_483_647)
 
-    if POLLINATIONS_API_KEY and ref_url:
-        for p_mod in ("flux-2-klein-4b", "flux"):
-            try:
-                q_p = urllib.parse.quote(prompt_en[:550])
-                q_img = urllib.parse.quote(ref_url, safe="")
-                url = f"https://gen.pollinations.ai/image/{q_p}?model={p_mod}&width={width}&height={height}&nologo=true&image={q_img}"
-                r = requests.get(url, headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}, timeout=55)
-                if r.status_code == 200 and len(r.content) > 5000 and "image" in (r.headers.get("content-type") or "").lower():
-                    return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-            except Exception:
-                pass
+    png_bytes = b""
+    if ref_pil is not None:
+        # Cloudflare flux-2-klein exige estrictamente que TODA imagen de entrada sea < 512x512
+        rw, rh = ref_pil.size
+        scale = min(480.0 / max(1, rw), 480.0 / max(1, rh))
+        in_w = max(64, int(round(rw * scale)))
+        in_h = max(64, int(round(rh * scale)))
+        buf = io.BytesIO()
+        ref_pil.convert("RGB").resize((in_w, in_h), Image.Resampling.LANCZOS).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+    orden = (
+        ["pollinations_kontext", "cf_4b", "pollinations_klein", "cf_9b", "pollinations_seedream"]
+        if motor_pref == "pollinations"
+        else (
+            ["cf_9b", "cf_4b", "pollinations_kontext", "pollinations_klein"]
+            if motor_pref == "cf_9b"
+            else ["cf_4b", "pollinations_kontext", "pollinations_klein", "cf_9b", "pollinations_seedream"]
+        )
+    )
+
+    for motor in orden:
+        if motor == "cf_4b" and png_bytes:
+            res = _llamar_cloudflare_flux_edit("@cf/black-forest-labs/flux-2-klein-4b", png_bytes, prompt_en, width, height, seed_val, guidance)
+            if res is not None:
+                return res
+        elif motor == "cf_9b" and png_bytes:
+            res = _llamar_cloudflare_flux_edit("@cf/black-forest-labs/flux-2-klein-9b", png_bytes, prompt_en, width, height, seed_val, guidance)
+            if res is not None:
+                return res
+        elif motor == "pollinations_kontext":
+            res = _llamar_pollinations_edit("kontext", ref_url, prompt_en, width, height, seed_val)
+            if res is not None:
+                return res
+        elif motor == "pollinations_klein":
+            res = _llamar_pollinations_edit("flux-2-klein-4b", ref_url, prompt_en, width, height, seed_val)
+            if res is not None:
+                return res
+        elif motor == "pollinations_seedream":
+            res = _llamar_pollinations_edit("seedream", ref_url, prompt_en, width, height, seed_val)
+            if res is not None:
+                return res
     return None
 
 
 def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860, seed: int | None = None) -> Image.Image | None:
     seed_val = seed if seed is not None else random.randint(1, 2_147_483_647)
     if CF_ACCOUNT_ID and CF_API_TOKEN:
-        for cf_mod in ("@cf/black-forest-labs/flux-2-klein-9b", "@cf/black-forest-labs/flux-2-klein-4b"):
+        for cf_mod in ("@cf/black-forest-labs/flux-2-klein-4b", "@cf/black-forest-labs/flux-2-klein-9b"):
             try:
                 url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{cf_mod}"
                 r = requests.post(
@@ -1400,6 +1453,8 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
                     b64 = ((r.json().get("result") or {}).get("image") or "").strip()
                     if b64:
                         return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                else:
+                    print(f"   [CF {cf_mod} HTTP {r.status_code}] {r.text[:160]}")
             except Exception as e:
                 print(f"   [CF {cf_mod} ERR] {e}")
 
@@ -1463,7 +1518,7 @@ def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> tuple[bo
         f"RECHAZA (ok: false) si:\n"
         f"1) No se ve claramente {req_txt}.\n"
         f"2) Las manos están AL REVÉS (palmas mirando a la cámara o dedos entrando desde arriba/lados), cortadas en bordes laterales, deformes o tienen dedos de más.\n"
-        f"3) No hay manos visibles o la mano tapa la pantalla o el centro del cuaderno.\n"
+        f"3) No hay manos o antebrazos visibles entrando desde abajo, o la mano tapa la pantalla o el centro del cuaderno.\n"
         f"Responde SOLO JSON: {{\"ok\": true/false, \"motivo\": \"breve\"}}"
     )
     for k in GEMINI_KEYS[:1]:
@@ -1514,9 +1569,9 @@ def _prompt_manos_por_epoca(epoca: dict) -> str:
         )
     if ep_id == "1960_flexo_electrica":
         return (
-            "Completely remove the upside-down backwards disembodied hands currently on the typewriter keyboard in image 0. "
+            "Completely remove the upside-down backwards hands currently on the typewriter keyboard in image 0. "
             "Keep the exact room, metal articulated desk lamp, open window, cathedral tower, paper roller, and 1970s electric typewriter body from image 0 unchanged. "
-            f"Replace the removed hands with {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in 1970s tailored jacket sleeves and dress shirt cuffs, "
+            f"Replace them with {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in 1970s tailored jacket sleeves and dress shirt cuffs, "
             "both hands typing naturally on the clean keyboard keys. Photorealistic 35mm lighting, no text."
         )
     if ep_id == "1997_pc_nuevo":
@@ -1538,7 +1593,13 @@ def _prompt_manos_por_epoca(epoca: dict) -> str:
     )
 
 
-def agregar_manos_pov_preservando_entorno(room_orig_pil: Image.Image, epoca: dict, trabajo_box: tuple[int, int, int, int]) -> tuple[Image.Image | None, list]:
+def agregar_manos_pov_preservando_entorno(
+    room_orig_pil: Image.Image,
+    epoca: dict,
+    trabajo_box: tuple[int, int, int, int],
+    ref_url: str = "",
+    folder_id_cache: str = "",
+) -> tuple[Image.Image | None, list]:
     """
     Añade o corrige manos POV en 1ª persona sobre una habitación YA APROBADA preservando al 100%
     píxel a píxel todo el entorno superior (lámpara, ventana, catedral, rodillo/pantalla).
@@ -1554,17 +1615,60 @@ def agregar_manos_pov_preservando_entorno(room_orig_pil: Image.Image, epoca: dic
     else:
         y_lock = max(1170, min(1470, int(trabajo_box[3]) + 14))
 
-    # Máscara vertical: 0.0 arriba (100% original), transición suave de 36px en y_lock, 1.0 abajo (edición de manos)
     ys = np.arange(H, dtype=np.float32)[:, None]
-    alpha_v = np.clip((ys - (y_lock - 18.0)) / 36.0, 0.0, 1.0)
+    alpha_v = np.clip((ys - (y_lock - 22.0)) / 44.0, 0.0, 1.0)
     alpha_mask = np.repeat(alpha_v, W, axis=1)[:, :, None]
+
+    base_pil = room_orig_pil
+    base_url = ref_url
+
+    # Paso previo exclusivo para 1960_flexo_electrica: borrar del teclado las 2 manos al revés antes de pintar las nuevas
+    if epoca["id"] == "1960_flexo_electrica":
+        prompt_clean = (
+            "Completely remove both hands from the typewriter keyboard in image 0, showing only clean empty black typewriter keys underneath. "
+            "Keep the desk lamp, window, cathedral, paper roller, and wooden table identical."
+        )
+        for pref_c in ("auto", "pollinations"):
+            cleaned = generar_imagen_img2img_ref(
+                {"pil": room_orig_pil, "url": ref_url}, prompt_clean, width=576, height=1024, guidance=5.5, motor_pref=pref_c
+            )
+            if cleaned is not None:
+                cl_u8 = np.array(cleaned.convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
+                cl_comp = np.ascontiguousarray(np.clip(
+                    orig_u8.astype(np.float32) * (1.0 - alpha_mask) + cl_u8.astype(np.float32) * alpha_mask,
+                    0, 255
+                ).astype(np.uint8))
+                ok_tmp, pts_tmp, _ = ev.detectar_y_validar_manos_21pts(cl_comp, modo)
+                if len(pts_tmp) == 0 or ok_tmp:
+                    base_pil = Image.fromarray(cl_comp)
+                    print("   -> Paso 1 [1960_flexo_electrica]: manos al revés eliminadas del teclado.")
+                    if DRIVE_UPLOAD_URL:
+                        try:
+                            b_cl = io.BytesIO()
+                            base_pil.save(b_cl, format="JPEG", quality=92)
+                            up_cl = subir_archivo_generico_a_drive(
+                                b_cl.getvalue(), folder_id_cache, "cache_estudio_1960_flexo_electrica_clean.jpg", "image/jpeg"
+                            )
+                            if up_cl.get("id"):
+                                base_url = f"https://lh3.googleusercontent.com/d/{up_cl['id']}=s1024"
+                        except Exception:
+                            pass
+                    break
 
     prompt_edit = _prompt_manos_por_epoca(epoca)
     print(f"   -> Inyectando manos POV en [{epoca['id']}] preservando entorno superior (y_lock={y_lock})...")
 
-    for intento in range(4):
-        g_val = 5.5 if intento < 2 else 6.2
-        ed = generar_imagen_img2img_ref({"pil": room_orig_pil}, prompt_edit, width=576, height=1024, guidance=g_val)
+    estrategia = [
+        ("auto", 5.5),
+        ("pollinations", 5.5),
+        ("cf_9b", 6.0),
+        ("auto", 6.5),
+        ("pollinations", 6.5),
+    ]
+    for intento, (m_pref, g_val) in enumerate(estrategia):
+        ed = generar_imagen_img2img_ref(
+            {"pil": base_pil, "url": base_url}, prompt_edit, width=576, height=1024, guidance=g_val, motor_pref=m_pref
+        )
         if ed is None:
             time.sleep(0.8)
             continue
@@ -1578,11 +1682,16 @@ def agregar_manos_pov_preservando_entorno(room_orig_pil: Image.Image, epoca: dic
 
         ok_v, pts_v = _verificar_estudio_con_manos(comp_pil, epoca)
         if ok_v and len(pts_v) > 0:
-            print(f"   -> Manos POV validadas en intento {intento + 1} para [{epoca['id']}] ({len(pts_v)} mano(s)).")
+            print(f"   -> Manos POV validadas en intento {intento + 1} ({m_pref}) para [{epoca['id']}] ({len(pts_v)} mano(s)).")
             return comp_pil, pts_v
         time.sleep(0.7)
 
-    print(f"   [Aviso] No se lograron validar manos POV tras 4 intentos en [{epoca['id']}]; se conserva entorno.")
+    # Si 1960 limpió las manos al revés pero falló añadir las nuevas, al menos devolvemos el teclado limpio
+    if epoca["id"] == "1960_flexo_electrica" and base_pil is not room_orig_pil:
+        print("   [Aviso] 1960 quedó con teclado limpio sin manos al revés (reintentar para añadir manos).")
+        return base_pil, []
+
+    print(f"   [Aviso] No se lograron validar manos POV tras {len(estrategia)} intentos en [{epoca['id']}]; se conserva entorno.")
     return None, []
 
 
@@ -1689,10 +1798,12 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                     pts_manos = []
 
                 if (not ok_mp or len(pts_manos) == 0) and not es_blindada and DRIVE_UPLOAD_URL:
+                    ref_url_cache = f"https://lh3.googleusercontent.com/d/{cache['imagen_id']}=s1024"
                     comp_pil, pts_nuevas = agregar_manos_pov_preservando_entorno(
-                        Image.fromarray(room_u8), epoca_eff, (tx1, ty1, tx2, ty2)
+                        Image.fromarray(room_u8), epoca_eff, (tx1, ty1, tx2, ty2),
+                        ref_url=ref_url_cache, folder_id_cache=folder_id_cache
                     )
-                    if comp_pil is not None and len(pts_nuevas) > 0:
+                    if comp_pil is not None and (len(pts_nuevas) > 0 or epoca["id"] == "1960_flexo_electrica"):
                         room_u8 = np.array(comp_pil.convert("RGB"))
                         pts_manos = pts_nuevas
                         try:
@@ -1704,11 +1815,12 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                             new_img_id = up_img.get("id", "")
                             if new_img_id:
                                 vent = json.loads(cache["ventana_json"]) if cache.get("ventana_json") else [30, 500, 560, 1070]
+                                estado_n = "SI" if len(pts_nuevas) > 0 else "REVISAR_MANOS"
                                 guardar_estudio_epoca_sheet(
                                     fila_cache, epoca_eff, new_img_id, cache.get("video_id", ""),
-                                    vent, [ty1, tx1, ty2, tx2], 1140, aprobado="SI"
+                                    vent, [ty1, tx1, ty2, tx2], 1140, aprobado=estado_n
                                 )
-                                print(f"   -> Estudio [{epoca['id']}] actualizado CON MANOS en Drive: https://drive.google.com/file/d/{new_img_id}/view")
+                                print(f"   -> Estudio [{epoca['id']}] actualizado en Drive: https://drive.google.com/file/d/{new_img_id}/view")
                         except Exception as e_upm:
                             print(f"   [Aviso guardando estudio con manos {epoca['id']}] {e_upm}")
 
@@ -1751,7 +1863,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                 break
 
         if room_pil is not None and not verificado_ok:
-            print("   -> Aplicando reparación de manos en 1ª persona con flux-2-klein-9b...")
+            print("   -> Aplicando reparación de manos en 1ª persona con flux-2-klein...")
             rep = _reparar_manos_en_estudio(room_pil, epoca)
             if rep is not None:
                 cand_rep = rep.resize((W, H), Image.Resampling.LANCZOS)
