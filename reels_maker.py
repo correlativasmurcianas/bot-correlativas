@@ -1345,7 +1345,7 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
     return refs
 
 
-def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 860, height: int = 860) -> Image.Image | None:
+def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 860, height: int = 860, guidance: float = 4.5) -> Image.Image | None:
     ref_pil = ref_item.get("pil")
     ref_url = ref_item.get("url", "")
     if CF_ACCOUNT_ID and CF_API_TOKEN and ref_pil is not None:
@@ -1360,7 +1360,7 @@ def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 860,
                     url,
                     headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
                     files={"input_image_0": ("ref.png", png_bytes, "image/png")},
-                    data={"prompt": prompt_en[:1200], "width": str(width), "height": str(height), "seed": str(seed_val), "guidance": "4.5"},
+                    data={"prompt": prompt_en[:1200], "width": str(width), "height": str(height), "seed": str(seed_val), "guidance": str(guidance)},
                     timeout=55,
                 )
                 if r.status_code == 200:
@@ -1435,7 +1435,7 @@ def _reparar_manos_en_estudio(cand_pil: Image.Image, epoca: dict) -> Image.Image
     else:
         accion = f"{ev.POV_MANOS_PRIMERA_PERSONA} in period sleeves, fingers resting naturally on the keyboard keys without covering the monitor"
     prompt_edit = f"Keep the exact room, window, lamp, desk, and device from image 0 unchanged. Replace the hands in the lower third foreground with {accion}. Photorealistic 35mm lighting, no text."
-    return generar_imagen_img2img_ref({"pil": cand_pil}, prompt_edit, width=576, height=1024)
+    return generar_imagen_img2img_ref({"pil": cand_pil}, prompt_edit, width=576, height=1024, guidance=5.5)
 
 
 def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> tuple[bool, list]:
@@ -1462,8 +1462,8 @@ def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> tuple[bo
         f"Inspecciona esta foto de estudio de época ({epoca['nombre']}).\n"
         f"RECHAZA (ok: false) si:\n"
         f"1) No se ve claramente {req_txt}.\n"
-        f"2) Las manos están AL REVÉS (palmas mirando a la cámara o dedos entrando desde arriba/lados), deformes o tienen dedos de más.\n"
-        f"3) La mano tapa la pantalla o el centro del cuaderno.\n"
+        f"2) Las manos están AL REVÉS (palmas mirando a la cámara o dedos entrando desde arriba/lados), cortadas en bordes laterales, deformes o tienen dedos de más.\n"
+        f"3) No hay manos visibles o la mano tapa la pantalla o el centro del cuaderno.\n"
         f"Responde SOLO JSON: {{\"ok\": true/false, \"motivo\": \"breve\"}}"
     )
     for k in GEMINI_KEYS[:1]:
@@ -1483,6 +1483,107 @@ def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> tuple[bo
         except Exception:
             pass
     return True, pts_manos
+
+
+def _prompt_manos_por_epoca(epoca: dict) -> str:
+    ep_id = epoca["id"]
+    if ep_id == "1800_vela_pluma":
+        return (
+            "Keep the exact room, candle flame, wall, open window, cathedral tower, oak desk, open book, glasses, and coat shoulders from image 0 unchanged. "
+            f"Extend {ev.POV_MANOS_PRIMERA_PERSONA} naturally from the bottom coat shoulders in 19th-century dark frock coat sleeves and cream linen cuffs: "
+            "right hand holding a vintage white feather quill pen writing on the lower-right open page, left hand resting gently on the lower-left edge of the open book. Photorealistic 35mm warm candlelight, no text."
+        )
+    if ep_id == "1865_gas_pluma":
+        return (
+            "Completely remove the small partial hands/knuckles peeking at the far left and right edges of image 0. "
+            "Keep the exact room, gas lamp, wall, chair, open window, cathedral tower, mahogany desk, open book, and inkwell from image 0 unchanged. "
+            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in 1880s dark wool coat sleeves and starched white cuffs: "
+            "right hand holding a vintage wooden dip pen writing on the lower-right page, left hand resting naturally on the lower-left edge of the open book. Photorealistic 35mm sunset lighting, no text."
+        )
+    if ep_id == "1895_edison_maquina_antigua":
+        return (
+            "Keep the exact room, Edison bulb lamp, wall, open window, cathedral tower, paper roller, and antique cast-iron typewriter from image 0 unchanged. "
+            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in early-1900s dark suit sleeves and starched white cuffs, "
+            "both hands with fingers curved naturally typing over the round typewriter keys. Photorealistic 35mm lighting, no text."
+        )
+    if ep_id == "1920_filamento_clasica":
+        return (
+            "Keep the exact room, green banker's lamp, wall, open window, cathedral tower, paper roller, and black Underwood typewriter from image 0 unchanged. "
+            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in 1930s-1940s vintage wool jacket sleeves and cream shirt cuffs, "
+            "both hands with fingers curved naturally typing on the typewriter keys. Photorealistic 35mm lighting, no text."
+        )
+    if ep_id == "1960_flexo_electrica":
+        return (
+            "Completely remove the upside-down backwards disembodied hands currently on the typewriter keyboard in image 0. "
+            "Keep the exact room, metal articulated desk lamp, open window, cathedral tower, paper roller, and 1970s electric typewriter body from image 0 unchanged. "
+            f"Replace the removed hands with {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in 1970s tailored jacket sleeves and dress shirt cuffs, "
+            "both hands typing naturally on the clean keyboard keys. Photorealistic 35mm lighting, no text."
+        )
+    if ep_id == "1997_pc_nuevo":
+        return (
+            "Keep the exact room, brushed-steel lamp, monitor bezel, blank dark screen, open window, and cathedral tower from image 0 unchanged. "
+            "In the lower third foreground below the monitor, remove any extra cropped keyboard at the very bottom edge and keep only the main keyboard in front of the monitor. "
+            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in casual early-2000s shirt sleeves typing naturally on that main keyboard. Photorealistic 35mm lighting, no text."
+        )
+    if ep_id == "2005_portatil_antiguo":
+        return (
+            "Keep the exact room, sleek desk lamp, open window, cathedral tower, and open silver-and-black laptop screen from image 0 unchanged. "
+            "In the lower third foreground, remove any extra cropped keyboard at the bottom edge so only the laptop's built-in keyboard remains. "
+            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in late-2000s casual sleeves and wristwatch typing naturally on the laptop keyboard. Photorealistic 35mm lighting, no text."
+        )
+    return (
+        "Keep the exact room, LED desk lamp, open window, cathedral tower, and aluminum laptop screen from image 0 unchanged. "
+        f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in contemporary casual sleeves and modern wristwatch, "
+        "both hands resting and typing naturally on the aluminum laptop keyboard without covering the screen. Photorealistic lighting, no text."
+    )
+
+
+def agregar_manos_pov_preservando_entorno(room_orig_pil: Image.Image, epoca: dict, trabajo_box: tuple[int, int, int, int]) -> tuple[Image.Image | None, list]:
+    """
+    Añade o corrige manos POV en 1ª persona sobre una habitación YA APROBADA preservando al 100%
+    píxel a píxel todo el entorno superior (lámpara, ventana, catedral, rodillo/pantalla).
+    """
+    W, H = 1080, 1920
+    orig_u8 = np.array(room_orig_pil.convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
+    modo = epoca["modo_texto"]
+
+    if modo == "cuaderno":
+        y_lock = 1040
+    elif modo == "rodillo":
+        y_lock = max(1140, min(1260, int(trabajo_box[3]) + 22))
+    else:
+        y_lock = max(1170, min(1470, int(trabajo_box[3]) + 14))
+
+    # Máscara vertical: 0.0 arriba (100% original), transición suave de 36px en y_lock, 1.0 abajo (edición de manos)
+    ys = np.arange(H, dtype=np.float32)[:, None]
+    alpha_v = np.clip((ys - (y_lock - 18.0)) / 36.0, 0.0, 1.0)
+    alpha_mask = np.repeat(alpha_v, W, axis=1)[:, :, None]
+
+    prompt_edit = _prompt_manos_por_epoca(epoca)
+    print(f"   -> Inyectando manos POV en [{epoca['id']}] preservando entorno superior (y_lock={y_lock})...")
+
+    for intento in range(4):
+        g_val = 5.5 if intento < 2 else 6.2
+        ed = generar_imagen_img2img_ref({"pil": room_orig_pil}, prompt_edit, width=576, height=1024, guidance=g_val)
+        if ed is None:
+            time.sleep(0.8)
+            continue
+
+        ed_u8 = np.array(ed.convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
+        comp_u8 = np.ascontiguousarray(np.clip(
+            orig_u8.astype(np.float32) * (1.0 - alpha_mask) + ed_u8.astype(np.float32) * alpha_mask,
+            0, 255
+        ).astype(np.uint8))
+        comp_pil = Image.fromarray(comp_u8)
+
+        ok_v, pts_v = _verificar_estudio_con_manos(comp_pil, epoca)
+        if ok_v and len(pts_v) > 0:
+            print(f"   -> Manos POV validadas en intento {intento + 1} para [{epoca['id']}] ({len(pts_v)} mano(s)).")
+            return comp_pil, pts_v
+        time.sleep(0.7)
+
+    print(f"   [Aviso] No se lograron validar manos POV tras 4 intentos en [{epoca['id']}]; se conserva entorno.")
+    return None, []
 
 
 def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[dict, np.ndarray | None, np.ndarray | None]:
@@ -1582,6 +1683,35 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                 ty1 = max(600, min(int(ty1), 1500))
                 ty2 = min(1680, max(int(ty2), ty1 + 70))
 
+                ok_mp, pts_manos, mot_mp = ev.detectar_y_validar_manos_21pts(room_u8, epoca_eff["modo_texto"])
+                if not ok_mp:
+                    print(f"   -> Caché [{epoca['id']}] sin manos POV válidas ({mot_mp}).")
+                    pts_manos = []
+
+                if (not ok_mp or len(pts_manos) == 0) and not es_blindada and DRIVE_UPLOAD_URL:
+                    comp_pil, pts_nuevas = agregar_manos_pov_preservando_entorno(
+                        Image.fromarray(room_u8), epoca_eff, (tx1, ty1, tx2, ty2)
+                    )
+                    if comp_pil is not None and len(pts_nuevas) > 0:
+                        room_u8 = np.array(comp_pil.convert("RGB"))
+                        pts_manos = pts_nuevas
+                        try:
+                            buf_jpg = io.BytesIO()
+                            comp_pil.save(buf_jpg, format="JPEG", quality=93)
+                            up_img = subir_archivo_generico_a_drive(
+                                buf_jpg.getvalue(), folder_id_cache, f"cache_estudio_{epoca['id']}_manos.jpg", "image/jpeg"
+                            )
+                            new_img_id = up_img.get("id", "")
+                            if new_img_id:
+                                vent = json.loads(cache["ventana_json"]) if cache.get("ventana_json") else [30, 500, 560, 1070]
+                                guardar_estudio_epoca_sheet(
+                                    fila_cache, epoca_eff, new_img_id, cache.get("video_id", ""),
+                                    vent, [ty1, tx1, ty2, tx2], 1140, aprobado="SI"
+                                )
+                                print(f"   -> Estudio [{epoca['id']}] actualizado CON MANOS en Drive: https://drive.google.com/file/d/{new_img_id}/view")
+                        except Exception as e_upm:
+                            print(f"   [Aviso guardando estudio con manos {epoca['id']}] {e_upm}")
+
                 quad_pts = ev.detectar_quad_superficie(room_u8, (tx1, ty1, tx2, ty2), epoca_eff["modo_texto"])
                 screen_mask = None
                 if quad_pts is not None:
@@ -1589,7 +1719,6 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                     cv2.fillPoly(m_u8, [quad_pts.astype(np.int32)], 255)
                     screen_mask = cv2.GaussianBlur(m_u8, (5, 5), 0).astype(np.float32) / 255.0
 
-                _, pts_manos, _ = ev.detectar_y_validar_manos_21pts(room_u8, epoca_eff["modo_texto"])
                 anim_manos = ev.preparar_animador_manos_21pts(room_u8, pts_manos)
                 depth = ev.estimar_profundidad_25d(room_u8)
                 atm_info = ev.preparar_atmosfera_epoca(room_u8, epoca_eff)
@@ -1604,7 +1733,8 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
     if os.path.exists(ruta_fija):
         print(f"   -> Cargando estudio fijo local: {ruta_fija}")
         room_pil = Image.open(ruta_fija).convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
-        _, pts_manos, _ = ev.detectar_y_validar_manos_21pts(np.array(room_pil), epoca["modo_texto"])
+        ok_f, pts_f, _ = ev.detectar_y_validar_manos_21pts(np.array(room_pil), epoca["modo_texto"])
+        pts_manos = pts_f if ok_f else []
         verificado_ok = True
     else:
         print(f"   -> Generando estudio histórico [{epoca['nombre']}]...")
@@ -2297,7 +2427,7 @@ def _obtener_folder_destino_estudios() -> str:
 
 
 def preparar_estudios_catalogo(solo_epoca: str = ""):
-    print("-> Modo PREPARACIÓN Y REVISIÓN DE AMBIENTACIONES Y ANIMACIÓN POR ÉPOCA")
+    print("-> Modo PREPARACIÓN Y REVISIÓN DE AMBIENTACIONES Y MANOS POV POR ÉPOCA")
     torre_pil = descargar_torre_catedral_murcia()
     folder_dest = _obtener_folder_destino_estudios()
 
@@ -2308,7 +2438,7 @@ def preparar_estudios_catalogo(solo_epoca: str = ""):
             raise RuntimeError("Formato inválido para swap. Usa: swap:1865_gas_pluma,1895_edison_maquina_antigua")
         intercambiar_estudios_en_sheet(pares[0], pares[1])
         filtro_epocas = set(pares)
-    elif solo_epoca:
+    elif solo_epoca and solo_epoca != "poner_manos":
         filtro_epocas = {solo_epoca}
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -2316,6 +2446,8 @@ def preparar_estudios_catalogo(solo_epoca: str = ""):
             epoca = ev.obtener_perfil_epoca(anio)
             ep_id = epoca["id"]
             if filtro_epocas is not None and ep_id not in filtro_epocas:
+                continue
+            if solo_epoca == "poner_manos" and ep_id in ev.EPOCAS_BLINDADAS:
                 continue
 
             if not solo_epoca and ep_id in ev.EPOCAS_BLINDADAS:
@@ -2333,9 +2465,8 @@ def preparar_estudios_catalogo(solo_epoca: str = ""):
             )
 
     print("\n-> Revisa la pestaña 'Estudios_Epocas' en tu Google Sheet:")
-    print("   - Columna J (Ver_Imagen): foto fija")
+    print("   - Columna J (Ver_Imagen): foto fija con manos POV")
     print("   - Columna L (Ver_Video): clip animado de 5s con manos 21pt y elementos")
-    print("   Si alguna no te convence, pon 'RECHAZAR' en su columna K o lanza accion='regenerar_epoca' con su Epoca_Id.")
 
 
 def main():
@@ -2350,7 +2481,7 @@ def main():
 
     if ACCION_REELS == "regenerar_epoca":
         if not SOLO_EPOCA:
-            raise RuntimeError("Debes indicar 'solo_epoca' (ej: 1920_filamento_clasica o swap:1865_gas_pluma,1895_edison_maquina_antigua).")
+            raise RuntimeError("Debes indicar 'solo_epoca' (ej: 1920_filamento_clasica o poner_manos o swap:1865_gas_pluma,1895_edison_maquina_antigua).")
         preparar_estudios_catalogo(SOLO_EPOCA)
         return
 
