@@ -489,15 +489,22 @@ def detectar_y_validar_manos_21pts(room_u8: np.ndarray, modo_texto: str) -> tupl
     if len(pts_manos) < req_hands:
         return False, pts_manos, f"Solo detectadas {len(pts_manos)}/{req_hands} manos válidas"
 
-    for idx_h, arr in enumerate(pts_manos):
+   for idx_h, arr in enumerate(pts_manos):
         wrist_y = float(arr[0, 1])
         mcp9_y = float(arr[9, 1])
         tip8_y = float(arr[8, 1])
-        if wrist_y <= mcp9_y + 12.0:
+        span = float(np.linalg.norm(arr[9] - arr[0]))
+        min_x, max_x = float(np.min(arr[:, 0])), float(np.max(arr[:, 0]))
+        if span < 34.0:
+            return False, pts_manos, f"Mano {idx_h + 1} demasiado pequeña/parcial (span={span:.0f})"
+        if min_x < 25.0 and max_x < 160.0:
+            return False, pts_manos, f"Mano {idx_h + 1} recortada en el borde izquierdo"
+        if max_x > (W - 25.0) and min_x > (W - 160.0):
+            return False, pts_manos, f"Mano {idx_h + 1} recortada en el borde derecho"
+        if wrist_y <= mcp9_y + 16.0:
             return False, pts_manos, f"Mano {idx_h + 1} invertida/al revés (wrist_y={wrist_y:.0f} <= mcp_y={mcp9_y:.0f})"
-        if tip8_y >= wrist_y - 10.0:
+        if tip8_y >= wrist_y - 18.0:
             return False, pts_manos, f"Dedos de mano {idx_h + 1} apuntando hacia la cámara"
-
     pts_manos.sort(key=lambda a: float(a[0, 0]))
     print(f"   -> MediaPipe 21pt OK: {len(pts_manos)} mano(s) en postura natural hacia el escritorio.")
     return True, pts_manos, "ok"
