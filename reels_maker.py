@@ -810,10 +810,34 @@ async def _sintetizar_edge_tts(texto: str, path_mp3: str):
     return eventos_palabras
 
 
+def _ejecutar_con_timeout(fn, timeout_s: int, *args):
+    import concurrent.futures
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    fut = ex.submit(fn, *args)
+    try:
+        return fut.result(timeout=timeout_s)
+    except concurrent.futures.TimeoutError:
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise TimeoutError(f"Tiempo agotado ({timeout_s}s)")
+    finally:
+        ex.shutdown(wait=False)
+
+
 def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str = "") -> float:
-    ok_gemini, path_wav_tmp = _sintetizar_gemini_tts(texto, path_mp3)
+    print("   -> Sintetizando voz (Gemini TTS)...")
+    ok_gemini, path_wav_tmp = False, ""
+    try:
+        ok_gemini, path_wav_tmp = _ejecutar_con_timeout(_sintetizar_gemini_tts, 90, texto, path_mp3)
+    except Exception as e_tts:
+        print(f"   [Aviso] Gemini TTS ({e_tts}); cambiando a respaldo Edge-TTS...")
+
     if ok_gemini:
-        eventos = _extraer_timestamps_whisper(path_wav_tmp or path_mp3, texto)
+        print("   -> Alineando subtítulos con Whisper...")
+        try:
+            eventos = _ejecutar_con_timeout(_extraer_timestamps_whisper, 90, path_wav_tmp or path_mp3, texto)
+        except Exception as e_wh:
+            print(f"   [Aviso] Whisper ({e_wh}); usando alineación proporcional.")
+            eventos = []
         if path_wav_tmp and os.path.exists(path_wav_tmp):
             try:
                 os.remove(path_wav_tmp)
