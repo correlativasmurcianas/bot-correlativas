@@ -43,7 +43,7 @@ jobs:
       - name: Instalar dependencias Python
         timeout-minutes: 4
         run: |
-          pip install --prefer-binary -q "google-genai>=2.25.0" pillow edge-tts pypdfium2 faster-whisper opencv-python-headless numpy onnxruntime requests curl_cffi google-auth google-api-python-client gradio_client ddgs
+          pip install --prefer-binary -q "google-genai>=2.25.0" pillow edge-tts pypdfium2 faster-whisper opencv-python-headless numpy onnxruntime mediapipe requests curl_cffi google-auth google-api-python-client ddgs
 
       - name: Ejecutar Fábrica de Reels / Estudios
         env:
