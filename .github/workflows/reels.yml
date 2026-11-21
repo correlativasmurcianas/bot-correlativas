@@ -55,7 +55,7 @@ jobs:
             faster-whisper \
             onnxruntime \
             mediapipe \
-            ddgs
+            ddgs \
             gradio_client
 
       - name: Ejecutar Fábrica de Reels y Estudios
