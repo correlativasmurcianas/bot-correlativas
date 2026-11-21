@@ -8,6 +8,7 @@ import time
 import wave
 import random
 import base64
+import inspect
 import asyncio
 import difflib
 import tempfile
@@ -32,6 +33,12 @@ try:
     from faster_whisper import WhisperModel
 except Exception:
     WhisperModel = None
+
+try:
+    from gradio_client import Client as GradioClient, handle_file as gradio_handle_file
+except Exception:
+    GradioClient = None
+    gradio_handle_file = None
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
@@ -190,10 +197,10 @@ def leer_estudio_epoca_sheet(epoca_id: str) -> tuple[int, dict] | tuple[None, No
     return None, None
 
 
-def guardar_estudio_epoca_sheet(fila: int | None, epoca: dict, img_id: str, vid_id: str, ventana: list, trabajo: list, y_corte: int, aprobado: str = "PENDIENTE_REVISION"):
+def guardar_estudio_epoca_sheet(fila: int | None, epoca: dict, img_id: str, vid_id: str, ventana: list, trabajo: list, y_corte: int, aprobado: str = "PENDIENTE_REVISION", prev_url: str = ""):
     ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
     url_ver = f"https://drive.google.com/file/d/{img_id}/view" if img_id else ""
-    url_vid = f"https://drive.google.com/file/d/{vid_id}/view" if vid_id else ""
+    url_vid = prev_url or (f"https://drive.google.com/file/d/{vid_id}/view" if vid_id else "")
     valores = [[
         epoca["id"], epoca["nombre"], img_id, vid_id,
         json.dumps(ventana), json.dumps(trabajo), str(y_corte),
@@ -218,28 +225,21 @@ def guardar_estudio_epoca_sheet(fila: int | None, epoca: dict, img_id: str, vid_
         print(f"   [Aviso guardando {PESTANA_ESTUDIOS}] {e}")
 
 
-def actualizar_video_estudio_sheet(epoca_id: str, vid_id: str):
-    if not vid_id:
+def actualizar_celda_estudio_sheet(epoca_id: str, col_letra: str, valor: str):
+    if not valor:
         return
     fila, _ = leer_estudio_epoca_sheet(epoca_id)
     if fila is None:
         return
-    url_vid = f"https://drive.google.com/file/d/{vid_id}/view"
     try:
         sheets_svc.spreadsheets().values().update(
             spreadsheetId=SHEET_ID,
-            range=f"'{PESTANA_ESTUDIOS}'!D{fila}",
+            range=f"'{PESTANA_ESTUDIOS}'!{col_letra}{fila}",
             valueInputOption="USER_ENTERED",
-            body={"values": [[vid_id]]},
-        ).execute()
-        sheets_svc.spreadsheets().values().update(
-            spreadsheetId=SHEET_ID,
-            range=f"'{PESTANA_ESTUDIOS}'!L{fila}",
-            valueInputOption="USER_ENTERED",
-            body={"values": [[url_vid]]},
+            body={"values": [[valor]]},
         ).execute()
     except Exception as e:
-        print(f"   [Aviso actualizando vídeo en {PESTANA_ESTUDIOS}] {e}")
+        print(f"   [Aviso actualizando {col_letra}{fila} en {PESTANA_ESTUDIOS}] {e}")
 
 
 def intercambiar_estudios_en_sheet(id_a: str, id_b: str):
@@ -1097,7 +1097,7 @@ def construir_reel_periodico(
 
 
 # ==============================================================================
-# 4º MODO: CRÓNICA EN PAPIRO + AMBIENTACIÓN REALISTA POR ÉPOCA + MEDIAPIPE 21 PTS
+# 4º MODO: CRÓNICA EN PAPIRO + AMBIENTACIÓN REALISTA POR ÉPOCA + HF ZEROGPU / WAN
 # ==============================================================================
 def _descargar_archivo_wikimedia(titulo_archivo: str) -> dict | None:
     try:
@@ -1345,6 +1345,251 @@ def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list
     return refs
 
 
+# --- CONECTORES DE EDICIÓN Y VIDEO (HF ZEROGPU SPACES + POLLINATIONS + CF) ---
+def _conectar_gradio_space(space_id: str):
+    if GradioClient is None:
+        return None
+    sig = inspect.signature(GradioClient.__init__)
+    kw = {"httpx_kwargs": {"timeout": 240}} if "httpx_kwargs" in sig.parameters else {}
+    if HF_TOKEN:
+        if "token" in sig.parameters:
+            kw["token"] = HF_TOKEN
+        elif "hf_token" in sig.parameters:
+            kw["hf_token"] = HF_TOKEN
+    try:
+        return GradioClient(space_id, **kw)
+    except Exception as e:
+        print(f"   [HF Space {space_id} conexión] {str(e)[:150]}")
+        return None
+
+
+def _extraer_ruta_gradio(obj, exts: tuple[str, ...]) -> str:
+    if isinstance(obj, str):
+        if os.path.exists(obj) or any(obj.lower().endswith(ext) for ext in exts) or obj.startswith("http"):
+            return obj
+    elif isinstance(obj, dict):
+        for k in ("path", "url", "video", "image", "value"):
+            if k in obj:
+                res = _extraer_ruta_gradio(obj[k], exts)
+                if res:
+                    return res
+        for v in obj.values():
+            res = _extraer_ruta_gradio(v, exts)
+            if res:
+                return res
+    elif isinstance(obj, (list, tuple)):
+        for it in obj:
+            res = _extraer_ruta_gradio(it, exts)
+            if res:
+                return res
+    return ""
+
+
+def _llamar_hf_space_image_edit(ref_pil: Image.Image, prompt_en: str, width: int, height: int, seed_val: int) -> Image.Image | None:
+    if GradioClient is None or gradio_handle_file is None:
+        return None
+
+    spaces_edit = [
+        "multimodalart/Qwen-Image-Edit-Fast",
+        "Qwen/Qwen-Image-Edit",
+        "black-forest-labs/FLUX.1-Kontext-Dev",
+        "prithivMLmods/Qwen-Image-Edit-2509-LoRAs-Fast",
+    ]
+    tmp_png = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+            ref_pil.convert("RGB").resize((min(720, width), min(1280, height)), Image.Resampling.LANCZOS).save(tf, format="PNG")
+            tmp_png = tf.name
+
+        for sp in spaces_edit:
+            client = _conectar_gradio_space(sp)
+            if client is None:
+                continue
+            try:
+                api_d = client.view_api(return_format="dict")
+                eps = api_d.get("named_endpoints") or {}
+                ep_name, ep_info = None, None
+                for k_ep, info in eps.items():
+                    params = info.get("parameters") or []
+                    has_img = any(
+                        any(w in str(p.get("component") or "").lower() or w in str(p.get("parameter_name") or "").lower()
+                            for w in ("image", "gallery", "file", "editor"))
+                        for p in params
+                    )
+                    has_txt = any("str" in str(p.get("python_type") or "").lower() for p in params)
+                    if has_img and has_txt:
+                        ep_name, ep_info = k_ep, info
+                        if any(pref in k_ep.lower() for pref in ("infer", "edit", "generate", "predict")):
+                            break
+                if not ep_name:
+                    continue
+
+                for gallery_mode in (0, 1):
+                    kwargs = {}
+                    img_set = False
+                    for p in (ep_info.get("parameters") or []):
+                        pn = p.get("parameter_name") or ""
+                        pnl = pn.lower()
+                        comp = str(p.get("component") or "").lower()
+                        ptype = str(p.get("python_type") or "").lower()
+                        if not img_set and any(w in comp or w in pnl for w in ("image", "gallery", "file", "editor")):
+                            if "gallery" in comp or "list" in ptype:
+                                kwargs[pn] = (
+                                    [{"image": gradio_handle_file(tmp_png)}]
+                                    if gallery_mode == 0 else [gradio_handle_file(tmp_png)]
+                                )
+                            elif "editor" in comp:
+                                kwargs[pn] = {"background": gradio_handle_file(tmp_png), "layers": [], "composite": None}
+                            else:
+                                kwargs[pn] = gradio_handle_file(tmp_png)
+                            img_set = True
+                        elif any(w in pnl for w in ("prompt", "instruction")) and "negative" not in pnl:
+                            kwargs[pn] = prompt_en[:850]
+                        elif "negative" in pnl:
+                            kwargs[pn] = "upside down hands, backwards hands, deformed fingers, extra fingers, text"
+                        elif pnl == "seed":
+                            kwargs[pn] = seed_val
+                        elif "randomize" in pnl:
+                            kwargs[pn] = False
+                        elif pnl in ("steps", "num_inference_steps"):
+                            dflt = p.get("parameter_default")
+                            kwargs[pn] = min(16, int(dflt)) if isinstance(dflt, (int, float)) else 8
+                        elif pnl in ("width",):
+                            kwargs[pn] = width
+                        elif pnl in ("height",):
+                            kwargs[pn] = height
+                        elif p.get("parameter_has_default"):
+                            kwargs[pn] = p.get("parameter_default")
+
+                    try:
+                        res = client.predict(**kwargs, api_name=ep_name)
+                        out_p = _extraer_ruta_gradio(res, (".png", ".jpg", ".jpeg", ".webp"))
+                        if out_p:
+                            if out_p.startswith("http"):
+                                r_d = requests.get(out_p, timeout=30)
+                                im_out = Image.open(io.BytesIO(r_d.content)).convert("RGB")
+                            else:
+                                im_out = Image.open(out_p).convert("RGB")
+                            print(f"   [HF Space {sp} OK] editado correctamente.")
+                            return im_out.resize((width, height), Image.Resampling.LANCZOS)
+                    except Exception as e_pred:
+                        msg = str(e_pred)
+                        if gallery_mode == 0 and any(w in msg.lower() for w in ("list", "gallery", "schema", "dict")):
+                            continue
+                        print(f"   [HF Space {sp} aviso] {msg[:170]}")
+                        break
+            except Exception as e_sp:
+                print(f"   [HF Space {sp} API aviso] {str(e_sp)[:150]}")
+    finally:
+        if tmp_png and os.path.exists(tmp_png):
+            os.remove(tmp_png)
+    return None
+
+
+def _llamar_hf_space_wan_i2v(room_pil: Image.Image, prompt_mov: str, tmp_dir: str, epoca_id: str) -> str:
+    """Llama a un Space ZeroGPU gratuito de Wan 2.2 Image-to-Video y devuelve la ruta de un bucle MP4 ping-pong 1080x1920."""
+    if GradioClient is None or gradio_handle_file is None:
+        return ""
+
+    spaces_wan = [
+        "r3gm/wan2-2-fp8da-aoti-preview",
+        "prithivMLmods/Wan2.2-Fast",
+        "Upsampler/wan-2-2-14b-image-to-video",
+    ]
+    in_png = os.path.join(tmp_dir, f"wan_in_{epoca_id}.png")
+    room_pil.convert("RGB").resize((576, 1024), Image.Resampling.LANCZOS).save(in_png, format="PNG")
+    seed_val = random.randint(1, 2_147_483_647)
+
+    raw_vid_path = ""
+    for sp in spaces_wan:
+        client = _conectar_gradio_space(sp)
+        if client is None:
+            continue
+        try:
+            api_d = client.view_api(return_format="dict")
+            eps = api_d.get("named_endpoints") or {}
+            ep_name, ep_info = None, None
+            for k_ep, info in eps.items():
+                params = info.get("parameters") or []
+                rets = info.get("returns") or []
+                has_img = any(
+                    any(w in str(p.get("component") or "").lower() or w in str(p.get("parameter_name") or "").lower()
+                        for w in ("image", "start"))
+                    for p in params
+                )
+                has_vid = any("video" in str(r.get("component") or "").lower() for r in rets)
+                if has_img and (has_vid or len(params) >= 2):
+                    ep_name, ep_info = k_ep, info
+                    if any(w in k_ep.lower() for w in ("gen", "infer", "predict", "run", "video")):
+                        break
+            if not ep_name:
+                continue
+
+            kwargs = {}
+            img_done = False
+            for p in (ep_info.get("parameters") or []):
+                pn = p.get("parameter_name") or ""
+                pnl = pn.lower()
+                comp = str(p.get("component") or "").lower()
+                if not img_done and ("image" in comp or "image" in pnl or "start" in pnl):
+                    kwargs[pn] = gradio_handle_file(in_png)
+                    img_done = True
+                elif any(w in pnl for w in ("prompt", "instruction")) and "negative" not in pnl:
+                    kwargs[pn] = prompt_mov[:500]
+                elif "negative" in pnl:
+                    kwargs[pn] = "deformed fingers, extra fingers, camera shake, camera zoom, text changes, distorted lamp, distorted window"
+                elif pnl == "seed":
+                    kwargs[pn] = seed_val
+                elif "randomize" in pnl:
+                    kwargs[pn] = False
+                elif "duration" in pnl:
+                    kwargs[pn] = 3.2
+                elif pnl in ("steps", "num_inference_steps"):
+                    kwargs[pn] = 4
+                elif p.get("parameter_has_default"):
+                    kwargs[pn] = p.get("parameter_default")
+
+            print(f"   -> Llamando a Wan 2.2 I2V ({sp}) para [{epoca_id}]...")
+            res = client.predict(**kwargs, api_name=ep_name)
+            vid_p = _extraer_ruta_gradio(res, (".mp4", ".webm", ".mov"))
+            if vid_p:
+                if vid_p.startswith("http"):
+                    r_v = requests.get(vid_p, timeout=60)
+                    if r_v.status_code == 200 and len(r_v.content) > 20_000:
+                        raw_vid_path = os.path.join(tmp_dir, f"wan_raw_{epoca_id}.mp4")
+                        with open(raw_vid_path, "wb") as fv:
+                            fv.write(r_v.content)
+                elif os.path.exists(vid_p) and os.path.getsize(vid_p) > 20_000:
+                    raw_vid_path = vid_p
+            if raw_vid_path:
+                print(f"   [Wan 2.2 {sp} OK] vídeo generado ({os.path.getsize(raw_vid_path)//1024} KB).")
+                break
+        except Exception as e_w:
+            print(f"   [Wan 2.2 {sp} aviso] {str(e_w)[:180]}")
+
+    if not raw_vid_path:
+        return ""
+
+    # Convertir a bucle ping-pong fluido 1080x1920 30fps sin cortes para uso infinito en Reels
+    loop_mp4 = os.path.join(tmp_dir, f"manos_wan_{epoca_id}.mp4")
+    try:
+        subprocess.run([
+            "ffmpeg", "-y", "-i", raw_vid_path,
+            "-filter_complex",
+            "[0:v]fps=30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,split[f][r];"
+            "[r]reverse,trim=start_frame=1,setpts=PTS-STARTPTS[rr];"
+            "[f][rr]concat=n=2:v=1:a=0,format=yuv420p[vout]",
+            "-map", "[vout]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-movflags", "+faststart",
+            loop_mp4
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.path.exists(loop_mp4) and os.path.getsize(loop_mp4) > 20_000:
+            return loop_mp4
+    except Exception as e_pp:
+        print(f"   [Aviso ping-pong Wan 2.2] {e_pp}")
+    return ""
+
+
 def _llamar_cloudflare_flux_edit(cf_mod: str, png_bytes: bytes, prompt_en: str, width: int, height: int, seed_val: int, guidance: float) -> Image.Image | None:
     if not (CF_ACCOUNT_ID and CF_API_TOKEN):
         return None
@@ -1365,25 +1610,57 @@ def _llamar_cloudflare_flux_edit(cf_mod: str, png_bytes: bytes, prompt_en: str, 
                 b64 = ((r.json().get("result") or {}).get("image") or "").strip()
                 if b64:
                     return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-            print(f"   [CF {cf_mod} {ow}x{oh} HTTP {r.status_code}] {r.text[:180]}")
+            print(f"   [CF {cf_mod} {ow}x{oh} HTTP {r.status_code}] {r.text[:160]}")
+            if r.status_code in (401, 403):
+                return None
         except Exception as e:
             print(f"   [CF {cf_mod} ERR] {e}")
     return None
 
 
-def _llamar_pollinations_edit(p_mod: str, ref_url: str, prompt_en: str, width: int, height: int, seed_val: int) -> Image.Image | None:
-    if not (POLLINATIONS_API_KEY and ref_url):
+def _llamar_pollinations_edit(p_mod: str, ref_url: str, png_bytes: bytes, prompt_en: str, width: int, height: int, seed_val: int) -> Image.Image | None:
+    if not POLLINATIONS_API_KEY:
         return None
-    try:
-        q_p = urllib.parse.quote(prompt_en[:650])
-        q_img = urllib.parse.quote(ref_url, safe="")
-        url = f"https://gen.pollinations.ai/image/{q_p}?model={p_mod}&width={width}&height={height}&seed={seed_val}&nologo=true&image={q_img}"
-        r = requests.get(url, headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}, timeout=65)
-        if r.status_code == 200 and len(r.content) > 5000 and "image" in (r.headers.get("content-type") or "").lower():
-            return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-        print(f"   [Pollinations {p_mod} HTTP {r.status_code}] {r.text[:160]}")
-    except Exception as e:
-        print(f"   [Pollinations {p_mod} ERR] {e}")
+    headers = {"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}
+    if png_bytes:
+        try:
+            r = requests.post(
+                "https://gen.pollinations.ai/v1/images/edits",
+                headers=headers,
+                files={"image": ("input.png", png_bytes, "image/png")},
+                data={"model": p_mod, "prompt": prompt_en[:750], "size": f"{width}x{height}", "seed": str(seed_val)},
+                timeout=65,
+            )
+            if r.status_code == 200:
+                ct = (r.headers.get("content-type") or "").lower()
+                if "image" in ct and len(r.content) > 5000:
+                    print(f"   [Pollinations POST edits {p_mod} OK]")
+                    return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                if "json" in ct:
+                    d_arr = r.json().get("data") or []
+                    if d_arr and d_arr[0].get("b64_json"):
+                        print(f"   [Pollinations POST edits {p_mod} b64 OK]")
+                        return Image.open(io.BytesIO(base64.b64decode(d_arr[0]["b64_json"]))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                    if d_arr and d_arr[0].get("url"):
+                        r_i = requests.get(d_arr[0]["url"], timeout=30)
+                        if r_i.status_code == 200:
+                            return Image.open(io.BytesIO(r_i.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+            print(f"   [Pollinations POST {p_mod} HTTP {r.status_code}] {r.text[:160]}")
+        except Exception as e:
+            print(f"   [Pollinations POST {p_mod} ERR] {e}")
+
+    if ref_url:
+        try:
+            q_p = urllib.parse.quote(prompt_en[:650])
+            q_img = urllib.parse.quote(ref_url, safe="")
+            url = f"https://gen.pollinations.ai/image/{q_p}?model={p_mod}&width={width}&height={height}&seed={seed_val}&nologo=true&image={q_img}"
+            r = requests.get(url, headers=headers, timeout=65)
+            if r.status_code == 200 and len(r.content) > 5000 and "image" in (r.headers.get("content-type") or "").lower():
+                print(f"   [Pollinations GET {p_mod} OK]")
+                return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+            print(f"   [Pollinations GET {p_mod} HTTP {r.status_code}] {r.text[:160]}")
+        except Exception as e:
+            print(f"   [Pollinations GET {p_mod} ERR] {e}")
     return None
 
 
@@ -1392,46 +1669,41 @@ def generar_imagen_img2img_ref(ref_item: dict, prompt_en: str, width: int = 860,
     ref_url = ref_item.get("url", "")
     seed_val = random.randint(1, 2_147_483_647)
 
-    png_bytes = b""
+    png_cf = b""
+    png_pol = b""
     if ref_pil is not None:
-        # Cloudflare flux-2-klein exige estrictamente que TODA imagen de entrada sea < 512x512
         rw, rh = ref_pil.size
-        scale = min(480.0 / max(1, rw), 480.0 / max(1, rh))
-        in_w = max(64, int(round(rw * scale)))
-        in_h = max(64, int(round(rh * scale)))
-        buf = io.BytesIO()
-        ref_pil.convert("RGB").resize((in_w, in_h), Image.Resampling.LANCZOS).save(buf, format="PNG")
-        png_bytes = buf.getvalue()
+        scale_cf = min(480.0 / max(1, rw), 480.0 / max(1, rh))
+        b1 = io.BytesIO()
+        ref_pil.convert("RGB").resize((max(64, int(round(rw * scale_cf))), max(64, int(round(rh * scale_cf)))), Image.Resampling.LANCZOS).save(b1, format="PNG")
+        png_cf = b1.getvalue()
 
-    orden = (
-        ["pollinations_kontext", "cf_4b", "pollinations_klein", "cf_9b", "pollinations_seedream"]
-        if motor_pref == "pollinations"
-        else (
-            ["cf_9b", "cf_4b", "pollinations_kontext", "pollinations_klein"]
-            if motor_pref == "cf_9b"
-            else ["cf_4b", "pollinations_kontext", "pollinations_klein", "cf_9b", "pollinations_seedream"]
-        )
-    )
+        b2 = io.BytesIO()
+        ref_pil.convert("RGB").resize((min(720, width), min(1280, height)), Image.Resampling.LANCZOS).save(b2, format="PNG")
+        png_pol = b2.getvalue()
+
+    if motor_pref == "hf_space":
+        orden = ["hf_space", "pollinations_klein", "cf_4b"]
+    elif motor_pref == "pollinations":
+        orden = ["pollinations_klein", "hf_space", "cf_4b"]
+    else:
+        orden = ["hf_space", "pollinations_klein", "cf_4b", "cf_9b"]
 
     for motor in orden:
-        if motor == "cf_4b" and png_bytes:
-            res = _llamar_cloudflare_flux_edit("@cf/black-forest-labs/flux-2-klein-4b", png_bytes, prompt_en, width, height, seed_val, guidance)
-            if res is not None:
-                return res
-        elif motor == "cf_9b" and png_bytes:
-            res = _llamar_cloudflare_flux_edit("@cf/black-forest-labs/flux-2-klein-9b", png_bytes, prompt_en, width, height, seed_val, guidance)
-            if res is not None:
-                return res
-        elif motor == "pollinations_kontext":
-            res = _llamar_pollinations_edit("kontext", ref_url, prompt_en, width, height, seed_val)
+        if motor == "hf_space" and ref_pil is not None:
+            res = _llamar_hf_space_image_edit(ref_pil, prompt_en, width, height, seed_val)
             if res is not None:
                 return res
         elif motor == "pollinations_klein":
-            res = _llamar_pollinations_edit("flux-2-klein-4b", ref_url, prompt_en, width, height, seed_val)
+            res = _llamar_pollinations_edit("klein", ref_url, png_pol, prompt_en, width, height, seed_val)
             if res is not None:
                 return res
-        elif motor == "pollinations_seedream":
-            res = _llamar_pollinations_edit("seedream", ref_url, prompt_en, width, height, seed_val)
+        elif motor == "cf_4b" and png_cf:
+            res = _llamar_cloudflare_flux_edit("@cf/black-forest-labs/flux-2-klein-4b", png_cf, prompt_en, width, height, seed_val, guidance)
+            if res is not None:
+                return res
+        elif motor == "cf_9b" and png_cf:
+            res = _llamar_cloudflare_flux_edit("@cf/black-forest-labs/flux-2-klein-9b", png_cf, prompt_en, width, height, seed_val, guidance)
             if res is not None:
                 return res
     return None
@@ -1453,8 +1725,8 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
                     b64 = ((r.json().get("result") or {}).get("image") or "").strip()
                     if b64:
                         return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-                else:
-                    print(f"   [CF {cf_mod} HTTP {r.status_code}] {r.text[:160]}")
+                elif r.status_code in (401, 403):
+                    break
             except Exception as e:
                 print(f"   [CF {cf_mod} ERR] {e}")
 
@@ -1509,16 +1781,16 @@ def _verificar_estudio_con_manos(room_pil: Image.Image, epoca: dict) -> tuple[bo
 
     modo = epoca["modo_texto"]
     req_txt = (
-        "un pliego/cuaderno claro abierto sobre la mesa" if modo == "cuaderno"
-        else ("una máquina de escribir antigua con rodillo y teclas" if modo == "rodillo"
-              else "la pantalla rectangular del ordenador/portátil vista de frente y su teclado")
+        "un pliego/cuaderno claro abierto sobre la mesa y una mano sujetando realmente una pluma/plumilla escribiendo en la página" if modo == "cuaderno"
+        else ("una máquina de escribir antigua con rodillo, teclas y dos manos tecleando" if modo == "rodillo"
+              else "la pantalla rectangular vista de frente, el teclado y dos manos reales tecleando")
     )
     prompt = (
         f"Inspecciona esta foto de estudio de época ({epoca['nombre']}).\n"
         f"RECHAZA (ok: false) si:\n"
         f"1) No se ve claramente {req_txt}.\n"
         f"2) Las manos están AL REVÉS (palmas mirando a la cámara o dedos entrando desde arriba/lados), cortadas en bordes laterales, deformes o tienen dedos de más.\n"
-        f"3) No hay manos o antebrazos visibles entrando desde abajo, o la mano tapa la pantalla o el centro del cuaderno.\n"
+        f"3) No hay antebrazos y manos visibles entrando desde el borde inferior, o las manos tapan la pantalla/página izquierda.\n"
         f"Responde SOLO JSON: {{\"ok\": true/false, \"motivo\": \"breve\"}}"
     )
     for k in GEMINI_KEYS[:1]:
@@ -1544,53 +1816,76 @@ def _prompt_manos_por_epoca(epoca: dict) -> str:
     ep_id = epoca["id"]
     if ep_id == "1800_vela_pluma":
         return (
-            "Keep the exact room, candle flame, wall, open window, cathedral tower, oak desk, open book, glasses, and coat shoulders from image 0 unchanged. "
-            f"Extend {ev.POV_MANOS_PRIMERA_PERSONA} naturally from the bottom coat shoulders in 19th-century dark frock coat sleeves and cream linen cuffs: "
-            "right hand holding a vintage white feather quill pen writing on the lower-right open page, left hand resting gently on the lower-left edge of the open book. Photorealistic 35mm warm candlelight, no text."
+            "Keep the exact candle, wall, open window, cathedral tower, oak desk, open book, glasses, and coat shoulders unchanged. "
+            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} extending naturally from the bottom coat shoulders in 19th-century dark frock coat sleeves and cream linen cuffs: "
+            "the right hand is actively holding a white feather quill pen between thumb and index/middle fingers with the nib touching the lower-right page in writing posture, "
+            "and the left hand rests calmly holding down the lower-left edge of the open book. Photorealistic 35mm candlelight."
         )
     if ep_id == "1865_gas_pluma":
         return (
-            "Completely remove the small partial hands/knuckles peeking at the far left and right edges of image 0. "
-            "Keep the exact room, gas lamp, wall, chair, open window, cathedral tower, mahogany desk, open book, and inkwell from image 0 unchanged. "
+            "Completely remove the small partial hands/knuckles peeking at the far left and right edges of the image. "
+            "Keep the gas lamp, wall, chair, open window, cathedral tower, mahogany desk, open book, and inkwell unchanged. "
             f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in 1880s dark wool coat sleeves and starched white cuffs: "
-            "right hand holding a vintage wooden dip pen writing on the lower-right page, left hand resting naturally on the lower-left edge of the open book. Photorealistic 35mm sunset lighting, no text."
+            "the right hand is actively holding a vintage wooden dip pen with metal nib touching the lower-right page in natural writing posture, "
+            "and the left hand rests naturally on the lower-left page margin. Photorealistic 35mm sunset lighting."
         )
     if ep_id == "1895_edison_maquina_antigua":
         return (
-            "Keep the exact room, Edison bulb lamp, wall, open window, cathedral tower, paper roller, and antique cast-iron typewriter from image 0 unchanged. "
+            "Keep the Edison bulb lamp, wall, open window, cathedral tower, paper roller, and antique cast-iron typewriter unchanged. "
             f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in early-1900s dark suit sleeves and starched white cuffs, "
-            "both hands with fingers curved naturally typing over the round typewriter keys. Photorealistic 35mm lighting, no text."
+            "both hands positioned above the round typewriter keys with curved fingers actively typing. Photorealistic 35mm lighting."
         )
     if ep_id == "1920_filamento_clasica":
         return (
-            "Keep the exact room, green banker's lamp, wall, open window, cathedral tower, paper roller, and black Underwood typewriter from image 0 unchanged. "
-            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in 1930s-1940s vintage wool jacket sleeves and cream shirt cuffs, "
-            "both hands with fingers curved naturally typing on the typewriter keys. Photorealistic 35mm lighting, no text."
+            "Keep the green banker's lamp, wall, open window, cathedral tower, paper roller, and black Underwood typewriter unchanged. "
+            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in 1930s-1940s wool jacket sleeves and cream shirt cuffs, "
+            "both hands poised naturally over the typewriter keys actively typing. Photorealistic 35mm lighting."
         )
     if ep_id == "1960_flexo_electrica":
         return (
-            "Completely remove the upside-down backwards hands currently on the typewriter keyboard in image 0. "
-            "Keep the exact room, metal articulated desk lamp, open window, cathedral tower, paper roller, and 1970s electric typewriter body from image 0 unchanged. "
-            f"Replace them with {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in 1970s tailored jacket sleeves and dress shirt cuffs, "
-            "both hands typing naturally on the clean keyboard keys. Photorealistic 35mm lighting, no text."
+            "Keep the metal articulated desk lamp, open window, cathedral tower, paper roller, and 1970s electric typewriter unchanged. "
+            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in 1970s tailored jacket sleeves and dress shirt cuffs, "
+            "both hands poised naturally over the clean typewriter keyboard keys actively typing. Photorealistic 35mm lighting."
         )
     if ep_id == "1997_pc_nuevo":
         return (
-            "Keep the exact room, brushed-steel lamp, monitor bezel, blank dark screen, open window, and cathedral tower from image 0 unchanged. "
-            "In the lower third foreground below the monitor, remove any extra cropped keyboard at the very bottom edge and keep only the main keyboard in front of the monitor. "
-            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in casual early-2000s shirt sleeves typing naturally on that main keyboard. Photorealistic 35mm lighting, no text."
+            "Keep the brushed-steel lamp, monitor bezel, blank dark screen, open window, and cathedral tower unchanged. "
+            "In the lower foreground below the monitor, remove the extra cropped keyboard at the bottom edge so only the single main keyboard in front of the monitor remains. "
+            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in casual early-2000s shirt sleeves typing naturally on that main keyboard. Photorealistic 35mm lighting."
         )
     if ep_id == "2005_portatil_antiguo":
         return (
-            "Keep the exact room, sleek desk lamp, open window, cathedral tower, and open silver-and-black laptop screen from image 0 unchanged. "
-            "In the lower third foreground, remove any extra cropped keyboard at the bottom edge so only the laptop's built-in keyboard remains. "
-            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in late-2000s casual sleeves and wristwatch typing naturally on the laptop keyboard. Photorealistic 35mm lighting, no text."
+            "Keep the sleek desk lamp, open window, cathedral tower, and open silver-and-black laptop screen unchanged. "
+            "In the lower foreground, remove the extra cropped keyboard at the bottom edge so only the laptop's built-in keyboard remains. "
+            f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in late-2000s casual sleeves and wristwatch typing naturally on the laptop keyboard. Photorealistic 35mm lighting."
         )
     return (
-        "Keep the exact room, LED desk lamp, open window, cathedral tower, and aluminum laptop screen from image 0 unchanged. "
-        f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in contemporary casual sleeves and modern wristwatch, "
-        "both hands resting and typing naturally on the aluminum laptop keyboard without covering the screen. Photorealistic lighting, no text."
+        "Keep the LED desk lamp, open window, cathedral tower, and aluminum laptop screen unchanged. "
+        f"Add {ev.POV_MANOS_PRIMERA_PERSONA} entering from the bottom edge in contemporary casual sleeves and wristwatch, "
+        "both hands typing naturally on the aluminum laptop keyboard without covering the screen. Photorealistic lighting."
     )
+
+
+def _prompt_wan_movimiento_epoca(epoca: dict) -> str:
+    if epoca["modo_texto"] == "cuaderno":
+        return (
+            "Static locked camera, first-person POV. Only the writer's right hand holding the quill pen moves smoothly from left to right across the open book page "
+            "writing cursive strokes, wrist flexing gently and pen nib tracing words, while the left hand holds the page steady. "
+            "Keep the candle, lamp, window, cathedral tower, and room completely motionless."
+        )
+    return (
+        "Static locked camera, first-person POV. Only the writer's forearms, hands, and individual fingers move naturally and realistically typing quickly across the keyboard keys, "
+        "pressing keys one by one. Keep the monitor screen, typewriter roller, lamp, window, and cathedral tower completely motionless."
+    )
+
+
+def _y_lock_por_epoca(epoca: dict, trabajo_box: tuple[int, int, int, int]) -> int:
+    modo = epoca["modo_texto"]
+    if modo == "cuaderno":
+        return 1040
+    if modo == "rodillo":
+        return max(1140, min(1260, int(trabajo_box[3]) + 22))
+    return max(1170, min(1470, int(trabajo_box[3]) + 14))
 
 
 def agregar_manos_pov_preservando_entorno(
@@ -1607,13 +1902,7 @@ def agregar_manos_pov_preservando_entorno(
     W, H = 1080, 1920
     orig_u8 = np.array(room_orig_pil.convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
     modo = epoca["modo_texto"]
-
-    if modo == "cuaderno":
-        y_lock = 1040
-    elif modo == "rodillo":
-        y_lock = max(1140, min(1260, int(trabajo_box[3]) + 22))
-    else:
-        y_lock = max(1170, min(1470, int(trabajo_box[3]) + 14))
+    y_lock = _y_lock_por_epoca(epoca, trabajo_box)
 
     ys = np.arange(H, dtype=np.float32)[:, None]
     alpha_v = np.clip((ys - (y_lock - 22.0)) / 44.0, 0.0, 1.0)
@@ -1622,13 +1911,12 @@ def agregar_manos_pov_preservando_entorno(
     base_pil = room_orig_pil
     base_url = ref_url
 
-    # Paso previo exclusivo para 1960_flexo_electrica: borrar del teclado las 2 manos al revés antes de pintar las nuevas
     if epoca["id"] == "1960_flexo_electrica":
         prompt_clean = (
-            "Completely remove both hands from the typewriter keyboard in image 0, showing only clean empty black typewriter keys underneath. "
-            "Keep the desk lamp, window, cathedral, paper roller, and wooden table identical."
+            "Completely remove both hands from the typewriter keyboard so only the clean empty black typewriter keys are visible. "
+            "Keep the desk lamp, window, cathedral tower, paper roller, and wooden table completely identical."
         )
-        for pref_c in ("auto", "pollinations"):
+        for pref_c in ("hf_space", "pollinations"):
             cleaned = generar_imagen_img2img_ref(
                 {"pil": room_orig_pil, "url": ref_url}, prompt_clean, width=576, height=1024, guidance=5.5, motor_pref=pref_c
             )
@@ -1658,16 +1946,9 @@ def agregar_manos_pov_preservando_entorno(
     prompt_edit = _prompt_manos_por_epoca(epoca)
     print(f"   -> Inyectando manos POV en [{epoca['id']}] preservando entorno superior (y_lock={y_lock})...")
 
-    estrategia = [
-        ("auto", 5.5),
-        ("pollinations", 5.5),
-        ("cf_9b", 6.0),
-        ("auto", 6.5),
-        ("pollinations", 6.5),
-    ]
-    for intento, (m_pref, g_val) in enumerate(estrategia):
+    for intento, m_pref in enumerate(("hf_space", "hf_space", "pollinations")):
         ed = generar_imagen_img2img_ref(
-            {"pil": base_pil, "url": base_url}, prompt_edit, width=576, height=1024, guidance=g_val, motor_pref=m_pref
+            {"pil": base_pil, "url": base_url}, prompt_edit, width=576, height=1024, guidance=5.5, motor_pref=m_pref
         )
         if ed is None:
             time.sleep(0.8)
@@ -1686,13 +1967,56 @@ def agregar_manos_pov_preservando_entorno(
             return comp_pil, pts_v
         time.sleep(0.7)
 
-    # Si 1960 limpió las manos al revés pero falló añadir las nuevas, al menos devolvemos el teclado limpio
     if epoca["id"] == "1960_flexo_electrica" and base_pil is not room_orig_pil:
         print("   [Aviso] 1960 quedó con teclado limpio sin manos al revés (reintentar para añadir manos).")
         return base_pil, []
 
-    print(f"   [Aviso] No se lograron validar manos POV tras {len(estrategia)} intentos en [{epoca['id']}]; se conserva entorno.")
+    print(f"   [Aviso] No se lograron validar manos POV tras 3 intentos en [{epoca['id']}]; se conserva entorno.")
     return None, []
+
+
+def _cargar_frames_wan_loop(video_drive_id: str, max_frames: int = 240) -> list:
+    if not video_drive_id:
+        return []
+    vid_bytes = descargar_drive_por_id(video_drive_id)
+    if not vid_bytes or len(vid_bytes) < 15_000:
+        return []
+    tmp_p = None
+    frames = []
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+            tf.write(vid_bytes)
+            tmp_p = tf.name
+        cap = cv2.VideoCapture(tmp_p)
+        while len(frames) < max_frames:
+            ok, fr = cap.read()
+            if not ok:
+                break
+            fr_rgb = cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)
+            if fr_rgb.shape[:2] != (1920, 1080):
+                fr_rgb = cv2.resize(fr_rgb, (1080, 1920), interpolation=cv2.INTER_LINEAR)
+            frames.append(fr_rgb)
+        cap.release()
+    except Exception as e:
+        print(f"   [Aviso cargando Wan loop {video_drive_id}] {e}")
+    finally:
+        if tmp_p and os.path.exists(tmp_p):
+            os.remove(tmp_p)
+    if frames:
+        print(f"   -> Bucle Wan 2.2 cargado ({len(frames)} frames reales de manos).")
+    return frames
+
+
+def _componer_manos_wan_en_frame(frame_src: np.ndarray, wan_frame: np.ndarray, y_lock: int):
+    H, W = 1920, 1080
+    y0 = max(0, y_lock - 22)
+    y1 = min(H, y_lock + 22)
+    if y1 > y0:
+        ys = np.arange(y0, H, dtype=np.float32)[:, None]
+        alp = np.clip((ys - y0) / max(1.0, float(y1 - y0)), 0.0, 1.0)[:, :, None]
+        roi_orig = frame_src[y0:H, 0:W].astype(np.float32)
+        roi_wan = wan_frame[y0:H, 0:W].astype(np.float32)
+        frame_src[y0:H, 0:W] = np.clip(roi_orig * (1.0 - alp) + roi_wan * alp, 0, 255).astype(np.uint8)
 
 
 def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[dict, np.ndarray | None, np.ndarray | None]:
@@ -1797,6 +2121,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                     print(f"   -> Caché [{epoca['id']}] sin manos POV válidas ({mot_mp}).")
                     pts_manos = []
 
+                vid_wan_id = cache.get("video_id", "")
                 if (not ok_mp or len(pts_manos) == 0) and not es_blindada and DRIVE_UPLOAD_URL:
                     ref_url_cache = f"https://lh3.googleusercontent.com/d/{cache['imagen_id']}=s1024"
                     comp_pil, pts_nuevas = agregar_manos_pov_preservando_entorno(
@@ -1806,6 +2131,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                     if comp_pil is not None and (len(pts_nuevas) > 0 or epoca["id"] == "1960_flexo_electrica"):
                         room_u8 = np.array(comp_pil.convert("RGB"))
                         pts_manos = pts_nuevas
+                        vid_wan_id = ""  # Al cambiar manos, invalidar bucle Wan previo
                         try:
                             buf_jpg = io.BytesIO()
                             comp_pil.save(buf_jpg, format="JPEG", quality=93)
@@ -1817,13 +2143,29 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                                 vent = json.loads(cache["ventana_json"]) if cache.get("ventana_json") else [30, 500, 560, 1070]
                                 estado_n = "SI" if len(pts_nuevas) > 0 else "REVISAR_MANOS"
                                 guardar_estudio_epoca_sheet(
-                                    fila_cache, epoca_eff, new_img_id, cache.get("video_id", ""),
-                                    vent, [ty1, tx1, ty2, tx2], 1140, aprobado=estado_n
+                                    fila_cache, epoca_eff, new_img_id, "",
+                                    vent, [ty1, tx1, ty2, tx2], _y_lock_por_epoca(epoca_eff, (tx1, ty1, tx2, ty2)),
+                                    aprobado=estado_n, prev_url=cache.get("ver_video", "")
                                 )
                                 print(f"   -> Estudio [{epoca['id']}] actualizado en Drive: https://drive.google.com/file/d/{new_img_id}/view")
                         except Exception as e_upm:
                             print(f"   [Aviso guardando estudio con manos {epoca['id']}] {e_upm}")
 
+                # Si la época tiene manos válidas pero aún no tiene su bucle Wan 2.2 real en Video_Manos_Drive_Id, generarlo y cachearlo
+                if (len(pts_manos) > 0) and (not vid_wan_id) and DRIVE_UPLOAD_URL:
+                    wan_mp4 = _llamar_hf_space_wan_i2v(Image.fromarray(room_u8), _prompt_wan_movimiento_epoca(epoca_eff), tmp_dir, epoca["id"])
+                    if wan_mp4 and os.path.exists(wan_mp4):
+                        try:
+                            with open(wan_mp4, "rb") as fw:
+                                up_wan = subir_video_a_drive(fw.read(), folder_id_cache, f"manos_wan_{epoca['id']}.mp4")
+                            vid_wan_id = up_wan.get("id", "")
+                            if vid_wan_id:
+                                actualizar_celda_estudio_sheet(epoca["id"], "D", vid_wan_id)
+                                print(f"   -> Bucle Wan 2.2 guardado en col D ({vid_wan_id})")
+                        except Exception as e_uw:
+                            print(f"   [Aviso subiendo bucle Wan 2.2] {e_uw}")
+
+                wan_frames = _cargar_frames_wan_loop(vid_wan_id)
                 quad_pts = ev.detectar_quad_superficie(room_u8, (tx1, ty1, tx2, ty2), epoca_eff["modo_texto"])
                 screen_mask = None
                 if quad_pts is not None:
@@ -1834,8 +2176,8 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                 anim_manos = ev.preparar_animador_manos_21pts(room_u8, pts_manos)
                 depth = ev.estimar_profundidad_25d(room_u8)
                 atm_info = ev.preparar_atmosfera_epoca(room_u8, epoca_eff)
-                print(f"   -> Estudio FIJO cacheado [{epoca_eff['nombre']}] ({epoca_eff['modo_texto']}) | MediaPipe 21pt manos={len(anim_manos)}")
-                return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, quad_pts, anim_manos, atm_info, epoca_eff
+                print(f"   -> Estudio FIJO cacheado [{epoca_eff['nombre']}] | manos={len(anim_manos)} | wan_frames={len(wan_frames)}")
+                return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, quad_pts, anim_manos, atm_info, epoca_eff, wan_frames
             except Exception as e_c:
                 print(f"   [Aviso cargando caché de época {epoca['id']}] {e_c}")
 
@@ -1863,7 +2205,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                 break
 
         if room_pil is not None and not verificado_ok:
-            print("   -> Aplicando reparación de manos en 1ª persona con flux-2-klein...")
+            print("   -> Aplicando reparación de manos en 1ª persona...")
             rep = _reparar_manos_en_estudio(room_pil, epoca)
             if rep is not None:
                 cand_rep = rep.resize((W, H), Image.Resampling.LANCZOS)
@@ -1930,7 +2272,19 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
     atm_info = ev.preparar_atmosfera_epoca(room_u8, epoca)
     ty1, tx1, ty2, tx2 = zonas["trabajo"]
 
+    wan_frames = []
+    vid_wan_id = ""
     if generacion_real and not os.path.exists(ruta_fija) and DRIVE_UPLOAD_URL:
+        if len(pts_manos) > 0:
+            wan_mp4 = _llamar_hf_space_wan_i2v(Image.fromarray(room_u8), _prompt_wan_movimiento_epoca(epoca), tmp_dir, epoca["id"])
+            if wan_mp4 and os.path.exists(wan_mp4):
+                try:
+                    with open(wan_mp4, "rb") as fw:
+                        up_wan = subir_video_a_drive(fw.read(), folder_id_cache, f"manos_wan_{epoca['id']}.mp4")
+                    vid_wan_id = up_wan.get("id", "")
+                    wan_frames = _cargar_frames_wan_loop(vid_wan_id)
+                except Exception:
+                    pass
         try:
             buf_jpg = io.BytesIO()
             Image.fromarray(room_u8).save(buf_jpg, format="JPEG", quality=93)
@@ -1938,13 +2292,16 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
             img_id_saved = up_img.get("id", "")
             if img_id_saved:
                 estado_ap = "SI" if verificado_ok else "REVISAR_MANOS"
-                vid_prev = (cache.get("video_id", "") if cache else "")
-                guardar_estudio_epoca_sheet(fila_cache, epoca, img_id_saved, vid_prev, [wy1, wx1, wy2, wx2], [ty1, tx1, ty2, tx2], 1140, aprobado=estado_ap)
+                guardar_estudio_epoca_sheet(
+                    fila_cache, epoca, img_id_saved, vid_wan_id,
+                    [wy1, wx1, wy2, wx2], [ty1, tx1, ty2, tx2],
+                    _y_lock_por_epoca(epoca, (tx1, ty1, tx2, ty2)), aprobado=estado_ap
+                )
                 print(f"   -> Estudio [{epoca['id']}] guardado en Drive: https://drive.google.com/file/d/{img_id_saved}/view")
         except Exception as e_save:
             print(f"   [Aviso guardando caché de época] {e_save}")
 
-    return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, quad_pts, anim_manos, atm_info, dict(epoca)
+    return room_u8, depth, (tx1, ty1, tx2, ty2), screen_mask, quad_pts, anim_manos, atm_info, dict(epoca), wan_frames
 
 
 def generar_preview_estudio_mp4(
@@ -1958,8 +2315,9 @@ def generar_preview_estudio_mp4(
     anim_manos: list,
     atm_info: dict,
     folder_id_cache: str,
+    wan_frames: list | None = None,
 ) -> str:
-    """Renderiza un clip MP4 de 5s con manos MediaPipe 21pt, texto en perspectiva y atmósfera real para revisión visual."""
+    """Renderiza un clip MP4 de 5s combinando entorno 2.5D nítido + manos reales Wan 2.2 / MediaPipe 21pt."""
     if not DRIVE_UPLOAD_URL:
         return ""
 
@@ -1989,15 +2347,21 @@ def generar_preview_estudio_mp4(
         "SEMANA SANTA DE MURCIA • LOS ESTANTES Y CABOS DE ANDAS EN LA CRÓNICA ANTIGUA..."
     )
     f_badge = ev.cargar_fuente(ev.FONT_MONO, 20)
+    y_lock = _y_lock_por_epoca(epoca, trabajo_box)
+    usa_wan = bool(wan_frames)
 
-    print(f"   -> Generando preview animado 5s [{epoca['id']}] (manos={len(anim_manos)})...")
+    print(f"   -> Generando preview animado 5s [{epoca['id']}] (manos={len(anim_manos)}, wan={'SI' if usa_wan else 'NO'})...")
     proc = subprocess.Popen(cmd_ff, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         for f_idx in range(total_frames):
             t_sec = f_idx / fps
             t_glob = f_idx / max(1, total_frames - 1)
             frame_src = room_rgb.copy()
-            ev.animar_manos_con_21_puntos(frame_src, t_sec, pulsos, anim_manos, {}, epoca)
+            if usa_wan:
+                _componer_manos_wan_en_frame(frame_src, wan_frames[f_idx % len(wan_frames)], y_lock)
+            else:
+                ev.animar_manos_con_21_puntos(frame_src, t_sec, pulsos, anim_manos, {}, epoca)
+
             ev.animar_escritura_epoca_perspectiva(frame_src, t_sec, pulsos, texto_demo, trabajo_box, quad_pts, screen_mask, epoca, f_idx)
             ev.aplicar_efectos_atmosfera_epoca(frame_src, f_idx, atm_info, trabajo_box)
 
@@ -2006,8 +2370,9 @@ def generar_preview_estudio_mp4(
 
             pil_b = Image.fromarray(canvas)
             db = ImageDraw.Draw(pil_b)
-            db.rectangle([(26, 28), (620, 74)], fill="#1B1412", outline="#E5D8BF", width=2)
-            db.text((40, 51), f"PREVIEW • {epoca['id']} • manos={len(anim_manos)}", fill="#F4EFE6", font=f_badge, anchor="lm")
+            db.rectangle([(26, 28), (690, 74)], fill="#1B1412", outline="#E5D8BF", width=2)
+            modo_anim = "WAN2.2" if usa_wan else f"21pt={len(anim_manos)}"
+            db.text((40, 51), f"PREVIEW • {epoca['id']} • {modo_anim}", fill="#F4EFE6", font=f_badge, anchor="lm")
             proc.stdin.write(np.array(pil_b).tobytes())
 
         proc.stdin.close()
@@ -2025,8 +2390,9 @@ def generar_preview_estudio_mp4(
             up_vid = subir_video_a_drive(fv.read(), folder_id_cache, f"preview_estudio_{epoca['id']}.mp4")
         vid_id = up_vid.get("id", "")
         if vid_id:
-            actualizar_video_estudio_sheet(epoca["id"], vid_id)
-            print(f"   -> Vídeo preview [{epoca['id']}] listo: https://drive.google.com/file/d/{vid_id}/view")
+            url_prev = f"https://drive.google.com/file/d/{vid_id}/view"
+            actualizar_celda_estudio_sheet(epoca["id"], "L", url_prev)
+            print(f"   -> Vídeo preview [{epoca['id']}] listo: {url_prev}")
         return vid_id
     except Exception as e_up:
         print(f"   [Aviso subiendo preview {epoca['id']}] {e_up}")
@@ -2168,10 +2534,11 @@ def construir_reel_cronica_huerta(
     refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
     sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto)
 
-    room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, epoca = construir_habitacion_realista_con_catedral(
+    room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, epoca, wan_frames = construir_habitacion_realista_con_catedral(
         torre_pil, epoca, tmp_dir, folder_id_cache=folder_id
     )
     escena_room_25d = ev.Escena25D(room_rgb, room_depth, 1080, 1920, base_zoom=1.03)
+    y_lock = _y_lock_por_epoca(epoca, trabajo_box)
 
     papiro_base_rgb, papiro_mask = ev.crear_mascara_papiro_envejecido(860, 810)
 
@@ -2283,7 +2650,7 @@ def construir_reel_cronica_huerta(
         canvas_dst[y:y + h_p, x:x + w_p] = np.clip(blended, 0, 255).astype(np.uint8)
 
     texto_maquina = (f"{cofradia} • {periodico} ({fecha_doc}) • " + texto_locucion).upper()
-    print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): {epoca['nombre']} (escena final={((total_frames - f_doc_start) / fps):.1f}s)...")
+    print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): {epoca['nombre']} (wan={'SI' if wan_frames else 'NO'})...")
     proc = subprocess.Popen(cmd_ff, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         for f_idx in range(total_frames):
@@ -2291,7 +2658,11 @@ def construir_reel_cronica_huerta(
             t_glob = f_idx / max(1, total_frames - 1)
 
             frame_src = room_rgb.copy()
-            ev.animar_manos_con_21_puntos(frame_src, t_sec, pulsos, anim_manos, {}, epoca)
+            if wan_frames:
+                _componer_manos_wan_en_frame(frame_src, wan_frames[f_idx % len(wan_frames)], y_lock)
+            else:
+                ev.animar_manos_con_21_puntos(frame_src, t_sec, pulsos, anim_manos, {}, epoca)
+
             ev.animar_escritura_epoca_perspectiva(frame_src, t_sec, pulsos, texto_maquina, trabajo_box, quad_pts, screen_mask, epoca, f_idx)
             ev.aplicar_efectos_atmosfera_epoca(frame_src, f_idx, atm_info, trabajo_box)
 
@@ -2495,7 +2866,7 @@ def procesar_trabajo(fila: int, row: list):
                 b = descargar_drive_por_id(fid)
                 if b:
                     lamina_imgs.append(bytes_a_imagen_pil(b))
-            print("   -> Renderizando Crónica en Papiro + Estudio 21pt MediaPipe + Documento Fiel...")
+            print("   -> Renderizando Crónica en Papiro + Estudio Wan 2.2 / 21pt + Documento Fiel...")
             construir_reel_cronica_huerta(
                 tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
                 cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
@@ -2539,7 +2910,7 @@ def _obtener_folder_destino_estudios() -> str:
 
 
 def preparar_estudios_catalogo(solo_epoca: str = ""):
-    print("-> Modo PREPARACIÓN Y REVISIÓN DE AMBIENTACIONES Y MANOS POV POR ÉPOCA")
+    print("-> Modo PREPARACIÓN Y REVISIÓN DE AMBIENTACIONES, MANOS POV Y ANIMACIÓN WAN 2.2")
     torre_pil = descargar_torre_catedral_murcia()
     folder_dest = _obtener_folder_destino_estudios()
 
@@ -2563,22 +2934,23 @@ def preparar_estudios_catalogo(solo_epoca: str = ""):
                 continue
 
             if not solo_epoca and ep_id in ev.EPOCAS_BLINDADAS:
-                print(f"\n   === [{ep_id}] BLINDADA (imagen fija intacta) -> generando preview animado ===")
+                print(f"\n   === [{ep_id}] BLINDADA (imagen fija intacta) -> bucle Wan 2.2 + preview ===")
                 forzar = False
             else:
                 forzar = (solo_epoca == ep_id)
                 print(f"\n   === Procesando época: {epoca['nombre']} ({ep_id}) ===")
 
-            room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, epoca_eff = construir_habitacion_realista_con_catedral(
+            room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, epoca_eff, wan_frames = construir_habitacion_realista_con_catedral(
                 torre_pil, epoca, tmp_dir, folder_id_cache=folder_dest, forzar_esta=forzar
             )
             generar_preview_estudio_mp4(
-                tmp_dir, epoca_eff, room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, folder_dest
+                tmp_dir, epoca_eff, room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, folder_dest, wan_frames=wan_frames
             )
 
     print("\n-> Revisa la pestaña 'Estudios_Epocas' en tu Google Sheet:")
+    print("   - Columna D (Video_Manos_Drive_Id): bucle real Wan 2.2")
     print("   - Columna J (Ver_Imagen): foto fija con manos POV")
-    print("   - Columna L (Ver_Video): clip animado de 5s con manos 21pt y elementos")
+    print("   - Columna L (Ver_Video): clip animado final de 5s")
 
 
 def main():
