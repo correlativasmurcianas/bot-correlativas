@@ -504,7 +504,6 @@ def preparar_animador_manos_21pts(room_u8: np.ndarray, pts_manos: list) -> list:
         if (hx2 - hx1) < 50 or (hy2 - hy1) < 50:
             continue
 
-        roi_w, roi_h = hx2 - hx1, hy2 - hy1
         xs = np.arange(hx1, hx2, dtype=np.float32)
         ys = np.arange(hy1, hy2, dtype=np.float32)
         gx, gy = np.meshgrid(xs, ys)
@@ -540,7 +539,6 @@ def preparar_animador_manos_21pts(room_u8: np.ndarray, pts_manos: list) -> list:
 
 def animar_manos_con_21_puntos(frame_src: np.ndarray, t_sec: float, pulsos: list, anim_manos: list, manos_fallback_boxes: dict, epoca: dict):
     if not anim_manos:
-        # Si no hubo landmarks válidos, fallback suave en cajas
         return
 
     ultimo_t = -1.0
@@ -566,7 +564,6 @@ def animar_manos_con_21_puntos(frame_src: np.ndarray, t_sec: float, pulsos: list
 
         if epoca["modo_texto"] == "cuaderno":
             if h_data["es_der"] or len(anim_manos) == 1:
-                # Mano derecha escribiendo fluidamente con la pluma
                 vx = 13.0 * math.sin(t_sec * 4.4) + 5.0 * math.sin(t_sec * 12.0)
                 vy = 7.0 * math.cos(t_sec * 3.3) - 3.5 * golpe
                 dx_tot += vx * (0.65 * h_data["palm_weight"] + 0.55 * h_data["finger_weights"][0])
@@ -603,7 +600,6 @@ def detectar_quad_superficie(room_u8: np.ndarray, trabajo_box: tuple[int, int, i
     if (tx2 - tx1) < 120 or (ty2 - ty1) < 80:
         return None
 
-    # Margen de seguridad interno para encajar exactamente en perspectiva sin tocar bordes
     w, h = tx2 - tx1, ty2 - ty1
     pad_x = max(6, int(w * 0.03))
     pad_y = max(6, int(h * 0.04))
@@ -631,11 +627,9 @@ def detectar_quad_superficie(room_u8: np.ndarray, trabajo_box: tuple[int, int, i
                 if a > area_min and a > best_area:
                     best_area = a
                     pts = approx.reshape(4, 2).astype(np.float32) + np.array([ox, oy], dtype=np.float32)
-                    # Ordenar TL, TR, BR, BL
                     s = pts.sum(axis=1)
                     d = np.diff(pts, axis=1).reshape(4)
                     q = np.array([pts[np.argmin(s)], pts[np.argmin(d)], pts[np.argmax(s)], pts[np.argmax(d)]], dtype=np.float32)
-                    # Encoger 3% hacia el centro para no pisar el bisel
                     c_pt = q.mean(axis=0)
                     best_quad = c_pt + (q - c_pt) * 0.94
         if best_quad is not None:
@@ -649,10 +643,8 @@ def detectar_quad_superficie(room_u8: np.ndarray, trabajo_box: tuple[int, int, i
 def preparar_atmosfera_epoca(room_u8: np.ndarray, epoca: dict) -> dict:
     """Prepara foco de vela/lámpara, humo o motas de polvo según la época."""
     atm = epoca.get("atmosfera", "polvo")
-    H, W = room_u8.shape[:2]
     info = {"tipo": atm, "flame_pt": (195, 340), "motes": []}
 
-    # Localizar punto más cálido/brillante de la lámpara/vela en la mitad izquierda superior (x=40..520, y=140..980)
     roi_lamp = room_u8[140:980, 40:520].astype(np.float32)
     warm_score = roi_lamp[:, :, 0] * 0.6 + roi_lamp[:, :, 1] * 0.4 - roi_lamp[:, :, 2] * 0.2
     warm_blur = cv2.GaussianBlur(warm_score, (25, 25), 0)
@@ -678,7 +670,6 @@ def aplicar_efectos_atmosfera_epoca(canvas: np.ndarray, f_idx: int, atm_info: di
     fx, fy = atm_info["flame_pt"]
 
     if atm == "vela":
-        # 1) Humo fino realista ascendente y ondulante sobre la llama
         smoke_h, smoke_w = 240, 130
         x1 = max(0, fx - smoke_w // 2)
         y1 = max(0, fy - smoke_h + 15)
@@ -689,7 +680,6 @@ def aplicar_efectos_atmosfera_epoca(canvas: np.ndarray, f_idx: int, atm_info: di
             ys = np.linspace(0.0, 1.0, sh, dtype=np.float32)[:, None]
             xs = np.arange(sw, dtype=np.float32)[None, :]
             cx_local = sw * 0.5
-            # Penacho sinuoso que se ensancha y disuelve al subir
             wiggle = (10.0 * (1.0 - ys) + 4.0) * np.sin(ys * 7.5 - f_idx * 0.14)
             sigma = 5.0 + 18.0 * (1.0 - ys)
             smoke = np.exp(-((xs - (cx_local + wiggle)) ** 2) / (2.0 * sigma * sigma))
@@ -699,7 +689,6 @@ def aplicar_efectos_atmosfera_epoca(canvas: np.ndarray, f_idx: int, atm_info: di
             smoke_col = np.array([218.0, 206.0, 190.0], dtype=np.float32)
             canvas[y1:y2, x1:x2] = np.clip(roi * (1.0 - smoke_alpha) + smoke_col * smoke_alpha, 0, 255).astype(np.uint8)
 
-        # 2) Halo cálido de llama parpadeante
         pulse = 1.0 + 0.05 * math.sin(f_idx * 0.31) + 0.03 * math.cos(f_idx * 0.53)
         rx1, ry1 = max(0, fx - 140), max(0, fy - 140)
         rx2, ry2 = min(1080, fx + 140), min(1920, fy + 140)
@@ -710,7 +699,6 @@ def aplicar_efectos_atmosfera_epoca(canvas: np.ndarray, f_idx: int, atm_info: di
             canvas[ry1:ry2, rx1:rx2] = np.clip(canvas[ry1:ry2, rx1:rx2].astype(np.float32) + bloom * bloom_col, 0, 255).astype(np.uint8)
 
     elif atm == "polvo":
-        # Motas de polvo flotando en el haz de luz de la ventana (sin coste apenas)
         t = f_idx / 30.0
         for mx, my, rad, alpha_m, phase in atm_info["motes"]:
             px = int((mx + 14.0 * math.sin(t * 0.45 + phase)) % 1070)
@@ -719,7 +707,6 @@ def aplicar_efectos_atmosfera_epoca(canvas: np.ndarray, f_idx: int, atm_info: di
                 cv2.circle(canvas, (px, py), int(max(1, rad * 0.7)), (248, 232, 196), -1)
 
     elif atm == "crt":
-        # Scanlines sutiles + reflejo verde en la parte superior del teclado
         tx1, ty1, tx2, ty2 = trabajo_box
         sy1, sy2 = max(0, ty1), min(1920, ty2)
         sx1, sx2 = max(0, tx1), min(1080, tx2)
@@ -788,7 +775,6 @@ def animar_escritura_epoca_perspectiva(
         frame_src[:] = np.array(pil_c)
         return
 
-    # Pantallas CRT/LCD y Cuadernos en perspectiva 3D exacta usando quad_pts
     sx1 = max(100, min(zx1, 880))
     sx2 = min(980, max(zx2, sx1 + 140))
     sy1 = max(926, min(zy1, 1440))
@@ -839,7 +825,6 @@ def animar_escritura_epoca_perspectiva(
     w_rgb = warped[:, :, :3].astype(np.float32)
     w_alp = (warped[:, :, 3].astype(np.float32) / 255.0)[:, :, None]
 
-    # Máscara suave de la zona de pantalla/papel
     if screen_mask is not None:
         m_full = screen_mask[:, :, None]
     else:
@@ -856,3 +841,235 @@ def animar_escritura_epoca_perspectiva(
         ink_blend = np.minimum(base_f, w_rgb)
         out_f = base_f * (1.0 - w_alp * m_full * 0.85) + ink_blend * (w_alp * m_full * 0.85)
         frame_src[:] = np.clip(out_f, 0, 255).astype(np.uint8)
+
+
+# ========================================================
+# PAPIRO, GRABADO, EMBLEMAS Y AUDIO DE ESCRITURA POR ÉPOCA
+# ========================================================
+def crear_mascara_papiro_envejecido(w: int = 860, h: int = 810) -> tuple[np.ndarray, np.ndarray]:
+    """Genera lienzo de papiro #EDE1C8 con grano sutil y máscara orgánica sin marco beige exterior."""
+    rng = np.random.default_rng(1840)
+    base = np.full((h, w, 3), (237.0, 225.0, 200.0), dtype=np.float32)
+
+    noise = rng.normal(0.0, 4.2, (h // 4, w // 4, 1)).astype(np.float32)
+    noise_up = cv2.resize(noise, (w, h), interpolation=cv2.INTER_LINEAR)
+    ys = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
+    xs = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
+    vig = np.clip((xs * xs * 0.55 + ys * ys * 0.55), 0.0, 1.0)[:, :, None]
+    papiro_rgb = np.clip(base + noise_up - vig * np.array([16.0, 18.0, 22.0], dtype=np.float32), 0, 255).astype(np.uint8)
+
+    mask = np.zeros((h, w), dtype=np.float32)
+    m = 16
+    top_pts = [[x, m + int(4 * math.sin(x * 0.045) + 3 * math.cos(x * 0.11))] for x in range(m, w - m, 12)]
+    right_pts = [[w - m - int(4 * math.sin(y * 0.05) + 3 * math.cos(y * 0.13)), y] for y in range(m, h - m, 12)]
+    bot_pts = [[x, h - m - int(4 * math.cos(x * 0.04) + 3 * math.sin(x * 0.12))] for x in range(w - m, m, -12)]
+    left_pts = [[m + int(4 * math.cos(y * 0.048) + 3 * math.sin(y * 0.10)), y] for y in range(h - m, m, -12)]
+    poly = np.array(top_pts + right_pts + bot_pts + left_pts, dtype=np.int32)
+    cv2.fillPoly(mask, [poly], 1.0)
+    mask = cv2.GaussianBlur(mask, (9, 9), 0)
+    return papiro_rgb, mask[:, :, None].astype(np.float32)
+
+
+def convertir_a_grabado_pergamino(img_pil: Image.Image, size: tuple[int, int] = (600, 600)) -> Image.Image:
+    """Convierte una foto o lámina en grabado de tinta sepia/granate integrado sobre papiro #EDE1C8 sin marco exterior."""
+    tw, th = size
+    src = img_pil.convert("RGB")
+    ratio = src.width / max(1, src.height)
+    nw = tw
+    nh = int(round(nw / ratio))
+    if nh > th:
+        nh = th
+        nw = max(1, int(round(nh * ratio)))
+    ox, oy = (tw - nw) // 2, (th - nh) // 2
+
+    lienzo = Image.new("RGB", (tw, th), (237, 225, 200))
+    lienzo.paste(src.resize((nw, nh), Image.Resampling.LANCZOS), (ox, oy))
+    arr_rgb = np.array(lienzo)
+
+    gray = cv2.cvtColor(arr_rgb, cv2.COLOR_RGB2GRAY)
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(gray)
+
+    blur_s = cv2.GaussianBlur(clahe, (3, 3), 0)
+    blur_l = cv2.GaussianBlur(clahe, (15, 15), 0).astype(np.float32)
+    dog = np.clip((blur_l - blur_s.astype(np.float32)) * 2.8, 0, 255)
+    edges = cv2.Canny(blur_s, 50, 135).astype(np.float32)
+
+    ys, xs = np.mgrid[0:th, 0:tw]
+    hatch = (((xs + ys) % 6) < 2).astype(np.float32) * np.clip((115.0 - clahe.astype(np.float32)) / 115.0, 0.0, 1.0)
+
+    ink_intensity = np.clip(
+        (dog / 255.0) * 0.75 + (edges / 255.0) * 0.65 + hatch * 0.45
+        + np.clip((120.0 - clahe.astype(np.float32)) / 180.0, 0.0, 0.55),
+        0.0, 1.0
+    )
+
+    bg_col = np.array([237.0, 225.0, 200.0], dtype=np.float32)
+    ink_col = np.array([62.0, 26.0, 24.0], dtype=np.float32)
+    maroon_wash = np.array([110.0, 38.0, 37.0], dtype=np.float32)
+    wash_w = np.clip((165.0 - clahe.astype(np.float32)) / 220.0, 0.0, 0.35)[:, :, None]
+
+    out = bg_col * (1.0 - wash_w) + maroon_wash * wash_w
+    out = out * (1.0 - ink_intensity[:, :, None]) + ink_col * ink_intensity[:, :, None]
+
+    fade_mask = np.zeros((th, tw), dtype=np.float32)
+    pad_x = max(8, min(22, nw // 12))
+    pad_y = max(8, min(22, nh // 12))
+    cv2.rectangle(fade_mask, (ox + pad_x, oy + pad_y), (ox + nw - pad_x, oy + nh - pad_y), 1.0, -1)
+    fade_mask = cv2.GaussianBlur(fade_mask, (31, 31), 0)[:, :, None]
+
+    final = bg_col * (1.0 - fade_mask) + out * fade_mask
+    return Image.fromarray(np.clip(final, 0, 255).astype(np.uint8))
+
+
+def preparar_trazos_dibujo(img_pil: Image.Image, w: int = 600, h: int = 600, base_bg: tuple[int, int, int] = (237, 225, 200)) -> tuple[np.ndarray, list]:
+    """Extrae contornos ordenados para animar el trazo a pluma antes de fundir el grabado."""
+    rgb = np.array(img_pil.convert("RGB").resize((w, h), Image.Resampling.LANCZOS))
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 45, 130)
+    cnts, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+
+    filtrados = [c for c in cnts if len(c) >= 4 and cv2.arcLength(c, False) >= 14.0]
+    filtrados.sort(key=lambda c: (int(np.min(c[:, 0, 1])) // 36, int(np.min(c[:, 0, 0]))))
+    if not filtrados:
+        filtrados = [np.array([[[w // 4, h // 2]], [[(3 * w) // 4, h // 2]]], dtype=np.int32)]
+
+    bg_arr = np.array(base_bg, dtype=np.float32)
+    diff = np.linalg.norm(rgb.astype(np.float32) - bg_arr, axis=2)
+    rgb_clean = rgb.copy()
+    rgb_clean[diff < 10.0] = np.array(base_bg, dtype=np.uint8)
+    return rgb_clean, filtrados
+
+
+def preparar_emblema_pergamino(img_pil: Image.Image | None, size: int = 180) -> tuple[np.ndarray | None, np.ndarray | None, list]:
+    """Prepara Escudo/Logo proporcional con canal alfa y contornos para pintado final."""
+    if img_pil is None:
+        return None, None, []
+
+    rgba = np.array(img_pil.convert("RGBA"))
+    alp = rgba[:, :, 3]
+    if int(np.min(alp)) > 240:
+        lum = rgba[:, :, :3].mean(axis=2)
+        alp = np.where(lum > 242, 0, 255).astype(np.uint8)
+        rgba[:, :, 3] = alp
+
+    ys, xs = np.where(alp > 20)
+    if len(xs) > 10 and len(ys) > 10:
+        x1, x2 = max(0, int(xs.min()) - 2), min(rgba.shape[1], int(xs.max()) + 3)
+        y1, y2 = max(0, int(ys.min()) - 2), min(rgba.shape[0], int(ys.max()) + 3)
+        rgba = rgba[y1:y2, x1:x2]
+
+    crop_pil = Image.fromarray(rgba)
+    max_inner = max(24, size - 12)
+    ratio = crop_pil.width / max(1, crop_pil.height)
+    nw = max_inner
+    nh = int(round(nw / ratio))
+    if nh > max_inner:
+        nh = max_inner
+        nw = max(1, int(round(nh * ratio)))
+
+    res = crop_pil.resize((nw, nh), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    canvas.paste(res, ((size - nw) // 2, (size - nh) // 2), res)
+
+    arr = np.array(canvas)
+    em_rgb = arr[:, :, :3].copy()
+    em_alpha = (arr[:, :, 3].astype(np.float32) / 255.0)[:, :, None]
+
+    gray = cv2.cvtColor(em_rgb, cv2.COLOR_RGB2GRAY)
+    edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 50, 140)
+    edges[arr[:, :, 3] < 30] = 0
+    cnts, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    em_cnt = [c for c in cnts if len(c) >= 3 and cv2.arcLength(c, False) >= 8.0]
+    em_cnt.sort(key=lambda c: (int(np.min(c[:, 0, 1])) // 20, int(np.min(c[:, 0, 0]))))
+    return em_rgb, em_alpha, em_cnt
+
+
+def generar_sonido_escritura_epoca(path_wav: str, dur_total: float, modo_sonido: str) -> list:
+    """Sintetiza WAV de escritura/tecleo acorde a la época y devuelve lista de pulsos (t, k_idx, carro, tipo)."""
+    sr = 44100
+    n_samples = max(sr, int(round(dur_total * sr)))
+    buf = np.zeros(n_samples, dtype=np.float32)
+    rng = np.random.default_rng(1925)
+    pulsos = []
+
+    t = 0.28
+    k_idx = 0
+    col = 0
+    max_cols = 34
+
+    while t < dur_total - 1.2:
+        if modo_sonido == "pluma":
+            dt = float(rng.uniform(0.08, 0.16))
+            if k_idx % 9 == 8:
+                dt += float(rng.uniform(0.14, 0.28))
+            dur_g = int(0.055 * sr)
+            i0 = int(t * sr)
+            i1 = min(n_samples, i0 + dur_g)
+            if i1 > i0:
+                L = i1 - i0
+                env = np.sin(np.linspace(0.0, math.pi, L, dtype=np.float32))
+                noise = rng.normal(0.0, 1.0, L).astype(np.float32)
+                scratch = np.convolve(noise, np.array([0.2, -0.35, 0.35, -0.2], dtype=np.float32), mode="same")
+                buf[i0:i1] += scratch * env * 0.28
+            pulsos.append((t, k_idx, col / max_cols, "pluma"))
+        else:
+            dt = float(rng.uniform(0.085, 0.175))
+            if k_idx % 7 == 6:
+                dt += float(rng.uniform(0.12, 0.24))
+
+            if col >= max_cols:
+                i0 = int(t * sr)
+                dur_cr = int(0.18 * sr)
+                i1 = min(n_samples, i0 + dur_cr)
+                if i1 > i0:
+                    L = i1 - i0
+                    ts = np.arange(L, dtype=np.float32) / sr
+                    env = np.exp(-ts * 14.0)
+                    if modo_sonido in ("maquina_antigua", "maquina_clasica"):
+                        tone = np.sin(2.0 * math.pi * 2150.0 * ts) * 0.35 + rng.normal(0.0, 0.15, L).astype(np.float32)
+                    else:
+                        tone = np.sin(2.0 * math.pi * 320.0 * ts) * 0.25 + rng.normal(0.0, 0.12, L).astype(np.float32)
+                    buf[i0:i1] += tone * env * 0.40
+                pulsos.append((t, -1, 0.0, "cr"))
+                col = 0
+                t += 0.22
+                continue
+
+            i0 = int(t * sr)
+            dur_k = int(0.032 * sr)
+            i1 = min(n_samples, i0 + dur_k)
+            if i1 > i0:
+                L = i1 - i0
+                ts = np.arange(L, dtype=np.float32) / sr
+                if modo_sonido in ("maquina_antigua", "maquina_clasica"):
+                    click = (
+                        np.sin(2.0 * math.pi * (880.0 + rng.uniform(-90, 90)) * ts) * 0.45
+                        + rng.normal(0.0, 0.55, L).astype(np.float32)
+                    ) * np.exp(-ts * 120.0)
+                elif modo_sonido == "maquina_electrica":
+                    click = (
+                        np.sin(2.0 * math.pi * 620.0 * ts) * 0.35
+                        + rng.normal(0.0, 0.45, L).astype(np.float32)
+                    ) * np.exp(-ts * 150.0)
+                else:
+                    click = (
+                        np.sin(2.0 * math.pi * (380.0 + rng.uniform(-40, 40)) * ts) * 0.30
+                        + rng.normal(0.0, 0.32, L).astype(np.float32)
+                    ) * np.exp(-ts * 180.0)
+                buf[i0:i1] += click * 0.45
+
+            pulsos.append((t, k_idx, col / max_cols, "key"))
+
+        k_idx += 1
+        col = (col + 1) % (max_cols + 1)
+        t += dt
+
+    peak = float(np.max(np.abs(buf))) or 1.0
+    pcm = np.clip((buf / max(1.0, peak)) * 28000.0, -32767, 32767).astype(np.int16)
+    with wave.open(path_wav, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+
+    return pulsos
