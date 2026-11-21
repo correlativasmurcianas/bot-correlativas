@@ -103,6 +103,20 @@ MARCHAS_LIBRES = [
     ),
 ]
 
+COFRADIAS_Y_NOMBRES_MURCIA = (
+    "salzillo", "moraos", "coloraos", "colorados", "bussy", "santo sepulcro", "sepulcro",
+    "rescate", "esperanza", "perdon", "perdón", "amparo", "silencio", "refugio",
+    "yacente", "resucitado", "servitas", "caridad", "salud", "misericordia",
+    "angustias", "fe", "sangre", "soledad", "yacimiento",
+)
+
+STOPWORDS_BUSQUEDA = ev.STOPWORDS_ES | {
+    "cofradia", "cofradía", "hermandad", "cristo", "santisimo", "santísimo",
+    "nuestro", "padre", "jesus", "jesús", "virgen", "maria", "maría",
+    "diario", "periodico", "periódico", "hemeroteca", "portada", "fachada",
+    "templo", "parroquia", "antigua", "antiguo", "ciudad", "procesion", "procesión",
+}
+
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
     SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets"]
@@ -1156,6 +1170,29 @@ def _contiene_lugar_foraneo(texto: str, contexto_permitido: str = "") -> bool:
     return False
 
 
+def _contiene_otra_cofradia(texto: str, contexto_permitido: str = "") -> bool:
+    """Rechaza resultados que pertenezcan a otra cofradía o escultor murciano distinto al del documento."""
+    t_low = (texto or "").lower()
+    ctx_low = (contexto_permitido or "").lower()
+    for cof in COFRADIAS_Y_NOMBRES_MURCIA:
+        if re.search(rf"\b{re.escape(cof)}\b", t_low) and not re.search(rf"\b{re.escape(cof)}\b", ctx_low):
+            return True
+    return False
+
+
+def _palabras_clave_distintivas(texto: str) -> list:
+    tokens = re.findall(r"[a-záéíóúüñ]{4,}", (texto or "").lower())
+    return [t for t in tokens if t not in STOPWORDS_BUSQUEDA]
+
+
+def _coincide_entidad(texto_candidato: str, entidad_exacta: str, query_foto: str) -> bool:
+    claves = _palabras_clave_distintivas(entidad_exacta) or _palabras_clave_distintivas(query_foto)
+    if not claves:
+        return True
+    t_low = (texto_candidato or "").lower()
+    return any(re.search(rf"\b{re.escape(c)}\b", t_low) for c in claves)
+
+
 def _parsear_json_vision(txt: str) -> dict | None:
     try:
         limpio = txt.replace("```json", "").replace("```", "").strip()
@@ -1167,18 +1204,27 @@ def _parsear_json_vision(txt: str) -> dict | None:
     return None
 
 
-def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: str) -> bool:
+def _verificar_foto_web_escena(pil_img: Image.Image, entidad_exacta: str, tipo_sujeto: str, query_foto: str, contexto: str) -> bool:
     if not GEMINI_KEYS and not GROQ_API_KEY:
         return False
     buf = io.BytesIO()
     pil_img.convert("RGB").resize((480, 480), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+
+    regla_tipo = {
+        "iglesia": "DEBE verse claramente la arquitectura (fachada, torre o nave) de ESE templo concreto; RECHAZA si se ve un paso procesional o nazarenos en la calle en lugar de la iglesia.",
+        "paso_cofradia": "DEBE corresponder específicamente a ESE paso o cofradía concreta; RECHAZA si es otra cofradía/hermandad distinta, si solo hay un edificio vacío o gente de calle actual.",
+        "escultor_persona": "DEBE ser retrato, busto o taller histórico de esa persona o escultor (no gente actual ni otro paso distinto).",
+        "prensa_ciudad": "DEBE ser portada o página de ese periódico, imprenta histórica o vista urbana/monumental antigua de Murcia (RECHAZA retratos de personas modernas o logotipos de TV).",
+    }.get(tipo_sujeto, "DEBE representar fielmente el sujeto histórico exacto pedido.")
+
     prompt = (
-        f"Eres un verificador histórico de la ciudad de MURCIA (España). Inspecciona esta fotografía descargada para: '{query_foto}' ({contexto[:160]}).\n"
-        f"1) Escribe en 'que_ves' exactamente qué aparece en la imagen (máx 10 palabras).\n"
-        f"2) Devuelve valido: true ÚNICAMENTE si corresponde a arquitectura española/murciana, paso o escultura de la Semana Santa de Murcia o personaje español relacionado, "
-        f"SIN marcas de agua ni texto grande encima.\n"
-        f"RECHAZA (valido: false) si parece arquitectura colonial hispanoamericana (Perú, México, Andes), si muestra animales/objetos ajenos, carteles modernos, mapas o si tienes dudas de que sea de Murcia.\n"
+        f"Eres un historiador estricto de Murcia (España). Inspecciona esta foto descargada para:\n"
+        f"ENTIDAD EXACTA REQUERIDA: '{entidad_exacta}' (consulta: '{query_foto}', tipo: {tipo_sujeto}).\n"
+        f"CONTEXTO DEL DOCUMENTO: {contexto[:200]}.\n"
+        f"1) Escribe en 'que_ves' exactamente qué aparece en la imagen (máx 12 palabras).\n"
+        f"2) {regla_tipo}\n"
+        f"3) RECHAZA (valido: false) si hay marcas de agua, texto de memes, arquitectura hispanoamericana, o si NO corresponde con certeza a '{entidad_exacta}'.\n"
         f"Responde SOLO JSON: {{\"que_ves\": \"...\", \"valido\": true/false}}"
     )
     for k in GEMINI_KEYS[:1]:
@@ -1189,7 +1235,7 @@ def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: 
                     headers={"x-goog-api-key": k, "Content-Type": "application/json"},
                     json={
                         "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 120},
+                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 130},
                     },
                     timeout=14,
                 )
@@ -1197,7 +1243,7 @@ def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: 
                     res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
                     if res is not None and "valido" in res:
                         ok = bool(res["valido"])
-                        print(f"   [Filtro Web '{query_foto}'] vio='{res.get('que_ves', '')}' -> valido={ok}")
+                        print(f"   [Filtro Web '{entidad_exacta}'] vio='{res.get('que_ves', '')}' -> valido={ok}")
                         return ok
             except Exception:
                 pass
@@ -1207,7 +1253,7 @@ def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: 
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
                 json={
-                    "model": "qwen/qwen3.8-27b", "temperature": 0.0, "max_tokens": 120,
+                    "model": "qwen/qwen3.8-27b", "temperature": 0.0, "max_tokens": 130,
                     "reasoning_effort": "none", "response_format": {"type": "json_object"},
                     "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}],
                 },
@@ -1217,14 +1263,14 @@ def _verificar_foto_web_escena(pil_img: Image.Image, query_foto: str, contexto: 
                 res = _parsear_json_vision(r.json()["choices"][0]["message"]["content"])
                 if res is not None and "valido" in res:
                     ok = bool(res["valido"])
-                    print(f"   [Filtro Web Groq '{query_foto}'] vio='{res.get('que_ves', '')}' -> valido={ok}")
+                    print(f"   [Filtro Web Groq '{entidad_exacta}'] vio='{res.get('que_ves', '')}' -> valido={ok}")
                     return ok
         except Exception:
             pass
     return False
 
 
-def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set) -> Image.Image | None:
+def buscar_foto_real_web_escena(query_foto: str, entidad_exacta: str, tipo_sujeto: str, contexto: str, urls_usadas: set) -> Image.Image | None:
     q = (query_foto or "").strip()
     if not q:
         return None
@@ -1235,17 +1281,23 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
     try:
         r_wp = requests.get(
             "https://es.wikipedia.org/w/api.php",
-            params={"action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": 5, "prop": "pageimages|extracts", "piprop": "original|thumbnail", "pithumbsize": 1024, "exintro": 1, "explaintext": 1, "exchars": 350, "format": "json"},
+            params={"action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": 6, "prop": "pageimages|extracts", "piprop": "original|thumbnail", "pithumbsize": 1024, "exintro": 1, "explaintext": 1, "exchars": 350, "format": "json"},
             headers=ev.WIKIMEDIA_HEADERS, timeout=12,
         )
         if r_wp.status_code == 200:
             for _, p in ((r_wp.json().get("query") or {}).get("pages") or {}).items():
                 wp_title = p.get("title", "")
+                if wp_title.lower().startswith("semana santa en"):
+                    continue
                 texto_wp = f"{wp_title} {p.get('extract', '')}"
                 if _contiene_lugar_foraneo(texto_wp, contexto) or "murcia" not in texto_wp.lower():
                     continue
+                if _contiene_otra_cofradia(wp_title, contexto):
+                    continue
+                if not _coincide_entidad(wp_title, entidad_exacta, q):
+                    continue
                 u_best = (p.get("thumbnail") or {}).get("source") or (p.get("original") or {}).get("source") or ""
-                if u_best and u_best not in urls_usadas and not _contiene_lugar_foraneo(u_best, contexto):
+                if u_best and u_best not in urls_usadas and not _contiene_lugar_foraneo(u_best, contexto) and not _contiene_otra_cofradia(u_best, contexto):
                     candidatos.append(([u_best], f"Wikipedia-ES:{wp_title}"))
     except Exception:
         pass
@@ -1253,7 +1305,7 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
     try:
         r_cm = requests.get(
             "https://commons.wikimedia.org/w/api.php",
-            params={"action": "query", "generator": "search", "gsrnamespace": 6, "gsrsearch": f"filetype:bitmap {q}", "gsrlimit": 8, "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": 1024, "format": "json"},
+            params={"action": "query", "generator": "search", "gsrnamespace": 6, "gsrsearch": f"filetype:bitmap {q}", "gsrlimit": 10, "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": 1024, "format": "json"},
             headers=ev.WIKIMEDIA_HEADERS, timeout=12,
         )
         if r_cm.status_code == 200:
@@ -1264,26 +1316,37 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
                 meta_txt = f"{cm_title} {(ext.get('ImageDescription') or {}).get('value', '')} {(ext.get('Categories') or {}).get('value', '')}"
                 if _contiene_lugar_foraneo(meta_txt, contexto) or "murcia" not in meta_txt.lower():
                     continue
+                if _contiene_otra_cofradia(meta_txt, contexto):
+                    continue
+                if not _coincide_entidad(meta_txt, entidad_exacta, q):
+                    continue
                 u_c = ii.get("thumburl") or ii.get("url") or ""
                 if u_c and u_c not in urls_usadas:
                     candidatos.append(([u_c], f"Wikimedia:{cm_title}"))
     except Exception:
         pass
 
-    if ev.DDGS is not None and len(candidatos) < 4:
-        for q_try in (f'"{q}" España', q):
+    if ev.DDGS is not None and len(candidatos) < 5:
+        q_exact = f'"{entidad_exacta}" Murcia' if entidad_exacta else q
+        for q_try in (q_exact, f'"{q}" España', q):
             for backend_opt in ("bing", "duckduckgo", "auto"):
                 try:
                     ddgs = ev.DDGS(timeout=12)
                     try:
-                        res = list(ddgs.images(query=q_try, region="es-es", safesearch="moderate", max_results=10, backend=backend_opt))
+                        res = list(ddgs.images(query=q_try, region="es-es", safesearch="moderate", max_results=12, backend=backend_opt))
                     except TypeError:
-                        res = list(ddgs.images(q_try, region="es-es", max_results=10))
+                        res = list(ddgs.images(q_try, region="es-es", max_results=12))
                     for item in res:
                         img_u = item.get("image") or ""
                         th_u = item.get("thumbnail") or ""
                         tit = f"{item.get('title') or ''} {item.get('source') or ''} {img_u}"
-                        if img_u and img_u not in urls_usadas and not _contiene_lugar_foraneo(tit, contexto) and "murcia" in tit.lower():
+                        if (
+                            img_u and img_u not in urls_usadas
+                            and not _contiene_lugar_foraneo(tit, contexto)
+                            and not _contiene_otra_cofradia(tit, contexto)
+                            and "murcia" in tit.lower()
+                            and _coincide_entidad(tit, entidad_exacta, q)
+                        ):
                             candidatos.append(([img_u, th_u], f"Web/{backend_opt}"))
                     if candidatos:
                         break
@@ -1313,36 +1376,30 @@ def buscar_foto_real_web_escena(query_foto: str, contexto: str, urls_usadas: set
         if im is None:
             continue
         revisados += 1
-        if _verificar_foto_web_escena(im, q, contexto):
+        if _verificar_foto_web_escena(im, entidad_exacta or q, tipo_sujeto, q, contexto):
             urls_usadas.add(main_u)
-            print(f"   -> Foto real VERIFICADA ({fuente}) para '{q}'")
+            print(f"   -> Foto real VERIFICADA ({fuente}) para '{entidad_exacta or q}'")
             return im
         urls_usadas.add(main_u)
-        if revisados >= 5:
+        if revisados >= 6:
             break
     return None
 
 
-def buscar_referencias_reales_murcia(cofradia: str, texto_locucion: str) -> list:
-    txt_norm = (cofradia + " " + texto_locucion).lower()
-    candidatos_titulos = []
+def buscar_referencia_exacta_escena(entidad_exacta: str, tipo_sujeto: str, contexto: str) -> dict | None:
+    """Busca en el catálogo verificado de Wikimedia SOLO si coincide exactamente con la entidad y sin mezclar cofradías."""
+    ent_low = (entidad_exacta or "").lower()
     for keywords, files in ev.PASOS_EXACTOS_MURCIA:
-        if any(kw in txt_norm for kw in keywords):
-            candidatos_titulos.extend(files)
-    candidatos_titulos.extend(["File:Estantecolorao.jpg", "File:Penitenteymayordomomorao.JPG"])
-
-    vistos = set()
-    refs = []
-    for tit in candidatos_titulos:
-        if tit in vistos:
-            continue
-        vistos.add(tit)
-        item = _descargar_archivo_wikimedia(tit)
-        if item:
-            refs.append(item)
-        if len(refs) >= 4:
-            break
-    return refs
+        if any(kw in ent_low for kw in keywords):
+            for tit in files:
+                if _contiene_otra_cofradia(tit, contexto):
+                    continue
+                if tipo_sujeto == "iglesia" and not any(w in tit.lower() for w in ("iglesia", "parroquia", "catedral", "san_", "santa_", "interior")):
+                    continue
+                item = _descargar_archivo_wikimedia(tit)
+                if item and not _contiene_otra_cofradia(f"{tit} {item.get('desc', '')}", contexto):
+                    return item
+    return None
 
 
 # --- CONECTORES DE EDICIÓN Y VIDEO (HF ZEROGPU SPACES + POLLINATIONS + CF) ---
@@ -1570,7 +1627,6 @@ def _llamar_hf_space_wan_i2v(room_pil: Image.Image, prompt_mov: str, tmp_dir: st
     if not raw_vid_path:
         return ""
 
-    # Convertir a bucle ping-pong fluido 1080x1920 30fps sin cortes para uso infinito en Reels
     loop_mp4 = os.path.join(tmp_dir, f"manos_wan_{epoca_id}.mp4")
     try:
         subprocess.run([
@@ -1895,10 +1951,6 @@ def agregar_manos_pov_preservando_entorno(
     ref_url: str = "",
     folder_id_cache: str = "",
 ) -> tuple[Image.Image | None, list]:
-    """
-    Añade o corrige manos POV en 1ª persona sobre una habitación YA APROBADA preservando al 100%
-    píxel a píxel todo el entorno superior (lámpara, ventana, catedral, rodillo/pantalla).
-    """
     W, H = 1080, 1920
     orig_u8 = np.array(room_orig_pil.convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
     modo = epoca["modo_texto"]
@@ -2131,7 +2183,7 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                     if comp_pil is not None and (len(pts_nuevas) > 0 or epoca["id"] == "1960_flexo_electrica"):
                         room_u8 = np.array(comp_pil.convert("RGB"))
                         pts_manos = pts_nuevas
-                        vid_wan_id = ""  # Al cambiar manos, invalidar bucle Wan previo
+                        vid_wan_id = ""
                         try:
                             buf_jpg = io.BytesIO()
                             comp_pil.save(buf_jpg, format="JPEG", quality=93)
@@ -2151,7 +2203,6 @@ def construir_habitacion_realista_con_catedral(torre_pil: Image.Image | None, ep
                         except Exception as e_upm:
                             print(f"   [Aviso guardando estudio con manos {epoca['id']}] {e_upm}")
 
-                # Si la época tiene manos válidas pero aún no tiene su bucle Wan 2.2 real en Video_Manos_Drive_Id, generarlo y cachearlo
                 if (len(pts_manos) > 0) and (not vid_wan_id) and DRIVE_UPLOAD_URL:
                     wan_mp4 = _llamar_hf_space_wan_i2v(Image.fromarray(room_u8), _prompt_wan_movimiento_epoca(epoca_eff), tmp_dir, epoca["id"])
                     if wan_mp4 and os.path.exists(wan_mp4):
@@ -2408,13 +2459,14 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
         f"Locución verificada: {texto_locucion}\n"
         f"Hechos reales del documento:\n{resumen}\n\n"
         f"REGLA ESTRICTA DE FIDELIDAD: cíñete EXCLUSIVAMENTE a las iglesias, pasos, escultores y hechos reales que aparecen arriba. "
-        f"NO inventes lugares, NO cambies de advocación y ubica SIEMPRE la búsqueda en Murcia (España).\n"
+        f"NO inventes lugares, NO cambies de advocación, NO mezcles otras cofradías de Murcia no citadas y ubica SIEMPRE la búsqueda en Murcia (España).\n"
         f"Genera JSON con EXACTAMENTE 3 escenas visuales concretas fieles a los hechos del documento.\n"
         f"Cada objeto en 'dibujos' tendrá:\n"
         f"- 'titulo_breve': titular solemne en español (máx 5 palabras).\n"
-        f"- 'query_foto': consulta CORTA (3-6 palabras) en español incluyendo 'Murcia' para buscar una FOTOGRAFÍA REAL de ese lugar, iglesia, escultor o paso de Murcia.\n"
-        f"- 'usa_ref_cofrade': boolean (true si muestra el paso/cofradía, false si muestra iglesia/escultor/calle/prensa).\n"
-        f"- 'prompt_en': prompt de respaldo en INGLÉS (50 palabras) para grabado sobre papiro #EDE1C8 tinta sepia y granate, sin texto.\n"
+        f"- 'tipo_sujeto': uno de ['iglesia', 'paso_cofradia', 'escultor_persona', 'prensa_ciudad'].\n"
+        f"- 'entidad_exacta': nombre propio EXACTO de esa escena sacado del texto (ej: 'Iglesia de Santa Catalina de Murcia', 'Paso Oración en el Huerto Caridad Murcia', 'Diario La Verdad de Murcia').\n"
+        f"- 'query_foto': consulta CORTA (3-6 palabras) en español incluyendo 'Murcia' para buscar esa entidad exacta.\n"
+        f"- 'prompt_en': prompt de respaldo en INGLÉS (55 palabras) describiendo con fidelidad histórica un grabado sobre papiro #EDE1C8 tinta sepia y granate de ESA escena exacta del documento, sin texto.\n"
         f"DEVUELVE SOLO JSON VÁLIDO: {{\"dibujos\": [...]}}"
     )
     raw = _llamar_ia_guion(prompt, temp=0.05)
@@ -2433,21 +2485,24 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
         "dibujos": [
             {
                 "titulo_breve": f"Crónica en {periodico or 'Murcia'}",
-                "query_foto": f"{cofradia} Murcia Semana Santa",
-                "usa_ref_cofrade": False,
-                "prompt_en": "19th-century Spanish copperplate ink engraving and sepia-maroon wash isolated on aged cream papyrus #EDE1C8, antique cast-iron printing press and historic parchment sheets, no text"
+                "tipo_sujeto": "prensa_ciudad",
+                "entidad_exacta": f"{periodico or 'Prensa histórica'} de Murcia",
+                "query_foto": f"diario {periodico or 'La Verdad'} Murcia hemeroteca",
+                "prompt_en": "Vintage Spanish copperplate ink engraving with sepia and maroon wash isolated on aged cream papyrus #EDE1C8, antique printing press and newspaper pages, no text"
             },
             {
                 "titulo_breve": f"{cofradia[:28]}",
-                "query_foto": f"Paso {cofradia} Murcia",
-                "usa_ref_cofrade": True,
-                "prompt_en": f"19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, {cofradia} Murcia procession, no text"
+                "tipo_sujeto": "paso_cofradia",
+                "entidad_exacta": f"{cofradia} Murcia",
+                "query_foto": f"{cofradia} Murcia",
+                "prompt_en": f"Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8, faithful scene of {cofradia} in Murcia, no text"
             },
             {
-                "titulo_breve": f"Tradición de {fecha_doc or 'Murcia'}",
-                "query_foto": "Semana Santa Murcia procesión estantes",
-                "usa_ref_cofrade": True,
-                "prompt_en": "19th-century Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8 background, authentic Murcian estantes short tunics and wooden poles, no text"
+                "titulo_breve": f"Archivo {fecha_doc or 'Murcia'}",
+                "tipo_sujeto": "prensa_ciudad",
+                "entidad_exacta": f"Murcia histórica {fecha_doc}",
+                "query_foto": f"Murcia centro histórico antiguo",
+                "prompt_en": "Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8, historic Murcia street procession at dusk, no text"
             },
         ],
     }
@@ -2531,8 +2586,10 @@ def construir_reel_cronica_huerta(
     print(f"   -> Época histórica detectada: {epoca['nombre']}")
 
     torre_pil = descargar_torre_catedral_murcia()
-    refs = buscar_referencias_reales_murcia(cofradia, texto_locucion)
     sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto)
+    ctx_doc = f"{cofradia} {periodico} {fecha_doc} {texto_locucion} " + " ".join(
+        f"{l.get('titulo','')} {l.get('cuerpo','')}" for l in laminas_texto[:5]
+    )
 
     room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, epoca, wan_frames = construir_habitacion_realista_con_catedral(
         torre_pil, epoca, tmp_dir, folder_id_cache=folder_id
@@ -2544,34 +2601,34 @@ def construir_reel_cronica_huerta(
 
     dibujos_data = []
     urls_usadas = set()
-    ref_idx = 0
     for idx_d, d_info in enumerate(sb.get("dibujos", [])[:3]):
         p_en = d_info.get("prompt_en", "")
         tit_b = d_info.get("titulo_breve", cofradia)[:34]
-        q_foto = d_info.get("query_foto") or f"{tit_b} {cofradia} Murcia"
-        usa_ref = bool(d_info.get("usa_ref_cofrade", True))
+        tipo_s = (d_info.get("tipo_sujeto") or "paso_cofradia").strip()
+        ent_ex = (d_info.get("entidad_exacta") or tit_b).strip()
+        q_foto = d_info.get("query_foto") or f"{ent_ex} Murcia"
         im_d = None
 
-        foto_web = buscar_foto_real_web_escena(q_foto, f"{cofradia} - {tit_b}", urls_usadas)
-        if foto_web is not None:
-            im_d = ev.convertir_a_grabado_pergamino(foto_web, (600, 600))
+        # 1) Catálogo exacto Wikimedia para templos/pasos cuando coincide exactamente la entidad (sin mezclar cofradías)
+        ref_exacta = buscar_referencia_exacta_escena(ent_ex, tipo_s, ctx_doc)
+        if ref_exacta is not None:
+            print(f"   -> Referencia EXACTA de catálogo Murcia ({ref_exacta['titulo']}) para '{ent_ex}'")
+            im_d = ev.convertir_a_grabado_pergamino(ref_exacta["pil"], (600, 600))
 
-        if im_d is None and refs:
-            ref_actual = refs[ref_idx % len(refs)]
-            ref_idx += 1
-            if usa_ref:
-                im_cand = generar_imagen_img2img_ref(ref_actual, p_en, 600, 600)
-                if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b} ({ref_actual['titulo']})"):
-                    im_d = ev.convertir_a_grabado_pergamino(im_cand, (600, 600))
-            if im_d is None:
-                print(f"   -> Grabado directo fiel de catálogo real Murcia: {ref_actual['titulo']}")
-                im_d = ev.convertir_a_grabado_pergamino(ref_actual["pil"], (600, 600))
+        # 2) Foto real en la web verificada estrictamente contra la entidad exacta y el tipo de sujeto
+        if im_d is None:
+            foto_web = buscar_foto_real_web_escena(q_foto, ent_ex, tipo_s, ctx_doc, urls_usadas)
+            if foto_web is not None:
+                im_d = ev.convertir_a_grabado_pergamino(foto_web, (600, 600))
 
+        # 3) Si no hay foto exacta verificada, generar grabado histórico específico de esa escena del documento
         if im_d is None and p_en:
             im_cand = generar_imagen_ia_gratis(p_en, 600, 600)
-            if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{cofradia} - {tit_b}"):
+            if im_cand is not None and verificar_rigor_visual_ia(im_cand, f"{ent_ex} ({tit_b}) - {cofradia}"):
+                print(f"   -> Grabado histórico específico generado para '{ent_ex}'")
                 im_d = ev.convertir_a_grabado_pergamino(im_cand, (600, 600))
 
+        # 4) Último respaldo fiel: lámina del propio carrusel o documento original (nunca otra cofradía)
         if im_d is None:
             src_fb = lamina_imgs[min(idx_d, len(lamina_imgs) - 1)] if lamina_imgs else orig_img
             im_d = ev.convertir_a_grabado_pergamino(src_fb, (600, 600)) if src_fb is not None else Image.new("RGB", (600, 600), "#EDE1C8")
