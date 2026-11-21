@@ -44,6 +44,11 @@ jobs:
         timeout-minutes: 4
         run: |
           pip install --prefer-binary -q "google-genai>=2.25.0" pillow edge-tts pypdfium2 faster-whisper opencv-python-headless numpy onnxruntime mediapipe requests curl_cffi google-auth google-api-python-client ddgs
+      - name: Instalar librerías gráficas headless para MediaPipe y FFmpeg
+       run: |
+           sudo apt-get update
+           sudo apt-get install -y ffmpeg libegl1 libgles2 libgl1 libglib2.0-0
+
 
       - name: Ejecutar Fábrica de Reels / Estudios
         env:
