@@ -143,12 +143,12 @@ Actúa como archivero experto e historiador de la Semana Santa y tradiciones de 
 Término buscado: "{termino}"
 Pista del catálogo del archivo (si aparece): "{pista_archivo}"
 
-REGLA ESTRICTA DE FILTRADO (MUY IMPORTANTE):
-1. Evalúa primero si este documento contiene REALMENTE información valiosa sobre Semana Santa, cofradías, procesiones, imaginería religiosa (Salzillo, Bussi, Roque López, González Moreno, etc.) o tradiciones históricas de Murcia relacionadas con el término.
-2. Si NO trata sobre Semana Santa / historia cofrade / tradiciones de Murcia (por ejemplo: anuncios comerciales, sucesos comunes, fútbol, política actual, esquelas sin interés cofrade o texto ilegible), responde OBLIGATORIAMENTE:
+REGLAS ESTRICTAS DE CERO INVENCIÓN Y FILTRADO (MUY IMPORTANTE):
+1. PROHIBIDO USAR TU MEMORIA EXTERNA O CONOCIMIENTO PREVIO: Resume EXCLUSIVAMENTE los hechos, nombres, imagineros y detalles que aparezcan LITERALMENTE impresos y legibles dentro del archivo adjunto. Nunca completes ni añadas datos que no estén escritos en este documento.
+2. Si el archivo adjunto es SOLO una portada/sumario con apenas un titular breve o llamada a página interior (por ejemplo: solo un titular corto como 'La fe hace historia' sin el artículo desarrollado en la propia página), O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia, responde OBLIGATORIAMENTE:
    "es_relevante": false
-   y explica en "motivo_descarte" qué contiene realmente el documento.
-3. Si SÍ es relevante y legible, pon "es_relevante": true, extrae la cabecera/fondo real (ej. 'La Verdad' o 'Archivo General Región de Murcia') y la fecha exacta DD/MM/AAAA (si el documento no tiene fecha impresa visible, usa la pista del catálogo).
+   y explica en "motivo_descarte" qué contiene realmente el documento (ej. 'Solo portada con titular breve sin artículo desarrollado').
+3. Si SÍ contiene un artículo o información legible y desarrollada sobre el tema, pon "es_relevante": true, extrae la cabecera/fondo real (ej. 'La Verdad' o 'Archivo General Región de Murcia') y la fecha exacta DD/MM/AAAA (si el documento no tiene fecha impresa visible, usa la pista del catálogo).
 
 Devuelve ESTRICTAMENTE este JSON:
 {
@@ -159,8 +159,8 @@ Devuelve ESTRICTAMENTE este JSON:
   "analisis": [
     {
       "cofradia": "Nombre de Cofradía o 'General'",
-      "resumen": "Resumen riguroso del contenido histórico encontrado en el documento",
-      "anecdota": "Curiosidad histórica, detalle artístico o costumbrista",
+      "resumen": "Resumen riguroso basado SOLO en el texto impreso en el archivo",
+      "anecdota": "Curiosidad histórica o detalle literal presente en el documento",
       "valoracion": 8
     }
   ]
@@ -232,6 +232,11 @@ def _tupla_fecha(fecha_str: str) -> tuple:
 def _anio_de_fecha(fecha_str: str) -> int:
     t = _tupla_fecha(fecha_str)
     return t[0] if t[0] < 9999 else 0
+
+
+def _clave_orden_doc(doc: dict) -> tuple:
+    es_portada = 1 if str(doc.get("pagina", "")) == "1" else 0
+    return (_tupla_fecha(doc.get("fecha_pista") or doc.get("pista", "")), es_portada)
 
 
 def construir_tareas_cofradia_objetivo(cola_base, objetivo: str):
@@ -516,12 +521,14 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
 
 
 # --- 4. PRE-FILTRO PDF + ANÁLISIS IA (GEMINI + GROQ + OPENROUTER) ---
-def _extraer_texto_pdf(pdf_bytes: bytes) -> str:
+def _info_pdf(pdf_bytes: bytes) -> tuple[str, int]:
     try:
         doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-        return " ".join(p.get_text("text") or "" for p in doc).strip()
+        num_pags = len(doc)
+        texto = " ".join(p.get_text("text") or "" for p in doc).strip()
+        return texto, num_pags
     except Exception:
-        return ""
+        return "", 0
 
 
 def _pdf_primera_pagina_a_jpg(pdf_bytes: bytes) -> bytes | None:
@@ -735,6 +742,7 @@ def buscar_en_la_verdad(s, termino: str, pagina: int, anio_filtro: int = 0, lv_f
                     "clave_doc": clave_doc,
                     "origen": "LV",
                     "fuente": "La Verdad",
+                    "pagina": pag_num,
                     "url_pagina": "https://hemeroteca.laverdad.es" + ("" if h.startswith("/") else "/") + h,
                     "fecha_pista": fecha_pista,
                     "pista": f"La Verdad Murcia {fecha_pista} Pág {pag_num} | {pista_txt}",
@@ -743,37 +751,94 @@ def buscar_en_la_verdad(s, termino: str, pagina: int, anio_filtro: int = 0, lv_f
                 break
         except Exception as e:
             print(f"   [La Verdad ERROR] {type(e).__name__}: {e}")
-    candidatos.sort(key=lambda d: _tupla_fecha(d.get("fecha_pista", "")))
+    candidatos.sort(key=_clave_orden_doc)
     return candidatos
+
+
+def _elegir_url_por_pagina(urls: list[str], pag_num: str) -> list[str]:
+    if not urls:
+        return []
+    urls_limpias = list(dict.fromkeys(urls))
+    pag_str = str(pag_num or "").strip()
+    if not pag_str.isdigit():
+        return urls_limpias
+
+    p_int = int(pag_str)
+    patrones_exactos = [
+        rf"(?:^|[/_-]){p_int:04d}(?:[._-]|$)",
+        rf"(?:^|[/_-]){p_int:03d}(?:[._-]|$)",
+        rf"(?:^|[/_-]){p_int:02d}(?:[._-]|$)",
+        rf"(?:^|[/_-]){p_int}(?:[._-]|$)",
+    ]
+    coinciden = []
+    otros = []
+    for u in urls_limpias:
+        base = u.split("?")[0].lower()
+        if any(re.search(pat, base) for pat in patrones_exactos):
+            coinciden.append(u)
+        else:
+            otros.append(u)
+
+    if p_int > 1:
+        # Si buscamos página interior (>1), evitar priorizar enlaces explícitos de portada (_001 / _01 / portada)
+        otros_no_portada = [
+            u for u in otros
+            if not re.search(r"(?:^|[/_-])0{0,3}1(?:[._-]|$)|portada", u.split("?")[0].lower())
+        ]
+        otros_portada = [u for u in otros if u not in otros_no_portada]
+        return coinciden + otros_no_portada + otros_portada
+    return coinciden + otros
 
 
 def descargar_la_verdad(s, doc: dict):
     url_pg = doc["url_pagina"]
+    pag_num = str(doc.get("pagina", "")).strip()
     try:
         r_pg = s.get(url_pg, timeout=15)
         if r_pg.status_code != 200:
             return None, None, None
 
-        m_pdf = re.search(r'href=["\'](https://hemeroteca\.laverdad\.es/files/download/[^"\']+\.pdf)["\']', r_pg.text)
-        if m_pdf:
-            r_pdf = s.get(m_pdf.group(1), headers={"Referer": url_pg}, timeout=22)
+        pdfs_raw = re.findall(r'href=["\'](https://hemeroteca\.laverdad\.es/files/download/[^"\']+\.pdf)["\']', r_pg.text, re.I)
+        imgs_raw = re.findall(r'(?:src|href)=["\']((?:https?:)?//static\.laverdad\.es/hpdf/img/[^"\']+\.jpg)["\']', r_pg.text, re.I)
+        imgs_norm = [("https:" + u if u.startswith("//") else u) for u in imgs_raw]
+
+        pdfs_ord = _elegir_url_por_pagina(pdfs_raw, pag_num)
+        imgs_ord = _elegir_url_por_pagina(imgs_norm, pag_num)
+
+        pdf_sospechoso_portada = None
+        for u_pdf in pdfs_ord:
+            r_pdf = s.get(u_pdf, headers={"Referer": url_pg}, timeout=22)
             if r_pdf.status_code == 200 and r_pdf.content.startswith(b"%PDF") and len(r_pdf.content) > 5000:
-                txt_pdf = _extraer_texto_pdf(r_pdf.content)
+                txt_pdf, num_pags = _info_pdf(r_pdf.content)
                 if len(txt_pdf) > 120 and not tiene_contexto_nazareno(txt_pdf):
-                    print(f"   [PRE-FILTRO PDF LV] Sin contexto cofrade/Murcia en texto OCR ({doc['fecha_pista']}); omitido sin gastar IA.")
+                    print(f"   [PRE-FILTRO PDF LV] Sin contexto cofrade/Murcia en texto OCR ({doc['fecha_pista']} pág {pag_num}); omitido sin gastar IA.")
                     return None, None, "DESCARTADO_OCR"
-                print(f"   -> PDF La Verdad descargado ({len(r_pdf.content) // 1024} KB)")
+
+                # Detectar si La Verdad sirvió la portada (1 pág con 'PÁGS.' o _001) cuando pedíamos página interior (>1)
+                es_portada_en_interior = (
+                    pag_num.isdigit() and int(pag_num) > 1 and num_pags == 1 and
+                    (
+                        re.search(r"(?:^|[/_-])0{0,3}1(?:[._-]|$)", u_pdf.split("?")[0].lower()) or
+                        ("pág" in txt_pdf.lower() and not re.search(rf"\b{re.escape(pag_num)}\b", txt_pdf[:180]))
+                    )
+                )
+                if es_portada_en_interior and imgs_ord:
+                    print(f"   [AVISO LV] El PDF apunta a portada ({u_pdf.split('/')[-1]}) pero la noticia es pág {pag_num}; probando JPG de pág {pag_num}...")
+                    pdf_sospechoso_portada = r_pdf.content
+                    continue
+
+                print(f"   -> PDF La Verdad pág {pag_num} ({num_pags} pág(s), {len(r_pdf.content) // 1024} KB): {u_pdf.split('/')[-1]}")
                 return r_pdf.content, "pdf", "application/pdf"
 
-        m_img = re.search(r'(?:src|href)=["\']((?:https?:)?//static\.laverdad\.es/hpdf/img/[^"\']+\.jpg)["\']', r_pg.text)
-        if m_img:
-            u_img = m_img.group(1)
-            if u_img.startswith("//"):
-                u_img = "https:" + u_img
+        for u_img in imgs_ord:
             r_img = s.get(u_img, headers={"Referer": url_pg}, timeout=15)
             if r_img.status_code == 200 and r_img.content.startswith(b"\xff\xd8\xff") and len(r_img.content) > 5000:
-                print(f"   -> JPG La Verdad descargado ({len(r_img.content) // 1024} KB)")
+                print(f"   -> JPG La Verdad pág {pag_num} descargado ({len(r_img.content) // 1024} KB): {u_img.split('/')[-1]}")
                 return _optimizar_imagen_para_ia(r_img.content), "jpg", "image/jpeg"
+
+        if pdf_sospechoso_portada:
+            print(f"   -> PDF La Verdad (respaldo) descargado ({len(pdf_sospechoso_portada) // 1024} KB)")
+            return pdf_sospechoso_portada, "pdf", "application/pdf"
     except Exception as e:
         print(f"   [Descarga LV ERROR] {type(e).__name__}: {e}")
     return None, None, None
@@ -823,6 +888,7 @@ def buscar_en_carm(s, termino: str, pagina: int):
                     "clave_doc": clave_doc,
                     "origen": "CARM",
                     "fuente": "Archivo General Región de Murcia",
+                    "pagina": "2",
                     "url_img": img_url,
                     "fecha_pista": fecha_pista,
                     "pista": texto_fila,
@@ -831,7 +897,7 @@ def buscar_en_carm(s, termino: str, pagina: int):
                 break
         except Exception as e:
             print(f"   [Archivo CARM ERROR] {type(e).__name__}: {e}")
-    candidatos.sort(key=lambda d: _tupla_fecha(d.get("fecha_pista") or d.get("pista", "")))
+    candidatos.sort(key=_clave_orden_doc)
     return candidatos
 
 
@@ -920,10 +986,7 @@ def main():
 
         cands_carm = buscar_en_carm(s, termino, pagina) if guardados_carm < MAX_DESCARGAS_CARM else []
 
-        combinados = sorted(
-            cands_lv + cands_carm,
-            key=lambda d: _tupla_fecha(d.get("fecha_pista") or d.get("pista", "")),
-        )
+        combinados = sorted(cands_lv + cands_carm, key=_clave_orden_doc)
 
         if not combinados:
             print(f"-> Sin resultados en LV ni CARM para '{termino}' pág {pagina}.")
@@ -948,7 +1011,6 @@ def main():
             fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
             anio_doc = _anio_de_fecha(fecha_pista)
 
-            # 1) Saltar si ya fue evaluado/guardado antes (0 tokens IA)
             if clave_doc and clave_doc in memoria_vistos:
                 saltados_memoria += 1
                 continue
