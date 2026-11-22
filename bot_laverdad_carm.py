@@ -40,7 +40,10 @@ DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] 
 
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
+PESTANA_MEMORIA = "Memoria_Bots"
+PESTANA_CURSORES = "Cursor_Anos_Bots"
 
+ANIO_INICIO_HISTORICO = 1903
 MAX_DESCARGAS_LV = 2
 MAX_DESCARGAS_CARM = 2
 MAX_DESCARGAS_TOTAL = 3
@@ -206,6 +209,31 @@ def _clave_cofradia(objetivo: str) -> str:
     return "otros"
 
 
+def _normalizar_fecha_str(fecha_str: str) -> str:
+    s = str(fecha_str or "").strip()
+    m = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4})", s)
+    if not m:
+        return ""
+    d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return f"{d:02d}/{mo:02d}/{y:04d}"
+
+
+def _tupla_fecha(fecha_str: str) -> tuple:
+    norm = _normalizar_fecha_str(fecha_str)
+    if norm:
+        d, mo, y = norm.split("/")
+        return (int(y), int(mo), int(d))
+    m_y = re.search(r"\b(18\d{2}|19\d{2}|20[0-2]\d)\b", str(fecha_str or ""))
+    if m_y:
+        return (int(m_y.group(1)), 12, 31)
+    return (9999, 12, 31)
+
+
+def _anio_de_fecha(fecha_str: str) -> int:
+    t = _tupla_fecha(fecha_str)
+    return t[0] if t[0] < 9999 else 0
+
+
 def construir_tareas_cofradia_objetivo(cola_base, objetivo: str):
     clave = _clave_cofradia(objetivo)
     consultas = list(TERMINOS_POR_COFRADIA.get(clave, [objetivo]))
@@ -214,10 +242,9 @@ def construir_tareas_cofradia_objetivo(cola_base, objetivo: str):
 
     coinciden = []
     vistas = set()
-    claves_busq = [clave]
     for item in cola_base:
         t_low = _limpiar_str(item["termino"])
-        if any(k in t_low for k in claves_busq):
+        if clave in t_low:
             coinciden.append(item)
             vistas.add(t_low)
 
@@ -279,7 +306,123 @@ def generar_variantes_termino(termino: str):
     return variantes[:4]
 
 
-# --- 3. LECTURA / ESCRITURA EN SHEETS Y DRIVE ---
+# --- 3. MEMORIA PERSISTENTE (SHEETS): EXISTENTES, VISTOS Y CURSOR CRONOLÓGICO ---
+def asegurar_pestana_sheet(nombre_pestana: str, cabeceras: list):
+    try:
+        meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
+        titulos = [s["properties"]["title"] for s in meta.get("sheets", [])]
+        if nombre_pestana not in titulos:
+            sheets_svc.spreadsheets().batchUpdate(
+                spreadsheetId=SHEET_ID,
+                body={"requests": [{"addSheet": {"properties": {"title": nombre_pestana}}}]},
+            ).execute()
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID,
+                range=f"'{nombre_pestana}'!A1",
+                valueInputOption="USER_ENTERED",
+                body={"values": [cabeceras]},
+            ).execute()
+    except Exception as e:
+        print(f"   [AVISO SHEET {nombre_pestana}] {e}")
+
+
+def leer_estado_hemeroteca():
+    existentes = set()
+    fechas_cofradia = set()
+    fechas_fuente = set()
+    try:
+        res = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:D"
+        ).execute()
+        for f in res.get("values", []):
+            if not f:
+                continue
+            arch = str(f[0]).strip() if len(f) > 0 else ""
+            fecha = _normalizar_fecha_str(f[1]) if len(f) > 1 else ""
+            fuente = _limpiar_str(f[2]) if len(f) > 2 else ""
+            cof = _clave_cofradia(f[3]) if len(f) > 3 else ""
+            if arch:
+                existentes.add(arch)
+            if fecha and cof:
+                fechas_cofradia.add((fecha, cof))
+            if fecha and fuente:
+                fechas_fuente.add((fecha, fuente))
+    except Exception:
+        pass
+    return existentes, fechas_cofradia, fechas_fuente
+
+
+def leer_memoria_bots():
+    asegurar_pestana_sheet(PESTANA_MEMORIA, ["Clave_Doc", "Bot", "Fecha_Doc", "Estado", "Fecha_Registro"])
+    vistos = set()
+    try:
+        res = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A2:A"
+        ).execute()
+        for f in res.get("values", []):
+            if f and f[0]:
+                vistos.add(str(f[0]).strip())
+    except Exception:
+        pass
+    return vistos
+
+
+def registrar_en_memoria_bots(clave_doc: str, bot_tag: str, fecha_doc: str, estado: str):
+    if not clave_doc:
+        return
+    try:
+        sheets_svc.spreadsheets().values().append(
+            spreadsheetId=SHEET_ID,
+            range=f"'{PESTANA_MEMORIA}'!A:E",
+            valueInputOption="USER_ENTERED",
+            body={"values": [[clave_doc, bot_tag, fecha_doc, estado, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
+        ).execute()
+    except Exception:
+        pass
+
+
+def leer_cursor_anio(clave_cursor: str, anio_defecto: int):
+    asegurar_pestana_sheet(
+        PESTANA_CURSORES,
+        ["Clave_Cursor", "Anio_Actual", "Pagina_Actual", "Ultima_Fecha", "Estado", "Actualizado"],
+    )
+    try:
+        res = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A2:F"
+        ).execute()
+        for idx, f in enumerate(res.get("values", [])):
+            if f and str(f[0]).strip() == clave_cursor:
+                anio = int(f[1]) if len(f) > 1 and str(f[1]).strip().isdigit() else anio_defecto
+                pag = int(f[2]) if len(f) > 2 and str(f[2]).strip().isdigit() else 1
+                ult = str(f[3]).strip() if len(f) > 3 else ""
+                return {"fila": idx + 2, "anio": anio, "pagina": pag, "ultima_fecha": ult}
+    except Exception:
+        pass
+    return {"fila": None, "anio": anio_defecto, "pagina": 1, "ultima_fecha": ""}
+
+
+def guardar_cursor_anio(clave_cursor: str, cursor_info: dict, anio: int, pagina: int, ultima_fecha: str, estado: str):
+    ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
+    fila_vals = [clave_cursor, anio, pagina, ultima_fecha or cursor_info.get("ultima_fecha", ""), estado, ahora]
+    try:
+        if cursor_info.get("fila"):
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID,
+                range=f"'{PESTANA_CURSORES}'!A{cursor_info['fila']}:F{cursor_info['fila']}",
+                valueInputOption="USER_ENTERED",
+                body={"values": [fila_vals]},
+            ).execute()
+        else:
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range=f"'{PESTANA_CURSORES}'!A:F",
+                valueInputOption="USER_ENTERED",
+                body={"values": [fila_vals]},
+            ).execute()
+    except Exception as e:
+        print(f"   [AVISO CURSOR AÑO] {e}")
+
+
 def asegurar_cabeceras_control():
     try:
         res = sheets_svc.spreadsheets().values().get(
@@ -329,16 +472,6 @@ def actualizar_termino_lv_carm(fila, pag):
         valueInputOption="USER_ENTERED",
         body={"values": [[pag, ahora]]},
     ).execute()
-
-
-def leer_archivos_existentes():
-    try:
-        res = sheets_svc.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:A"
-        ).execute()
-        return set(f[0].strip() for f in res.get("values", []) if f)
-    except Exception:
-        return set()
 
 
 def calcular_nombre(fecha_str, ext, existentes, pista=""):
@@ -524,6 +657,40 @@ def _sesion():
     return s
 
 
+def descubrir_parametros_buscador_lv(s):
+    info = {"desde_key": None, "hasta_key": None, "anio_key": None, "sort_key": None, "sort_asc_val": None, "formato_fecha": "dmy"}
+    try:
+        r = s.get("https://hemeroteca.laverdad.es/buscador", timeout=12)
+        if r.status_code != 200:
+            return info
+        soup = BeautifulSoup(r.text, "html.parser")
+        for inp in soup.find_all(["input", "select"]):
+            name = (inp.get("name") or "").strip()
+            if not name:
+                continue
+            nl = name.lower()
+            ph = (inp.get("placeholder") or "").lower()
+            if inp.name == "select" and any(k in nl for k in ("sort", "order", "orden")):
+                info["sort_key"] = name
+                for opt in inp.find_all("option"):
+                    ot = opt.get_text(" ", strip=True).lower()
+                    ov = (opt.get("value") or "").strip()
+                    if any(w in ot or w in ov.lower() for w in ("antiguo", "asc", "older", "primero")):
+                        info["sort_asc_val"] = ov
+                        break
+            elif any(k in nl for k in ("from", "desde", "start", "inicio", "min_date", "fecha_ini")):
+                info["desde_key"] = name
+                if "yyyy" in ph or inp.get("type") == "date":
+                    info["formato_fecha"] = "ymd"
+            elif any(k in nl for k in ("to", "hasta", "end", "fin", "max_date", "fecha_fin")):
+                info["hasta_key"] = name
+            elif nl in ("year", "anio", "ano"):
+                info["anio_key"] = name
+    except Exception:
+        pass
+    return info
+
+
 def _formatear_query_exacta_lv(q: str) -> str:
     palabras = q.strip().split()
     if len(palabras) >= 2 and "murcia" in [p.lower() for p in palabras]:
@@ -532,15 +699,24 @@ def _formatear_query_exacta_lv(q: str) -> str:
     return f'"{q}"' if " " in q else q
 
 
-def buscar_en_la_verdad(s, termino: str, pagina: int):
+def buscar_en_la_verdad(s, termino: str, pagina: int, anio_filtro: int = 0, lv_form: dict = None):
     candidatos = []
     vistos = set()
     for q in generar_variantes_termino(termino):
         q_exacta = _formatear_query_exacta_lv(q)
         url_busq = f"https://hemeroteca.laverdad.es/buscador?query={quote(q_exacta)}&edition=MUR&page={pagina}"
+        if lv_form:
+            if lv_form.get("sort_key") and lv_form.get("sort_asc_val"):
+                url_busq += f"&{quote(lv_form['sort_key'])}={quote(lv_form['sort_asc_val'])}"
+            if anio_filtro and lv_form.get("anio_key"):
+                url_busq += f"&{quote(lv_form['anio_key'])}={anio_filtro}"
+            elif anio_filtro and lv_form.get("desde_key") and lv_form.get("hasta_key"):
+                d1 = f"{anio_filtro}-01-01" if lv_form.get("formato_fecha") == "ymd" else f"01/01/{anio_filtro}"
+                d2 = f"{anio_filtro}-12-31" if lv_form.get("formato_fecha") == "ymd" else f"31/12/{anio_filtro}"
+                url_busq += f"&{quote(lv_form['desde_key'])}={quote(d1)}&{quote(lv_form['hasta_key'])}={quote(d2)}"
         try:
             r = s.get(url_busq, timeout=15)
-            print(f"   [La Verdad] q='{q_exacta}' pág={pagina} -> HTTP {r.status_code}")
+            print(f"   [La Verdad] q='{q_exacta}' pág={pagina}" + (f" año={anio_filtro}" if anio_filtro else "") + f" -> HTTP {r.status_code}")
             if r.status_code != 200:
                 continue
             soup = BeautifulSoup(r.text, "html.parser")
@@ -554,7 +730,9 @@ def buscar_en_la_verdad(s, termino: str, pagina: int):
                 fecha_pista = f"{dd}/{mm}/{yyyy}"
                 contenedor = a.find_parent(["article", "div", "li"]) or a
                 pista_txt = re.sub(r"\s+", " ", contenedor.get_text(" ", strip=True))[:260]
+                clave_doc = f"LV:{fecha_pista}:p{pag_num}:{h.split('?')[0].split('/')[-1]}"
                 candidatos.append({
+                    "clave_doc": clave_doc,
                     "origen": "LV",
                     "fuente": "La Verdad",
                     "url_pagina": "https://hemeroteca.laverdad.es" + ("" if h.startswith("/") else "/") + h,
@@ -565,6 +743,7 @@ def buscar_en_la_verdad(s, termino: str, pagina: int):
                 break
         except Exception as e:
             print(f"   [La Verdad ERROR] {type(e).__name__}: {e}")
+    candidatos.sort(key=lambda d: _tupla_fecha(d.get("fecha_pista", "")))
     return candidatos
 
 
@@ -582,7 +761,7 @@ def descargar_la_verdad(s, doc: dict):
                 txt_pdf = _extraer_texto_pdf(r_pdf.content)
                 if len(txt_pdf) > 120 and not tiene_contexto_nazareno(txt_pdf):
                     print(f"   [PRE-FILTRO PDF LV] Sin contexto cofrade/Murcia en texto OCR ({doc['fecha_pista']}); omitido sin gastar IA.")
-                    return None, None, None
+                    return None, None, "DESCARTADO_OCR"
                 print(f"   -> PDF La Verdad descargado ({len(r_pdf.content) // 1024} KB)")
                 return r_pdf.content, "pdf", "application/pdf"
 
@@ -632,10 +811,16 @@ def buscar_en_carm(s, termino: str, pagina: int):
 
                 celdas = [re.sub(r"\s+", " ", td.get_text(" ", strip=True)) for td in tr.find_all("td")]
                 texto_fila = " | ".join(c for c in celdas if c)[:280]
-                m_f = re.search(r"(\d{2}/\d{2}/\d{4})", texto_fila)
-                fecha_pista = m_f.group(1) if m_f else ""
+                m_f = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", texto_fila)
+                fecha_pista = _normalizar_fecha_str(m_f.group(1)) if m_f else ""
+                if not fecha_pista:
+                    m_y = re.search(r"\b(18\d{2}|19\d{2}|20[0-2]\d)\b", texto_fila)
+                    if m_y:
+                        fecha_pista = f"01/01/{m_y.group(1)}"
 
+                clave_doc = f"CARM:{img_url.split('/')[-1]}"
                 candidatos.append({
+                    "clave_doc": clave_doc,
                     "origen": "CARM",
                     "fuente": "Archivo General Región de Murcia",
                     "url_img": img_url,
@@ -646,6 +831,7 @@ def buscar_en_carm(s, termino: str, pagina: int):
                 break
         except Exception as e:
             print(f"   [Archivo CARM ERROR] {type(e).__name__}: {e}")
+    candidatos.sort(key=lambda d: _tupla_fecha(d.get("fecha_pista") or d.get("pista", "")))
     return candidatos
 
 
@@ -675,11 +861,19 @@ def _es_relevante(datos_ia: dict) -> bool:
 
 def main():
     inicio = time.time()
-    existentes = leer_archivos_existentes()
+    existentes, fechas_cofradia, fechas_fuente = leer_estado_hemeroteca()
+    memoria_vistos = leer_memoria_bots()
     cola = leer_cola_carrusel()
-    if COFRADIA_OBJETIVO:
+
+    modo_demanda = bool(COFRADIA_OBJETIVO)
+    cof_key = _clave_cofradia(COFRADIA_OBJETIVO) if modo_demanda else ""
+    cursor_key = f"LV_CARM|{cof_key}"
+    cursor_info = leer_cursor_anio(cursor_key, ANIO_INICIO_HISTORICO) if modo_demanda else None
+
+    if modo_demanda:
         cola = construir_tareas_cofradia_objetivo(cola, COFRADIA_OBJETIVO)
-        print(f"[MODO BAJO DEMANDA] Búsqueda dirigida para: '{COFRADIA_OBJETIVO}' ({len(cola)} consultas)")
+        print(f"[MODO BAJO DEMANDA CRONOLÓGICO] '{COFRADIA_OBJETIVO}' ({cof_key}) | Cursor: año {cursor_info['anio']}, pág {cursor_info['pagina']} | Última fecha: {cursor_info['ultima_fecha'] or 'inicio'}")
+
     if not cola:
         print("[INFO] No hay términos activos en Control_Bot.")
         return
@@ -689,37 +883,60 @@ def main():
     print("==================================================")
 
     s = _sesion()
+    lv_form = descubrir_parametros_buscador_lv(s)
+    tiene_filtro_lv = bool(lv_form.get("anio_key") or (lv_form.get("desde_key") and lv_form.get("hasta_key")))
+
     guardados_total = 0
     guardados_lv = 0
     guardados_carm = 0
     consultas_ia = 0
+    saltados_memoria = 0
+    anio_actual_global = cursor_info["anio"] if cursor_info else 0
+    pagina_actual_global = cursor_info["pagina"] if cursor_info else 1
+    ultima_fecha_procesada = cursor_info["ultima_fecha"] if cursor_info else ""
+    anio_actual_hoy = datetime.now().year
 
     for tarea in cola:
         if guardados_total >= MAX_DESCARGAS_TOTAL or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
             break
 
         termino = tarea["termino"]
-        pagina = tarea["pagina"]
+        pagina = pagina_actual_global if modo_demanda else tarea["pagina"]
         fila = tarea["fila"]
 
-        print(f"\n[TURNO LV+CARM] '{termino}' | Página: {pagina}")
+        print(f"\n[TURNO LV+CARM] '{termino}' | Página: {pagina}" + (f" | Desde año: {anio_actual_global}" if modo_demanda else ""))
 
-        cands_lv = buscar_en_la_verdad(s, termino, pagina) if guardados_lv < MAX_DESCARGAS_LV else []
+        cands_lv = []
+        if guardados_lv < MAX_DESCARGAS_LV:
+            if modo_demanda and tiene_filtro_lv:
+                while anio_actual_global <= anio_actual_hoy and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+                    cands_lv = buscar_en_la_verdad(s, termino, pagina, anio_filtro=anio_actual_global, lv_form=lv_form)
+                    if cands_lv:
+                        break
+                    anio_actual_global += 1
+                    pagina = 1
+            else:
+                cands_lv = buscar_en_la_verdad(s, termino, pagina, lv_form=lv_form)
+
         cands_carm = buscar_en_carm(s, termino, pagina) if guardados_carm < MAX_DESCARGAS_CARM else []
 
-        combinados = []
-        for idx in range(max(len(cands_lv), len(cands_carm))):
-            if idx < len(cands_lv):
-                combinados.append(cands_lv[idx])
-            if idx < len(cands_carm):
-                combinados.append(cands_carm[idx])
+        combinados = sorted(
+            cands_lv + cands_carm,
+            key=lambda d: _tupla_fecha(d.get("fecha_pista") or d.get("pista", "")),
+        )
 
         if not combinados:
             print(f"-> Sin resultados en LV ni CARM para '{termino}' pág {pagina}.")
-            actualizar_termino_lv_carm(fila, pagina + 1)
+            if modo_demanda:
+                if tiene_filtro_lv and anio_actual_global > anio_actual_hoy:
+                    anio_actual_global = ANIO_INICIO_HISTORICO
+                pagina_actual_global = 1
+                guardar_cursor_anio(cursor_key, cursor_info, anio_actual_global, pagina_actual_global, ultima_fecha_procesada, "SIN_RESULTADOS_SIGUIENTE")
+            else:
+                actualizar_termino_lv_carm(fila, pagina + 1)
             continue
 
-        for doc in combinados[:10]:
+        for doc in combinados[:14]:
             if guardados_total >= MAX_DESCARGAS_TOTAL or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                 break
             if doc["origen"] == "LV" and guardados_lv >= MAX_DESCARGAS_LV:
@@ -727,12 +944,40 @@ def main():
             if doc["origen"] == "CARM" and guardados_carm >= MAX_DESCARGAS_CARM:
                 continue
 
+            clave_doc = doc.get("clave_doc", "")
+            fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
+            anio_doc = _anio_de_fecha(fecha_pista)
+
+            # 1) Saltar si ya fue evaluado/guardado antes (0 tokens IA)
+            if clave_doc and clave_doc in memoria_vistos:
+                saltados_memoria += 1
+                continue
+            if modo_demanda and fecha_pista and (fecha_pista, cof_key) in fechas_cofradia:
+                saltados_memoria += 1
+                print(f"   [YA EN HEMEROTECA] {fecha_pista} ({cof_key}) -> omitido sin gastar IA.")
+                if clave_doc:
+                    memoria_vistos.add(clave_doc)
+                continue
+            if not modo_demanda and fecha_pista and (fecha_pista, _limpiar_str(doc["fuente"])) in fechas_fuente:
+                saltados_memoria += 1
+                continue
+            if modo_demanda and tiene_filtro_lv and anio_doc and anio_doc < anio_actual_global:
+                continue
+
             pista = doc.get("pista", "")
             if es_falso_positivo_obvio(pista):
                 print(f"   [PRE-FILTRO] Descartado: {pista[:100]}")
+                if clave_doc:
+                    memoria_vistos.add(clave_doc)
+                    registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_pista, "DESCARTADO_PISTA")
                 continue
 
             contenido, ext, mime = descargar_la_verdad(s, doc) if doc["origen"] == "LV" else descargar_carm(s, doc)
+            if mime == "DESCARTADO_OCR":
+                if clave_doc:
+                    memoria_vistos.add(clave_doc)
+                    registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_pista, "DESCARTADO_OCR")
+                continue
             if not contenido:
                 continue
 
@@ -744,9 +989,13 @@ def main():
 
             if not _es_relevante(datos_ia):
                 print(f"   [DESCARTADO POR IA] {datos_ia.get('motivo_descarte', 'no cofrade')}")
+                if clave_doc:
+                    memoria_vistos.add(clave_doc)
+                    registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_pista, "DESCARTADO_IA")
                 continue
 
             fecha_doc = datos_ia.get("fecha_publicacion") or doc.get("fecha_pista") or "01/01/1900"
+            fecha_norm = _normalizar_fecha_str(fecha_doc) or fecha_pista
             periodico = datos_ia.get("periodico") or doc["fuente"]
             nombre_def = calcular_nombre(fecha_doc, ext, existentes, pista)
 
@@ -756,17 +1005,20 @@ def main():
             fecha_hoy = datetime.now().strftime("%d/%m/%Y")
             filas = []
             for it in datos_ia.get("analisis", []):
+                cof_res = it.get("cofradia", "General")
                 filas.append([
                     nombre_def,
                     fecha_doc,
                     periodico,
-                    it.get("cofradia", "General"),
+                    cof_res,
                     it.get("resumen", ""),
                     it.get("anecdota", ""),
                     _parse_valoracion(it.get("valoracion", 5)),
                     "SIN USAR",
                     f"BOT-LV-CARM ({fecha_hoy})",
                 ])
+                if fecha_norm:
+                    fechas_cofradia.add((fecha_norm, _clave_cofradia(cof_res)))
 
             if filas:
                 sheets_svc.spreadsheets().values().append(
@@ -777,6 +1029,15 @@ def main():
                 ).execute()
 
             existentes.add(nombre_def)
+            if clave_doc:
+                memoria_vistos.add(clave_doc)
+                registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_norm, "GUARDADO")
+            if fecha_norm:
+                ultima_fecha_procesada = fecha_norm
+                anio_e = _anio_de_fecha(fecha_norm)
+                if modo_demanda and anio_e > anio_actual_global:
+                    anio_actual_global = anio_e
+
             guardados_total += 1
             if doc["origen"] == "LV":
                 guardados_lv += 1
@@ -784,9 +1045,17 @@ def main():
                 guardados_carm += 1
             print(f"   -> [GUARDADO {guardados_total}/{MAX_DESCARGAS_TOTAL}] {nombre_def}")
 
-        actualizar_termino_lv_carm(fila, pagina + 1)
+        if modo_demanda:
+            pagina_actual_global = pagina + 1
+            if tiene_filtro_lv and len(cands_lv) < 8:
+                anio_actual_global += 1
+                pagina_actual_global = 1
+            guardar_cursor_anio(cursor_key, cursor_info, anio_actual_global, pagina_actual_global, ultima_fecha_procesada, "ACTIVO")
+            cursor_info = leer_cursor_anio(cursor_key, anio_actual_global)
+        else:
+            actualizar_termino_lv_carm(fila, pagina + 1)
 
-    print(f"\n[FIN] Turno completado en {int(time.time() - inicio)}s | Guardados: {guardados_total} (LV: {guardados_lv}, CARM: {guardados_carm})")
+    print(f"\n[FIN] Turno completado en {int(time.time() - inicio)}s | Guardados: {guardados_total} (LV: {guardados_lv}, CARM: {guardados_carm}) | Saltados memoria/duplicados: {saltados_memoria}")
 
 
 if __name__ == "__main__":
