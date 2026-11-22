@@ -2,7 +2,7 @@ name: Bot Correlativas Murcianas
 
 on:
   schedule:
-    - cron: '23 3 * * *'
+    - cron: '23 2 * * *'
   workflow_dispatch:
     inputs:
       cofradia:
