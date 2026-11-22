@@ -11,7 +11,7 @@ import unicodedata
 import requests
 import pymupdf
 from bs4 import BeautifulSoup
-from urllib.parse import quote, urljoin, urlparse, parse_qs, unquote
+from urllib.parse import quote, urljoin, urlparse
 from datetime import datetime
 from PIL import Image
 from curl_cffi import requests as cffi_requests
@@ -52,6 +52,7 @@ PESTANA_CURSORES = "Cursor_Anos_Bots"
 
 ANIO_INICIO_HISTORICO = 1903
 ACTIVAR_LA_OPINION = True
+ANIO_MIN_LA_OPINION = 2015  # Solo consulta La Opinión web cuando el cursor cronológico llega a años recientes
 
 MAX_DESCARGAS_LV = 2
 MAX_DESCARGAS_CARM = 2
@@ -59,7 +60,7 @@ MAX_DESCARGAS_LOM = 2
 MAX_DESCARGAS_TOTAL = 6
 MAX_CONSULTAS_IA_TURNO = 10
 MAX_SEGUNDOS_TURNO = 220
-MAX_ANIOS_SONDEO_TURNO = 15
+MAX_ANIOS_SONDEO_TURNO = 25
 
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
@@ -82,6 +83,7 @@ TESAURO_MURCIANO = {
     "costaleros": ["estantes", "nazarenos estantes"],
     "portador": ["estante", "nazareno estante"],
     "portadores": ["estantes"],
+    "mayordomo": ["mayordomo cofradia murcia", "mayordomo semana santa murcia"],
     "paso de la caida": ["la caída salzillo", "jesús de la caída", "paso de la caída"],
     "caida": ["la caída salzillo", "paso de la caída"],
     "oracion en el huerto": ["oración en el huerto", "oración del huerto salzillo"],
@@ -129,7 +131,7 @@ TERMINOS_POR_COFRADIA = {
 CONTEXTO_NAZARENO = {
     "semana santa", "nazareno", "nazarenos", "cofradia", "cofradía",
     "hermandad", "procesion", "procesión", "procesiones", "paso", "pasos",
-    "estante", "estantes", "cabo de varas", "mayordomo", "trono",
+    "estante", "estantes", "cabo de varas", "trono",
     "salzillo", "bussi", "roque lopez", "roque lópez", "gonzalez moreno",
     "cristo", "virgen", "dolorosa", "soledad", "viernes santo",
     "jueves santo", "miercoles santo", "miércoles santo", "martes santo",
@@ -138,6 +140,36 @@ CONTEXTO_NAZARENO = {
     "auroros", "coloraos", "sangre", "perdon", "perdón", "caridad",
     "esperanza", "misericordia", "servitas", "despojado", "caída", "caida",
     "azotes", "yacente", "caramelos", "oración", "huerto", "cena", "verónica",
+}
+
+# Términos inequívocamente cofrades (sin palabras ambiguas como 'mayordomo', 'paso', 'cristo')
+CONTEXTO_COFRADE_ESTRICTO = {
+    "semana santa", "cofradia", "cofradía", "archicofradia", "archicofradía",
+    "hermandad", "procesion", "procesión", "procesiones", "nazareno", "nazarenos",
+    "salzillo", "bussi", "roque lopez", "roque lópez", "gonzalez moreno",
+    "capirote", "capuz", "estante", "cabo de varas", "cabo de andas",
+    "viernes santo", "jueves santo", "miercoles santo", "miércoles santo",
+    "martes santo", "lunes santo", "domingo de ramos", "santo entierro",
+    "cabildo superior", "desfile procesional", "trono", "coloraos", "servitas",
+}
+
+FALSOS_POSITIVOS_ADMIN = {
+    "trafico", "tráfico", "licencias de conduccion", "licencias de conducción",
+    "permisos de conduccion", "permisos de conducción", "permiso de conducir",
+    "carnet de conducir", "jefatura provincial de trafico", "vehiculo", "vehículo",
+    "automovil", "automóvil", "matricula", "matrícula", "quintas", "reemplazo",
+    "servicio militar", "cedula personal", "cédula personal", "padron", "padrón",
+    "pasaporte", "expediente academico", "expediente académico", "oposiciones",
+    "catastro", "contribucion rustica", "contribución rústica", "licencia de apertura",
+    "licencia de obras", "subasta de obras", "multa", "denuncia",
+    "boletin oficial de la provincia", "boletín oficial de la provincia",
+    "profugos", "prófugos", "requisitorias", "pozos artesianos", "boletin de minas",
+}
+
+FALSOS_POSITIVOS_PISTA = {
+    "hoguera", "hogueras", "verbena", "noche de san juan",
+    "paso doble", "pasodoble", "monárquicos", "republicanos",
+    "esquela", "necrológica", "partido de fútbol", "liga de fútbol", "resultados deportivos",
 }
 
 OTROS_MUNICIPIOS = {
@@ -159,19 +191,13 @@ MARCADORES_MURCIA_CAPITAL = {
     "semana santa de murcia", "semana santa murciana", "procesiones de murcia",
 }
 
-FALSOS_POSITIVOS_PISTA = {
-    "hoguera", "hogueras", "verbena", "noche de san juan",
-    "boletín de minas", "paso doble", "pasodoble", "monárquicos",
-    "republicanos", "pozos artesianos", "prófugos", "requisitorias",
-    "boletín oficial de la provincia", "esquela", "necrológica",
-    "partido de fútbol", "liga de fútbol", "resultados deportivos",
-}
-
 CALIFICADORES_SUELTOS = {
     "murcia", "capuchinos", "san nicolás", "san nicolas", "san pedro",
     "san antolín", "san antolin", "san juan", "san esteban", "san juan de dios",
     "salzillo",
 }
+
+TERMINOS_AMBIGUOS_CARM = {"mayordomo", "paso", "estante", "estantes", "tunica", "túnica", "capuz", "capirote", "trono"}
 
 PROMPT_ANALISTA_MURCIANO = """
 Actúa como archivero experto e historiador de la Semana Santa y tradiciones de la CIUDAD DE MURCIA (Murcia capital) para 'Correlativas Murcianas'.
@@ -181,10 +207,8 @@ Pista del catálogo del archivo (si aparece): "{pista_archivo}"
 
 REGLAS ESTRICTAS DE CERO INVENCIÓN Y FILTRADO (MUY IMPORTANTE):
 1. PROHIBIDO USAR TU MEMORIA EXTERNA O CONOCIMIENTO PREVIO: Resume EXCLUSIVAMENTE los hechos, nombres, imagineros y detalles que aparezcan LITERALMENTE impresos y legibles dentro del archivo adjunto. Nunca completes ni añadas datos que no estén escritos en este documento.
-2. ÁMBITO GEOGRÁFICO ESTRICTO — SOLO MURCIA CAPITAL: Aunque coincida el nombre de la cofradía (ej. 'Perdón', 'Sepulcro', 'Sangre', 'Servitas', 'Jesús') o sea de la Región de Murcia, si el artículo trata sobre OTRO municipio (Fortuna, Cartagena, Lorca, Cieza, Jumilla, Yecla, Mula, Totana, Caravaca, Alcantarilla, Molina, etc.), responde OBLIGATORIAMENTE:
-   "es_relevante": false
-   y explica en "motivo_descarte" a qué municipio pertenece realmente.
-3. Si el archivo adjunto es SOLO una portada/sumario con apenas un titular breve o llamada a página interior sin el artículo desarrollado en la propia página, O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia capital, responde OBLIGATORIAMENTE "es_relevante": false.
+2. ÁMBITO GEOGRÁFICO ESTRICTO — SOLO MURCIA CAPITAL: Aunque coincida el nombre de la cofradía (ej. 'Perdón', 'Sepulcro', 'Sangre', 'Servitas', 'Jesús') o sea de la Región de Murcia, si el artículo trata sobre OTRO municipio (Fortuna, Cartagena, Lorca, Cieza, Jumilla, Yecla, Mula, Totana, Caravaca, Alcantarilla, Molina, etc.), responde OBLIGATORIAMENTE "es_relevante": false y explica en "motivo_descarte" a qué municipio pertenece.
+3. Si el archivo adjunto es SOLO una portada/sumario con apenas un titular breve o llamada a página interior sin el artículo desarrollado en la propia página, O si es un expediente administrativo ajeno (tráfico, permisos de conducir, quintas, padrones, apellidos coincidentes como 'Juan Mayordomo'), O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia capital, responde OBLIGATORIAMENTE "es_relevante": false.
 4. Si SÍ contiene un artículo desarrollado sobre Murcia capital, pon "es_relevante": true, extrae la cabecera/fondo real (ej. 'La Verdad', 'La Opinión de Murcia' o 'Archivo General Región de Murcia') y la fecha exacta DD/MM/AAAA.
 {regla_cofradia_objetivo}
 Devuelve ESTRICTAMENTE este JSON:
@@ -329,11 +353,24 @@ def tiene_contexto_nazareno(texto: str) -> bool:
     return bool(texto) and any(p in texto.lower() for p in CONTEXTO_NAZARENO)
 
 
+def tiene_contexto_cofrade_estricto(texto: str) -> bool:
+    t = _limpiar_str(texto)
+    return bool(t) and any(p in t for p in CONTEXTO_COFRADE_ESTRICTO)
+
+
+def es_expediente_admin_ajeno(texto: str) -> bool:
+    t = _limpiar_str(texto)
+    if not t:
+        return False
+    if any(adm in t for adm in FALSOS_POSITIVOS_ADMIN):
+        return not tiene_contexto_cofrade_estricto(t)
+    return False
+
+
 def es_de_otro_municipio(texto: str) -> bool:
     t = _limpiar_str(texto)
     if not t:
         return False
-    # Proteger expresiones oficiales de la ciudad/diócesis de Murcia
     t_eval = re.sub(r"diocesis de cartagena|archivo municipal de cartagena", " ", t)
     tiene_otro = any(re.search(rf"\b{re.escape(m)}\b", t_eval) for m in OTROS_MUNICIPIOS)
     if not tiene_otro:
@@ -346,10 +383,10 @@ def es_de_otro_municipio(texto: str) -> bool:
 def es_falso_positivo_obvio(pista: str) -> bool:
     if not pista:
         return False
-    if es_de_otro_municipio(pista):
+    if es_expediente_admin_ajeno(pista) or es_de_otro_municipio(pista):
         return True
     p = pista.lower()
-    return any(fp in p for fp in FALSOS_POSITIVOS_PISTA) and not tiene_contexto_nazareno(p)
+    return any(fp in p for fp in FALSOS_POSITIVOS_PISTA) and not tiene_contexto_cofrade_estricto(p)
 
 
 def generar_variantes_termino(termino: str):
@@ -398,9 +435,7 @@ def asegurar_pestana_sheet(nombre_pestana: str, cabeceras: list):
 
 
 def leer_estado_hemeroteca():
-    existentes = set()
-    fechas_cofradia = set()
-    fechas_fuente = set()
+    existentes, fechas_cofradia, fechas_fuente = set(), set(), set()
     try:
         res = sheets_svc.spreadsheets().values().get(
             spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:D"
@@ -988,7 +1023,12 @@ def descargar_la_verdad(s, doc: dict):
 def buscar_en_carm(s, termino: str, pagina: int):
     candidatos = []
     vistos = set()
-    for q in generar_variantes_termino(termino):
+    t_clean = _limpiar_str(termino)
+    variantes = generar_variantes_termino(termino)
+    if t_clean in TERMINOS_AMBIGUOS_CARM:
+        variantes = [f"{v} semana santa" if "semana santa" not in v.lower() and "cofrad" not in v.lower() else v for v in variantes]
+
+    for q in variantes:
         try:
             r = s.get(
                 "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo",
@@ -1017,8 +1057,11 @@ def buscar_en_carm(s, termino: str, pagina: int):
 
                 celdas = [re.sub(r"\s+", " ", td.get_text(" ", strip=True)) for td in tr.find_all("td")]
                 texto_fila = " | ".join(c for c in celdas if c)[:280]
-                if es_de_otro_municipio(texto_fila):
+                if es_expediente_admin_ajeno(texto_fila) or es_de_otro_municipio(texto_fila):
                     continue
+                if t_clean in TERMINOS_AMBIGUOS_CARM and not tiene_contexto_cofrade_estricto(texto_fila):
+                    continue
+
                 m_f = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", texto_fila)
                 fecha_pista = _normalizar_fecha_str(m_f.group(1)) if m_f else ""
                 if not fecha_pista:
@@ -1055,7 +1098,7 @@ def descargar_carm(s, doc: dict):
     return None, None, None
 
 
-# --- 5B. LA OPINIÓN DE MURCIA (ÍNDICE DIRECTO CACHEADO + TRAFILATURA -> PDF) ---
+# --- 5B. LA OPINIÓN DE MURCIA (SOLO CUANDO CURSOR >= ANIO_MIN_LA_OPINION) ---
 def _fecha_de_url_lom(url: str) -> str:
     m = re.search(r"/(20\d{2}|19\d{2})/(\d{2})/(\d{2})/", url)
     if not m:
@@ -1068,25 +1111,21 @@ def _es_url_lom_valida(url: str) -> bool:
     ul = url.lower()
     if "laopiniondemurcia.es/" not in ul or not ul.endswith(".html"):
         return False
-    if any(seg in ul for seg in ("/tags/", "/cartagena/", "/lorca/", "/comarcas/", "/municipios/", "/mar-menor/")):
+    if any(seg in ul for seg in ("/tags/", "/cartagena/", "/lorca/", "/comarcas/", "/municipios/", "/mar-menor/", "/fotos/", "/multimedia/", "/videos/", "/en-directo/")):
         return False
     return bool(re.search(r"/\d{4}/\d{2}/\d{2}/", ul))
 
 
 def cargar_indice_la_opinion(s) -> list[dict]:
-    """Recorre una sola vez las secciones/etiquetas abiertas de Semana Santa de La Opinión."""
     if not ACTIVAR_LA_OPINION:
         return []
     urls_indice = [
         "https://www.laopiniondemurcia.es/semana-santa/",
         "https://www.laopiniondemurcia.es/tags/semana-santa-murcia.html",
-        "https://www.laopiniondemurcia.es/tags/semana-santa.html",
         "https://www.laopiniondemurcia.es/tags/cofradias.html",
         "https://www.laopiniondemurcia.es/tags/procesiones.html",
     ]
-    articulos = []
-    vistos = set()
-
+    articulos, vistos = [], set()
     for u_sec in urls_indice:
         try:
             r = s.get(u_sec, timeout=12)
@@ -1098,9 +1137,7 @@ def cargar_indice_la_opinion(s) -> list[dict]:
                 if not _es_url_lom_valida(u) or u in vistos:
                     continue
                 titulo = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
-                if len(titulo) < 12:
-                    continue
-                if es_de_otro_municipio(f"{titulo} {u}"):
+                if len(titulo) < 18 or es_de_otro_municipio(f"{titulo} {u}"):
                     continue
                 vistos.add(u)
                 fecha_pista = _fecha_de_url_lom(u)
@@ -1117,17 +1154,15 @@ def cargar_indice_la_opinion(s) -> list[dict]:
                 })
         except Exception:
             pass
-
     articulos.sort(key=_clave_orden_doc)
-    print(f"[La Opinión] Índice directo cargado: {len(articulos)} artículos de Semana Santa en abierto")
+    print(f"[La Opinión] Índice abierto preparado: {len(articulos)} artículos (se usará en cursores >= {ANIO_MIN_LA_OPINION})")
     return articulos
 
 
 def buscar_en_la_opinion_indice(indice_lom: list[dict], termino: str) -> list[dict]:
     if not indice_lom:
         return []
-    candidatos = []
-    vistos = set()
+    candidatos, vistos = [], set()
     for q in generar_variantes_termino(termino):
         palabras = [w for w in _limpiar_str(q).split() if w not in STOP_WORDS and len(w) > 2 and w != "murcia"]
         if not palabras:
@@ -1136,17 +1171,15 @@ def buscar_en_la_opinion_indice(indice_lom: list[dict], termino: str) -> list[di
             if art["url_articulo"] in vistos:
                 continue
             txt = art["titulo_clean"]
-            if all(w in txt for w in palabras) or (len(palabras) >= 2 and sum(1 for w in palabras if w in txt) >= len(palabras) - 1 and any(w in txt for w in palabras if len(w) >= 5)):
+            if all(w in txt for w in palabras):
                 vistos.add(art["url_articulo"])
                 candidatos.append(art)
-    print(f"   [La Opinión] Coincidencias para '{termino}': {len(candidatos)}")
     return candidatos
 
 
 def _generar_pdf_articulo(titular: str, subtitulo: str, fecha: str, autor: str, url: str, parrafos: list[str]) -> bytes:
     doc = pymupdf.open()
     rect = pymupdf.Rect(45, 45, 550, 795)
-
     bloques = [
         "LA OPINIÓN DE MURCIA — HEMEROTECA DIGITAL",
         f"Fecha de publicación: {fecha or 'No indicada'}",
@@ -1169,13 +1202,11 @@ def _generar_pdf_articulo(titular: str, subtitulo: str, fecha: str, autor: str, 
         else:
             lineas_envueltas.extend(textwrap.wrap(b, width=82, break_long_words=True, break_on_hyphens=False))
 
-    lineas_por_pagina = 44
-    for i in range(0, len(lineas_envueltas), lineas_por_pagina):
+    for i in range(0, len(lineas_envueltas), 44):
         if len(doc) >= 8:
             break
         page = doc.new_page(width=595, height=842)
-        chunk = "\n".join(lineas_envueltas[i:i + lineas_por_pagina])
-        page.insert_textbox(rect, chunk, fontsize=10.5, fontname="helv", align=0)
+        page.insert_textbox(rect, "\n".join(lineas_envueltas[i:i + 44]), fontsize=10.5, fontname="helv", align=0)
 
     pdf_bytes = doc.tobytes(deflate=True)
     doc.close()
@@ -1212,7 +1243,7 @@ def descargar_la_opinion(s, doc: dict):
                         if m_iso:
                             fecha = f"{m_iso.group(3)}/{m_iso.group(2)}/{m_iso.group(1)}"
                     body_ld = str(ld.get("articleBody", "")).strip()
-                    if len(body_ld) > 300:
+                    if len(body_ld) > 400:
                         parrafos = [html.unescape(body_ld)]
             except Exception:
                 pass
@@ -1220,33 +1251,31 @@ def descargar_la_opinion(s, doc: dict):
         if not titular and soup.find("h1"):
             titular = soup.find("h1").get_text(" ", strip=True)
 
-        if not parrafos and trafilatura is not None:
-            ext_txt = trafilatura.extract(r.text, include_comments=False, include_tables=False) or ""
-            if len(ext_txt) > 350:
-                parrafos = [p.strip() for p in ext_txt.split("\n") if len(p.strip()) > 35]
-
         if not parrafos:
-            cont = soup.find("article") or soup.find("main") or soup.body
+            cont = soup.find("article") or soup.find("div", class_=re.compile(r"article-body|ft-org-article|cuerpo", re.I))
             if cont:
                 for p in cont.find_all("p"):
                     txt = re.sub(r"\s+", " ", p.get_text(" ", strip=True))
                     tl = txt.lower()
-                    if len(txt) < 40:
+                    if len(txt) < 60:
                         continue
-                    if any(w in tl for w in ("suscríbete", "que no te lo cuenten", "cancela cuando quieras", "derechos reservados", "edición impresa digital")):
+                    if any(w in tl for w in ("suscríbete", "que no te lo cuenten", "cancela cuando quieras", "derechos reservados", "edición impresa digital", "ada colau", "elecciones generales")):
                         continue
                     parrafos.append(txt)
 
+        if not parrafos and trafilatura is not None:
+            ext_txt = trafilatura.extract(r.text, include_comments=False, include_tables=False, include_links=False) or ""
+            parrafos = [p.strip() for p in ext_txt.split("\n") if len(p.strip()) >= 60]
+
         texto_total = " ".join(parrafos)
-        if es_pago and len(texto_total) < 600:
-            print(f"   [PRE-FILTRO LOM] Artículo bajo suscripción ({url.split('/')[-1]}); omitido.")
+        if es_pago and len(texto_total) < 700:
             return None, None, "DESCARTADO_PAYWALL"
-        if len(texto_total) < 350:
+        if len(texto_total) < 700:
+            print(f"   [PRE-FILTRO LOM] Sin cuerpo desarrollado ({len(texto_total)} chars); omitido.")
             return None, None, "DESCARTADO_VACIO"
         if es_de_otro_municipio(f"{titular} {texto_total[:800]}"):
-            print(f"   [PRE-FILTRO MUNICIPIO LOM] Otro municipio ({titular[:55]}); omitido.")
             return None, None, "DESCARTADO_MUNICIPIO"
-        if not tiene_contexto_nazareno(f"{titular} {texto_total}"):
+        if not tiene_contexto_cofrade_estricto(f"{titular} {texto_total}"):
             return None, None, "DESCARTADO_OCR"
 
         pdf_bytes = _generar_pdf_articulo(titular, subtitulo, fecha, autor, url, parrafos)
@@ -1277,12 +1306,14 @@ def main():
     cola = leer_cola_carrusel()
 
     modo_demanda = bool(COFRADIA_OBJETIVO)
-    cof_key = _clave_cofradia(COFRADIA_OBJETIVO) if modo_demanda else ""
-    cursor_base = leer_cursor_anio(f"LV_CARM|{cof_key}", ANIO_INICIO_HISTORICO) if modo_demanda else None
+    cof_key = _clave_cofradia(COFRADIA_OBJETIVO) if modo_demanda else "AUTO"
+    cursor_base = leer_cursor_anio(f"LV_CARM|{cof_key}", ANIO_INICIO_HISTORICO)
 
     if modo_demanda:
         cola = construir_tareas_cofradia_objetivo(cola, COFRADIA_OBJETIVO)
         print(f"[MODO BAJO DEMANDA CRONOLÓGICO] '{COFRADIA_OBJETIVO}' ({cof_key}) | Año base: {cursor_base['anio']}")
+    else:
+        print(f"[MODO AUTOMÁTICO CRONOLÓGICO] Orden estricto de más antiguo ({ANIO_INICIO_HISTORICO}) a más nuevo")
 
     if not cola:
         print("[INFO] No hay términos activos en Control_Bot.")
@@ -1308,30 +1339,23 @@ def main():
     for tarea in cola:
         if guardados_total >= MAX_DESCARGAS_TOTAL or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
             break
-        if guardados_lv >= MAX_DESCARGAS_LV and guardados_carm >= MAX_DESCARGAS_CARM and (not indice_lom or guardados_lom >= MAX_DESCARGAS_LOM):
+        if guardados_lv >= MAX_DESCARGAS_LV and guardados_carm >= MAX_DESCARGAS_CARM and guardados_lom >= MAX_DESCARGAS_LOM:
             break
 
         termino = tarea["termino"]
         fila = tarea["fila"]
 
-        if modo_demanda:
-            cursor_key = f"LV_CARM|{cof_key}|{_slug_cursor(termino)}"
-            cursor_info = leer_cursor_anio(cursor_key, cursor_base["anio"])
-            anio_cursor = cursor_info["anio"]
-            pagina = cursor_info["pagina"]
-            ultima_fecha_procesada = cursor_info["ultima_fecha"]
-        else:
-            cursor_key = None
-            cursor_info = None
-            anio_cursor = 0
-            pagina = tarea["pagina"]
-            ultima_fecha_procesada = ""
+        cursor_key = f"LV_CARM|{cof_key}|{_slug_cursor(termino)}"
+        cursor_info = leer_cursor_anio(cursor_key, cursor_base["anio"])
+        anio_cursor = cursor_info["anio"]
+        pagina = cursor_info["pagina"]
+        ultima_fecha_procesada = cursor_info["ultima_fecha"]
 
-        print(f"\n[TURNO] '{termino}' | Página: {pagina}" + (f" | Desde año: {anio_cursor}" if modo_demanda else ""))
+        print(f"\n[TURNO] '{termino}' | Año cursor: {anio_cursor} | Pág: {pagina}")
 
         cands_lv = []
         if guardados_lv < MAX_DESCARGAS_LV:
-            if modo_demanda and tiene_filtro_lv:
+            if tiene_filtro_lv:
                 sonda_lv = buscar_en_la_verdad(s, termino, 1, anio_filtro=0, lv_form=lv_form)
                 if sonda_lv:
                     anios_sondeados = 0
@@ -1348,7 +1372,11 @@ def main():
                 cands_lv = buscar_en_la_verdad(s, termino, pagina, lv_form=lv_form)
 
         cands_carm = buscar_en_carm(s, termino, pagina) if guardados_carm < MAX_DESCARGAS_CARM else []
-        cands_lom = buscar_en_la_opinion_indice(indice_lom, termino) if (ACTIVAR_LA_OPINION and guardados_lom < MAX_DESCARGAS_LOM) else []
+
+        # Solo consultar La Opinión de Murcia (2022-2026) si el cursor cronológico ya llegó a ANIO_MIN_LA_OPINION
+        cands_lom = []
+        if ACTIVAR_LA_OPINION and guardados_lom < MAX_DESCARGAS_LOM and anio_cursor >= ANIO_MIN_LA_OPINION:
+            cands_lom = buscar_en_la_opinion_indice(indice_lom, termino)
 
         def _filtrar_validos(lista):
             validos = []
@@ -1369,7 +1397,7 @@ def main():
                 if not modo_demanda and fecha_pista and (fecha_pista, _limpiar_str(doc["fuente"])) in fechas_fuente:
                     saltados_memoria += 1
                     continue
-                if modo_demanda and tiene_filtro_lv and doc["origen"] == "LV" and anio_doc and anio_doc < anio_cursor:
+                if tiene_filtro_lv and doc["origen"] == "LV" and anio_doc and anio_doc < anio_cursor:
                     continue
                 validos.append(doc)
             return validos
@@ -1380,15 +1408,15 @@ def main():
         combinados = sorted(lv_val + carm_val + lom_val, key=_clave_orden_doc)
 
         if not combinados:
-            print(f"-> Sin candidatos nuevos para '{termino}' pág {pagina}.")
-            if modo_demanda:
-                if tiene_filtro_lv and anio_cursor > anio_actual_hoy:
-                    anio_cursor = ANIO_INICIO_HISTORICO
-                elif tiene_filtro_lv and len(cands_lv) == 0 and len(cands_carm) == 0 and len(cands_lom) == 0:
-                    anio_cursor = min(anio_actual_hoy, anio_cursor + 1)
-                guardar_cursor_anio(cursor_key, cursor_info, anio_cursor, 1, ultima_fecha_procesada, "SIN_NUEVOS_SIGUIENTE")
+            print(f"-> Sin candidatos nuevos para '{termino}' (año {anio_cursor}, pág {pagina}).")
+            if tiene_filtro_lv and anio_cursor < anio_actual_hoy and len(cands_lv) < 8:
+                anio_cursor += 1
+                pagina_sig = 1
             else:
-                actualizar_termino_lv_carm(fila, pagina + 1)
+                pagina_sig = pagina + 1
+            guardar_cursor_anio(cursor_key, cursor_info, anio_cursor, pagina_sig, ultima_fecha_procesada, "SIN_NUEVOS")
+            if not modo_demanda:
+                actualizar_termino_lv_carm(fila, pagina_sig)
             continue
 
         for doc in combinados:
@@ -1406,7 +1434,7 @@ def main():
             pista = doc.get("pista", "")
 
             if es_falso_positivo_obvio(pista):
-                print(f"   [PRE-FILTRO] Descartado: {pista[:100]}")
+                print(f"   [PRE-FILTRO] Descartado (admin/otro municipio): {pista[:100]}")
                 if clave_doc:
                     memoria_vistos.add(clave_doc)
                     registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_pista, "DESCARTADO_PISTA")
@@ -1481,7 +1509,7 @@ def main():
             if fecha_norm:
                 ultima_fecha_procesada = fecha_norm
                 anio_e = _anio_de_fecha(fecha_norm)
-                if modo_demanda and doc["origen"] == "LV" and anio_e > anio_cursor and anio_e <= anio_actual_hoy:
+                if doc["origen"] == "LV" and anio_e > anio_cursor and anio_e <= anio_actual_hoy:
                     anio_cursor = anio_e
 
             guardados_total += 1
@@ -1493,14 +1521,13 @@ def main():
                 guardados_lom += 1
             print(f"   -> [GUARDADO {guardados_total}/{MAX_DESCARGAS_TOTAL}] {nombre_def}")
 
-        if modo_demanda:
-            pagina_sig = pagina + 1
-            if tiene_filtro_lv and len(cands_lv) < 8 and anio_cursor < anio_actual_hoy:
-                anio_cursor += 1
-                pagina_sig = 1
-            guardar_cursor_anio(cursor_key, cursor_info, anio_cursor, pagina_sig, ultima_fecha_procesada, "ACTIVO")
-        else:
-            actualizar_termino_lv_carm(fila, pagina + 1)
+        pagina_sig = pagina + 1
+        if tiene_filtro_lv and len(cands_lv) < 8 and anio_cursor < anio_actual_hoy:
+            anio_cursor += 1
+            pagina_sig = 1
+        guardar_cursor_anio(cursor_key, cursor_info, anio_cursor, pagina_sig, ultima_fecha_procesada, "ACTIVO")
+        if not modo_demanda:
+            actualizar_termino_lv_carm(fila, pagina_sig)
 
     print(
         f"\n[FIN] Turno completado en {int(time.time() - inicio)}s | "
