@@ -5,11 +5,12 @@ import sys
 import json
 import time
 import base64
+import html
 import unicodedata
 import requests
 import pymupdf
 from bs4 import BeautifulSoup
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse, parse_qs
 from datetime import datetime
 from PIL import Image
 from curl_cffi import requests as cffi_requests
@@ -34,6 +35,7 @@ OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 indice_clave = 0
+hispana_bloqueado = False
 
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
@@ -777,7 +779,7 @@ def _sesion():
 def _descargar_pdf_seguro(s, url_pdf: str, referer: str = "") -> bytes | None:
     headers = {"Referer": referer} if referer else {}
     try:
-        r = s.get(url_pdf, headers=headers, timeout=30)
+        r = s.get(url_pdf, headers=headers, timeout=28)
         if r.status_code != 200:
             return None
         if len(r.content) > MAX_BYTES_PDF_REMOTO or len(r.content) < 4000:
@@ -796,48 +798,61 @@ def _query_con_murcia(termino: str) -> str:
     return f'"{t}" Murcia' if " " in t else f"{t} Murcia"
 
 
-# 5.1) INTERNET ARCHIVE (filtrado estrictamente a Murcia capital y orden date asc)
+# 5.1) INTERNET ARCHIVE (2 niveles de consulta + orden date asc)
 def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
     candidatos = []
+    vistos = set()
     t_limpio = normalizar_acentos_consulta(re.sub(r"[()\[\]]", " ", termino)).strip()
     anio_hoy = datetime.now().year
     y1 = max(1700, anio_desde or 1850)
     exclusiones = "-fortuna -cartagena -lorca -cieza -jumilla -yecla -totana -caravaca -mula"
-    q_ia = f'("{t_limpio}") AND ("Murcia") AND ("Semana Santa" OR cofradia OR procesion OR salzillo) {exclusiones} AND mediatype:(texts) AND year:[{y1} TO {anio_hoy}]'
-    try:
-        r = s.get(
-            "https://archive.org/advancedsearch.php",
-            params={
-                "q": q_ia,
-                "fl[]": ["identifier", "title", "date", "year"],
-                "sort[]": "date asc",
-                "rows": "8",
-                "page": str(pagina),
-                "output": "json",
-            },
-            timeout=15,
-        )
-        print(f"   [Archive.org] q='{t_limpio}' desde={y1} pág={pagina} -> HTTP {r.status_code}")
-        if r.status_code != 200:
-            return []
-        docs = r.json().get("response", {}).get("docs", [])
-        for d in docs:
-            ident = str(d.get("identifier", "")).strip()
-            titulo = str(d.get("title", "")).strip()
-            if not ident or es_de_otro_municipio(f"{ident} {titulo}") or es_expediente_admin_ajeno(titulo):
-                continue
-            fecha_raw = str(d.get("date") or d.get("year") or "").strip()
-            fecha_pista = _normalizar_fecha_str(fecha_raw)
-            candidatos.append({
-                "clave_doc": f"IA:{ident}",
-                "origen": "IA",
-                "fuente": "Internet Archive",
-                "identifier": ident,
-                "fecha_pista": fecha_pista,
-                "pista": f"Archive.org ({fecha_pista or fecha_raw}) | {titulo[:200]}",
-            })
-    except Exception as e:
-        print(f"   [Archive.org ERROR] {type(e).__name__}: {e}")
+
+    queries = [
+        f'("{t_limpio}") AND (Murcia) {exclusiones} AND mediatype:texts AND year:[{y1} TO {anio_hoy}]',
+        f'(Murcia) AND ("Semana Santa" OR "Salzillo" OR cofradia OR procesion) {exclusiones} AND mediatype:texts AND year:[{y1} TO {anio_hoy}]',
+    ]
+
+    for idx_q, q_ia in enumerate(queries):
+        try:
+            r = s.get(
+                "https://archive.org/advancedsearch.php",
+                params={
+                    "q": q_ia,
+                    "fl[]": ["identifier", "title", "date", "year"],
+                    "sort[]": "date asc",
+                    "rows": "10",
+                    "start": str((pagina - 1) * 10),
+                    "output": "json",
+                },
+                timeout=12,
+            )
+            num_found = 0
+            if r.status_code == 200:
+                resp = r.json().get("response", {})
+                num_found = resp.get("numFound", 0)
+                docs = resp.get("docs", [])
+                for d in docs:
+                    ident = str(d.get("identifier", "")).strip()
+                    titulo = str(d.get("title", "")).strip()
+                    if not ident or ident in vistos or es_de_otro_municipio(f"{ident} {titulo}") or es_expediente_admin_ajeno(titulo):
+                        continue
+                    vistos.add(ident)
+                    fecha_raw = str(d.get("date") or d.get("year") or "").strip()
+                    fecha_pista = _normalizar_fecha_str(fecha_raw)
+                    candidatos.append({
+                        "clave_doc": f"IA:{ident}" if idx_q == 0 else f"IA:{ident}:{_slug_cursor(termino)}",
+                        "origen": "IA",
+                        "fuente": "Internet Archive",
+                        "identifier": ident,
+                        "fecha_pista": fecha_pista,
+                        "pista": f"Archive.org ({fecha_pista or fecha_raw}) | {titulo[:200]}",
+                    })
+            print(f"   [Archive.org q{idx_q + 1}] '{t_limpio}' desde={y1} pág={pagina} -> HTTP {r.status_code} ({num_found} en índice)")
+            if candidatos:
+                break
+        except Exception as e:
+            print(f"   [Archive.org ERROR] {type(e).__name__}: {e}")
+
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
 
@@ -845,7 +860,7 @@ def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
 def descargar_archive_org(s, doc: dict, termino: str):
     ident = doc["identifier"]
     try:
-        r_meta = s.get(f"https://archive.org/metadata/{ident}/files", timeout=15)
+        r_meta = s.get(f"https://archive.org/metadata/{ident}/files", timeout=12)
         if r_meta.status_code != 200:
             return None, None, None
         files = r_meta.json().get("result", [])
@@ -873,73 +888,86 @@ def descargar_archive_org(s, doc: dict, termino: str):
     return None, None, None
 
 
-# 5.2) DIGITUM (/digitum_server/api) + REVISTAS UNIVERSIDAD DE MURCIA (OJS)
+# 5.2) BIBLIOTECA DIGITAL HISPÁNICA (BNE Pandora directo, t=+creation, sin Hispana 429)
+def buscar_en_bdh_bne(s, termino: str, pagina: int):
+    candidatos = []
+    vistos = set()
+    t_limpio = normalizar_acentos_consulta(re.sub(r"[()\[\]]", " ", termino)).strip()
+    offset = (pagina - 1) * 10
+    url = (
+        f"https://bdh-rd.bne.es/results.vm?o=AND&w={quote(f'Murcia {t_limpio}')}"
+        f"&f=text&t=%2Bcreation&g=work&s={offset}&lang=es&view=main"
+    )
+    try:
+        r = s.get(url, timeout=10)
+        print(f"   [BDH BNE] q='Murcia {t_limpio}' pág={pagina} -> HTTP {r.status_code}")
+        if r.status_code != 200:
+            return []
+        matches = list(re.finditer(r'href=["\']([^"\']*viewer\.vm\?id=(\d+)[^"\']*)["\']', r.text, re.I))
+        for idx, m in enumerate(matches):
+            u_rel, did = m.group(1).replace("&amp;", "&"), m.group(2)
+            if did in vistos:
+                continue
+            lim_izq = m.end()
+            lim_der = matches[idx + 1].start() if idx + 1 < len(matches) else min(len(r.text), m.end() + 500)
+            pista = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", r.text[lim_izq:lim_der]))).strip()[:220]
+            if es_de_otro_municipio(pista) or es_expediente_admin_ajeno(pista):
+                continue
+            vistos.add(did)
+            fecha_pista = _normalizar_fecha_str(pista)
+            candidatos.append({
+                "clave_doc": f"BDH:{did}",
+                "origen": "BDH",
+                "fuente": "Biblioteca Digital Hispánica (BNE)",
+                "id_bdh": did,
+                "url_viewer": urljoin("https://bdh-rd.bne.es/", u_rel),
+                "fecha_pista": fecha_pista,
+                "pista": f"BDH BNE ({fecha_pista}) | {pista[:180]}",
+            })
+    except Exception as e:
+        print(f"   [BDH BNE ERROR] {type(e).__name__}: {e}")
+    candidatos.sort(key=_clave_orden_doc)
+    return candidatos
+
+
+# 5.3) REVISTAS UM (Imafronte y RMU) + DIGITUM
 def buscar_en_um_academico(s, termino: str, pagina: int):
     candidatos = []
     vistos = set()
     q = _query_con_murcia(termino)
 
-    try:
-        r = s.get(
-            "https://digitum.um.es/digitum_server/api/discover/search/objects",
-            params={"query": q, "sort": "dc.date.issued,ASC", "size": "6", "page": str(max(0, pagina - 1))},
-            headers={"Accept": "application/json"},
-            timeout=15,
-        )
-        ct = r.headers.get("content-type", "").lower()
-        print(f"   [DIGITUM UM] q='{q}' pág={pagina} -> HTTP {r.status_code}")
-        if r.status_code == 200 and "json" in ct:
-            objs = r.json().get("_embedded", {}).get("searchResult", {}).get("_embedded", {}).get("objects", [])
-            for obj in objs:
-                item = obj.get("_embedded", {}).get("indexableObject", {})
-                uuid = item.get("uuid")
-                titulo = item.get("name", "")
-                if not uuid or uuid in vistos or es_de_otro_municipio(titulo) or es_expediente_admin_ajeno(titulo):
-                    continue
-                vistos.add(uuid)
-                meta = item.get("metadata", {})
-                fecha_vals = meta.get("dc.date.issued", [])
-                fecha_raw = fecha_vals[0].get("value", "") if fecha_vals else ""
-                fecha_pista = _normalizar_fecha_str(fecha_raw)
-                candidatos.append({
-                    "clave_doc": f"DIG:{uuid}",
-                    "origen": "UM",
-                    "fuente": "DIGITUM Universidad de Murcia",
-                    "uuid_digitum": uuid,
-                    "fecha_pista": fecha_pista,
-                    "pista": f"DIGITUM UM ({fecha_pista or fecha_raw}) | {titulo[:200]}",
-                })
-    except Exception as e:
-        print(f"   [DIGITUM ERROR] {type(e).__name__}: {e}")
-
-    try:
-        r_ojs = s.get(
-            "https://revistas.um.es/index/search/search",
-            params={"query": q, "searchPage": str(pagina)},
-            timeout=15,
-        )
-        if r_ojs.status_code == 200:
-            soup = BeautifulSoup(r_ojs.text, "html.parser")
-            for a in soup.find_all("a", href=re.compile(r"/article/view/\d+", re.I)):
-                u = urljoin("https://revistas.um.es", a["href"].split("#")[0])
-                if u in vistos:
-                    continue
-                cont = a.find_parent(["div", "li", "article"]) or a
-                txt = re.sub(r"\s+", " ", cont.get_text(" ", strip=True))[:240]
-                if es_de_otro_municipio(txt) or es_expediente_admin_ajeno(txt):
-                    continue
-                vistos.add(u)
-                fecha_pista = _normalizar_fecha_str(txt)
-                candidatos.append({
-                    "clave_doc": f"REVUM:{u.split('/')[-1]}",
-                    "origen": "UM",
-                    "fuente": "Revistas Universidad de Murcia",
-                    "url_ojs": u,
-                    "fecha_pista": fecha_pista,
-                    "pista": f"Revistas UM ({fecha_pista}) | {txt[:200]}",
-                })
-    except Exception:
-        pass
+    for rev in ("imafronte", "rmu"):
+        try:
+            r_ojs = s.get(
+                f"https://revistas.um.es/{rev}/search/search",
+                params={"query": q, "searchPage": str(pagina)},
+                timeout=8,
+            )
+            hallados = 0
+            if r_ojs.status_code == 200:
+                soup = BeautifulSoup(r_ojs.text, "html.parser")
+                for a in soup.find_all("a", href=re.compile(r"/article/view/\d+", re.I)):
+                    u = urljoin("https://revistas.um.es", a["href"].split("#")[0])
+                    if u in vistos:
+                        continue
+                    cont = a.find_parent(["div", "li", "article"]) or a
+                    txt = re.sub(r"\s+", " ", cont.get_text(" ", strip=True))[:240]
+                    if es_de_otro_municipio(txt) or es_expediente_admin_ajeno(txt):
+                        continue
+                    vistos.add(u)
+                    fecha_pista = _normalizar_fecha_str(txt)
+                    candidatos.append({
+                        "clave_doc": f"REVUM:{u.split('/')[-1]}",
+                        "origen": "UM",
+                        "fuente": "Revistas Universidad de Murcia",
+                        "url_ojs": u,
+                        "fecha_pista": fecha_pista,
+                        "pista": f"Revistas UM ({fecha_pista}) | {txt[:200]}",
+                    })
+                    hallados += 1
+            print(f"   [Revistas UM/{rev}] q='{q}' -> HTTP {r_ojs.status_code} ({hallados} artículos)")
+        except Exception as e:
+            print(f"   [Revistas UM/{rev} ERROR] {type(e).__name__}")
 
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
@@ -947,37 +975,14 @@ def buscar_en_um_academico(s, termino: str, pagina: int):
 
 def descargar_um_academico(s, doc: dict, termino: str):
     try:
-        u_pdf = ""
-        if doc.get("uuid_digitum"):
-            uuid = doc["uuid_digitum"]
-            r_bundles = s.get(
-                f"https://digitum.um.es/digitum_server/api/core/items/{uuid}/bundles",
-                headers={"Accept": "application/json"},
-                timeout=12,
-            )
-            if r_bundles.status_code == 200 and "json" in r_bundles.headers.get("content-type", "").lower():
-                for b in r_bundles.json().get("_embedded", {}).get("bundles", []):
-                    if b.get("name") == "ORIGINAL":
-                        href_bs = b.get("_links", {}).get("bitstreams", {}).get("href")
-                        if href_bs:
-                            r_bs = s.get(href_bs, headers={"Accept": "application/json"}, timeout=12)
-                            if r_bs.status_code == 200 and "json" in r_bs.headers.get("content-type", "").lower():
-                                for bs in r_bs.json().get("_embedded", {}).get("bitstreams", []):
-                                    if str(bs.get("name", "")).lower().endswith(".pdf"):
-                                        u_pdf = bs.get("_links", {}).get("content", {}).get("href", "")
-                                        break
-                    if u_pdf:
-                        break
-        elif doc.get("url_ojs"):
-            r_art = s.get(doc["url_ojs"], timeout=15)
-            if r_art.status_code == 200:
-                m_gal = re.search(r'href=["\']([^"\']*/article/view/\d+/\d+)["\']', r_art.text, re.I)
-                if m_gal:
-                    u_pdf = urljoin(doc["url_ojs"], m_gal.group(1)).replace("/article/view/", "/article/download/")
-
-        if not u_pdf:
+        r_art = s.get(doc["url_ojs"], timeout=12)
+        if r_art.status_code != 200:
             return None, None, None
-        pdf_bytes = _descargar_pdf_seguro(s, u_pdf)
+        m_gal = re.search(r'href=["\']([^"\']*/article/view/\d+/\d+)["\']', r_art.text, re.I)
+        if not m_gal:
+            return None, None, None
+        u_pdf = urljoin(doc["url_ojs"], m_gal.group(1)).replace("/article/view/", "/article/download/")
+        pdf_bytes = _descargar_pdf_seguro(s, u_pdf, referer=doc["url_ojs"])
         if not pdf_bytes:
             return None, None, None
         pdf_rec, pag_match, estado = _recortar_pdf_por_termino(pdf_bytes, termino, max_pags=3)
@@ -991,20 +996,28 @@ def descargar_um_academico(s, doc: dict, termino: str):
     return None, None, None
 
 
-# 5.3) HISPANA SRU -> PRENSA HISTÓRICA (BVPH) + BIBLIOTECA DIGITAL HISPÁNICA (BNE)
-def buscar_en_hispana_bvph_bdh(s, termino: str, pagina: int, anio_min: int = 1850):
+# 5.4) HISPANA SRU -> PRENSA HISTÓRICA (BVPH) CON CORTE AUTOMÁTICO EN HTTP 429
+def buscar_en_hispana_bvph(s, termino: str, pagina: int, anio_min: int = 1850):
+    global hispana_bloqueado
+    if hispana_bloqueado:
+        return []
     candidatos = []
     vistos = set()
     t_limpio = normalizar_acentos_consulta(re.sub(r"[()\[\]]", " ", termino)).strip()
     q_cql = f'"Murcia" AND "{t_limpio}"' + (f" AND date >= {anio_min}" if anio_min > 1850 else "")
     start = (pagina - 1) * 10 + 1
     try:
+        time.sleep(1.0)
         r = s.get(
             "https://hispana.mcu.es/es/sru/sru.do",
-            params={"version": "1.1", "operation": "searchRetrieve", "query": q_cql, "startRecord": str(start), "maximumRecords": "12"},
-            timeout=15,
+            params={"version": "1.1", "operation": "searchRetrieve", "query": q_cql, "startRecord": str(start), "maximumRecords": "10"},
+            timeout=10,
         )
-        print(f"   [Hispana BVPH/BDH] q='{t_limpio}' desde={anio_min} pág={pagina} -> HTTP {r.status_code}")
+        print(f"   [Hispana BVPH] q='{t_limpio}' pág={pagina} -> HTTP {r.status_code}")
+        if r.status_code == 429:
+            hispana_bloqueado = True
+            print("   [Hispana BVPH] Rate-limit 429; omitido el resto del turno.")
+            return []
         if r.status_code != 200 or "<" not in r.text:
             return []
         soup_xml = BeautifulSoup(r.text, "xml")
@@ -1029,23 +1042,8 @@ def buscar_en_hispana_bvph_bdh(s, termino: str, pagina: int, anio_min: int = 185
                     "fecha_pista": fecha_pista,
                     "pista": f"BVPH ({fecha_pista}) | {titulo[:200]}",
                 })
-                continue
-
-            m_bdh = re.search(r"https?://bdh-rd\.bne\.es/viewer\.vm\?id=([0-9]+)", txt_rec)
-            if m_bdh and f"BDH:{m_bdh.group(1)}" not in vistos:
-                did = m_bdh.group(1)
-                vistos.add(f"BDH:{did}")
-                candidatos.append({
-                    "clave_doc": f"BDH:{did}",
-                    "origen": "BDH",
-                    "fuente": "Biblioteca Digital Hispánica (BNE)",
-                    "id_bdh": did,
-                    "url_viewer": m_bdh.group(0),
-                    "fecha_pista": fecha_pista,
-                    "pista": f"BDH BNE ({fecha_pista}) | {titulo[:200]}",
-                })
     except Exception as e:
-        print(f"   [Hispana BVPH/BDH ERROR] {type(e).__name__}: {e}")
+        print(f"   [Hispana BVPH ERROR] {type(e).__name__}: {e}")
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
 
@@ -1053,7 +1051,7 @@ def buscar_en_hispana_bvph_bdh(s, termino: str, pagina: int, anio_min: int = 185
 def descargar_bvph_o_bdh(s, doc: dict, termino: str):
     try:
         if doc["origen"] == "BVPH":
-            r = s.get(doc["url_reg"], timeout=15)
+            r = s.get(doc["url_reg"], timeout=12)
             if r.status_code != 200:
                 return None, None, None
             m_pdf = re.search(r'href=["\']([^"\']*descarga_pdf\.do[^"\']*|[^"\']*\.pdf[^"\']*)["\']', r.text, re.I)
@@ -1080,7 +1078,7 @@ def descargar_bvph_o_bdh(s, doc: dict, termino: str):
     return None, None, None
 
 
-# 5.4) REVISTAS COFRADES OFICIALES DE MURCIA (murcianazarena.com - solo cuando cursor >= 2015)
+# 5.5) REVISTAS COFRADES OFICIALES DE MURCIA (murcianazarena.com - carga bajo demanda)
 def buscar_en_murcia_nazarena(s, cof_key: str, memoria_vistos: set):
     candidatos = []
     vistos = set()
@@ -1091,7 +1089,7 @@ def buscar_en_murcia_nazarena(s, cof_key: str, memoria_vistos: set):
     claves_preferidas = REVISTA_POR_COFRADIA.get(cof_key, [])
 
     try:
-        r_home = s.get("https://www.murcianazarena.com/", timeout=12)
+        r_home = s.get("https://www.murcianazarena.com/", timeout=10)
         if r_home.status_code == 200:
             soup_h = BeautifulSoup(r_home.text, "html.parser")
             for a in soup_h.find_all("a", href=True):
@@ -1105,7 +1103,7 @@ def buscar_en_murcia_nazarena(s, cof_key: str, memoria_vistos: set):
 
     for u_idx in paginas_indice[:5]:
         try:
-            r = s.get(u_idx, timeout=12)
+            r = s.get(u_idx, timeout=10)
             if r.status_code != 200:
                 continue
             for m in re.finditer(r'href=["\']([^"\']+\.pdf(?:\?[^"\']*)?)["\']', r.text, re.I):
@@ -1134,7 +1132,7 @@ def buscar_en_murcia_nazarena(s, cof_key: str, memoria_vistos: set):
             pass
 
     candidatos.sort(key=lambda d: (d.get("prioridad_mn", 1), _tupla_fecha(d.get("fecha_pista", ""))))
-    print(f"   [Murcia Nazarena] Revistas elegibles preparadas: {len(candidatos)} (activas desde {ANIO_MIN_REVISTAS_MN})")
+    print(f"   [Murcia Nazarena] Revistas elegibles cargadas: {len(candidatos)}")
     return candidatos
 
 
@@ -1185,14 +1183,14 @@ def main():
         return
 
     print("==================================================")
-    print(f"BOT 3: ARCHIVE.ORG + DIGITUM/UM + HISPANA(BVPH/BDH) + REVISTAS | Términos: {len(cola)}")
+    print(f"BOT 3: ARCHIVE.ORG + BDH(BNE) + REVISTAS UM + BVPH + REVISTAS COFRADES | Términos: {len(cola)}")
     print("==================================================")
 
     s = _sesion()
     cands_mn_cache = None
 
     guardados_total = 0
-    guardados_por_origen = {"IA": 0, "UM": 0, "BVPH": 0, "BDH": 0, "MN": 0}
+    guardados_por_origen = {"IA": 0, "BDH": 0, "UM": 0, "BVPH": 0, "MN": 0}
     consultas_ia = 0
     saltados_memoria = 0
     anio_actual_hoy = datetime.now().year
@@ -1212,19 +1210,24 @@ def main():
 
         print(f"\n[TURNO BOT 3] '{termino}' | Año cursor: {anio_cursor} | Pág: {pagina}")
 
-        if cands_mn_cache is None:
-            cands_mn_cache = buscar_en_murcia_nazarena(s, cof_key, memoria_vistos)
-
         cands_ia = buscar_en_archive_org(s, termino, pagina, anio_desde=anio_cursor) if guardados_por_origen["IA"] < MAX_DESCARGAS_FUENTE else []
+        cands_bdh = buscar_en_bdh_bne(s, termino, pagina) if guardados_por_origen["BDH"] < MAX_DESCARGAS_FUENTE else []
         cands_um = buscar_en_um_academico(s, termino, pagina) if guardados_por_origen["UM"] < MAX_DESCARGAS_FUENTE else []
-        cands_hisp = buscar_en_hispana_bvph_bdh(s, termino, pagina, anio_min=anio_cursor) if (guardados_por_origen["BVPH"] < MAX_DESCARGAS_FUENTE or guardados_por_origen["BDH"] < MAX_DESCARGAS_FUENTE) else []
+        cands_hisp = buscar_en_hispana_bvph(s, termino, pagina, anio_min=anio_cursor) if guardados_por_origen["BVPH"] < MAX_DESCARGAS_FUENTE else []
 
-        # Las revistas actuales (2017-2026) solo se consultan cuando el cursor llega a ANIO_MIN_REVISTAS_MN
-        cands_mn = [
-            dict(d, clave_doc=f"MN:{d['fname']}:{_slug_cursor(termino)}")
-            for d in cands_mn_cache
-            if f"MN:{d['fname']}:NO_OCR" not in memoria_vistos
-        ] if (guardados_por_origen["MN"] < MAX_DESCARGAS_FUENTE and anio_cursor >= ANIO_MIN_REVISTAS_MN) else []
+        sin_historicos = (len(cands_ia) == 0 and len(cands_bdh) == 0 and len(cands_um) == 0 and len(cands_hisp) == 0)
+        if sin_historicos and anio_cursor < ANIO_MIN_REVISTAS_MN:
+            anio_cursor = ANIO_MIN_REVISTAS_MN
+
+        cands_mn = []
+        if guardados_por_origen["MN"] < MAX_DESCARGAS_FUENTE and anio_cursor >= ANIO_MIN_REVISTAS_MN:
+            if cands_mn_cache is None:
+                cands_mn_cache = buscar_en_murcia_nazarena(s, cof_key, memoria_vistos)
+            cands_mn = [
+                dict(d, clave_doc=f"MN:{d['fname']}:{_slug_cursor(termino)}")
+                for d in cands_mn_cache
+                if f"MN:{d['fname']}:NO_OCR" not in memoria_vistos
+            ]
 
         def _filtrar(lista):
             val = []
@@ -1251,24 +1254,18 @@ def main():
 
         combinados = sorted(
             _filtrar(cands_ia)[:4]
+            + _filtrar(cands_bdh)[:4]
             + _filtrar(cands_um)[:4]
-            + _filtrar(cands_hisp)[:5]
-            + _filtrar(cands_mn)[:3],
+            + _filtrar(cands_hisp)[:4]
+            + _filtrar(cands_mn)[:4],
             key=_clave_orden_doc,
         )
 
         if not combinados:
             print(f"-> Sin candidatos nuevos para '{termino}' (año {anio_cursor}, pág {pagina}).")
-            # Si las fuentes históricas antiguas devolvieron 0 resultados en total, avanzar cursor hacia ANIO_MIN_REVISTAS_MN
-            if len(cands_ia) == 0 and len(cands_um) == 0 and len(cands_hisp) == 0 and anio_cursor < ANIO_MIN_REVISTAS_MN:
-                anio_sig = ANIO_MIN_REVISTAS_MN
-                pagina_sig = 1
-            else:
-                anio_sig = anio_cursor
-                pagina_sig = pagina + 1
-            guardar_cursor_anio(cursor_key, cursor_info, anio_sig, pagina_sig, ultima_fecha_procesada, "SIN_NUEVOS")
+            guardar_cursor_anio(cursor_key, cursor_info, anio_cursor, pagina + 1, ultima_fecha_procesada, "SIN_NUEVOS")
             if not modo_demanda:
-                actualizar_termino_hemlib(fila, pagina_sig)
+                actualizar_termino_hemlib(fila, pagina + 1)
             continue
 
         for doc in combinados:
