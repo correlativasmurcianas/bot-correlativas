@@ -1,6 +1,10 @@
 requests
 curl_cffi
+beautifulsoup4
+lxml
+pymupdf
 pillow
-google-api-python-client
+trafilatura
 google-auth
+google-api-python-client
 google-genai
