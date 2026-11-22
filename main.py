@@ -6,6 +6,7 @@ import html
 import json
 import time
 import base64
+import unicodedata
 import requests
 from urllib.parse import urlparse, parse_qs, urljoin, quote
 from datetime import datetime
@@ -25,6 +26,7 @@ RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
+COFRADIA_OBJETIVO = os.environ.get("COFRADIA_OBJETIVO", "").strip()
 
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
@@ -101,6 +103,25 @@ TESAURO_MURCIANO = {
     "inundacion": ["riada de santa teresa", "crecida del segura"],
     "serenos": ["cuerpo de serenos murcia"],
     "tranvia": ["tranvía de murcia"],
+}
+
+TERMINOS_POR_COFRADIA = {
+    "amparo": ["Cristo del Amparo Murcia", "San Nicolás Amparo Semana Santa", "Cofradía del Amparo"],
+    "fe": ["Cofradía de la Fe Murcia", "Cristo de la Fe Capuchinos", "Santísimo Cristo de la Fe Murcia"],
+    "caridad": ["Cristo de la Caridad Murcia", "Cofradía de la Caridad Murcia"],
+    "esperanza": ["Cristo de la Esperanza San Pedro", "Cofradía de la Esperanza Murcia"],
+    "perdon": ["Cofradía del Perdón Murcia", "Cristo del Perdón San Antolín"],
+    "salud": ["Cristo de la Salud Murcia", "Cofradía de la Salud Murcia"],
+    "rescate": ["Cristo del Rescate San Juan", "Esclavitud del Rescate Murcia"],
+    "sangre": ["Archicofradía de la Sangre Murcia", "Los Coloraos Murcia"],
+    "refugio": ["Cristo del Refugio Murcia", "Procesión del Silencio Murcia"],
+    "jesus": ["Cofradía de Jesús Salzillo", "Nuestro Padre Jesús Nazareno Murcia"],
+    "misericordia": ["Cofradía de la Misericordia San Esteban", "Cristo de la Misericordia Murcia"],
+    "servitas": ["Cofradía de Servitas Murcia", "Virgen de las Angustias Murcia"],
+    "sepulcro": ["Santo Sepulcro Murcia", "Santo Entierro Murcia"],
+    "yacente": ["Cristo Yacente San Juan de Dios", "Virgen de la Soledad Murcia"],
+    "resucitado": ["Archicofradía del Resucitado Murcia", "Procesión del Resucitado Murcia"],
+    "otros": ["Cabildo Superior de Cofradías Murcia", "Pregón Semana Santa Murcia", "Semana Santa Murcia"],
 }
 
 CONTEXTO_NAZARENO = {
@@ -195,6 +216,53 @@ Devuelve ESTRICTAMENTE este JSON:
   ]
 }
 """
+
+
+def _limpiar_str(texto: str) -> str:
+    nfkd = unicodedata.normalize("NFD", str(texto or ""))
+    return "".join(c for c in nfkd if unicodedata.category(c) != "Mn").lower().strip()
+
+
+def _clave_cofradia(objetivo: str) -> str:
+    t = _limpiar_str(objetivo)
+    if "amparo" in t or "nicolas" in t: return "amparo"
+    if "capuchino" in t or re.search(r"\bfe\b", t): return "fe"
+    if "caridad" in t: return "caridad"
+    if "esperanza" in t or "san pedro" in t: return "esperanza"
+    if "perdon" in t or "antolin" in t: return "perdon"
+    if "salud" in t: return "salud"
+    if "yacente" in t or "soledad" in t or "san juan de dios" in t: return "yacente"
+    if "rescate" in t or "san juan" in t: return "rescate"
+    if "sangre" in t or "colorao" in t: return "sangre"
+    if "refugio" in t or "silencio" in t: return "refugio"
+    if "jesus" in t or "salzillo" in t or "nazareno" in t: return "jesus"
+    if "misericordia" in t or "san esteban" in t: return "misericordia"
+    if "servitas" in t or "angustias" in t: return "servitas"
+    if "sepulcro" in t or "entierro" in t: return "sepulcro"
+    if "resucitado" in t or "resurreccion" in t: return "resucitado"
+    return "otros"
+
+
+def construir_tareas_cofradia_objetivo(cola_base, objetivo: str):
+    clave = _clave_cofradia(objetivo)
+    consultas = list(TERMINOS_POR_COFRADIA.get(clave, [objetivo]))
+    if objetivo.strip() and objetivo.strip() not in consultas:
+        consultas.append(objetivo.strip())
+
+    coinciden = []
+    vistas = set()
+    for item in cola_base:
+        t_low = _limpiar_str(item["termino"])
+        if clave in t_low:
+            coinciden.append(item)
+            vistas.add(t_low)
+
+    for q in consultas:
+        q_low = _limpiar_str(q)
+        if q_low not in vistas:
+            coinciden.append({"fila": None, "termino": q, "pagina": 1, "fecha": ""})
+            vistas.add(q_low)
+    return coinciden
 
 
 def _extraer_json_texto(texto: str):
@@ -304,7 +372,6 @@ def construir_consultas_pandora(termino: str):
             vistas.add(q_str)
             consultas.append((q_str, desc))
 
-    # Si el término es genérico (ej. "Nuevo Paso", "Nuevo Trono"), anclarlo primero a Semana Santa / cofradía
     es_inequivoco = any(ti in t_norm_low for ti in TERMINOS_INEQUIVOCOS)
     if not es_inequivoco:
         _add(f'"{t_norm}" procesión', f'ancla "{t_norm}" + procesión')
@@ -480,6 +547,8 @@ def leer_cola_carrusel():
 
 
 def actualizar_termino(fila, pag):
+    if not fila:
+        return
     ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
     sheets_svc.spreadsheets().values().update(
         spreadsheetId=SHEET_ID,
@@ -782,6 +851,9 @@ def main():
     existentes = leer_archivos_existentes()
 
     cola = leer_cola_carrusel()
+    if COFRADIA_OBJETIVO:
+        cola = construir_tareas_cofradia_objetivo(cola, COFRADIA_OBJETIVO)
+        print(f"[MODO BAJO DEMANDA] Búsqueda dirigida para: '{COFRADIA_OBJETIVO}' ({len(cola)} consultas)")
     if not cola:
         print("[INFO] No hay términos activos en Control_Bot.")
         return
