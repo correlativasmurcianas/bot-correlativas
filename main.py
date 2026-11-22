@@ -16,6 +16,7 @@ from PIL import Image
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from google import genai
 from google.genai import types
 
@@ -36,6 +37,8 @@ OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 indice_clave = 0
 carm_bloqueado = False
+gemini_fallos_consecutivos = 0
+gemini_caido = False
 
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
@@ -50,6 +53,7 @@ MAX_DESCARGAS_TURNO = 3
 MAX_CONSULTAS_IA_TURNO = 8
 MAX_SEGUNDOS_TURNO = 160
 MAX_PAGINAS_AVANCE = 4
+MAX_TERMINOS_TURNO = 12
 
 MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
@@ -72,6 +76,7 @@ TESAURO_MURCIANO = {
     "costaleros": ["estantes", "nazarenos estantes"],
     "portador": ["estante", "nazareno estante"],
     "portadores": ["estantes"],
+    "mayordomo": ["mayordomo cofradia murcia", "mayordomo semana santa murcia"],
     "paso de la caida": ["la caída salzillo", "jesús de la caída", "paso de la caída"],
     "caida": ["la caída salzillo", "paso de la caída"],
     "oracion en el huerto": ["oración en el huerto", "oración del huerto salzillo"],
@@ -119,7 +124,7 @@ TERMINOS_POR_COFRADIA = {
 CONTEXTO_NAZARENO = {
     "semana santa", "nazareno", "nazarenos", "cofradia", "cofradía",
     "hermandad", "procesion", "procesión", "procesiones", "paso", "pasos",
-    "estante", "estantes", "cabo de varas", "mayordomo", "trono",
+    "estante", "estantes", "cabo de varas", "trono",
     "salzillo", "bussi", "roque lopez", "roque lópez", "gonzalez moreno",
     "cristo", "virgen", "dolorosa", "soledad", "viernes santo",
     "jueves santo", "miercoles santo", "miércoles santo", "martes santo",
@@ -130,6 +135,16 @@ CONTEXTO_NAZARENO = {
     "azotes", "yacente", "caramelos", "oración", "huerto", "cena", "verónica",
 }
 
+CONTEXTO_COFRADE_ESTRICTO = {
+    "semana santa", "cofradia", "cofradía", "archicofradia", "archicofradía",
+    "hermandad", "procesion", "procesión", "procesiones", "nazareno", "nazarenos",
+    "salzillo", "bussi", "roque lopez", "roque lópez", "gonzalez moreno",
+    "capirote", "capuz", "estante", "cabo de varas", "cabo de andas",
+    "viernes santo", "jueves santo", "miercoles santo", "miércoles santo",
+    "martes santo", "lunes santo", "domingo de ramos", "santo entierro",
+    "cabildo superior", "desfile procesional", "trono", "coloraos", "servitas",
+}
+
 TERMINOS_INEQUIVOCOS = {
     "cofradia", "cofradía", "hermandad", "salzillo", "nazareno", "nazarenos",
     "semana santa", "procesion", "procesión", "dolorosa", "veronica", "verónica",
@@ -137,14 +152,27 @@ TERMINOS_INEQUIVOCOS = {
     "resucitado", "perdon", "perdón", "caridad", "esperanza", "misericordia",
     "estante", "estantes", "cabo de varas", "capirote", "bussi", "roque lopez",
     "roque lópez", "san juan", "la cena", "cristo", "virgen", "auroros",
-    "tunica", "túnica", "mayordomo", "bando de la huerta", "riada",
+    "tunica", "túnica", "bando de la huerta", "riada",
+}
+
+FALSOS_POSITIVOS_ADMIN = {
+    "trafico", "tráfico", "licencias de conduccion", "licencias de conducción",
+    "permisos de conduccion", "permisos de conducción", "permiso de conducir",
+    "carnet de conducir", "jefatura provincial de trafico", "vehiculo", "vehículo",
+    "automovil", "automóvil", "matricula", "matrícula", "quintas", "reemplazo",
+    "servicio militar", "cedula personal", "cédula personal", "padron", "padrón",
+    "pasaporte", "expediente academico", "expediente académico", "oposiciones",
+    "catastro", "contribucion rustica", "contribución rústica", "licencia de apertura",
+    "licencia de obras", "subasta de obras", "multa", "denuncia",
+    "boletin oficial de la provincia", "boletín oficial de la provincia",
+    "profugos", "prófugos", "requisitorias", "pozos artesianos", "boletin de minas",
+    "illustrated london news", "maniobras", "simulacro", "rescate naval", "naufragio",
 }
 
 FALSOS_POSITIVOS_PISTA = {
     "hoguera", "hogueras", "verbena", "noche de san juan",
-    "boletín de minas", "paso doble", "pasodoble", "monárquicos",
-    "republicanos", "pozos artesianos", "prófugos", "requisitorias",
-    "boletín oficial de la provincia",
+    "paso doble", "pasodoble", "monárquicos", "republicanos",
+    "partido de fútbol", "liga de fútbol",
 }
 
 OTROS_MUNICIPIOS = {
@@ -174,6 +202,20 @@ creds = service_account.Credentials.from_service_account_info(
 sheets_svc = build("sheets", "v4", credentials=creds)
 
 
+def _sheets_exec_seguro(request_obj):
+    for intento in range(3):
+        try:
+            return request_obj.execute()
+        except HttpError as e:
+            status = getattr(e.resp, "status", None)
+            if status in (429, 500, 503) and intento < 2:
+                espera = 25 * (intento + 1)
+                print(f"   [SHEETS CUOTA HTTP {status}] Esperando {espera}s antes de reintentar...")
+                time.sleep(espera)
+                continue
+            raise
+
+
 def get_ai_client():
     global indice_clave
     k = GEMINI_KEYS[indice_clave] if GEMINI_KEYS else ""
@@ -185,10 +227,10 @@ ai_client = get_ai_client()
 ias_activas = []
 if GEMINI_KEYS:
     ias_activas.append("Gemini Flash (Visión)")
-if OPENROUTER_API_KEY:
-    ias_activas.append("OpenRouter Free (Respaldo Visión + Texto)")
 if GROQ_API_KEY:
-    ias_activas.append("Groq GPT-OSS 120B (Lexicógrafo)")
+    ias_activas.append("Groq (Lexicógrafo + Visión)")
+if OPENROUTER_API_KEY:
+    ias_activas.append("OpenRouter Free (Respaldo)")
 
 print("==================================================")
 print("  CORRELATIVAS MURCIANAS - BOT 1 (ARCHIVOS REGIONALES)")
@@ -207,7 +249,7 @@ Pista del catálogo del archivo (si aparece): "{pista_archivo}"
 REGLAS ESTRICTAS DE CERO INVENCIÓN Y FILTRADO (MUY IMPORTANTE):
 1. PROHIBIDO USAR TU MEMORIA EXTERNA O CONOCIMIENTO PREVIO: Resume EXCLUSIVAMENTE los hechos, nombres, imagineros y detalles que aparezcan LITERALMENTE impresos y legibles dentro de la página adjunta. Nunca completes ni añadas datos que no estén escritos en este documento.
 2. ÁMBITO GEOGRÁFICO ESTRICTO — SOLO MURCIA CAPITAL: Aunque coincida el nombre de la cofradía (ej. 'Perdón', 'Sepulcro', 'Sangre', 'Servitas', 'Jesús') o sea prensa de la Región, si trata sobre OTRO municipio (Fortuna, Cartagena, Lorca, Cieza, Jumilla, Yecla, Mula, Totana, Caravaca, Alcantarilla, etc.), responde OBLIGATORIAMENTE "es_relevante": false y explica en "motivo_descarte" a qué municipio pertenece.
-3. Si la página adjunta es SOLO una portada/sumario con apenas un titular breve o llamada a página interior sin el artículo desarrollado en la propia página, O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia capital (anuncios, hogueras/verbenas, sucesos comunes, texto ilegible), responde OBLIGATORIAMENTE "es_relevante": false.
+3. Si la página adjunta es SOLO una portada/sumario con apenas un titular breve o llamada a página interior sin el artículo desarrollado en la propia página, O si es un expediente administrativo ajeno (tráfico, permisos de conducir, quintas, padrones, maniobras navales), O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia capital, responde OBLIGATORIAMENTE "es_relevante": false.
 4. Si SÍ contiene un artículo o información legible y desarrollada sobre Murcia capital, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Las Provincias de Levante', 'El Eco de Cartagena', 'El Noticiero', 'Línea', 'La Verdad', 'El Liberal', 'La Paz', 'El Tiempo') y la fecha exacta DD/MM/AAAA (si la página interior no tiene fecha impresa, usa la pista del catálogo).
 {regla_cofradia_objetivo}
 Devuelve ESTRICTAMENTE este JSON:
@@ -332,10 +374,21 @@ def normalizar_acentos_consulta(texto: str) -> str:
 
 
 def tiene_contexto_nazareno(texto: str) -> bool:
-    if not texto:
+    return bool(texto) and any(p in texto.lower() for p in CONTEXTO_NAZARENO)
+
+
+def tiene_contexto_cofrade_estricto(texto: str) -> bool:
+    t = _limpiar_str(texto)
+    return bool(t) and any(p in t for p in CONTEXTO_COFRADE_ESTRICTO)
+
+
+def es_expediente_admin_ajeno(texto: str) -> bool:
+    t = _limpiar_str(texto)
+    if not t:
         return False
-    t = texto.lower()
-    return any(p in t for p in CONTEXTO_NAZARENO)
+    if any(adm in t for adm in FALSOS_POSITIVOS_ADMIN):
+        return not tiene_contexto_cofrade_estricto(t)
+    return False
 
 
 def es_de_otro_municipio(texto: str) -> bool:
@@ -354,10 +407,10 @@ def es_de_otro_municipio(texto: str) -> bool:
 def es_falso_positivo_obvio(pista: str) -> bool:
     if not pista:
         return False
-    if es_de_otro_municipio(pista):
+    if es_expediente_admin_ajeno(pista) or es_de_otro_municipio(pista):
         return True
     p = pista.lower()
-    return any(fp in p for fp in FALSOS_POSITIVOS_PISTA) and not tiene_contexto_nazareno(p)
+    return any(fp in p for fp in FALSOS_POSITIVOS_PISTA) and not tiene_contexto_cofrade_estricto(p)
 
 
 # --- AGENTE 1: LEXICÓGRAFO HISTORIADOR (Groq GPT-OSS 120B -> OpenRouter) ---
@@ -393,8 +446,6 @@ def agente_lexicografo_ia(termino: str):
                     if limpias:
                         print(f"   [AGENTE LEXICÓGRAFO - {nombre}] Sugerencias: {limpias}")
                         return limpias[:3]
-            else:
-                print(f"   [{nombre} HTTP {r.status_code}] {r.text[:120]}")
         except Exception as e:
             print(f"   [{nombre} ERROR] {type(e).__name__}: {e}")
     return []
@@ -423,8 +474,7 @@ def construir_consultas_pandora(termino: str):
             if sug.lower() not in [b.lower() for b in bases_texto]:
                 bases_texto.append(sug)
 
-    consultas = []
-    vistas = set()
+    consultas, vistas = [], set()
 
     def _add(q_str, desc):
         if q_str not in vistas:
@@ -453,7 +503,7 @@ def construir_consultas_pandora(termino: str):
     return consultas[:7]
 
 
-# --- AGENTE 4: COMITÉ VISUAL MULTI-IA ---
+# --- AGENTE 4: COMITÉ VISUAL MULTI-IA CON CORTAFUEGOS ---
 def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
     if len(contenido) <= 2_200_000:
         return contenido
@@ -467,11 +517,22 @@ def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
         return contenido
 
 
+def _pdf_a_jpg(pdf_bytes: bytes) -> bytes | None:
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        if len(doc) == 0:
+            return None
+        return doc[0].get_pixmap(dpi=150).tobytes("jpeg", jpg_quality=85)
+    except Exception:
+        return None
+
+
 def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
-    global ai_client, indice_clave
-    if not GEMINI_KEYS:
+    global ai_client, indice_clave, gemini_fallos_consecutivos, gemini_caido
+    if not GEMINI_KEYS or gemini_caido:
         return None
     part = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
+    hubo_error_503 = False
     for _ in range(len(GEMINI_KEYS)):
         cambio_clave = False
         for mod in MODELOS_GEMINI:
@@ -486,10 +547,13 @@ def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
                 )
                 datos = _extraer_json_texto(resp.text)
                 if datos:
+                    gemini_fallos_consecutivos = 0
                     return datos
             except Exception as e:
                 err = str(e)
                 print(f"   [Gemini {mod}] {err[:130]}")
+                if any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED")):
+                    hubo_error_503 = True
                 if "429" in err or "RESOURCE_EXHAUSTED" in err:
                     if indice_clave + 1 < len(GEMINI_KEYS):
                         indice_clave += 1
@@ -499,20 +563,15 @@ def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
                     break
         if not cambio_clave:
             break
+    if hubo_error_503:
+        gemini_fallos_consecutivos += 1
+        if gemini_fallos_consecutivos >= 2:
+            gemini_caido = True
+            print("   [CORTAFUEGOS IA] Gemini saturado (503/504); usando Groq/OpenRouter el resto del turno.")
     return None
 
 
-def _pdf_a_jpg(pdf_bytes: bytes) -> bytes | None:
-    try:
-        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-        if len(doc) == 0:
-            return None
-        return doc[0].get_pixmap(dpi=150).tobytes("jpeg", jpg_quality=85)
-    except Exception:
-        return None
-
-
-def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, mime_type):
+def _llamar_respaldo_vision(prompt, contenido_bytes, mime_type):
     img_bytes = contenido_bytes
     img_mime = mime_type
     if mime_type == "application/pdf":
@@ -521,34 +580,41 @@ def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, m
             return None
         img_mime = "image/jpeg"
     b64 = base64.b64encode(_optimizar_imagen_para_ia(img_bytes)).decode("utf-8")
-    payload = {
-        "model": modelo,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64}"}},
-                ],
-            }
-        ],
-        "temperature": 0.2,
-        "max_tokens": 900,
-    }
-    try:
-        print(f"   -> Analizando con {nombre} ({modelo})...")
-        r = cffi_requests.post(
-            url,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            json=payload,
-            timeout=20,
-        )
-        if r.status_code == 200:
-            txt = r.json()["choices"][0]["message"].get("content") or ""
-            return _extraer_json_texto(txt)
-        print(f"   [{nombre} HTTP {r.status_code}] {r.text[:140]}")
-    except Exception as e:
-        print(f"   [{nombre} ERROR] {type(e).__name__}: {e}")
+
+    proveedores = []
+    if GROQ_API_KEY:
+        proveedores.append(("Groq Vision", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "qwen/qwen3.8-27b"))
+    if OPENROUTER_API_KEY:
+        proveedores.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "nvidia/nemotron-3.5-super-vl:free"))
+        proveedores.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "openrouter/free"))
+
+    for nombre, url, token, modelo in proveedores:
+        try:
+            print(f"   -> Analizando con {nombre} ({modelo})...")
+            r = cffi_requests.post(
+                url,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json={
+                    "model": modelo,
+                    "messages": [{
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64}"}},
+                        ],
+                    }],
+                    "temperature": 0.2,
+                    "max_tokens": 900,
+                },
+                timeout=22,
+            )
+            if r.status_code == 200:
+                txt = r.json()["choices"][0]["message"].get("content") or ""
+                datos = _extraer_json_texto(txt)
+                if datos:
+                    return datos
+        except Exception as e:
+            print(f"   [{nombre} ERROR] {type(e).__name__}: {e}")
     return None
 
 
@@ -567,23 +633,13 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
         .replace("{regla_cofradia_objetivo}", regla_obj)
     )
 
-    if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+    if GEMINI_KEYS and not gemini_caido and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
         datos = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
         if datos:
             return datos
 
-    if OPENROUTER_API_KEY and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        datos = _llamar_openai_vision(
-            "OpenRouter Free",
-            "https://openrouter.ai/api/v1/chat/completions",
-            OPENROUTER_API_KEY,
-            "openrouter/free",
-            prompt,
-            contenido_bytes,
-            mime_type,
-        )
-        if datos:
-            return datos
+    if (GROQ_API_KEY or OPENROUTER_API_KEY) and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+        return _llamar_respaldo_vision(prompt, contenido_bytes, mime_type)
 
     return None
 
@@ -608,34 +664,32 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
     return {}
 
 
-# --- MEMORIA PERSISTENTE EN SHEETS ---
+# --- MEMORIA PERSISTENTE EN SHEETS (CON BATCHING ANTI-429) ---
 def asegurar_pestana_sheet(nombre_pestana: str, cabeceras: list):
     try:
-        meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
+        meta = _sheets_exec_seguro(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
         titulos = [s["properties"]["title"] for s in meta.get("sheets", [])]
         if nombre_pestana not in titulos:
-            sheets_svc.spreadsheets().batchUpdate(
+            _sheets_exec_seguro(sheets_svc.spreadsheets().batchUpdate(
                 spreadsheetId=SHEET_ID,
                 body={"requests": [{"addSheet": {"properties": {"title": nombre_pestana}}}]},
-            ).execute()
-            sheets_svc.spreadsheets().values().update(
+            ))
+            _sheets_exec_seguro(sheets_svc.spreadsheets().values().update(
                 spreadsheetId=SHEET_ID,
                 range=f"'{nombre_pestana}'!A1",
                 valueInputOption="USER_ENTERED",
                 body={"values": [cabeceras]},
-            ).execute()
+            ))
     except Exception as e:
         print(f"   [AVISO SHEET {nombre_pestana}] {e}")
 
 
 def leer_estado_hemeroteca():
-    existentes = set()
-    fechas_cofradia = set()
-    fechas_fuente = set()
+    existentes, fechas_cofradia, fechas_fuente = set(), set(), set()
     try:
-        res = sheets_svc.spreadsheets().values().get(
+        res = _sheets_exec_seguro(sheets_svc.spreadsheets().values().get(
             spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:D"
-        ).execute()
+        ))
         for f in res.get("values", []):
             if not f:
                 continue
@@ -658,9 +712,9 @@ def leer_memoria_bots():
     asegurar_pestana_sheet(PESTANA_MEMORIA, ["Clave_Doc", "Bot", "Fecha_Doc", "Estado", "Fecha_Registro"])
     vistos = set()
     try:
-        res = sheets_svc.spreadsheets().values().get(
+        res = _sheets_exec_seguro(sheets_svc.spreadsheets().values().get(
             spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A2:A"
-        ).execute()
+        ))
         for f in res.get("values", []):
             if f and f[0]:
                 vistos.add(str(f[0]).strip())
@@ -669,79 +723,69 @@ def leer_memoria_bots():
     return vistos
 
 
-def registrar_en_memoria_bots(clave_doc: str, bot_tag: str, fecha_doc: str, estado: str):
-    if not clave_doc:
-        return
-    try:
-        sheets_svc.spreadsheets().values().append(
-            spreadsheetId=SHEET_ID,
-            range=f"'{PESTANA_MEMORIA}'!A:E",
-            valueInputOption="USER_ENTERED",
-            body={"values": [[clave_doc, bot_tag, fecha_doc, estado, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
-        ).execute()
-    except Exception:
-        pass
-
-
-def leer_cursor_anio(clave_cursor: str, anio_defecto: int):
+def leer_todos_cursores() -> dict:
     asegurar_pestana_sheet(
         PESTANA_CURSORES,
         ["Clave_Cursor", "Anio_Actual", "Pagina_Actual", "Ultima_Fecha", "Estado", "Actualizado"],
     )
     anio_hoy = datetime.now().year
-
-    def _acotar_anio(a: int) -> int:
-        if a < ANIO_INICIO_HISTORICO or a > anio_hoy:
-            return anio_defecto
-        return a
-
+    cache = {}
     try:
-        res = sheets_svc.spreadsheets().values().get(
+        res = _sheets_exec_seguro(sheets_svc.spreadsheets().values().get(
             spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A2:F"
-        ).execute()
+        ))
         for idx, f in enumerate(res.get("values", [])):
-            if f and str(f[0]).strip() == clave_cursor:
-                anio_raw = int(f[1]) if len(f) > 1 and str(f[1]).strip().isdigit() else anio_defecto
-                anio = _acotar_anio(anio_raw)
-                pag = int(f[2]) if len(f) > 2 and str(f[2]).strip().isdigit() else 1
-                if anio != anio_raw:
-                    pag = 1
-                ult = str(f[3]).strip() if len(f) > 3 else ""
-                return {"fila": idx + 2, "anio": anio, "pagina": max(1, pag), "ultima_fecha": ult}
+            if not f or not str(f[0]).strip():
+                continue
+            clave = str(f[0]).strip()
+            anio_raw = int(f[1]) if len(f) > 1 and str(f[1]).strip().isdigit() else ANIO_INICIO_HISTORICO
+            anio = ANIO_INICIO_HISTORICO if (anio_raw < ANIO_INICIO_HISTORICO or anio_raw > anio_hoy) else anio_raw
+            pag = int(f[2]) if len(f) > 2 and str(f[2]).strip().isdigit() else 1
+            if anio != anio_raw:
+                pag = 1
+            ult = str(f[3]).strip() if len(f) > 3 else ""
+            if clave not in cache:
+                cache[clave] = {"fila": idx + 2, "anio": anio, "pagina": max(1, pag), "ultima_fecha": ult}
     except Exception:
         pass
-    return {"fila": None, "anio": _acotar_anio(anio_defecto), "pagina": 1, "ultima_fecha": ""}
+    return cache
 
 
-def guardar_cursor_anio(clave_cursor: str, cursor_info: dict, anio: int, pagina: int, ultima_fecha: str, estado: str):
-    anio_hoy = datetime.now().year
-    anio_limpio = max(ANIO_INICIO_HISTORICO, min(anio_hoy, int(anio or ANIO_INICIO_HISTORICO)))
-    pag_limpia = max(1, int(pagina or 1))
-    ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
-    fila_vals = [clave_cursor, anio_limpio, pag_limpia, ultima_fecha or cursor_info.get("ultima_fecha", ""), estado, ahora]
+def obtener_cursor_cache(cache: dict, clave_cursor: str, anio_defecto: int) -> dict:
+    if clave_cursor in cache:
+        return cache[clave_cursor]
+    return {"fila": None, "anio": anio_defecto, "pagina": 1, "ultima_fecha": ""}
+
+
+def volcar_pendientes_sheets(memoria_buffer: list, updates_batch: list, nuevos_cursores: list):
     try:
-        if cursor_info.get("fila"):
-            sheets_svc.spreadsheets().values().update(
+        if updates_batch:
+            _sheets_exec_seguro(sheets_svc.spreadsheets().values().batchUpdate(
                 spreadsheetId=SHEET_ID,
-                range=f"'{PESTANA_CURSORES}'!A{cursor_info['fila']}:F{cursor_info['fila']}",
-                valueInputOption="USER_ENTERED",
-                body={"values": [fila_vals]},
-            ).execute()
-        else:
-            sheets_svc.spreadsheets().values().append(
+                body={"valueInputOption": "USER_ENTERED", "data": updates_batch},
+            ))
+        if nuevos_cursores:
+            _sheets_exec_seguro(sheets_svc.spreadsheets().values().append(
                 spreadsheetId=SHEET_ID,
                 range=f"'{PESTANA_CURSORES}'!A:F",
                 valueInputOption="USER_ENTERED",
-                body={"values": [fila_vals]},
-            ).execute()
+                body={"values": nuevos_cursores},
+            ))
+        if memoria_buffer:
+            _sheets_exec_seguro(sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range=f"'{PESTANA_MEMORIA}'!A:E",
+                valueInputOption="USER_ENTERED",
+                body={"values": memoria_buffer},
+            ))
     except Exception as e:
-        print(f"   [AVISO CURSOR AÑO] {e}")
+        print(f"   [AVISO VOLCADO SHEETS] {e}")
 
 
 def leer_cola_carrusel():
-    res = sheets_svc.spreadsheets().values().get(
+    res = _sheets_exec_seguro(sheets_svc.spreadsheets().values().get(
         spreadsheetId=SHEET_ID, range=f"'{PESTANA_CONTROL}'!A2:D"
-    ).execute()
+    ))
     filas = res.get("values", [])
     cola = []
     for idx, f in enumerate(filas):
@@ -756,18 +800,6 @@ def leer_cola_carrusel():
 
     cola.sort(key=lambda x: x["fecha"] if x["fecha"] else "0000-00-00 00:00")
     return cola
-
-
-def actualizar_termino(fila, pag):
-    if not fila:
-        return
-    ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
-    sheets_svc.spreadsheets().values().update(
-        spreadsheetId=SHEET_ID,
-        range=f"'{PESTANA_CONTROL}'!B{fila}:C{fila}",
-        valueInputOption="USER_ENTERED",
-        body={"values": [[pag, ahora]]},
-    ).execute()
 
 
 def calcular_nombre(fecha_str, ext, existentes, pista=""):
@@ -814,7 +846,7 @@ def _priorizar_candidatos(docs: list[dict]) -> list[dict]:
         pista = doc.get("pista", "").lower()
         fecha_ord = _tupla_fecha(doc.get("fecha_pista") or pista)
         falso = 1 if es_falso_positivo_obvio(pista) else 0
-        tiene_cofrade = 0 if tiene_contexto_nazareno(pista) else 1
+        tiene_cofrade = 0 if tiene_contexto_cofrade_estricto(pista) else 1
         es_portada = 1 if str(doc.get("pagina")) == "1" else 0
         return (falso, fecha_ord, tiene_cofrade, es_portada)
     return sorted(docs, key=_peso)
@@ -959,7 +991,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                     if "page.vm" in parsed.path:
                         try:
                             rp = s.get(full, timeout=8)
-                            if not tiene_contexto_nazareno(rp.text) or es_de_otro_municipio(rp.text):
+                            if not tiene_contexto_cofrade_estricto(rp.text) or es_de_otro_municipio(rp.text) or es_expediente_admin_ajeno(rp.text):
                                 continue
                         except Exception:
                             pass
@@ -994,13 +1026,13 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
         hubo_error_red = True
         print(f"   [RegMurcia ERROR] {type(e).__name__}: {e}")
 
-    # 4) HISPANA SRU AMPLIADO (Archivo Murcia + Prensa Histórica BVPH)
+    # 4) HISPANA SRU AMPLIADO
     for q, desc in consultas[:2]:
         if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
             break
         try:
             q_sru = q if q.startswith('"') else f'"{q}"'
-            query_cql = f"Murcia AND {q_sru}" + (f" AND date >= {anio_min}" if anio_min else "")
+            query_cql = f"Murcia AND {q_sru}" + (f" AND date >= {anio_min}" if anio_min > ANIO_INICIO_HISTORICO else "")
             r = s.get(
                 "https://hispana.mcu.es/es/sru/sru.do",
                 params={
@@ -1021,7 +1053,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                     titulo_tag = rec.find(re.compile(r"title$", re.I))
                     fecha_tag = rec.find(re.compile(r"date$", re.I))
                     titulo_r = titulo_tag.get_text(" ", strip=True) if titulo_tag else f"Registro Hispana {q}"
-                    if es_de_otro_municipio(f"{titulo_r} {txt_rec}"):
+                    if es_de_otro_municipio(f"{titulo_r} {txt_rec}") or es_expediente_admin_ajeno(f"{titulo_r} {txt_rec}"):
                         continue
                     fecha_r = _normalizar_fecha_str((fecha_tag.get_text(" ", strip=True) if fecha_tag else "") + " " + txt_rec)
 
@@ -1103,10 +1135,10 @@ def _recortar_pdf_relevante(pdf_bytes: bytes, termino: str, max_pags: int = 3) -
         if len(doc) == 0:
             return None, "VACIO"
         texto_total = " ".join(p.get_text("text") or "" for p in doc).strip()
-        if len(texto_total) > 150 and not tiene_contexto_nazareno(texto_total):
+        if len(texto_total) > 150 and not tiene_contexto_cofrade_estricto(texto_total):
             doc.close()
             return None, "DESCARTADO_OCR"
-        if len(texto_total) > 150 and es_de_otro_municipio(texto_total):
+        if len(texto_total) > 150 and (es_de_otro_municipio(texto_total) or es_expediente_admin_ajeno(texto_total)):
             doc.close()
             return None, "DESCARTADO_MUNICIPIO"
         if len(doc) <= max_pags:
@@ -1117,7 +1149,7 @@ def _recortar_pdf_relevante(pdf_bytes: bytes, termino: str, max_pags: int = 3) -
         pags_elegidas = []
         for idx in range(len(doc)):
             txt_p = _limpiar_str(doc[idx].get_text("text") or "")
-            if any(w in txt_p for w in palabras) and not es_de_otro_municipio(txt_p):
+            if any(w in txt_p for w in palabras) and not es_de_otro_municipio(txt_p) and not es_expediente_admin_ajeno(txt_p):
                 pags_elegidas.append(idx)
             if len(pags_elegidas) >= max_pags:
                 break
@@ -1190,24 +1222,25 @@ def _parse_valoracion(val):
 
 def _es_relevante(datos_ia: dict) -> bool:
     val = datos_ia.get("es_relevante", True)
-    if isinstance(val, bool):
-        return val
-    return str(val).strip().lower() in {"true", "1", "si", "sí"}
+    return val if isinstance(val, bool) else str(val).strip().lower() in {"true", "1", "si", "sí"}
 
 
 def main():
     inicio = time.time()
     existentes, fechas_cofradia, fechas_fuente = leer_estado_hemeroteca()
     memoria_vistos = leer_memoria_bots()
+    cursores_cache = leer_todos_cursores()
     cola = leer_cola_carrusel()
 
     modo_demanda = bool(COFRADIA_OBJETIVO)
-    cof_key = _clave_cofradia(COFRADIA_OBJETIVO) if modo_demanda else ""
-    cursor_base = leer_cursor_anio(f"MAIN|{cof_key}", ANIO_INICIO_HISTORICO) if modo_demanda else None
+    cof_key = _clave_cofradia(COFRADIA_OBJETIVO) if modo_demanda else "AUTO"
+    cursor_base = obtener_cursor_cache(cursores_cache, f"MAIN|{cof_key}", ANIO_INICIO_HISTORICO)
 
     if modo_demanda:
         cola = construir_tareas_cofradia_objetivo(cola, COFRADIA_OBJETIVO)
         print(f"[MODO BAJO DEMANDA CRONOLÓGICO] '{COFRADIA_OBJETIVO}' ({cof_key}) | Año base: {cursor_base['anio']}")
+    else:
+        print(f"[MODO AUTOMÁTICO CRONOLÓGICO] Orden estricto de más antiguo ({ANIO_INICIO_HISTORICO}) a más nuevo")
 
     if not cola:
         print("[INFO] No hay términos activos en Control_Bot.")
@@ -1220,173 +1253,186 @@ def main():
     guardados = 0
     consultas_ia = 0
     saltados_memoria = 0
+    terminos_procesados = 0
     anio_actual_hoy = datetime.now().year
 
-    for tarea in cola:
-        if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
-            break
+    memoria_buffer = []
+    updates_batch = []
+    nuevos_cursores = {}
 
-        termino = tarea["termino"]
-        fila = tarea["fila"]
+    def _cola_memoria(clave_doc: str, fecha_doc: str, estado: str):
+        if clave_doc:
+            memoria_buffer.append([clave_doc, "MAIN", fecha_doc, estado, datetime.now().strftime("%Y-%m-%d %H:%M")])
 
-        if modo_demanda:
+    def _cola_cursor_y_control(cursor_key, cursor_info, anio_c, pag_s, ult_f, estado_c, fila_ctrl):
+        ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
+        anio_limpio = max(ANIO_INICIO_HISTORICO, min(anio_actual_hoy, int(anio_c or ANIO_INICIO_HISTORICO)))
+        pag_limpia = max(1, int(pag_s or 1))
+        vals = [cursor_key, anio_limpio, pag_limpia, ult_f or cursor_info.get("ultima_fecha", ""), estado_c, ahora]
+        if cursor_info.get("fila"):
+            updates_batch.append({"range": f"'{PESTANA_CURSORES}'!A{cursor_info['fila']}:F{cursor_info['fila']}", "values": [vals]})
+        else:
+            nuevos_cursores[cursor_key] = vals
+        if not modo_demanda and fila_ctrl:
+            updates_batch.append({"range": f"'{PESTANA_CONTROL}'!B{fila_ctrl}:C{fila_ctrl}", "values": [[pag_limpia, ahora]]})
+
+    try:
+        for tarea in cola:
+            if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                break
+            if terminos_procesados >= MAX_TERMINOS_TURNO:
+                break
+
+            termino = tarea["termino"]
+            fila = tarea["fila"]
+            terminos_procesados += 1
+
             cursor_key = f"MAIN|{cof_key}|{_slug_cursor(termino)}"
-            cursor_info = leer_cursor_anio(cursor_key, cursor_base["anio"])
+            cursor_info = obtener_cursor_cache(cursores_cache, cursor_key, cursor_base["anio"])
             anio_cursor = cursor_info["anio"]
             pagina = cursor_info["pagina"]
             ultima_fecha_procesada = cursor_info["ultima_fecha"]
-        else:
-            cursor_key = None
-            cursor_info = None
-            anio_cursor = 0
-            pagina = tarea["pagina"]
-            ultima_fecha_procesada = ""
 
-        paginas_avanzadas = 0
-        while True:
-            if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
-                break
-
-            print(f"\n[PROBANDO TURNO] '{termino}' | Página: {pagina}" + (f" | Desde año: {anio_cursor}" if modo_demanda else ""))
-            documentos, hubo_error_red = buscar_paginas_con_sinonimos_murcianos(
-                termino, pagina, inicio, anio_min=anio_cursor if modo_demanda else 0
-            )
-
-            if not documentos:
-                if hubo_error_red:
-                    print(f"-> Fallo de red consultando '{termino}'. Se mantiene en página {pagina}.")
-                    if not modo_demanda:
-                        actualizar_termino(fila, pagina)
-                else:
-                    print(f"-> Sin resultados históricos exactos para '{termino}'. Pasando al siguiente...")
-                    if modo_demanda:
-                        guardar_cursor_anio(cursor_key, cursor_info, anio_cursor, 1, ultima_fecha_procesada, "COMPLETADO_CONSULTA")
-                    else:
-                        actualizar_termino(fila, pagina + 1)
-                break
-
-            elegibles = []
-            for doc in documentos:
-                clave_doc = doc.get("clave_doc", "")
-                fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
-                anio_doc = _anio_de_fecha(fecha_pista or doc.get("pista", ""))
-
-                if clave_doc and clave_doc in memoria_vistos:
-                    saltados_memoria += 1
-                    continue
-                if modo_demanda and fecha_pista and (fecha_pista, cof_key) in fechas_cofradia:
-                    saltados_memoria += 1
-                    if clave_doc:
-                        memoria_vistos.add(clave_doc)
-                    continue
-                if not modo_demanda and fecha_pista and (fecha_pista, _limpiar_str(doc["fuente"])) in fechas_fuente:
-                    saltados_memoria += 1
-                    continue
-                if modo_demanda and anio_doc and anio_doc < anio_cursor:
-                    saltados_memoria += 1
-                    continue
-                elegibles.append(doc)
-
-            print(f"-> [CANDIDATOS TOTALES: {len(documentos)} | NUEVOS ELEGIBLES: {len(elegibles)}]")
-
-            for doc in elegibles[:10]:
+            paginas_avanzadas = 0
+            while True:
                 if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                     break
 
-                clave_doc = doc.get("clave_doc", "")
-                fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
-                pista = doc.get("pista", "")
+                print(f"\n[PROBANDO TURNO] '{termino}' | Año cursor: {anio_cursor} | Página: {pagina}")
+                documentos, hubo_error_red = buscar_paginas_con_sinonimos_murcianos(
+                    termino, pagina, inicio, anio_min=anio_cursor
+                )
 
-                if es_falso_positivo_obvio(pista):
-                    print(f"\n[OMITIDO PRE-FILTRO] Falso positivo o municipio distinto id={doc['id']}: {pista[:120]}")
+                if not documentos:
+                    if hubo_error_red:
+                        print(f"-> Fallo de red consultando '{termino}'. Se mantiene en página {pagina}.")
+                        _cola_cursor_y_control(cursor_key, cursor_info, anio_cursor, pagina, ultima_fecha_procesada, "ERROR_RED", fila)
+                    else:
+                        print(f"-> Sin resultados históricos exactos para '{termino}'. Pasando al siguiente...")
+                        _cola_cursor_y_control(cursor_key, cursor_info, anio_cursor, 1, ultima_fecha_procesada, "SIN_RESULTADOS", fila)
+                    break
+
+                elegibles = []
+                for doc in documentos:
+                    clave_doc = doc.get("clave_doc", "")
+                    fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
+                    anio_doc = _anio_de_fecha(fecha_pista or doc.get("pista", ""))
+
+                    if clave_doc and clave_doc in memoria_vistos:
+                        saltados_memoria += 1
+                        continue
+                    if modo_demanda and fecha_pista and (fecha_pista, cof_key) in fechas_cofradia:
+                        saltados_memoria += 1
+                        if clave_doc:
+                            memoria_vistos.add(clave_doc)
+                        continue
+                    if not modo_demanda and fecha_pista and (fecha_pista, _limpiar_str(doc["fuente"])) in fechas_fuente:
+                        saltados_memoria += 1
+                        continue
+                    if anio_doc and anio_doc < anio_cursor:
+                        saltados_memoria += 1
+                        continue
+                    elegibles.append(doc)
+
+                print(f"-> [CANDIDATOS TOTALES: {len(documentos)} | NUEVOS ELEGIBLES: {len(elegibles)}]")
+
+                for doc in elegibles[:10]:
+                    if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                        break
+
+                    clave_doc = doc.get("clave_doc", "")
+                    fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
+                    pista = doc.get("pista", "")
+
+                    if es_falso_positivo_obvio(pista):
+                        print(f"\n[OMITIDO PRE-FILTRO] Admin/otro municipio id={doc['id']}: {pista[:120]}")
+                        if clave_doc:
+                            memoria_vistos.add(clave_doc)
+                            _cola_memoria(clave_doc, fecha_pista, "DESCARTADO_PISTA")
+                        continue
+
+                    print(f"\nDescargando ({doc['fuente']}) id={doc['id']} pág={doc['pagina']}...")
+                    if pista:
+                        print(f"   [PISTA CATÁLOGO] {pista[:180]}")
+
+                    contenido, ext, mime = descargar_facsimil(doc, termino)
+                    if mime in ("DESCARTADO_OCR", "DESCARTADO_MUNICIPIO"):
+                        if clave_doc:
+                            memoria_vistos.add(clave_doc)
+                            _cola_memoria(clave_doc, fecha_pista, mime)
+                        continue
+                    if not contenido:
+                        continue
+
+                    datos_ia = analizar_con_comite_ia(contenido, mime, termino, pista, inicio=inicio)
+                    consultas_ia += 1
+                    if not datos_ia:
+                        print("   [AVISO] Ninguna IA del comité pudo analizar este archivo.")
+                        continue
+
+                    if not _es_relevante(datos_ia):
+                        print(f"   [DESCARTADO POR IA] {datos_ia.get('motivo_descarte', 'sin detalle')}")
+                        if clave_doc:
+                            memoria_vistos.add(clave_doc)
+                            _cola_memoria(clave_doc, fecha_pista, "DESCARTADO_IA")
+                        continue
+
+                    fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
+                    fecha_norm = _normalizar_fecha_str(fecha_doc) or fecha_pista
+                    periodico = datos_ia.get("periodico", doc["fuente"])
+                    nombre_def = calcular_nombre(fecha_doc, ext, existentes, pista)
+
+                    print(f"   -> [RELEVANTE] Subiendo a Drive personal: {nombre_def} ({periodico} - {fecha_doc})...")
+                    subir_a_drive(contenido, nombre_def, mime)
+
+                    fecha_hoy = datetime.now().strftime("%d/%m/%Y")
+                    filas = []
+                    for it in datos_ia.get("analisis", []):
+                        cof_res = it.get("cofradia", "General")
+                        filas.append([
+                            nombre_def,
+                            fecha_doc,
+                            periodico,
+                            cof_res,
+                            it.get("resumen", ""),
+                            it.get("anecdota", ""),
+                            _parse_valoracion(it.get("valoracion", 5)),
+                            "SIN USAR",
+                            f"BOT ({fecha_hoy})",
+                        ])
+                        if fecha_norm:
+                            fechas_cofradia.add((fecha_norm, _clave_cofradia(cof_res)))
+
+                    if filas:
+                        _sheets_exec_seguro(sheets_svc.spreadsheets().values().append(
+                            spreadsheetId=SHEET_ID,
+                            range=f"'{PESTANA_DATOS}'!A:I",
+                            valueInputOption="USER_ENTERED",
+                            body={"values": filas},
+                        ))
+
+                    existentes.add(nombre_def)
                     if clave_doc:
                         memoria_vistos.add(clave_doc)
-                        registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_PISTA")
-                    continue
-
-                print(f"\nDescargando ({doc['fuente']}) id={doc['id']} pág={doc['pagina']}...")
-                if pista:
-                    print(f"   [PISTA CATÁLOGO] {pista[:180]}")
-
-                contenido, ext, mime = descargar_facsimil(doc, termino)
-                if mime in ("DESCARTADO_OCR", "DESCARTADO_MUNICIPIO"):
-                    if clave_doc:
-                        memoria_vistos.add(clave_doc)
-                        registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, mime)
-                    continue
-                if not contenido:
-                    continue
-
-                datos_ia = analizar_con_comite_ia(contenido, mime, termino, pista, inicio=inicio)
-                consultas_ia += 1
-                if not datos_ia:
-                    print("   [AVISO] Ninguna IA del comité pudo analizar este archivo.")
-                    continue
-
-                if not _es_relevante(datos_ia):
-                    print(f"   [DESCARTADO POR IA] {datos_ia.get('motivo_descarte', 'sin detalle')}")
-                    if clave_doc:
-                        memoria_vistos.add(clave_doc)
-                        registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_IA")
-                    continue
-
-                fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
-                fecha_norm = _normalizar_fecha_str(fecha_doc) or fecha_pista
-                periodico = datos_ia.get("periodico", doc["fuente"])
-                nombre_def = calcular_nombre(fecha_doc, ext, existentes, pista)
-
-                print(f"   -> [RELEVANTE] Subiendo a Drive personal: {nombre_def} ({periodico} - {fecha_doc})...")
-                subir_a_drive(contenido, nombre_def, mime)
-
-                fecha_hoy = datetime.now().strftime("%d/%m/%Y")
-                filas = []
-                for it in datos_ia.get("analisis", []):
-                    cof_res = it.get("cofradia", "General")
-                    filas.append([
-                        nombre_def,
-                        fecha_doc,
-                        periodico,
-                        cof_res,
-                        it.get("resumen", ""),
-                        it.get("anecdota", ""),
-                        _parse_valoracion(it.get("valoracion", 5)),
-                        "SIN USAR",
-                        f"BOT ({fecha_hoy})",
-                    ])
+                        _cola_memoria(clave_doc, fecha_norm, "GUARDADO")
                     if fecha_norm:
-                        fechas_cofradia.add((fecha_norm, _clave_cofradia(cof_res)))
+                        ultima_fecha_procesada = fecha_norm
+                        anio_e = _anio_de_fecha(fecha_norm)
+                        if anio_e > anio_cursor and anio_e <= anio_actual_hoy:
+                            anio_cursor = anio_e
 
-                if filas:
-                    sheets_svc.spreadsheets().values().append(
-                        spreadsheetId=SHEET_ID,
-                        range=f"'{PESTANA_DATOS}'!A:I",
-                        valueInputOption="USER_ENTERED",
-                        body={"values": filas},
-                    ).execute()
+                    guardados += 1
+                    print(f"   -> [GUARDADO {guardados}/{MAX_DESCARGAS_TURNO}] Registrado en Sheet y Drive: {nombre_def}")
 
-                existentes.add(nombre_def)
-                if clave_doc:
-                    memoria_vistos.add(clave_doc)
-                    registrar_en_memoria_bots(clave_doc, "MAIN", fecha_norm, "GUARDADO")
-                if fecha_norm:
-                    ultima_fecha_procesada = fecha_norm
-                    anio_e = _anio_de_fecha(fecha_norm)
-                    if modo_demanda and anio_e > anio_cursor and anio_e <= anio_actual_hoy:
-                        anio_cursor = anio_e
+                _cola_cursor_y_control(cursor_key, cursor_info, anio_cursor, pagina + 1, ultima_fecha_procesada, "ACTIVO", fila)
 
-                guardados += 1
-                print(f"   -> [GUARDADO {guardados}/{MAX_DESCARGAS_TURNO}] Registrado en Sheet y Drive: {nombre_def}")
-
-            if modo_demanda:
-                guardar_cursor_anio(cursor_key, cursor_info, anio_cursor, pagina + 1, ultima_fecha_procesada, "ACTIVO")
-            else:
-                actualizar_termino(fila, pagina + 1)
-
-            if not elegibles and paginas_avanzadas < MAX_PAGINAS_AVANCE and (time.time() - inicio) < (MAX_SEGUNDOS_TURNO - 25):
-                pagina += 1
-                paginas_avanzadas += 1
-                continue
-            break
+                if not elegibles and paginas_avanzadas < MAX_PAGINAS_AVANCE and (time.time() - inicio) < (MAX_SEGUNDOS_TURNO - 25):
+                    pagina += 1
+                    paginas_avanzadas += 1
+                    continue
+                break
+    finally:
+        volcar_pendientes_sheets(memoria_buffer, updates_batch, list(nuevos_cursores.values()))
 
     duracion = int(time.time() - inicio)
     print("\n==================================================")
