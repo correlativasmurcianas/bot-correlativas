@@ -47,6 +47,7 @@ ANIO_INICIO_HISTORICO = 1850
 MAX_DESCARGAS_TURNO = 2
 MAX_CONSULTAS_IA_TURNO = 6
 MAX_SEGUNDOS_TURNO = 110
+MAX_PAGINAS_AVANCE = 5
 
 MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
@@ -197,12 +198,12 @@ Actúa como archivero experto e historiador de la Semana Santa y tradiciones de 
 Término buscado: "{termino}"
 Pista del catálogo del archivo (si aparece): "{pista_archivo}"
 
-REGLA ESTRICTA DE FILTRADO (MUY IMPORTANTE):
-1. Evalúa primero si esta página contiene REALMENTE información sobre Semana Santa, cofradías, procesiones, imaginería religiosa (Salzillo, Bussi, Roque López, González Moreno, etc.) o tradiciones históricas de Murcia relacionadas con el término.
-2. Si NO trata sobre Semana Santa / historia cofrade / tradiciones de Murcia (por ejemplo: anuncios comerciales, hogueras/verbenas de verano, sucesos comunes, política sin relación o texto ilegible), responde OBLIGATORIAMENTE:
+REGLAS ESTRICTAS DE CERO INVENCIÓN Y FILTRADO (MUY IMPORTANTE):
+1. PROHIBIDO USAR TU MEMORIA EXTERNA O CONOCIMIENTO PREVIO: Resume EXCLUSIVAMENTE los hechos, nombres, imagineros y detalles que aparezcan LITERALMENTE impresos y legibles dentro de la página adjunta. Nunca completes ni añadas datos que no estén escritos en este documento.
+2. Si la página adjunta es SOLO una portada/sumario con apenas un titular breve o llamada a página interior sin el artículo desarrollado en la propia página, O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia (anuncios, hogueras/verbenas, sucesos comunes, texto ilegible), responde OBLIGATORIAMENTE:
    "es_relevante": false
    y explica en "motivo_descarte" qué contiene realmente la página.
-3. Si SÍ es relevante y legible, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Las Provincias de Levante', 'La Juventud Literaria', 'Línea', 'La Verdad', 'El Liberal', 'La Paz', 'El Tiempo') y la fecha exacta DD/MM/AAAA (si la página interior no tiene fecha impresa, usa la pista del catálogo).
+3. Si SÍ contiene un artículo o información legible y desarrollada sobre el tema, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Las Provincias de Levante', 'La Juventud Literaria', 'Línea', 'La Verdad', 'El Liberal', 'La Paz', 'El Tiempo') y la fecha exacta DD/MM/AAAA (si la página interior no tiene fecha impresa, usa la pista del catálogo).
 
 Devuelve ESTRICTAMENTE este JSON:
 {
@@ -213,8 +214,8 @@ Devuelve ESTRICTAMENTE este JSON:
   "analisis": [
     {
       "cofradia": "Nombre de Cofradía o 'General'",
-      "resumen": "Resumen riguroso del contenido histórico encontrado en la página",
-      "anecdota": "Curiosidad histórica, detalle artístico o costumbrista",
+      "resumen": "Resumen riguroso basado SOLO en el texto impreso en el archivo",
+      "anecdota": "Curiosidad histórica o detalle literal presente en el documento",
       "valoracion": 8
     }
   ]
@@ -1036,131 +1037,146 @@ def main():
         pagina = pagina_actual_global if modo_demanda else tarea["pagina"]
         fila = tarea["fila"]
 
-        print(f"\n[PROBANDO TURNO] '{termino}' | Página: {pagina}" + (f" | Desde año: {anio_actual_global}" if modo_demanda else ""))
-        documentos, hubo_error_red = buscar_paginas_con_sinonimos_murcianos(
-            termino, pagina, inicio, anio_min=anio_actual_global if modo_demanda else 0
-        )
-
-        if not documentos:
-            if hubo_error_red:
-                print(f"-> Fallo de red consultando '{termino}'. Se mantiene en página {pagina}.")
-                if not modo_demanda:
-                    actualizar_termino(fila, pagina)
-            else:
-                print(f"-> Sin resultados históricos exactos para '{termino}'. Pasando al siguiente...")
-                if modo_demanda:
-                    pagina_actual_global = 1
-                    guardar_cursor_anio(cursor_key, cursor_info, anio_actual_global, 1, ultima_fecha_procesada, "COMPLETADO_CONSULTA")
-                else:
-                    actualizar_termino(fila, pagina + 1)
-            continue
-
-        termino_usado = documentos[0].get("termino_exitoso", termino)
-        print(f"-> [CANDIDATOS: {len(documentos)}] Encontrados con: '{termino_usado}'")
-
-        cursor_actualizado = False
-        for doc in documentos[:8]:
+        paginas_avanzadas = 0
+        while True:
             if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                 break
 
-            clave_doc = doc.get("clave_doc", "")
-            fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
-            anio_doc = _anio_de_fecha(fecha_pista or doc.get("pista", ""))
-
-            # Saltar sin descargar ni gastar IA si ya fue visto o guardado
-            if clave_doc and clave_doc in memoria_vistos:
-                saltados_memoria += 1
-                continue
-            if modo_demanda and fecha_pista and (fecha_pista, cof_key) in fechas_cofradia:
-                saltados_memoria += 1
-                print(f"   [YA EN HEMEROTECA] {fecha_pista} ({cof_key}) -> omitido sin gastar IA.")
-                if clave_doc:
-                    memoria_vistos.add(clave_doc)
-                continue
-            if not modo_demanda and fecha_pista and (fecha_pista, _limpiar_str(doc["fuente"])) in fechas_fuente:
-                saltados_memoria += 1
-                continue
-            if modo_demanda and anio_doc and anio_doc < anio_actual_global:
-                saltados_memoria += 1
-                continue
-
-            pista = doc.get("pista", "")
-            if es_falso_positivo_obvio(pista):
-                print(f"\n[OMITIDO PRE-FILTRO] Falso positivo obvio id={doc['id']}: {pista[:120]}")
-                if clave_doc:
-                    memoria_vistos.add(clave_doc)
-                    registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_PISTA")
-                continue
-
-            print(f"\nDescargando ({doc['fuente']}) id={doc['id']} pág={doc['pagina']}...")
-            if pista:
-                print(f"   [PISTA CATÁLOGO] {pista[:180]}")
-
-            contenido, ext, mime = descargar_facsimil(doc)
-            if not contenido:
-                continue
-
-            datos_ia = analizar_con_comite_ia(
-                contenido, mime, termino, pista, inicio=inicio
+            print(f"\n[PROBANDO TURNO] '{termino}' | Página: {pagina}" + (f" | Desde año: {anio_actual_global}" if modo_demanda else ""))
+            documentos, hubo_error_red = buscar_paginas_con_sinonimos_murcianos(
+                termino, pagina, inicio, anio_min=anio_actual_global if modo_demanda else 0
             )
-            consultas_ia += 1
-            if not datos_ia:
-                print("   [AVISO] Ninguna IA del comité pudo analizar este archivo.")
-                continue
 
-            if not _es_relevante(datos_ia):
-                print(f"   [DESCARTADO POR IA] No es Semana Santa/Murcia: {datos_ia.get('motivo_descarte', 'sin detalle')}")
+            if not documentos:
+                if hubo_error_red:
+                    print(f"-> Fallo de red consultando '{termino}'. Se mantiene en página {pagina}.")
+                    if not modo_demanda:
+                        actualizar_termino(fila, pagina)
+                else:
+                    print(f"-> Sin resultados históricos exactos para '{termino}'. Pasando al siguiente...")
+                    if modo_demanda:
+                        pagina_actual_global = 1
+                        guardar_cursor_anio(cursor_key, cursor_info, anio_actual_global, 1, ultima_fecha_procesada, "COMPLETADO_CONSULTA")
+                    else:
+                        actualizar_termino(fila, pagina + 1)
+                break
+
+            termino_usado = documentos[0].get("termino_exitoso", termino)
+            print(f"-> [CANDIDATOS: {len(documentos)}] Encontrados con: '{termino_usado}'")
+
+            cursor_actualizado = False
+            algun_candidato_elegible = False
+            for doc in documentos[:8]:
+                if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                    break
+
+                clave_doc = doc.get("clave_doc", "")
+                fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
+                anio_doc = _anio_de_fecha(fecha_pista or doc.get("pista", ""))
+
+                if clave_doc and clave_doc in memoria_vistos:
+                    saltados_memoria += 1
+                    continue
+                if modo_demanda and fecha_pista and (fecha_pista, cof_key) in fechas_cofradia:
+                    saltados_memoria += 1
+                    print(f"   [YA EN HEMEROTECA] {fecha_pista} ({cof_key}) -> omitido sin gastar IA.")
+                    if clave_doc:
+                        memoria_vistos.add(clave_doc)
+                    continue
+                if not modo_demanda and fecha_pista and (fecha_pista, _limpiar_str(doc["fuente"])) in fechas_fuente:
+                    saltados_memoria += 1
+                    continue
+                if modo_demanda and anio_doc and anio_doc < anio_actual_global:
+                    saltados_memoria += 1
+                    continue
+
+                algun_candidato_elegible = True
+                pista = doc.get("pista", "")
+                if es_falso_positivo_obvio(pista):
+                    print(f"\n[OMITIDO PRE-FILTRO] Falso positivo obvio id={doc['id']}: {pista[:120]}")
+                    if clave_doc:
+                        memoria_vistos.add(clave_doc)
+                        registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_PISTA")
+                    continue
+
+                print(f"\nDescargando ({doc['fuente']}) id={doc['id']} pág={doc['pagina']}...")
+                if pista:
+                    print(f"   [PISTA CATÁLOGO] {pista[:180]}")
+
+                contenido, ext, mime = descargar_facsimil(doc)
+                if not contenido:
+                    continue
+
+                datos_ia = analizar_con_comite_ia(
+                    contenido, mime, termino, pista, inicio=inicio
+                )
+                consultas_ia += 1
+                if not datos_ia:
+                    print("   [AVISO] Ninguna IA del comité pudo analizar este archivo.")
+                    continue
+
+                if not _es_relevante(datos_ia):
+                    print(f"   [DESCARTADO POR IA] {datos_ia.get('motivo_descarte', 'sin detalle')}")
+                    if clave_doc:
+                        memoria_vistos.add(clave_doc)
+                        registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_IA")
+                    continue
+
+                fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
+                fecha_norm = _normalizar_fecha_str(fecha_doc) or fecha_pista
+                periodico = datos_ia.get("periodico", doc["fuente"])
+                nombre_def = calcular_nombre(fecha_doc, ext, existentes, pista)
+
+                print(f"   -> [RELEVANTE] Subiendo a Drive personal: {nombre_def} ({periodico} - {fecha_doc})...")
+                subir_a_drive(contenido, nombre_def, mime)
+
+                fecha_hoy = datetime.now().strftime("%d/%m/%Y")
+                filas = []
+                for it in datos_ia.get("analisis", []):
+                    cof_res = it.get("cofradia", "General")
+                    filas.append([
+                        nombre_def,
+                        fecha_doc,
+                        periodico,
+                        cof_res,
+                        it.get("resumen", ""),
+                        it.get("anecdota", ""),
+                        _parse_valoracion(it.get("valoracion", 5)),
+                        "SIN USAR",
+                        f"BOT ({fecha_hoy})",
+                    ])
+                    if fecha_norm:
+                        fechas_cofradia.add((fecha_norm, _clave_cofradia(cof_res)))
+
+                if filas:
+                    sheets_svc.spreadsheets().values().append(
+                        spreadsheetId=SHEET_ID,
+                        range=f"'{PESTANA_DATOS}'!A:I",
+                        valueInputOption="USER_ENTERED",
+                        body={"values": filas},
+                    ).execute()
+
+                existentes.add(nombre_def)
                 if clave_doc:
                     memoria_vistos.add(clave_doc)
-                    registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_IA")
-                continue
-
-            fecha_doc = datos_ia.get("fecha_publicacion", "01/01/1900")
-            fecha_norm = _normalizar_fecha_str(fecha_doc) or fecha_pista
-            periodico = datos_ia.get("periodico", doc["fuente"])
-            nombre_def = calcular_nombre(fecha_doc, ext, existentes, pista)
-
-            print(f"   -> [RELEVANTE] Subiendo a Drive personal: {nombre_def} ({periodico} - {fecha_doc})...")
-            subir_a_drive(contenido, nombre_def, mime)
-
-            fecha_hoy = datetime.now().strftime("%d/%m/%Y")
-            filas = []
-            for it in datos_ia.get("analisis", []):
-                cof_res = it.get("cofradia", "General")
-                filas.append([
-                    nombre_def,
-                    fecha_doc,
-                    periodico,
-                    cof_res,
-                    it.get("resumen", ""),
-                    it.get("anecdota", ""),
-                    _parse_valoracion(it.get("valoracion", 5)),
-                    "SIN USAR",
-                    f"BOT ({fecha_hoy})",
-                ])
+                    registrar_en_memoria_bots(clave_doc, "MAIN", fecha_norm, "GUARDADO")
                 if fecha_norm:
-                    fechas_cofradia.add((fecha_norm, _clave_cofradia(cof_res)))
+                    ultima_fecha_procesada = fecha_norm
+                    anio_e = _anio_de_fecha(fecha_norm)
+                    if modo_demanda and anio_e > anio_actual_global:
+                        anio_actual_global = anio_e
 
-            if filas:
-                sheets_svc.spreadsheets().values().append(
-                    spreadsheetId=SHEET_ID,
-                    range=f"'{PESTANA_DATOS}'!A:I",
-                    valueInputOption="USER_ENTERED",
-                    body={"values": filas},
-                ).execute()
+                guardados += 1
+                print(f"   -> [GUARDADO {guardados}/{MAX_DESCARGAS_TURNO}] Registrado en Sheet y Drive: {nombre_def}")
 
-            existentes.add(nombre_def)
-            if clave_doc:
-                memoria_vistos.add(clave_doc)
-                registrar_en_memoria_bots(clave_doc, "MAIN", fecha_norm, "GUARDADO")
-            if fecha_norm:
-                ultima_fecha_procesada = fecha_norm
-                anio_e = _anio_de_fecha(fecha_norm)
-                if modo_demanda and anio_e > anio_actual_global:
-                    anio_actual_global = anio_e
-
-            guardados += 1
-            print(f"   -> [GUARDADO {guardados}/{MAX_DESCARGAS_TURNO}] Registrado en Sheet y Drive: {nombre_def}")
+                if not cursor_actualizado:
+                    if modo_demanda:
+                        pagina_actual_global = pagina + 1
+                        guardar_cursor_anio(cursor_key, cursor_info, anio_actual_global, pagina_actual_global, ultima_fecha_procesada, "ACTIVO")
+                        cursor_info = leer_cursor_anio(cursor_key, anio_actual_global)
+                    else:
+                        actualizar_termino(fila, pagina + 1)
+                    cursor_actualizado = True
 
             if not cursor_actualizado:
                 if modo_demanda:
@@ -1169,15 +1185,12 @@ def main():
                     cursor_info = leer_cursor_anio(cursor_key, anio_actual_global)
                 else:
                     actualizar_termino(fila, pagina + 1)
-                cursor_actualizado = True
 
-        if not cursor_actualizado:
-            if modo_demanda:
-                pagina_actual_global = pagina + 1
-                guardar_cursor_anio(cursor_key, cursor_info, anio_actual_global, pagina_actual_global, ultima_fecha_procesada, "ACTIVO")
-                cursor_info = leer_cursor_anio(cursor_key, anio_actual_global)
-            else:
-                actualizar_termino(fila, pagina + 1)
+            if modo_demanda and not algun_candidato_elegible and paginas_avanzadas < MAX_PAGINAS_AVANCE and (time.time() - inicio) < (MAX_SEGUNDOS_TURNO - 25):
+                pagina += 1
+                paginas_avanzadas += 1
+                continue
+            break
 
     duracion = int(time.time() - inicio)
     print("\n==================================================")
