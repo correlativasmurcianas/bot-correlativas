@@ -6,6 +6,7 @@ import json
 import time
 import base64
 import html
+import textwrap
 import unicodedata
 import requests
 import pymupdf
@@ -49,10 +50,10 @@ ACTIVAR_LA_OPINION = True
 
 MAX_DESCARGAS_LV = 2
 MAX_DESCARGAS_CARM = 2
-MAX_DESCARGAS_LOM = 1
-MAX_DESCARGAS_TOTAL = 4
-MAX_CONSULTAS_IA_TURNO = 8
-MAX_SEGUNDOS_TURNO = 210
+MAX_DESCARGAS_LOM = 2
+MAX_DESCARGAS_TOTAL = 6
+MAX_CONSULTAS_IA_TURNO = 10
+MAX_SEGUNDOS_TURNO = 220
 MAX_ANIOS_SONDEO_TURNO = 15
 
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
@@ -160,7 +161,7 @@ REGLAS ESTRICTAS DE CERO INVENCIÓN Y FILTRADO (MUY IMPORTANTE):
    "es_relevante": false
    y explica en "motivo_descarte" qué contiene realmente el documento (ej. 'Solo portada con titular breve sin artículo desarrollado').
 3. Si SÍ contiene un artículo o información legible y desarrollada sobre el tema, pon "es_relevante": true, extrae la cabecera/fondo real (ej. 'La Verdad', 'La Opinión de Murcia' o 'Archivo General Región de Murcia') y la fecha exacta DD/MM/AAAA (si el documento no tiene fecha impresa visible, usa la pista del catálogo).
-
+{regla_cofradia_objetivo}
 Devuelve ESTRICTAMENTE este JSON:
 {
   "es_relevante": true,
@@ -321,7 +322,6 @@ def generar_variantes_termino(termino: str):
     if t_norm_low != t_low:
         variantes.append(t_limpio)
 
-    # Versión sin calificadores ("Murcia", "Capuchinos", etc.) por si la frase exacta falla
     palabras = t_norm.split()
     if len(palabras) >= 3 and _limpiar_str(palabras[-1]) in CALIFICADORES_SUELTOS:
         sin_ultimo = " ".join(palabras[:-1])
@@ -417,6 +417,7 @@ def leer_cursor_anio(clave_cursor: str, anio_defecto: int):
         ["Clave_Cursor", "Anio_Actual", "Pagina_Actual", "Ultima_Fecha", "Estado", "Actualizado"],
     )
     anio_hoy = datetime.now().year
+
     def _acotar_anio(a: int) -> int:
         if a < ANIO_INICIO_HISTORICO or a > anio_hoy:
             return anio_defecto
@@ -679,8 +680,18 @@ def _llamar_respaldo_vision(prompt, contenido_bytes, mime_type):
 
 
 def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo="", inicio=0.0):
-    prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace(
-        "{pista_archivo}", pista_archivo or "Sin metadatos previos"
+    regla_obj = ""
+    if COFRADIA_OBJETIVO:
+        regla_obj = (
+            f"4. FILTRO ESTRICTO DE COFRADÍA OBJETIVO: El usuario busca específicamente sobre '{COFRADIA_OBJETIVO}'. "
+            "Si el documento trata únicamente de otra cofradía o hermandad distinta (por ejemplo aparece la palabra suelta 'fe' en 'doy fe' dentro de un acta de otra hermandad), "
+            'responde OBLIGATORIAMENTE "es_relevante": false.\n'
+        )
+    prompt = (
+        PROMPT_ANALISTA_MURCIANO
+        .replace("{termino}", termino)
+        .replace("{pista_archivo}", pista_archivo or "Sin metadatos previos")
+        .replace("{regla_cofradia_objetivo}", regla_obj)
     )
     if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
         datos = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
@@ -810,7 +821,6 @@ def _nombre_archivo_url(url: str) -> str:
 
 
 def _elegir_url_por_pagina(items: list[dict], pag_num: str, hash_pag: str = "") -> list[str]:
-    """Ordena URLs evaluando SOLO el nombre de archivo y el texto del enlace (nunca carpetas /YYYY/MM/DD/)."""
     if not items:
         return []
     vistos = {}
@@ -881,7 +891,6 @@ def descargar_la_verdad(s, doc: dict):
             if re.search(r"static\.laverdad\.es/hpdf/img/[^\"']+\.jpg", src, re.I):
                 img_items.append({"url": src, "label": tag.get("alt", "")})
 
-        # Respaldo regex sobre el HTML crudo (incluye rutas relativas)
         for m_u in re.findall(r'["\']((?:https?://hemeroteca\.laverdad\.es)?/files/download/[^"\']+\.pdf)["\']', r_pg.text, re.I):
             pdf_items.append({"url": urljoin(url_pg, m_u), "label": ""})
         for m_u in re.findall(r'["\']((?:https?:)?//static\.laverdad\.es/hpdf/img/[^"\']+\.jpg)["\']', r_pg.text, re.I):
@@ -922,7 +931,6 @@ def descargar_la_verdad(s, doc: dict):
                     continue
                 if mejor_jpg is None or len(r_img.content) > len(mejor_jpg[0]):
                     mejor_jpg = (r_img.content, fname_img)
-                # Si ya tenemos una imagen grande (>120KB) y coincide con la página/hash, usarla directamente
                 if len(r_img.content) > 120_000 and (
                     (hash_pag and hash_pag.lower() in u_img.lower()) or
                     re.search(rf"(?:^|[._-])0*{re.escape(pag_num)}(?:[._-]|$)", fname_img)
@@ -1036,7 +1044,6 @@ def buscar_en_la_opinion(s, termino: str, pagina: int):
         query_busq = f'site:laopiniondemurcia.es "{q}"'
         urls_encontradas = []
 
-        # 1) DuckDuckGo HTML (sin API key)
         if pagina == 1:
             try:
                 r = s.post("https://html.duckduckgo.com/html/", data={"q": query_busq}, timeout=12)
@@ -1049,7 +1056,6 @@ def buscar_en_la_opinion(s, termino: str, pagina: int):
             except Exception:
                 pass
 
-        # 2) Respaldo Bing RSS (sin API key)
         if not urls_encontradas:
             try:
                 first = (pagina - 1) * 10 + 1
@@ -1068,7 +1074,6 @@ def buscar_en_la_opinion(s, termino: str, pagina: int):
             except Exception:
                 pass
 
-        # 3) Respaldo directo de etiqueta/sección en La Opinión de Murcia
         if not urls_encontradas and pagina == 1:
             slug = re.sub(r"[^a-z0-9]+", "-", _limpiar_str(q)).strip("-")
             for tag_url in [
@@ -1118,30 +1123,37 @@ def buscar_en_la_opinion(s, termino: str, pagina: int):
 def _generar_pdf_articulo(titular: str, subtitulo: str, fecha: str, autor: str, url: str, parrafos: list[str]) -> bytes:
     doc = pymupdf.open()
     rect = pymupdf.Rect(45, 45, 550, 795)
-    cuerpo = "\n\n".join(parrafos)
-    texto_completo = (
-        f"LA OPINIÓN DE MURCIA — HEMEROTECA DIGITAL\n"
-        f"Fecha de publicación: {fecha or 'No indicada'}\n"
-        f"Autor/Redacción: {autor or 'La Opinión de Murcia'}\n"
-        f"Fuente: {url}\n"
-        f"{'-' * 65}\n\n"
-        f"{titular}\n\n"
-        + (f"{subtitulo}\n\n" if subtitulo else "")
-        + cuerpo
-    )
-    # Paginar limpiamente si el artículo es largo
-    restante = texto_completo
-    while restante.strip():
-        page = doc.new_page(width=595, height=842)
-        chunk = restante[:3400]
-        if len(restante) > 3400:
-            corte = chunk.rfind("\n")
-            if corte > 1200:
-                chunk = chunk[:corte]
-        page.insert_textbox(rect, chunk, fontsize=10.5, fontname="helv", align=0)
-        restante = restante[len(chunk):].lstrip()
-        if len(doc) >= 6:
+
+    bloques = [
+        "LA OPINIÓN DE MURCIA — HEMEROTECA DIGITAL",
+        f"Fecha de publicación: {fecha or 'No indicada'}",
+        f"Autor/Redacción: {autor or 'La Opinión de Murcia'}",
+        f"Fuente: {url}",
+        "-" * 68,
+        "",
+        titular,
+        "",
+    ]
+    if subtitulo:
+        bloques.extend([subtitulo, ""])
+    for p in parrafos:
+        bloques.extend([p, ""])
+
+    lineas_envueltas = []
+    for b in bloques:
+        if not b.strip():
+            lineas_envueltas.append("")
+        else:
+            lineas_envueltas.extend(textwrap.wrap(b, width=82, break_long_words=True, break_on_hyphens=False))
+
+    lineas_por_pagina = 44
+    for i in range(0, len(lineas_envueltas), lineas_por_pagina):
+        if len(doc) >= 8:
             break
+        page = doc.new_page(width=595, height=842)
+        chunk = "\n".join(lineas_envueltas[i:i + lineas_por_pagina])
+        page.insert_textbox(rect, chunk, fontsize=10.5, fontname="helv", align=0)
+
     pdf_bytes = doc.tobytes(deflate=True)
     doc.close()
     return pdf_bytes
@@ -1162,7 +1174,6 @@ def descargar_la_opinion(s, doc: dict):
         parrafos = []
         es_pago = False
 
-        # Extraer JSON-LD NewsArticle si está presente
         for sc in soup.find_all("script", type="application/ld+json"):
             try:
                 raw_ld = json.loads(sc.string or "{}")
@@ -1291,7 +1302,6 @@ def main():
         cands_lv = []
         if guardados_lv < MAX_DESCARGAS_LV:
             if modo_demanda and tiene_filtro_lv:
-                # Comprobación rápida sin filtro de año para no sondear 25+ años si el término no existe en LV
                 sonda_lv = buscar_en_la_verdad(s, termino, 1, anio_filtro=0, lv_form=lv_form)
                 if sonda_lv:
                     anios_sondeados = 0
@@ -1313,7 +1323,6 @@ def main():
         # --- 3) LA OPINIÓN DE MURCIA ---
         cands_lom = buscar_en_la_opinion(s, termino, pagina) if (ACTIVAR_LA_OPINION and guardados_lom < MAX_DESCARGAS_LOM) else []
 
-        # Filtrar duplicados y memoria ANTES de recortar por límite de lote
         def _filtrar_validos(lista):
             validos = []
             nonlocal saltados_memoria
@@ -1348,7 +1357,7 @@ def main():
             if modo_demanda:
                 if tiene_filtro_lv and anio_cursor > anio_actual_hoy:
                     anio_cursor = ANIO_INICIO_HISTORICO
-                elif tiene_filtro_lv and cands_lv == [] and len(cands_carm) == 0 and len(cands_lom) == 0:
+                elif tiene_filtro_lv and len(cands_lv) == 0 and len(cands_carm) == 0 and len(cands_lom) == 0:
                     anio_cursor = min(anio_actual_hoy, anio_cursor + 1)
                 guardar_cursor_anio(cursor_key, cursor_info, anio_cursor, 1, ultima_fecha_procesada, "SIN_NUEVOS_SIGUIENTE")
             else:
