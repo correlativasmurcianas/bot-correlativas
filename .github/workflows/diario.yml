@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
+    inputs:
+      cofradia:
+        description: 'Cofradía específica a buscar (opcional)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -29,6 +34,7 @@ jobs:
       - name: Ejecutar bot autónomo
         env:
           PYTHONUNBUFFERED: "1"
+          COFRADIA_OBJETIVO: ${{ github.event.inputs.cofradia || '' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
