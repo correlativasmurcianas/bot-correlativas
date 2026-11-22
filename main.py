@@ -147,6 +147,25 @@ FALSOS_POSITIVOS_PISTA = {
     "boletín oficial de la provincia",
 }
 
+OTROS_MUNICIPIOS = {
+    "voz de fortuna", "fortuna", "cartagena", "lorca", "cieza", "jumilla",
+    "yecla", "totana", "caravaca", "cehegin", "cehegín", "abaran", "abarán",
+    "mula", "bullas", "alhama de murcia", "alcantarilla", "molina de segura",
+    "aguilas", "águilas", "mazarron", "mazarrón", "san javier", "san pedro del pinatar",
+    "torre pacheco", "la union", "la unión", "archena", "calasparra", "moratalla",
+    "pliego", "librilla", "blanca", "ricote", "ulea", "ojos", "ojós",
+    "paso azul", "paso blanco", "marrajos", "californios", "resucitado de cartagena",
+}
+
+MARCADORES_MURCIA_CAPITAL = {
+    "ciudad de murcia", "capital del segura", "murcia capital",
+    "cabildo superior de cofradias de murcia", "cabildo superior de cofradias",
+    "san nicolas", "san antolin", "san andres", "san bartolome", "san esteban",
+    "san lorenzo", "santa eulalia", "el carmen", "san juan de dios", "capuchinos",
+    "iglesia de jesus", "museo salzillo", "los coloraos", "los salzillos",
+    "semana santa de murcia", "semana santa murciana", "procesiones de murcia",
+}
+
 # --- 2. AUTENTICACIÓN GOOGLE ---
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -180,17 +199,16 @@ print(f"-> Comité IA activo: {' | '.join(ias_activas)}")
 print("==================================================")
 
 PROMPT_ANALISTA_MURCIANO = """
-Actúa como archivero experto e historiador de la Semana Santa y tradiciones de Murcia para 'Correlativas Murcianas'.
+Actúa como archivero experto e historiador de la Semana Santa y tradiciones de la CIUDAD DE MURCIA (Murcia capital) para 'Correlativas Murcianas'.
 
 Término buscado: "{termino}"
 Pista del catálogo del archivo (si aparece): "{pista_archivo}"
 
 REGLAS ESTRICTAS DE CERO INVENCIÓN Y FILTRADO (MUY IMPORTANTE):
 1. PROHIBIDO USAR TU MEMORIA EXTERNA O CONOCIMIENTO PREVIO: Resume EXCLUSIVAMENTE los hechos, nombres, imagineros y detalles que aparezcan LITERALMENTE impresos y legibles dentro de la página adjunta. Nunca completes ni añadas datos que no estén escritos en este documento.
-2. Si la página adjunta es SOLO una portada/sumario con apenas un titular breve o llamada a página interior sin el artículo desarrollado en la propia página, O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia (anuncios, hogueras/verbenas, sucesos comunes, texto ilegible), responde OBLIGATORIAMENTE:
-   "es_relevante": false
-   y explica en "motivo_descarte" qué contiene realmente la página.
-3. Si SÍ contiene un artículo o información legible y desarrollada sobre el tema, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Las Provincias de Levante', 'El Eco de Cartagena', 'El Noticiero', 'Línea', 'La Verdad', 'El Liberal', 'La Paz', 'El Tiempo') y la fecha exacta DD/MM/AAAA (si la página interior no tiene fecha impresa, usa la pista del catálogo).
+2. ÁMBITO GEOGRÁFICO ESTRICTO — SOLO MURCIA CAPITAL: Aunque coincida el nombre de la cofradía (ej. 'Perdón', 'Sepulcro', 'Sangre', 'Servitas', 'Jesús') o sea prensa de la Región, si trata sobre OTRO municipio (Fortuna, Cartagena, Lorca, Cieza, Jumilla, Yecla, Mula, Totana, Caravaca, Alcantarilla, etc.), responde OBLIGATORIAMENTE "es_relevante": false y explica en "motivo_descarte" a qué municipio pertenece.
+3. Si la página adjunta es SOLO una portada/sumario con apenas un titular breve o llamada a página interior sin el artículo desarrollado en la propia página, O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia capital (anuncios, hogueras/verbenas, sucesos comunes, texto ilegible), responde OBLIGATORIAMENTE "es_relevante": false.
+4. Si SÍ contiene un artículo o información legible y desarrollada sobre Murcia capital, pon "es_relevante": true, extrae la cabecera real (ej. 'El Diario de Murcia', 'Las Provincias de Levante', 'El Eco de Cartagena', 'El Noticiero', 'Línea', 'La Verdad', 'El Liberal', 'La Paz', 'El Tiempo') y la fecha exacta DD/MM/AAAA (si la página interior no tiene fecha impresa, usa la pista del catálogo).
 {regla_cofradia_objetivo}
 Devuelve ESTRICTAMENTE este JSON:
 {
@@ -320,9 +338,24 @@ def tiene_contexto_nazareno(texto: str) -> bool:
     return any(p in t for p in CONTEXTO_NAZARENO)
 
 
+def es_de_otro_municipio(texto: str) -> bool:
+    t = _limpiar_str(texto)
+    if not t:
+        return False
+    t_eval = re.sub(r"diocesis de cartagena|archivo municipal de cartagena", " ", t)
+    tiene_otro = any(re.search(rf"\b{re.escape(m)}\b", t_eval) for m in OTROS_MUNICIPIOS)
+    if not tiene_otro:
+        return False
+    if "voz de fortuna" in t_eval:
+        return True
+    return not any(cap in t_eval for cap in MARCADORES_MURCIA_CAPITAL)
+
+
 def es_falso_positivo_obvio(pista: str) -> bool:
     if not pista:
         return False
+    if es_de_otro_municipio(pista):
+        return True
     p = pista.lower()
     return any(fp in p for fp in FALSOS_POSITIVOS_PISTA) and not tiene_contexto_nazareno(p)
 
@@ -421,6 +454,19 @@ def construir_consultas_pandora(termino: str):
 
 
 # --- AGENTE 4: COMITÉ VISUAL MULTI-IA ---
+def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
+    if len(contenido) <= 2_200_000:
+        return contenido
+    try:
+        img = Image.open(io.BytesIO(contenido)).convert("RGB")
+        img.thumbnail((2200, 2200))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85, optimize=True)
+        return buf.getvalue()
+    except Exception:
+        return contenido
+
+
 def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
     global ai_client, indice_clave
     if not GEMINI_KEYS:
@@ -510,7 +556,7 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
     regla_obj = ""
     if COFRADIA_OBJETIVO:
         regla_obj = (
-            f"4. FILTRO ESTRICTO DE COFRADÍA OBJETIVO: El usuario busca específicamente sobre '{COFRADIA_OBJETIVO}'. "
+            f"5. FILTRO ESTRICTO DE COFRADÍA OBJETIVO: El usuario busca específicamente sobre '{COFRADIA_OBJETIVO}'. "
             "Si el documento trata únicamente de otra cofradía o hermandad distinta (sin mencionar la buscada), "
             'responde OBLIGATORIAMENTE "es_relevante": false.\n'
         )
@@ -776,7 +822,6 @@ def _priorizar_candidatos(docs: list[dict]) -> list[dict]:
 
 def _extraer_docs_pandora_generico(html_text: str, base_url: str, fuente: str, prefijo_clave: str, q_usada: str):
     docs, vistos = [], set()
-    # 1) Enlaces viewer.vm (Archivo Murcia / Pandora clásico)
     matches = list(re.finditer(r'href=["\']([^"\']*viewer\.vm[^"\']*)["\']', html_text, re.I))
     for i, m in enumerate(matches):
         h = m.group(1).replace("&amp;", "&")
@@ -802,7 +847,6 @@ def _extraer_docs_pandora_generico(html_text: str, base_url: str, fuente: str, p
                 "termino_exitoso": q_usada,
             })
 
-    # 2) Enlaces directos a PDFs de página (ej. Archivo de Cartagena pages/.../YYYYMMDD-002.pdf)
     matches_pdf = list(re.finditer(r'href=["\']([^"\']*pages/[^"\']+\.pdf[^"\']*)["\']', html_text, re.I))
     for i, m in enumerate(matches_pdf):
         h = m.group(1).split("#")[0].replace("&amp;", "&")
@@ -915,7 +959,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                     if "page.vm" in parsed.path:
                         try:
                             rp = s.get(full, timeout=8)
-                            if not tiene_contexto_nazareno(rp.text):
+                            if not tiene_contexto_nazareno(rp.text) or es_de_otro_municipio(rp.text):
                                 continue
                         except Exception:
                             pass
@@ -950,7 +994,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
         hubo_error_red = True
         print(f"   [RegMurcia ERROR] {type(e).__name__}: {e}")
 
-    # 4) HISPANA SRU AMPLIADO (Archivo Murcia + Prensa Histórica + Biblioteca Digital CARM)
+    # 4) HISPANA SRU AMPLIADO (Archivo Murcia + Prensa Histórica BVPH)
     for q, desc in consultas[:2]:
         if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
             break
@@ -977,9 +1021,10 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                     titulo_tag = rec.find(re.compile(r"title$", re.I))
                     fecha_tag = rec.find(re.compile(r"date$", re.I))
                     titulo_r = titulo_tag.get_text(" ", strip=True) if titulo_tag else f"Registro Hispana {q}"
-                    fecha_r = _normalizar_fecha_str(fecha_tag.get_text(" ", strip=True) if fecha_tag else txt_rec)
+                    if es_de_otro_municipio(f"{titulo_r} {txt_rec}"):
+                        continue
+                    fecha_r = _normalizar_fecha_str((fecha_tag.get_text(" ", strip=True) if fecha_tag else "") + " " + txt_rec)
 
-                    # Archivo Municipal de Murcia dentro de Hispana
                     m_am = re.search(r"https?://archivo\.murcia\.es/fondos/(?:medium\.raw|viewer\.vm)\?id=([0-9]+)", txt_rec)
                     if m_am:
                         did = m_am.group(1)
@@ -997,7 +1042,6 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                         hisp_count += 1
                         continue
 
-                    # Prensa Histórica (BVPH) dentro de Hispana
                     m_bvph = re.search(r"https?://prensahistorica\.mcu\.es/es/consulta/registro\.do\?id=([0-9]+)", txt_rec)
                     if m_bvph:
                         did = m_bvph.group(1)
@@ -1053,19 +1097,6 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
     return _priorizar_candidatos(todos_docs), hubo_error_red
 
 
-def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
-    if len(contenido) <= 2_200_000:
-        return contenido
-    try:
-        img = Image.open(io.BytesIO(contenido)).convert("RGB")
-        img.thumbnail((2200, 2200))
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=85, optimize=True)
-        return buf.getvalue()
-    except Exception:
-        return contenido
-
-
 def _recortar_pdf_relevante(pdf_bytes: bytes, termino: str, max_pags: int = 3) -> tuple[bytes | None, str]:
     try:
         doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
@@ -1073,15 +1104,20 @@ def _recortar_pdf_relevante(pdf_bytes: bytes, termino: str, max_pags: int = 3) -
             return None, "VACIO"
         texto_total = " ".join(p.get_text("text") or "" for p in doc).strip()
         if len(texto_total) > 150 and not tiene_contexto_nazareno(texto_total):
+            doc.close()
             return None, "DESCARTADO_OCR"
+        if len(texto_total) > 150 and es_de_otro_municipio(texto_total):
+            doc.close()
+            return None, "DESCARTADO_MUNICIPIO"
         if len(doc) <= max_pags:
+            doc.close()
             return pdf_bytes, "OK"
 
         palabras = [w for w in _limpiar_str(termino).split() if w not in STOP_WORDS and len(w) > 2]
         pags_elegidas = []
         for idx in range(len(doc)):
             txt_p = _limpiar_str(doc[idx].get_text("text") or "")
-            if any(w in txt_p for w in palabras):
+            if any(w in txt_p for w in palabras) and not es_de_otro_municipio(txt_p):
                 pags_elegidas.append(idx)
             if len(pags_elegidas) >= max_pags:
                 break
@@ -1102,7 +1138,6 @@ def _recortar_pdf_relevante(pdf_bytes: bytes, termino: str, max_pags: int = 3) -
 def descargar_facsimil(doc, termino: str):
     s = _crear_sesion_cffi()
 
-    # Caso especial BVPH desde Hispana
     if doc.get("url_bvph"):
         try:
             r_reg = s.get(doc["url_bvph"], timeout=12)
@@ -1113,8 +1148,8 @@ def descargar_facsimil(doc, termino: str):
                     r_p = s.get(u_pdf, timeout=22)
                     if r_p.status_code == 200 and r_p.content.startswith(b"%PDF") and len(r_p.content) < 35_000_000:
                         pdf_rec, estado = _recortar_pdf_relevante(r_p.content, termino)
-                        if estado == "DESCARTADO_OCR":
-                            return None, None, "DESCARTADO_OCR"
+                        if estado in ("DESCARTADO_OCR", "DESCARTADO_MUNICIPIO"):
+                            return None, None, estado
                         if pdf_rec:
                             print(f"   -> PDF BVPH recortado ({len(pdf_rec) // 1024} KB)")
                             return pdf_rec, "pdf", "application/pdf"
@@ -1134,8 +1169,8 @@ def descargar_facsimil(doc, termino: str):
                     return _optimizar_imagen_para_ia(r.content), "jpg", "image/jpeg"
                 if r.content.startswith(b"%PDF"):
                     pdf_rec, estado = _recortar_pdf_relevante(r.content, termino)
-                    if estado == "DESCARTADO_OCR":
-                        return None, None, "DESCARTADO_OCR"
+                    if estado in ("DESCARTADO_OCR", "DESCARTADO_MUNICIPIO"):
+                        return None, None, estado
                     if pdf_rec:
                         print(f"   -> Facsímil PDF descargado ({len(pdf_rec) // 1024} KB)")
                         return pdf_rec, "pdf", "application/pdf"
@@ -1263,7 +1298,7 @@ def main():
                 pista = doc.get("pista", "")
 
                 if es_falso_positivo_obvio(pista):
-                    print(f"\n[OMITIDO PRE-FILTRO] Falso positivo obvio id={doc['id']}: {pista[:120]}")
+                    print(f"\n[OMITIDO PRE-FILTRO] Falso positivo o municipio distinto id={doc['id']}: {pista[:120]}")
                     if clave_doc:
                         memoria_vistos.add(clave_doc)
                         registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_PISTA")
@@ -1274,10 +1309,10 @@ def main():
                     print(f"   [PISTA CATÁLOGO] {pista[:180]}")
 
                 contenido, ext, mime = descargar_facsimil(doc, termino)
-                if mime == "DESCARTADO_OCR":
+                if mime in ("DESCARTADO_OCR", "DESCARTADO_MUNICIPIO"):
                     if clave_doc:
                         memoria_vistos.add(clave_doc)
-                        registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_OCR")
+                        registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, mime)
                     continue
                 if not contenido:
                     continue
