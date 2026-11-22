@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '15 4 * * *'
   workflow_dispatch:
+    inputs:
+      cofradia:
+        description: 'Cofradía específica a buscar (opcional)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -30,6 +35,7 @@ jobs:
       - name: Ejecutar bot La Verdad y CARM
         env:
           PYTHONUNBUFFERED: "1"
+          COFRADIA_OBJETIVO: ${{ github.event.inputs.cofradia || '' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
