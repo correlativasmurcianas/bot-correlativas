@@ -9,6 +9,10 @@ on:
         description: 'Cofradía específica a buscar (opcional)'
         required: false
         default: ''
+      asunto:
+        description: 'Paso o asunto específico dentro de la cofradía (opcional)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -36,6 +40,7 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
           COFRADIA_OBJETIVO: ${{ github.event.inputs.cofradia || '' }}
+          ASUNTO_OBJETIVO: ${{ github.event.inputs.asunto || '' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
