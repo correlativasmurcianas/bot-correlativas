@@ -122,7 +122,6 @@ GUIA_COFRADIAS_MURCIA = (
     "- Resucitado (Domingo de Resurrección): Sede Santa Eulalia | Resucitado (José Planes), Virgen Gloriosa (Sánchez Lozano)."
 )
 
-# Solo nombres propios inequívocos de otras cofradías (sin bloquear apellidos compartidos como Salzillo/Bussy en textos laterales)
 COFRADIAS_COMPETIDORAS_MURCIA = (
     "moraos", "coloraos", "colorados", "santo sepulcro", "sepulcro",
     "rescate", "esperanza", "perdon", "perdón", "amparo", "silencio", "refugio",
@@ -466,6 +465,22 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
 
 
 def _llamar_ia_guion(prompt: str, temp: float = 0.05) -> str:
+    if GROQ_API_KEY:
+        for mod_groq in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"):
+            try:
+                r = cffi_requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+                    json={"model": mod_groq, "messages": [{"role": "user", "content": prompt}], "temperature": temp, "max_tokens": 1100},
+                    timeout=20,
+                )
+                if r.status_code == 200:
+                    txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
+                    if len(txt) > 30:
+                        return txt
+            except Exception:
+                pass
+
     for k in GEMINI_KEYS:
         client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000))
         for mod in MODELOS_GEMINI:
@@ -480,25 +495,44 @@ def _llamar_ia_guion(prompt: str, temp: float = 0.05) -> str:
             except Exception as e:
                 if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
                     break
-
-    if GROQ_API_KEY:
-        try:
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": temp, "max_tokens": 1100},
-                timeout=20,
-            )
-            if r.status_code == 200:
-                txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
-                if len(txt) > 30:
-                    return txt
-        except Exception:
-            pass
     return ""
 
 
-def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, laminas: list, caption: str, palabras_objetivo: str = "80 y 94 palabras exactas (33 a 37 segundos)") -> str:
+def _recortar_locucion_por_oraciones(texto: str, max_palabras: int) -> str:
+    palabras = texto.split()
+    if len(palabras) <= max_palabras:
+        return texto
+    sub = " ".join(palabras[:max_palabras])
+    corte = max(sub.rfind(". "), sub.rfind("! "), sub.rfind("? "))
+    if corte > int(len(sub) * 0.55):
+        out = sub[:corte + 1].strip()
+    else:
+        out = sub.rstrip(",;: ") + "."
+    if "archivo" not in out.lower():
+        out += " Comenta ARCHIVO para recibir el documento original."
+    return out
+
+
+def _titulo_natural_para_tts(titulo: str, fallback: str) -> str:
+    t = re.sub(r"\s+", " ", (titulo or "")).strip()
+    if not t:
+        t = re.sub(r"\s+", " ", (fallback or "Documento histórico de Murcia")).strip()
+    if t.isupper():
+        t = t[0].upper() + t[1:].lower()
+    if not t.endswith((".", "!", "?")):
+        t += "."
+    return t
+
+
+def generar_guion_locucion(
+    cofradia: str,
+    periodico: str,
+    fecha_doc: str,
+    laminas: list,
+    caption: str,
+    palabras_objetivo: str = "55 y 68 palabras exactas (resumen ágil de 24 a 32 segundos)",
+    max_palabras_tope: int = 74,
+) -> str:
     resumen_laminas = []
     for idx, lam in enumerate(laminas, 1):
         tit = str(lam.get("titulo", "")).strip()
@@ -511,14 +545,15 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
 
     prompt = (
         f"Eres el narrador documental de 'Las Correlativas Murcianas'. "
-        f"Redacta el guion de locución para un Reel sobre {cofradia} ({periodico}, {fecha_doc}) "
+        f"Redacta un RESUMEN ágil y directo para locutar un Reel sobre '{cofradia}' ({periodico}, {fecha_doc}) "
         f"de entre {palabras_objetivo}.\n"
-        f"REGLAS INQUEBRANTABLES (CERO INVENCIÓN):\n"
+        f"REGLAS INQUEBRANTABLES (CERO INVENCIÓN Y FOCO ESTRICTO):\n"
+        f"- Céntrate EXCLUSIVAMENTE en '{cofradia}', sin mezclar contenido de otras cofradías o pasos distintos.\n"
         f"- PROHIBIDO INVENTAR o añadir cualquier dato, fecha, año, nombre, calle, cifra, iglesia o anécdota que NO aparezca literalmente en el TEXTO BASE.\n"
-        f"- Si un dato no está escrito abajo, NO lo menciones ni lo supongas.\n"
+        f"- Resume lo más llamativo de forma clara y dinámica; NO leas párrafos largos ni enumeraciones pesadas.\n"
         f"- Terminología murciana obligatoria: estantes (nunca costaleros), cabo de andas/varas (nunca capataz), mayordomo, capuz, enagüilla, senojil, paso, trono.\n"
         f"- Escribe en castellano correcto CON TODAS SUS TILDES y signos ¿ ¡.\n"
-        f"- Empieza con una frase gancho fiel al documento (máximo 12 palabras) y termina invitando brevemente a guardar o comentar ARCHIVO.\n"
+        f"- Empieza con una frase gancho fiel al documento (máximo 10 palabras) y termina invitando brevemente a comentar ARCHIVO para recibir el documento original.\n"
         f"- Sin asteriscos, emojis, corchetes ni acotaciones; SOLO texto corrido para leer.\n\n"
         f"TEXTO BASE VERIFICADO:\n{base_editorial}"
     )
@@ -526,10 +561,11 @@ def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, lamina
     if guion:
         guion = re.sub(r"[*_#\[\]@]", "", guion)
         guion = re.sub(r"\s+", " ", guion).strip()
-        return guion
+        return _recortar_locucion_por_oraciones(guion, max_palabras_tope)
 
-    partes = [f"{str(l.get('titulo', '')).strip()}. {str(l.get('cuerpo', '')).strip()}" for l in laminas[:5]]
-    return re.sub(r"\s+", " ", " ".join(partes))[:750]
+    partes = [f"{str(l.get('titulo', '')).strip()}. {str(l.get('cuerpo', '')).strip()}" for l in laminas[:3]]
+    fallback = re.sub(r"\s+", " ", " ".join(partes)).strip()
+    return _recortar_locucion_por_oraciones(fallback, min(62, max_palabras_tope))
 
 
 def _formato_tiempo_srt(segundos: float) -> str:
@@ -823,6 +859,27 @@ def _ejecutar_con_timeout(fn, timeout_s: int, *args):
         ex.shutdown(wait=False)
 
 
+def generar_audio_solo(texto: str, path_mp3: str) -> float:
+    """Sintetiza locución con la voz blindada (sin Whisper/SRT), ideal para clips 1:1 de Carrusel Mixto."""
+    print("   -> Sintetizando locución de clip Mixto (Gemini TTS / Edge-TTS)...")
+    ok_gemini, path_wav_tmp = False, ""
+    try:
+        ok_gemini, path_wav_tmp = _ejecutar_con_timeout(_sintetizar_gemini_tts, 90, texto, path_mp3)
+    except Exception as e_tts:
+        print(f"   [Aviso] Gemini TTS ({e_tts}); cambiando a respaldo Edge-TTS...")
+
+    if ok_gemini:
+        if path_wav_tmp and os.path.exists(path_wav_tmp):
+            try:
+                os.remove(path_wav_tmp)
+            except Exception:
+                pass
+    else:
+        asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
+
+    return obtener_duracion_audio(path_mp3)
+
+
 def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str = "") -> float:
     print("   -> Sintetizando voz (Gemini TTS)...")
     ok_gemini, path_wav_tmp = False, ""
@@ -927,9 +984,19 @@ def _construir_filtro_audio_mezcla(idx_voz: int, idx_marcha: int | None, dur_tot
     )
 
 
-def construir_clip_mixto_1x1(tmp_dir: str, lam_img: Image.Image, es_portada: bool, audio_path: str, audio_start: int, out_mp4: str):
-    dur = 5.0 if es_portada else 6.5
-    frames = int(round(dur * 30))
+def construir_clip_mixto_1x1(
+    tmp_dir: str,
+    lam_img: Image.Image,
+    es_portada: bool,
+    audio_path: str,
+    audio_start: int,
+    out_mp4: str,
+    path_voz_mp3: str = "",
+    dur_voz: float = 0.0,
+):
+    dur_base = 5.0 if es_portada else 6.5
+    dur = max(dur_base, dur_voz + 1.4) if (path_voz_mp3 and dur_voz > 0) else dur_base
+    frames = int(math.ceil(dur * 30))
 
     png_path = os.path.join(tmp_dir, f"mix_src_{'1' if es_portada else 'fin'}.png")
     lam_img.convert("RGB").resize((1080, 1080), Image.Resampling.LANCZOS).save(png_path, quality=95)
@@ -941,7 +1008,26 @@ def construir_clip_mixto_1x1(tmp_dir: str, lam_img: Image.Image, es_portada: boo
 
     vf = f"scale=2160:2160,zoompan={zp}:d={frames}:s=1080x1080:fps=30,format=yuv420p"
 
-    if audio_path:
+    if path_voz_mp3 and os.path.exists(path_voz_mp3):
+        inputs_cmd = ["-loop", "1", "-i", png_path, "-i", path_voz_mp3]
+        idx_marcha = None
+        if audio_path:
+            inputs_cmd.extend(["-ss", str(audio_start), "-i", audio_path])
+            idx_marcha = 2
+        af = _construir_filtro_audio_mezcla(1, idx_marcha, dur)
+        subprocess.run(
+            ["ffmpeg", "-y"] + inputs_cmd + [
+                "-filter_complex", f"[0:v]{vf}[vout];{af}",
+                "-map", "[vout]", "-map", "[aout]",
+                "-t", f"{dur:.2f}", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+                "-c:v", "libx264", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+                "-crf", "24", "-maxrate", "1200k", "-bufsize", "2400k",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "96k",
+                "-movflags", "+faststart", out_mp4
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    elif audio_path:
         af = (
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
             f"atrim=0:{dur:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,"
@@ -984,11 +1070,12 @@ def construir_reel_carrusel(
     out_mp4: str,
 ):
     n = len(lamina_imgs)
-    # Ajustado siempre al audio completo + 2.2s de respiro y cierre musical
-    dur_total = min(58.5, max(dur_audio + 2.2, 16.0))
+    # Ajustado siempre al audio completo + 2.2s de respiro (nunca corta la voz)
+    dur_total = min(88.0, max(dur_audio + 2.2, 16.0))
     trans_dur = 0.40 if n > 1 else 0.0
-    dur_clip = max(2.2, (dur_total + (n - 1) * trans_dur) / n)
-    frames_clip = int(round(dur_clip * 30))
+    frames_clip = max(66, int(math.ceil((dur_total + (n - 1) * trans_dur) * 30.0 / n)) + 2)
+    dur_clip = frames_clip / 30.0
+    print(f"   -> Sincronización Carrusel: voz={dur_audio:.2f}s | video={dur_total:.2f}s | {n} láminas ({dur_clip:.2f}s c/u)")
 
     clips = []
     for idx, lam in enumerate(lamina_imgs):
@@ -1061,7 +1148,7 @@ def construir_reel_carrusel(
         partes = [f"[{i}:v]settb=AVTB[s{i}]" for i in range(len(clips))]
         prev = "s0"
         for k in range(len(clips) - 1):
-            offset = max(0.2, (k + 1) * dur_clip - (k + 1) * trans_dur)
+            offset = max(0.2, (k + 1) * (dur_clip - trans_dur))
             tr = transiciones[k % len(transiciones)]
             out_lbl = f"xf{k}"
             partes.append(f"[{prev}][s{k + 1}]xfade=transition={tr}:duration={trans_dur:.2f}:offset={offset:.3f}[{out_lbl}]")
@@ -1100,9 +1187,10 @@ def construir_reel_periodico(
     marcha_start: int,
     out_mp4: str,
 ):
-    # Ajustado siempre al audio completo + 2.2s de respiro y cierre musical
-    dur_total = min(58.5, max(dur_audio + 2.2, 16.0))
-    total_frames = int(round(dur_total * 30))
+    # Ajustado siempre al audio completo + 2.2s de respiro (nunca corta la voz)
+    dur_total = min(88.0, max(dur_audio + 2.2, 16.0))
+    total_frames = int(math.ceil(dur_total * 30)) + 2
+    print(f"   -> Sincronización Periódico: voz={dur_audio:.2f}s | video={dur_total:.2f}s ({total_frames} frames)")
 
     overlay = Image.new("RGBA", (1080, 1920), "#F4EFE6")
     draw = ImageDraw.Draw(overlay)
@@ -1142,7 +1230,7 @@ def construir_reel_periodico(
         f"x='(iw-iw/zoom)*(0.5+0.12*sin(on/90))':"
         f"y='(ih-ih/zoom)*(0.12+0.65*(on/{total_frames}))':"
         f"d={total_frames}:s=940x1100:fps=30[paper];"
-        f"color=c=#F4EFE6:s=1080x1920:d={dur_total:.2f}:r=30[base];"
+        f"color=c=#F4EFE6:s=1080x1920:d={dur_total + 0.2:.2f}:r=30[base];"
         f"[base][paper]overlay=70:285[with_paper];"
         f"[with_paper][1:v]overlay=0:0,subtitles='{srt_esc}':force_style='{estilo}'[vout]"
     )
@@ -1255,7 +1343,6 @@ def _coincide_entidad(texto_candidato: str, entidad_exacta: str, query_foto: str
 
 
 def _queries_cortas_limpias(entidad_exacta: str, query_foto: str) -> list:
-    """Construye 2-3 consultas cortas de 3-5 palabras sin ruido para buscadores web y Bing."""
     raw = re.sub(r"\s+", " ", (query_foto or entidad_exacta or "")).strip()
     claves = _palabras_clave_distintivas(entidad_exacta)
     q_list = []
@@ -1341,26 +1428,6 @@ def _verificar_foto_web_escena(pil_img: Image.Image, entidad_exacta: str, tipo_s
         f"4) RECHAZA también si hay marcas de agua, escudos sueltos pequeños, carteles modernos o arquitectura hispanoamericana.\n"
         f"Responde SOLO JSON: {{\"que_ves\": \"...\", \"valido\": true/false}}"
     )
-    for k in GEMINI_KEYS[:1]:
-        for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
-            try:
-                r = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
-                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                    json={
-                        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 140},
-                    },
-                    timeout=14,
-                )
-                if r.status_code == 200:
-                    res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                    if res is not None and "valido" in res:
-                        ok = bool(res["valido"])
-                        print(f"   [Filtro Web '{entidad_exacta}'] vio='{res.get('que_ves', '')}' -> valido={ok}")
-                        return ok
-            except Exception:
-                pass
     if GROQ_API_KEY:
         try:
             r = cffi_requests.post(
@@ -1381,11 +1448,30 @@ def _verificar_foto_web_escena(pil_img: Image.Image, entidad_exacta: str, tipo_s
                     return ok
         except Exception:
             pass
+    for k in GEMINI_KEYS[:1]:
+        for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
+                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                    json={
+                        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
+                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 140},
+                    },
+                    timeout=14,
+                )
+                if r.status_code == 200:
+                    res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                    if res is not None and "valido" in res:
+                        ok = bool(res["valido"])
+                        print(f"   [Filtro Web '{entidad_exacta}'] vio='{res.get('que_ves', '')}' -> valido={ok}")
+                        return ok
+            except Exception:
+                pass
     return False
 
 
 def _buscar_bing_images_directo(queries: list, entidad_exacta: str, contexto: str, urls_usadas: set) -> list:
-    """Consulta directa a Bing Images con curl_cffi Chrome (devuelve URLs reales + títulos + página origen)."""
     out = []
     vistas = set()
     s = cffi_requests.Session(impersonate="chrome")
@@ -1540,7 +1626,6 @@ def _extraer_imagenes_de_pagina(url_pag: str, tit_pag: str, entidad_exacta: str,
 
 
 def _buscar_wikipedia_es_fotos(queries: list, entidad_exacta: str, contexto: str, urls_usadas: set) -> list:
-    """Revisa pageimages Y todas las imágenes incrustadas (prop=images) de artículos relevantes de Wikipedia ES."""
     out = []
     claves = _palabras_clave_distintivas(entidad_exacta)
     for q in queries[:2]:
@@ -1596,21 +1681,17 @@ def buscar_foto_real_web_escena(query_foto: str, entidad_exacta: str, tipo_sujet
     queries = _queries_cortas_limpias(entidad_exacta, query_foto)
     candidatos = []
 
-    # 1) Bing Images directo (curl_cffi Chrome)
     cand_bing = _buscar_bing_images_directo(queries, entidad_exacta, contexto, urls_usadas)
     candidatos.extend(cand_bing)
 
-    # 2) Scraping de páginas reales vía Google Search Grounding + DDGS.text
     cand_pag = []
     for u_pag, t_pag in _buscar_paginas_google_y_ddg(queries, entidad_exacta, contexto):
         cand_pag.extend(_extraer_imagenes_de_pagina(u_pag, t_pag, entidad_exacta, queries[0], contexto, urls_usadas))
     candidatos.extend(cand_pag)
 
-    # 3) Wikipedia ES (incluyendo todas las imágenes del artículo, no solo la portada)
     cand_wp = _buscar_wikipedia_es_fotos(queries, entidad_exacta, contexto, urls_usadas)
     candidatos.extend(cand_wp)
 
-    # 4) Wikimedia Commons
     cand_cm = []
     for q in queries[:2]:
         try:
@@ -1638,7 +1719,6 @@ def buscar_foto_real_web_escena(query_foto: str, entidad_exacta: str, tipo_sujet
             pass
     candidatos.extend(cand_cm)
 
-    # 5) DDGS.images como respaldo
     cand_ddg = []
     if ev.DDGS is not None and len(candidatos) < 6:
         for q_try in queries[:2]:
@@ -1707,7 +1787,6 @@ def buscar_foto_real_web_escena(query_foto: str, entidad_exacta: str, tipo_sujet
 
 
 def buscar_referencia_exacta_escena(entidad_exacta: str, tipo_sujeto: str, contexto: str, urls_usadas: set, firmas_vistas: list) -> dict | None:
-    """Respaldo secundario estricto: SOLO acepta un archivo Wikimedia si su propio nombre/descripción contiene la entidad pedida."""
     ent_low = (entidad_exacta or "").lower()
     claves_ent = _palabras_clave_distintivas(entidad_exacta)
     ignorar_kw = {"bussy", "salzillo", "jesus", "jesús", "carmen"}
@@ -1723,7 +1802,6 @@ def buscar_referencia_exacta_escena(entidad_exacta: str, tipo_sujeto: str, conte
                     continue
                 if tipo_sujeto == "paso_cofradia" and (es_archivo_iglesia or "estante" in tit_l):
                     continue
-                # El propio nombre de archivo debe coincidir con una palabra clave distintiva de lo buscado
                 if claves_ent and not any(c in tit_l for c in claves_ent):
                     continue
                 item = _descargar_archivo_wikimedia(tit)
@@ -2420,25 +2498,7 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[d
     )
 
     res = None
-    for k in GEMINI_KEYS[:1]:
-        for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
-            try:
-                r = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
-                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                    json={"contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 150}},
-                    timeout=15,
-                )
-                if r.status_code == 200:
-                    res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                    if res:
-                        break
-            except Exception:
-                pass
-        if res:
-            break
-
-    if res is None and GROQ_API_KEY:
+    if GROQ_API_KEY:
         try:
             r = cffi_requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -2450,6 +2510,25 @@ def _detectar_zonas_estudio_epoca(room_pil: Image.Image, epoca: dict) -> tuple[d
                 res = _parsear_json_vision(r.json()["choices"][0]["message"]["content"])
         except Exception:
             pass
+
+    if res is None:
+        for k in GEMINI_KEYS[:1]:
+            for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+                try:
+                    r = requests.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
+                        headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                        json={"contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 150}},
+                        timeout=15,
+                    )
+                    if r.status_code == 200:
+                        res = _parsear_json_vision(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                        if res:
+                            break
+                except Exception:
+                    pass
+            if res:
+                break
 
     out = dict(default)
     if res:
@@ -2879,7 +2958,6 @@ def verificar_rigor_visual_ia(pil_img: Image.Image, contexto: str) -> bool:
 
 
 def encajar_documento_proporcional_en_papiro(doc_pil: Image.Image, box_w: int = 740, box_h: int = 440) -> tuple[np.ndarray, tuple[int, int, int, int]]:
-    """Encaja el recorte original SIN DEFORMARLO dentro de (box_w x box_h) y devuelve (img_np, rect_marco_documento)."""
     src = doc_pil.convert("RGB")
     ratio = src.width / max(1, src.height)
     pw = box_w
@@ -2914,7 +2992,7 @@ def construir_reel_cronica_huerta(
     out_mp4: str,
     folder_id: str = "",
 ):
-    dur_total = min(58.5, max(dur_audio + 4.5, 38.0))
+    dur_total = min(88.0, max(dur_audio + 4.5, 38.0))
     fps = 30
     total_frames = int(round(dur_total * fps))
 
@@ -3208,11 +3286,21 @@ def procesar_trabajo(fila: int, row: list):
             im_first = bytes_a_imagen_pil(b_first)
             im_last = bytes_a_imagen_pil(b_last)
 
+            tit_primera = laminas_texto[0].get("titulo", "") if (laminas_texto and isinstance(laminas_texto[0], dict)) else ""
+            texto_voz_first = _titulo_natural_para_tts(tit_primera, cofradia)
+            texto_voz_last = "¿Quieres ver el documento histórico original completo? Comenta la palabra ARCHIVO y te lo enviamos por mensaje privado."
+
+            voz_first_mp3 = os.path.join(tmp_dir, "mixto_voz_1.mp3")
+            voz_last_mp3 = os.path.join(tmp_dir, "mixto_voz_2.mp3")
+            dur_v1 = generar_audio_solo(texto_voz_first, voz_first_mp3)
+            dur_v2 = generar_audio_solo(texto_voz_last, voz_last_mp3)
+            print(f"   -> Mixto locutado: portada ({dur_v1:.2f}s)='{texto_voz_first}' | final ({dur_v2:.2f}s)='Llamada ARCHIVO'")
+
             out_first = os.path.join(tmp_dir, "mixto_portada.mp4")
             out_last = os.path.join(tmp_dir, "mixto_final.mp4")
-            print("   -> Renderizando clips 1:1 de Portada Viva y Lámina Final Viva...")
-            construir_clip_mixto_1x1(tmp_dir, im_first, True, audio_m, start_m, out_first)
-            construir_clip_mixto_1x1(tmp_dir, im_last, False, audio_m, start_m + 5, out_last)
+            print("   -> Renderizando clips 1:1 de Portada Viva y Lámina Final Viva con locución...")
+            construir_clip_mixto_1x1(tmp_dir, im_first, True, audio_m, start_m, out_first, path_voz_mp3=voz_first_mp3, dur_voz=dur_v1)
+            construir_clip_mixto_1x1(tmp_dir, im_last, False, audio_m, start_m + 5, out_last, path_voz_mp3=voz_last_mp3, dur_voz=dur_v2)
 
             with open(out_first, "rb") as f1, open(out_last, "rb") as f2:
                 r1 = subir_video_a_drive(f1.read(), folder_id, f"mixto_portada_{int(time.time())}.mp4")
@@ -3220,11 +3308,20 @@ def procesar_trabajo(fila: int, row: list):
 
             mix_ids_json = json.dumps({"vidFirst": r1.get("id", ""), "vidLast": r2.get("id", "")})
             actualizar_fila_reel(fila, "LISTO", mix_ids_json, r1.get("url", ""))
-            print("   -> [LISTO] Clips 1:1 para Carrusel Mixto guardados en Drive.")
+            print("   -> [LISTO] Clips 1:1 locutados para Carrusel Mixto guardados en Drive.")
             return
 
-        obj_pal = "95 y 112 palabras exactas (36 a 43 segundos)" if modo == "CRONICA_HUERTA" else "80 y 94 palabras exactas (33 a 37 segundos)"
-        texto_locucion = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption, palabras_objetivo=obj_pal)
+        if modo == "CRONICA_HUERTA":
+            obj_pal = "95 y 112 palabras exactas (36 a 43 segundos)"
+            tope_pal = 118
+        else:
+            obj_pal = "55 y 68 palabras exactas (resumen ágil de 24 a 32 segundos)"
+            tope_pal = 74
+
+        texto_locucion = generar_guion_locucion(
+            cofradia, periodico, fecha_doc, laminas_texto, caption,
+            palabras_objetivo=obj_pal, max_palabras_tope=tope_pal
+        )
         print(f"   -> Guion locución ({len(texto_locucion.split())} palabras): {texto_locucion[:110]}...")
 
         path_mp3 = os.path.join(tmp_dir, "voz.mp3")
