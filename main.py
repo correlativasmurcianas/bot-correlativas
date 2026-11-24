@@ -47,7 +47,7 @@ PESTANA_CURSORES = "Cursor_Anos_Bots"
 ANIO_INICIO_HISTORICO = 1850
 MAX_DESCARGAS_TURNO = 2
 MAX_CONSULTAS_IA_TURNO = 6
-MAX_SEGUNDOS_TURNO = 110
+MAX_SEGUNDOS_TURNO = 135
 MAX_PAGINAS_AVANCE = 5
 
 MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
@@ -183,12 +183,12 @@ def get_ai_client():
 ai_client = get_ai_client()
 
 ias_activas = []
+if GEMINI_KEYS:
+    ias_activas.append("Gemini Flash (Principal)")
 if GROQ_API_KEY:
     ias_activas.append("Groq Vision + GPT-OSS")
 if OPENROUTER_API_KEY:
     ias_activas.append("OpenRouter Free")
-if GEMINI_KEYS:
-    ias_activas.append("Gemini Flash")
 
 print("==================================================")
 print("  CORRELATIVAS MURCIANAS - SISTEMA MULTI-AGENTE")
@@ -220,7 +220,7 @@ Devuelve ESTRICTAMENTE este JSON:
   "analisis": [
     {
       "cofradia": "Nombre de Cofradía o 'General'",
-      "resumen": "Resumen riguroso basado SOLO en el texto impreso en el archivo",
+      "resumen": "Resumen riguroso y completo basado SOLO en el texto impreso en el archivo",
       "anecdota": "Curiosidad histórica o detalle literal presente en el documento",
       "valoracion": 8
     }
@@ -464,7 +464,7 @@ def construir_consultas_pandora(termino: str):
     return consultas[:7]
 
 
-# --- AGENTE 4: COMITÉ VISUAL MULTI-IA ---
+# --- AGENTE 4: COMITÉ VISUAL MULTI-IA (GEMINI 3.8 FLASH PRINCIPAL + RESPALDOS) ---
 def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
     global ai_client, indice_clave
     if not GEMINI_KEYS:
@@ -542,6 +542,11 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
         "{pista_archivo}", pista_archivo or "Sin metadatos previos"
     )
 
+    if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+        datos = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
+        if datos:
+            return datos
+
     if GROQ_API_KEY and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
         datos = _llamar_openai_vision(
             "Groq Vision",
@@ -568,9 +573,6 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
             )
             if datos:
                 return datos
-
-    if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        return _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
 
     return None
 
@@ -798,7 +800,7 @@ def _priorizar_candidatos(docs: list[dict]) -> list[dict]:
     return sorted(docs, key=_peso)
 
 
-def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
+def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str, mem: set):
     matches = list(re.finditer(r'href=["\']([^"\']*viewer\.vm[^"\']*)["\']', html_text, re.I))
     docs, vistos = [], set()
     for i, m in enumerate(matches):
@@ -806,7 +808,8 @@ def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
         qs = parse_qs(urlparse(urljoin(base_am + "/", h)).query)
         did = (qs.get("id") or [None])[0]
         pag = (qs.get("page") or ["1"])[0]
-        if did and did.isdigit() and f"{did}_{pag}" not in vistos:
+        clave = f"AM:{did}_{pag}"
+        if did and did.isdigit() and f"{did}_{pag}" not in vistos and clave not in mem:
             vistos.add(f"{did}_{pag}")
             lim_izq = m.end()
             lim_der = matches[i + 1].start() if i + 1 < len(matches) else min(len(html_text), m.end() + 700)
@@ -814,7 +817,7 @@ def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
             m_f = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
             fecha_pista = _normalizar_fecha_str(m_f.group(1)) if m_f else ""
             docs.append({
-                "clave_doc": f"AM:{did}_{pag}",
+                "clave_doc": clave,
                 "fuente": "Archivo Municipal de Murcia",
                 "id": did,
                 "pagina": pag,
@@ -824,52 +827,79 @@ def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str):
                 "pista": pista,
                 "termino_exitoso": q_usada,
             })
-    return _priorizar_candidatos(docs)
+    return docs
 
 
-def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
+def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, memoria_vistos=None):
     global carm_bloqueado
     offset = (pagina - 1) * 10
+    mem = memoria_vistos or set()
     consultas = construir_consultas_pandora(termino)
     print(f"-> Consultas de precisión a probar: {[c[0] for c in consultas]}")
 
     s = _crear_sesion_cffi()
     hubo_error_red = False
+    todos_docs = []
+    claves_acum = set()
 
-    # 1) ARCHIVO MUNICIPAL DE MURCIA (t=%2Bcreation -> de más antiguo a más nuevo)
+    def _agregar_lote(lote: list[dict]):
+        for d in lote:
+            cd = d.get("clave_doc", "")
+            if cd and cd in claves_acum:
+                continue
+            if cd:
+                claves_acum.add(cd)
+            todos_docs.append(d)
+
+    # 1) ARCHIVO MUNICIPAL DE MURCIA (view=hemeroteca + fondo completo, o=AND y respaldo o=OR)
     base_am = "https://archivo.murcia.es/fondos"
     try:
         s.get(f"{base_am}/index.vm?view=hemeroteca&lang=es", timeout=10)
-        for q, desc in consultas:
+        for q, desc in consultas[:4]:
             if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
-                return [], hubo_error_red
+                break
             url = (
                 f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15"
                 f"&t=%2Bcreation&g=pages&s={offset}&c=1&lang=es&view=hemeroteca"
             )
             r = s.get(url, timeout=12)
-            docs = _extraer_docs_archivo_murcia(r.text, base_am, q) if r.status_code == 200 else []
-            print(f"   [Archivo Murcia] ({desc}) -> HTTP {r.status_code} | {len(docs)} páginas")
-            if docs:
-                return docs, False
+            docs = _extraer_docs_archivo_murcia(r.text, base_am, q, mem) if r.status_code == 200 else []
+            print(f"   [Archivo Murcia] ({desc}) -> HTTP {r.status_code} | {len(docs)} nuevas")
+            _agregar_lote(docs)
+            if len(todos_docs) >= 6:
+                break
+
+        # Fondo completo (programas de mano, bandos, carteles, fotografías, actas) si hay pocos resultados
+        if len(todos_docs) < 4 and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+            for q, desc in consultas[:2]:
+                url_all = (
+                    f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15"
+                    f"&t=%2Bcreation&g=pages&s={offset}&lang=es"
+                )
+                r_all = s.get(url_all, timeout=12)
+                docs_all = _extraer_docs_archivo_murcia(r_all.text, base_am, q, mem) if r_all.status_code == 200 else []
+                print(f"   [Archivo Murcia Fondo Completo] ({desc}) -> HTTP {r_all.status_code} | {len(docs_all)} nuevas")
+                _agregar_lote(docs_all)
+                if len(docs_all) >= 4:
+                    break
     except Exception as e:
         hubo_error_red = True
         print(f"   [Archivo Murcia ERROR] {type(e).__name__}: {e}")
 
-    # 2) HEMEROTECA REGIONAL DE MURCIA (t=%2Bcreation -> de más antiguo a más nuevo)
+    # 2) HEMEROTECA REGIONAL DE MURCIA (SIEMPRE se consulta, aunque Archivo Murcia tenga resultados)
     base_reg = "http://hemeroteca.regmurcia.com"
     try:
         s.get(f"{base_reg}/index.vm?lang=es", timeout=10)
-        for q, desc in consultas:
+        for q, desc in consultas[:4]:
             if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
-                return [], hubo_error_red
+                break
             url = f"{base_reg}/results.vm?o=AND&w={quote(q)}&f=text&t=%2Bcreation&g=pages&view=hemeroteca&l=15&s={offset}&lang=es"
             r = s.get(url, timeout=12)
             print(f"   [RegMurcia] ({desc}) -> HTTP {r.status_code} ({len(r.text)} bytes)")
             if r.status_code == 200:
                 resultados, vistos = [], set()
                 matches = list(re.finditer(r'href=["\']([^"\']*(?:page|issue)\.vm[^"\']*)["\']', r.text, re.I))
-                for idx, m in enumerate(matches[:10]):
+                for idx, m in enumerate(matches[:12]):
                     if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                         break
                     full = urljoin(base_reg + "/", m.group(1).replace("&amp;", "&"))
@@ -886,6 +916,9 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                     fecha_pista = _normalizar_fecha_str(m_f.group(1)) if m_f else ""
 
                     if "page.vm" in parsed.path:
+                        clave = f"RM:{did}_OCR"
+                        if clave in mem:
+                            continue
                         try:
                             rp = s.get(full, timeout=8)
                             if not tiene_contexto_nazareno(rp.text):
@@ -893,7 +926,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                         except Exception:
                             pass
                         resultados.append({
-                            "clave_doc": f"RM:{did}_OCR",
+                            "clave_doc": clave,
                             "fuente": "Hemeroteca RegMurcia",
                             "id": did,
                             "pagina": "OCR",
@@ -905,8 +938,11 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                         })
                     else:
                         pag = (qs.get("page") or ["2"])[0]
+                        clave = f"RM:{did}_{pag}"
+                        if clave in mem:
+                            continue
                         resultados.append({
-                            "clave_doc": f"RM:{did}_{pag}",
+                            "clave_doc": clave,
                             "fuente": "Hemeroteca RegMurcia",
                             "id": did,
                             "pagina": pag,
@@ -917,15 +953,16 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                             "termino_exitoso": q,
                         })
                 if resultados:
-                    return _priorizar_candidatos(resultados), False
+                    _agregar_lote(resultados)
+                    break
     except Exception as e:
         hubo_error_red = True
         print(f"   [RegMurcia ERROR] {type(e).__name__}: {e}")
 
-    # 3) HISPANA SRU
+    # 3) HISPANA SRU -> ARCHIVO MURCIA + PRENSA HISTÓRICA MCU + HEMEROTECA DIGITAL BNE
     for q, desc in consultas[:2]:
         if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
-            return [], hubo_error_red
+            break
         try:
             q_sru = q if q.startswith('"') else f'"{q}"'
             query_cql = f"Murcia AND {q_sru}" + (f" AND date >= {anio_min}" if anio_min else "")
@@ -936,32 +973,62 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                     "operation": "searchRetrieve",
                     "query": query_cql,
                     "startRecord": offset + 1,
-                    "maximumRecords": 10,
+                    "maximumRecords": 12,
                 },
                 timeout=12,
             )
             print(f"   [Hispana SRU] ({desc}) -> HTTP {r.status_code}")
             if r.status_code == 200:
-                urls_raw = re.findall(
-                    r'https?://archivo\.murcia\.es/fondos/(?:medium\.raw|viewer\.vm)\?id=([0-9]+)',
-                    r.text,
-                )
-                resultados = [
-                    {
-                        "clave_doc": f"HISP:{did}",
-                        "fuente": "Hispana -> Archivo Murcia",
-                        "id": did,
-                        "pagina": "1",
-                        "url_high": f"https://archivo.murcia.es/fondos/medium.raw?id={did}",
-                        "url_img": f"https://archivo.murcia.es/fondos/medium.raw?id={did}",
-                        "fecha_pista": "",
-                        "pista": f"Registro Hispana para {q}",
-                        "termino_exitoso": q,
-                    }
-                    for did in dict.fromkeys(urls_raw)
-                ]
-                if resultados:
-                    return resultados, False
+                lote_hisp = []
+                for did in dict.fromkeys(re.findall(r'https?://archivo\.murcia\.es/fondos/(?:medium\.raw|viewer\.vm)\?id=([0-9]+)', r.text)):
+                    clave = f"HISP:{did}"
+                    if clave not in mem:
+                        lote_hisp.append({
+                            "clave_doc": clave,
+                            "fuente": "Hispana -> Archivo Murcia",
+                            "id": did,
+                            "pagina": "1",
+                            "url_high": f"https://archivo.murcia.es/fondos/medium.raw?id={did}",
+                            "url_img": f"https://archivo.murcia.es/fondos/medium.raw?id={did}",
+                            "fecha_pista": "",
+                            "pista": f"Registro Hispana para {q}",
+                            "termino_exitoso": q,
+                        })
+
+                for ph_id in dict.fromkeys(re.findall(r'https?://prensahistorica\.mcu\.es/es/consulta/registro\.do\?id=([0-9]+)', r.text)):
+                    clave = f"PH:{ph_id}"
+                    if clave not in mem:
+                        lote_hisp.append({
+                            "clave_doc": clave,
+                            "fuente": "Prensa Histórica MCU",
+                            "id": ph_id,
+                            "pagina": "2",
+                            "tipo_pagina_resolver": "PRENSA_HISTORICA",
+                            "url_high": f"https://prensahistorica.mcu.es/es/consulta/registro.do?id={ph_id}",
+                            "url_img": f"https://prensahistorica.mcu.es/es/consulta/registro.do?id={ph_id}",
+                            "fecha_pista": "",
+                            "pista": f"Prensa Histórica MCU para {q}",
+                            "termino_exitoso": q,
+                        })
+
+                for bne_url in dict.fromkeys(re.findall(r'https?://hemerotecadigital\.bne\.es/(?:issue\.vm\?id=[0-9]+[^"<\s]*|hd/es/[^"<\s]+)', r.text)):
+                    bne_id = re.sub(r"[^0-9A-Za-z_-]", "", bne_url.split("id=")[-1])[:30]
+                    clave = f"BNE:{bne_id}"
+                    if clave not in mem:
+                        lote_hisp.append({
+                            "clave_doc": clave,
+                            "fuente": "Hemeroteca Digital BNE",
+                            "id": bne_id,
+                            "pagina": "2",
+                            "tipo_pagina_resolver": "BNE",
+                            "url_high": bne_url,
+                            "url_img": bne_url,
+                            "fecha_pista": "",
+                            "pista": f"Hemeroteca Digital BNE para {q}",
+                            "termino_exitoso": q,
+                        })
+
+                _agregar_lote(lote_hisp)
         except Exception as e:
             hubo_error_red = True
             print(f"   [Hispana ERROR] {type(e).__name__}: {e}")
@@ -980,27 +1047,27 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0):
                     r.text,
                     re.I,
                 )
-                resultados = [
-                    {
-                        "clave_doc": f"AGRM:{img.split('/')[-1]}",
-                        "fuente": "Archivo General Región de Murcia",
-                        "id": img.split("/")[-1],
-                        "pagina": "1",
-                        "url_high": img,
-                        "url_img": img,
-                        "fecha_pista": "",
-                        "pista": f"Fotografía AGRM para {termino}",
-                        "termino_exitoso": termino,
-                    }
-                    for img in dict.fromkeys(imgs)
-                ]
-                if resultados:
-                    return resultados, False
+                lote_agrm = []
+                for img in dict.fromkeys(imgs):
+                    clave = f"AGRM:{img.split('/')[-1]}"
+                    if clave not in mem:
+                        lote_agrm.append({
+                            "clave_doc": clave,
+                            "fuente": "Archivo General Región de Murcia",
+                            "id": img.split("/")[-1],
+                            "pagina": "1",
+                            "url_high": img,
+                            "url_img": img,
+                            "fecha_pista": "",
+                            "pista": f"Fotografía AGRM para {termino}",
+                            "termino_exitoso": termino,
+                        })
+                _agregar_lote(lote_agrm)
         except Exception:
             carm_bloqueado = True
             print("   [AGRM CARM] WAF activo desde este runner; omitido el resto del turno.")
 
-    return [], hubo_error_red
+    return _priorizar_candidatos(todos_docs), hubo_error_red
 
 
 def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
@@ -1018,11 +1085,46 @@ def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
 
 def descargar_facsimil(doc):
     s = _crear_sesion_cffi()
+
+    # Resolver página HTML de Prensa Histórica MCU o BNE hacia PDF/JPG directo
+    resolver = doc.get("tipo_pagina_resolver")
+    if resolver == "PRENSA_HISTORICA":
+        try:
+            rp = s.get(doc["url_high"], timeout=12)
+            if rp.status_code == 200:
+                m_pdf = re.search(r'href=["\']([^"\']*descargar\.do[^"\']*|[^"\']*\.pdf)["\']', rp.text, re.I)
+                m_img = re.search(r'(?:src|href)=["\']([^"\']*(?:obtenerImagen|imagen\.do|pagina\.raw)[^"\']*)["\']', rp.text, re.I)
+                extra = []
+                if m_pdf:
+                    extra.append(urljoin(doc["url_high"], html.unescape(m_pdf.group(1))))
+                if m_img:
+                    extra.append(urljoin(doc["url_high"], html.unescape(m_img.group(1))))
+                if not extra:
+                    return None, None, None
+                urls = extra
+            else:
+                return None, None, None
+        except Exception:
+            return None, None, None
+    elif resolver == "BNE":
+        try:
+            rp = s.get(doc["url_high"], timeout=12)
+            if rp.status_code == 200:
+                m_raw = re.search(r'(?:src|href)=["\']([^"\']*(?:high\.raw|medium\.raw|page\.raw|pdf\.raw)[^"\']*)["\']', rp.text, re.I)
+                if not m_raw:
+                    return None, None, None
+                urls = [urljoin(doc["url_high"], html.unescape(m_raw.group(1)))]
+            else:
+                return None, None, None
+        except Exception:
+            return None, None, None
+    else:
+        urls = [doc["url_high"]] if doc["url_high"] == doc["url_img"] else [doc["url_high"], doc["url_img"]]
+
     s.headers.update({"Accept": "image/*,application/pdf"})
-    urls = [doc["url_high"]] if doc["url_high"] == doc["url_img"] else [doc["url_high"], doc["url_img"]]
     for url in urls:
         try:
-            r = s.get(url, timeout=12)
+            r = s.get(url, timeout=14)
             tam = len(r.content)
             if r.status_code == 200 and 3000 < tam < 15_000_000:
                 if r.content.startswith(b"\xff\xd8\xff"):
@@ -1102,7 +1204,7 @@ def main():
 
             print(f"\n[PROBANDO TURNO] '{termino}' | Página: {pagina}" + (f" | Desde año: {anio_actual_global}" if modo_demanda else ""))
             documentos, hubo_error_red = buscar_paginas_con_sinonimos_murcianos(
-                termino, pagina, inicio, anio_min=anio_actual_global if modo_demanda else 0
+                termino, pagina, inicio, anio_min=anio_actual_global if modo_demanda else 0, memoria_vistos=memoria_vistos
             )
 
             if not documentos:
@@ -1111,7 +1213,7 @@ def main():
                     if not modo_demanda:
                         actualizar_termino(fila, pagina)
                 else:
-                    print(f"-> Sin resultados históricos exactos para '{termino}'. Pasando al siguiente...")
+                    print(f"-> Sin resultados históricos nuevos para '{termino}'. Pasando al siguiente...")
                     if modo_demanda:
                         pagina_actual_global = 1
                         guardar_cursor_anio(cursor_key, cursor_info, anio_actual_global, 1, ultima_fecha_procesada, "COMPLETADO_CONSULTA")
@@ -1120,11 +1222,11 @@ def main():
                 break
 
             termino_usado = documentos[0].get("termino_exitoso", termino)
-            print(f"-> [CANDIDATOS: {len(documentos)}] Encontrados con: '{termino_usado}'")
+            print(f"-> [CANDIDATOS NUEVOS: {len(documentos)}] Encontrados con: '{termino_usado}'")
 
             cursor_actualizado = False
             algun_candidato_elegible = False
-            for doc in documentos[:8]:
+            for doc in documentos[:10]:
                 if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                     break
 
