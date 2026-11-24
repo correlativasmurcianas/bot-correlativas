@@ -47,10 +47,10 @@ PESTANA_CURSORES = "Cursor_Anos_Bots"
 ANIO_INICIO_HISTORICO = 1850
 MAX_DESCARGAS_TURNO = 2
 MAX_CONSULTAS_IA_TURNO = 6
-MAX_SEGUNDOS_TURNO = 135
-MAX_PAGINAS_AVANCE = 5
+MAX_SEGUNDOS_TURNO = 140
+MAX_PAGINAS_AVANCE = 6
 
-MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
 STOP_WORDS_ASUNTO = STOP_WORDS | {
     "sobre", "nuevo", "nueva", "nuevos", "nuevas", "presentacion", "asunto", "tema",
@@ -81,6 +81,8 @@ ACENTOS_HISTORICOS = {
     "andres": "andrés",
     "agustin": "agustín",
     "tranvia": "tranvía",
+    "flagelacion": "flagelación",
+    "coronacion": "coronación",
 }
 
 TESAURO_MURCIANO = {
@@ -140,13 +142,14 @@ CONTEXTO_NAZARENO = {
     "hermandad", "procesion", "procesión", "procesiones", "paso", "pasos",
     "estante", "estantes", "cabo de varas", "mayordomo", "trono",
     "salzillo", "bussi", "roque lopez", "roque lópez", "gonzalez moreno",
-    "cristo", "virgen", "dolorosa", "soledad", "viernes santo",
-    "jueves santo", "miercoles santo", "miércoles santo", "martes santo",
-    "lunes santo", "domingo de ramos", "resucitado", "santo entierro",
+    "hernandez navarro", "hernández navarro", "cristo", "virgen", "dolorosa", "soledad",
+    "viernes santo", "jueves santo", "miercoles santo", "miércoles santo", "martes santo",
+    "lunes santo", "domingo de ramos", "viernes de dolores", "resucitado", "santo entierro",
     "sepulcro", "penitente", "túnica", "tunica", "capirote", "capuz",
     "auroros", "coloraos", "sangre", "perdon", "perdón", "caridad",
     "esperanza", "misericordia", "servitas", "despojado", "caída", "caida",
     "azotes", "yacente", "caramelos", "oración", "huerto", "cena", "verónica",
+    "flagelación", "flagelacion", "amparo",
 }
 
 TERMINOS_INEQUIVOCOS = {
@@ -156,7 +159,7 @@ TERMINOS_INEQUIVOCOS = {
     "resucitado", "perdon", "perdón", "caridad", "esperanza", "misericordia",
     "estante", "estantes", "cabo de varas", "capirote", "bussi", "roque lopez",
     "roque lópez", "san juan", "la cena", "cristo", "virgen", "auroros",
-    "tunica", "túnica", "mayordomo", "bando de la huerta", "riada",
+    "tunica", "túnica", "mayordomo", "bando de la huerta", "riada", "flagelacion", "flagelación",
 }
 
 FALSOS_POSITIVOS_PISTA = {
@@ -203,6 +206,7 @@ Actúa como archivero experto e historiador de la Semana Santa y tradiciones de 
 
 Término buscado: "{termino}"
 Pista del catálogo del archivo (si aparece): "{pista_archivo}"
+{bloque_acotacion}
 
 REGLAS ESTRICTAS DE CERO INVENCIÓN Y FILTRADO (MUY IMPORTANTE):
 1. PROHIBIDO USAR TU MEMORIA EXTERNA O CONOCIMIENTO PREVIO: Resume EXCLUSIVAMENTE los hechos, nombres, imagineros y detalles que aparezcan LITERALMENTE impresos y legibles dentro de la página adjunta. Nunca completes ni añadas datos que no estén escritos en este documento.
