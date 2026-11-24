@@ -9,7 +9,7 @@ import unicodedata
 import requests
 import pymupdf
 from bs4 import BeautifulSoup
-from urllib.parse import quote
+from urllib.parse import quote, urlparse, parse_qs, urljoin
 from datetime import datetime
 from PIL import Image
 from curl_cffi import requests as cffi_requests
@@ -49,9 +49,9 @@ MAX_DESCARGAS_LV = 2
 MAX_DESCARGAS_CARM = 2
 MAX_DESCARGAS_TOTAL = 3
 MAX_CONSULTAS_IA_TURNO = 8
-MAX_SEGUNDOS_TURNO = 180
+MAX_SEGUNDOS_TURNO = 190
 
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
 STOP_WORDS_ASUNTO = STOP_WORDS | {
     "sobre", "nuevo", "nueva", "nuevos", "nuevas", "presentacion", "asunto", "tema",
@@ -135,6 +135,13 @@ CONTEXTO_NAZARENO = {
     "azotes", "yacente", "caramelos", "oración", "huerto", "cena", "verónica",
 }
 
+RAICES_RELIGIOSAS_OCR = (
+    "cofrad", "cristo", "virgen", "seman", "proces", "nazaren", "salzillo",
+    "igles", "parroq", "capill", "templo", "culto", "noven", "paso", "trono",
+    "amparo", "caridad", "sangre", "perdon", "esperanz", "rescat", "misericord",
+    "sepulcr", "servit", "yacent", "resucit", "doloros", "hermand", "santo",
+)
+
 FALSOS_POSITIVOS_PISTA = {
     "hoguera", "hogueras", "verbena", "noche de san juan",
     "boletín de minas", "paso doble", "pasodoble", "monárquicos",
@@ -151,9 +158,9 @@ Pista del catálogo del archivo (si aparece): "{pista_archivo}"
 
 REGLAS ESTRICTAS DE CERO INVENCIÓN Y FILTRADO (MUY IMPORTANTE):
 1. PROHIBIDO USAR TU MEMORIA EXTERNA O CONOCIMIENTO PREVIO: Resume EXCLUSIVAMENTE los hechos, nombres, imagineros y detalles que aparezcan LITERALMENTE impresos y legibles dentro del archivo adjunto. Nunca completes ni añadas datos que no estén escritos en este documento.
-2. Si el archivo adjunto es SOLO una portada/sumario con apenas un titular breve o llamada a página interior (por ejemplo: solo un titular corto como 'La fe hace historia' sin el artículo desarrollado en la propia página), O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia, responde OBLIGATORIAMENTE:
+2. Si el archivo adjunto es SOLO una portada/sumario con apenas un titular breve o llamada a página interior sin el artículo desarrollado en la propia página, O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia, responde OBLIGATORIAMENTE:
    "es_relevante": false
-   y explica en "motivo_descarte" qué contiene realmente el documento (ej. 'Solo portada con titular breve sin artículo desarrollado').
+   y explica en "motivo_descarte" qué contiene realmente el documento.
 3. Si SÍ contiene un artículo o información legible y desarrollada sobre el tema, pon "es_relevante": true, extrae la cabecera/fondo real (ej. 'La Verdad' o 'Archivo General Región de Murcia') y la fecha exacta DD/MM/AAAA (si el documento no tiene fecha impresa visible, usa la pista del catálogo).
 
 Devuelve ESTRICTAMENTE este JSON:
@@ -165,7 +172,7 @@ Devuelve ESTRICTAMENTE este JSON:
   "analisis": [
     {
       "cofradia": "Nombre de Cofradía o 'General'",
-      "resumen": "Resumen riguroso basado SOLO en el texto impreso en el archivo",
+      "resumen": "Resumen riguroso y completo basado SOLO en el texto impreso en el archivo",
       "anecdota": "Curiosidad histórica o detalle literal presente en el documento",
       "valoracion": 8
     }
@@ -324,7 +331,10 @@ def normalizar_acentos_consulta(texto: str) -> str:
 
 
 def tiene_contexto_nazareno(texto: str) -> bool:
-    return bool(texto) and any(p in texto.lower() for p in CONTEXTO_NAZARENO)
+    if not texto:
+        return False
+    t = texto.lower()
+    return any(p in t for p in CONTEXTO_NAZARENO) or any(r in t for r in RAICES_RELIGIOSAS_OCR)
 
 
 def es_falso_positivo_obvio(pista: str) -> bool:
@@ -561,7 +571,7 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
     return {}
 
 
-# --- 4. PRE-FILTRO PDF + ANÁLISIS IA (GEMINI + GROQ + OPENROUTER) ---
+# --- 4. PRE-FILTRO PDF + ANÁLISIS IA (GEMINI 3.8 FLASH PRINCIPAL + RESPALDOS) ---
 def _info_pdf(pdf_bytes: bytes) -> tuple[str, int]:
     try:
         doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
@@ -688,16 +698,16 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
     prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino_ctx).replace(
         "{pista_archivo}", pista_archivo or "Sin metadatos previos"
     )
-    if (GROQ_API_KEY or OPENROUTER_API_KEY) and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        datos = _llamar_respaldo_vision(prompt, contenido_bytes, mime_type)
+    if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+        datos = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
         if datos:
             return datos
-    if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        return _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
+    if (GROQ_API_KEY or OPENROUTER_API_KEY) and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+        return _llamar_respaldo_vision(prompt, contenido_bytes, mime_type)
     return None
 
 
-# --- 5. SCRAPERS DIRECTOS: LA VERDAD Y ARCHIVO GENERAL CARM ---
+# --- 5. SCRAPERS AMPLIADOS: LA VERDAD (EXACTA + FLEXIBLE) + CARM + REGMURCIA ---
 def _sesion():
     s = cffi_requests.Session(impersonate="chrome")
     s.headers.update({
@@ -741,59 +751,81 @@ def descubrir_parametros_buscador_lv(s):
     return info
 
 
-def _formatear_query_exacta_lv(q: str) -> str:
+def _formatear_queries_lv(q: str) -> list[str]:
     palabras = q.strip().split()
+    out = []
     if len(palabras) >= 2 and "murcia" in [p.lower() for p in palabras]:
         sin_murcia = " ".join(p for p in palabras if p.lower() != "murcia")
-        return f'"{sin_murcia}" Murcia' if " " in sin_murcia else q
-    return f'"{q}"' if " " in q else q
+        if " " in sin_murcia:
+            out.append(f'"{sin_murcia}" Murcia')
+    elif " " in q:
+        out.append(f'"{q}"')
+    # Versión abierta sin comillas para capturar OCR imperfecto o variaciones ("Archicofradía de la Preciosísima Sangre")
+    if q not in out:
+        out.append(q)
+    return out
 
 
-def buscar_en_la_verdad(s, termino: str, pagina: int, anio_filtro: int = 0, lv_form: dict = None):
+def buscar_en_la_verdad(s, termino: str, pagina: int, anio_filtro: int = 0, lv_form: dict = None, memoria_vistos: set = None):
     candidatos = []
     vistos = set()
-    for q in generar_variantes_termino(termino):
-        q_exacta = _formatear_query_exacta_lv(q)
-        url_busq = f"https://hemeroteca.laverdad.es/buscador?query={quote(q_exacta)}&edition=MUR&page={pagina}"
-        if lv_form:
-            if lv_form.get("sort_key") and lv_form.get("sort_asc_val"):
-                url_busq += f"&{quote(lv_form['sort_key'])}={quote(lv_form['sort_asc_val'])}"
-            if anio_filtro and lv_form.get("anio_key"):
-                url_busq += f"&{quote(lv_form['anio_key'])}={anio_filtro}"
-            elif anio_filtro and lv_form.get("desde_key") and lv_form.get("hasta_key"):
-                d1 = f"{anio_filtro}-01-01" if lv_form.get("formato_fecha") == "ymd" else f"01/01/{anio_filtro}"
-                d2 = f"{anio_filtro}-12-31" if lv_form.get("formato_fecha") == "ymd" else f"31/12/{anio_filtro}"
-                url_busq += f"&{quote(lv_form['desde_key'])}={quote(d1)}&{quote(lv_form['hasta_key'])}={quote(d2)}"
-        try:
-            r = s.get(url_busq, timeout=15)
-            print(f"   [La Verdad] q='{q_exacta}' pág={pagina}" + (f" año={anio_filtro}" if anio_filtro else "") + f" -> HTTP {r.status_code}")
-            if r.status_code != 200:
-                continue
-            soup = BeautifulSoup(r.text, "html.parser")
-            for a in soup.find_all("a", href=True):
-                h = a["href"].strip()
-                m = re.match(r"^/?(\d{2})/(\d{2})/(\d{4})/(\d+)/[a-f0-9]+\.html\?subedition=MUR", h)
-                if not m or h in vistos:
-                    continue
-                vistos.add(h)
-                dd, mm, yyyy, pag_num = m.groups()
-                fecha_pista = f"{dd}/{mm}/{yyyy}"
-                contenedor = a.find_parent(["article", "div", "li"]) or a
-                pista_txt = re.sub(r"\s+", " ", contenedor.get_text(" ", strip=True))[:260]
-                clave_doc = f"LV:{fecha_pista}:p{pag_num}:{h.split('?')[0].split('/')[-1]}"
-                candidatos.append({
-                    "clave_doc": clave_doc,
-                    "origen": "LV",
-                    "fuente": "La Verdad",
-                    "pagina": pag_num,
-                    "url_pagina": "https://hemeroteca.laverdad.es" + ("" if h.startswith("/") else "/") + h,
-                    "fecha_pista": fecha_pista,
-                    "pista": f"La Verdad Murcia {fecha_pista} Pág {pag_num} | {pista_txt}",
-                })
-            if candidatos:
+    mem = memoria_vistos or set()
+
+    queries_a_probar = []
+    for var in generar_variantes_termino(termino):
+        for qf in _formatear_queries_lv(var):
+            if qf not in queries_a_probar:
+                queries_a_probar.append(qf)
+
+    # Primero con edition=MUR; si da muy pocos resultados, también sin filtro edition
+    for con_edicion in (True, False):
+        if len(candidatos) >= 6:
+            break
+        for q_try in queries_a_probar[:5]:
+            if len(candidatos) >= 12:
                 break
-        except Exception as e:
-            print(f"   [La Verdad ERROR] {type(e).__name__}: {e}")
+            url_busq = f"https://hemeroteca.laverdad.es/buscador?query={quote(q_try)}&page={pagina}"
+            if con_edicion:
+                url_busq += "&edition=MUR"
+            if lv_form:
+                if lv_form.get("sort_key") and lv_form.get("sort_asc_val"):
+                    url_busq += f"&{quote(lv_form['sort_key'])}={quote(lv_form['sort_asc_val'])}"
+                if anio_filtro and lv_form.get("anio_key"):
+                    url_busq += f"&{quote(lv_form['anio_key'])}={anio_filtro}"
+                elif anio_filtro and lv_form.get("desde_key") and lv_form.get("hasta_key"):
+                    d1 = f"{anio_filtro}-01-01" if lv_form.get("formato_fecha") == "ymd" else f"01/01/{anio_filtro}"
+                    d2 = f"{anio_filtro}-12-31" if lv_form.get("formato_fecha") == "ymd" else f"31/12/{anio_filtro}"
+                    url_busq += f"&{quote(lv_form['desde_key'])}={quote(d1)}&{quote(lv_form['hasta_key'])}={quote(d2)}"
+            try:
+                r = s.get(url_busq, timeout=15)
+                print(f"   [La Verdad] q='{q_try}' pág={pagina}" + (f" año={anio_filtro}" if anio_filtro else "") + ("" if con_edicion else " [todas ed.]") + f" -> HTTP {r.status_code}")
+                if r.status_code != 200:
+                    continue
+                soup = BeautifulSoup(r.text, "html.parser")
+                for a in soup.find_all("a", href=True):
+                    h = a["href"].strip()
+                    m = re.match(r"^/?(\d{2})/(\d{2})/(\d{4})/(\d+)/[a-f0-9]+\.html(?:\?subedition=[A-Z]+)?", h)
+                    if not m or h in vistos:
+                        continue
+                    vistos.add(h)
+                    dd, mm, yyyy, pag_num = m.groups()
+                    fecha_pista = f"{dd}/{mm}/{yyyy}"
+                    clave_doc = f"LV:{fecha_pista}:p{pag_num}:{h.split('?')[0].split('/')[-1]}"
+                    if clave_doc in mem:
+                        continue
+                    contenedor = a.find_parent(["article", "div", "li"]) or a
+                    pista_txt = re.sub(r"\s+", " ", contenedor.get_text(" ", strip=True))[:260]
+                    candidatos.append({
+                        "clave_doc": clave_doc,
+                        "origen": "LV",
+                        "fuente": "La Verdad",
+                        "pagina": pag_num,
+                        "url_pagina": "https://hemeroteca.laverdad.es" + ("" if h.startswith("/") else "/") + h,
+                        "fecha_pista": fecha_pista,
+                        "pista": f"La Verdad Murcia {fecha_pista} Pág {pag_num} | {pista_txt}",
+                    })
+            except Exception as e:
+                print(f"   [La Verdad ERROR] {type(e).__name__}: {e}")
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
 
@@ -852,8 +884,8 @@ def descargar_la_verdad(s, doc: dict):
             r_pdf = s.get(u_pdf, headers={"Referer": url_pg}, timeout=22)
             if r_pdf.status_code == 200 and r_pdf.content.startswith(b"%PDF") and len(r_pdf.content) > 5000:
                 txt_pdf, num_pags = _info_pdf(r_pdf.content)
-                if len(txt_pdf) > 120 and not tiene_contexto_nazareno(txt_pdf):
-                    print(f"   [PRE-FILTRO PDF LV] Sin contexto cofrade/Murcia en texto OCR ({doc['fecha_pista']} pág {pag_num}); omitido sin gastar IA.")
+                if len(txt_pdf) > 700 and not tiene_contexto_nazareno(txt_pdf):
+                    print(f"   [PRE-FILTRO PDF LV] Sin raíces cofrades en OCR amplio ({doc['fecha_pista']} pág {pag_num}); omitido.")
                     return None, None, "DESCARTADO_OCR"
 
                 es_portada_en_interior = (
@@ -885,9 +917,10 @@ def descargar_la_verdad(s, doc: dict):
     return None, None, None
 
 
-def buscar_en_carm(s, termino: str, pagina: int):
+def buscar_en_carm(s, termino: str, pagina: int, memoria_vistos: set = None):
     candidatos = []
     vistos = set()
+    mem = memoria_vistos or set()
     for q in generar_variantes_termino(termino):
         try:
             r = s.get(
@@ -914,6 +947,9 @@ def buscar_en_carm(s, termino: str, pagina: int):
                 if img_url in vistos:
                     continue
                 vistos.add(img_url)
+                clave_doc = f"CARM:{img_url.split('/')[-1]}"
+                if clave_doc in mem:
+                    continue
 
                 celdas = [re.sub(r"\s+", " ", td.get_text(" ", strip=True)) for td in tr.find_all("td")]
                 texto_fila = " | ".join(c for c in celdas if c)[:280]
@@ -924,7 +960,6 @@ def buscar_en_carm(s, termino: str, pagina: int):
                     if m_y:
                         fecha_pista = f"01/01/{m_y.group(1)}"
 
-                clave_doc = f"CARM:{img_url.split('/')[-1]}"
                 candidatos.append({
                     "clave_doc": clave_doc,
                     "origen": "CARM",
@@ -934,10 +969,62 @@ def buscar_en_carm(s, termino: str, pagina: int):
                     "fecha_pista": fecha_pista,
                     "pista": texto_fila,
                 })
-            if candidatos:
+            if len(candidatos) >= 6:
                 break
         except Exception as e:
             print(f"   [Archivo CARM ERROR] {type(e).__name__}: {e}")
+    candidatos.sort(key=_clave_orden_doc)
+    return candidatos
+
+
+def buscar_en_regmurcia_extra(s, termino: str, pagina: int, memoria_vistos: set = None):
+    """Fuente extra: Hemeroteca Regional de Murcia (contiene La Verdad antigua, Línea, El Liberal, La Paz, El Tiempo)."""
+    candidatos = []
+    vistos = set()
+    mem = memoria_vistos or set()
+    base_reg = "http://hemeroteca.regmurcia.com"
+    offset = (pagina - 1) * 10
+    try:
+        s.get(f"{base_reg}/index.vm?lang=es", timeout=8)
+        for q in generar_variantes_termino(termino)[:2]:
+            url = f"{base_reg}/results.vm?o=AND&w={quote(q)}&f=text&t=%2Bcreation&g=pages&view=hemeroteca&l=15&s={offset}&lang=es"
+            r = s.get(url, timeout=12)
+            print(f"   [RegMurcia Respaldo] q='{q}' pág={pagina} -> HTTP {r.status_code}")
+            if r.status_code != 200:
+                continue
+            matches = list(re.finditer(r'href=["\']([^"\']*(?:page|issue)\.vm[^"\']*)["\']', r.text, re.I))
+            for idx, m in enumerate(matches[:10]):
+                full = urljoin(base_reg + "/", m.group(1).replace("&amp;", "&"))
+                parsed = urlparse(full)
+                qs = parse_qs(parsed.query)
+                did = (qs.get("id") or [None])[0]
+                if not did or not did.isdigit() or did in vistos:
+                    continue
+                vistos.add(did)
+                pag = (qs.get("page") or ["2"])[0]
+                clave_doc = f"RM:{did}_{'OCR' if 'page.vm' in parsed.path else pag}"
+                if clave_doc in mem:
+                    continue
+                lim_izq = m.end()
+                lim_der = matches[idx + 1].start() if idx + 1 < len(matches) else min(len(r.text), m.end() + 500)
+                pista = re.sub(r"<[^>]+>", " ", r.text[lim_izq:lim_der])
+                pista = re.sub(r"\s+", " ", pista).strip()[:280]
+                m_f = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
+                fecha_pista = _normalizar_fecha_str(m_f.group(1)) if m_f else ""
+                u_img = f"{base_reg}/high.raw?id={did}" if "page.vm" in parsed.path else f"{base_reg}/high.raw?id={did}&page={pag}"
+                candidatos.append({
+                    "clave_doc": clave_doc,
+                    "origen": "REGMURCIA",
+                    "fuente": "Hemeroteca RegMurcia",
+                    "pagina": pag,
+                    "url_img": u_img,
+                    "fecha_pista": fecha_pista,
+                    "pista": pista,
+                })
+            if candidatos:
+                break
+    except Exception as e:
+        print(f"   [RegMurcia Respaldo ERROR] {type(e).__name__}: {e}")
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
 
@@ -946,10 +1033,13 @@ def descargar_carm(s, doc: dict):
     try:
         r = s.get(doc["url_img"], timeout=18)
         if r.status_code == 200 and r.content.startswith(b"\xff\xd8\xff") and len(r.content) > 4000:
-            print(f"   -> JPG CARM descargado ({len(r.content) // 1024} KB)")
+            print(f"   -> JPG descargado ({len(r.content) // 1024} KB)")
             return _optimizar_imagen_para_ia(r.content), "jpg", "image/jpeg"
+        if r.status_code == 200 and r.content.startswith(b"%PDF") and len(r.content) > 4000:
+            print(f"   -> PDF descargado ({len(r.content) // 1024} KB)")
+            return r.content, "pdf", "application/pdf"
     except Exception as e:
-        print(f"   [Descarga CARM ERROR] {type(e).__name__}: {e}")
+        print(f"   [Descarga Imagen ERROR] {type(e).__name__}: {e}")
     return None, None, None
 
 
@@ -991,7 +1081,7 @@ def main():
         return
 
     print("==================================================")
-    print(f"BOT LA VERDAD + ARCHIVO GENERAL CARM | Términos: {len(cola)}")
+    print(f"BOT LA VERDAD + CARM + REGMURCIA | Términos: {len(cola)}")
     print("==================================================")
 
     s = _sesion()
@@ -1022,20 +1112,21 @@ def main():
         if guardados_lv < MAX_DESCARGAS_LV:
             if modo_demanda and tiene_filtro_lv:
                 while anio_actual_global <= anio_actual_hoy and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-                    cands_lv = buscar_en_la_verdad(s, termino, pagina, anio_filtro=anio_actual_global, lv_form=lv_form)
+                    cands_lv = buscar_en_la_verdad(s, termino, pagina, anio_filtro=anio_actual_global, lv_form=lv_form, memoria_vistos=memoria_vistos)
                     if cands_lv:
                         break
                     anio_actual_global += 1
                     pagina = 1
             else:
-                cands_lv = buscar_en_la_verdad(s, termino, pagina, lv_form=lv_form)
+                cands_lv = buscar_en_la_verdad(s, termino, pagina, lv_form=lv_form, memoria_vistos=memoria_vistos)
 
-        cands_carm = buscar_en_carm(s, termino, pagina) if guardados_carm < MAX_DESCARGAS_CARM else []
+        cands_carm = buscar_en_carm(s, termino, pagina, memoria_vistos=memoria_vistos) if guardados_carm < MAX_DESCARGAS_CARM else []
+        cands_reg = buscar_en_regmurcia_extra(s, termino, pagina, memoria_vistos=memoria_vistos) if (len(cands_lv) + len(cands_carm) < 4) else []
 
-        combinados = sorted(cands_lv + cands_carm, key=_clave_orden_doc)
+        combinados = sorted(cands_lv + cands_carm + cands_reg, key=_clave_orden_doc)
 
         if not combinados:
-            print(f"-> Sin resultados en LV ni CARM para '{termino}' pág {pagina}.")
+            print(f"-> Sin resultados nuevos en LV, CARM ni RegMurcia para '{termino}' pág {pagina}.")
             if modo_demanda:
                 if tiene_filtro_lv and anio_actual_global > anio_actual_hoy:
                     anio_actual_global = ANIO_INICIO_HISTORICO
@@ -1069,7 +1160,7 @@ def main():
             if not modo_demanda and fecha_pista and (fecha_pista, _limpiar_str(doc["fuente"])) in fechas_fuente:
                 saltados_memoria += 1
                 continue
-            if modo_demanda and tiene_filtro_lv and anio_doc and anio_doc < anio_actual_global:
+            if modo_demanda and tiene_filtro_lv and doc["origen"] == "LV" and anio_doc and anio_doc < anio_actual_global:
                 continue
 
             pista = doc.get("pista", "")
@@ -1151,7 +1242,7 @@ def main():
             guardados_total += 1
             if doc["origen"] == "LV":
                 guardados_lv += 1
-            else:
+            elif doc["origen"] == "CARM":
                 guardados_carm += 1
             print(f"   -> [GUARDADO {guardados_total}/{MAX_DESCARGAS_TOTAL}] {nombre_def}")
 
