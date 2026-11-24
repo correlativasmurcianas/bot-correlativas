@@ -85,7 +85,7 @@ FORZAR_REGENERAR_ESTUDIOS = os.environ.get("FORZAR_REGENERAR_ESTUDIOS", "").stri
 ACCION_REELS = os.environ.get("ACCION_REELS", "generar_reels").strip().lower()
 SOLO_EPOCA = os.environ.get("SOLO_EPOCA", "").strip()
 
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
+MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 PESTANA_REELS = "Cola_Reels"
 PESTANA_ESTUDIOS = "Estudios_Epocas"
@@ -181,14 +181,24 @@ def asegurar_pestana_reels():
             "ID_Reel", "Modo", "Cofradia", "Periodico", "Fecha_Doc",
             "Drive_Folder_Id", "Caption", "Guion_JSON", "File_IDs_JSON",
             "Original_File_Id", "Logo_File_Id", "Escudo_File_Id",
-            "Estado", "Reel_File_Id", "Reel_Url", "Fecha_Actualizacion"
+            "Estado", "Reel_File_Id", "Reel_Url", "Fecha_Actualizacion", "Instrucciones_Extra"
         ]]
         sheets_svc.spreadsheets().values().update(
             spreadsheetId=SHEET_ID,
-            range=f"'{PESTANA_REELS}'!A1:P1",
+            range=f"'{PESTANA_REELS}'!A1:Q1",
             valueInputOption="USER_ENTERED",
             body={"values": cabecera},
         ).execute()
+    else:
+        try:
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID,
+                range=f"'{PESTANA_REELS}'!Q1",
+                valueInputOption="USER_ENTERED",
+                body={"values": [["Instrucciones_Extra"]]},
+            ).execute()
+        except Exception:
+            pass
 
     if PESTANA_ESTUDIOS not in existentes:
         sheets_svc.spreadsheets().batchUpdate(
@@ -465,6 +475,21 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
 
 
 def _llamar_ia_guion(prompt: str, temp: float = 0.05) -> str:
+    for k in GEMINI_KEYS:
+        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000))
+        for mod in MODELOS_GEMINI:
+            try:
+                resp = client.models.generate_content(
+                    model=mod,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(temperature=temp),
+                )
+                if resp.text and len(resp.text.strip()) > 30:
+                    return resp.text.strip()
+            except Exception as e:
+                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                    break
+
     if GROQ_API_KEY:
         for mod_groq in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"):
             try:
@@ -480,22 +505,46 @@ def _llamar_ia_guion(prompt: str, temp: float = 0.05) -> str:
                         return txt
             except Exception:
                 pass
+    return ""
 
-    for k in GEMINI_KEYS:
-        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000))
-        for mod in MODELOS_GEMINI:
+
+def _verificar_datos_correccion_ia(cofradia: str, correcciones: str) -> str:
+    """Si el editor pide buscar/verificar una datación, escultor o fecha en las correcciones, la consulta con Google Search Grounding."""
+    if not correcciones:
+        return ""
+    cl = correcciones.lower()
+    pide_buscar = any(w in cl for w in ("busca", "dataci", "fecha", "año", "escultor", "equivocad", "correcta", "correcto", "quien hizo", "autor"))
+    if not pide_buscar:
+        return ""
+
+    prompt_fact = (
+        f"Eres un historiador riguroso de la Semana Santa de Murcia.\n"
+        f"Cofradía / Contexto: {cofradia}\n"
+        f"{GUIA_COFRADIAS_MURCIA}\n\n"
+        f"El editor ha pedido esta verificación/corrección histórica:\n'{correcciones}'\n\n"
+        f"Investiga y responde en máximo 60 palabras EXACTAS los datos verificados (cofradía correcta, año/datación real del paso o dato histórico solicitado), sin adornos."
+    )
+    for k in GEMINI_KEYS[:1]:
+        for mod in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
             try:
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=18_000))
                 resp = client.models.generate_content(
                     model=mod,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(temperature=temp),
+                    contents=prompt_fact,
+                    config=types.GenerateContentConfig(
+                        tools=[types.Tool(google_search=types.GoogleSearch())],
+                        temperature=0.0,
+                    ),
                 )
-                if resp.text and len(resp.text.strip()) > 30:
+                if resp.text and len(resp.text.strip()) > 15:
+                    print(f"   -> Dato verificado para corrección: {resp.text.strip()[:140]}")
                     return resp.text.strip()
-            except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                    break
-    return ""
+            except Exception:
+                pass
+    res_alt = _llamar_ia_guion(prompt_fact, temp=0.0)
+    if res_alt:
+        print(f"   -> Dato verificado (IA): {res_alt[:140]}")
+    return res_alt
 
 
 def _recortar_locucion_por_oraciones(texto: str, max_palabras: int) -> str:
@@ -532,6 +581,9 @@ def generar_guion_locucion(
     caption: str,
     palabras_objetivo: str = "55 y 68 palabras exactas (resumen ágil de 24 a 32 segundos)",
     max_palabras_tope: int = 74,
+    foco: str = "",
+    correcciones: str = "",
+    datos_verificados: str = "",
 ) -> str:
     resumen_laminas = []
     for idx, lam in enumerate(laminas, 1):
@@ -543,13 +595,24 @@ def generar_guion_locucion(
     base_caption = (caption or "").strip()[:1400]
     base_editorial = (base_laminas + ("\n\nCAPTION VERIFICADO:\n" + base_caption if base_caption else "")).strip()
 
+    tema_eff = foco or cofradia
+    bloque_corr = ""
+    if correcciones or datos_verificados:
+        bloque_corr = (
+            "\n=== CORRECCIONES OBLIGATORIAS DEL EDITOR (CUMPLIR AL 100%) ===\n"
+            + (f"Petición del editor: {correcciones}\n" if correcciones else "")
+            + (f"Dato verificado históricamente: {datos_verificados}\n" if datos_verificados else "")
+            + "Las correcciones del editor prevalecen sobre cualquier error previo de nombre de cofradía o fecha.\n"
+        )
+
     prompt = (
         f"Eres el narrador documental de 'Las Correlativas Murcianas'. "
-        f"Redacta un RESUMEN ágil y directo para locutar un Reel sobre '{cofradia}' ({periodico}, {fecha_doc}) "
+        f"Redacta un RESUMEN ágil y directo para locutar un Reel sobre '{tema_eff}' ({periodico}, {fecha_doc}) "
         f"de entre {palabras_objetivo}.\n"
+        f"{bloque_corr}\n"
         f"REGLAS INQUEBRANTABLES (CERO INVENCIÓN Y FOCO ESTRICTO):\n"
-        f"- Céntrate EXCLUSIVAMENTE en '{cofradia}', sin mezclar contenido de otras cofradías o pasos distintos.\n"
-        f"- PROHIBIDO INVENTAR o añadir cualquier dato, fecha, año, nombre, calle, cifra, iglesia o anécdota que NO aparezca literalmente en el TEXTO BASE.\n"
+        f"- Céntrate EXCLUSIVAMENTE en '{tema_eff}', sin mezclar contenido de otras cofradías o pasos distintos.\n"
+        f"- PROHIBIDO INVENTAR o añadir cualquier dato, fecha, año, nombre, calle, cifra, iglesia o anécdota que NO aparezca en el TEXTO BASE o en las CORRECCIONES VERIFICADAS.\n"
         f"- Resume lo más llamativo de forma clara y dinámica; NO leas párrafos largos ni enumeraciones pesadas.\n"
         f"- Terminología murciana obligatoria: estantes (nunca costaleros), cabo de andas/varas (nunca capataz), mayordomo, capuz, enagüilla, senojil, paso, trono.\n"
         f"- Escribe en castellano correcto CON TODAS SUS TILDES y signos ¿ ¡.\n"
@@ -860,7 +923,6 @@ def _ejecutar_con_timeout(fn, timeout_s: int, *args):
 
 
 def generar_audio_solo(texto: str, path_mp3: str) -> float:
-    """Sintetiza locución con la voz blindada (sin Whisper/SRT), ideal para clips 1:1 de Carrusel Mixto."""
     print("   -> Sintetizando locución de clip Mixto (Gemini TTS / Edge-TTS)...")
     ok_gemini, path_wav_tmp = False, ""
     try:
@@ -1070,7 +1132,6 @@ def construir_reel_carrusel(
     out_mp4: str,
 ):
     n = len(lamina_imgs)
-    # Ajustado siempre al audio completo + 2.2s de respiro (nunca corta la voz)
     dur_total = min(88.0, max(dur_audio + 2.2, 16.0))
     trans_dur = 0.40 if n > 1 else 0.0
     frames_clip = max(66, int(math.ceil((dur_total + (n - 1) * trans_dur) * 30.0 / n)) + 2)
@@ -1187,7 +1248,6 @@ def construir_reel_periodico(
     marcha_start: int,
     out_mp4: str,
 ):
-    # Ajustado siempre al audio completo + 2.2s de respiro (nunca corta la voz)
     dur_total = min(88.0, max(dur_audio + 2.2, 16.0))
     total_frames = int(math.ceil(dur_total * 30)) + 2
     print(f"   -> Sincronización Periódico: voz={dur_audio:.2f}s | video={dur_total:.2f}s ({total_frames} frames)")
@@ -1400,19 +1460,22 @@ def _verificar_foto_web_escena(pil_img: Image.Image, entidad_exacta: str, tipo_s
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
     ent_low = (entidad_exacta or "").lower()
-    pide_cristo = any(w in ent_low for w in ("cristo", "jesús", "jesus", "gran poder", "nazareno", "resucitado", "yacente", "oración", "oracion"))
-    pide_virgen = any(w in ent_low for w in ("virgen", "dolorosa", "angustias", "gloriosa", "soledad", "maría", "maria"))
+    pide_nazarenos = any(w in ent_low for w in ("nazareno", "nazarenos", "penitente", "túnica", "tunica", "capirote", "capuz", "procesion", "procesión"))
+    pide_cristo = any(w in ent_low for w in ("cristo", "jesús", "jesus", "gran poder", "nazareno", "resucitado", "yacente", "oración", "oracion")) and not pide_nazarenos
+    pide_virgen = any(w in ent_low for w in ("virgen", "dolorosa", "angustias", "gloriosa", "soledad", "maría", "maria")) and not pide_nazarenos
 
     regla_iconografia = ""
     if tipo_sujeto == "paso_cofradia":
-        if pide_cristo and not pide_virgen:
+        if pide_nazarenos:
+            regla_iconografia = " DEBE mostrar nazarenos, penitentes o cortejo procesional de esa cofradía en Murcia."
+        elif pide_cristo and not pide_virgen:
             regla_iconografia = " Si la entidad pedida es un Cristo/Nazareno y en la foto SOLO sale una Virgen/Dolorosa sola, RECHAZA (valido: false)."
         elif pide_virgen and not pide_cristo:
             regla_iconografia = " Si la entidad pedida es una Virgen y en la foto SOLO sale un Cristo, RECHAZA (valido: false)."
 
     regla_tipo = {
         "iglesia": "DEBE verse claramente la arquitectura (fachada, torre o interior) de ESE templo concreto; RECHAZA si se ve un paso procesional o nazarenos en la calle en lugar de la iglesia.",
-        "paso_cofradia": f"DEBE corresponder específicamente a ESE paso, imagen sagrada o cofradía concreta; RECHAZA si es otra cofradía distinta, una iglesia vacía sin paso o gente de calle actual.{regla_iconografia}",
+        "paso_cofradia": f"DEBE corresponder específicamente a ESE paso, imagen sagrada, nazarenos o cofradía concreta; RECHAZA si es otra cofradía distinta o una iglesia vacía.{regla_iconografia}",
         "escultor_persona": "DEBE ser retrato, busto, firma o taller histórico de esa persona o escultor (no otro paso cualquiera ni gente moderna).",
         "prensa_ciudad": "DEBE ser portada o página de ese periódico, imprenta histórica o vista urbana/monumental antigua de Murcia (RECHAZA retratos modernos o logotipos de TV).",
     }.get(tipo_sujeto, "DEBE representar fielmente el sujeto histórico exacto pedido.")
@@ -2864,24 +2927,44 @@ def generar_preview_estudio_mp4(
         return ""
 
 
-def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, texto_locucion: str, laminas: list) -> dict:
+def generar_storyboard_huerta(
+    cofradia: str,
+    periodico: str,
+    fecha_doc: str,
+    texto_locucion: str,
+    laminas: list,
+    foco: str = "",
+    correcciones: str = "",
+    datos_verificados: str = "",
+) -> dict:
     resumen = "\n".join(f"- {str(l.get('titulo','')).strip()}: {str(l.get('cuerpo','')).strip()}" for l in laminas[:5])[:2400]
+    tema_eff = foco or cofradia
+
+    bloque_corr = ""
+    if correcciones or datos_verificados:
+        bloque_corr = (
+            "\n=== INSTRUCCIONES Y CORRECCIONES DEL EDITOR PARA LOS DIBUJOS (OBLIGATORIAS) ===\n"
+            + (f"- Correcciones solicitadas: {correcciones}\n" if correcciones else "")
+            + (f"- Datos verificados: {datos_verificados}\n" if datos_verificados else "")
+            + "Si el editor ha indicado cambiar el dibujo 1, dibujo 2 o dibujo 3 (por ejemplo: 'cambia dibujo 2 y 3 por paso de Cristo y foto de nazarenos'), OBEDECE EXACTAMENTE esa asignación de dibujos.\n"
+        )
 
     prompt = (
         f"Eres el Director de Arte Historiador de 'Las Correlativas Murcianas'.\n"
         f"{GUIA_COFRADIAS_MURCIA}\n\n"
-        f"Cofradía/Tema del documento: {cofradia} ({periodico}, {fecha_doc}).\n"
+        f"Cofradía/Tema del documento: {tema_eff} ({periodico}, {fecha_doc}).\n"
         f"Locución verificada: {texto_locucion}\n"
-        f"Hechos reales del documento:\n{resumen}\n\n"
+        f"Hechos reales del documento:\n{resumen}\n"
+        f"{bloque_corr}\n"
         f"REGLAS ESTRICTAS DE RIGOR Y VARIEDAD:\n"
-        f"1) Cíñete EXCLUSIVAMENTE a la cofradía de arriba, su iglesia sede real, sus pasos y sus escultores exactos según la guía y el documento.\n"
-        f"2) PROHIBIDO mezclar otra cofradía o escultor ajeno (ej.: si es Caridad, la Oración en el Huerto es de Arturo Serra en Santa Catalina, NUNCA de Salzillo/Moraos; si es Amparo, su sede es San Nicolás y el Gran Poder es de Nicolás de Bussy, NUNCA Iglesia del Carmen ni Moraos).\n"
-        f"3) Las 3 escenas DEBEN ser 3 sujetos visuales DISTINTOS (nunca repitas la misma iglesia ni el mismo paso): ej. 1=iglesia sede o prensa, 2=paso/talla concreta citada, 3=segundo elemento distinto citado.\n"
-        f"Devuelve JSON con EXACTAMENTE 3 objetos en 'dibujos', cada uno con:\n"
+        f"1) Cíñete EXCLUSIVAMENTE a la cofradía de arriba, su iglesia sede real, sus pasos y sus escultores exactos según la guía, el documento y las correcciones del editor.\n"
+        f"2) PROHIBIDO mezclar otra cofradía o escultor ajeno.\n"
+        f"3) Las 3 escenas DEBEN ser 3 sujetos visuales DISTINTOS (nunca repitas la misma iglesia ni el mismo paso), respetando cualquier cambio de dibujo indicado por el editor.\n"
+        f"Devuelve JSON con EXACTAMENTE 3 objetos en 'dibujos' (en orden: dibujo 1, dibujo 2, dibujo 3), cada uno con:\n"
         f"- 'titulo_breve': titular solemne en español (máx 5 palabras).\n"
         f"- 'tipo_sujeto': uno de ['iglesia', 'paso_cofradia', 'escultor_persona', 'prensa_ciudad'].\n"
-        f"- 'entidad_exacta': nombre propio EXACTO incluyendo cofradía o escultor (ej: 'Jesús del Gran Poder Nicolás de Bussy Amparo Murcia', 'Iglesia de San Nicolás de Bari Murcia', 'Diario La Verdad Murcia').\n"
-        f"- 'query_foto': consulta CORTA (3-4 palabras clave) ideal para buscar en Google/Bing Imágenes (ej: 'Jesús del Gran Poder Murcia', 'Iglesia San Nicolás Murcia').\n"
+        f"- 'entidad_exacta': nombre propio EXACTO incluyendo cofradía/paso/nazarenos o escultor (ej: 'Jesús del Gran Poder Nicolás de Bussy Amparo Murcia', 'Nazarenos Cofradía de la Caridad Murcia', 'Iglesia de San Nicolás de Bari Murcia').\n"
+        f"- 'query_foto': consulta CORTA (3-5 palabras clave) ideal para buscar en Google/Bing Imágenes (ej: 'Nazarenos Caridad Murcia', 'Cristo de la Caridad Murcia').\n"
         f"- 'prompt_en': prompt de respaldo en INGLÉS (55 palabras) para grabado sobre papiro #EDE1C8 tinta sepia y granate de esa escena exacta, sin texto.\n"
         f"DEVUELVE SOLO JSON VÁLIDO: {{\"dibujos\": [...]}}"
     )
@@ -2907,17 +2990,17 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
                 "prompt_en": "Vintage Spanish copperplate ink engraving with sepia and maroon wash isolated on aged cream papyrus #EDE1C8, antique printing press and newspaper pages, no text"
             },
             {
-                "titulo_breve": f"{cofradia[:28]}",
+                "titulo_breve": f"{tema_eff[:28]}",
                 "tipo_sujeto": "paso_cofradia",
-                "entidad_exacta": f"{cofradia} Murcia",
-                "query_foto": f"{cofradia} Murcia",
-                "prompt_en": f"Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8, faithful scene of {cofradia} in Murcia, no text"
+                "entidad_exacta": f"{tema_eff} Murcia",
+                "query_foto": f"{tema_eff} Murcia",
+                "prompt_en": f"Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8, faithful scene of {tema_eff} in Murcia, no text"
             },
             {
                 "titulo_breve": f"Murcia {fecha_doc}",
-                "tipo_sujeto": "prensa_ciudad",
-                "entidad_exacta": f"Semana Santa de {cofradia} Murcia",
-                "query_foto": f"procesión {cofradia} Murcia",
+                "tipo_sujeto": "paso_cofradia",
+                "entidad_exacta": f"Nazarenos {tema_eff} Murcia",
+                "query_foto": f"nazarenos {tema_eff} Murcia",
                 "prompt_en": "Spanish copperplate ink engraving with sepia and deep maroon #6E2625 wash on aged cream papyrus #EDE1C8, historic Murcia street procession at dusk, no text"
             },
         ],
@@ -2991,6 +3074,9 @@ def construir_reel_cronica_huerta(
     marcha_start: int,
     out_mp4: str,
     folder_id: str = "",
+    foco: str = "",
+    correcciones: str = "",
+    datos_verificados: str = "",
 ):
     dur_total = min(88.0, max(dur_audio + 4.5, 38.0))
     fps = 30
@@ -3001,8 +3087,11 @@ def construir_reel_cronica_huerta(
     print(f"   -> Época histórica detectada: {epoca['nombre']}")
 
     torre_pil = descargar_torre_catedral_murcia()
-    sb = generar_storyboard_huerta(cofradia, periodico, fecha_doc, texto_locucion, laminas_texto)
-    ctx_doc = f"{cofradia} {periodico} {fecha_doc} {texto_locucion} " + " ".join(
+    sb = generar_storyboard_huerta(
+        cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
+        foco=foco, correcciones=correcciones, datos_verificados=datos_verificados
+    )
+    ctx_doc = f"{foco or cofradia} {periodico} {fecha_doc} {texto_locucion} {correcciones} " + " ".join(
         f"{l.get('titulo','')} {l.get('cuerpo','')}" for l in laminas_texto[:5]
     )
 
@@ -3037,7 +3126,7 @@ def construir_reel_cronica_huerta(
 
         if im_d is None and p_en:
             im_cand = generar_imagen_ia_gratis(p_en, 600, 600)
-            if im_cand is not None and not _es_duplicada_visual(im_cand, firmas_vistas) and verificar_rigor_visual_ia(im_cand, f"{ent_ex} ({tit_b}) - {cofradia}"):
+            if im_cand is not None and not _es_duplicada_visual(im_cand, firmas_vistas) and verificar_rigor_visual_ia(im_cand, f"{ent_ex} ({tit_b}) - {foco or cofradia}"):
                 firmas_vistas.append(_firma_visual_img(im_cand))
                 print(f"   -> Grabado histórico específico generado para '{ent_ex}'")
                 im_d = ev.convertir_a_grabado_pergamino(im_cand, (600, 600))
@@ -3124,7 +3213,7 @@ def construir_reel_cronica_huerta(
         blended = roi * (1.0 - papiro_mask) + papiro_contenido.astype(np.float32) * papiro_mask
         canvas_dst[y:y + h_p, x:x + w_p] = np.clip(blended, 0, 255).astype(np.uint8)
 
-    texto_maquina = (f"{cofradia} • {periodico} ({fecha_doc}) • " + texto_locucion).upper()
+    texto_maquina = (f"{foco or cofradia} • {periodico} ({fecha_doc}) • " + texto_locucion).upper()
     print(f"   -> Renderizando {total_frames} frames ({dur_total:.1f}s): {epoca['nombre']} (wan={'SI' if wan_frames else 'NO'})...")
     proc = subprocess.Popen(cmd_ff, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
@@ -3151,7 +3240,7 @@ def construir_reel_cronica_huerta(
                 pil_c = Image.fromarray(canvas)
                 dc = ImageDraw.Draw(pil_c)
                 dc.rectangle([(80, 745), (1000, 910)], fill="#EDE1C8", outline="#6E2625", width=4)
-                l1 = cofradia[:32].upper()
+                l1 = (foco or cofradia)[:32].upper()
                 l2 = f"{periodico} • {fecha_doc or 'ARCHIVO HISTÓRICO'}".strip(" •")
                 c1 = max(1, int(len(l1) * min(1.0, p_loc * 1.7)))
                 c2 = max(0, int(len(l2) * max(0.0, (p_loc - 0.35) * 1.8)))
@@ -3196,7 +3285,7 @@ def construir_reel_cronica_huerta(
                     cur = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
                     dp.text((430, 58), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
                     dp.line([(110, 88), (750, 88)], fill="#8C7369", width=2)
-                    dp.text((430, 764), f"{cofradia[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
+                    dp.text((430, 764), f"{(foco or cofradia)[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
                     _componer_papiro(canvas, np.array(pil_p), x=110, y=105)
 
             else:
@@ -3253,6 +3342,20 @@ def construir_reel_cronica_huerta(
             proc.stdin.close()
 
 
+def _parsear_instrucciones_extra(raw_extra: str) -> tuple[str, str]:
+    txt = (raw_extra or "").strip()
+    if not txt:
+        return "", ""
+    if txt.startswith("{"):
+        try:
+            obj = json.loads(txt)
+            if isinstance(obj, dict):
+                return str(obj.get("foco") or "").strip(), str(obj.get("correcciones") or "").strip()
+        except Exception:
+            pass
+    return "", txt
+
+
 def procesar_trabajo(fila: int, row: list):
     id_reel = row[0]
     modo = (row[1] or "CARRUSEL").strip().upper()
@@ -3266,8 +3369,13 @@ def procesar_trabajo(fila: int, row: list):
     orig_id = row[9] if len(row) > 9 else ""
     logo_id = row[10] if len(row) > 10 else ""
     escudo_id = row[11] if len(row) > 11 else ""
+    extra_raw = row[16] if len(row) > 16 else ""
 
-    print(f"\n-> Procesando {id_reel} | Modo: {modo} | Cofradía: {cofradia}")
+    foco_extra, correcciones = _parsear_instrucciones_extra(extra_raw)
+    cofradia_eff = foco_extra or cofradia
+    datos_verificados = _verificar_datos_correccion_ia(cofradia_eff, correcciones)
+
+    print(f"\n-> Procesando {id_reel} | Modo: {modo} | Cofradía: {cofradia_eff}" + (f" | Correcciones: {correcciones[:80]}" if correcciones else ""))
     actualizar_fila_reel(fila, "PROCESANDO")
 
     laminas_texto = json.loads(guion_json or "[]")
@@ -3287,7 +3395,7 @@ def procesar_trabajo(fila: int, row: list):
             im_last = bytes_a_imagen_pil(b_last)
 
             tit_primera = laminas_texto[0].get("titulo", "") if (laminas_texto and isinstance(laminas_texto[0], dict)) else ""
-            texto_voz_first = _titulo_natural_para_tts(tit_primera, cofradia)
+            texto_voz_first = _titulo_natural_para_tts(tit_primera, cofradia_eff)
             texto_voz_last = "¿Quieres ver el documento histórico original completo? Comenta la palabra ARCHIVO y te lo enviamos por mensaje privado."
 
             voz_first_mp3 = os.path.join(tmp_dir, "mixto_voz_1.mp3")
@@ -3319,8 +3427,9 @@ def procesar_trabajo(fila: int, row: list):
             tope_pal = 74
 
         texto_locucion = generar_guion_locucion(
-            cofradia, periodico, fecha_doc, laminas_texto, caption,
-            palabras_objetivo=obj_pal, max_palabras_tope=tope_pal
+            cofradia_eff, periodico, fecha_doc, laminas_texto, caption,
+            palabras_objetivo=obj_pal, max_palabras_tope=tope_pal,
+            foco=foco_extra, correcciones=correcciones, datos_verificados=datos_verificados,
         )
         print(f"   -> Guion locución ({len(texto_locucion.split())} palabras): {texto_locucion[:110]}...")
 
@@ -3349,7 +3458,7 @@ def procesar_trabajo(fila: int, row: list):
             print("   -> Renderizando Periódico Antiguo Vivo (Ken Burns + voz + marcha de fondo)...")
             construir_reel_periodico(
                 tmp_dir, orig_img, logo_img, escudo_img,
-                cofradia, periodico, fecha_doc, path_mp3, path_srt, dur_audio,
+                cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio,
                 audio_m, start_m, out_mp4
             )
         elif modo == "CRONICA_HUERTA":
@@ -3363,8 +3472,9 @@ def procesar_trabajo(fila: int, row: list):
             print("   -> Renderizando Crónica en Papiro + Estudio Wan 2.2 / 21pt + Documento Fiel...")
             construir_reel_cronica_huerta(
                 tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
-                cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
-                path_mp3, path_ass, dur_audio, audio_m, start_m, out_mp4, folder_id=folder_id
+                cofradia_eff, periodico, fecha_doc, texto_locucion, laminas_texto,
+                path_mp3, path_ass, dur_audio, audio_m, start_m, out_mp4, folder_id=folder_id,
+                foco=foco_extra, correcciones=correcciones, datos_verificados=datos_verificados,
             )
         else:
             lamina_imgs = []
@@ -3377,7 +3487,7 @@ def procesar_trabajo(fila: int, row: list):
             print(f"   -> Renderizando Carrusel Animado Dinámico ({len(lamina_imgs)} láminas + voz + marcha)...")
             construir_reel_carrusel(
                 tmp_dir, lamina_imgs, logo_img, escudo_img,
-                cofradia, periodico, fecha_doc, path_mp3, path_srt, dur_audio,
+                cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio,
                 audio_m, start_m, out_mp4
             )
 
@@ -3464,7 +3574,7 @@ def main():
         return
 
     res = sheets_svc.spreadsheets().values().get(
-        spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!A2:P"
+        spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!A2:Q"
     ).execute()
     filas = res.get("values", [])
 
