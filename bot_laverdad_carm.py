@@ -4,7 +4,6 @@ import io
 import sys
 import json
 import time
-import html as html_lib
 import base64
 import unicodedata
 import requests
@@ -18,6 +17,19 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from google import genai
 from google.genai import types
+
+try:
+    from ddgs import DDGS
+except Exception:
+    try:
+        from duckduckgo_search import DDGS
+    except Exception:
+        DDGS = None
+
+try:
+    import trafilatura
+except Exception:
+    trafilatura = None
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
@@ -48,11 +60,9 @@ PESTANA_CURSORES = "Cursor_Anos_Bots"
 ANIO_INICIO_HISTORICO = 1903
 MAX_DESCARGAS_LV = 2
 MAX_DESCARGAS_CARM = 2
-MAX_DESCARGAS_OPINION = 2
 MAX_DESCARGAS_TOTAL = 3
 MAX_CONSULTAS_IA_TURNO = 8
-MAX_SEGUNDOS_TURNO = 195
-MAX_PAGINAS_SALTO_LV = 5
+MAX_SEGUNDOS_TURNO = 200
 
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
@@ -70,7 +80,6 @@ ACENTOS_HISTORICOS = {
     "procesion": "procesión", "cofradia": "cofradía", "inundacion": "inundación",
     "tradicion": "tradición", "anton": "antón", "andres": "andrés",
     "agustin": "agustín", "tranvia": "tranvía", "flagelacion": "flagelación",
-    "coronacion": "coronación",
 }
 
 TESAURO_MURCIANO = {
@@ -84,6 +93,7 @@ TESAURO_MURCIANO = {
     "caida": ["la caída salzillo", "paso de la caída"],
     "oracion en el huerto": ["oración en el huerto", "oración del huerto salzillo"],
     "coronacion": ["coronación de espinas", "coronación en el huerto"],
+    "flagelacion": ["sagrada flagelación", "flagelación amparo"],
     "coloraos": ["archicofradía de la sangre", "los coloraos", "cristo de la sangre"],
     "los colorados": ["archicofradía de la sangre", "los coloraos"],
     "salzillos": ["cofradía de jesús", "los salzillos", "nuestro padre jesús"],
@@ -130,23 +140,20 @@ CONTEXTO_NAZARENO = {
     "hermandad", "procesion", "procesión", "procesiones", "paso", "pasos",
     "estante", "estantes", "cabo de varas", "mayordomo", "trono",
     "salzillo", "bussi", "roque lopez", "roque lópez", "gonzalez moreno",
-    "hernandez navarro", "hernández navarro", "sanchez lozano", "sánchez lozano",
     "cristo", "virgen", "dolorosa", "soledad", "viernes santo",
     "jueves santo", "miercoles santo", "miércoles santo", "martes santo",
-    "lunes santo", "domingo de ramos", "viernes de dolores", "sabado de pasion",
-    "sábado de pasión", "resucitado", "santo entierro", "sepulcro",
-    "penitente", "túnica", "tunica", "capirote", "capuz",
+    "lunes santo", "domingo de ramos", "resucitado", "santo entierro",
+    "sepulcro", "penitente", "túnica", "tunica", "capirote", "capuz",
     "auroros", "coloraos", "sangre", "perdon", "perdón", "caridad",
     "esperanza", "misericordia", "servitas", "despojado", "caída", "caida",
     "azotes", "yacente", "caramelos", "oración", "huerto", "cena", "verónica",
-    "flagelación", "flagelacion", "amparo",
 }
 
 RAICES_RELIGIOSAS_OCR = (
     "cofrad", "cristo", "virgen", "seman", "proces", "nazaren", "salzillo",
     "igles", "parroq", "capill", "templo", "culto", "noven", "paso", "trono",
     "amparo", "caridad", "sangre", "perdon", "esperanz", "rescat", "misericord",
-    "sepulcr", "servit", "yacent", "resucit", "doloros", "hermand", "santo", "flagel",
+    "sepulcr", "servit", "yacent", "resucit", "doloros", "hermand", "santo",
 )
 
 FALSOS_POSITIVOS_PISTA = {
@@ -162,22 +169,20 @@ Actúa como archivero experto e historiador de la Semana Santa y tradiciones de 
 
 Término buscado: "{termino}"
 Pista del catálogo del archivo (si aparece): "{pista_archivo}"
-{bloque_acotacion}
+{bloque_filtro_asunto}
 
 REGLAS ESTRICTAS DE CERO INVENCIÓN Y FILTRADO (MUY IMPORTANTE):
 1. PROHIBIDO USAR TU MEMORIA EXTERNA O CONOCIMIENTO PREVIO: Resume EXCLUSIVAMENTE los hechos, nombres, imagineros y detalles que aparezcan LITERALMENTE impresos y legibles dentro del archivo adjunto. Nunca completes ni añadas datos que no estén escritos en este documento.
 2. Si el archivo adjunto es SOLO una portada/sumario con apenas un titular breve o llamada a página interior sin el artículo desarrollado en la propia página, O si no trata sobre Semana Santa / historia cofrade / tradiciones de Murcia, responde OBLIGATORIAMENTE:
    "es_relevante": false
    y explica en "motivo_descarte" qué contiene realmente el documento.
-3. Si se ha especificado un ASUNTO Y COFRADÍA CONCRETOS en la acotación de arriba:
-   - Si el documento pertenece a OTRA cofradía distinta, a un hecho histórico ajeno (ej. guerra, elecciones, otro paso de otro siglo antes de la creación del paso buscado) o NO aporta información real sobre ese asunto dentro de esa cofradía, pon OBLIGATORIAMENTE "es_relevante": false.
-4. Si SÍ contiene un artículo o información legible y desarrollada sobre el tema, pon "es_relevante": true, extrae la cabecera real (ej. 'La Verdad', 'La Opinión de Murcia' o 'Archivo General Región de Murcia') y la fecha exacta DD/MM/AAAA (si el documento no tiene fecha impresa visible, usa la pista del catálogo).
+3. Si SÍ contiene un artículo o información legible y desarrollada sobre lo buscado, pon "es_relevante": true, extrae la cabecera/fondo real (ej. 'La Verdad', 'La Opinión de Murcia' o 'Archivo General Región de Murcia') y la fecha exacta DD/MM/AAAA (si el documento no tiene fecha impresa visible, usa la pista del catálogo).
 
 Devuelve ESTRICTAMENTE este JSON:
 {
   "es_relevante": true,
   "motivo_descarte": "",
-  "periodico": "Nombre del periódico o fondo",
+  "periodico": "La Verdad o La Opinión de Murcia o Archivo General Región de Murcia",
   "fecha_publicacion": "DD/MM/AAAA",
   "analisis": [
     {
@@ -201,7 +206,7 @@ sheets_svc = build("sheets", "v4", credentials=creds)
 def get_ai_client():
     global indice_clave
     k = GEMINI_KEYS[indice_clave] if GEMINI_KEYS else ""
-    return genai.Client(api_key=k, http_options=types.HttpOptions(timeout=18_000))
+    return genai.Client(api_key=k, http_options=types.HttpOptions(timeout=22_000))
 
 
 ai_client = get_ai_client()
@@ -297,6 +302,166 @@ def es_falso_positivo_obvio(pista: str) -> bool:
     return any(fp in p for fp in FALSOS_POSITIVOS_PISTA) and not tiene_contexto_nazareno(p)
 
 
+# --- AGENTE INVESTIGADOR PREVIO (ACOTA FECHA REAL DEL PASO/ASUNTO - 3 AÑOS) ---
+def investigar_contexto_asunto_previo(cofradia: str, asunto: str) -> dict:
+    info_def = {
+        "anio_inicio": ANIO_INICIO_HISTORICO,
+        "escultor": "",
+        "terminos": [],
+        "resumen_contexto": "",
+    }
+    if not asunto:
+        return info_def
+
+    snippets_web = ""
+    if DDGS is not None:
+        try:
+            ddgs = DDGS(timeout=10)
+            res = list(ddgs.text(f"{asunto} {cofradia} Murcia escultor año", region="es-es", max_results=5))
+            snippets_web = "\n".join(f"- {r.get('title', '')}: {r.get('body', '')}" for r in res)[:1800]
+        except Exception:
+            pass
+
+    prompt = (
+        f"Eres un historiador experto de la Semana Santa de Murcia capital.\n"
+        f"Cofradía solicitada: '{cofradia}'\n"
+        f"Paso o asunto específico solicitado: '{asunto}'\n"
+        + (f"Pistas web:\n{snippets_web}\n\n" if snippets_web else "\n")
+        + "Investiga con precisión:\n"
+        "1) ¿En qué año se encargó, presentó o estrenó por primera vez ese paso/asunto en ESA cofradía concreta?\n"
+        "2) ¿Qué escultor o autor lo realizó?\n"
+        "3) ¿Hubo antes algún otro paso antiguo con ese mismo nombre en ESA cofradía?\n"
+        "4) Calcula 'anio_inicio_recomendado' = (el año más antiguo entre proyecto/primera salida o paso anterior en esa cofradía) MENOS 3 años.\n"
+        "   Ejemplo: si se estrenó en 1994 y no hubo otro antes, anio_inicio_recomendado = 1991.\n"
+        "5) Dame 3 consultas cortas (3-4 palabras) exactas para buscar en hemerotecas murcianas.\n"
+        "Devuelve SOLO JSON válido:\n"
+        "{\"anio_estreno\": 1994, \"anio_paso_anterior\": 0, \"anio_inicio_recomendado\": 1991, "
+        "\"escultor\": \"Nombre\", \"terminos_busqueda\": [\"...\", \"...\"], \"resumen_contexto\": \"...\"}"
+    )
+
+    data = None
+    for k in GEMINI_KEYS:
+        for mod in MODELOS_GEMINI:
+            try:
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=18_000))
+                resp = client.models.generate_content(
+                    model=mod,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        tools=[types.Tool(google_search=types.GoogleSearch())],
+                        temperature=0.0,
+                    ),
+                )
+                data = _extraer_json_texto(resp.text)
+                if data and data.get("anio_inicio_recomendado"):
+                    break
+            except Exception:
+                pass
+        if data and data.get("anio_inicio_recomendado"):
+            break
+
+    if not data and GROQ_API_KEY:
+        try:
+            r = cffi_requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+                json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.0, "max_tokens": 500, "response_format": {"type": "json_object"}},
+                timeout=15,
+            )
+            if r.status_code == 200:
+                data = _extraer_json_texto(r.json()["choices"][0]["message"].get("content") or "")
+        except Exception:
+            pass
+
+    if data:
+        try:
+            anio_rec = int(data.get("anio_inicio_recomendado") or 0)
+            anio_est = int(data.get("anio_estreno") or 0)
+            anio_ant = int(data.get("anio_paso_anterior") or 0)
+            candidatos_y = [y for y in (anio_est, anio_ant) if 1850 <= y <= datetime.now().year]
+            if candidatos_y and not (1850 <= anio_rec <= datetime.now().year):
+                anio_rec = min(candidatos_y) - 3
+            if 1850 <= anio_rec <= datetime.now().year:
+                info_def["anio_inicio"] = max(ANIO_INICIO_HISTORICO, anio_rec)
+            info_def["escultor"] = str(data.get("escultor") or "").strip()
+            info_def["resumen_contexto"] = str(data.get("resumen_contexto") or "").strip()
+            terms = data.get("terminos_busqueda") or []
+            if isinstance(terms, list):
+                info_def["terminos"] = [str(t).strip() for t in terms if str(t).strip()][:4]
+            print(
+                f"   [INVESTIGADOR PREVIO] Estreno={anio_est or '?'} | Anterior={anio_ant or 0} | "
+                f"Inicio acotado={info_def['anio_inicio']} | Escultor={info_def['escultor'] or '?'}"
+            )
+            if info_def["resumen_contexto"]:
+                print(f"   [CONTEXTO] {info_def['resumen_contexto'][:180]}")
+        except Exception:
+            pass
+    return info_def
+
+
+def _extraer_consultas_asunto(asunto: str, cofradia_clave: str, inv_info: dict = None) -> tuple[list, str]:
+    palabras_orig = [p for p in re.findall(r"[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]+", asunto) if len(p) >= 3]
+    palabras_clave = [p for p in palabras_orig if _limpiar_str(p) not in STOP_WORDS_ASUNTO]
+    if not palabras_clave:
+        palabras_clave = [p for p in palabras_orig if _limpiar_str(p) not in STOP_WORDS]
+
+    slug = "_".join(_limpiar_str(p) for p in palabras_clave[:3])[:32] or "asunto"
+    tag_cof = "" if cofradia_clave == "otros" else cofradia_clave
+
+    consultas = []
+    if inv_info and inv_info.get("terminos"):
+        consultas.extend(inv_info["terminos"])
+    if inv_info and inv_info.get("escultor") and palabras_clave:
+        ap_esc = inv_info["escultor"].split()[-1]
+        consultas.append(f"{' '.join(palabras_clave[:2])} {ap_esc}")
+
+    if palabras_clave:
+        if tag_cof:
+            consultas.append(" ".join(palabras_clave[:3] + [tag_cof]))
+        consultas.append(" ".join(palabras_clave[:3] + ["Murcia"]))
+        if len(palabras_clave) >= 2 and tag_cof:
+            consultas.append(" ".join(palabras_clave[:2] + [tag_cof]))
+    if len(asunto.split()) <= 5:
+        consultas.append(f"{asunto} Murcia")
+
+    unicas = []
+    for c in consultas:
+        c_s = c.strip()
+        if c_s and _limpiar_str(c_s) not in [_limpiar_str(x) for x in unicas]:
+            unicas.append(c_s)
+    return unicas[:5], slug
+
+
+def construir_tareas_cofradia_objetivo(cola_base, objetivo: str, asunto: str = "", inv_info: dict = None):
+    clave = _clave_cofradia(objetivo)
+    consultas = []
+    if asunto:
+        c_asunto, _ = _extraer_consultas_asunto(asunto, clave, inv_info)
+        consultas.extend(c_asunto)
+    else:
+        for q_cof in TERMINOS_POR_COFRADIA.get(clave, [objetivo]):
+            if _limpiar_str(q_cof) not in [_limpiar_str(x) for x in consultas]:
+                consultas.append(q_cof)
+        if objetivo.strip() and _limpiar_str(objetivo) not in [_limpiar_str(x) for x in consultas]:
+            consultas.append(objetivo.strip())
+
+    coinciden = []
+    vistas = set()
+    if not asunto:
+        for item in cola_base:
+            t_low = _limpiar_str(item["termino"])
+            if clave in t_low:
+                coinciden.append(item)
+                vistas.add(t_low)
+
+    for q in consultas:
+        q_low = _limpiar_str(q)
+        if q_low not in vistas:
+            coinciden.append({"fila": None, "termino": q, "pagina": 1, "fecha": ""})
+            vistas.add(q_low)
+    return coinciden
+
+
 def generar_variantes_termino(termino: str):
     t_orig = termino.strip()
     t_norm = normalizar_acentos_consulta(t_orig)
@@ -313,182 +478,6 @@ def generar_variantes_termino(termino: str):
                 if s.lower() not in [v.lower() for v in variantes]:
                     variantes.append(s)
     return variantes[:4]
-
-
-# --- AGENTE INVESTIGADOR PREVIO: ACOTACIÓN CRONOLÓGICA REAL CON GOOGLE SEARCH ---
-def investigar_acotacion_asunto_ia(cofradia: str, asunto: str) -> dict:
-    """Antes de buscar en hemerotecas, averigua con Google Search año de creación/presentación, escultor, si hubo paso previo en esa cofradía y año desde el que buscar (creación - 3)."""
-    res_defecto = {
-        "anio_creacion_paso": 0,
-        "anio_fundacion_cofradia": 0,
-        "hubo_paso_anterior": False,
-        "anio_inicio_busqueda": ANIO_INICIO_HISTORICO,
-        "escultor": "",
-        "resumen_acotacion": "",
-        "consultas_busqueda": [],
-    }
-    if not cofradia or not asunto:
-        return res_defecto
-
-    prompt = (
-        f"Eres un historiador experto de la Semana Santa de Murcia capital.\n"
-        f"Cofradía solicitada: '{cofradia}'\n"
-        f"Paso o asunto solicitado dentro de esa cofradía: '{asunto}'\n\n"
-        f"Investiga con rigor histórico (sin confundir con pasos homónimos de otras cofradías de Murcia):\n"
-        f"1) ¿En qué año se creó, presentó o salió por primera vez '{asunto}' DENTRO DE LA COFRADÍA '{cofradia}'?\n"
-        f"2) ¿Quién fue el escultor o autor (y tallista del trono si consta)?\n"
-        f"3) ¿En qué año se fundó la cofradía '{cofradia}'? ¿Hubo algún paso anterior con ese nombre en ESA misma cofradía?\n"
-        f"4) Calcula 'anio_inicio_busqueda': debe ser 2 o 3 años ANTES de la creación/presentación del paso (ej: si se presentó en 1994 -> 1991; nunca anterior a la fundación de la cofradía salvo si la cofradía se fundó entonces).\n"
-        f"5) Dame 4 consultas cortas de búsqueda de hemeroteca (2-4 palabras con tildes) específicas para ese paso y esa cofradía (incluyendo una con el apellido del escultor).\n\n"
-        f"Devuelve SOLO este JSON:\n"
-        f"{{\"anio_creacion_paso\": 1994, \"anio_fundacion_cofradia\": 1985, \"hubo_paso_anterior\": false, "
-        f"\"anio_inicio_busqueda\": 1991, \"escultor\": \"José Antonio Hernández Navarro\", "
-        f"\"resumen_acotacion\": \"Paso realizado en 1994 por José Hernández Navarro para la Cofradía del Amparo (fundada en 1985).\", "
-        f"\"consultas_busqueda\": [\"Sagrada Flagelación Amparo\", \"Flagelación Hernández Navarro Murcia\", \"Sagrada Flagelación San Nicolás\", \"Flagelación Cofradía Amparo\"]}}"
-    )
-
-    data = None
-    for k in GEMINI_KEYS[:2]:
-        try:
-            cl = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000))
-            for mod in ("gemini-3.5-flash-lite", "gemini-3.8-flash"):
-                try:
-                    resp = cl.models.generate_content(
-                        model=mod,
-                        contents=prompt,
-                        config=types.GenerateContentConfig(
-                            tools=[types.Tool(google_search=types.GoogleSearch())],
-                            temperature=0.0,
-                        ),
-                    )
-                    parsed = _extraer_json_texto(resp.text or "")
-                    if parsed and (parsed.get("anio_inicio_busqueda") or parsed.get("anio_creacion_paso")):
-                        data = parsed
-                        break
-                except Exception as e_m:
-                    print(f"   [Investigador previo {mod}] {str(e_m)[:120]}")
-            if data:
-                break
-        except Exception:
-            pass
-
-    if not data and GROQ_API_KEY:
-        try:
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.0, "max_tokens": 500, "response_format": {"type": "json_object"}},
-                timeout=16,
-            )
-            if r.status_code == 200:
-                data = _extraer_json_texto(r.json()["choices"][0]["message"].get("content") or "")
-        except Exception:
-            pass
-
-    if not data:
-        return res_defecto
-
-    anio_hoy = datetime.now().year
-    try:
-        anio_crea = int(data.get("anio_creacion_paso") or 0)
-    except Exception:
-        anio_crea = 0
-    try:
-        anio_fund = int(data.get("anio_fundacion_cofradia") or 0)
-    except Exception:
-        anio_fund = 0
-    try:
-        anio_ini = int(data.get("anio_inicio_busqueda") or 0)
-    except Exception:
-        anio_ini = 0
-
-    if not anio_ini and 1800 <= anio_crea <= anio_hoy:
-        anio_ini = anio_crea - 3
-    if anio_fund and 1800 <= anio_fund <= anio_hoy and anio_ini and anio_ini < anio_fund - 1 and not data.get("hubo_paso_anterior"):
-        anio_ini = max(anio_ini, anio_fund - 1)
-    if anio_ini < 1850 or anio_ini > anio_hoy:
-        anio_ini = ANIO_INICIO_HISTORICO
-
-    consultas = [str(x).strip() for x in (data.get("consultas_busqueda") or []) if str(x).strip()]
-    out = {
-        "anio_creacion_paso": anio_crea,
-        "anio_fundacion_cofradia": anio_fund,
-        "hubo_paso_anterior": bool(data.get("hubo_paso_anterior", False)),
-        "anio_inicio_busqueda": anio_ini,
-        "escultor": str(data.get("escultor") or "").strip(),
-        "resumen_acotacion": str(data.get("resumen_acotacion") or "").strip(),
-        "consultas_busqueda": consultas[:4],
-    }
-    print(
-        f"   [ACOTACIÓN HISTÓRICA IA] Paso '{asunto}' en '{cofradia}': "
-        f"creación={out['anio_creacion_paso'] or '?'} | fundación={out['anio_fundacion_cofradia'] or '?'} | "
-        f"escultor='{out['escultor']}' | buscar desde={out['anio_inicio_busqueda']}"
-    )
-    if out["resumen_acotacion"]:
-        print(f"   -> {out['resumen_acotacion']}")
-    return out
-
-
-def _extraer_consultas_asunto(asunto: str, cofradia_clave: str, acotacion: dict = None) -> tuple[list, str]:
-    palabras_orig = [p for p in re.findall(r"[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]+", asunto) if len(p) >= 3]
-    palabras_clave = [p for p in palabras_orig if _limpiar_str(p) not in STOP_WORDS_ASUNTO]
-    if not palabras_clave:
-        palabras_clave = [p for p in palabras_orig if _limpiar_str(p) not in STOP_WORDS]
-
-    slug = "_".join(_limpiar_str(p) for p in palabras_clave[:3])[:32] or "asunto"
-    tag_cof = "" if cofradia_clave == "otros" else cofradia_clave
-    consultas = []
-
-    if acotacion and acotacion.get("consultas_busqueda"):
-        for q_ia in acotacion["consultas_busqueda"]:
-            consultas.append(normalizar_acentos_consulta(q_ia))
-
-    if palabras_clave:
-        if tag_cof:
-            consultas.append(normalizar_acentos_consulta(" ".join(palabras_clave[:3] + [tag_cof])))
-        consultas.append(normalizar_acentos_consulta(" ".join(palabras_clave[:3] + ["Murcia"])))
-        if len(palabras_clave) >= 2 and tag_cof:
-            consultas.append(normalizar_acentos_consulta(" ".join(palabras_clave[:2] + [tag_cof])))
-    if len(asunto.split()) <= 5:
-        consultas.append(normalizar_acentos_consulta(f"{asunto} Murcia"))
-
-    unicas = []
-    for c in consultas:
-        c_s = c.strip()
-        if c_s and _limpiar_str(c_s) not in [_limpiar_str(x) for x in unicas]:
-            unicas.append(c_s)
-    return unicas[:5], slug
-
-
-def construir_tareas_cofradia_objetivo(cola_base, objetivo: str, asunto: str = "", acotacion: dict = None):
-    clave = _clave_cofradia(objetivo)
-    consultas = []
-    if asunto:
-        c_asunto, _ = _extraer_consultas_asunto(asunto, clave, acotacion=acotacion)
-        consultas.extend(c_asunto)
-    else:
-        for q_cof in TERMINOS_POR_COFRADIA.get(clave, [objetivo]):
-            if _limpiar_str(q_cof) not in [_limpiar_str(x) for x in consultas]:
-                consultas.append(q_cof)
-        if objetivo.strip() and _limpiar_str(objetivo) not in [_limpiar_str(x) for x in consultas]:
-            consultas.append(objetivo.strip())
-
-    coinciden = []
-    vistas = set()
-
-    if not asunto:
-        for item in cola_base:
-            t_low = _limpiar_str(item["termino"])
-            if clave in t_low:
-                coinciden.append(item)
-                vistas.add(t_low)
-
-    for q in consultas:
-        q_low = _limpiar_str(q)
-        if q_low not in vistas:
-            coinciden.append({"fila": None, "termino": q, "pagina": 1, "fecha": ""})
-            vistas.add(q_low)
-    return coinciden
 
 
 # --- 3. MEMORIA PERSISTENTE (SHEETS): EXISTENTES, VISTOS Y CURSOR CRONOLÓGICO ---
@@ -822,19 +811,23 @@ def _llamar_respaldo_vision(prompt, contenido_bytes, mime_type):
     return None
 
 
-def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo="", inicio=0.0, acotacion=None):
-    bloque_acot = ""
+def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo="", inicio=0.0, inv_info=None):
+    bloque_filtro = ""
     if ASUNTO_OBJETIVO:
-        bloque_acot = (
-            f"ASUNTO ESPECÍFICO EXIGIDO: '{ASUNTO_OBJETIVO}' dentro de la cofradía '{COFRADIA_OBJETIVO}'.\n"
-            + (f"Contexto histórico acotado: {acotacion.get('resumen_acotacion', '')}\n" if acotacion and acotacion.get("resumen_acotacion") else "")
-            + (f"Año mínimo válido aproximado: {acotacion.get('anio_inicio_busqueda', '')}" if acotacion and acotacion.get("anio_inicio_busqueda") else "")
+        ctx_extra = (inv_info or {}).get("resumen_contexto", "")
+        anio_min = (inv_info or {}).get("anio_inicio", 0)
+        bloque_filtro = (
+            f"\nFILTRO ESTRICTO OBLIGATORIO DE ASUNTO:\n"
+            f"- El editor busca EXCLUSIVAMENTE documentación sobre '{ASUNTO_OBJETIVO}' dentro de '{COFRADIA_OBJETIVO}'."
+            + (f"\n- Contexto histórico real: {ctx_extra}" if ctx_extra else "")
+            + (f"\n- Si el documento es anterior a {anio_min} y NO habla claramente de un proyecto/paso anterior de ese nombre en '{COFRADIA_OBJETIVO}', o si habla de OTRA cofradía distinta, pon OBLIGATORIAMENTE \"es_relevante\": false." if anio_min else "")
         )
+
     prompt = (
         PROMPT_ANALISTA_MURCIANO
         .replace("{termino}", termino)
         .replace("{pista_archivo}", pista_archivo or "Sin metadatos previos")
-        .replace("{bloque_acotacion}", bloque_acot)
+        .replace("{bloque_filtro_asunto}", bloque_filtro)
     )
     if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
         datos = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
@@ -903,7 +896,7 @@ def _formatear_queries_lv(q: str) -> list[str]:
     return out
 
 
-def buscar_en_la_verdad(s, termino: str, pagina: int, anio_filtro: int = 0, lv_form: dict = None, memoria_vistos: set = None, anio_min_acotado: int = 0):
+def buscar_en_la_verdad(s, termino: str, pagina: int, anio_filtro: int = 0, lv_form: dict = None, memoria_vistos: set = None):
     candidatos = []
     vistos = set()
     mem = memoria_vistos or set()
@@ -917,60 +910,51 @@ def buscar_en_la_verdad(s, termino: str, pagina: int, anio_filtro: int = 0, lv_f
     for con_edicion in (True, False):
         if len(candidatos) >= 6:
             break
-        for q_try in queries_a_probar[:4]:
+        for q_try in queries_a_probar[:5]:
             if len(candidatos) >= 12:
                 break
-            for pag_lv in range(pagina, pagina + (MAX_PAGINAS_SALTO_LV if anio_min_acotado > 1903 else 1)):
-                url_busq = f"https://hemeroteca.laverdad.es/buscador?query={quote(q_try)}&page={pag_lv}"
-                if con_edicion:
-                    url_busq += "&edition=MUR"
-                if lv_form:
-                    if lv_form.get("sort_key") and lv_form.get("sort_asc_val"):
-                        url_busq += f"&{quote(lv_form['sort_key'])}={quote(lv_form['sort_asc_val'])}"
-                    if anio_filtro and lv_form.get("anio_key"):
-                        url_busq += f"&{quote(lv_form['anio_key'])}={anio_filtro}"
-                    elif anio_filtro and lv_form.get("desde_key") and lv_form.get("hasta_key"):
-                        d1 = f"{anio_filtro}-01-01" if lv_form.get("formato_fecha") == "ymd" else f"01/01/{anio_filtro}"
-                        d2 = f"{anio_filtro}-12-31" if lv_form.get("formato_fecha") == "ymd" else f"31/12/{anio_filtro}"
-                        url_busq += f"&{quote(lv_form['desde_key'])}={quote(d1)}&{quote(lv_form['hasta_key'])}={quote(d2)}"
-                try:
-                    r = s.get(url_busq, timeout=15)
-                    print(f"   [La Verdad] q='{q_try}' pág={pag_lv}" + (f" año={anio_filtro}" if anio_filtro else "") + ("" if con_edicion else " [todas ed.]") + f" -> HTTP {r.status_code}")
-                    if r.status_code != 200:
-                        break
-                    soup = BeautifulSoup(r.text, "html.parser")
-                    hallados_en_pag = 0
-                    for a in soup.find_all("a", href=True):
-                        h = a["href"].strip()
-                        m = re.match(r"^/?(\d{2})/(\d{2})/(\d{4})/(\d+)/[a-f0-9]+\.html(?:\?subedition=[A-Z]+)?", h)
-                        if not m or h in vistos:
-                            continue
-                        vistos.add(h)
-                        hallados_en_pag += 1
-                        dd, mm, yyyy, pag_num = m.groups()
-                        anio_int = int(yyyy)
-                        if anio_min_acotado and anio_int < anio_min_acotado:
-                            continue
-                        fecha_pista = f"{dd}/{mm}/{yyyy}"
-                        clave_doc = f"LV:{fecha_pista}:p{pag_num}:{h.split('?')[0].split('/')[-1]}"
-                        if clave_doc in mem:
-                            continue
-                        contenedor = a.find_parent(["article", "div", "li"]) or a
-                        pista_txt = re.sub(r"\s+", " ", contenedor.get_text(" ", strip=True))[:260]
-                        candidatos.append({
-                            "clave_doc": clave_doc,
-                            "origen": "LV",
-                            "fuente": "La Verdad",
-                            "pagina": pag_num,
-                            "url_pagina": "https://hemeroteca.laverdad.es" + ("" if h.startswith("/") else "/") + h,
-                            "fecha_pista": fecha_pista,
-                            "pista": f"La Verdad Murcia {fecha_pista} Pág {pag_num} | {pista_txt}",
-                        })
-                    if hallados_en_pag == 0 or len(candidatos) >= 6:
-                        break
-                except Exception as e:
-                    print(f"   [La Verdad ERROR] {type(e).__name__}: {e}")
-                    break
+            url_busq = f"https://hemeroteca.laverdad.es/buscador?query={quote(q_try)}&page={pagina}"
+            if con_edicion:
+                url_busq += "&edition=MUR"
+            if lv_form:
+                if lv_form.get("sort_key") and lv_form.get("sort_asc_val"):
+                    url_busq += f"&{quote(lv_form['sort_key'])}={quote(lv_form['sort_asc_val'])}"
+                if anio_filtro and lv_form.get("anio_key"):
+                    url_busq += f"&{quote(lv_form['anio_key'])}={anio_filtro}"
+                elif anio_filtro and lv_form.get("desde_key") and lv_form.get("hasta_key"):
+                    d1 = f"{anio_filtro}-01-01" if lv_form.get("formato_fecha") == "ymd" else f"01/01/{anio_filtro}"
+                    d2 = f"{anio_filtro}-12-31" if lv_form.get("formato_fecha") == "ymd" else f"31/12/{anio_filtro}"
+                    url_busq += f"&{quote(lv_form['desde_key'])}={quote(d1)}&{quote(lv_form['hasta_key'])}={quote(d2)}"
+            try:
+                r = s.get(url_busq, timeout=15)
+                print(f"   [La Verdad] q='{q_try}' pág={pagina}" + (f" año={anio_filtro}" if anio_filtro else "") + ("" if con_edicion else " [todas ed.]") + f" -> HTTP {r.status_code}")
+                if r.status_code != 200:
+                    continue
+                soup = BeautifulSoup(r.text, "html.parser")
+                for a in soup.find_all("a", href=True):
+                    h = a["href"].strip()
+                    m = re.match(r"^/?(\d{2})/(\d{2})/(\d{4})/(\d+)/[a-f0-9]+\.html(?:\?subedition=[A-Z]+)?", h)
+                    if not m or h in vistos:
+                        continue
+                    vistos.add(h)
+                    dd, mm, yyyy, pag_num = m.groups()
+                    fecha_pista = f"{dd}/{mm}/{yyyy}"
+                    clave_doc = f"LV:{fecha_pista}:p{pag_num}:{h.split('?')[0].split('/')[-1]}"
+                    if clave_doc in mem:
+                        continue
+                    contenedor = a.find_parent(["article", "div", "li"]) or a
+                    pista_txt = re.sub(r"\s+", " ", contenedor.get_text(" ", strip=True))[:260]
+                    candidatos.append({
+                        "clave_doc": clave_doc,
+                        "origen": "LV",
+                        "fuente": "La Verdad",
+                        "pagina": pag_num,
+                        "url_pagina": "https://hemeroteca.laverdad.es" + ("" if h.startswith("/") else "/") + h,
+                        "fecha_pista": fecha_pista,
+                        "pista": f"La Verdad Murcia {fecha_pista} Pág {pag_num} | {pista_txt}",
+                    })
+            except Exception as e:
+                print(f"   [La Verdad ERROR] {type(e).__name__}: {e}")
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
 
@@ -990,8 +974,7 @@ def _elegir_url_por_pagina(urls: list[str], pag_num: str) -> list[str]:
         rf"(?:^|[/_-]){p_int:02d}(?:[._-]|$)",
         rf"(?:^|[/_-]){p_int}(?:[._-]|$)",
     ]
-    coinciden = []
-    otros = []
+    coinciden, otros = [], []
     for u in urls_limpias:
         base = u.split("?")[0].lower()
         if any(re.search(pat, base) for pat in patrones_exactos):
@@ -1062,37 +1045,46 @@ def descargar_la_verdad(s, doc: dict):
     return None, None, None
 
 
-# --- NUEVO: BUSCADOR DE LA OPINIÓN DE MURCIA + LA VERDAD DIGITAL (1988-HOY) ---
-def _resolver_url_real(s, uri: str) -> str:
-    if not uri:
-        return ""
-    if "vertexaisearch.cloud.google.com" in uri:
-        try:
-            r = s.get(uri, timeout=10, allow_redirects=True)
-            return str(getattr(r, "url", "") or uri)
-        except Exception:
-            return ""
-    return uri
-
-
-def buscar_en_la_opinion_y_digital(s, termino: str, cofradia: str, asunto: str, anio_min: int, memoria_vistos: set):
+def buscar_en_la_opinion_murcia(termino: str, anio_min: int = 1988, memoria_vistos: set = None):
+    """Busca artículos reales en laopiniondemurcia.es usando Google Search Grounding + DDGS."""
+    if anio_min and anio_min < 1988:
+        pass
     candidatos = []
     urls_vistas = set()
     mem = memoria_vistos or set()
-    foco_q = f"{asunto} {cofradia}".strip() if asunto else termino
+    q_base = f"site:laopiniondemurcia.es {termino}"
 
-    # 1) Google Search Grounding (indexa laopiniondemurcia.es y laverdad.es al completo)
+    def _add_url(url: str, titulo: str):
+        u = (url or "").split("?")[0].strip()
+        if not u or "laopiniondemurcia.es" not in u or u in urls_vistas:
+            return
+        if not u.endswith(".html") and "/20" not in u and "/19" not in u:
+            return
+        urls_vistas.add(u)
+        slug_id = u.rstrip("/").split("/")[-1][:40]
+        clave_doc = f"LOM:{slug_id}"
+        if clave_doc in mem:
+            return
+        m_f = re.search(r"/(\d{4})/(\d{2})/(\d{2})/", u)
+        fecha_pista = f"{m_f.group(3)}/{m_f.group(2)}/{m_f.group(1)}" if m_f else ""
+        if anio_min and m_f and int(m_f.group(1)) < anio_min:
+            return
+        candidatos.append({
+            "clave_doc": clave_doc,
+            "origen": "LOM",
+            "fuente": "La Opinión de Murcia",
+            "pagina": "2",
+            "url_pagina": u,
+            "fecha_pista": fecha_pista,
+            "pista": f"La Opinión de Murcia {fecha_pista} | {titulo}",
+        })
+
     for k in GEMINI_KEYS[:1]:
         try:
-            cl = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=18_000))
-            prompt_busq = (
-                f"Busca artículos periodísticos reales en laopiniondemurcia.es y laverdad.es sobre: "
-                f"'{foco_q}' Murcia (Semana Santa), publicados desde {max(1988, anio_min)} hasta hoy. "
-                f"Prioriza noticias antiguas cercanas a {max(1988, anio_min)}-{max(1998, anio_min + 6)} y crónicas completas."
-            )
-            resp = cl.models.generate_content(
+            client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=15_000))
+            resp = client.models.generate_content(
                 model="gemini-3.5-flash-lite",
-                contents=prompt_busq,
+                contents=f"Busca noticias y artículos en el periódico La Opinión de Murcia sobre: {termino}",
                 config=types.GenerateContentConfig(
                     tools=[types.Tool(google_search=types.GoogleSearch())],
                     temperature=0.0,
@@ -1103,197 +1095,90 @@ def buscar_en_la_opinion_y_digital(s, termino: str, cofradia: str, asunto: str, 
                 gm = getattr(cands[0], "grounding_metadata", None)
                 for ch in (getattr(gm, "grounding_chunks", None) or []):
                     w_obj = getattr(ch, "web", None)
-                    raw_uri = getattr(w_obj, "uri", "") if w_obj else ""
+                    uri = getattr(w_obj, "uri", "") if w_obj else ""
                     tit = getattr(w_obj, "title", "") if w_obj else ""
-                    url_real = _resolver_url_real(s, raw_uri)
-                    if not url_real or url_real in urls_vistas:
-                        continue
-                    low_u = url_real.lower()
-                    if not any(dom in low_u for dom in ("laopiniondemurcia.es", "laverdad.es", "regmurcia.com")):
-                        continue
-                    if "/tags/" in low_u or "/videos/" in low_u or "/fotos/" in low_u:
-                        continue
-                    urls_vistas.add(url_real)
-                    fuente = "La Opinión de Murcia" if "laopiniondemurcia.es" in low_u else ("La Verdad" if "laverdad.es" in low_u else "Región de Murcia Digital")
-                    slug_id = re.sub(r"[^a-zA-Z0-9_-]", "", urlparse(url_real).path)[-45:]
-                    clave_doc = f"WEB:{fuente[:3].upper()}:{slug_id}"
-                    if clave_doc in mem:
-                        continue
-                    m_f_url = re.search(r"/(20\d{2}|19\d{2})/(\d{2})/(\d{2})/", url_real)
-                    fecha_pista = f"{m_f_url.group(3)}/{m_f_url.group(2)}/{m_f_url.group(1)}" if m_f_url else ""
-                    if fecha_pista and anio_min and int(m_f_url.group(1)) < anio_min:
-                        continue
-                    candidatos.append({
-                        "clave_doc": clave_doc,
-                        "origen": "WEB_PRENSA",
-                        "fuente": fuente,
-                        "pagina": "2",
-                        "url_web": url_real,
-                        "fecha_pista": fecha_pista,
-                        "pista": f"{fuente} | {tit} | {url_real}",
-                    })
-        except Exception as e:
-            print(f"   [Prensa Digital Grounding aviso] {str(e)[:120]}")
+                    if "laopiniondemurcia.es" in uri:
+                        _add_url(uri, tit)
+        except Exception:
+            pass
 
-    # 2) Búsqueda directa en Bing Web sobre site:laopiniondemurcia.es
-    try:
-        q_bing = f'site:laopiniondemurcia.es {foco_q} Murcia'
-        rb = s.get(f"https://www.bing.com/search?q={quote(q_bing)}&count=12", timeout=12)
-        if rb.status_code == 200:
-            soup_b = BeautifulSoup(rb.text, "html.parser")
-            for a in soup_b.select("li.b_algo h2 a"):
-                href = (a.get("href") or "").strip()
-                if "laopiniondemurcia.es/" not in href.lower() or "/tags/" in href.lower() or href in urls_vistas:
-                    continue
-                urls_vistas.add(href)
-                slug_id = re.sub(r"[^a-zA-Z0-9_-]", "", urlparse(href).path)[-45:]
-                clave_doc = f"WEB:LAO:{slug_id}"
-                if clave_doc in mem:
-                    continue
-                m_f_url = re.search(r"/(20\d{2}|19\d{2})/(\d{2})/(\d{2})/", href)
-                fecha_pista = f"{m_f_url.group(3)}/{m_f_url.group(2)}/{m_f_url.group(1)}" if m_f_url else ""
-                if fecha_pista and anio_min and int(m_f_url.group(1)) < anio_min:
-                    continue
-                candidatos.append({
-                    "clave_doc": clave_doc,
-                    "origen": "WEB_PRENSA",
-                    "fuente": "La Opinión de Murcia",
-                    "pagina": "2",
-                    "url_web": href,
-                    "fecha_pista": fecha_pista,
-                    "pista": f"La Opinión de Murcia | {a.get_text(' ', strip=True)} | {href}",
-                })
-    except Exception as e:
-        print(f"   [Bing La Opinión aviso] {e}")
+    if DDGS is not None:
+        try:
+            ddgs = DDGS(timeout=12)
+            for it in list(ddgs.text(q_base, region="es-es", max_results=8)):
+                _add_url(it.get("href") or it.get("url") or "", it.get("title") or "")
+        except Exception:
+            pass
 
-    print(f"   [Prensa Digital (La Opinión / La Verdad web)] Encontrados: {len(candidatos)}")
+    print(f"   [La Opinión de Murcia] '{termino}' -> {len(candidatos)} artículos candidatos")
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
 
 
-def _extraer_articulo_web_a_pdf(s, doc: dict, anio_min: int = 0):
-    url = doc.get("url_web", "")
-    if not url:
-        return None, None, None
+def _crear_pdf_articulo_periodico(cabecera: str, fecha_str: str, url: str, titular: str, texto: str) -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    rect_head = pymupdf.Rect(42, 38, 553, 88)
+    page.insert_textbox(rect_head, f"{cabecera.upper()}  •  {fecha_str or 'ARCHIVO DIGITAL'}\nFuente: {url}", fontsize=10, fontname="hebo", color=(0.42, 0.11, 0.10))
+    page.draw_line((42, 86), (553, 86), color=(0.42, 0.11, 0.10), width=1.2)
+    rect_tit = pymupdf.Rect(42, 96, 553, 175)
+    page.insert_textbox(rect_tit, titular, fontsize=15, fontname="hebo", color=(0.12, 0.12, 0.12))
+    rect_body = pymupdf.Rect(42, 182, 553, 800)
+    page.insert_textbox(rect_body, texto[:4800], fontsize=10.5, fontname="helv", color=(0.15, 0.15, 0.15))
+    return doc.tobytes()
+
+
+def descargar_la_opinion_murcia(s, doc: dict):
+    url = doc["url_pagina"]
     try:
         r = s.get(url, timeout=15)
-        if r.status_code != 200 or "text/html" not in (r.headers.get("content-type") or "").lower():
+        if r.status_code != 200 or len(r.text) < 500:
             return None, None, None
+        url_real = str(getattr(r, "url", url) or url)
         soup = BeautifulSoup(r.text, "html.parser")
+        tit = ""
+        h1 = soup.find("h1")
+        if h1:
+            tit = h1.get_text(" ", strip=True)
+        if not tit and soup.title:
+            tit = soup.title.get_text(" ", strip=True)
 
-        titulo = ""
-        subtitulo = ""
-        fecha_iso = ""
-        autor = ""
-        img_url = ""
-        cuerpo_parrafos = []
+        fecha_art = doc.get("fecha_pista") or ""
+        if not fecha_art:
+            m_f = re.search(r"/(\d{4})/(\d{2})/(\d{2})/", url_real)
+            if m_f:
+                fecha_art = f"{m_f.group(3)}/{m_f.group(2)}/{m_f.group(1)}"
+            else:
+                m_meta = re.search(r'"datePublished"\s*:\s*"(\d{4})-(\d{2})-(\d{2})', r.text)
+                if m_meta:
+                    fecha_art = f"{m_meta.group(3)}/{m_meta.group(2)}/{m_meta.group(1)}"
+        if fecha_art:
+            doc["fecha_pista"] = fecha_art
 
-        # Extraer JSON-LD NewsArticle (estándar Prensa Ibérica / Vocento)
-        for sc in soup.find_all("script", type="application/ld+json"):
+        cuerpo = ""
+        if trafilatura is not None:
             try:
-                jd = json.loads(sc.string or "{}")
-                items = jd if isinstance(jd, list) else ([jd] if isinstance(jd, dict) else [])
-                for obj in items:
-                    if not isinstance(obj, dict):
-                        continue
-                    tp = str(obj.get("@type") or "")
-                    if "Article" in tp or "NewsArticle" in tp:
-                        titulo = titulo or str(obj.get("headline") or "").strip()
-                        subtitulo = subtitulo or str(obj.get("description") or "").strip()
-                        fecha_iso = fecha_iso or str(obj.get("datePublished") or "").strip()
-                        aut = obj.get("author")
-                        if isinstance(aut, dict):
-                            autor = autor or str(aut.get("name") or "").strip()
-                        elif isinstance(aut, list) and aut and isinstance(aut[0], dict):
-                            autor = autor or str(aut[0].get("name") or "").strip()
-                        im_j = obj.get("image")
-                        if isinstance(im_j, dict):
-                            img_url = img_url or str(im_j.get("url") or "").strip()
-                        elif isinstance(im_j, list) and im_j:
-                            img_url = img_url or (str(im_j[0].get("url") or "") if isinstance(im_j[0], dict) else str(im_j[0]))
+                cuerpo = trafilatura.extract(r.text, include_comments=False, include_tables=False) or ""
             except Exception:
                 pass
+        if len(cuerpo) < 150:
+            art = soup.find("article") or soup
+            parrafos = [p.get_text(" ", strip=True) for p in art.find_all("p")]
+            cuerpo = "\n\n".join(p for p in parrafos if len(p) > 35 and "suscríbete" not in p.lower() and "cookie" not in p.lower())
 
-        if not titulo:
-            h1 = soup.find("h1")
-            titulo = h1.get_text(" ", strip=True) if h1 else (soup.title.get_text(" ", strip=True) if soup.title else "")
-        if not fecha_iso:
-            mt = soup.find("meta", property="article:published_time")
-            if mt and mt.get("content"):
-                fecha_iso = mt["content"].strip()
-        if not img_url:
-            og = soup.find("meta", property="og:image")
-            if og and og.get("content"):
-                img_url = og["content"].strip()
-
-        fecha_es = doc.get("fecha_pista", "")
-        m_iso = re.search(r"(\d{4})-(\d{2})-(\d{2})", fecha_iso)
-        if m_iso:
-            fecha_es = f"{m_iso.group(3)}/{m_iso.group(2)}/{m_iso.group(1)}"
-        anio_art = _anio_de_fecha(fecha_es)
-        if anio_min and anio_art and anio_art < anio_min:
-            print(f"   [FILTRO FECHA WEB] {fecha_es} < {anio_min}; omitido.")
-            return None, None, "DESCARTADO_FECHA"
-
-        art = soup.find("article") or soup
-        for p in art.find_all("p"):
-            txt_p = re.sub(r"\s+", " ", p.get_text(" ", strip=True))
-            if len(txt_p) < 35:
-                continue
-            low_p = txt_p.lower()
-            if any(ruido in low_p for ruido in ("suscripción", "club del suscriptor", "cookies", "política de privacidad", "síguenos", "márcanos como medio")):
-                continue
-            if txt_p not in cuerpo_parrafos:
-                cuerpo_parrafos.append(txt_p)
-
-        texto_completo = "\n\n".join(cuerpo_parrafos)
-        if len(texto_completo) < 220:
-            print(f"   [PRE-FILTRO WEB] Texto insuficiente o de pago ({len(texto_completo)} chars): {url[:80]}")
+        if len(cuerpo) < 180:
             return None, None, None
 
-        doc["fecha_pista"] = fecha_es
-        doc["pista"] = f"{doc['fuente']} {fecha_es} | {titulo} | {texto_completo[:200]}"
-
-        # Maquetar PDF limpio y legible del artículo real
-        pdf = pymupdf.open()
-        page = pdf.new_page(width=595, height=842)
-        cuerpo_html = "".join(f"<p>{html_lib.escape(p)}</p>" for p in cuerpo_parrafos[:14])
-        foto_html = ""
-        if img_url and img_url.startswith("http"):
-            try:
-                r_im = s.get(img_url, timeout=10)
-                if r_im.status_code == 200 and len(r_im.content) > 5000:
-                    im_pil = Image.open(io.BytesIO(r_im.content)).convert("RGB")
-                    im_pil.thumbnail((900, 520))
-                    b_im = io.BytesIO()
-                    im_pil.save(b_im, format="JPEG", quality=85)
-                    b64_im = base64.b64encode(b_im.getvalue()).decode("ascii")
-                    foto_html = f'<div style="text-align:center;margin:10px 0;"><img src="data:image/jpeg;base64,{b64_im}" style="max-width:460px;max-height:210px;"/></div>'
-            except Exception:
-                pass
-
-        html_doc = f"""
-        <div style="font-family:serif;color:#1a1a1a;">
-          <div style="border-bottom:2px solid #6A1B1A;padding-bottom:6px;margin-bottom:10px;font-size:11px;color:#555;">
-            <b>{html_lib.escape(doc['fuente'].upper())}</b> &bull; {html_lib.escape(fecha_es or 'Sin fecha')} {('&bull; ' + html_lib.escape(autor)) if autor else ''}
-          </div>
-          <h2 style="margin:0 0 6px 0;color:#6A1B1A;font-size:18px;line-height:1.25;">{html_lib.escape(titulo)}</h2>
-          {f'<div style="font-style:italic;color:#444;font-size:12px;margin-bottom:8px;">{html_lib.escape(subtitulo)}</div>' if subtitulo else ''}
-          {foto_html}
-          <div style="font-size:11px;line-height:1.45;text-align:justify;">{cuerpo_html}</div>
-          <div style="margin-top:12px;border-top:1px solid #ccc;padding-top:4px;font-size:8.5px;color:#666;">Fuente original: {html_lib.escape(url)}</div>
-        </div>
-        """
-        page.insert_htmlbox(pymupdf.Rect(42, 38, 553, 804), html_doc)
-        pdf_bytes = pdf.tobytes(garbage=3, deflate=True)
-        print(f"   -> PDF artículo web generado ({doc['fuente']} - {fecha_es}, {len(pdf_bytes)//1024} KB)")
+        doc["pista"] = f"La Opinión de Murcia {fecha_art} | {tit} | {cuerpo[:200]}"
+        pdf_bytes = _crear_pdf_articulo_periodico("La Opinión de Murcia", fecha_art, url_real, tit, cuerpo)
+        print(f"   -> PDF artículo La Opinión generado ({len(pdf_bytes) // 1024} KB): {tit[:60]}")
         return pdf_bytes, "pdf", "application/pdf"
     except Exception as e:
-        print(f"   [Descarga WEB ERROR] {type(e).__name__}: {e}")
+        print(f"   [Descarga La Opinión ERROR] {type(e).__name__}: {e}")
     return None, None, None
 
 
-def buscar_en_carm(s, termino: str, pagina: int, memoria_vistos: set = None, anio_min_acotado: int = 0):
+def buscar_en_carm(s, termino: str, pagina: int, anio_min: int = 0, memoria_vistos: set = None):
     candidatos = []
     vistos = set()
     mem = memoria_vistos or set()
@@ -1336,8 +1221,8 @@ def buscar_en_carm(s, termino: str, pagina: int, memoria_vistos: set = None, ani
                     if m_y:
                         fecha_pista = f"01/01/{m_y.group(1)}"
 
-                anio_carm = _anio_de_fecha(fecha_pista)
-                if anio_min_acotado and anio_carm and anio_carm < anio_min_acotado:
+                anio_c = _anio_de_fecha(fecha_pista)
+                if anio_min and anio_c and anio_c < anio_min:
                     continue
 
                 candidatos.append({
@@ -1357,7 +1242,7 @@ def buscar_en_carm(s, termino: str, pagina: int, memoria_vistos: set = None, ani
     return candidatos
 
 
-def buscar_en_regmurcia_extra(s, termino: str, pagina: int, memoria_vistos: set = None, anio_min_acotado: int = 0):
+def buscar_en_regmurcia_extra(s, termino: str, pagina: int, anio_min: int = 0, memoria_vistos: set = None):
     candidatos = []
     vistos = set()
     mem = memoria_vistos or set()
@@ -1390,8 +1275,8 @@ def buscar_en_regmurcia_extra(s, termino: str, pagina: int, memoria_vistos: set 
                 pista = re.sub(r"\s+", " ", pista).strip()[:280]
                 m_f = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
                 fecha_pista = _normalizar_fecha_str(m_f.group(1)) if m_f else ""
-                anio_rm = _anio_de_fecha(fecha_pista or pista)
-                if anio_min_acotado and anio_rm and anio_rm < anio_min_acotado:
+                anio_c = _anio_de_fecha(fecha_pista or pista)
+                if anio_min and anio_c and anio_c < anio_min:
                     continue
                 u_img = f"{base_reg}/high.raw?id={did}" if "page.vm" in parsed.path else f"{base_reg}/high.raw?id={did}&page={pag}"
                 candidatos.append({
@@ -1446,24 +1331,22 @@ def main():
 
     modo_demanda = bool(COFRADIA_OBJETIVO)
     cof_key = _clave_cofradia(COFRADIA_OBJETIVO) if modo_demanda else ""
-    acotacion = investigar_acotacion_asunto_ia(COFRADIA_OBJETIVO, ASUNTO_OBJETIVO) if (modo_demanda and ASUNTO_OBJETIVO) else None
-    anio_min_acotado = acotacion["anio_inicio_busqueda"] if acotacion else 0
+    inv_info = investigar_contexto_asunto_previo(COFRADIA_OBJETIVO, ASUNTO_OBJETIVO) if (modo_demanda and ASUNTO_OBJETIVO) else {"anio_inicio": ANIO_INICIO_HISTORICO, "escultor": "", "terminos": [], "resumen_contexto": ""}
+    anio_inicio_acotado = inv_info["anio_inicio"] if (modo_demanda and ASUNTO_OBJETIVO) else ANIO_INICIO_HISTORICO
 
-    _, slug_asunto = _extraer_consultas_asunto(ASUNTO_OBJETIVO, cof_key, acotacion=acotacion) if ASUNTO_OBJETIVO else ([], "")
+    _, slug_asunto = _extraer_consultas_asunto(ASUNTO_OBJETIVO, cof_key, inv_info) if ASUNTO_OBJETIVO else ([], "")
     cursor_key = f"LV_CARM|{cof_key}|{slug_asunto}" if slug_asunto else f"LV_CARM|{cof_key}"
-    anio_defecto_cursor = max(ANIO_INICIO_HISTORICO, anio_min_acotado) if anio_min_acotado else ANIO_INICIO_HISTORICO
-    cursor_info = leer_cursor_anio(cursor_key, anio_defecto_cursor) if modo_demanda else None
-    if modo_demanda and cursor_info and anio_min_acotado and cursor_info["anio"] < anio_min_acotado:
-        cursor_info["anio"] = anio_min_acotado
+    cursor_info = leer_cursor_anio(cursor_key, anio_inicio_acotado) if modo_demanda else None
+    if modo_demanda and ASUNTO_OBJETIVO and cursor_info["anio"] < anio_inicio_acotado:
+        cursor_info["anio"] = anio_inicio_acotado
         cursor_info["pagina"] = 1
 
     if modo_demanda:
-        cola = construir_tareas_cofradia_objetivo(cola, COFRADIA_OBJETIVO, ASUNTO_OBJETIVO, acotacion=acotacion)
+        cola = construir_tareas_cofradia_objetivo(cola, COFRADIA_OBJETIVO, ASUNTO_OBJETIVO, inv_info)
         print(
             f"[MODO BAJO DEMANDA CRONOLÓGICO] '{COFRADIA_OBJETIVO}'"
             + (f" | Asunto: '{ASUNTO_OBJETIVO}'" if ASUNTO_OBJETIVO else "")
-            + (f" | Acotado desde: {anio_min_acotado}" if anio_min_acotado else "")
-            + f" | Cursor: año {cursor_info['anio']}, pág {cursor_info['pagina']}"
+            + f" | Cursor: año {cursor_info['anio']} (mínimo acotado: {anio_inicio_acotado}), pág {cursor_info['pagina']}"
         )
 
     if not cola:
@@ -1481,15 +1364,12 @@ def main():
     guardados_total = 0
     guardados_lv = 0
     guardados_carm = 0
-    guardados_opinion = 0
     consultas_ia = 0
     saltados_memoria = 0
     anio_actual_global = cursor_info["anio"] if cursor_info else 0
     pagina_actual_global = cursor_info["pagina"] if cursor_info else 1
     ultima_fecha_procesada = cursor_info["ultima_fecha"] if cursor_info else ""
     anio_actual_hoy = datetime.now().year
-
-    cands_opinion_ya_buscados = False
 
     for tarea in cola:
         if guardados_total >= MAX_DESCARGAS_TOTAL or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
@@ -1505,43 +1385,25 @@ def main():
         if guardados_lv < MAX_DESCARGAS_LV:
             if modo_demanda and tiene_filtro_lv:
                 while anio_actual_global <= anio_actual_hoy and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-                    cands_lv = buscar_en_la_verdad(
-                        s, termino, pagina, anio_filtro=anio_actual_global, lv_form=lv_form,
-                        memoria_vistos=memoria_vistos, anio_min_acotado=anio_min_acotado,
-                    )
+                    cands_lv = buscar_en_la_verdad(s, termino, pagina, anio_filtro=anio_actual_global, lv_form=lv_form, memoria_vistos=memoria_vistos)
                     if cands_lv:
                         break
                     anio_actual_global += 1
                     pagina = 1
             else:
-                cands_lv = buscar_en_la_verdad(
-                    s, termino, pagina, lv_form=lv_form,
-                    memoria_vistos=memoria_vistos, anio_min_acotado=anio_min_acotado,
-                )
+                cands_lv = buscar_en_la_verdad(s, termino, pagina, lv_form=lv_form, memoria_vistos=memoria_vistos)
 
-        cands_opinion = []
-        if modo_demanda and not cands_opinion_ya_buscados and guardados_opinion < MAX_DESCARGAS_OPINION and (anio_actual_global >= 1985 or anio_min_acotado >= 1985 or ASUNTO_OBJETIVO):
-            cands_opinion = buscar_en_la_opinion_y_digital(
-                s, termino, COFRADIA_OBJETIVO, ASUNTO_OBJETIVO,
-                anio_min=max(anio_min_acotado, anio_actual_global), memoria_vistos=memoria_vistos
-            )
-            cands_opinion_ya_buscados = True
+        cands_lom = buscar_en_la_opinion_murcia(termino, anio_min=anio_inicio_acotado if modo_demanda else 1988, memoria_vistos=memoria_vistos) if (pagina == 1) else []
+        cands_carm = buscar_en_carm(s, termino, pagina, anio_min=anio_inicio_acotado if (modo_demanda and ASUNTO_OBJETIVO) else 0, memoria_vistos=memoria_vistos) if guardados_carm < MAX_DESCARGAS_CARM else []
+        cands_reg = buscar_en_regmurcia_extra(s, termino, pagina, anio_min=anio_inicio_acotado if (modo_demanda and ASUNTO_OBJETIVO) else 0, memoria_vistos=memoria_vistos) if (len(cands_lv) + len(cands_lom) + len(cands_carm) < 4) else []
 
-        cands_carm = []
-        if guardados_carm < MAX_DESCARGAS_CARM and (not anio_min_acotado or anio_min_acotado <= 1985):
-            cands_carm = buscar_en_carm(s, termino, pagina, memoria_vistos=memoria_vistos, anio_min_acotado=anio_min_acotado)
-
-        cands_reg = []
-        if (len(cands_lv) + len(cands_carm) + len(cands_opinion) < 3) and (not anio_min_acotado or anio_min_acotado <= 1985):
-            cands_reg = buscar_en_regmurcia_extra(s, termino, pagina, memoria_vistos=memoria_vistos, anio_min_acotado=anio_min_acotado)
-
-        combinados = sorted(cands_lv + cands_opinion + cands_carm + cands_reg, key=_clave_orden_doc)
+        combinados = sorted(cands_lv + cands_lom + cands_carm + cands_reg, key=_clave_orden_doc)
 
         if not combinados:
-            print(f"-> Sin resultados nuevos >= {anio_min_acotado or ANIO_INICIO_HISTORICO} para '{termino}' pág {pagina}.")
+            print(f"-> Sin resultados nuevos acotados para '{termino}' pág {pagina}.")
             if modo_demanda:
                 if tiene_filtro_lv and anio_actual_global > anio_actual_hoy:
-                    anio_actual_global = max(ANIO_INICIO_HISTORICO, anio_min_acotado)
+                    anio_actual_global = anio_inicio_acotado
                 pagina_actual_global = 1
                 guardar_cursor_anio(cursor_key, cursor_info, anio_actual_global, pagina_actual_global, ultima_fecha_procesada, "SIN_RESULTADOS_SIGUIENTE")
             else:
@@ -1555,8 +1417,6 @@ def main():
                 continue
             if doc["origen"] == "CARM" and guardados_carm >= MAX_DESCARGAS_CARM:
                 continue
-            if doc["origen"] == "WEB_PRENSA" and guardados_opinion >= MAX_DESCARGAS_OPINION:
-                continue
 
             clave_doc = doc.get("clave_doc", "")
             fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
@@ -1565,8 +1425,7 @@ def main():
             if clave_doc and clave_doc in memoria_vistos:
                 saltados_memoria += 1
                 continue
-            if anio_min_acotado and anio_doc and anio_doc < anio_min_acotado:
-                saltados_memoria += 1
+            if modo_demanda and ASUNTO_OBJETIVO and anio_doc and anio_doc < anio_inicio_acotado:
                 continue
             if modo_demanda and not ASUNTO_OBJETIVO and fecha_pista and (fecha_pista, cof_key) in fechas_cofradia:
                 saltados_memoria += 1
@@ -1576,8 +1435,6 @@ def main():
                 continue
             if not modo_demanda and fecha_pista and (fecha_pista, _limpiar_str(doc["fuente"])) in fechas_fuente:
                 saltados_memoria += 1
-                continue
-            if modo_demanda and tiene_filtro_lv and doc["origen"] == "LV" and anio_doc and anio_doc < anio_actual_global:
                 continue
 
             pista = doc.get("pista", "")
@@ -1590,29 +1447,29 @@ def main():
 
             if doc["origen"] == "LV":
                 contenido, ext, mime = descargar_la_verdad(s, doc)
-            elif doc["origen"] == "WEB_PRENSA":
-                contenido, ext, mime = _extraer_articulo_web_a_pdf(s, doc, anio_min=anio_min_acotado)
-                pista = doc.get("pista", "")
-                fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
+            elif doc["origen"] == "LOM":
+                contenido, ext, mime = descargar_la_opinion_murcia(s, doc)
+                pista = doc.get("pista", pista)
+                fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", "")) or fecha_pista
             else:
                 contenido, ext, mime = descargar_carm(s, doc)
 
-            if mime in ("DESCARTADO_OCR", "DESCARTADO_FECHA"):
+            if mime == "DESCARTADO_OCR":
                 if clave_doc:
                     memoria_vistos.add(clave_doc)
-                    registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_pista, mime)
+                    registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_pista, "DESCARTADO_OCR")
                 continue
             if not contenido:
                 continue
 
-            datos_ia = analizar_con_comite_ia(contenido, mime, termino, pista, inicio=inicio, acotacion=acotacion)
+            datos_ia = analizar_con_comite_ia(contenido, mime, termino, pista, inicio=inicio, inv_info=inv_info)
             consultas_ia += 1
             if not datos_ia:
                 print("   [AVISO] Comité IA no pudo analizar este archivo.")
                 continue
 
             if not _es_relevante(datos_ia):
-                print(f"   [DESCARTADO POR IA] {datos_ia.get('motivo_descarte', 'no corresponde al asunto')}")
+                print(f"   [DESCARTADO POR IA] {datos_ia.get('motivo_descarte', 'no cofrade / fuera de asunto')}")
                 if clave_doc:
                     memoria_vistos.add(clave_doc)
                     registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_pista, "DESCARTADO_IA")
@@ -1620,13 +1477,14 @@ def main():
 
             fecha_doc = datos_ia.get("fecha_publicacion") or doc.get("fecha_pista") or "01/01/1900"
             fecha_norm = _normalizar_fecha_str(fecha_doc) or fecha_pista
-            anio_final = _anio_de_fecha(fecha_norm)
-            if anio_min_acotado and anio_final and anio_final < anio_min_acotado:
-                print(f"   [DESCARTADO POR FECHA ACOTADA] {fecha_norm} < {anio_min_acotado}")
-                if clave_doc:
-                    memoria_vistos.add(clave_doc)
-                    registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_norm, "DESCARTADO_FECHA")
-                continue
+            if modo_demanda and ASUNTO_OBJETIVO:
+                anio_real = _anio_de_fecha(fecha_norm)
+                if anio_real and anio_real < anio_inicio_acotado:
+                    print(f"   [DESCARTADO FECHA] {fecha_norm} anterior al inicio acotado ({anio_inicio_acotado}).")
+                    if clave_doc:
+                        memoria_vistos.add(clave_doc)
+                        registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_norm, "DESCARTADO_ANIO")
+                    continue
 
             periodico = datos_ia.get("periodico") or doc["fuente"]
             nombre_def = calcular_nombre(fecha_doc, ext, existentes, pista)
@@ -1677,8 +1535,6 @@ def main():
                 guardados_lv += 1
             elif doc["origen"] == "CARM":
                 guardados_carm += 1
-            elif doc["origen"] == "WEB_PRENSA":
-                guardados_opinion += 1
             print(f"   -> [GUARDADO {guardados_total}/{MAX_DESCARGAS_TOTAL}] {nombre_def}")
 
         if modo_demanda:
@@ -1691,7 +1547,7 @@ def main():
         else:
             actualizar_termino_lv_carm(fila, pagina + 1)
 
-    print(f"\n[FIN] Turno completado en {int(time.time() - inicio)}s | Guardados: {guardados_total} (LV: {guardados_lv}, Opinión/Web: {guardados_opinion}, CARM: {guardados_carm}) | Saltados: {saltados_memoria}")
+    print(f"\n[FIN] Turno completado en {int(time.time() - inicio)}s | Guardados: {guardados_total} (LV: {guardados_lv}, CARM: {guardados_carm}) | Saltados memoria/duplicados: {saltados_memoria}")
 
 
 if __name__ == "__main__":
