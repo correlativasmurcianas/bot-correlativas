@@ -2,6 +2,8 @@ import React from 'react';
 import {
   AbsoluteFill,
   Img,
+  Loop,
+  OffthreadVideo,
   Sequence,
   interpolate,
   spring,
@@ -28,23 +30,24 @@ export interface DocumentalTVProps {
   periodico: string;
   fechaDoc: string;
   anio: number;
-  epocaNombre: string;
   titular: string;
   logoSrc: string;
   escudoSrc: string;
   origSrc: string;
-  estudioSrc: string;
+  ambienteImgSrc: string;
+  ambienteVideoSrc: string;
+  ambienteFrames: number;
   torreSrc: string;
   escenas: EscenaTV[];
   subtitulos: SubtituloTV[];
 }
 
-const OrnamentoEsquina: React.FC<{ pos: 'tl' | 'tr' | 'bl' | 'br' }> = ({ pos }) => {
+const OrnamentoBarroco: React.FC<{ pos: 'tl' | 'tr' | 'bl' | 'br' }> = ({ pos }) => {
   const rot = pos === 'tl' ? 0 : pos === 'tr' ? 90 : pos === 'br' ? 180 : 270;
   const stylePos: React.CSSProperties = {
     position: 'absolute',
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     top: pos.startsWith('t') ? 10 : undefined,
     bottom: pos.startsWith('b') ? 10 : undefined,
     left: pos.endsWith('l') ? 10 : undefined,
@@ -54,95 +57,175 @@ const OrnamentoEsquina: React.FC<{ pos: 'tl' | 'tr' | 'bl' | 'br' }> = ({ pos })
   };
   return (
     <svg viewBox="0 0 64 64" style={stylePos}>
-      <path d="M4 36 L4 4 L36 4" fill="none" stroke="#6E2625" strokeWidth="3.5" />
-      <path d="M12 26 C12 14, 14 12, 26 12" fill="none" stroke="#D4AF37" strokeWidth="2.5" />
+      <path d="M4 38 L4 4 L38 4" fill="none" stroke="#6E2625" strokeWidth="3.5" />
+      <path d="M12 28 C12 14, 14 12, 28 12" fill="none" stroke="#D4AF37" strokeWidth="2.5" />
       <circle cx="12" cy="12" r="3.5" fill="#6E2625" />
     </svg>
   );
 };
 
-const FondoEstudioEpoca: React.FC<{ estudioSrc: string }> = ({ estudioSrc }) => {
+const AtmosferaInciensoYVelas: React.FC = () => {
   const frame = useCurrentFrame();
-  const { durationInFrames } = useVideoConfig();
-  const scale = interpolate(frame, [0, durationInFrames], [1.03, 1.11], { extrapolateRight: 'clamp' });
-  const panX = interpolate(frame, [0, durationInFrames], [-14, 14]);
-  const pulsoLuz = 0.96 + 0.04 * Math.sin(frame * 0.14);
+  const ySmoke1 = interpolate(frame % 240, [0, 240], [1650, 260]);
+  const xSmoke1 = 190 + Math.sin(frame * 0.05) * 42;
+  const ySmoke2 = interpolate((frame + 110) % 240, [0, 240], [1720, 320]);
+  const xSmoke2 = 860 + Math.cos(frame * 0.045) * 38;
+  const opCandle = 0.12 + 0.06 * Math.sin(frame * 0.25) + 0.03 * Math.cos(frame * 0.41);
 
   return (
-    <AbsoluteFill style={{ backgroundColor: '#1E1512' }}>
-      {estudioSrc ? (
-        <Img
-          src={staticFile(estudioSrc)}
-          style={{
-            width: '100%',
-            height: '100%',
-            objectFit: 'cover',
-            transform: `scale(${scale}) translateX(${panX}px)`,
-            filter: `brightness(${pulsoLuz}) saturate(0.95)`,
-          }}
-        />
-      ) : null}
-      <AbsoluteFill
+    <AbsoluteFill style={{ pointerEvents: 'none' }}>
+      {/* Resplandor cálido de cirios */}
+      <div
         style={{
-          background:
-            'linear-gradient(180deg, rgba(22,14,11,0.58) 0%, rgba(28,18,14,0.28) 38%, rgba(20,12,10,0.72) 100%)',
+          position: 'absolute',
+          inset: 0,
+          background: `radial-gradient(circle at 20% 82%, rgba(255,175,85,${opCandle}) 0%, transparent 48%), radial-gradient(circle at 82% 76%, rgba(255,165,75,${opCandle * 0.85}) 0%, transparent 45%)`,
+        }}
+      />
+      {/* Volutas suaves de incienso */}
+      <div
+        style={{
+          position: 'absolute',
+          left: xSmoke1,
+          top: ySmoke1,
+          width: 240,
+          height: 240,
+          borderRadius: '50%',
+          background: 'radial-gradient(circle, rgba(244,239,230,0.11) 0%, transparent 70%)',
+          filter: 'blur(18px)',
+        }}
+      />
+      <div
+        style={{
+          position: 'absolute',
+          left: xSmoke2,
+          top: ySmoke2,
+          width: 210,
+          height: 210,
+          borderRadius: '50%',
+          background: 'radial-gradient(circle, rgba(244,239,230,0.09) 0%, transparent 70%)',
+          filter: 'blur(16px)',
         }}
       />
     </AbsoluteFill>
   );
 };
 
-const MarcoMurciano: React.FC<{
+const FondoCasaHuertaMurciana: React.FC<{
+  ambienteImgSrc: string;
+  ambienteVideoSrc: string;
+  ambienteFrames: number;
+}> = ({ ambienteImgSrc, ambienteVideoSrc, ambienteFrames }) => {
+  const frame = useCurrentFrame();
+  const { durationInFrames } = useVideoConfig();
+  const scale = interpolate(frame, [0, durationInFrames], [1.02, 1.10], { extrapolateRight: 'clamp' });
+  const panX = interpolate(frame, [0, durationInFrames], [-12, 12]);
+  const pulso = 0.96 + 0.04 * Math.sin(frame * 0.16);
+  const loopDur = Math.max(60, ambienteFrames || 150);
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: '#1B120E' }}>
+      {ambienteVideoSrc ? (
+        <Loop durationInFrames={loopDur}>
+          <OffthreadVideo
+            src={staticFile(ambienteVideoSrc)}
+            muted
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              transform: `scale(${scale})`,
+              filter: `brightness(${pulso})`,
+            }}
+          />
+        </Loop>
+      ) : ambienteImgSrc ? (
+        <Img
+          src={staticFile(ambienteImgSrc)}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            transform: `scale(${scale}) translateX(${panX}px)`,
+            filter: `brightness(${pulso})`,
+          }}
+        />
+      ) : null}
+
+      <AtmosferaInciensoYVelas />
+      <AbsoluteFill
+        style={{
+          background:
+            'linear-gradient(180deg, rgba(18,11,9,0.52) 0%, rgba(22,14,11,0.18) 42%, rgba(16,10,8,0.72) 100%)',
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
+
+const MarcoSolemnidadMurciana: React.FC<{
   logoSrc: string;
   escudoSrc: string;
   cofradia: string;
-  epocaNombre: string;
-}> = ({ logoSrc, escudoSrc, cofradia, epocaNombre }) => {
+  periodico: string;
+  fechaDoc: string;
+}> = ({ logoSrc, escudoSrc, cofradia, periodico, fechaDoc }) => {
   return (
     <AbsoluteFill style={{ pointerEvents: 'none' }}>
       <div
         style={{
           position: 'absolute',
-          inset: 30,
-          border: '2px solid rgba(212, 175, 55, 0.7)',
+          inset: 28,
+          border: '2px solid rgba(212, 175, 55, 0.72)',
           boxShadow: 'inset 0 0 0 2px rgba(110, 38, 37, 0.85)',
         }}
       />
       <div
         style={{
           position: 'absolute',
-          top: 52,
-          left: 56,
-          right: 200,
-          backgroundColor: 'rgba(244, 239, 230, 0.93)',
+          top: 50,
+          left: 52,
+          right: 196,
+          backgroundColor: 'rgba(244, 239, 230, 0.94)',
           border: '2px solid #6E2625',
-          borderLeft: '8px solid #6E2625',
+          borderLeft: '9px solid #6E2625',
           borderRadius: '0 10px 10px 0',
           padding: '12px 18px',
-          boxShadow: '0 10px 26px rgba(0,0,0,0.45)',
+          boxShadow: '0 10px 26px rgba(0,0,0,0.48)',
         }}
       >
         <div
           style={{
             fontFamily: 'Georgia, "Times New Roman", serif',
-            fontSize: 17,
+            fontSize: 16,
             letterSpacing: 2,
             color: '#5A4A42',
             fontWeight: 700,
           }}
         >
-          LAS CORRELATIVAS MURCIANAS {epocaNombre ? `• ${epocaNombre.toUpperCase()}` : ''}
+          LAS CORRELATIVAS MURCIANAS • DOCUMENTAL HISTÓRICO
         </div>
         <div
           style={{
             fontFamily: 'Georgia, "Times New Roman", serif',
-            fontSize: 24,
+            fontSize: 25,
             color: '#6A1B1A',
             fontWeight: 700,
-            marginTop: 4,
+            marginTop: 3,
           }}
         >
           {cofradia}
+        </div>
+        <div
+          style={{
+            fontFamily: 'Georgia, "Times New Roman", serif',
+            fontSize: 17,
+            fontStyle: 'italic',
+            color: '#3B322E',
+            marginTop: 2,
+          }}
+        >
+          {periodico} {fechaDoc ? `(${fechaDoc})` : ''}
         </div>
       </div>
 
@@ -150,8 +233,8 @@ const MarcoMurciano: React.FC<{
         <div
           style={{
             position: 'absolute',
-            top: 52,
-            right: 54,
+            top: 50,
+            right: 52,
             width: 112,
             height: 112,
             display: 'flex',
@@ -172,8 +255,8 @@ const MarcoMurciano: React.FC<{
         <div
           style={{
             position: 'absolute',
-            bottom: 52,
-            left: 56,
+            bottom: 50,
+            left: 52,
             width: 88,
             height: 88,
             display: 'flex',
@@ -193,131 +276,120 @@ const MarcoMurciano: React.FC<{
   );
 };
 
-const IntroBarrocoTV: React.FC<{
+const PrologoCatedralMurcia: React.FC<{
   cofradia: string;
   periodico: string;
   fechaDoc: string;
   anio: number;
-  epocaNombre: string;
   titular: string;
   torreSrc: string;
   introFrames: number;
-}> = ({ periodico, fechaDoc, anio, epocaNombre, titular, torreSrc, introFrames }) => {
+}> = ({ periodico, fechaDoc, anio, titular, torreSrc, introFrames }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  const sCard = spring({ frame, fps, config: { damping: 16, stiffness: 110 } });
+  const sCard = spring({ frame, fps, config: { damping: 16, stiffness: 105 } });
   const op = interpolate(frame, [0, 14, Math.max(15, introFrames - 12), introFrames], [0, 1, 1, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
+  const zoomTorre = interpolate(frame, [0, introFrames], [1.04, 1.18], { extrapolateRight: 'clamp' });
 
-  const anioBase = anio > 1920 ? anio - 30 : 1860;
+  const anioBase = anio > 1925 ? anio - 30 : 1865;
+  const maxTickerFrame = Math.max(10, Math.min(56, introFrames - 14));
   const anioTicker = Math.round(
-    interpolate(frame, [6, Math.min(54, introFrames - 14)], [anioBase, anio || 1900], {
+    interpolate(frame, [6, maxTickerFrame], [anioBase, anio || 1900], {
       extrapolateLeft: 'clamp',
       extrapolateRight: 'clamp',
     })
   );
 
   return (
-    <AbsoluteFill style={{ opacity: op, justifyContent: 'center', alignItems: 'center', padding: '0 76px' }}>
+    <AbsoluteFill style={{ opacity: op, justifyContent: 'center', alignItems: 'center', padding: '0 72px' }}>
       <div
         style={{
           transform: `scale(${0.92 + 0.08 * sCard})`,
           position: 'relative',
           width: '100%',
-          backgroundColor: '#EDE1C8',
+          backgroundColor: 'rgba(237, 225, 200, 0.95)',
           border: '3px solid #6E2625',
-          borderRadius: 14,
-          padding: '44px 36px',
+          borderRadius: 16,
+          padding: '40px 36px',
           textAlign: 'center',
-          boxShadow: '0 28px 65px rgba(0,0,0,0.75)',
+          boxShadow: '0 28px 70px rgba(0,0,0,0.82)',
           overflow: 'hidden',
         }}
       >
         {torreSrc ? (
-          <Img
-            src={staticFile(torreSrc)}
-            style={{
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
-              objectFit: 'cover',
-              opacity: 0.16,
-              filter: 'sepia(0.85) contrast(1.1)',
-            }}
-          />
+          <div style={{ position: 'relative', width: 220, height: 220, margin: '0 auto 20px auto', borderRadius: '110px 110px 8px 8px', overflow: 'hidden', border: '3px solid #6E2625', boxShadow: '0 10px 25px rgba(0,0,0,0.35)' }}>
+            <Img
+              src={staticFile(torreSrc)}
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                transform: `scale(${zoomTorre})`,
+                filter: 'sepia(0.35) contrast(1.08)',
+              }}
+            />
+          </div>
         ) : null}
-        <OrnamentoEsquina pos="tl" />
-        <OrnamentoEsquina pos="tr" />
-        <OrnamentoEsquina pos="bl" />
-        <OrnamentoEsquina pos="br" />
 
-        <div style={{ position: 'relative' }}>
-          <div
-            style={{
-              fontFamily: 'Georgia, "Times New Roman", serif',
-              fontSize: 20,
-              fontWeight: 700,
-              color: '#5A4A42',
-              letterSpacing: 2.5,
-              textTransform: 'uppercase',
-              marginBottom: 10,
-            }}
-          >
-            MURCIA • {epocaNombre || 'CRÓNICA HISTÓRICA'}
-          </div>
-          <div
-            style={{
-              fontFamily: 'Georgia, "Times New Roman", serif',
-              fontSize: 96,
-              fontWeight: 700,
-              color: '#6A1B1A',
-              letterSpacing: 4,
-              lineHeight: 1,
-              marginBottom: 14,
-            }}
-          >
-            {anio > 1800 ? anioTicker : 'MURCIA'}
-          </div>
-          <div
-            style={{
-              fontFamily: 'Georgia, "Times New Roman", serif',
-              fontSize: 22,
-              fontStyle: 'italic',
-              color: '#3B322E',
-              marginBottom: 18,
-            }}
-          >
-            {periodico || 'Hemeroteca Murciana'} {fechaDoc ? `• ${fechaDoc}` : ''}
-          </div>
-          <div style={{ width: 92, height: 3, backgroundColor: '#6E2625', margin: '0 auto 20px auto' }} />
-          <div
-            style={{
-              fontFamily: 'Georgia, "Times New Roman", serif',
-              fontSize: 38,
-              fontWeight: 700,
-              color: '#2A2421',
-              lineHeight: 1.25,
-            }}
-          >
-            {titular}
-          </div>
+        <OrnamentoBarroco pos="tl" />
+        <OrnamentoBarroco pos="tr" />
+        <OrnamentoBarroco pos="bl" />
+        <OrnamentoBarroco pos="br" />
+
+        <div
+          style={{
+            fontFamily: 'Georgia, "Times New Roman", serif',
+            fontSize: 92,
+            fontWeight: 700,
+            color: '#6A1B1A',
+            letterSpacing: 4,
+            lineHeight: 1,
+            marginBottom: 10,
+          }}
+        >
+          {anio > 1800 ? anioTicker : 'MURCIA'}
+        </div>
+        <div
+          style={{
+            fontFamily: 'Georgia, "Times New Roman", serif',
+            fontSize: 22,
+            fontStyle: 'italic',
+            color: '#3B322E',
+            marginBottom: 16,
+          }}
+        >
+          {periodico || 'Hemeroteca de Murcia'} {fechaDoc ? `• ${fechaDoc}` : ''}
+        </div>
+        <div style={{ width: 92, height: 3, backgroundColor: '#6E2625', margin: '0 auto 18px auto' }} />
+        <div
+          style={{
+            fontFamily: 'Georgia, "Times New Roman", serif',
+            fontSize: 38,
+            fontWeight: 700,
+            color: '#2A2421',
+            lineHeight: 1.24,
+          }}
+        >
+          {titular}
         </div>
       </div>
     </AbsoluteFill>
   );
 };
 
-const EscenaBarrocaTV: React.FC<{
+const EscenaCinematograficaMurcia: React.FC<{
   escena: EscenaTV;
   idx: number;
+  totalEscenas: number;
   dur: number;
+  anio: number;
   periodico: string;
   fechaDoc: string;
-}> = ({ escena, idx, dur, periodico, fechaDoc }) => {
+}> = ({ escena, idx, totalEscenas, dur, anio, periodico, fechaDoc }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
@@ -325,39 +397,57 @@ const EscenaBarrocaTV: React.FC<{
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const zoom =
-    idx % 2 === 0
-      ? interpolate(frame, [0, dur], [1.02, 1.13], { extrapolateRight: 'clamp' })
-      : interpolate(frame, [0, dur], [1.13, 1.03], { extrapolateRight: 'clamp' });
-  const panX = idx % 2 === 0 ? interpolate(frame, [0, dur], [-14, 14]) : interpolate(frame, [0, dur], [14, -14]);
-  const sRotulo = spring({ frame: Math.max(0, frame - 6), fps, config: { damping: 15, stiffness: 120 } });
+  const sRotulo = spring({ frame: Math.max(0, frame - 6), fps, config: { damping: 14, stiffness: 115 } });
+  const modoPlano = idx % 3;
+
+  // 3 coreografías visuales bien diferenciadas
+  let transformFoto = '';
+  let borderRadiusFrame = 12;
+  if (modoPlano === 0) {
+    // Retablo 3D con inclinación solemne
+    const tiltY = interpolate(frame, [0, dur], [-6, 6]);
+    const scale3d = interpolate(frame, [0, dur], [1.02, 1.12], { extrapolateRight: 'clamp' });
+    transformFoto = `perspective(1200px) rotateY(${tiltY}deg) scale(${scale3d})`;
+  } else if (modoPlano === 1) {
+    // Barrido panorámico horizontal con línea cronológica
+    const panX = interpolate(frame, [0, dur], [-28, 28]);
+    const zoomB = interpolate(frame, [0, dur], [1.14, 1.05], { extrapolateRight: 'clamp' });
+    transformFoto = `scale(${zoomB}) translateX(${panX}px)`;
+    borderRadiusFrame = 24;
+  } else {
+    // Claroscuro barroco con acercamiento lento
+    const zoomC = interpolate(frame, [0, dur], [1.0, 1.18], { extrapolateRight: 'clamp' });
+    const panY = interpolate(frame, [0, dur], [16, -16]);
+    transformFoto = `scale(${zoomC}) translateY(${panY}px)`;
+  }
 
   return (
     <AbsoluteFill style={{ opacity: fade }}>
-      {/* Marco de papiro y granate sobre el escritorio histórico */}
+      {/* Contenedor principal de fotografía/lámina histórica */}
       <div
         style={{
           position: 'absolute',
-          top: 215,
+          top: 230,
           left: 58,
           right: 58,
-          bottom: 510,
-          backgroundColor: '#EDE1C8',
+          bottom: 515,
+          backgroundColor: 'rgba(237, 225, 200, 0.94)',
           border: '3px solid #6E2625',
-          borderRadius: 12,
+          borderRadius: borderRadiusFrame,
           padding: 18,
-          boxShadow: '0 24px 55px rgba(0,0,0,0.7)',
+          boxShadow: '0 26px 65px rgba(0,0,0,0.8)',
           overflow: 'hidden',
         }}
       >
         <div
           style={{
+            position: 'relative',
             width: '100%',
             height: '100%',
             overflow: 'hidden',
             borderRadius: 6,
             border: '2px solid #8C7369',
-            backgroundColor: '#F4EFE6',
+            backgroundColor: '#1B1412',
           }}
         >
           <Img
@@ -366,31 +456,67 @@ const EscenaBarrocaTV: React.FC<{
               width: '100%',
               height: '100%',
               objectFit: 'contain',
-              transform: `scale(${zoom}) translateX(${panX}px)`,
+              transform: transformFoto,
             }}
           />
+          {modoPlano === 2 ? (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background: 'radial-gradient(circle at 50% 45%, transparent 45%, rgba(16,10,8,0.58) 100%)',
+                pointerEvents: 'none',
+              }}
+            />
+          ) : null}
         </div>
-        <OrnamentoEsquina pos="tl" />
-        <OrnamentoEsquina pos="tr" />
-        <OrnamentoEsquina pos="bl" />
-        <OrnamentoEsquina pos="br" />
+        <OrnamentoBarroco pos="tl" />
+        <OrnamentoBarroco pos="tr" />
+        <OrnamentoBarroco pos="bl" />
+        <OrnamentoBarroco pos="br" />
       </div>
 
-      {/* Rótulo documental en pergamino */}
+      {/* Línea cronológica documental (en plano 1) */}
+      {modoPlano === 1 && anio > 1800 ? (
+        <div
+          style={{
+            position: 'absolute',
+            top: 256,
+            left: 88,
+            right: 88,
+            backgroundColor: 'rgba(20, 13, 11, 0.88)',
+            border: '1px solid #D4AF37',
+            borderRadius: 8,
+            padding: '8px 16px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontFamily: 'Georgia, "Times New Roman", serif',
+            fontSize: 18,
+            color: '#E5D8BF',
+          }}
+        >
+          <span>{Math.max(1850, anio - 25)}</span>
+          <span style={{ color: '#D4AF37', fontWeight: 700, fontSize: 22 }}>✦ {anio} ✦</span>
+          <span>HOY ({idx + 1}/{totalEscenas})</span>
+        </div>
+      ) : null}
+
+      {/* Rótulo TV en pergamino */}
       <div
         style={{
           position: 'absolute',
           left: 58,
           right: 58,
-          bottom: 390,
+          bottom: 392,
           transform: `translateX(${(1 - sRotulo) * -55}px)`,
           opacity: sRotulo,
           backgroundColor: 'rgba(244, 239, 230, 0.96)',
           border: '2px solid #6E2625',
           borderLeft: '10px solid #6E2625',
           borderRadius: '0 10px 10px 0',
-          padding: '16px 22px',
-          boxShadow: '0 12px 30px rgba(0,0,0,0.55)',
+          padding: '15px 22px',
+          boxShadow: '0 12px 30px rgba(0,0,0,0.6)',
         }}
       >
         <div
@@ -404,7 +530,7 @@ const EscenaBarrocaTV: React.FC<{
             marginBottom: 4,
           }}
         >
-          {periodico || 'Archivo Histórico'} {fechaDoc ? `• ${fechaDoc}` : ''}
+          {periodico || 'Archivo de Murcia'} {fechaDoc ? `• ${fechaDoc}` : ''}
         </div>
         <div
           style={{
@@ -436,29 +562,30 @@ const EscenaBarrocaTV: React.FC<{
   );
 };
 
-const OutroPruebaBarroca: React.FC<{ origSrc: string; periodico: string; fechaDoc: string; dur: number }> = ({
-  origSrc,
-  periodico,
-  fechaDoc,
-  dur,
-}) => {
+const OutroPruebaDocumentalTV: React.FC<{
+  origSrc: string;
+  periodico: string;
+  fechaDoc: string;
+  dur: number;
+}> = ({ origSrc, periodico, fechaDoc, dur }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
   const fade = interpolate(frame, [0, 15], [0, 1], { extrapolateRight: 'clamp' });
-  const zoomDoc = interpolate(frame, [0, dur], [1.0, 1.09], { extrapolateRight: 'clamp' });
-  const sCta = spring({ frame: Math.max(0, frame - 16), fps, config: { damping: 14, stiffness: 120 } });
+  const zoomDoc = interpolate(frame, [0, dur], [1.0, 1.11], { extrapolateRight: 'clamp' });
+  const sCta = spring({ frame: Math.max(0, frame - 14), fps, config: { damping: 14, stiffness: 120 } });
+  const scanY = interpolate(frame % 90, [0, 90], [-15, 115]);
 
   return (
     <AbsoluteFill style={{ opacity: fade }}>
       <div
         style={{
           position: 'absolute',
-          top: 215,
+          top: 230,
           left: 58,
           right: 58,
-          bottom: 450,
-          backgroundColor: '#EDE1C8',
+          bottom: 455,
+          backgroundColor: 'rgba(237, 225, 200, 0.96)',
           borderRadius: 12,
           border: '3px solid #6E2625',
           overflow: 'hidden',
@@ -467,13 +594,13 @@ const OutroPruebaBarroca: React.FC<{ origSrc: string; periodico: string; fechaDo
           flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
-          boxShadow: '0 24px 60px rgba(0,0,0,0.78)',
+          boxShadow: '0 24px 60px rgba(0,0,0,0.8)',
         }}
       >
-        <OrnamentoEsquina pos="tl" />
-        <OrnamentoEsquina pos="tr" />
-        <OrnamentoEsquina pos="bl" />
-        <OrnamentoEsquina pos="br" />
+        <OrnamentoBarroco pos="tl" />
+        <OrnamentoBarroco pos="tr" />
+        <OrnamentoBarroco pos="bl" />
+        <OrnamentoBarroco pos="br" />
         <div
           style={{
             fontFamily: 'Georgia, "Times New Roman", serif',
@@ -484,10 +611,22 @@ const OutroPruebaBarroca: React.FC<{ origSrc: string; periodico: string; fechaDo
             marginBottom: 12,
           }}
         >
-          PRUEBA DOCUMENTAL ORIGINAL • {periodico.toUpperCase()} {fechaDoc ? `(${fechaDoc})` : ''}
+          TESTIMONIO ORIGINAL • {periodico.toUpperCase()} {fechaDoc ? `(${fechaDoc})` : ''}
         </div>
         {origSrc ? (
-          <div style={{ flex: 1, width: '100%', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid #8C7369', backgroundColor: '#F4EFE6' }}>
+          <div
+            style={{
+              position: 'relative',
+              flex: 1,
+              width: '100%',
+              overflow: 'hidden',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              border: '2px solid #8C7369',
+              backgroundColor: '#F4EFE6',
+            }}
+          >
             <Img
               src={staticFile(origSrc)}
               style={{
@@ -495,6 +634,17 @@ const OutroPruebaBarroca: React.FC<{ origSrc: string; periodico: string; fechaDo
                 maxHeight: '100%',
                 objectFit: 'contain',
                 transform: `scale(${zoomDoc})`,
+              }}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                top: `${scanY}%`,
+                height: 60,
+                background: 'linear-gradient(180deg, transparent 0%, rgba(212,175,55,0.22) 50%, transparent 100%)',
+                pointerEvents: 'none',
               }}
             />
           </div>
@@ -506,7 +656,7 @@ const OutroPruebaBarroca: React.FC<{ origSrc: string; periodico: string; fechaDo
           position: 'absolute',
           left: 82,
           right: 82,
-          bottom: 292,
+          bottom: 294,
           transform: `scale(${0.88 + 0.12 * sCta})`,
           opacity: sCta,
           backgroundColor: '#6A1B1A',
@@ -514,7 +664,7 @@ const OutroPruebaBarroca: React.FC<{ origSrc: string; periodico: string; fechaDo
           borderRadius: 10,
           padding: '18px 24px',
           textAlign: 'center',
-          boxShadow: '0 14px 35px rgba(0,0,0,0.7)',
+          boxShadow: '0 14px 35px rgba(0,0,0,0.72)',
         }}
       >
         <div
@@ -537,8 +687,8 @@ export const DocumentalTV: React.FC<DocumentalTVProps> = (props) => {
   const { fps, durationInFrames } = useVideoConfig();
   const tSec = frame / fps;
 
-  const introFrames = Math.min(125, Math.floor(durationInFrames * 0.15));
-  const outroFrames = Math.min(200, Math.floor(durationInFrames * 0.22));
+  const introFrames = Math.min(130, Math.floor(durationInFrames * 0.16));
+  const outroFrames = Math.min(210, Math.floor(durationInFrames * 0.22));
   const bodyFrames = Math.max(60, durationInFrames - introFrames - outroFrames);
 
   const escenasValidas = (props.escenas && props.escenas.length > 0)
@@ -550,15 +700,18 @@ export const DocumentalTV: React.FC<DocumentalTVProps> = (props) => {
 
   return (
     <AbsoluteFill>
-      <FondoEstudioEpoca estudioSrc={props.estudioSrc} />
+      <FondoCasaHuertaMurciana
+        ambienteImgSrc={props.ambienteImgSrc}
+        ambienteVideoSrc={props.ambienteVideoSrc}
+        ambienteFrames={props.ambienteFrames}
+      />
 
       <Sequence from={0} durationInFrames={introFrames}>
-        <IntroBarrocoTV
+        <PrologoCatedralMurcia
           cofradia={props.cofradia}
           periodico={props.periodico}
           fechaDoc={props.fechaDoc}
           anio={props.anio}
-          epocaNombre={props.epocaNombre}
           titular={props.titular}
           torreSrc={props.torreSrc}
           introFrames={introFrames}
@@ -570,10 +723,12 @@ export const DocumentalTV: React.FC<DocumentalTVProps> = (props) => {
         const dF = i === escenasValidas.length - 1 ? bodyFrames - i * durPorEscena : durPorEscena;
         return (
           <Sequence key={i} from={startF} durationInFrames={Math.max(30, dF)}>
-            <EscenaBarrocaTV
+            <EscenaCinematograficaMurcia
               escena={esc}
               idx={i}
+              totalEscenas={escenasValidas.length}
               dur={Math.max(30, dF)}
+              anio={props.anio}
               periodico={props.periodico}
               fechaDoc={props.fechaDoc}
             />
@@ -582,7 +737,7 @@ export const DocumentalTV: React.FC<DocumentalTVProps> = (props) => {
       })}
 
       <Sequence from={introFrames + bodyFrames} durationInFrames={outroFrames}>
-        <OutroPruebaBarroca
+        <OutroPruebaDocumentalTV
           origSrc={props.origSrc || escenasValidas[escenasValidas.length - 1]?.imgSrc || ''}
           periodico={props.periodico}
           fechaDoc={props.fechaDoc}
@@ -590,11 +745,12 @@ export const DocumentalTV: React.FC<DocumentalTVProps> = (props) => {
         />
       </Sequence>
 
-      <MarcoMurciano
+      <MarcoSolemnidadMurciana
         logoSrc={props.logoSrc}
         escudoSrc={props.escudoSrc}
         cofradia={props.cofradia}
-        epocaNombre={props.epocaNombre}
+        periodico={props.periodico}
+        fechaDoc={props.fechaDoc}
       />
 
       {subActual ? (
@@ -610,8 +766,8 @@ export const DocumentalTV: React.FC<DocumentalTVProps> = (props) => {
         >
           <div
             style={{
-              backgroundColor: 'rgba(24, 15, 13, 0.90)',
-              border: '1px solid rgba(212, 175, 55, 0.7)',
+              backgroundColor: 'rgba(22, 13, 11, 0.90)',
+              border: '1px solid rgba(212, 175, 55, 0.72)',
               borderRadius: 10,
               padding: '12px 22px',
               fontFamily: 'Georgia, "Times New Roman", serif',
