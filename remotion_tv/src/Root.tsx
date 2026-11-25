@@ -8,10 +8,13 @@ const defaultProps: DocumentalTVProps = {
   periodico: 'Hemeroteca de Murcia',
   fechaDoc: '1900',
   anio: 1900,
+  epocaNombre: 'Archivo Histórico',
   titular: 'Documento Histórico de Murcia',
   logoSrc: '',
   escudoSrc: '',
   origSrc: '',
+  estudioSrc: '',
+  torreSrc: '',
   escenas: [],
   subtitulos: [],
 };
