@@ -58,6 +58,27 @@ jobs:
             ddgs \
             gradio_client
 
+            - name: Configurar Node.js para Remotion (Documental TV)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cachear dependencias Remotion
+        uses: actions/cache@v4
+        with:
+          path: |
+            remotion_tv/node_modules
+            ~/.cache/remotion
+          key: remotion-tv-${{ hashFiles('remotion_tv/package.json') }}
+
+      - name: Instalar Remotion y librerías Chromium (solo si existe remotion_tv)
+        if: hashFiles('remotion_tv/package.json') != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libdbus-1-3 libatk1.0-0 libxrandr2 libxkbcommon-dev libxfixes3 libxcomposite1 libxdamage1 libgbm-dev libcups2 libcairo2 libpango-1.0-0 libatk-bridge2.0-0 || true
+          sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
+          cd remotion_tv && npm install --no-audit --no-fund
+
       - name: Ejecutar Fábrica de Reels y Estudios
         env:
           SHEET_ID: ${{ secrets.SHEET_ID }}
