@@ -86,7 +86,7 @@ FORZAR_REGENERAR_ESTUDIOS = os.environ.get("FORZAR_REGENERAR_ESTUDIOS", "").stri
 ACCION_REELS = os.environ.get("ACCION_REELS", "generar_reels").strip().lower()
 SOLO_EPOCA = os.environ.get("SOLO_EPOCA", "").strip()
 
-MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 PESTANA_REELS = "Cola_Reels"
 PESTANA_ESTUDIOS = "Estudios_Epocas"
@@ -1403,7 +1403,6 @@ def construir_reel_documental_tv(
         orig_img.convert("RGB").save(os.path.join(job_dir, "orig.jpg"), quality=92)
         orig_src = "job/orig.jpg"
 
-    # Buscar fotos reales murcianas (iglesia, paso, nazarenos) y alternarlas con láminas
     sb = generar_storyboard_huerta(
         cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
         foco=foco, correcciones=correcciones, datos_verificados=datos_verificados,
@@ -3464,4 +3463,344 @@ def construir_reel_cronica_huerta(
                             dib = (dib.astype(np.float32) * (1.0 - alpha_fill) + rgb_d.astype(np.float32) * alpha_fill).astype(np.uint8)
                     else:
                         p_25 = (p_loc - 0.72) / 0.28
-                        dib = escena_
+                        dib = escena_d_25d.frame(p_25, amp_x=15.0, amp_y=10.0, zoom_extra=0.08)
+
+                    pap[110:710, 130:730] = dib
+                    pil_p = Image.fromarray(pap)
+                    dp = ImageDraw.Draw(pil_p)
+                    chars = max(1, int(len(tit_b) * min(1.0, p_loc * 2.2)))
+                    cur = "_" if (chars < len(tit_b) and f_idx % 10 < 5) else ""
+                    dp.text((430, 58), tit_b[:chars] + cur, fill="#6A1B1A", font=f_type, anchor="mm")
+                    dp.line([(110, 88), (750, 88)], fill="#8C7369", width=2)
+                    dp.text((430, 764), f"{(foco or cofradia)[:32]}  •  {fecha_doc}", fill="#5A4A42", font=f_pie, anchor="mm")
+                    _componer_papiro(canvas, np.array(pil_p), x=110, y=105)
+
+            else:
+                p_loc = (f_idx - f_doc_start) / max(1, total_frames - f_doc_start - 1)
+                pap = papiro_base_rgb.copy()
+
+                doc_25 = escena_doc_25d.frame(p_loc, amp_x=14.0, amp_y=10.0, zoom_extra=0.08)
+                pap[88:528, 60:800] = doc_25
+                rx1, ry1, rx2, ry2 = doc_rect_local
+                cv2.rectangle(pap, (60 + rx1, 88 + ry1), (60 + rx2, 88 + ry2), (110, 38, 37), 3)
+
+                def _pintar_emblema(em_rgb, em_alpha, em_cnt, bx, by):
+                    if em_rgb is None or em_alpha is None:
+                        return
+                    zona = pap[by:by + 180, bx:bx + 180].copy()
+
+                    if em_cnt:
+                        p_tr = min(1.0, p_loc / 0.38)
+                        nd = max(1, int(len(em_cnt) * p_tr))
+                        cv2.drawContours(zona, em_cnt[:nd], -1, (64, 28, 26), 2)
+                        if p_tr < 0.96 and len(em_cnt[nd - 1]) > 0:
+                            pt = em_cnt[nd - 1][-1][0]
+                            px, py = int(np.clip(pt[0], 6, 172)), int(np.clip(pt[1], 6, 172))
+                            cv2.circle(zona, (px, py), 5, (145, 70, 62), -1)
+                            cv2.circle(zona, (px, py), 3, (72, 24, 24), -1)
+
+                    inicio_fill = 0.22 if em_cnt else 0.0
+                    if p_loc >= inicio_fill:
+                        af_e = min(1.0, (p_loc - inicio_fill) / 0.28)
+                        mezcla = zona.astype(np.float32) * (1.0 - em_alpha * af_e) + em_rgb.astype(np.float32) * (em_alpha * af_e)
+                        zona = np.clip(mezcla, 0, 255).astype(np.uint8)
+
+                    pap[by:by + 180, bx:bx + 180] = zona
+
+                _pintar_emblema(escudo_rgb, escudo_alpha, escudo_cnt, 135, 558)
+                _pintar_emblema(logo_rgb, logo_alpha, logo_cnt, 545, 558)
+
+                pil_p = Image.fromarray(pap)
+                dp = ImageDraw.Draw(pil_p)
+                dp.rectangle([(55, 26), (805, 74)], fill="#6E2625")
+                dp.text((430, 50), "PRUEBA DOCUMENTAL ORIGINAL • COMENTA ARCHIVO", fill="#F4EFE6", font=f_type, anchor="mm")
+                dp.text((430, 770), "LAS CORRELATIVAS MURCIANAS  •  @lascorrelativasmurcianas", fill="#6A1B1A", font=f_pie, anchor="mm")
+                _componer_papiro(canvas, np.array(pil_p), x=110, y=105)
+
+            proc.stdin.write(canvas.tobytes())
+
+        proc.stdin.close()
+        stderr_out = proc.stderr.read().decode("utf-8", errors="ignore")
+        ret = proc.wait()
+        if ret != 0:
+            raise RuntimeError(f"FFmpeg falló en CRONICA_HUERTA ({ret}): {stderr_out[-350:]}")
+    finally:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+
+
+def _parsear_instrucciones_extra(raw_extra: str) -> tuple[str, str]:
+    txt = (raw_extra or "").strip()
+    if not txt:
+        return "", ""
+    if txt.startswith("{"):
+        try:
+            obj = json.loads(txt)
+            if isinstance(obj, dict):
+                return str(obj.get("foco") or "").strip(), str(obj.get("correcciones") or "").strip()
+        except Exception:
+            pass
+    return "", txt
+
+
+def procesar_trabajo(fila: int, row: list):
+    id_reel = row[0]
+    modo = (row[1] or "CARRUSEL").strip().upper()
+    cofradia = row[2] if len(row) > 2 else "Semana Santa de Murcia"
+    periodico = row[3] if len(row) > 3 else ""
+    fecha_doc = row[4] if len(row) > 4 else ""
+    folder_id = row[5] if len(row) > 5 else ""
+    caption = row[6] if len(row) > 6 else ""
+    guion_json = row[7] if len(row) > 7 else "[]"
+    file_ids_json = row[8] if len(row) > 8 else "[]"
+    orig_id = row[9] if len(row) > 9 else ""
+    logo_id = row[10] if len(row) > 10 else ""
+    escudo_id = row[11] if len(row) > 11 else ""
+    extra_raw = row[16] if len(row) > 16 else ""
+
+    foco_extra, correcciones = _parsear_instrucciones_extra(extra_raw)
+    cofradia_eff = foco_extra or cofradia
+    datos_verificados = _verificar_datos_correccion_ia(cofradia_eff, correcciones)
+
+    print(f"\n-> Procesando {id_reel} | Modo: {modo} | Cofradía: {cofradia_eff}" + (f" | Correcciones: {correcciones[:80]}" if correcciones else ""))
+    actualizar_fila_reel(fila, "PROCESANDO")
+
+    laminas_texto = json.loads(guion_json or "[]")
+    file_ids = json.loads(file_ids_json or "[]")
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        audio_m, start_m = obtener_audio_marcha(tmp_dir)
+
+        if modo == "MIXTO":
+            if len(file_ids) < 2:
+                raise RuntimeError("Se necesitan al menos 2 láminas para el Carrusel Mixto.")
+            b_first = descargar_drive_por_id(file_ids[0])
+            b_last = descargar_drive_por_id(file_ids[-1])
+            if not b_first or not b_last:
+                raise RuntimeError("No se pudieron descargar la portada o la lámina final desde Drive.")
+            im_first = bytes_a_imagen_pil(b_first)
+            im_last = bytes_a_imagen_pil(b_last)
+
+            tit_primera = laminas_texto[0].get("titulo", "") if (laminas_texto and isinstance(laminas_texto[0], dict)) else ""
+            texto_voz_first = _titulo_natural_para_tts(tit_primera, cofradia_eff)
+            texto_voz_last = "¿Quieres ver el documento histórico original completo? Comenta la palabra ARCHIVO y te lo enviamos por mensaje privado."
+
+            voz_first_mp3 = os.path.join(tmp_dir, "mixto_voz_1.mp3")
+            voz_last_mp3 = os.path.join(tmp_dir, "mixto_voz_2.mp3")
+            dur_v1 = generar_audio_solo(texto_voz_first, voz_first_mp3)
+            dur_v2 = generar_audio_solo(texto_voz_last, voz_last_mp3)
+            print(f"   -> Mixto locutado: portada ({dur_v1:.2f}s)='{texto_voz_first}' | final ({dur_v2:.2f}s)='Llamada ARCHIVO'")
+
+            out_first = os.path.join(tmp_dir, "mixto_portada.mp4")
+            out_last = os.path.join(tmp_dir, "mixto_final.mp4")
+            print("   -> Renderizando clips 1:1 de Portada Viva y Lámina Final Viva con locución...")
+            construir_clip_mixto_1x1(tmp_dir, im_first, True, audio_m, start_m, out_first, path_voz_mp3=voz_first_mp3, dur_voz=dur_v1)
+            construir_clip_mixto_1x1(tmp_dir, im_last, False, audio_m, start_m + 5, out_last, path_voz_mp3=voz_last_mp3, dur_voz=dur_v2)
+
+            with open(out_first, "rb") as f1, open(out_last, "rb") as f2:
+                r1 = subir_video_a_drive(f1.read(), folder_id, f"mixto_portada_{int(time.time())}.mp4")
+                r2 = subir_video_a_drive(f2.read(), folder_id, f"mixto_final_{int(time.time())}.mp4")
+
+            mix_ids_json = json.dumps({"vidFirst": r1.get("id", ""), "vidLast": r2.get("id", "")})
+            actualizar_fila_reel(fila, "LISTO", mix_ids_json, r1.get("url", ""))
+            print("   -> [LISTO] Clips 1:1 locutados para Carrusel Mixto guardados en Drive.")
+            return
+
+        if modo in ("CRONICA_HUERTA", "DOCUMENTAL_TV"):
+            obj_pal = "95 y 112 palabras exactas (36 a 43 segundos)"
+            tope_pal = 118
+        else:
+            obj_pal = "55 y 68 palabras exactas (resumen ágil de 24 a 32 segundos)"
+            tope_pal = 74
+
+        texto_locucion = generar_guion_locucion(
+            cofradia_eff, periodico, fecha_doc, laminas_texto, caption,
+            palabras_objetivo=obj_pal, max_palabras_tope=tope_pal,
+            foco=foco_extra, correcciones=correcciones, datos_verificados=datos_verificados,
+        )
+        print(f"   -> Guion locución ({len(texto_locucion.split())} palabras): {texto_locucion[:110]}...")
+
+        path_mp3 = os.path.join(tmp_dir, "voz.mp3")
+        path_srt = os.path.join(tmp_dir, "subs.srt")
+        path_ass = os.path.join(tmp_dir, "subs.ass")
+        dur_audio = generar_audio_y_srt(texto_locucion, path_mp3, path_srt, path_ass)
+
+        logo_id_c = extraer_drive_id(logo_id)
+        escudo_id_c = extraer_drive_id(escudo_id)
+        logo_bytes = descargar_drive_por_id(logo_id_c)
+        escudo_bytes = descargar_drive_por_id(escudo_id_c)
+        print(f"   -> Logo ID={logo_id_c or 'VACÍO'} ({len(logo_bytes)} B) | Escudo ID={escudo_id_c or 'VACÍO'} ({len(escudo_bytes)} B)")
+
+        logo_img = bytes_a_imagen_pil(logo_bytes) if logo_bytes else None
+        escudo_img = bytes_a_imagen_pil(escudo_bytes) if escudo_bytes else None
+
+        nombre_mp4 = f"reel_{modo.lower()}_{int(time.time())}.mp4"
+        out_mp4 = os.path.join(tmp_dir, nombre_mp4)
+
+        if modo == "PERIODICO":
+            orig_bytes = descargar_drive_por_id(orig_id)
+            if not orig_bytes:
+                raise RuntimeError("No se pudo descargar el archivo original del periódico desde Drive.")
+            orig_img = bytes_a_imagen_pil(orig_bytes)
+            print("   -> Renderizando Periódico Antiguo Vivo (Ken Burns + voz + marcha de fondo)...")
+            construir_reel_periodico(
+                tmp_dir, orig_img, logo_img, escudo_img,
+                cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio,
+                audio_m, start_m, out_mp4
+            )
+        elif modo == "CRONICA_HUERTA":
+            orig_bytes = descargar_drive_por_id(orig_id)
+            orig_img = bytes_a_imagen_pil(orig_bytes) if orig_bytes else None
+            lamina_imgs = []
+            for fid in file_ids[:4]:
+                b = descargar_drive_por_id(fid)
+                if b:
+                    lamina_imgs.append(bytes_a_imagen_pil(b))
+            print("   -> Renderizando Crónica en Papiro + Estudio Wan 2.2 / 21pt + Documento Fiel...")
+            construir_reel_cronica_huerta(
+                tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
+                cofradia_eff, periodico, fecha_doc, texto_locucion, laminas_texto,
+                path_mp3, path_ass, dur_audio, audio_m, start_m, out_mp4, folder_id=folder_id,
+                foco=foco_extra, correcciones=correcciones, datos_verificados=datos_verificados,
+            )
+        elif modo == "DOCUMENTAL_TV":
+            orig_bytes = descargar_drive_por_id(orig_id)
+            orig_img = bytes_a_imagen_pil(orig_bytes) if orig_bytes else None
+            lamina_imgs = []
+            for fid in file_ids:
+                b = descargar_drive_por_id(fid)
+                if b:
+                    lamina_imgs.append(bytes_a_imagen_pil(b))
+            print("   -> Renderizando Documental TV Barroco por Épocas (Remotion + voz + marcha)...")
+            construir_reel_documental_tv(
+                tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
+                cofradia_eff, periodico, fecha_doc, texto_locucion, laminas_texto,
+                path_mp3, path_srt, dur_audio, audio_m, start_m, out_mp4, folder_id=folder_id,
+                foco=foco_extra, correcciones=correcciones, datos_verificados=datos_verificados,
+            )
+        else:
+            lamina_imgs = []
+            for fid in file_ids:
+                b = descargar_drive_por_id(fid)
+                if b:
+                    lamina_imgs.append(bytes_a_imagen_pil(b))
+            if not lamina_imgs:
+                raise RuntimeError("No se pudieron descargar las láminas PNG desde Drive.")
+            print(f"   -> Renderizando Carrusel Animado Dinámico ({len(lamina_imgs)} láminas + voz + marcha)...")
+            construir_reel_carrusel(
+                tmp_dir, lamina_imgs, logo_img, escudo_img,
+                cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio,
+                audio_m, start_m, out_mp4
+            )
+
+        with open(out_mp4, "rb") as f_mp4:
+            mp4_bytes = f_mp4.read()
+        print(f"   -> MP4 generado ({len(mp4_bytes) // 1024} KB). Subiendo a Drive...")
+
+        res_drive = subir_video_a_drive(mp4_bytes, folder_id, nombre_mp4)
+        actualizar_fila_reel(fila, "LISTO", res_drive.get("id", ""), res_drive.get("url", ""))
+        print(f"   -> [LISTO] Reel guardado en Drive: {res_drive.get('url', '')}")
+
+
+def _obtener_folder_destino_estudios() -> str:
+    try:
+        res = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!F2:F20"
+        ).execute()
+        for r in res.get("values", []):
+            if r and (r[0] or "").strip():
+                return r[0].strip()
+    except Exception:
+        pass
+    return "HISTORIAS_IG"
+
+
+def preparar_estudios_catalogo(solo_epoca: str = ""):
+    print("-> Modo PREPARACIÓN Y REVISIÓN DE AMBIENTACIONES, MANOS POV Y ANIMACIÓN WAN 2.2")
+    torre_pil = descargar_torre_catedral_murcia()
+    folder_dest = _obtener_folder_destino_estudios()
+
+    filtro_epocas = None
+    if solo_epoca.startswith("swap:"):
+        pares = [x.strip() for x in solo_epoca.split(":", 1)[1].split(",") if x.strip()]
+        if len(pares) != 2:
+            raise RuntimeError("Formato inválido para swap. Usa: swap:1865_gas_pluma,1895_edison_maquina_antigua")
+        intercambiar_estudios_en_sheet(pares[0], pares[1])
+        filtro_epocas = set(pares)
+    elif solo_epoca and solo_epoca != "poner_manos":
+        filtro_epocas = {solo_epoca}
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        for anio in ev.ANIOS_CATALOGO_EPOCAS:
+            epoca = ev.obtener_perfil_epoca(anio)
+            ep_id = epoca["id"]
+            if filtro_epocas is not None and ep_id not in filtro_epocas:
+                continue
+            if solo_epoca == "poner_manos" and ep_id in ev.EPOCAS_BLINDADAS:
+                continue
+
+            if not solo_epoca and ep_id in ev.EPOCAS_BLINDADAS:
+                print(f"\n   === [{ep_id}] BLINDADA (imagen fija intacta) -> bucle Wan 2.2 + preview ===")
+                forzar = False
+            else:
+                forzar = (solo_epoca == ep_id)
+                print(f"\n   === Procesando época: {epoca['nombre']} ({ep_id}) ===")
+
+            room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, epoca_eff, wan_frames = construir_habitacion_realista_con_catedral(
+                torre_pil, epoca, tmp_dir, folder_id_cache=folder_dest, forzar_esta=forzar
+            )
+            generar_preview_estudio_mp4(
+                tmp_dir, epoca_eff, room_rgb, room_depth, trabajo_box, screen_mask, quad_pts, anim_manos, atm_info, folder_dest, wan_frames=wan_frames
+            )
+
+    print("\n-> Revisa la pestaña 'Estudios_Epocas' en tu Google Sheet:")
+    print("   - Columna D (Video_Manos_Drive_Id): bucle real Wan 2.2")
+    print("   - Columna J (Ver_Imagen): foto fija con manos POV")
+    print("   - Columna L (Ver_Video): clip animado final de 5s")
+
+
+def main():
+    print("==================================================")
+    print(f"  FÁBRICA DE REELS Y ESTUDIOS ({ACCION_REELS.upper()})")
+    print("==================================================")
+    asegurar_pestana_reels()
+
+    if ACCION_REELS == "preparar_estudios":
+        preparar_estudios_catalogo("")
+        return
+
+    if ACCION_REELS == "regenerar_epoca":
+        if not SOLO_EPOCA:
+            raise RuntimeError("Debes indicar 'solo_epoca' (ej: 1920_filamento_clasica o poner_manos o swap:1865_gas_pluma,1895_edison_maquina_antigua).")
+        preparar_estudios_catalogo(SOLO_EPOCA)
+        return
+
+    res = sheets_svc.spreadsheets().values().get(
+        spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!A2:Q"
+    ).execute()
+    filas = res.get("values", [])
+
+    pendientes = []
+    for idx, row in enumerate(filas):
+        estado = (row[12] if len(row) > 12 else "").strip().upper()
+        if estado == "PENDIENTE":
+            pendientes.append((idx + 2, row))
+
+    if not pendientes:
+        print("-> No hay trabajos pendientes en 'Cola_Reels'.")
+        return
+
+    for fila, row in pendientes[:3]:
+        try:
+            procesar_trabajo(fila, row)
+        except Exception as e:
+            print(f"   [ERROR fila {fila}] {e}")
+            actualizar_fila_reel(fila, f"ERROR: {str(e)[:120]}")
+
+    print("==================================================")
+    print("  FIN DE PROCESO")
+    print("==================================================")
+
+
+if __name__ == "__main__":
+    main()
