@@ -30,6 +30,7 @@ from google import genai
 from google.genai import types
 
 import estudio_vivo as ev
+import cine_huerta as ch
 
 try:
     from faster_whisper import WhisperModel
@@ -1029,7 +1030,19 @@ def _dibujar_cabecera_vertical(draw: ImageDraw.ImageDraw, cofradia: str, periodi
         draw.text((88, 200), sub[:52], fill="#3B322E", font=f_sub)
 
 
-def _construir_filtro_audio_mezcla(idx_voz: int, idx_marcha: int | None, dur_total: float) -> str:
+def _construir_filtro_audio_mezcla(idx_voz: int, idx_marcha: int | None, dur_total: float, idx_campana: int | None = None) -> str:
+    if idx_campana is not None and idx_marcha is not None:
+        fade_out_st = max(0.5, dur_total - 1.8)
+        return (
+            f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=1.25[voz];"
+            f"[{idx_marcha}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,"
+            f"afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out_st:.2f}:d=1.8,volume=0.20[mar];"
+            f"[{idx_campana}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.22[cam];"
+            f"[voz][mar][cam]amix=inputs=3:duration=longest:dropout_transition=0,volume=2.0[aout]"
+        )
     if idx_marcha is not None:
         fade_out_st = max(0.5, dur_total - 1.8)
         return (
@@ -1467,6 +1480,9 @@ def construir_reel_documental_tv(
         "escudoSrc": escudo_src,
         "origSrc": orig_src,
         "estudioSrc": estudio_src,
+        "ambienteImgSrc": estudio_src,
+        "ambienteVideoSrc": "",
+        "ambienteFrames": 150,
         "torreSrc": torre_src,
         "escenas": escenas,
         "subtitulos": _leer_bloques_srt(path_srt),
@@ -3606,7 +3622,7 @@ def procesar_trabajo(fila: int, row: list):
             print("   -> [LISTO] Clips 1:1 locutados para Carrusel Mixto guardados en Drive.")
             return
 
-        if modo in ("CRONICA_HUERTA", "DOCUMENTAL_TV"):
+        if modo in ("CRONICA_HUERTA", "DOCUMENTAL_TV", "CINE_HUERTA"):
             obj_pal = "95 y 112 palabras exactas (36 a 43 segundos)"
             tope_pal = 118
         else:
@@ -3677,6 +3693,49 @@ def procesar_trabajo(fila: int, row: list):
                 cofradia_eff, periodico, fecha_doc, texto_locucion, laminas_texto,
                 path_mp3, path_srt, dur_audio, audio_m, start_m, out_mp4, folder_id=folder_id,
                 foco=foco_extra, correcciones=correcciones, datos_verificados=datos_verificados,
+            )
+        elif modo == "CINE_HUERTA":
+            orig_bytes = descargar_drive_por_id(orig_id)
+            orig_img = bytes_a_imagen_pil(orig_bytes) if orig_bytes else None
+            lamina_imgs = []
+            for fid in file_ids:
+                b = descargar_drive_por_id(fid)
+                if b:
+                    lamina_imgs.append(bytes_a_imagen_pil(b))
+            print("   -> Renderizando Cine Casa de Huerta Murciana (Remotion + Wan 2.2 + Campana)...")
+            ch.construir_reel_cine_huerta(
+                tmp_dir=tmp_dir, orig_img=orig_img, lamina_imgs=lamina_imgs,
+                logo_img=logo_img, escudo_img=escudo_img,
+                cofradia=cofradia_eff, periodico=periodico, fecha_doc=fecha_doc,
+                texto_locucion=texto_locucion, laminas_texto=laminas_texto,
+                path_mp3=path_mp3, path_srt=path_srt, dur_audio=dur_audio,
+                audio_marcha=audio_m, marcha_start=start_m, out_mp4=out_mp4,
+                folder_id=folder_id, foco=foco_extra, correcciones=correcciones,
+                datos_verificados=datos_verificados,
+                rm_ctx={
+                    "sheets_svc": sheets_svc, "SHEET_ID": SHEET_ID, "DRIVE_UPLOAD_URL": DRIVE_UPLOAD_URL,
+                    "GEMINI_KEYS": GEMINI_KEYS, "GROQ_API_KEY": GROQ_API_KEY,
+                    "descargar_drive_por_id": descargar_drive_por_id,
+                    "bytes_a_imagen_pil": bytes_a_imagen_pil,
+                    "subir_archivo_generico_a_drive": subir_archivo_generico_a_drive,
+                    "subir_video_a_drive": subir_video_a_drive,
+                    "generar_imagen_ia_gratis": generar_imagen_ia_gratis,
+                    "llamar_hf_space_wan_i2v": _llamar_hf_space_wan_i2v,
+                    "descargar_torre_catedral_murcia": descargar_torre_catedral_murcia,
+                    "generar_storyboard_huerta": generar_storyboard_huerta,
+                    "buscar_referencia_exacta_escena": buscar_referencia_exacta_escena,
+                    "queries_cortas_limpias": _queries_cortas_limpias,
+                    "buscar_bing_images_directo": _buscar_bing_images_directo,
+                    "buscar_paginas_google_y_ddg": _buscar_paginas_google_y_ddg,
+                    "extraer_imagenes_de_pagina": _extraer_imagenes_de_pagina,
+                    "buscar_wikipedia_es_fotos": _buscar_wikipedia_es_fotos,
+                    "es_duplicada_visual": _es_duplicada_visual,
+                    "firma_visual_img": _firma_visual_img,
+                    "parsear_json_vision": _parsear_json_vision,
+                    "leer_bloques_srt": _leer_bloques_srt,
+                    "obtener_duracion_audio": obtener_duracion_audio,
+                    "construir_filtro_audio_mezcla": _construir_filtro_audio_mezcla,
+                },
             )
         else:
             lamina_imgs = []
