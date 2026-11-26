@@ -37,12 +37,6 @@ try:
 except Exception:
     WhisperModel = None
 
-try:
-    from gradio_client import Client as GradioClient, handle_file as gradio_handle_file
-except Exception:
-    GradioClient = None
-    gradio_handle_file = None
-
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -56,98 +50,33 @@ GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
-def _limpiar_cf_token(raw: str) -> str:
-    s = (raw or "").strip()
-    if not s:
-        return ""
-    m = re.search(r"Bearer\s+([A-Za-z0-9_.\-=]+)", s)
-    if m:
-        tok = m.group(1).strip()
-        return "" if ("{" in tok or "}" in tok) else tok
-    if "\n" in s or "curl " in s or "{" in s:
-        return ""
-    return s
-
-def _limpiar_cf_account(raw: str) -> str:
-    s = (raw or "").strip()
-    m = re.search(r"/accounts/([a-f0-9]{32})", s)
-    if m:
-        return m.group(1)
-    m2 = re.search(r"\b([a-f0-9]{32})\b", s)
-    return m2.group(1) if m2 else ("" if ("\n" in s or " " in s) else s)
-
-CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", "")) or "efd1615872b59df3c81add2512c09392"
-CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
-POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
-HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
-FORZAR_REGENERAR_ESTUDIOS = os.environ.get("FORZAR_REGENERAR_ESTUDIOS", "").strip() == "1"
-ACCION_REELS = os.environ.get("ACCION_REELS", "generar_reels").strip().lower()
-SOLO_EPOCA = os.environ.get("SOLO_EPOCA", "").strip()
-
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 PESTANA_REELS = "Cola_Reels"
-PESTANA_ESTUDIOS = "Estudios_Epocas"
-PESTANA_ESCENARIOS_HUERTA = "Escenarios_Huerta_TV"
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
 
 MARCHAS_LIBRES = [
-    (
-        "marcha_metal_procesional.ogg",
-        "https://commons.wikimedia.org/wiki/Special:FilePath/Kevin_MacLeod_-_Funeral_March_for_Brass.ogg",
-        0,
-    ),
-    (
-        "marcha_banda_marine.ogg",
-        "https://commons.wikimedia.org/wiki/Special:FilePath/Siegfrieds_funeral_march_and_finale.ogg",
-        185,
-    ),
+    ("marcha_metal_procesional.ogg", "https://commons.wikimedia.org/wiki/Special:FilePath/Kevin_MacLeod_-_Funeral_March_for_Brass.ogg", 0),
+    ("marcha_banda_marine.ogg", "https://commons.wikimedia.org/wiki/Special:FilePath/Siegfrieds_funeral_march_and_finale.ogg", 185),
 ]
 
 GUIA_COFRADIAS_MURCIA = (
     "MAPA VERIFICADO DE COFRADÍAS, SEDES Y ESCULTORES DE MURCIA CAPITAL:\n"
-    "- Caridad (Sábado de Pasión): Sede Iglesia de Santa Catalina | Oración en el Huerto (Arturo Serra), Flagelación/Coronación/Verónica (Hernández Navarro), Cristo de la Caridad (Roses Rivadavia), Dolorosa (Salzillo).\n"
-    "- Fe (Sábado de Pasión): Sede San Francisco de Asís (Capuchinos) | Cristo de la Fe (Antonio Dorrego), Mª de los Ángeles (Pedro Arrúe).\n"
-    "- Amparo (Viernes de Dolores): Sede San Nicolás de Bari | Cristo del Amparo y Dolorosa (Salzillo), Gran Poder (Nicolás de Bussy, Convento Capuchinas del Malecón).\n"
-    "- Esperanza (Domingo de Ramos): Sede San Pedro Apóstol | Cristo de la Esperanza/San Pedro/Dolorosa (Salzillo), Arrepentimiento (González Moreno).\n"
+    "- Caridad (Sábado de Pasión): Sede Santa Catalina | Oración en el Huerto (Arturo Serra), Flagelación/Coronación (Hernández Navarro), Cristo de la Caridad (Roses Rivadavia).\n"
+    "- Fe (Sábado de Pasión): Sede San Francisco de Asís (Capuchinos) | Cristo de la Fe (Antonio Dorrego).\n"
+    "- Amparo (Viernes de Dolores): Sede San Nicolás de Bari | Cristo del Amparo y Dolorosa (Salzillo), Gran Poder (Nicolás de Bussy, Capuchinas del Malecón).\n"
+    "- Esperanza (Domingo de Ramos): Sede San Pedro Apóstol | Cristo de la Esperanza (Salzillo), Arrepentimiento (González Moreno).\n"
     "- Perdón (Lunes Santo): Sede San Antolín | Cristo del Perdón, Getsemaní/Coronación (Hernández Navarro), Prendimiento (Sánchez Lozano).\n"
     "- Salud (Martes Santo): Sede San Juan de Dios | Cristo de la Salud, Primer Dolor (Salzillo).\n"
     "- Rescate (Martes Santo): Sede San Juan Bautista | Jesús del Rescate, Esperanza (Sánchez Lozano).\n"
-    "- Coloraos / Sangre (Miércoles Santo): Sede Iglesia del Carmen | Cristo de la Sangre (Nicolás de Bussy), Hijas de Jerusalén (González Moreno), Penas (Hernández Navarro).\n"
+    "- Coloraos / Sangre (Miércoles Santo): Sede Iglesia del Carmen | Cristo de la Sangre (Nicolás de Bussy), Penas (Hernández Navarro).\n"
     "- Refugio / Silencio (Jueves Santo): Sede San Lorenzo | Cristo del Refugio.\n"
-    "- Moraos / Jesús Nazareno (Viernes Santo mañana): Sede Iglesia de Jesús (Museo Salzillo) | Santa Cena, Oración en el Huerto, Prendimiento, Azotes, Verónica, Caída, San Juan y Dolorosa (Francisco Salzillo).\n"
-    "- Misericordia (Viernes Santo tarde): Sede San Esteban | Cristo de la Misericordia (Domingo Beltrán), Madre de Misericordia (Sánchez Lozano).\n"
+    "- Moraos / Jesús Nazareno (Viernes Santo mañana): Sede Iglesia de Jesús | Pasos de Francisco Salzillo.\n"
+    "- Misericordia (Viernes Santo tarde): Sede San Esteban | Cristo de la Misericordia (Domingo Beltrán).\n"
     "- Servitas / Santo Sepulcro (Viernes Santo noche): Sede San Bartolomé | Angustias (Salzillo), Santo Sepulcro (González Moreno).\n"
     "- Yacente (Sábado Santo): Sede San Juan de Dios | Cristo Yacente (Diego de Ayala).\n"
-    "- Resucitado (Domingo de Resurrección): Sede Santa Eulalia | Resucitado (José Planes), Virgen Gloriosa (Sánchez Lozano)."
+    "- Resucitado (Domingo de Resurrección): Sede Santa Eulalia | Resucitado (José Planes)."
 )
-
-COFRADIAS_COMPETIDORAS_MURCIA = (
-    "moraos", "coloraos", "colorados", "santo sepulcro", "sepulcro",
-    "rescate", "esperanza", "perdon", "perdón", "amparo", "silencio", "refugio",
-    "yacente", "resucitado", "servitas", "caridad", "salud", "misericordia",
-    "angustias", "gran poder", "cristo de la sangre", "preciosísima sangre",
-)
-
-TEMPLOS_COMPETIDORES_MURCIA = (
-    "iglesia del carmen", "parroquia del carmen", "del carmen murcia",
-    "iglesia de san nicolás", "iglesia de san nicolas",
-    "iglesia de santa catalina", "iglesia de san esteban",
-    "iglesia de san antolín", "iglesia de san antolin",
-    "iglesia de san bartolomé", "iglesia de san bartolome",
-    "iglesia de santa eulalia", "iglesia de san lorenzo",
-    "iglesia de san pedro", "iglesia de san juan",
-    "iglesia de jesús", "museo salzillo",
-)
-
-STOPWORDS_BUSQUEDA = ev.STOPWORDS_ES | {
-    "cofradia", "cofradía", "hermandad", "cristo", "santisimo", "santísimo",
-    "nuestro", "padre", "jesus", "jesús", "virgen", "maria", "maría",
-    "diario", "periodico", "periódico", "hemeroteca", "portada", "fachada",
-    "templo", "parroquia", "antigua", "antiguo", "ciudad", "procesion", "procesión",
-    "obra", "talla", "escultor", "escultura", "sede", "nicolas", "nicolás",
-    "bussy", "salzillo", "arturo", "serra", "hernandez", "hernández", "navarro",
-}
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -222,8 +151,8 @@ def descargar_drive_por_id(file_id: str) -> bytes:
                         ct2 = (r2.headers.get("content-type") or "").lower()
                         if "text/html" not in ct2:
                             return r2.content
-        except Exception as e:
-            print(f"   [Drive Download ERROR {file_id}] {e}")
+        except Exception:
+            pass
     return b""
 
 def bytes_a_imagen_pil(contenido: bytes) -> Image.Image:
@@ -261,11 +190,7 @@ def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: 
         return data
 
     time.sleep(2.0)
-    r_find = requests.get(
-        DRIVE_UPLOAD_URL,
-        params={"buscarArchivo": filename, "folderId": folder_id or ""},
-        timeout=20,
-    )
+    r_find = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": filename, "folderId": folder_id or ""}, timeout=20)
     if r_find.status_code == 200 and r_find.text.strip().startswith("{"):
         data_find = r_find.json()
         if data_find.get("id"):
@@ -275,17 +200,15 @@ def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: 
 
 def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict:
     if len(mp4_bytes) > 3_400_000:
-        p_in = None
-        p_out = None
+        p_in, p_out = None, None
         try:
             with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf_in:
                 tf_in.write(mp4_bytes)
                 p_in = tf_in.name
             p_out = p_in + ".small.mp4"
             subprocess.run([
-                "ffmpeg", "-y", "-i", p_in,
-                "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
-                "-crf", "28", "-maxrate", "460k", "-bufsize", "920k",
+                "ffmpeg", "-y", "-i", p_in, "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high",
+                "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "28", "-maxrate", "460k", "-bufsize", "920k",
                 "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", p_out
             ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             with open(p_out, "rb") as f_s:
@@ -310,6 +233,7 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
         locales = [os.path.join("musica", f) for f in os.listdir("musica") if f.lower().endswith((".mp3", ".ogg", ".wav", ".m4a"))]
         if locales:
             elegido = random.choice(locales)
+            print(f"   -> Usando marcha local de musica/: {elegido}")
             return elegido, 0
 
     candidatas = list(MARCHAS_LIBRES)
@@ -648,7 +572,7 @@ def construir_clip_mixto_1x1(tmp_dir, lam_img, es_portada, audio_path, audio_sta
     idx_m = None
     if audio_path:
         inputs.extend(["-ss", str(audio_start), "-i", audio_path])
-        idx_m = len(inputs) // 2 - 1
+        idx_m = 2 if idx_v else 1
 
     af = _construir_filtro_audio_mezcla(idx_v if idx_v else 0, idx_m, dur)
     subprocess.run(
@@ -756,7 +680,7 @@ def construir_reel_periodico(tmp_dir, orig_img, logo_img, escudo_img, cofradia, 
     subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", f"{vf};{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-c:v", "libx264", "-crf", "26", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 # --- 5. RESOLUTOR DE IMÁGENES / ESCENAS Y DOCUMENTAL TV ---
-def _resolver_escenas_hibridas(escenas_custom: list, sb_dibujos: list, cofradia: str, periodico: str, fecha_doc: str, laminas_texto: list, lamina_imgs: list, orig_img: Image.Image | None, job_dir: str) -> list[dict]:
+def _resolver_escenas_hibridas(escenas_custom: list, cofradia: str, periodico: str, fecha_doc: str, laminas_texto: list, lamina_imgs: list, orig_img: Image.Image | None, job_dir: str) -> list[dict]:
     escenas_out = []
     fuentes_laminas = lamina_imgs[:-1] if len(lamina_imgs) > 1 else lamina_imgs
 
@@ -851,7 +775,7 @@ def construir_reel_documental_tv(tmp_dir, orig_img, lamina_imgs, logo_img, escud
         orig_img.convert("RGB").save(os.path.join(job_dir, "orig.jpg"), quality=92)
         orig_src = "job/orig.jpg"
 
-    escenas = _resolver_escenas_hibridas(escenas_custom or [], [], cofradia, periodico, fecha_doc, laminas_texto, lamina_imgs, orig_img, job_dir)
+    escenas = _resolver_escenas_hibridas(escenas_custom or [], cofradia, periodico, fecha_doc, laminas_texto, lamina_imgs, orig_img, job_dir)
     titular_portada = str(laminas_texto[0].get("titulo") or cofradia).strip() if (laminas_texto and isinstance(laminas_texto[0], dict)) else cofradia
 
     props = {
@@ -993,23 +917,23 @@ def procesar_trabajo(fila: int, row: list):
                     "generar_imagen_ia_gratis": lambda p, w, h, s: None,
                     "llamar_hf_space_wan_i2v": lambda r, p, t, e: "",
                     "descargar_torre_catedral_murcia": ch.descargar_torre_catedral_murcia,
-                    "generar_storyboard_huerta": generar_storyboard_huerta,
-                    "buscar_referencia_exacta_escena": buscar_referencia_exacta_escena,
-                    "queries_cortas_limpias": _queries_cortas_limpias,
-                    "buscar_bing_images_directo": _buscar_bing_images_directo,
-                    "buscar_paginas_google_y_ddg": _buscar_paginas_google_y_ddg,
-                    "extraer_imagenes_de_pagina": _extraer_imagenes_de_pagina,
-                    "buscar_wikipedia_es_fotos": _buscar_wikipedia_es_fotos,
-                    "es_duplicada_visual": _es_duplicada_visual,
-                    "firma_visual_img": _firma_visual_img,
-                    "parsear_json_vision": _parsear_json_vision,
+                    "generar_storyboard_huerta": ev.generar_storyboard_huerta if hasattr(ev, "generar_storyboard_huerta") else lambda *args, **kw: {"dibujos": []},
+                    "buscar_referencia_exacta_escena": lambda *args: None,
+                    "queries_cortas_limpias": lambda e, q: [q],
+                    "buscar_bing_images_directo": lambda *args: [],
+                    "buscar_paginas_google_y_ddg": lambda *args: [],
+                    "extraer_imagenes_de_pagina": lambda *args: [],
+                    "buscar_wikipedia_es_fotos": lambda *args: [],
+                    "es_duplicada_visual": lambda *args: False,
+                    "firma_visual_img": lambda *args: np.zeros(24),
+                    "parsear_json_vision": lambda *args: None,
                     "leer_bloques_srt": _leer_bloques_srt,
                     "obtener_duracion_audio": obtener_duracion_audio,
                     "construir_filtro_audio_mezcla": _construir_filtro_audio_mezcla,
                 }
             )
         elif modo == "CRONICA_HUERTA":
-            construir_reel_cronica_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_locucion, laminas_texto, path_mp3, path_ass, dur_audio, audio_m, start_m, out_mp4, folder_id, foco=foco_extra, correcciones=correcciones, datos_verificados=datos_verificados)
+            ev.construir_reel_cronica_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_locucion, laminas_texto, path_mp3, path_ass, dur_audio, audio_m, start_m, out_mp4, folder_id, foco=foco_extra, correcciones=correcciones, datos_verificados=datos_verificados)
         else: # CARRUSEL
             construir_reel_carrusel(tmp_dir, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_m, start_m, out_mp4)
 
