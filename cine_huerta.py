@@ -13,12 +13,6 @@ from curl_cffi import requests as cffi_requests
 import requests
 import cv2
 
-try:
-    from google import genai
-    from google.genai import types
-except Exception:
-    pass
-
 import estudio_vivo as ev
 
 def color_tunica_murcia(cofradia: str) -> tuple[str, str]:
@@ -130,10 +124,8 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
         b_vid = ctx["descargar_drive_por_id"](vid_id)
         if b_vid and len(b_vid) > 20_000:
             p_v = os.path.join(tmp_dir, "huerta_wan_cache.mp4")
-            with open(p_v, "wb") as fv:
-                fv.write(b_vid)
+            with open(p_v, "wb") as fv: fv.write(b_vid)
             vid_path_out = p_v
-            print(f"   -> Bucle animado Wan 2.2 Casa de Huerta cargado ({len(b_vid)//1024} KB).")
 
     if not vid_path_out and room_pil is not None and ctx["DRIVE_UPLOAD_URL"]:
         prompt_wan_h = (
@@ -161,349 +153,26 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
                 guardar_escenario_huerta_sheet(ctx, fila_c, esc_id, f"Casa Huerta ({esc_id})", img_id_s, vid_id, tunica_desc, aprobado="SI")
         except Exception:
             pass
-    elif vid_id and cache and not cache.get("video_id"):
-        guardar_escenario_huerta_sheet(ctx, fila_c, esc_id, f"Casa Huerta ({esc_id})", cache.get("imagen_id", ""), vid_id, tunica_desc, aprobado="SI")
 
     return room_pil, vid_path_out
 
-def puntuar_foto_documental_ia(ctx: dict, pil_img: Image.Image, entidad_exacta: str, tipo_sujeto: str, cofradia: str, caption_fuente: str = "") -> int:
-    gemini_keys = ctx.get("GEMINI_KEYS") or []
-    groq_key = ctx.get("GROQ_API_KEY") or ""
-    if not gemini_keys and not groq_key:
-        return 0
-
-    buf = io.BytesIO()
-    pil_img.convert("RGB").resize((512, 512), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=82)
-    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
-
-    prompt = (
-        f"Eres comisario documental de la Semana Santa de Murcia capital.\n"
-        f"Cofradía exigida: '{cofradia}'.\n"
-        f"Escena requerida: '{entidad_exacta}' (tipo: {tipo_sujeto}).\n"
-        + (f"Pie de foto origen: {caption_fuente[:200]}\n" if caption_fuente else "")
-        + "Puntúa del 1 al 10 la idoneidad histórica y visual de esta foto:\n"
-        "- 1 a 4: es de otra ciudad (Sevilla/Málaga/Cartagena/Lorca), es otra cofradía distinta, tiene marcas de agua/texto grande encima, es borrosa o es un escudo suelto.\n"
-        "- 5 a 6: dudosa o genérica sin claridad.\n"
-        "- 7 a 10: foto nítida, solemne y fiel exactamente a esa cofradía/templo/paso/nazarenos de Murcia capital.\n"
-        "Responde SOLO JSON: {\"que_ves\": \"máx 10 palabras\", \"nota\": 8}"
-    )
-
-    for k in gemini_keys[:1]:
-        for mod in ("gemini-3.5-flash-lite", "gemini-3.8-flash"):
-            try:
-                r = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
-                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                    json={
-                        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": prompt}]}],
-                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 120},
-                    },
-                    timeout=14,
-                )
-                if r.status_code == 200:
-                    res = ctx["parsear_json_vision"](r.json()["candidates"][0]["content"]["parts"][0]["text"])
-                    if res and "nota" in res:
-                        nota = int(res["nota"])
-                        print(f"   [Juez Foto '{entidad_exacta}'] {nota}/10 | {res.get('que_ves', '')}")
-                        return nota
-            except Exception:
-                pass
-
-    if groq_key:
+def descargar_torre_catedral_murcia() -> Image.Image | None:
+    for tit in ev.TORRE_CATEDRAL_MURCIA_FILES:
         try:
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                json={
-                    "model": "qwen/qwen3.8-27b", "temperature": 0.0, "max_tokens": 120,
-                    "reasoning_effort": "none", "response_format": {"type": "json_object"},
-                    "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]}],
-                },
-                timeout=14,
+            r = requests.get(
+                "https://commons.wikimedia.org/w/api.php",
+                params={"action": "query", "titles": tit, "prop": "imageinfo", "iiprop": "url", "iiurlwidth": 1024, "format": "json"},
+                headers=ev.WIKIMEDIA_HEADERS, timeout=15,
             )
             if r.status_code == 200:
-                res = ctx["parsear_json_vision"](r.json()["choices"][0]["message"]["content"])
-                if res and "nota" in res:
-                    nota = int(res["nota"])
-                    print(f"   [Juez Foto Groq '{entidad_exacta}'] {nota}/10 | {res.get('que_ves', '')}")
-                    return nota
+                pages = (r.json().get("query") or {}).get("pages") or {}
+                for _, p in pages.items():
+                    ii = (p.get("imageinfo") or [{}])[0]
+                    u = ii.get("thumburl") or ii.get("url")
+                    if u:
+                        r_img = requests.get(u, headers=ev.WIKIMEDIA_HEADERS, timeout=20)
+                        if r_img.status_code == 200 and len(r_img.content) > 5000:
+                            return Image.open(io.BytesIO(r_img.content)).convert("RGB")
         except Exception:
             pass
-
-    return 0
-
-def buscar_fotos_carm_para_cine(query: str, urls_usadas: set) -> list:
-    out = []
-    try:
-        s = cffi_requests.Session(impersonate="chrome")
-        r = s.get(
-            "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo",
-            params={"campo_busqueda": query, "filtro_radio": "con_imagenes", "idses": "0", "pagina": "1", "num_docs_pagina": "6"},
-            timeout=12,
-        )
-        if r.status_code == 200:
-            for m in re.finditer(r'src=["\'](https?://archivoconsulta\.carm\.es/[^"\']+\.jpg)["\']', r.text, re.I):
-                u = m.group(1).strip()
-                if u not in urls_usadas:
-                    out.append(([u], "ArchivoGeneralCARM", query))
-    except Exception:
-        pass
-    return out[:4]
-
-def buscar_foto_cine_huerta_afinado(ctx: dict, query_foto: str, entidad_exacta: str, tipo_sujeto: str, cofradia: str, contexto: str, urls_usadas: set, firmas_vistas: list) -> Image.Image | None:
-    queries = ctx["queries_cortas_limpias"](entidad_exacta, query_foto)
-    candidatos = []
-    candidatos.extend(buscar_fotos_carm_para_cine(queries[0], urls_usadas))
-    candidatos.extend(ctx["buscar_bing_images_directo"](queries, entidad_exacta, contexto, urls_usadas))
-    for u_pag, t_pag in ctx["buscar_paginas_google_y_ddg"](queries, entidad_exacta, contexto):
-        candidatos.extend(ctx["extraer_imagenes_de_pagina"](u_pag, t_pag, entidad_exacta, queries[0], contexto, urls_usadas))
-    candidatos.extend(ctx["buscar_wikipedia_es_fotos"](queries, entidad_exacta, contexto, urls_usadas))
-
-    mejor_img, mejor_nota, mejor_u = None, 0, ""
-    revisados = 0
-    for url_pair, fuente, cap_fuente in candidatos:
-        main_u = url_pair[0]
-        if main_u in urls_usadas:
-            continue
-        im = None
-        for u in url_pair:
-            if not u or not u.startswith("http") or any(dom in u.lower() for dom in ev.DOMINIOS_MARCA_AGUA):
-                continue
-            try:
-                r = requests.get(u, headers=ev.WEB_HEADERS, timeout=12, allow_redirects=True)
-                if r.status_code == 200 and len(r.content) > 16_000 and "image" in (r.headers.get("content-type") or "").lower():
-                    tmp_im = Image.open(io.BytesIO(r.content)).convert("RGB")
-                    if tmp_im.width >= 380 and tmp_im.height >= 260 and 0.45 <= (tmp_im.width / max(1, tmp_im.height)) <= 2.2:
-                        im = tmp_im
-                        break
-            except Exception:
-                pass
-        if im is None:
-            continue
-        if ctx["es_duplicada_visual"](im, firmas_vistas):
-            urls_usadas.add(main_u)
-            continue
-
-        revisados += 1
-        nota = puntuar_foto_documental_ia(ctx, im, entidad_exacta or queries[0], tipo_sujeto, cofradia, caption_fuente=cap_fuente)
-        urls_usadas.add(main_u)
-        if nota > mejor_nota:
-            mejor_nota, mejor_img, mejor_u = nota, im, main_u
-        if nota >= 8 or revisados >= 10:
-            break
-
-    if mejor_nota >= 7 and mejor_img is not None:
-        firmas_vistas.append(ctx["firma_visual_img"](mejor_img))
-        print(f"   -> Foto Cine Huerta APROBADA ({mejor_nota}/10) para '{entidad_exacta}'")
-        return mejor_img
     return None
-
-def generar_campana_solemne_wav(path_wav: str, dur_s: float = 3.6):
-    sr = 48000
-    n = int(sr * dur_s)
-    t = np.linspace(0, dur_s, n, dtype=np.float32)
-    sig = (
-        0.50 * np.sin(2 * np.pi * 196.0 * t) * np.exp(-t * 1.15)
-        + 0.32 * np.sin(2 * np.pi * 392.0 * t) * np.exp(-t * 1.55)
-        + 0.22 * np.sin(2 * np.pi * 466.16 * t) * np.exp(-t * 1.85)
-        + 0.14 * np.sin(2 * np.pi * 587.33 * t) * np.exp(-t * 2.25)
-    )
-    attack = np.clip(t / 0.035, 0.0, 1.0)
-    sig = sig * attack * 0.65
-    pcm = np.clip(sig * 32767.0, -32767, 32767).astype(np.int16)
-    stereo = np.column_stack((pcm, pcm)).tobytes()
-    with wave.open(path_wav, "wb") as wf:
-        wf.setnchannels(2)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(stereo)
-
-def construir_reel_cine_huerta(
-    tmp_dir: str,
-    orig_img: Image.Image | None,
-    lamina_imgs: list,
-    logo_img,
-    escudo_img,
-    cofradia: str,
-    periodico: str,
-    fecha_doc: str,
-    texto_locucion: str,
-    laminas_texto: list,
-    path_mp3: str,
-    path_srt: str,
-    dur_audio: float,
-    audio_marcha: str,
-    marcha_start: int,
-    out_mp4: str,
-    folder_id: str = "",
-    foco: str = "",
-    correcciones: str = "",
-    datos_verificados: str = "",
-    rm_ctx: dict = None,
-):
-    remotion_dir = os.path.abspath("remotion_tv")
-    if not os.path.isfile(os.path.join(remotion_dir, "package.json")):
-        raise RuntimeError("Falta la carpeta remotion_tv/ en el repositorio para el modo CINE_HUERTA.")
-
-    dur_total = min(88.0, max(dur_audio + 2.6, 20.0))
-    total_frames = int(math.ceil(dur_total * 30))
-    anio_doc = ev.extraer_anio_documento(fecha_doc, cofradia, laminas_texto)
-
-    job_dir = os.path.join(remotion_dir, "public", "job")
-    if os.path.exists(job_dir):
-        shutil.rmtree(job_dir, ignore_errors=True)
-    os.makedirs(job_dir, exist_ok=True)
-
-    torre_pil = rm_ctx["descargar_torre_catedral_murcia"]()
-    room_pil, wan_huerta_mp4 = obtener_o_generar_escenario_huerta_tv(rm_ctx, torre_pil, cofradia, tmp_dir, folder_id)
-
-    ambiente_img_src = ""
-    if room_pil is not None:
-        room_pil.convert("RGB").save(os.path.join(job_dir, "huerta_bg.jpg"), quality=92)
-        ambiente_img_src = "job/huerta_bg.jpg"
-
-    ambiente_video_src = ""
-    ambiente_frames = 150
-    if wan_huerta_mp4 and os.path.exists(wan_huerta_mp4):
-        dst_v = os.path.join(job_dir, "huerta_loop.mp4")
-        shutil.copyfile(wan_huerta_mp4, dst_v)
-        ambiente_video_src = "job/huerta_loop.mp4"
-        try:
-            ambiente_frames = max(60, int(round(rm_ctx["obtener_duracion_audio"](dst_v) * 30)))
-        except Exception:
-            ambiente_frames = 150
-
-    torre_src = ""
-    if torre_pil is not None:
-        torre_pil.convert("RGB").save(os.path.join(job_dir, "torre.jpg"), quality=90)
-        torre_src = "job/torre.jpg"
-
-    logo_src = ""
-    if logo_img is not None:
-        logo_img.save(os.path.join(job_dir, "logo.png"))
-        logo_src = "job/logo.png"
-
-    escudo_src = ""
-    if escudo_img is not None:
-        escudo_img.save(os.path.join(job_dir, "escudo.png"))
-        escudo_src = "job/escudo.png"
-
-    orig_src = ""
-    if orig_img is not None:
-        orig_img.convert("RGB").save(os.path.join(job_dir, "orig.jpg"), quality=92)
-        orig_src = "job/orig.jpg"
-
-    sb = rm_ctx["generar_storyboard_huerta"](
-        cofradia, periodico, fecha_doc, texto_locucion, laminas_texto,
-        foco=foco, correcciones=correcciones, datos_verificados=datos_verificados,
-    )
-    ctx_doc = f"{foco or cofradia} {periodico} {fecha_doc} {texto_locucion} {correcciones}"
-    urls_usadas, firmas_vistas = set(), []
-    fotos_aprobadas = []
-
-    for d_info in sb.get("dibujos", [])[:3]:
-        tit_b = d_info.get("titulo_breve", cofradia)[:55]
-        tipo_s = (d_info.get("tipo_sujeto") or "paso_cofradia").strip()
-        ent_ex = (d_info.get("entidad_exacta") or tit_b).strip()
-        q_foto = d_info.get("query_foto") or f"{ent_ex} Murcia"
-        p_en = d_info.get("prompt_en", "")
-
-        foto = buscar_foto_cine_huerta_afinado(rm_ctx, q_foto, ent_ex, tipo_s, foco or cofradia, ctx_doc, urls_usadas, firmas_vistas)
-        if foto is None:
-            ref = rm_ctx["buscar_referencia_exacta_escena"](ent_ex, tipo_s, ctx_doc, urls_usadas, firmas_vistas)
-            if ref is not None:
-                foto = ref.get("pil")
-        if foto is None and p_en:
-            cand_g = rm_ctx["generar_imagen_ia_gratis"](p_en, 768, 768)
-            if cand_g is not None and not rm_ctx["es_duplicada_visual"](cand_g, firmas_vistas):
-                firmas_vistas.append(rm_ctx["firma_visual_img"](cand_g))
-                foto = cand_g
-        if foto is not None:
-            fotos_aprobadas.append((foto, tit_b))
-
-    escenas = []
-    fuentes_laminas = lamina_imgs[:-1] if len(lamina_imgs) > 1 else lamina_imgs
-    max_esc = max(len(fotos_aprobadas), len(fuentes_laminas))
-    for idx in range(max_esc):
-        if len(escenas) >= 6:
-            break
-        if idx < len(fotos_aprobadas):
-            im_f, tit_f = fotos_aprobadas[idx]
-            fname_f = f"cine_foto_{idx}.jpg"
-            im_f.convert("RGB").save(os.path.join(job_dir, fname_f), quality=92)
-            txt_obj = laminas_texto[idx] if (idx < len(laminas_texto) and isinstance(laminas_texto[idx], dict)) else {}
-            cuerpo = str(txt_obj.get("cuerpo") or "").strip()
-            m_cita = re.search(r"«([^»]{12,130})»", cuerpo)
-            cita = f"«{m_cita.group(1)}»" if m_cita else ""
-            escenas.append({"imgSrc": f"job/{fname_f}", "titulo": tit_f, "cita": cita})
-        if len(escenas) >= 6:
-            break
-        if idx < len(fuentes_laminas):
-            fname_l = f"cine_lam_{idx}.jpg"
-            fuentes_laminas[idx].convert("RGB").save(os.path.join(job_dir, fname_l), quality=92)
-            txt_obj = laminas_texto[idx] if (idx < len(laminas_texto) and isinstance(laminas_texto[idx], dict)) else {}
-            tit_l = str(txt_obj.get("titulo") or cofradia).strip()[:75]
-            cuerpo = str(txt_obj.get("cuerpo") or "").strip()
-            m_cita = re.search(r"«([^»]{12,130})»", cuerpo)
-            cita = f"«{m_cita.group(1)}»" if m_cita else ""
-            escenas.append({"imgSrc": f"job/{fname_l}", "titulo": tit_l, "cita": cita})
-
-    if not escenas and orig_src:
-        escenas.append({"imgSrc": orig_src, "titulo": cofradia, "cita": ""})
-
-    titular_portada = str(laminas_texto[0].get("titulo") or cofradia).strip() if (laminas_texto and isinstance(laminas_texto[0], dict)) else cofradia
-
-    props = {
-        "durationInFrames": total_frames,
-        "cofradia": cofradia,
-        "periodico": periodico,
-        "fechaDoc": fecha_doc,
-        "anio": anio_doc,
-        "titular": titular_portada,
-        "logoSrc": logo_src,
-        "escudoSrc": escudo_src,
-        "origSrc": orig_src,
-        "ambienteImgSrc": ambiente_img_src,
-        "ambienteVideoSrc": ambiente_video_src,
-        "ambienteFrames": ambiente_frames,
-        "torreSrc": torre_src,
-        "escenas": escenas,
-        "subtitulos": rm_ctx["leer_bloques_srt"](path_srt),
-    }
-
-    with open(os.path.join(remotion_dir, "props.json"), "w", encoding="utf-8") as fp:
-        json.dump(props, fp, ensure_ascii=False)
-
-    raw_mp4 = os.path.join(tmp_dir, "cine_huerta_raw.mp4")
-    print(f"   -> Renderizando Cine Casa de Huerta con Remotion ({total_frames} frames, {dur_total:.2f}s, wan={'SI' if ambiente_video_src else 'NO'})...")
-    subprocess.run(
-        ["npx", "remotion", "render", "src/index.ts", "CineHuerta", raw_mp4, "--props=./props.json"],
-        cwd=remotion_dir,
-        check=True,
-    )
-
-    path_campana = os.path.join(tmp_dir, "campana.wav")
-    generar_campana_solemne_wav(path_campana, 3.6)
-
-    inputs = ["-i", raw_mp4, "-i", path_mp3]
-    idx_marcha = None
-    idx_campana = 2
-    if audio_marcha:
-        inputs.extend(["-ss", str(marcha_start), "-i", audio_marcha])
-        idx_marcha = 2
-        idx_campana = 3
-    inputs.extend(["-i", path_campana])
-
-    af = rm_ctx["construir_filtro_audio_mezcla"](1, idx_marcha, dur_total, idx_campana=idx_campana)
-    subprocess.run(
-        ["ffmpeg", "-y"] + inputs + [
-            "-filter_complex", af,
-            "-map", "0:v", "-map", "[aout]",
-            "-t", f"{dur_total:.2f}", "-r", "30",
-            "-c:v", "copy",
-            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "64k",
-            "-movflags", "+faststart", out_mp4,
-        ],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    shutil.rmtree(job_dir, ignore_errors=True)
