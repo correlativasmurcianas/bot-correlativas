@@ -1,8 +1,29 @@
 import React from 'react';
 import { Composition } from 'remotion';
 import { DocumentalTV, DocumentalTVProps } from './DocumentalTV';
+import { CineHuerta, CineHuertaProps } from './CineHuerta';
 
-const defaultProps: DocumentalTVProps = {
+const defaultDocProps: DocumentalTVProps = {
+  durationInFrames: 900,
+  cofradia: 'Semana Santa de Murcia',
+  periodico: 'Hemeroteca de Murcia',
+  fechaDoc: '1900',
+  anio: 1900,
+  epocaNombre: 'Archivo Histórico',
+  titular: 'Documento Histórico de Murcia',
+  logoSrc: '',
+  escudoSrc: '',
+  origSrc: '',
+  estudioSrc: '',
+  ambienteImgSrc: '',
+  ambienteVideoSrc: '',
+  ambienteFrames: 150,
+  torreSrc: '',
+  escenas: [],
+  subtitulos: [],
+};
+
+const defaultCineProps: CineHuertaProps = {
   durationInFrames: 900,
   cofradia: 'Semana Santa de Murcia',
   periodico: 'Hemeroteca de Murcia',
@@ -22,17 +43,31 @@ const defaultProps: DocumentalTVProps = {
 
 export const RemotionRoot: React.FC = () => {
   return (
-    <Composition
-      id="DocumentalTV"
-      component={DocumentalTV}
-      durationInFrames={900}
-      fps={30}
-      width={1080}
-      height={1920}
-      defaultProps={defaultProps}
-      calculateMetadata={({ props }) => ({
-        durationInFrames: Math.max(150, props.durationInFrames || 900),
-      })}
-    />
+    <>
+      <Composition
+        id="DocumentalTV"
+        component={DocumentalTV}
+        durationInFrames={900}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={defaultDocProps}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: Math.max(150, props.durationInFrames || 900),
+        })}
+      />
+      <Composition
+        id="CineHuerta"
+        component={CineHuerta}
+        durationInFrames={900}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={defaultCineProps}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: Math.max(150, props.durationInFrames || 900),
+        })}
+      />
+    </>
   );
 };
