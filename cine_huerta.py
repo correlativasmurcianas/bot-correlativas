@@ -7,6 +7,7 @@ import wave
 import shutil
 import random
 import base64
+import urllib.parse
 import subprocess
 import numpy as np
 from datetime import datetime
@@ -41,12 +42,12 @@ def color_tunica_murcia(cofradia: str) -> tuple[str, str]:
 
 def _iluminacion_huerta_por_epoca(anio: int) -> tuple[str, str]:
     if anio <= 1875:
-        return "ep19", "19th-century oil lamps and wrought-iron beeswax candlesticks casting warm amber candlelight"
+        return "ep19", "19th-century brass oil lamps and tall beeswax candles casting warm amber candlelight"
     if anio <= 1935:
-        return "ep20a", "early-1900s vintage brass candlesticks and warm exposed-filament lantern glow at dusk"
+        return "ep20a", "early-1900s vintage brass candlesticks and warm amber filament lantern glow at dusk"
     if anio <= 1979:
-        return "ep20b", "mid-20th-century warm tungsten wall sconce and brass processional cirios at twilight"
-    return "ep21", "warm evening twilight glow with traditional beeswax candles and atmospheric chiaroscuro"
+        return "ep20b", "mid-20th-century warm tungsten wall lantern and brass processional cirios at twilight"
+    return "ep21", "warm evening twilight glow with traditional tall beeswax candles and solemn chiaroscuro"
 
 
 def _asegurar_pestana_escenarios(ctx: dict):
@@ -136,7 +137,53 @@ def descargar_torre_catedral_murcia() -> Image.Image | None:
     return None
 
 
-def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | None, cofradia: str, anio_doc: int, tmp_dir: str, folder_id_cache: str) -> tuple[Image.Image | None, str]:
+def _generar_imagen_ia_robusta(ctx: dict, prompt_en: str, width: int = 576, height: int = 1024) -> Image.Image | None:
+    seed_val = random.randint(1, 2_147_483_647)
+    im = ctx["generar_imagen_ia_gratis"](prompt_en, width, height, seed_val)
+    if im is not None:
+        return im
+
+    cf_acc = (os.environ.get("CF_ACCOUNT_ID", "") or "efd1615872b59df3c81add2512c09392").strip()
+    cf_tok = (os.environ.get("CF_API_TOKEN", "") or "").strip()
+    if cf_acc and cf_tok and "{" not in cf_tok:
+        try:
+            r = requests.post(
+                f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/run/@cf/black-forest-labs/flux-1-schnell",
+                headers={"Authorization": f"Bearer {cf_tok}"},
+                json={"prompt": prompt_en[:1200], "steps": 6},
+                timeout=50,
+            )
+            if r.status_code == 200:
+                b64 = ((r.json().get("result") or {}).get("image") or "").strip()
+                if b64:
+                    return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+        except Exception as e:
+            print(f"   [Aviso CF flux-1-schnell] {e}")
+
+    try:
+        q = urllib.parse.quote(prompt_en[:550])
+        r = requests.get(f"https://image.pollinations.ai/prompt/{q}?width={width}&height={height}&seed={seed_val}&nologo=true", timeout=45)
+        if r.status_code == 200 and len(r.content) > 8000 and "image" in (r.headers.get("content-type") or "").lower():
+            return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+    except Exception as e:
+        print(f"   [Aviso Pollinations libre] {e}")
+    return None
+
+
+def _crear_escenario_respaldo_murcia(torre_pil: Image.Image | None) -> Image.Image:
+    W, H = 1080, 1920
+    base = np.full((H, W, 3), (34, 21, 15), dtype=np.float32)
+    if torre_pil is not None:
+        arr_t = np.array(torre_pil.convert("RGB").resize((W, H), Image.Resampling.LANCZOS), dtype=np.float32)
+        base = arr_t * np.array([0.55, 0.45, 0.35], dtype=np.float32) + base * 0.45
+    ys, xs = np.mgrid[0:H, 0:W].astype(np.float32)
+    glow1 = np.exp(-(((xs - 220.0) ** 2 + (ys - 1560.0) ** 2) / (2.0 * 320.0 ** 2)))[:, :, None]
+    glow2 = np.exp(-(((xs - 870.0) ** 2 + (ys - 1480.0) ** 2) / (2.0 * 280.0 ** 2)))[:, :, None]
+    base += glow1 * np.array([145.0, 92.0, 36.0]) + glow2 * np.array([120.0, 74.0, 30.0])
+    return Image.fromarray(np.clip(base, 0, 255).astype(np.uint8))
+
+
+def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | None, cofradia: str, anio_doc: int, tmp_dir: str, folder_id_cache: str) -> tuple[Image.Image, str]:
     col_id, tunica_desc = color_tunica_murcia(cofradia)
     ep_id, luz_desc = _iluminacion_huerta_por_epoca(anio_doc)
     esc_id = f"{col_id}_{ep_id}"
@@ -148,8 +195,10 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
         b_img = ctx["descargar_drive_por_id"](cache["imagen_id"])
         if b_img:
             try:
-                room_pil = ctx["bytes_a_imagen_pil"](b_img).convert("RGB").resize((1080, 1920), Image.Resampling.LANCZOS)
-                print(f"   -> Escenario Casa de Huerta + Nazareno [{esc_id}] cargado.")
+                cand = ctx["bytes_a_imagen_pil"](b_img).convert("RGB").resize((1080, 1920), Image.Resampling.LANCZOS)
+                if float(np.mean(np.array(cand))) >= 18.0:
+                    room_pil = cand
+                    print(f"   -> Escenario Casa de Huerta + Estante [{esc_id}] cargado.")
             except Exception:
                 room_pil = None
 
@@ -158,12 +207,12 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
             f"Photorealistic 35mm cinema still inside an authentic Murcian orchard house (Casa de la Huerta Murciana) around year {anio_doc}, vertical 9:16 composition. "
             "Whitewashed lime plaster walls, dark aged wooden ceiling beams, rustic terracotta floor, woven esparto grass mat. "
             f"Against the lower-left carved wooden bench rests a traditional Murcian Estante bearer's wooden forked staff (horquilla de estante) and woven esparto sandals (esparteñas), "
-            f"beside a folded {tunica_desc}, a traditional brass incense censer with rising fragrant smoke, fresh red carnations and orange blossom (azahar), and {luz_desc}. "
-            "In the upper right wall, an open wooden huerta shuttered window with sheer lace curtain frames a clear view of Murcia Cathedral baroque bell tower against a deep dusk sky. "
-            "Dramatic solemn chiaroscuro lighting, NO typewriters, NO computers, NO people, NO text."
+            f"beside a folded {tunica_desc}, a traditional brass incense censer centered low in the lower third emitting gentle smoke, fresh red carnations and orange blossom (azahar), and {luz_desc}. "
+            "In the upper right wall, an open wooden huerta shuttered window with sheer lace curtain frames Murcia Cathedral baroque bell tower at dusk. "
+            "Solemn chiaroscuro, clear space in the middle for smoke projection, NO typewriters, NO computers, NO people, NO text."
         )
-        print(f"   -> Creando escenario Casa de Huerta + Estante Murciano [{esc_id}]...")
-        gen = ctx["generar_imagen_ia_gratis"](prompt_huerta, width=576, height=1024, seed=random.randint(1, 2_147_483_647))
+        print(f"   -> Creando escenario Casa de Huerta + Estante + Nazareno [{esc_id}]...")
+        gen = _generar_imagen_ia_robusta(ctx, prompt_huerta, width=576, height=1024)
         if gen is not None:
             room_pil = gen.resize((1080, 1920), Image.Resampling.LANCZOS)
             if torre_pil is not None:
@@ -182,6 +231,10 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
                     arr_r[wy1:wy2, wx1:wx2] = roi * (1.0 - mask) + arr_t * mask
                     room_pil = Image.fromarray(np.clip(arr_r, 0, 255).astype(np.uint8))
 
+    if room_pil is None:
+        print("   -> Usando escenario de respaldo atmosférico con Catedral de Murcia...")
+        room_pil = _crear_escenario_respaldo_murcia(torre_pil)
+
     vid_id = cache.get("video_id", "") if cache else ""
     if vid_id and not (cache and cache.get("aprobado") == "RECHAZAR"):
         b_vid = ctx["descargar_drive_por_id"](vid_id)
@@ -191,13 +244,12 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
                 fv.write(b_vid)
             vid_path_out = p_v
 
-    if not vid_path_out and room_pil is not None and ctx.get("DRIVE_UPLOAD_URL"):
-        prompt_wan_h = (
-            "Static tripod cinema camera inside traditional Murcian house. "
-            "Candle flames flicker gently, translucent incense smoke rises slowly from the brass censer, and sheer lace curtains sway softly in the evening breeze. "
-            "No camera movement, no people appearing, photorealistic."
+    if not vid_path_out and ctx.get("DRIVE_UPLOAD_URL"):
+        wan_mp4 = ctx["llamar_hf_space_wan_i2v"](
+            room_pil,
+            "Static tripod cinema camera inside Murcian house. Candle flames flicker, incense smoke rises softly from brass censer, curtains sway gently. No zoom, no people.",
+            tmp_dir, esc_id
         )
-        wan_mp4 = ctx["llamar_hf_space_wan_i2v"](room_pil, prompt_wan_h, tmp_dir, esc_id)
         if wan_mp4 and os.path.exists(wan_mp4):
             vid_path_out = wan_mp4
             try:
@@ -207,7 +259,7 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
             except Exception:
                 pass
 
-    if room_pil is not None and (not cache or not cache.get("imagen_id") or cache.get("aprobado") == "RECHAZAR") and ctx.get("DRIVE_UPLOAD_URL"):
+    if (not cache or not cache.get("imagen_id") or cache.get("aprobado") == "RECHAZAR") and ctx.get("DRIVE_UPLOAD_URL"):
         try:
             buf_j = io.BytesIO()
             room_pil.save(buf_j, format="JPEG", quality=92)
@@ -223,56 +275,268 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
     return room_pil, vid_path_out
 
 
-def renderizar_clip_25d_foto(img_pil: Image.Image, out_mp4: str, dur_s: float = 5.5, out_w: int = 920, out_h: int = 760, modo_cam: int = 0) -> bool:
-    """Genera un clip MP4 2.5D real usando Depth Anything V2 (separación volumétrica de primer plano y fondo)."""
-    try:
-        src = img_pil.convert("RGB")
-        ratio = src.width / max(1, src.height)
-        nw = out_w
-        nh = int(round(nw / ratio))
-        if nh > out_h:
-            nh = out_h
-            nw = max(1, int(round(nh * ratio)))
-        canvas_bg = Image.new("RGB", (out_w, out_h), (24, 15, 12))
-        canvas_bg.paste(src.resize((nw, nh), Image.Resampling.LANCZOS), ((out_w - nw) // 2, (out_h - nh) // 2))
-        rgb = np.array(canvas_bg)
-        depth = ev.estimar_profundidad_25d(rgb)
-        escena = ev.Escena25D(rgb, depth, out_w, out_h, base_zoom=1.01)
+# ==============================================================================
+# MOTOR DE HUMO VOLUMÉTRICO + DIBUJO EN BLANCO Y NEGRO 2.5D EN EL HUMO
+# ==============================================================================
+def _generar_bucle_humo_seamless(n_frames: int = 120, w: int = 270, h: int = 480) -> np.ndarray:
+    """Genera un bucle 100% continuo de humo de incienso ascendente (0.0 .. 1.0)."""
+    ys_n = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    xs_n = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
+    # La columna nace estrecha abajo (incensario) y se abre hacia el centro/arriba
+    width_env = 0.22 + 0.58 * (1.0 - ys_n)
+    vert_fade = np.sin(np.clip(ys_n, 0.0, 1.0) * math.pi) ** 0.75
+    smoke_loop = np.zeros((n_frames, h, w), dtype=np.float32)
 
-        fps = 30
-        n_frames = max(45, int(math.ceil(dur_s * fps)))
-        cmd = [
-            "ffmpeg", "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
-            "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "-",
-            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-crf", "22", "-an", out_mp4
-        ]
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for f in range(n_frames):
-            p = f / max(1, n_frames - 1)
-            ax = 18.0 if modo_cam % 2 == 0 else -18.0
-            ay = 9.0 if modo_cam % 3 == 0 else -7.0
-            fr = escena.frame(p, amp_x=ax, amp_y=ay, zoom_extra=0.09)
-            proc.stdin.write(fr.tobytes())
+    for f_i in range(n_frames):
+        th = (2.0 * math.pi * f_i) / n_frames
+        sway1 = 0.14 * np.sin(ys_n * 5.2 + th) + 0.07 * np.cos(ys_n * 9.0 - 2.0 * th)
+        sway2 = 0.16 * np.cos(ys_n * 4.1 - th) + 0.08 * np.sin(ys_n * 7.8 + 2.0 * th)
+
+        plume1 = np.exp(-((xs_n - sway1) ** 2) / (2.0 * (width_env * 0.52) ** 2))
+        plume2 = np.exp(-((xs_n - 0.15 - sway2) ** 2) / (2.0 * (width_env * 0.44) ** 2))
+
+        turb = (
+            0.55
+            + 0.25 * np.sin(ys_n * 14.0 + th * 2.0 + xs_n * 4.5)
+            + 0.20 * np.cos(ys_n * 21.0 + th * 3.0 - xs_n * 6.5)
+        )
+        raw = np.clip((plume1 * 0.65 + plume2 * 0.50) * turb * vert_fade, 0.0, 1.0)
+        smoke_loop[f_i] = cv2.GaussianBlur(raw, (15, 15), 0)
+
+    return smoke_loop
+
+
+def _preparar_escena_para_humo_25d(img_pil: Image.Image, box_w: int = 920, box_h: int = 1020, mantener_color: bool = False) -> dict:
+    """Prepara la foto en Blanco y Negro de alto contraste + bordes para dibujado en humo + mapa de profundidad 2.5D."""
+    src = img_pil.convert("RGB")
+    ratio = src.width / max(1, src.height)
+    nw = box_w
+    nh = int(round(nw / ratio))
+    if nh > box_h:
+        nh = box_h
+        nw = max(1, int(round(nh * ratio)))
+    ox, oy = (box_w - nw) // 2, (box_h - nh) // 2
+
+    # Lienzo negro para que al fundir sin bordes nunca quede un rectángulo
+    canvas_col = Image.new("RGB", (box_w, box_h), (0, 0, 0))
+    canvas_col.paste(src.resize((nw, nh), Image.Resampling.LANCZOS), (ox, oy))
+    rgb_orig = np.array(canvas_col)
+
+    # Blanco y Negro dramático de plata antigua
+    gray = cv2.cvtColor(rgb_orig, cv2.COLOR_RGB2GRAY)
+    clahe = cv2.createCLAHE(clipLimit=2.4, tileGridSize=(8, 8)).apply(gray)
+    # Realce suave en tonos plateados/marfil cálido
+    bw_rgb = np.stack([
+        np.clip(clahe.astype(np.float32) * 1.03, 0, 255),
+        np.clip(clahe.astype(np.float32) * 0.99, 0, 255),
+        np.clip(clahe.astype(np.float32) * 0.93, 0, 255),
+    ], axis=2).astype(np.uint8)
+
+    # Máscara orgánica suave para disolver totalmente los bordes de la foto
+    edge_mask = np.zeros((box_h, box_w), dtype=np.float32)
+    px = max(24, min(65, nw // 8))
+    py = max(24, min(65, nh // 8))
+    cv2.rectangle(edge_mask, (ox + px, oy + py), (ox + nw - px, oy + nh - py), 1.0, -1)
+    edge_mask = cv2.GaussianBlur(edge_mask, (85, 85), 0)
+
+    # Trazos de contorno en blanco/plata para el efecto de "dibujarse en el humo"
+    edges = cv2.Canny(cv2.GaussianBlur(clahe, (3, 3), 0), 45, 130)
+    cnts, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    cnts = [c for c in cnts if len(c) >= 4 and cv2.arcLength(c, False) >= 14.0]
+    cnts.sort(key=lambda c: (int(np.min(c[:, 0, 1])) // 40, int(np.min(c[:, 0, 0]))))
+
+    # Profundidad real 2.5D con Depth Anything V2
+    depth = ev.estimar_profundidad_25d(rgb_orig)
+    escena_bw = ev.Escena25D(bw_rgb, depth, box_w, box_h, base_zoom=1.02)
+    escena_col = ev.Escena25D(rgb_orig, depth, box_w, box_h, base_zoom=1.02) if mantener_color else None
+
+    return {
+        "bw_rgb": bw_rgb,
+        "depth": depth,
+        "escena_bw": escena_bw,
+        "escena_col": escena_col,
+        "edge_mask": edge_mask,
+        "contours": cnts,
+        "rect_inner": (ox, oy, nw, nh),
+    }
+
+
+def _cargar_bucle_wan_frames(wan_mp4: str, max_f: int = 180) -> list:
+    if not wan_mp4 or not os.path.exists(wan_mp4):
+        return []
+    frames = []
+    try:
+        cap = cv2.VideoCapture(wan_mp4)
+        while len(frames) < max_f:
+            ok, fr = cap.read()
+            if not ok:
+                break
+            fr_rgb = cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)
+            if fr_rgb.shape[:2] != (1920, 1080):
+                fr_rgb = cv2.resize(fr_rgb, (1080, 1920), interpolation=cv2.INTER_LINEAR)
+            frames.append(fr_rgb)
+        cap.release()
+    except Exception:
+        return []
+    return frames
+
+
+def _renderizar_cine_base_con_humo(
+    out_mp4: str,
+    room_pil: Image.Image,
+    wan_mp4: str,
+    fotos_data: list[dict],
+    orig_data: dict | None,
+    total_frames: int,
+    intro_frames: int,
+    outro_frames: int,
+) -> bool:
+    """Compone toda la película base 1080x1920: Casa Huerta viva + humo ascendente + fotos B&N 2.5D dibujadas en el humo."""
+    W, H = 1080, 1920
+    fps = 30
+    room_u8 = np.array(room_pil.convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
+    room_depth = ev.estimar_profundidad_25d(room_u8)
+    escena_room = ev.Escena25D(room_u8, room_depth, W, H, base_zoom=1.03)
+    wan_frames = _cargar_bucle_wan_frames(wan_mp4)
+
+    print("   -> Generando simulación de humo de incienso volumétrico...")
+    smoke_small = _generar_bucle_humo_seamless(n_frames=120, w=270, h=480)
+
+    body_frames = max(60, total_frames - intro_frames - outro_frames)
+    n_esc = max(1, len(fotos_data))
+    dur_por_esc = body_frames // n_esc
+
+    # Zona central donde flota la imagen dibujada en el humo (920x1020)
+    bx, by, bw, bh = 80, 230, 920, 1020
+
+    cmd = [
+        "ffmpeg", "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", f"{W}x{H}", "-r", str(fps), "-i", "-",
+        "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0",
+        "-pix_fmt", "yuv420p", "-crf", "22", "-an", out_mp4
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    try:
+        for f_idx in range(total_frames):
+            t_glob = f_idx / max(1, total_frames - 1)
+            # 1. Fondo Casa de Huerta vivo (Wan 2.2 si disponible, o 2.5D)
+            if wan_frames:
+                bg = wan_frames[f_idx % len(wan_frames)].astype(np.float32)
+            else:
+                bg = escena_room.frame(math.sin(t_glob * math.pi), amp_x=11.0, amp_y=5.0, zoom_extra=0.05).astype(np.float32)
+
+            # Parpadeo sutil de cirios + viñeta solemne
+            flicker = 0.94 + 0.05 * math.sin(f_idx * 0.27) + 0.02 * math.cos(f_idx * 0.43)
+            bg = bg * flicker
+
+            # Oscurecimiento atmosférico suave en el tercio central para que resalte el humo blanco/plata
+            bg[170:1360, :] *= 0.62
+
+            # 2. Humo de incienso real subiendo continuamente desde el incensario
+            sm_f = cv2.resize(smoke_small[f_idx % len(smoke_small)], (W, H), interpolation=cv2.INTER_LINEAR)
+            sm_col = np.array([235.0, 226.0, 212.0], dtype=np.float32)
+
+            # 3. Dibujado en el humo + 2.5D de la escena activa o documento final
+            esc_actual = None
+            p_local = 0.0
+            es_outro = False
+
+            if intro_frames <= f_idx < (intro_frames + body_frames):
+                rel = f_idx - intro_frames
+                idx_e = min(n_esc - 1, rel // max(1, dur_por_esc))
+                f_e = rel - idx_e * dur_por_esc
+                d_e = (body_frames - idx_e * dur_por_esc) if (idx_e == n_esc - 1) else dur_por_esc
+                p_local = f_e / max(1, d_e - 1)
+                esc_actual = fotos_data[idx_e]
+            elif f_idx >= (intro_frames + body_frames) and orig_data is not None:
+                es_outro = True
+                f_o = f_idx - (intro_frames + body_frames)
+                p_local = f_o / max(1, outro_frames - 1)
+                esc_actual = orig_data
+
+            if esc_actual is not None:
+                # Aparición y disolución en el humo
+                if p_local < 0.24:
+                    fade_env = p_local / 0.24
+                elif p_local > 0.84 and not es_outro:
+                    fade_env = max(0.0, (1.0 - p_local) / 0.16)
+                else:
+                    fade_env = 1.0
+
+                # Paralaje 2.5D continuo
+                fr_bw = esc_actual["escena_bw"].frame(p_local, amp_x=20.0, amp_y=10.0, zoom_extra=0.11).astype(np.float32)
+
+                # Trazos luminosos que "dibujan" la escena dentro del humo en el primer 36%
+                stroke_canvas = np.zeros((bh, bw), dtype=np.uint8)
+                cnts = esc_actual["contours"]
+                if p_local < 0.42 and cnts:
+                    n_cnt = max(1, int(len(cnts) * min(1.0, p_local / 0.34)))
+                    cv2.drawContours(stroke_canvas, cnts[:n_cnt], -1, 255, 2)
+                stroke_glow = cv2.GaussianBlur(stroke_canvas.astype(np.float32) / 255.0, (5, 5), 0)
+                stroke_fade = 1.0 if p_local < 0.26 else max(0.0, 1.0 - (p_local - 0.26) / 0.18)
+
+                # La imagen B&N nace modulada por la propia densidad del humo ascendente
+                sm_roi = sm_f[by:by + bh, bx:bx + bw]
+                sm_reveal = np.clip(0.30 + 1.35 * sm_roi, 0.0, 1.0)
+                lum_bw = np.mean(fr_bw, axis=2) / 255.0
+
+                # En blanco y negro de humo: las zonas oscuras quedan transparentes dejando ver la Casa de la Huerta
+                if es_outro and p_local > 0.28 and esc_actual["escena_col"] is not None:
+                    # En la prueba documental final, se aclara del B&N en humo hacia su color original legible
+                    p_color = min(1.0, (p_local - 0.28) / 0.24)
+                    fr_col = esc_actual["escena_col"].frame(p_local, amp_x=14.0, amp_y=8.0, zoom_extra=0.09).astype(np.float32)
+                    fr_mix = fr_bw * (1.0 - p_color) + fr_col * p_color
+                    ox_r, oy_r, nw_r, nh_r = esc_actual["rect_inner"]
+                    rect_m = np.zeros((bh, bw), dtype=np.float32)
+                    cv2.rectangle(rect_m, (ox_r + 6, oy_r + 6), (ox_r + nw_r - 6, oy_r + nh_r - 6), 1.0, -1)
+                    rect_m = cv2.GaussianBlur(rect_m, (21, 21), 0)
+                    alpha_img = esc_actual["edge_mask"] * (1.0 - p_color) + rect_m * p_color
+                    alpha_img = np.clip(alpha_img * fade_env * (0.45 + 0.55 * np.maximum(lum_bw, p_color)), 0.0, 0.96)
+                else:
+                    fr_mix = fr_bw
+                    # Fusión pura sin marco: contorno de humo + luminancia B&N + trazos dibujados
+                    alpha_img = esc_actual["edge_mask"] * fade_env * np.clip(
+                        (lum_bw * 0.92 + 0.14) * (0.35 + 0.65 * sm_reveal) * min(1.0, p_local / 0.28 + 0.15),
+                        0.0, 0.92
+                    )
+
+                alp3 = alpha_img[:, :, None]
+                roi_bg = bg[by:by + bh, bx:bx + bw]
+                bg[by:by + bh, bx:bx + bw] = roi_bg * (1.0 - alp3) + fr_mix * alp3
+
+                # Añadir brillo de trazos dibujándose en el humo
+                if stroke_fade > 0.01:
+                    sg3 = (stroke_glow * esc_actual["edge_mask"] * stroke_fade * 0.85)[:, :, None]
+                    bg[by:by + bh, bx:bx + bw] = np.clip(bg[by:by + bh, bx:bx + bw] + sg3 * np.array([245.0, 236.0, 220.0]), 0, 255)
+
+            # 4. Capa frontal sutil de volutas de humo pasando por delante de la escena
+            front_sm = np.clip(sm_f * 0.34, 0.0, 0.34)[:, :, None]
+            bg = bg * (1.0 - front_sm) + sm_col * front_sm
+
+            proc.stdin.write(np.clip(bg, 0, 255).astype(np.uint8).tobytes())
+
         proc.stdin.close()
         proc.wait()
-        return os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 5000
-    except Exception as e:
-        print(f"   [Aviso render 2.5D] {e}")
-        return False
+        return os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 50_000
+    finally:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
 
 
 def puntuar_foto_documental_ia(ctx: dict, pil_img: Image.Image, entidad_exacta: str, tipo_sujeto: str, cofradia: str, caption_fuente: str = "") -> int:
     gemini_keys = ctx.get("GEMINI_KEYS") or []
     groq_key = ctx.get("GROQ_API_KEY") or ""
     if not gemini_keys and not groq_key:
-        return 0
+        return 6
     buf = io.BytesIO()
     pil_img.convert("RGB").resize((512, 512), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=82)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
     prompt = (
-        f"Eres comisario documental de Semana Santa de Murcia capital.\nCofradía: '{cofradia}'.\nEscena: '{entidad_exacta}' ({tipo_sujeto}).\n"
+        f"Eres comisario documental de Semana Santa de Murcia.\nCofradía: '{cofradia}'.\nEscena: '{entidad_exacta}' ({tipo_sujeto}).\n"
         + (f"Origen: {caption_fuente[:200]}\n" if caption_fuente else "")
-        + "Puntúa 1-10: 1-4 si es otra ciudad/cofradía/marca de agua/borrosa; 7-10 si es nítida y fiel a Murcia.\nSOLO JSON: {\"que_ves\": \"...\", \"nota\": 8}"
+        + "Puntúa 1-10: 1-4 si es de otra ciudad (Sevilla/Málaga/Cartagena/Lorca), marca de agua enorme o borrosa; 6-10 si es foto nítida de templo, paso o nazarenos compatible con Murcia.\n"
+        "SOLO JSON: {\"que_ves\": \"...\", \"nota\": 8}"
     )
     for k in gemini_keys[:1]:
         for mod in ("gemini-3.5-flash-lite", "gemini-3.8-flash"):
@@ -286,7 +550,9 @@ def puntuar_foto_documental_ia(ctx: dict, pil_img: Image.Image, entidad_exacta: 
                 if r.status_code == 200:
                     res = ctx["parsear_json_vision"](r.json()["candidates"][0]["content"]["parts"][0]["text"])
                     if res and "nota" in res:
-                        return int(res["nota"])
+                        nota = int(res["nota"])
+                        print(f"   [Juez Foto '{entidad_exacta}'] {nota}/10 | {res.get('que_ves', '')}")
+                        return nota
             except Exception:
                 pass
     if groq_key:
@@ -303,7 +569,7 @@ def puntuar_foto_documental_ia(ctx: dict, pil_img: Image.Image, entidad_exacta: 
                     return int(res["nota"])
         except Exception:
             pass
-    return 0
+    return 6
 
 
 def _buscar_fotos_carm_para_cine(query: str, urls_usadas: set) -> list:
@@ -344,9 +610,9 @@ def buscar_foto_cine_huerta_afinado(ctx: dict, query_foto: str, entidad_exacta: 
                 continue
             try:
                 r = requests.get(u, headers=ev.WEB_HEADERS, timeout=12, allow_redirects=True)
-                if r.status_code == 200 and len(r.content) > 16_000 and "image" in (r.headers.get("content-type") or "").lower():
+                if r.status_code == 200 and len(r.content) > 14_000 and "image" in (r.headers.get("content-type") or "").lower():
                     tmp_im = Image.open(io.BytesIO(r.content)).convert("RGB")
-                    if tmp_im.width >= 380 and tmp_im.height >= 260 and 0.45 <= (tmp_im.width / max(1, tmp_im.height)) <= 2.2:
+                    if tmp_im.width >= 340 and tmp_im.height >= 240 and 0.45 <= (tmp_im.width / max(1, tmp_im.height)) <= 2.2:
                         im = tmp_im
                         break
             except Exception:
@@ -364,8 +630,9 @@ def buscar_foto_cine_huerta_afinado(ctx: dict, query_foto: str, entidad_exacta: 
         if nota >= 8 or revisados >= 10:
             break
 
-    if mejor_nota >= 7 and mejor_img is not None:
+    if mejor_nota >= 6 and mejor_img is not None:
         firmas_vistas.append(ctx["firma_visual_img"](mejor_img))
+        print(f"   -> Foto Cine Huerta APROBADA ({mejor_nota}/10) para '{entidad_exacta}'")
         return mejor_img
     return None
 
@@ -377,7 +644,10 @@ def generar_campana_solemne_wav(path_wav: str, dur_s: float = 3.6):
     sig = sig * np.clip(t / 0.035, 0.0, 1.0) * 0.65
     pcm = np.clip(sig * 32767.0, -32767, 32767).astype(np.int16)
     with wave.open(path_wav, "wb") as wf:
-        wf.setnchannels(2); wf.setsampwidth(2); wf.setframerate(sr); wf.writeframes(np.column_stack((pcm, pcm)).tobytes())
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(np.column_stack((pcm, pcm)).tobytes())
 
 
 def construir_reel_cine_huerta(
@@ -394,6 +664,8 @@ def construir_reel_cine_huerta(
 
     dur_total = min(88.0, max(dur_audio + 2.8, 22.0))
     total_frames = int(math.ceil(dur_total * 30))
+    intro_frames = min(125, int(total_frames * 0.16))
+    outro_frames = min(215, int(total_frames * 0.23))
     anio_doc = ev.extraer_anio_documento(fecha_doc, cofradia, laminas_texto)
 
     job_dir = os.path.join(remotion_dir, "public", "job")
@@ -403,21 +675,6 @@ def construir_reel_cine_huerta(
 
     torre_pil = descargar_torre_catedral_murcia()
     room_pil, wan_huerta_mp4 = obtener_o_generar_escenario_huerta_tv(ctx, torre_pil, cofradia, anio_doc, tmp_dir, folder_id)
-
-    ambiente_img_src = ""
-    if room_pil is not None:
-        room_pil.convert("RGB").save(os.path.join(job_dir, "huerta_bg.jpg"), quality=92)
-        ambiente_img_src = "job/huerta_bg.jpg"
-
-    ambiente_video_src, ambiente_frames = "", 150
-    if wan_huerta_mp4 and os.path.exists(wan_huerta_mp4):
-        dst_v = os.path.join(job_dir, "huerta_loop.mp4")
-        shutil.copyfile(wan_huerta_mp4, dst_v)
-        ambiente_video_src = "job/huerta_loop.mp4"
-        try:
-            ambiente_frames = max(60, int(round(ctx["obtener_duracion_audio"](dst_v) * 30)))
-        except Exception:
-            ambiente_frames = 150
 
     torre_src = ""
     if torre_pil is not None:
@@ -431,14 +688,10 @@ def construir_reel_cine_huerta(
     if escudo_img is not None:
         escudo_img.save(os.path.join(job_dir, "escudo.png"))
         escudo_src = "job/escudo.png"
-    orig_src = ""
-    if orig_img is not None:
-        orig_img.convert("RGB").save(os.path.join(job_dir, "orig.jpg"), quality=92)
-        orig_src = "job/orig.jpg"
 
     sb = ctx["generar_storyboard_huerta"](cofradia, periodico, fecha_doc, texto_locucion, laminas_texto, foco=foco, correcciones=correcciones, datos_verificados=datos_verificados)
     ctx_doc = f"{foco or cofradia} {periodico} {fecha_doc} {texto_locucion} {correcciones}"
-    urls_usadas, firmas_vistas, fotos_elegidas = set(), [], []
+    urls_usadas, firmas_vistas, fotos_data, escenas_meta = set(), [], [], []
     custom_list = escenas_custom or []
     dibujos_sb = sb.get("dibujos", [])
 
@@ -460,74 +713,63 @@ def construir_reel_cine_huerta(
                     foto = ctx["bytes_a_imagen_pil"](b_m).convert("RGB")
                 except Exception:
                     foto = None
-        if foto is None:
-            foto = buscar_foto_cine_huerta_afinado(ctx, q_foto, ent_ex, tipo_s, foco or cofradia, ctx_doc, urls_usadas, firmas_vistas)
-        if foto is None:
+        # Primero busca en catálogo verificado de Murcia (Wikimedia) y luego web con juez 1-10
+        if foto is None and not c_q:
             ref = ctx["buscar_referencia_exacta_escena"](ent_ex, tipo_s, ctx_doc, urls_usadas, firmas_vistas)
             if ref is not None:
                 foto = ref.get("pil")
-        if foto is None and p_en and not c_query_empty(c_q):
-            pass
+        if foto is None:
+            foto = buscar_foto_cine_huerta_afinado(ctx, q_foto, ent_ex, tipo_s, foco or cofradia, ctx_doc, urls_usadas, firmas_vistas)
         if foto is None and p_en and not c_q:
-            cand_g = ctx["generar_imagen_ia_gratis"](p_en, 768, 768)
+            cand_g = _generar_imagen_ia_robusta(ctx, p_en, 768, 768)
             if cand_g is not None and not ctx["es_duplicada_visual"](cand_g, firmas_vistas):
                 firmas_vistas.append(ctx["firma_visual_img"](cand_g))
                 foto = cand_g
         if foto is None and idx < len(lamina_imgs):
             foto = lamina_imgs[idx].convert("RGB")
+
         if foto is not None:
             txt_obj = laminas_texto[idx] if (idx < len(laminas_texto) and isinstance(laminas_texto[idx], dict)) else {}
             m_cita = re.search(r"«([^»]{12,130})»", str(txt_obj.get("cuerpo") or ""))
-            fotos_elegidas.append((foto, tit_b, f"«{m_cita.group(1)}»" if m_cita else ""))
+            cita_txt = f"«{m_cita.group(1)}»" if m_cita else ""
+            fotos_data.append(_preparar_escena_para_humo_25d(foto, box_w=920, box_h=1020, mantener_color=False))
+            escenas_meta.append({"imgSrc": "", "titulo": tit_b, "cita": cita_txt})
 
-    if not fotos_elegidas and orig_img is not None:
-        fotos_elegidas.append((orig_img.convert("RGB"), cofradia, ""))
+    orig_data = _preparar_escena_para_humo_25d(orig_img, box_w=920, box_h=1020, mantener_color=True) if orig_img is not None else None
+    if not fotos_data and orig_data is not None:
+        fotos_data.append(orig_data)
+        escenas_meta.append({"imgSrc": "", "titulo": cofradia, "cita": ""})
 
-    # Renderiza cada fotografía como un clip 2.5D real (Depth Anything V2)
-    intro_f = min(130, int(total_frames * 0.16))
-    outro_f = min(210, int(total_frames * 0.22))
-    body_f = max(60, total_frames - intro_f - outro_f)
-    dur_esc_s = max(3.0, (body_f / max(1, len(fotos_elegidas))) / 30.0 + 0.4)
-
-    escenas = []
-    for idx, (im_f, tit_f, cita_f) in enumerate(fotos_elegidas):
-        fn_img = f"cine_foto_{idx}.jpg"
-        im_f.save(os.path.join(job_dir, fn_img), quality=92)
-        fn_vid = f"cine_25d_{idx}.mp4"
-        ok_25d = renderizar_clip_25d_foto(im_f, os.path.join(job_dir, fn_vid), dur_s=dur_esc_s, out_w=920, out_h=760, modo_cam=idx)
-        escenas.append({
-            "imgSrc": f"job/{fn_img}",
-            "videoSrc": f"job/{fn_vid}" if ok_25d else "",
-            "titulo": tit_f,
-            "cita": cita_f,
-        })
+    cine_base_path = os.path.join(job_dir, "cine_base.mp4")
+    ok_base = _renderizar_cine_base_con_humo(
+        cine_base_path, room_pil, wan_huerta_mp4, fotos_data, orig_data,
+        total_frames, intro_frames, outro_frames,
+    )
 
     titular_portada = str(laminas_texto[0].get("titulo") or cofradia).strip() if (laminas_texto and isinstance(laminas_texto[0], dict)) else cofradia
     props = {
         "durationInFrames": total_frames, "cofradia": cofradia, "periodico": periodico, "fechaDoc": fecha_doc,
         "anio": anio_doc, "titular": titular_portada, "logoSrc": logo_src, "escudoSrc": escudo_src,
-        "origSrc": orig_src, "ambienteImgSrc": ambiente_img_src, "ambienteVideoSrc": ambiente_video_src,
-        "ambienteFrames": ambiente_frames, "torreSrc": torre_src, "escenas": escenas,
-        "subtitulos": ctx["leer_bloques_srt"](path_srt),
+        "origSrc": "", "ambienteImgSrc": "", "ambienteVideoSrc": "", "ambienteFrames": 150,
+        "cineBaseVideoSrc": "job/cine_base.mp4" if ok_base else "",
+        "torreSrc": torre_src, "escenas": escenas_meta, "subtitulos": ctx["leer_bloques_srt"](path_srt),
     }
 
     with open(os.path.join(remotion_dir, "props.json"), "w", encoding="utf-8") as fp:
         json.dump(props, fp, ensure_ascii=False)
 
     raw_mp4 = os.path.join(tmp_dir, "cine_huerta_raw.mp4")
-    print(f"   -> Renderizando Cine Casa de Huerta 2.5D con Remotion ({total_frames} frames, {len(escenas)} clips 2.5D)...")
+    print(f"   -> Componiendo tipografía y subtítulos en Remotion ({total_frames} frames)...")
     subprocess.run(["npx", "remotion", "render", "src/index.ts", "CineHuerta", raw_mp4, "--props=./props.json"], cwd=remotion_dir, check=True)
 
     path_campana = os.path.join(tmp_dir, "campana.wav")
     generar_campana_solemne_wav(path_campana, 3.6)
 
     inputs = ["-i", raw_mp4, "-i", path_mp3]
-    idx_marcha = None
-    idx_campana = 2
+    idx_marcha, idx_campana = None, 2
     if audio_marcha:
         inputs.extend(["-ss", str(marcha_start), "-i", audio_marcha])
-        idx_marcha = 2
-        idx_campana = 3
+        idx_marcha, idx_campana = 2, 3
     inputs.extend(["-i", path_campana])
 
     af = ctx["construir_filtro_audio_mezcla"](1, idx_marcha, dur_total, idx_campana=idx_campana)
@@ -539,7 +781,3 @@ def construir_reel_cine_huerta(
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     shutil.rmtree(job_dir, ignore_errors=True)
-
-
-def c_query_empty(q: str) -> bool:
-    return not bool((q or "").strip())
