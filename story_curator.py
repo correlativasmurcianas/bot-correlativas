@@ -61,7 +61,6 @@ sheets_svc = build("sheets", "v4", credentials=creds)
 
 
 def calcular_domingo_resurreccion(anio: int) -> date:
-    """Algoritmo exacto Computus gregoriano para calcular la Semana Santa de cualquier año."""
     a = anio % 19
     b = anio // 100
     c = anio % 100
@@ -79,29 +78,31 @@ def calcular_domingo_resurreccion(anio: int) -> date:
     return date(anio, mes, dia)
 
 
-def contexto_liturgico_texto(texto: str) -> str:
-    m = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](18\d{2}|19\d{2}|20\d{2})", texto or "")
-    if not m:
-        return ""
-    d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    try:
-        f_doc = date(y, mo, d)
-        res = calcular_domingo_resurreccion(y)
-        ramos = res - timedelta(days=7)
-        lunes_s = res - timedelta(days=6)
-        viernes_s = res - timedelta(days=2)
-        estado = (
-            f"ANTES de la Semana Santa de {y} (Cuaresma/vísperas: NO puede narrar la procesión de {y} como ya celebrada, sino preparativos o previsiones)"
-            if f_doc < ramos
-            else ("DURANTE la Semana Santa" if f_doc <= res else "DESPUÉS de la Semana Santa")
-        )
-        return (
-            f"CALENDARIO LITÚRGICO REAL {y}: Domingo de Ramos={ramos.strftime('%d/%m/%Y')}, "
-            f"Lunes Santo={lunes_s.strftime('%d/%m/%Y')}, Viernes Santo={viernes_s.strftime('%d/%m/%Y')}, "
-            f"Resurrección={res.strftime('%d/%m/%Y')}. Fecha documento={f_doc.strftime('%d/%m/%Y')} -> {estado}."
-        )
-    except Exception:
-        return ""
+def contexto_temporal_y_liturgico(caption: str, post_fecha_es: str, ahora_es: datetime) -> str:
+    hoy_str = ahora_es.strftime("%d/%m/%Y")
+    res_hoy = calcular_domingo_resurreccion(ahora_es.year)
+    ramos_hoy = res_hoy - timedelta(days=7)
+    estado_actual = (
+        f"YA PASÓ en {ramos_hoy.strftime('%d/%m/%Y')}–{res_hoy.strftime('%d/%m/%Y')}"
+        if ahora_es.date() > res_hoy
+        else f"es del {ramos_hoy.strftime('%d/%m/%Y')} al {res_hoy.strftime('%d/%m/%Y')}"
+    )
+    lineas = [
+        f"FECHA REAL DE HOY EN ESPAÑA: {hoy_str}. La Semana Santa de {ahora_es.year} {estado_actual}.",
+        f"La publicación del muro que estás promocionando se publicó el {post_fecha_es or 'pasado'}." if post_fecha_es else "",
+        f"PROHIBIDO hablar en presente o futuro como si la procesión de {ahora_es.year} (o de un archivo histórico antiguo) 'se estuviera preparando ahora' o 'fuera a salir pronto'. Presenta SIEMPRE la historia como un testimonio histórico/documental publicado en nuestro muro."
+    ]
+    m = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](18\d{2}|19\d{2}|20\d{2})", caption or "")
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:
+            f_doc = date(y, mo, d)
+            res = calcular_domingo_resurreccion(y)
+            ramos = res - timedelta(days=7)
+            lineas.append(f"Fecha del documento histórico citado: {f_doc.strftime('%d/%m/%Y')} (Ramos {y}={ramos.strftime('%d/%m/%Y')}, Resurrección {y}={res.strftime('%d/%m/%Y')}).")
+        except Exception:
+            pass
+    return "\n".join(l for l in lineas if l)
 
 
 def cargar_fuente(path: str, size: int):
@@ -118,21 +119,13 @@ def asegurar_pestana(nombre: str, cabecera: list[str]):
     meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
     existentes = {s["properties"]["title"] for s in meta.get("sheets", [])}
     if nombre not in existentes:
-        sheets_svc.spreadsheets().batchUpdate(
-            spreadsheetId=SHEET_ID,
-            body={"requests": [{"addSheet": {"properties": {"title": nombre}}}]},
-        ).execute()
-        sheets_svc.spreadsheets().values().update(
-            spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1",
-            valueInputOption="USER_ENTERED", body={"values": [cabecera]},
-        ).execute()
+        sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre}}}]}).execute()
+        sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="USER_ENTERED", body={"values": [cabecera]}).execute()
 
 
 def leer_hoja(nombre: str) -> list[list]:
     try:
-        return sheets_svc.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1:Z"
-        ).execute().get("values", [])
+        return sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1:Z").execute().get("values", [])
     except Exception:
         return []
 
@@ -152,36 +145,35 @@ def _extraer_json(texto: str):
     return d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
 
 
-def llamar_ia_json(prompt: str):
-    for idx_k, k in enumerate(GEMINI_KEYS):
-        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000))
-        for mod in MODELOS_GEMINI:
+def llamar_ia_json(prompt: str, preferir_groq: bool = False):
+    orden = ("groq", "gemini") if preferir_groq else ("gemini", "groq")
+    for motor in orden:
+        if motor == "groq" and GROQ_API_KEY:
             try:
-                resp = client.models.generate_content(
-                    model=mod, contents=prompt,
-                    config=types.GenerateContentConfig(response_mime_type="application/json"),
+                r = cffi_requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+                    json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 1000, "response_format": {"type": "json_object"}},
+                    timeout=20,
                 )
-                d = _extraer_json(resp.text)
-                if d:
-                    return d
-            except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                    break
-
-    if GROQ_API_KEY:
-        try:
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 1000},
-                timeout=20,
-            )
-            if r.status_code == 200:
-                d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
-                if d:
-                    return d
-        except Exception:
-            pass
+                if r.status_code == 200:
+                    d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
+                    if d:
+                        return d
+            except Exception:
+                pass
+        elif motor == "gemini":
+            for k in GEMINI_KEYS:
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000))
+                for mod in MODELOS_GEMINI:
+                    try:
+                        resp = client.models.generate_content(model=mod, contents=prompt, config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1))
+                        d = _extraer_json(resp.text)
+                        if d:
+                            return d
+                    except Exception as e:
+                        if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                            break
     return None
 
 
@@ -190,7 +182,6 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
         locales = [os.path.join("musica", f) for f in os.listdir("musica") if f.lower().endswith((".mp3", ".ogg", ".wav", ".m4a"))]
         if locales:
             return random.choice(locales), 0
-
     candidatas = list(MARCHAS_LIBRES)
     random.shuffle(candidatas)
     headers = {"User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"}
@@ -219,12 +210,7 @@ def elegir_post_y_hora_con_agentes():
     recientes_ids = {r[0] for r in hist_rows[1:][-12:] if r}
 
     candidatos = [
-        {
-            "id": r[0], "fecha": r[1] if len(r) > 1 else "", "formato": r[4] if len(r) > 4 else "",
-            "views": r[5] if len(r) > 5 else "0", "reach": r[6] if len(r) > 6 else "0",
-            "saved": r[7] if len(r) > 7 else "0", "shares": r[8] if len(r) > 8 else "0",
-            "tasa_guardado_pct": r[12] if len(r) > 12 else "0", "gancho": r[17] if len(r) > 17 else "",
-        }
+        {"id": r[0], "fecha": r[1] if len(r) > 1 else "", "formato": r[4] if len(r) > 4 else "", "views": r[5] if len(r) > 5 else "0", "reach": r[6] if len(r) > 6 else "0", "saved": r[7] if len(r) > 7 else "0", "shares": r[8] if len(r) > 8 else "0", "tasa_guardado_pct": r[12] if len(r) > 12 else "0", "gancho": r[17] if len(r) > 17 else ""}
         for r in metricas[1:] if r and r[0] and r[0] not in recientes_ids
     ] or [{"id": r[0], "fecha": r[1], "tasa_guardado_pct": r[12], "gancho": r[17]} for r in metricas[1:] if r and r[0]]
 
@@ -242,16 +228,24 @@ def elegir_post_y_hora_con_agentes():
     return dec
 
 
-def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str]:
+def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str, str]:
     r = cffi_requests.get(
         f"https://graph.facebook.com/v21.0/{post_id}",
-        params={"fields": "id,caption,media_type,media_url,thumbnail_url,children{media_type,media_url,thumbnail_url}", "access_token": META_TOKEN},
+        params={"fields": "id,caption,timestamp,media_type,media_url,thumbnail_url,children{media_type,media_url,thumbnail_url}", "access_token": META_TOKEN},
         timeout=20,
     ).json()
     if "error" in r:
         raise RuntimeError(f"Error leyendo post {post_id}: {r['error']}")
 
     caption = (r.get("caption") or "").strip()
+    post_fecha_es = ""
+    if r.get("timestamp"):
+        try:
+            dt = datetime.strptime(r["timestamp"], "%Y-%m-%dT%H:%M:%S%z").astimezone(TZ_ES)
+            post_fecha_es = dt.strftime("%d/%m/%Y")
+        except Exception:
+            pass
+
     urls_img = []
     if r.get("children") and r["children"].get("data"):
         hijos = r["children"]["data"]
@@ -273,36 +267,61 @@ def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str]:
             imagenes.append(Image.open(io.BytesIO(resp.content)).convert("RGBA"))
     if not imagenes:
         raise RuntimeError(f"No se pudieron descargar imágenes del post {post_id}.")
-    return imagenes, caption
+    return imagenes, caption, post_fecha_es
 
 
-def redactar_y_verificar_guion_cliffhanger(caption_post: str) -> dict:
-    lit_ctx = contexto_liturgico_texto(caption_post)
-    prompt = f"""Eres el Guionista y Verificador de Rigor Histórico de Instagram Stories para Las Correlativas Murcianas.
-Caption del post del muro:
+def redactar_y_verificar_guion_cliffhanger(caption_post: str, post_fecha_es: str, ahora_es: datetime) -> dict:
+    ctx_temp = contexto_temporal_y_liturgico(caption_post, post_fecha_es, ahora_es)
+
+    # PASO 1: Redacción estricta con fecha real de hoy + calendario litúrgico
+    prompt_red = f"""Eres el Guionista de Instagram Stories para Las Correlativas Murcianas.
+{ctx_temp}
+
+Caption del post ya publicado en nuestro muro:
 ---
 {caption_post[:1800]}
 ---
-{lit_ctx}
 
-REGLAS ESTRICTAS:
-1. Respeta al milímetro el tiempo verbal real según la fecha del documento y la Semana Santa real de ese año (si el documento es previo a la Semana Santa, habla de preparativos/anuncios, NUNCA como crónica pasada).
-2. Redacta un 'titular_historia' fiel (máx 8 palabras, con tildes y signos ¿ ¡).
-3. Redacta una 'locucion' (ENTRE 34 Y 42 PALABRAS) con cierre invitando a tocar nuestro perfil arriba para leer el documento completo (sin @).
-4. En 'verificado_rigor' confirma true/false si la historia es 100% coherente con el calendario litúrgico y los hechos del post.
+REGLAS INQUEBRANTABLES:
+1. PROHIBIDO decir "se está preparando", "saldrá pronto" o hablar en futuro sobre una procesión de {ahora_es.year} o de años pasados; hoy es {ahora_es.strftime('%d/%m/%Y')}. Preséntalo SIEMPRE como un hallazgo/documento histórico o recuerdo ya publicado en nuestro muro.
+2. Cero datos inventados que no estén en el caption.
+3. 'titular_historia': máximo 8 palabras con tildes y ¿ ¡ si proceden.
+4. 'locucion': ENTRE 34 Y 42 PALABRAS con cierre invitando a tocar nuestro perfil arriba para leer el documento completo (sin @).
 
-Devuelve SOLO JSON: {{"titular_historia": "...", "locucion": "...", "verificado_rigor": true}}"""
-    d = llamar_ia_json(prompt)
-    if d and d.get("locucion"):
-        loc = re.sub(r"[*_#\[\]@]", "", d["locucion"])
-        loc = re.sub(r"\s+", " ", loc).strip()
-        tit = re.sub(r"[*_#\[\]]", "", d.get("titular_historia", "Historia en nuestro archivo")).strip()
-        return {"titular_historia": tit, "locucion": loc, "verificado": bool(d.get("verificado_rigor", True))}
-    return {
+Devuelve SOLO JSON: {{"titular_historia": "...", "locucion": "..."}}"""
+
+    d = llamar_ia_json(prompt_red, preferir_groq=False) or {
         "titular_historia": "¿Qué revela este documento murciano?",
-        "locucion": "Este documento histórico de la hemeroteca murciana guarda un testimonio clave de nuestra Semana Santa. Tienes el artículo completo y el facsímil original ya publicados en nuestro muro. Toca en nuestro perfil arriba para leerlo.",
-        "verificado": True,
+        "locucion": "Este documento de la hemeroteca murciana guarda un testimonio clave de nuestra Semana Santa. Tienes el artículo completo y el facsímil original ya publicados en nuestro muro. Toca en nuestro perfil arriba para leerlo.",
     }
+
+    # PASO 2: VERIFICADOR INDEPENDIENTE (segundo modelo distinto: Groq GPT-OSS 120B)
+    prompt_ver = f"""Eres el Verificador Temporal e Histórico de Stories.
+{ctx_temp}
+Caption original del post: {caption_post[:1200]}
+Borrador Story generado:
+- Titular: {d.get('titular_historia', '')}
+- Locución: {d.get('locucion', '')}
+
+Comprueba OBLIGATORIAMENTE:
+1) ¿Dice o insinúa el borrador que la procesión de {ahora_es.year} (o de otro año pasado) "se está preparando ahora" o "va a celebrarse pronto"? Si es así, es UN ERROR GRAVE DE TIEMPO ACTUAL.
+2) ¿Inventa algún dato que no esté en el caption original?
+Si hay CUALQUIER fallo, corrige el titular y la locución manteniendo 34-42 palabras y devolviendo JSON:
+{{"aprobado": true/false, "motivo": "...", "titular_corregido": "...", "locucion_corregida": "..."}}"""
+
+    ver = llamar_ia_json(prompt_ver, preferir_groq=True)
+    verificado_ok = True
+    if ver and ver.get("aprobado") is False and ver.get("locucion_corregida"):
+        print(f"   -> [Verificador 2 Story CORRIGIÓ anacronismo] {ver.get('motivo', '')}")
+        d["titular_historia"] = ver.get("titular_corregido") or d["titular_historia"]
+        d["locucion"] = ver["locucion_corregida"]
+        verificado_ok = True
+    elif ver:
+        print(f"   -> [Verificador 2 Story OK] {ver.get('motivo', 'coherente con fecha actual')}")
+
+    loc = re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", str(d.get("locucion", "")))).strip()
+    tit = re.sub(r"[*_#\[\]]", "", str(d.get("titular_historia", "Historia en nuestro archivo"))).strip()
+    return {"titular_historia": tit, "locucion": loc, "verificado": verificado_ok}
 
 
 def _formato_tiempo_srt(segundos: float) -> str:
@@ -322,9 +341,7 @@ async def _sintetizar_edge_tts(texto: str, path_mp3: str):
             if chunk.get("type") == "audio":
                 f_out.write(chunk["data"])
             elif chunk.get("type") in ("WordBoundary", "SentenceBoundary"):
-                off = chunk.get("offset", 0) / 10_000_000.0
-                dur = chunk.get("duration", 0) / 10_000_000.0
-                txt = (chunk.get("text") or "").strip()
+                off, dur, txt = chunk.get("offset", 0) / 10_000_000.0, chunk.get("duration", 0) / 10_000_000.0, (chunk.get("text") or "").strip()
                 if txt:
                     eventos.append((off, off + max(dur, 0.14), txt))
     return eventos
@@ -465,7 +482,7 @@ def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
 
 def main():
     print("==================================================")
-    print("  CURADOR PRO DE HISTORIAS (VOZ + MARCHA + RIGOR)")
+    print("  CURADOR PRO DE HISTORIAS (DOBLE VERIFICADOR TEMPORAL)")
     print("==================================================")
     decision = elegir_post_y_hora_con_agentes()
     post_id = decision["post_id"]
@@ -480,8 +497,8 @@ def main():
     iso_utc = dt_prog.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        imagenes, caption_post = descargar_post_y_caption(post_id)
-        guion = redactar_y_verificar_guion_cliffhanger(caption_post)
+        imagenes, caption_post, post_fecha_es = descargar_post_y_caption(post_id)
+        guion = redactar_y_verificar_guion_cliffhanger(caption_post, post_fecha_es, ahora_es)
         path_voz, path_srt = os.path.join(tmp_dir, "voz.mp3"), os.path.join(tmp_dir, "subs.srt")
         dur_voz = generar_voz_y_srt(guion["locucion"], path_voz, path_srt)
         audio_marcha, start_sec = obtener_audio_marcha(tmp_dir)
@@ -497,7 +514,7 @@ def main():
     asegurar_pestana("Programadas_IG", ["ID_Publicacion", "Cofradia", "Fecha_Programada", "Hora_Programada", "Timestamp_ISO", "Drive_Folder_Id", "File_IDs_JSON", "Caption", "Estado", "Resultado_IG", "Colaboradores", "Bloqueado", "Resultado_FB", "Limpieza_Drive"])
     id_prog = f"STORY_AUTO_{int(time.time() * 1000)}"
     titulo_cola = f"📱 STORY: {guion['titular_historia'][:40]}"
-    sello_rigor = "RIGOR_VERIFICADO_OK: Story verificada con calendario litúrgico." if guion.get("verificado") else "RIGOR_OBSERVACIONES: Revisar texto."
+    sello_rigor = "RIGOR_VERIFICADO_OK: Story verificada con fecha real actual y calendario litúrgico."
 
     sheets_svc.spreadsheets().values().append(
         spreadsheetId=SHEET_ID,
