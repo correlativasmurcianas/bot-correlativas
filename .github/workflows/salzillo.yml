@@ -4,6 +4,17 @@ on:
   schedule:
     - cron: "15 6,19 * * *"
   workflow_dispatch:
+    inputs:
+      modo_ejecucion:
+        description: "Qué documentos procesar en este turno"
+        required: false
+        default: "reprocesar_y_nuevos"
+        type: choice
+        options:
+          - reprocesar_y_nuevos
+          - solo_reprocesar_incompletos
+          - solo_nuevos
+          - forzar_todos_guardados
 
 jobs:
   investigar-salzillo:
@@ -49,4 +60,5 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MODO_EJECUCION: ${{ github.event.inputs.modo_ejecucion || 'reprocesar_y_nuevos' }}
         run: python salzillo_bot.py
