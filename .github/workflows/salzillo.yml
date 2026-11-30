@@ -8,7 +8,7 @@ on:
 jobs:
   investigar-salzillo:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
 
     steps:
       - name: Clonar repositorio
@@ -20,10 +20,25 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Instalar dependencias
+      - name: Caché de modelos HTR (Kraken McCATMuS)
+        uses: actions/cache@v4
+        with:
+          path: models_htr
+          key: kraken-mccatmus-v1
+
+      - name: Instalar dependencias y herramientas de paleografía (OpenCV + Kraken HTR)
         run: |
           python -m pip install --upgrade pip
-          pip install requests curl_cffi beautifulsoup4 pillow pymupdf google-auth google-api-python-client google-genai
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu torch torchvision
+          pip install requests curl_cffi beautifulsoup4 pillow pymupdf opencv-python-headless numpy kraken google-auth google-api-python-client google-genai
+
+      - name: Descargar modelo paleográfico histórico McCATMuS (si no está en caché)
+        run: |
+          mkdir -p models_htr
+          if [ ! -f models_htr/McCATMuS_nfd_nofix_V1.mlmodel ]; then
+            curl -L --retry 3 -o models_htr/McCATMuS_nfd_nofix_V1.mlmodel "https://zenodo.org/records/13788177/files/McCATMuS_nfd_nofix_V1.mlmodel?download=1"
+          fi
+          ls -lh models_htr/
 
       - name: Ejecutar Bot Investigador Salzillo
         env:
