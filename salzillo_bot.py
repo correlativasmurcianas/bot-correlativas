@@ -5,10 +5,15 @@ import sys
 import json
 import time
 import base64
+import hashlib
+import tempfile
+import subprocess
 import unicodedata
 import requests
+import numpy as np
+import cv2
 from bs4 import BeautifulSoup
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, parse_qs, urlparse
 from datetime import datetime
 from PIL import Image
 from curl_cffi import requests as cffi_requests
@@ -49,9 +54,10 @@ TAB_MEMORIA = "Salzillo_Memoria"
 ANIO_MIN_SALZILLO = 1698
 ANIO_MAX_SALZILLO = 1835
 MAX_DOCS_TURNO = 3
-MAX_FOLIOS_PDF = 22
-MAX_SEGUNDOS_TURNO = 220
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+MAX_FOLIOS_PDF = 30
+MAX_SEGUNDOS_TURNO = 720
+MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+MODELO_KRAKEN_HTR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models_htr", "McCATMuS_nfd_nofix_V1.mlmodel")
 
 CONSULTAS_SALZILLO = [
     ("Salzillo", "Salzillo"),
@@ -133,7 +139,6 @@ def _coord_valida_murcia(lat_s: str, lon_s: str) -> bool:
 
 
 def _extraer_anio_real_carm(texto_fila: str) -> int:
-    """Extrae el año real del documento sin confundirse con números de caja modernos (IAX,1692 o EDUCACION_1692)."""
     if any(pref in texto_fila.upper() for pref in SERIES_MODERNAS_EXCLUIDAS):
         return 0
     limpio = re.sub(r"\b(?:NOT|CAJ|LEG|IAX|PLANERO|DOC|EXP)[,_/ -]*\d+[^\s|;]*", " ", texto_fila, flags=re.I)
@@ -216,10 +221,19 @@ def emparejar_con_callejero(ubicacion_txt: str, parroquia_txt: str, callejero: l
 
 
 def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -> str:
-    if not DRIVE_UPLOAD_URL:
+    if not DRIVE_UPLOAD_URL or not contenido_bytes:
         return ""
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json={"folderId": DRIVE_FOLDER_ID or "INVESTIGACION_SALZILLO", "fileName": nombre_archivo, "mimeType": mime_type, "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8")}, timeout=(12, 60))
+        r = requests.post(
+            DRIVE_UPLOAD_URL,
+            json={
+                "folderId": DRIVE_FOLDER_ID or "INVESTIGACION_SALZILLO",
+                "fileName": nombre_archivo,
+                "mimeType": mime_type,
+                "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8"),
+            },
+            timeout=(15, 90),
+        )
         if r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
             return d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else "")
@@ -227,6 +241,10 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
         pass
     return ""
 
+
+# ==============================================================================
+# 1) DESCARGA COMPLETA DE PDFs Y MULTI-FOLIOS DE CARM
+# ==============================================================================
 
 def _unir_imagenes_en_pdf(imgs_bytes: list[bytes]) -> bytes:
     if pymupdf is None or not imgs_bytes:
@@ -236,11 +254,11 @@ def _unir_imagenes_en_pdf(imgs_bytes: list[bytes]) -> bytes:
         try:
             im = Image.open(io.BytesIO(b)).convert("RGB")
             w, h = im.size
-            if max(w, h) > 1800:
-                im.thumbnail((1800, 1800))
+            if max(w, h) > 2200:
+                im.thumbnail((2200, 2200))
                 w, h = im.size
             buf = io.BytesIO()
-            im.save(buf, format="JPEG", quality=84)
+            im.save(buf, format="JPEG", quality=88)
             page = doc.new_page(width=w, height=h)
             page.insert_image(pymupdf.Rect(0, 0, w, h), stream=buf.getvalue())
         except Exception:
@@ -248,68 +266,202 @@ def _unir_imagenes_en_pdf(imgs_bytes: list[bytes]) -> bytes:
     return doc.tobytes() if len(doc) > 0 else imgs_bytes[0]
 
 
-def _sondear_folios_correlativos_carm(s, url_base: str, imgs_encontradas: list[str]):
-    """Si CARM muestra _0001.jpg o _001.jpg o /1.jpg, sondea las siguientes páginas secuenciales (_0002, _0003...)."""
-    m = re.match(r"^(.*?)(\d{1,5})(\.jpe?g)$", url_base, re.I)
+def _renderizar_pdf_a_imagenes(pdf_bytes: bytes) -> list[bytes]:
+    if pymupdf is None or not pdf_bytes:
+        return []
+    imgs = []
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        print(f"   -> PDF completo detectado con {len(doc)} página(s). Extrayendo folios...")
+        for i in range(min(len(doc), MAX_FOLIOS_PDF)):
+            pix = doc[i].get_pixmap(dpi=210, alpha=False)
+            imgs.append(pix.tobytes("jpeg"))
+    except Exception as e:
+        print(f"   ⚠️ Error renderizando PDF con PyMuPDF: {e}")
+    return imgs
+
+
+def _url_valida_recurso(s, u: str) -> bytes | None:
+    try:
+        r = s.get(u, timeout=18)
+        if r.status_code == 200 and len(r.content) > 2500:
+            ct = (r.headers.get("content-type") or "").lower()
+            if "html" not in ct or r.content.startswith(b"%PDF-"):
+                return r.content
+    except Exception:
+        pass
+    return None
+
+
+def _extraer_recursos_de_html(html_text: str, base_url: str) -> tuple[list[str], list[str]]:
+    """Extrae TODAS las URLs de PDF e imágenes de páginas de detalle, visores ARG.mostrar_visor, iframes y JS."""
+    pdfs, imgs = [], []
+
+    def _add_url(raw_u: str):
+        u = raw_u.replace("\\/", "/").strip().strip("\"'")
+        if not u or u.startswith("data:") or u.startswith("javascript:"):
+            return
+        full = urljoin(base_url, u)
+        # Si es una URL del visor CARM con parámetro ?fichero=...
+        if "fichero=" in full:
+            try:
+                qs = parse_qs(urlparse(full).query)
+                for f_val in qs.get("fichero", []):
+                    _add_url(f_val)
+            except Exception:
+                pass
+        low = full.lower().split("?")[0]
+        if low.endswith(".pdf"):
+            if full not in pdfs:
+                pdfs.append(full)
+        elif low.endswith((".jpg", ".jpeg", ".png", ".tif", ".tiff")):
+            if "logo" not in low and "banner" not in low and "icono" not in low and full not in imgs:
+                imgs.append(full)
+
+    # Buscar tanto rutas absolutas como relativas en href, src y código JS
+    for pat in (
+        r'(https?://[^\s"\'<>\\]+\.(?:pdf|jpe?g|png|tiff?)(?:\?[^\s"\'<>\\]*)?)',
+        r'(?:href|src|fichero|url|file|archivo)\s*[:=]\s*["\']?([^\s"\'<>]+\.(?:pdf|jpe?g|png|tiff?))',
+        r'(https?://[^\s"\'<>]+mostrar_visor[^\s"\'<>]+)',
+    ):
+        for m in re.findall(pat, html_text, re.I):
+            _add_url(m)
+
+    soup = BeautifulSoup(html_text, "html.parser")
+    for tag in soup.find_all(["a", "iframe", "frame", "embed", "object", "img"]):
+        for attr in ("href", "src", "data"):
+            val = tag.get(attr)
+            if val:
+                _add_url(val)
+
+    return pdfs, imgs
+
+
+def _sondear_folios_correlativos_carm(s, url_base: str, imgs_encontradas: list[str], vistas_hashes: set):
+    """Sondea páginas correlativas (_0001 -> _0002, 001 -> 002, -1 -> -2) usando HEAD y fallback GET."""
+    limpia = url_base.split("?")[0]
+    m = re.match(r"^(.*?)(\d{1,5})(\.jpe?g)$", limpia, re.I)
     if not m:
         return
     pref, num_s, ext = m.groups()
     ancho = len(num_s)
     num_ini = int(num_s)
+
     for delta in range(1, MAX_FOLIOS_PDF):
         sig_num = str(num_ini + delta).zfill(ancho)
         cand = f"{pref}{sig_num}{ext}"
         if cand in imgs_encontradas:
             continue
+        ok = False
         try:
             rh = s.head(cand, timeout=6)
-            if rh.status_code == 200 and int(rh.headers.get("content-length", "9999")) > 4000:
-                imgs_encontradas.append(cand)
-            else:
-                break
+            if rh.status_code == 200 and int(rh.headers.get("content-length", "9999")) > 2500:
+                ok = True
+            elif rh.status_code in (403, 405, 501):
+                rg = s.get(cand, timeout=10)
+                if rg.status_code == 200 and len(rg.content) > 2500:
+                    h = hashlib.md5(rg.content).hexdigest()
+                    if h not in vistas_hashes:
+                        vistas_hashes.add(h)
+                        imgs_encontradas.append(cand)
+                        ok = True
+                        continue
         except Exception:
+            pass
+        if ok:
+            imgs_encontradas.append(cand)
+        else:
             break
 
 
 def descargar_documento_completo_carm(s, doc_url: str, img_portada: str) -> tuple[bytes | None, str, str, list[bytes]]:
-    img_urls = []
-    if doc_url and "archivo.carm.es" in doc_url and not doc_url.lower().startswith("javascript:"):
+    pdf_urls, img_urls = [], []
+
+    # 0) Si la propia img_portada o doc_url trae parámetro ?fichero=...
+    for u_in in (doc_url, img_portada):
+        if u_in and "fichero=" in u_in:
+            qs = parse_qs(urlparse(u_in).query)
+            for fv in qs.get("fichero", []):
+                if fv.lower().endswith(".pdf") and fv not in pdf_urls:
+                    pdf_urls.append(fv)
+                elif fv.lower().endswith((".jpg", ".jpeg", ".png")) and fv not in img_urls:
+                    img_urls.append(fv)
+
+    # 1) Si doc_url apunta directamente a un PDF o página de detalle/visor
+    if doc_url and not doc_url.lower().startswith("javascript:"):
         try:
-            r = s.get(doc_url, timeout=15)
+            r = s.get(doc_url, timeout=18)
             if r.status_code == 200:
-                for u in re.findall(r'(https?://archivoconsulta\.carm\.es/[^"\'\s<>]+\.jpe?g)', r.text, re.I):
+                ct = (r.headers.get("content-type") or "").lower()
+                if "pdf" in ct or r.content.startswith(b"%PDF-"):
+                    imgs = _renderizar_pdf_a_imagenes(r.content)
+                    return r.content, "pdf", "application/pdf", imgs
+                p1, i1 = _extraer_recursos_de_html(r.text, doc_url)
+                for u in p1:
+                    if u not in pdf_urls:
+                        pdf_urls.append(u)
+                for u in i1:
                     if u not in img_urls:
                         img_urls.append(u)
-                # También buscar iframes o visores secundarios dentro del detalle
-                for m_ifr in re.findall(r'<iframe[^>]+src=["\']([^"\']+)["\']', r.text, re.I):
-                    u_ifr = urljoin(doc_url, m_ifr)
+
+                # Seguir iframes o enlaces internos de visor
+                soup = BeautifulSoup(r.text, "html.parser")
+                sub_links = []
+                for fr in soup.find_all(["iframe", "frame"]):
+                    if fr.get("src"):
+                        sub_links.append(urljoin(doc_url, fr["src"]))
+                for a in soup.find_all("a", href=True):
+                    href = a["href"]
+                    if any(k in href.lower() for k in ("visor", "pdf", "archidoc", "imagen", "fichero")):
+                        sub_links.append(urljoin(doc_url, href))
+                for u_sub in sub_links[:6]:
                     try:
-                        ri_f = s.get(u_ifr, timeout=12)
-                        if ri_f.status_code == 200:
-                            for u2 in re.findall(r'(https?://archivoconsulta\.carm\.es/[^"\'\s<>]+\.jpe?g)', ri_f.text, re.I):
-                                if u2 not in img_urls:
-                                    img_urls.append(u2)
+                        rs = s.get(u_sub, timeout=12)
+                        if rs.status_code == 200:
+                            if "pdf" in (rs.headers.get("content-type") or "").lower() or rs.content.startswith(b"%PDF-"):
+                                imgs = _renderizar_pdf_a_imagenes(rs.content)
+                                return rs.content, "pdf", "application/pdf", imgs
+                            p2, i2 = _extraer_recursos_de_html(rs.text, u_sub)
+                            for u in p2:
+                                if u not in pdf_urls:
+                                    pdf_urls.append(u)
+                            for u in i2:
+                                if u not in img_urls:
+                                    img_urls.append(u)
                     except Exception:
                         pass
         except Exception:
             pass
 
+    # 2) PRIORIDAD: Si se encontró algún PDF en CARM, descargar el PDF COMPLETO
+    for u_pdf in pdf_urls:
+        pdf_bytes = _url_valida_recurso(s, u_pdf)
+        if pdf_bytes and pdf_bytes.startswith(b"%PDF-"):
+            imgs = _renderizar_pdf_a_imagenes(pdf_bytes)
+            if imgs:
+                return pdf_bytes, "pdf", "application/pdf", imgs
+
+    # 3) Si no hay PDF directo, reunir todas las imágenes / folios y unirlos en un PDF completo
     if img_portada and img_portada not in img_urls:
         img_urls.insert(0, img_portada)
-    if len(img_urls) == 1:
-        _sondear_folios_correlativos_carm(s, img_urls[0], img_urls)
 
-    if not img_urls:
-        return None, "", "", []
+    paginas_bytes, vistas_hashes = [], set()
+    if img_urls:
+        # Sondear folios correlativos desde la primera imagen válida
+        primer_contenido = _url_valida_recurso(s, img_urls[0])
+        if primer_contenido:
+            vistas_hashes.add(hashlib.md5(primer_contenido).hexdigest())
+            paginas_bytes.append(primer_contenido)
+        if len(img_urls) == 1:
+            _sondear_folios_correlativos_carm(s, img_urls[0], img_urls, vistas_hashes)
 
-    paginas_bytes = []
-    for u in img_urls[:MAX_FOLIOS_PDF]:
-        try:
-            ri = s.get(u, timeout=15)
-            if ri.status_code == 200 and len(ri.content) > 4000:
-                paginas_bytes.append(ri.content)
-        except Exception:
-            pass
+    for u in img_urls[1:MAX_FOLIOS_PDF]:
+        b = _url_valida_recurso(s, u)
+        if b:
+            h = hashlib.md5(b).hexdigest()
+            if h not in vistas_hashes:
+                vistas_hashes.add(h)
+                paginas_bytes.append(b)
 
     if not paginas_bytes:
         return None, "", "", []
@@ -321,10 +473,10 @@ def descargar_documento_completo_carm(s, doc_url: str, img_portada: str) -> tupl
 def _extraer_enlace_detalle_tr(tr) -> str:
     for a in tr.find_all("a", href=True):
         h = a["href"].strip()
-        if h and not h.lower().startswith("javascript:") and "#" != h:
+        if h and not h.lower().startswith("javascript:") and h != "#":
             return urljoin("https://archivo.carm.es/ArchivoGeneral/", h)
         oc = (a.get("onclick") or "")
-        m_oc = re.search(r"['\"]((?:https?://|/)?[^'\"]*(?:Ver|Detalle|Archidoc|Visor)[^'\"]*)['\"]", oc, re.I)
+        m_oc = re.search(r"['\"]((?:https?://|/)?[^'\"]*(?:Ver|Detalle|Archidoc|Visor|mostrar_visor|\.pdf)[^'\"]*)['\"]", oc, re.I)
         if m_oc:
             return urljoin("https://archivo.carm.es/ArchivoGeneral/", m_oc.group(1))
     return ""
@@ -357,6 +509,189 @@ def _parsear_filas_carm(html_text: str, grafia: str, filtro_anio: int = 0) -> li
             "img_url": img["src"].strip() if img else "",
         })
     return out
+
+
+# ==============================================================================
+# 2) HERRAMIENTAS DE PALEOGRAFÍA EN GITHUB (OpenCV + Kraken HTR + VLM Folio a Folio)
+# ==============================================================================
+
+def mejorar_imagen_paleografica(img_bytes: bytes) -> bytes:
+    """Elimina transparencia del reverso (bleed-through) y realza tinta ferrogálica con OpenCV."""
+    try:
+        arr = np.frombuffer(img_bytes, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return img_bytes
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        # Estimar fondo del papel para suprimir tinta transparente del reverso
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (35, 35))
+        fondo = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel)
+        norm = cv2.divide(gray, fondo, scale=255)
+        clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+        mejorada = clahe.apply(norm)
+        ok, enc = cv2.imencode(".jpg", mejorada, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        return enc.tobytes() if ok else img_bytes
+    except Exception:
+        return img_bytes
+
+
+def ejecutar_kraken_htr(img_mejorada_bytes: bytes) -> str:
+    """Ejecuta Kraken HTR (segmentación de líneas + McCATMuS) en CPU para obtener anclaje línea a línea."""
+    if not os.path.exists(MODELO_KRAKEN_HTR):
+        return ""
+    tmp_dir = tempfile.mkdtemp(prefix="htr_")
+    in_path = os.path.join(tmp_dir, "page.jpg")
+    out_path = os.path.join(tmp_dir, "page.txt")
+    try:
+        with open(in_path, "wb") as f:
+            f.write(img_mejorada_bytes)
+        comandos = [
+            ["kraken", "-d", "cpu", "-i", in_path, out_path, "segment", "-bl", "ocr", "-m", MODELO_KRAKEN_HTR],
+            ["kraken", "-i", in_path, out_path, "segment", "-bl", "ocr", "-m", MODELO_KRAKEN_HTR],
+        ]
+        for cmd in comandos:
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=110)
+                if res.returncode == 0 and os.path.exists(out_path):
+                    with open(out_path, "r", encoding="utf-8", errors="ignore") as fout:
+                        txt = fout.read().strip()
+                        if txt:
+                            return txt[:4500]
+            except Exception:
+                continue
+    finally:
+        for p in (in_path, out_path):
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
+        try:
+            os.rmdir(tmp_dir)
+        except Exception:
+            pass
+    return ""
+
+
+def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mode: bool = False, preferir_groq: bool = False) -> str:
+    def _post_openrouter() -> str:
+        if not OPENROUTER_API_KEY:
+            return ""
+        modelos_or = (
+            ["qwen/qwen2.5-vl-72b-instruct:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free"]
+            if partes_binarias
+            else ["openrouter/free"]
+        )
+        for mod_or in modelos_or:
+            try:
+                content = [{"type": "text", "text": prompt}]
+                for b in partes_binarias[:3]:
+                    content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}})
+                r = cffi_requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
+                    json={"model": mod_or, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 2500},
+                    timeout=35,
+                )
+                if r.status_code == 200:
+                    txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
+                    if txt:
+                        return txt
+            except Exception:
+                continue
+        return ""
+
+    def _post_groq() -> str:
+        if not GROQ_API_KEY:
+            return ""
+        try:
+            content = [{"type": "text", "text": prompt}]
+            model_g = "openai/gpt-oss-120b"
+            if partes_binarias:
+                for b in partes_binarias[:2]:
+                    content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}})
+                model_g = "qwen/qwen3.6-27b"
+            payload = {"model": model_g, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 2400}
+            if json_mode:
+                payload["response_format"] = {"type": "json_object"}
+            r = cffi_requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+                json=payload,
+                timeout=35,
+            )
+            if r.status_code == 200:
+                return (r.json()["choices"][0]["message"].get("content") or "").strip()
+        except Exception:
+            pass
+        return ""
+
+    if preferir_groq:
+        out = _post_groq()
+        if out:
+            return out
+
+    for k in GEMINI_KEYS:
+        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=35_000))
+        for mod in MODELOS_GEMINI:
+            try:
+                parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in partes_binarias[:4]] + [prompt]
+                cfg = types.GenerateContentConfig(temperature=0.0)
+                if json_mode:
+                    cfg = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0)
+                r = client.models.generate_content(model=mod, contents=parts, config=cfg)
+                if r.text and r.text.strip():
+                    return r.text.strip()
+            except Exception as e:
+                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                    break
+
+    if not preferir_groq:
+        out = _post_groq()
+        if out:
+            return out
+
+    return _post_openrouter()
+
+
+def _llamar_ia_json(prompt: str, partes_binarias: list, preferir_groq: bool = False) -> dict | None:
+    txt = _llamar_ia_texto_o_vision(prompt, partes_binarias, json_mode=True, preferir_groq=preferir_groq)
+    return _extraer_json(txt)
+
+
+def descifrar_todas_las_paginas(doc: dict, imgs_raw: list[bytes]) -> tuple[str, list[bytes]]:
+    """Lee TODAS las páginas (1..N) combinando OpenCV + Kraken HTR + Paleógrafo Multimodal."""
+    if not imgs_raw:
+        return "", []
+
+    transcripciones_paginas = []
+    imgs_mejoradas_muestra = []
+
+    for idx, img_orig in enumerate(imgs_raw, start=1):
+        img_limpia = mejorar_imagen_paleografica(img_orig)
+        if idx <= 2:
+            imgs_mejoradas_muestra.append(img_orig)
+            imgs_mejoradas_muestra.append(img_limpia)
+
+        htr_kraken = ejecutar_kraken_htr(img_limpia)
+        prompt_folio = f"""Eres paleógrafo experto en escritura notarial castellana del siglo XVIII (Murcia).
+Descifra íntegramente este FOLIO {idx} de {len(imgs_raw)} (Signatura: {doc['signatura']}, Año: {doc['anio']}).
+Se adjuntan: (1) fotografía original y (2) versión contrastada sin transparencia del reverso.
+{f'Lectura automática preliminar de líneas (Kraken HTR, úsala solo como guía de estructura, corrige errores):{chr(10)}{htr_kraken}' if htr_kraken else ''}
+
+INSTRUCCIONES ESTRICTAS:
+- Lee línea por línea de arriba abajo, incluyendo encabezados (Sello Quarto, año, número de folio), notas al margen y columnas contables ("Ha de haver...", cifras en reales de vellón / maravedís).
+- Desarrolla con claridad abreviaturas habituales entre corchetes si ayuda: dho -> d[ic]ho, fha -> f[ec]ha, Rs vn -> R[eale]s v[elló]n, Inqon -> Inq[uisici]ón, esno -> es[criba]no, vzo -> v[ecin]o, Franco -> Fran[cis]co.
+- PROHIBIDO inventar palabras o cantidades. Si una palabra es dudosa o ilegible pon [ilegible].
+Devuelve primero la TRANSCRIPCIÓN PALEOGÁFICA FIEL y al final un breve RESUMEN DE DATOS CLAVE DEL FOLIO (nombres, lugares, cantidades)."""
+
+        lectura = _llamar_ia_texto_o_vision(prompt_folio, [img_orig, img_limpia], json_mode=False, preferir_groq=False)
+        if not lectura and htr_kraken:
+            lectura = f"[Solo HTR Kraken]:\n{htr_kraken}"
+        transcripciones_paginas.append(f"================ FOLIO {idx} / {len(imgs_raw)} ================\n{lectura or '[Sin lectura]'}")
+        print(f"   -> Folio {idx}/{len(imgs_raw)} descifrado ({len(lectura)} caracteres | HTR Kraken: {'sí' if htr_kraken else 'no'}).")
+
+    return "\n\n".join(transcripciones_paginas), imgs_mejoradas_muestra
 
 
 # --- FASE 0: PLANOS REALES ---
@@ -396,7 +731,7 @@ def buscar_planos_historicos_murcia(s):
             pass
 
 
-# --- FASE 1: INDEXACIÓN EXHAUSTIVA (TODAS LAS PÁGINAS DE CADA GRAFÍA + BARRIDO ANUAL 1698..1835) ---
+# --- FASE 1: INDEXACIÓN EXHAUSTIVA ---
 def _leer_indice_dict() -> tuple[list[dict], set]:
     rows = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H").execute().get("values", [])
     lista, claves = [], set()
@@ -415,18 +750,16 @@ def _leer_indice_dict() -> tuple[list[dict], set]:
 
 
 def ampliar_indice_exhaustivo(s, inicio: float):
-    """1) Agota TODAS las páginas 1..N de cada grafía en CARM. 2) Hace barrido anual 1698..1835 para no dejar nada atrás."""
     _, claves_ya = _leer_indice_dict()
     nuevos = []
 
-    # A) Agotar todas las páginas de cada grafía (cursor persistente: INDICE_GRAFIAS)
     f_cg, idx_g_s, pag_s, done_g = leer_cursor_kv("INDICE_GRAFIAS", "0")
     if done_g != "COMPLETADO":
         idx_g = int(idx_g_s) if str(idx_g_s).isdigit() else 0
         pag = int(pag_s) if str(pag_s).isdigit() else 1
-        while idx_g < len(CONSULTAS_SALZILLO) and (time.time() - inicio) < 95:
+        while idx_g < len(CONSULTAS_SALZILLO) and (time.time() - inicio) < 120:
             grafia, _ = CONSULTAS_SALZILLO[idx_g]
-            while pag <= 45 and (time.time() - inicio) < 95:
+            while pag <= 45 and (time.time() - inicio) < 120:
                 try:
                     r = s.get("https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo", params={"campo_busqueda": grafia, "filtro_radio": "todos", "idses": "0", "pagina": str(pag), "num_docs_pagina": "50"}, timeout=15)
                     if r.status_code != 200:
@@ -453,12 +786,11 @@ def ampliar_indice_exhaustivo(s, inicio: float):
         else:
             guardar_cursor_kv("INDICE_GRAFIAS", f_cg, str(idx_g), str(pag), "EN_CURSO")
 
-    # B) Barrido anual complementario 1698..1835 (15 años por turno para asegurar 0 huecos)
     f_ca, anio_s, _, done_a = leer_cursor_kv("BARRIDO_ANUAL", str(ANIO_MIN_SALZILLO))
-    if done_a != "COMPLETADO" and (time.time() - inicio) < 110:
+    if done_a != "COMPLETADO" and (time.time() - inicio) < 150:
         anio_c = int(anio_s) if str(anio_s).isdigit() else ANIO_MIN_SALZILLO
         anios_este_turno = 0
-        while anio_c <= ANIO_MAX_SALZILLO and anios_este_turno < 12 and (time.time() - inicio) < 110:
+        while anio_c <= ANIO_MAX_SALZILLO and anios_este_turno < 12 and (time.time() - inicio) < 150:
             for grafia in ("Salzillo", "Zarzillo", "Sarcillo", "Juana Vallejo"):
                 try:
                     r = s.get("https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo", params={"campo_busqueda": f"{grafia} {anio_c}", "filtro_radio": "todos", "idses": "0", "pagina": "1", "num_docs_pagina": "50"}, timeout=12)
@@ -481,55 +813,17 @@ def ampliar_indice_exhaustivo(s, inicio: float):
         print(f"   ✓ Añadidos {len(nuevos)} nuevos documentos históricos (1698-1835) al índice.")
 
 
-def _llamar_ia_json(prompt: str, partes_binarias: list, preferir_groq: bool = False) -> dict | None:
-    if preferir_groq and GROQ_API_KEY:
-        try:
-            content = [{"type": "text", "text": prompt}]
-            model_g = "openai/gpt-oss-120b"
-            if partes_binarias:
-                content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(partes_binarias[0]).decode("utf-8")}})
-                model_g = "qwen/qwen3.8-27b"
-            r = cffi_requests.post("https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}, json={"model": model_g, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 1800, "response_format": {"type": "json_object"}}, timeout=25)
-            if r.status_code == 200:
-                d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
-                if d:
-                    return d
-        except Exception:
-            pass
-
-    for k in GEMINI_KEYS:
-        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=26_000))
-        for mod in MODELOS_GEMINI:
-            try:
-                parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in partes_binarias[:4]] + [prompt]
-                r = client.models.generate_content(model=mod, contents=parts, config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0))
-                d = _extraer_json(r.text)
-                if d:
-                    return d
-            except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                    break
-
-    if not preferir_groq and GROQ_API_KEY:
-        return _llamar_ia_json(prompt, partes_binarias, preferir_groq=True)
-
-    if OPENROUTER_API_KEY and not partes_binarias:
-        try:
-            r = cffi_requests.post("https://openrouter.ai/api/v1/chat/completions", headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}, json={"model": "openrouter/free", "messages": [{"role": "user", "content": prompt}], "temperature": 0.0, "max_tokens": 1600}, timeout=25)
-            if r.status_code == 200:
-                return _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
-        except Exception:
-            pass
-    return None
-
-
-def analizar_y_verificar_documento(doc: dict, imgs_raw: list[bytes], corr_academica: str) -> dict | None:
-    prompt_p1 = f"""Eres paleógrafo e historiador del s. XVIII de Murcia. Extrae datos con RIGOR DE MUSEO (cero invención):
-Signatura: {doc['signatura']} | Año: {doc['anio']} | Ficha catálogo CARM: {doc['titulo_catalogo']}
+def analizar_y_verificar_documento(doc: dict, transcripcion_completa: str, imgs_muestra: list[bytes], total_paginas: int, corr_academica: str) -> dict | None:
+    prompt_p1 = f"""Eres paleógrafo e historiador del s. XVIII de Murcia. Extrae datos estructurados con RIGOR DE MUSEO (cero invención):
+Signatura: {doc['signatura']} | Año: {doc['anio']} | Páginas leídas: {total_paginas}
+Ficha catálogo CARM: {doc['titulo_catalogo']}
 {f'Referencia académica DIGITUM UM: {corr_academica}' if corr_academica else ''}
 
-REGLAS: PROHIBIDO inventar cifras, calles o nombres. Si un dato manuscrito no se lee claro, escribe literalmente [ilegible].
-Si la ficha no pertenece a la familia de Nicolás/Francisco Salzillo o Juana Vallejo (ej. otro apellido casual), pon "es_familia_salzillo": false.
+TRANSCRIPCIÓN PALEOGÁFICA COMPLETA DE TODOS LOS FOLIOS:
+{transcripcion_completa[:28000] if transcripcion_completa else '[Sin facsímil, solo ficha de catálogo]'}
+
+REGLAS: PROHIBIDO inventar cifras, calles o nombres que no aparezcan en los folios transcritos o en la ficha CARM. Si un dato no se lee claro, escribe literalmente [ilegible].
+Si el documento no pertenece a la familia de Nicolás/Francisco Salzillo o Juana Vallejo (ej. otro apellido casual), pon "es_familia_salzillo": false.
 Devuelve SOLO JSON:
 {{
   "es_familia_salzillo": true,
@@ -538,20 +832,21 @@ Devuelve SOLO JSON:
   "protagonista": "Nicolás Salzillo | Francisco Salzillo | Juana Vallejo | Herederos | Otro",
   "categoria": "COMPRAVENTA_CASA | COMPRAVENTA_HUERTO_MORERALES | ARRENDAMIENTO | CENSO | TESTAMENTO | PARTICION_HERENCIA | CONTRATO_ESCULTURA | SUMINISTRO_SEDA | DEUDA_PODER | OTRO",
   "grado_verificacion": "VERIFICADO_CATALOGO_Y_FACSIMIL | PALEOGRAFIA_PARCIAL_REVISAR | SOLO_CATALOGO_SIN_IMAGEN",
-  "transcripcion_fiel": "...",
+  "transcripcion_fiel": "Síntesis fiel y completa del contenido de todos los folios...",
   "citas_literales": "«...»",
   "propiedades": [{{"comprador_vendedor":"","tipo_bien":"CASA|HUERTO_MORERALES|SEDA_GUSANOS|CENSO|HERENCIA","ubicacion_literal":"","parroquia_partido":"","extension_tahullas":"-","importe_literal":"[ilegible]","importe_reales_num":0,"observaciones":""}}],
   "obras_escultoricas": [{{"autor":"Francisco Salzillo|Nicolás Salzillo","obra":"","comitente":"","lugar":"Murcia","importe_literal":"[ilegible]","importe_reales_num":0,"plazos_condiciones":""}}]
 }}"""
 
-    d1 = _llamar_ia_json(prompt_p1, imgs_raw, preferir_groq=False)
+    d1 = _llamar_ia_json(prompt_p1, imgs_muestra[:4], preferir_groq=False)
     if not d1 or not d1.get("es_familia_salzillo"):
         return d1
 
-    prompt_v2 = f"""Eres el Verificador Supremo Anti-Invención. Coteja el JSON extraído contra los metadatos oficiales:
-FICHA CARM: {doc['titulo_catalogo']} | Año: {doc['anio']} | Imágenes adjuntas: {len(imgs_raw)}
-JSON: {json.dumps(d1, ensure_ascii=False)[:3500]}
-Si NO hubo imágenes claras y el JSON puso cifras exactas en reales o calles ausentes de la ficha CARM, sustitúyelas por [ilegible] y 0 en importe_reales_num. Devuelve el JSON validado."""
+    prompt_v2 = f"""Eres el Verificador Supremo Anti-Invención. Coteja este JSON contra la transcripción paleográfica y los metadatos CARM:
+FICHA CARM: {doc['titulo_catalogo']} | Año: {doc['anio']} | Folios analizados: {total_paginas}
+TRANSCRIPCIÓN: {transcripcion_completa[:12000]}
+JSON: {json.dumps(d1, ensure_ascii=False)[:4000]}
+Si NO hubo folios ni evidencia textual para una cifra o calle, pon [ilegible] y 0 en importe_reales_num. Devuelve el JSON validado."""
 
     d2 = _llamar_ia_json(prompt_v2, [], preferir_groq=True)
     return d2 if (d2 and "es_familia_salzillo" in d2) else d1
@@ -569,9 +864,10 @@ def buscar_corroboracion_digitum_um(s, anio: int) -> str:
 
 def main():
     inicio = time.time()
-    print("==================================================")
-    print("  BOT INVESTIGADOR SALZILLO v3 (EXHAUSTIVO POR AÑO)")
-    print("==================================================")
+    print("==========================================================")
+    print("  BOT INVESTIGADOR SALZILLO v4 (PDF COMPLETO + KRAKEN HTR)")
+    print("==========================================================")
+    print(f"-> Modelo Kraken HTR disponible: {os.path.exists(MODELO_KRAKEN_HTR)}")
     asegurar_hojas_salzillo()
     callejero = cargar_callejero_mapa()
     s = cffi_requests.Session(impersonate="chrome")
@@ -593,13 +889,22 @@ def main():
 
         print(f"\n-> Procesando [{doc['anio']}] {doc['signatura']} ({doc['grafia']})...")
         contenido, ext, mime, imgs_raw = descargar_documento_completo_carm(s, doc["url_fuente"], doc["img_url"])
+        sig_limpia = re.sub(r'[^A-Za-z0-9_-]', '_', doc['signatura'])
+
         drive_url = ""
         if contenido:
-            nom_f = f"SALZILLO_{doc['anio']}_{re.sub(r'[^A-Za-z0-9_-]', '_', doc['signatura'])}.{ext}"
+            nom_f = f"SALZILLO_{doc['anio']}_{sig_limpia}.{ext}"
             drive_url = subir_a_drive(contenido, nom_f, mime)
+            print(f"   ✓ Archivo completo subido ({ext.upper()}, {len(imgs_raw)} página(s)): {drive_url}")
+
+        transcripcion_completa, imgs_muestra = descifrar_todas_las_paginas(doc, imgs_raw)
+        txt_url = ""
+        if transcripcion_completa:
+            txt_bytes = transcripcion_completa.encode("utf-8")
+            txt_url = subir_a_drive(txt_bytes, f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION.txt", "text/plain")
 
         corr = buscar_corroboracion_digitum_um(s, doc["anio"])
-        analisis = analizar_y_verificar_documento(doc, imgs_raw, corr)
+        analisis = analizar_y_verificar_documento(doc, transcripcion_completa, imgs_muestra, len(imgs_raw), corr)
         if not analisis:
             sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["ERROR_IA_REINTENTAR"]]}).execute()
             continue
@@ -611,10 +916,13 @@ def main():
 
         fecha_ex = analisis.get("fecha_exacta") or str(doc["anio"])
         grado = analisis.get("grado_verificacion") or ("VERIFICADO_CATALOGO_Y_FACSIMIL" if imgs_raw else "SOLO_CATALOGO_SIN_IMAGEN")
+        texto_sheet = (transcripcion_completa or analisis.get("transcripcion_fiel", ""))[:45000]
+        if txt_url:
+            texto_sheet = f"[Transcripción completa (.txt): {txt_url}]\n\n" + texto_sheet[:44500]
 
         sheets_svc.spreadsheets().values().append(
             spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A:N", valueInputOption="USER_ENTERED",
-            body={"values": [[doc["clave_doc"], doc["anio"], fecha_ex, doc["signatura"], analisis.get("escribano_notario", "[ilegible]"), analisis.get("protagonista", "Francisco Salzillo"), analisis.get("categoria", "OTRO"), doc["titulo_catalogo"][:450], analisis.get("transcripcion_fiel", ""), analisis.get("citas_literales", ""), doc["url_fuente"], drive_url, grado, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
+            body={"values": [[doc["clave_doc"], doc["anio"], fecha_ex, doc["signatura"], analisis.get("escribano_notario", "[ilegible]"), analisis.get("protagonista", "Francisco Salzillo"), analisis.get("categoria", "OTRO"), doc["titulo_catalogo"][:450], texto_sheet, analisis.get("citas_literales", ""), doc["url_fuente"], drive_url, grado, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
         ).execute()
 
         filas_p = []
@@ -634,7 +942,7 @@ def main():
         guardados += 1
         print(f"   ✓ [GUARDADO #{guardados}] {doc['anio']} | {doc['signatura']} | {len(imgs_raw)} pág(s) | {analisis.get('categoria')}")
 
-    print(f"\n[FIN TURNO SALZILLO v3] Guardados: {guardados}")
+    print(f"\n[FIN TURNO SALZILLO v4] Guardados: {guardados}")
 
 
 if __name__ == "__main__":
