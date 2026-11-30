@@ -37,6 +37,7 @@ SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
+MODO_EJECUCION = os.environ.get("MODO_EJECUCION", "reprocesar_y_nuevos").strip() or "reprocesar_y_nuevos"
 
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
@@ -53,11 +54,13 @@ TAB_MEMORIA = "Salzillo_Memoria"
 
 ANIO_MIN_SALZILLO = 1698
 ANIO_MAX_SALZILLO = 1835
-MAX_DOCS_TURNO = 3
+MAX_DOCS_TURNO = 4
 MAX_FOLIOS_PDF = 30
-MAX_SEGUNDOS_TURNO = 720
+MAX_SEGUNDOS_TURNO = 850
 MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 MODELO_KRAKEN_HTR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models_htr", "McCATMuS_nfd_nofix_V1.mlmodel")
+MARCA_V4_TXT = "[Transcripción completa (.txt):"
+MARCA_V4_SIN_IMAGEN = "[v4: SOLO_CATALOGO_SIN_FACSIMIL_CARM]"
 
 CONSULTAS_SALZILLO = [
     ("Salzillo", "Salzillo"),
@@ -149,9 +152,9 @@ def _extraer_anio_real_carm(texto_fila: str) -> int:
     return int(m_y.group(1)) if m_y else 0
 
 
-def asegurar_hojas_salzillo():
+def asegurar_hojas_salzillo() -> dict:
     meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
-    existentes = {s["properties"]["title"] for s in meta.get("sheets", [])}
+    sheet_ids = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
     definiciones = {
         TAB_CALLEJERO: ["Toponimo_XVIII", "Tipo", "Parroquia_Partido", "Equivalente_Actual", "Latitud", "Longitud", "Fuente_Historica", "Notas"],
         TAB_PLANOS: ["Signatura", "Titulo_Plano", "Anio", "URL_Fuente", "URL_Drive", "Toponimos_Extraidos", "Fecha_Registro"],
@@ -163,13 +166,51 @@ def asegurar_hojas_salzillo():
         TAB_MEMORIA: ["Clave_Doc", "Anio", "Signatura", "Estado", "Fecha_Registro"],
     }
     for nombre, cols in definiciones.items():
-        if nombre not in existentes:
-            sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre}}}]}).execute()
+        if nombre not in sheet_ids:
+            resp = sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre}}}]}).execute()
+            sheet_ids[nombre] = resp["replies"][0]["addSheet"]["properties"]["sheetId"]
             sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="USER_ENTERED", body={"values": [cols]}).execute()
 
     vals_cal = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A2:A").execute().get("values", [])
     if not vals_cal:
         sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="USER_ENTERED", body={"values": CALLEJERO_BASE_XVIII}).execute()
+    return sheet_ids
+
+
+def _borrar_filas_sheet(sheet_id: int, indices_cero_based: list[int]):
+    if not indices_cero_based:
+        return
+    reqs = [
+        {"deleteDimension": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": idx, "endIndex": idx + 1}}}
+        for idx in sorted(set(indices_cero_based), reverse=True)
+        if idx >= 1
+    ]
+    if reqs:
+        sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": reqs}).execute()
+
+
+def eliminar_registros_previos_doc(sheet_ids: dict, clave_doc: str, signatura: str, anio: int):
+    """Elimina filas antiguas/incompletas de un documento antes de guardar la versión completa (0 duplicados)."""
+    # 1) Salzillo_Documentos (col 0 = Clave_Doc)
+    rows_d = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:A").execute().get("values", [])
+    idx_d = [i + 1 for i, r in enumerate(rows_d) if r and str(r[0]).strip() == str(clave_doc).strip()]
+    if idx_d:
+        _borrar_filas_sheet(sheet_ids[TAB_DOCS], idx_d)
+
+    # 2) Salzillo_Propiedades (col 0 = Anio, col 2 = Signatura)
+    rows_p = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!A2:C").execute().get("values", [])
+    idx_p = [i + 1 for i, r in enumerate(rows_p) if len(r) >= 3 and str(r[0]).strip() == str(anio) and str(r[2]).strip() == str(signatura).strip()]
+    if idx_p:
+        _borrar_filas_sheet(sheet_ids[TAB_PROPS], idx_p)
+
+    # 3) Salzillo_Obras_Contratos (col 0 = Anio, col 2 = Signatura)
+    rows_o = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A2:C").execute().get("values", [])
+    idx_o = [i + 1 for i, r in enumerate(rows_o) if len(r) >= 3 and str(r[0]).strip() == str(anio) and str(r[2]).strip() == str(signatura).strip()]
+    if idx_o:
+        _borrar_filas_sheet(sheet_ids[TAB_OBRAS], idx_o)
+
+    if idx_d or idx_p or idx_o:
+        print(f"   -> Limpiados registros incompletos previos (Docs:{len(idx_d)}, Props:{len(idx_p)}, Obras:{len(idx_o)})")
 
 
 def leer_cursor_kv(clave: str, default_v1: str = "") -> tuple[int | None, str, str, str]:
@@ -232,7 +273,7 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
                 "mimeType": mime_type,
                 "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8"),
             },
-            timeout=(15, 90),
+            timeout=(15, 110),
         )
         if r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
@@ -246,19 +287,20 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
 # 1) DESCARGA COMPLETA DE PDFs Y MULTI-FOLIOS DE CARM
 # ==============================================================================
 
-def _unir_imagenes_en_pdf(imgs_bytes: list[bytes]) -> bytes:
+def _unir_imagenes_en_pdf(imgs_bytes: list[bytes], calidad: int = 82) -> bytes:
     if pymupdf is None or not imgs_bytes:
         return imgs_bytes[0] if imgs_bytes else b""
     doc = pymupdf.open()
+    max_lado = 1750 if len(imgs_bytes) > 8 else 2100
     for b in imgs_bytes:
         try:
             im = Image.open(io.BytesIO(b)).convert("RGB")
             w, h = im.size
-            if max(w, h) > 2200:
-                im.thumbnail((2200, 2200))
+            if max(w, h) > max_lado:
+                im.thumbnail((max_lado, max_lado))
                 w, h = im.size
             buf = io.BytesIO()
-            im.save(buf, format="JPEG", quality=88)
+            im.save(buf, format="JPEG", quality=calidad)
             page = doc.new_page(width=w, height=h)
             page.insert_image(pymupdf.Rect(0, 0, w, h), stream=buf.getvalue())
         except Exception:
@@ -283,7 +325,7 @@ def _renderizar_pdf_a_imagenes(pdf_bytes: bytes) -> list[bytes]:
 
 def _url_valida_recurso(s, u: str) -> bytes | None:
     try:
-        r = s.get(u, timeout=18)
+        r = s.get(u, timeout=22)
         if r.status_code == 200 and len(r.content) > 2500:
             ct = (r.headers.get("content-type") or "").lower()
             if "html" not in ct or r.content.startswith(b"%PDF-"):
@@ -294,7 +336,6 @@ def _url_valida_recurso(s, u: str) -> bytes | None:
 
 
 def _extraer_recursos_de_html(html_text: str, base_url: str) -> tuple[list[str], list[str]]:
-    """Extrae TODAS las URLs de PDF e imágenes de páginas de detalle, visores ARG.mostrar_visor, iframes y JS."""
     pdfs, imgs = [], []
 
     def _add_url(raw_u: str):
@@ -302,7 +343,6 @@ def _extraer_recursos_de_html(html_text: str, base_url: str) -> tuple[list[str],
         if not u or u.startswith("data:") or u.startswith("javascript:"):
             return
         full = urljoin(base_url, u)
-        # Si es una URL del visor CARM con parámetro ?fichero=...
         if "fichero=" in full:
             try:
                 qs = parse_qs(urlparse(full).query)
@@ -318,7 +358,6 @@ def _extraer_recursos_de_html(html_text: str, base_url: str) -> tuple[list[str],
             if "logo" not in low and "banner" not in low and "icono" not in low and full not in imgs:
                 imgs.append(full)
 
-    # Buscar tanto rutas absolutas como relativas en href, src y código JS
     for pat in (
         r'(https?://[^\s"\'<>\\]+\.(?:pdf|jpe?g|png|tiff?)(?:\?[^\s"\'<>\\]*)?)',
         r'(?:href|src|fichero|url|file|archivo)\s*[:=]\s*["\']?([^\s"\'<>]+\.(?:pdf|jpe?g|png|tiff?))',
@@ -338,7 +377,6 @@ def _extraer_recursos_de_html(html_text: str, base_url: str) -> tuple[list[str],
 
 
 def _sondear_folios_correlativos_carm(s, url_base: str, imgs_encontradas: list[str], vistas_hashes: set):
-    """Sondea páginas correlativas (_0001 -> _0002, 001 -> 002, -1 -> -2) usando HEAD y fallback GET."""
     limpia = url_base.split("?")[0]
     m = re.match(r"^(.*?)(\d{1,5})(\.jpe?g)$", limpia, re.I)
     if not m:
@@ -374,10 +412,42 @@ def _sondear_folios_correlativos_carm(s, url_base: str, imgs_encontradas: list[s
             break
 
 
-def descargar_documento_completo_carm(s, doc_url: str, img_portada: str) -> tuple[bytes | None, str, str, list[bytes]]:
+def _localizar_fila_especifica_carm(s, doc: dict) -> tuple[str, str]:
+    """Si doc['url_fuente'] era una URL de búsqueda genérica, localiza la fila exacta de esa signatura en CARM."""
+    url_f = doc.get("url_fuente") or ""
+    img_p = doc.get("img_url") or ""
+    if url_f and "BuscarArchidocWebArchivo" not in url_f:
+        return url_f, img_p
+
+    for query in (doc.get("signatura") or "", f"{doc.get('grafia', 'Salzillo')} {doc.get('anio', '')}"):
+        query = query.strip()
+        if not query:
+            continue
+        try:
+            r = s.get("https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo", params={"campo_busqueda": query, "filtro_radio": "todos", "idses": "0", "pagina": "1", "num_docs_pagina": "50"}, timeout=15)
+            if r.status_code != 200:
+                continue
+            soup = BeautifulSoup(r.text, "html.parser")
+            sig_clean = _limpiar(doc.get("signatura") or "")
+            for tr in soup.find_all("tr"):
+                txt_tr = _limpiar(tr.get_text(" ", strip=True))
+                if sig_clean and sig_clean in txt_tr:
+                    det = _extraer_enlace_detalle_tr(tr)
+                    img = tr.find("img", src=re.compile(r"archivoconsulta\.carm\.es/.*\.jpe?g", re.I))
+                    new_img = img["src"].strip() if img else img_p
+                    if det and "BuscarArchidocWebArchivo" not in det:
+                        return det, new_img
+                    if new_img:
+                        img_p = new_img
+        except Exception:
+            pass
+    return "", img_p
+
+
+def descargar_documento_completo_carm(s, doc: dict) -> tuple[bytes | None, str, str, list[bytes], str, str]:
+    doc_url, img_portada = _localizar_fila_especifica_carm(s, doc)
     pdf_urls, img_urls = [], []
 
-    # 0) Si la propia img_portada o doc_url trae parámetro ?fichero=...
     for u_in in (doc_url, img_portada):
         if u_in and "fichero=" in u_in:
             qs = parse_qs(urlparse(u_in).query)
@@ -387,15 +457,14 @@ def descargar_documento_completo_carm(s, doc_url: str, img_portada: str) -> tupl
                 elif fv.lower().endswith((".jpg", ".jpeg", ".png")) and fv not in img_urls:
                     img_urls.append(fv)
 
-    # 1) Si doc_url apunta directamente a un PDF o página de detalle/visor
-    if doc_url and not doc_url.lower().startswith("javascript:"):
+    if doc_url and not doc_url.lower().startswith("javascript:") and "BuscarArchidocWebArchivo" not in doc_url:
         try:
             r = s.get(doc_url, timeout=18)
             if r.status_code == 200:
                 ct = (r.headers.get("content-type") or "").lower()
                 if "pdf" in ct or r.content.startswith(b"%PDF-"):
                     imgs = _renderizar_pdf_a_imagenes(r.content)
-                    return r.content, "pdf", "application/pdf", imgs
+                    return r.content, "pdf", "application/pdf", imgs, doc_url, img_portada
                 p1, i1 = _extraer_recursos_de_html(r.text, doc_url)
                 for u in p1:
                     if u not in pdf_urls:
@@ -404,7 +473,6 @@ def descargar_documento_completo_carm(s, doc_url: str, img_portada: str) -> tupl
                     if u not in img_urls:
                         img_urls.append(u)
 
-                # Seguir iframes o enlaces internos de visor
                 soup = BeautifulSoup(r.text, "html.parser")
                 sub_links = []
                 for fr in soup.find_all(["iframe", "frame"]):
@@ -420,7 +488,7 @@ def descargar_documento_completo_carm(s, doc_url: str, img_portada: str) -> tupl
                         if rs.status_code == 200:
                             if "pdf" in (rs.headers.get("content-type") or "").lower() or rs.content.startswith(b"%PDF-"):
                                 imgs = _renderizar_pdf_a_imagenes(rs.content)
-                                return rs.content, "pdf", "application/pdf", imgs
+                                return rs.content, "pdf", "application/pdf", imgs, doc_url, img_portada
                             p2, i2 = _extraer_recursos_de_html(rs.text, u_sub)
                             for u in p2:
                                 if u not in pdf_urls:
@@ -433,21 +501,18 @@ def descargar_documento_completo_carm(s, doc_url: str, img_portada: str) -> tupl
         except Exception:
             pass
 
-    # 2) PRIORIDAD: Si se encontró algún PDF en CARM, descargar el PDF COMPLETO
     for u_pdf in pdf_urls:
         pdf_bytes = _url_valida_recurso(s, u_pdf)
         if pdf_bytes and pdf_bytes.startswith(b"%PDF-"):
             imgs = _renderizar_pdf_a_imagenes(pdf_bytes)
             if imgs:
-                return pdf_bytes, "pdf", "application/pdf", imgs
+                return pdf_bytes, "pdf", "application/pdf", imgs, doc_url or doc.get("url_fuente", ""), img_portada
 
-    # 3) Si no hay PDF directo, reunir todas las imágenes / folios y unirlos en un PDF completo
     if img_portada and img_portada not in img_urls:
         img_urls.insert(0, img_portada)
 
     paginas_bytes, vistas_hashes = [], set()
     if img_urls:
-        # Sondear folios correlativos desde la primera imagen válida
         primer_contenido = _url_valida_recurso(s, img_urls[0])
         if primer_contenido:
             vistas_hashes.add(hashlib.md5(primer_contenido).hexdigest())
@@ -463,11 +528,12 @@ def descargar_documento_completo_carm(s, doc_url: str, img_portada: str) -> tupl
                 vistas_hashes.add(h)
                 paginas_bytes.append(b)
 
+    final_url = doc_url or doc.get("url_fuente", "")
     if not paginas_bytes:
-        return None, "", "", []
+        return None, "", "", [], final_url, img_portada
     if len(paginas_bytes) == 1 or pymupdf is None:
-        return paginas_bytes[0], "jpg", "image/jpeg", paginas_bytes
-    return _unir_imagenes_en_pdf(paginas_bytes), "pdf", "application/pdf", paginas_bytes
+        return paginas_bytes[0], "jpg", "image/jpeg", paginas_bytes, final_url, img_portada
+    return _unir_imagenes_en_pdf(paginas_bytes), "pdf", "application/pdf", paginas_bytes, final_url, img_portada
 
 
 def _extraer_enlace_detalle_tr(tr) -> str:
@@ -516,14 +582,12 @@ def _parsear_filas_carm(html_text: str, grafia: str, filtro_anio: int = 0) -> li
 # ==============================================================================
 
 def mejorar_imagen_paleografica(img_bytes: bytes) -> bytes:
-    """Elimina transparencia del reverso (bleed-through) y realza tinta ferrogálica con OpenCV."""
     try:
         arr = np.frombuffer(img_bytes, dtype=np.uint8)
         img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if img is None:
             return img_bytes
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        # Estimar fondo del papel para suprimir tinta transparente del reverso
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (35, 35))
         fondo = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel)
         norm = cv2.divide(gray, fondo, scale=255)
@@ -536,7 +600,6 @@ def mejorar_imagen_paleografica(img_bytes: bytes) -> bytes:
 
 
 def ejecutar_kraken_htr(img_mejorada_bytes: bytes) -> str:
-    """Ejecuta Kraken HTR (segmentación de líneas + McCATMuS) en CPU para obtener anclaje línea a línea."""
     if not os.path.exists(MODELO_KRAKEN_HTR):
         return ""
     tmp_dir = tempfile.mkdtemp(prefix="htr_")
@@ -660,7 +723,6 @@ def _llamar_ia_json(prompt: str, partes_binarias: list, preferir_groq: bool = Fa
 
 
 def descifrar_todas_las_paginas(doc: dict, imgs_raw: list[bytes]) -> tuple[str, list[bytes]]:
-    """Lee TODAS las páginas (1..N) combinando OpenCV + Kraken HTR + Paleógrafo Multimodal."""
     if not imgs_raw:
         return "", []
 
@@ -722,7 +784,8 @@ def buscar_planos_historicos_murcia(s):
                     continue
                 vistos.add(sig)
                 img = tr.find("img", src=re.compile(r"archivoconsulta\.carm\.es/.*\.jpe?g", re.I))
-                contenido, ext, mime, _ = descargar_documento_completo_carm(s, _extraer_enlace_detalle_tr(tr), img["src"].strip() if img else "")
+                doc_pl = {"signatura": sig, "grafia": "PLANERO", "anio": "", "url_fuente": _extraer_enlace_detalle_tr(tr), "img_url": img["src"].strip() if img else ""}
+                contenido, ext, mime, _, _, _ = descargar_documento_completo_carm(s, doc_pl)
                 drive_url = subir_a_drive(contenido, f"PLANO_MURCIA_{re.sub(r'[^A-Za-z0-9_-]', '_', sig)}.{ext}", mime) if contenido else ""
                 m_y = re.search(r"\b(17\d{2}|18\d{2})\b", txt)
                 sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_PLANOS}'!A:G", valueInputOption="USER_ENTERED", body={"values": [[sig, txt[:220], m_y.group(1) if m_y else "s. XVIII-XIX", "", drive_url, "Plano archivado", datetime.now().strftime("%Y-%m-%d %H:%M")]]}).execute()
@@ -747,6 +810,20 @@ def _leer_indice_dict() -> tuple[list[dict], set]:
             "img_url": r[6] if len(r) > 6 else "", "estado": r[7] if len(r) > 7 else "PENDIENTE",
         })
     return lista, claves
+
+
+def _leer_docs_completitud_map() -> dict:
+    """Devuelve clave_doc -> {completo_v4: bool} para detectar lo ya descargado con el bot antiguo."""
+    rows = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:N").execute().get("values", [])
+    mapa = {}
+    for r in rows:
+        if not r or not r[0]:
+            continue
+        clave = str(r[0]).strip()
+        trans = str(r[8] if len(r) > 8 else "")
+        es_v4 = (MARCA_V4_TXT in trans) or (MARCA_V4_SIN_IMAGEN in trans)
+        mapa[clave] = {"completo_v4": es_v4}
+    return mapa
 
 
 def ampliar_indice_exhaustivo(s, inicio: float):
@@ -865,43 +942,76 @@ def buscar_corroboracion_digitum_um(s, anio: int) -> str:
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v4 (PDF COMPLETO + KRAKEN HTR)")
+    print("  BOT INVESTIGADOR SALZILLO v4.1 (COMPLETO + REPROCESO)")
+    print(f"  Modo: {MODO_EJECUCION} | Kraken HTR: {os.path.exists(MODELO_KRAKEN_HTR)}")
     print("==========================================================")
-    print(f"-> Modelo Kraken HTR disponible: {os.path.exists(MODELO_KRAKEN_HTR)}")
-    asegurar_hojas_salzillo()
+    sheet_ids = asegurar_hojas_salzillo()
     callejero = cargar_callejero_mapa()
     s = cffi_requests.Session(impersonate="chrome")
 
-    buscar_planos_historicos_murcia(s)
-    ampliar_indice_exhaustivo(s, inicio)
+    if MODO_EJECUCION != "solo_reprocesar_incompletos":
+        buscar_planos_historicos_murcia(s)
+        ampliar_indice_exhaustivo(s, inicio)
 
     indice, _ = _leer_indice_dict()
-    pendientes = sorted(
-        [d for d in indice if d["estado"] in ("PENDIENTE", "ERROR_IA_REINTENTAR") and ANIO_MIN_SALZILLO <= d["anio"] <= ANIO_MAX_SALZILLO],
-        key=lambda x: (x["anio"], x["signatura"]),
-    )
-    print(f"-> Pendientes históricos reales (1698-1835): {len(pendientes)} | Total índice: {len(indice)}")
+    docs_map = _leer_docs_completitud_map()
+
+    incompletos_previos = []
+    for d in indice:
+        if not (ANIO_MIN_SALZILLO <= d["anio"] <= ANIO_MAX_SALZILLO):
+            continue
+        if d["estado"] == "GUARDADO":
+            info_d = docs_map.get(d["clave_doc"])
+            if MODO_EJECUCION == "forzar_todos_guardados" or not info_d or not info_d["completo_v4"]:
+                d["_es_reproceso"] = True
+                incompletos_previos.append(d)
+
+    nuevos_pendientes = [
+        dict(d, _es_reproceso=False)
+        for d in indice
+        if d["estado"] in ("PENDIENTE", "ERROR_IA_REINTENTAR") and ANIO_MIN_SALZILLO <= d["anio"] <= ANIO_MAX_SALZILLO
+    ]
+
+    incompletos_previos.sort(key=lambda x: (x["anio"], x["signatura"]))
+    nuevos_pendientes.sort(key=lambda x: (x["anio"], x["signatura"]))
+
+    if MODO_EJECUCION in ("solo_reprocesar_incompletos", "forzar_todos_guardados"):
+        cola = incompletos_previos
+    elif MODO_EJECUCION == "solo_nuevos":
+        cola = nuevos_pendientes
+    else:
+        cola = incompletos_previos + nuevos_pendientes
+
+    print(f"-> Incompletos ya descargados por actualizar: {len(incompletos_previos)} | Nuevos pendientes: {len(nuevos_pendientes)} | Total índice: {len(indice)}")
 
     guardados = 0
-    for doc in pendientes:
+    for doc in cola:
         if guardados >= MAX_DOCS_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
             break
 
-        print(f"\n-> Procesando [{doc['anio']}] {doc['signatura']} ({doc['grafia']})...")
-        contenido, ext, mime, imgs_raw = descargar_documento_completo_carm(s, doc["url_fuente"], doc["img_url"])
-        sig_limpia = re.sub(r'[^A-Za-z0-9_-]', '_', doc['signatura'])
+        etiqueta = "REPROCESANDO INCOMPLETO" if doc.get("_es_reproceso") else "PROCESANDO NUEVO"
+        print(f"\n-> [{etiqueta}] [{doc['anio']}] {doc['signatura']} ({doc['grafia']})...")
 
+        contenido, ext, mime, imgs_raw, url_resuelta, img_resuelta = descargar_documento_completo_carm(s, doc)
+        if url_resuelta and url_resuelta != doc["url_fuente"]:
+            sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!F{doc['fila']}:G{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [[url_resuelta, img_resuelta or doc["img_url"]]]}).execute()
+            doc["url_fuente"] = url_resuelta
+
+        sig_limpia = re.sub(r'[^A-Za-z0-9_-]', '_', doc['signatura'])
         drive_url = ""
         if contenido:
             nom_f = f"SALZILLO_{doc['anio']}_{sig_limpia}.{ext}"
             drive_url = subir_a_drive(contenido, nom_f, mime)
+            if not drive_url and ext == "pdf" and imgs_raw:
+                # Si el PDF original pesaba demasiado para el Web App de Drive, sube versión optimizada multipágina
+                pdf_comp = _unir_imagenes_en_pdf(imgs_raw, calidad=72)
+                drive_url = subir_a_drive(pdf_comp, nom_f, "application/pdf")
             print(f"   ✓ Archivo completo subido ({ext.upper()}, {len(imgs_raw)} página(s)): {drive_url}")
 
         transcripcion_completa, imgs_muestra = descifrar_todas_las_paginas(doc, imgs_raw)
         txt_url = ""
         if transcripcion_completa:
-            txt_bytes = transcripcion_completa.encode("utf-8")
-            txt_url = subir_a_drive(txt_bytes, f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION.txt", "text/plain")
+            txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION.txt", "text/plain")
 
         corr = buscar_corroboracion_digitum_um(s, doc["anio"])
         analisis = analizar_y_verificar_documento(doc, transcripcion_completa, imgs_muestra, len(imgs_raw), corr)
@@ -911,14 +1021,20 @@ def main():
 
         estado_fin = "GUARDADO" if analisis.get("es_familia_salzillo") else "DESCARTADO_AJENO"
         sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [[estado_fin]]}).execute()
+
+        # Limpiar filas incompletas anteriores para no duplicar datos en Sheets ni en el mapa
+        eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"])
         if estado_fin != "GUARDADO":
             continue
 
         fecha_ex = analisis.get("fecha_exacta") or str(doc["anio"])
         grado = analisis.get("grado_verificacion") or ("VERIFICADO_CATALOGO_Y_FACSIMIL" if imgs_raw else "SOLO_CATALOGO_SIN_IMAGEN")
-        texto_sheet = (transcripcion_completa or analisis.get("transcripcion_fiel", ""))[:45000]
-        if txt_url:
-            texto_sheet = f"[Transcripción completa (.txt): {txt_url}]\n\n" + texto_sheet[:44500]
+
+        if imgs_raw:
+            cabecera_v4 = f"{MARCA_V4_TXT} {txt_url or 'sin_enlace'} | Páginas: {len(imgs_raw)}]\n\n"
+            texto_sheet = cabecera_v4 + (transcripcion_completa or analisis.get("transcripcion_fiel", ""))[:44000]
+        else:
+            texto_sheet = f"{MARCA_V4_SIN_IMAGEN}\n" + str(analisis.get("transcripcion_fiel", ""))[:44000]
 
         sheets_svc.spreadsheets().values().append(
             spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A:N", valueInputOption="USER_ENTERED",
@@ -942,7 +1058,8 @@ def main():
         guardados += 1
         print(f"   ✓ [GUARDADO #{guardados}] {doc['anio']} | {doc['signatura']} | {len(imgs_raw)} pág(s) | {analisis.get('categoria')}")
 
-    print(f"\n[FIN TURNO SALZILLO v4] Guardados: {guardados}")
+    restantes_reproc = max(0, len(incompletos_previos) - guardados) if MODO_EJECUCION != "solo_nuevos" else len(incompletos_previos)
+    print(f"\n[FIN TURNO SALZILLO v4.1] Procesados: {guardados} | Incompletos restantes: {restantes_reproc}")
 
 
 if __name__ == "__main__":
