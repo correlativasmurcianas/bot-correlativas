@@ -59,14 +59,19 @@ ANIO_MIN_SALZILLO = 1698
 ANIO_MAX_SALZILLO = 1835
 MAX_DOCS_TURNO = 4
 MAX_FOLIOS_PDF = 36
-MAX_SEGUNDOS_TURNO = 950
+MAX_SEGUNDOS_TURNO = 900
 MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_HTR_DIR = os.path.join(BASE_DIR, "models_htr")
 
-MARCA_V5 = "[v5.2|"
+MARCA_V5 = "[v5.3|"
 MARCA_V4_TXT = "[Transcripción completa (.txt):"
+
+# Estado de cuotas durante el turno para no perder 15 min reintentando claves caídas
+_CLAVES_GEMINI_AGOTADAS = set()
+_GROQ_AGOTADO = False
+_OR_AGOTADO = False
 
 CONSULTAS_SALZILLO_CARM = [
     ("salzillo OR zarzillo OR sarcillo OR salcillo OR saltillo OR salsillo", "Variantes Salzillo"),
@@ -454,7 +459,7 @@ def _geocodificar_osm(consulta: str) -> tuple[str, str]:
         r = requests.get(
             "https://nominatim.openstreetmap.org/search",
             params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1},
-            headers={"User-Agent": "CorrelativasSalzilloBot/2.2"},
+            headers={"User-Agent": "CorrelativasSalzilloBot/2.3"},
             timeout=10,
         )
         if r.status_code == 200 and r.json():
@@ -477,10 +482,12 @@ def resolver_equivalencia_calle_historica_web(ubicacion_txt: str, parroquia_txt:
         f"PROHIBIDO inventar: si no estás seguro devuelve cadena vacía.\n"
         f'SOLO JSON: {{"equivalente_actual": "...", "explicacion": "..."}}'
     )
-    for k in GEMINI_KEYS[:2]:
+    for idx_k, k in enumerate(GEMINI_KEYS[:2]):
+        if idx_k in _CLAVES_GEMINI_AGOTADAS:
+            continue
         for mod in MODELOS_GEMINI:
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=18_000))
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000))
                 resp = client.models.generate_content(
                     model=mod, contents=prompt,
                     config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0),
@@ -674,7 +681,8 @@ def _extraer_recursos_visor_carm(html_text: str, base_url: str) -> tuple[list[st
     zona_html = str(soup)
     for pat in (
         r'(https?://archivoconsulta\.carm\.es/[^\s"\'<>\\]+\.(?:pdf|jpe?g|png|tiff?)(?:\?[^\s"\'<>\\]*)?)',
-        r'(https?://[^\s"\'<>\\]+ARG\.mostrar_visor[^\s"\'<>\\]+)',
+        r'(https?://[^\s"\'<>\\]+(?:mostrar_visor|Visor)[^\s"\'<>\\]+)',
+        r'((?:https?://|/)?[^\s"\'<>\\]*ARG\.mostrar_visor[^\s"\'<>\\]+)',
         r'fichero=([^\s"\'<>\\&]+\.(?:pdf|jpe?g|png|tiff?))',
     ):
         for m in re.findall(pat, zona_html, re.I):
@@ -686,7 +694,7 @@ def _extraer_recursos_visor_carm(html_text: str, base_url: str) -> tuple[list[st
             if val:
                 for sub in re.findall(r"(https?://[^\s'\"<>]+)", str(val)):
                     _add_url(sub)
-                if str(val).startswith("/") or "fichero=" in str(val):
+                if str(val).startswith("/") or "fichero=" in str(val) or "mostrar_visor" in str(val):
                     _add_url(str(val))
 
     return pdfs, imgs, total_esperado
@@ -858,7 +866,10 @@ def descargar_documento_completo_carm(s, doc: dict) -> tuple[bytes | None, str, 
                     u_raw = tag.get("src") or tag.get("href") or ""
                     if any(k in u_raw.lower() for k in ("visor", "mostrar_visor", "archidoc", "fichero=")):
                         sub_links.append(urljoin(doc_url, u_raw))
-                for u_sub in sub_links[:8]:
+                    oc = tag.get("onclick") or ""
+                    for m_oc in re.findall(r"['\"]((?:https?://|/)?[^'\"]*(?:visor|mostrar_visor|fichero=)[^'\"]*)['\"]", oc, re.I):
+                        sub_links.append(urljoin(doc_url, m_oc))
+                for u_sub in list(dict.fromkeys(sub_links))[:8]:
                     try:
                         rs = s.get(u_sub, timeout=12)
                         if rs.status_code == 200:
@@ -894,6 +905,10 @@ def descargar_documento_completo_carm(s, doc: dict) -> tuple[bytes | None, str, 
                     paginas_bytes.append(b)
         if total_esperado:
             print(f"   -> Visor CARM: {len(paginas_bytes)}/{total_esperado} páginas descargadas.")
+        if total_esperado > 0 and not paginas_bytes:
+            print(f"   [DEBUG CARM 0/{total_esperado}] doc_url={doc_url} | img_urls={img_urls[:3]}")
+    elif total_esperado > 0:
+        print(f"   [DEBUG CARM sin URLs] doc_url={doc_url} | img_portada={img_portada}")
 
     if paginas_bytes:
         if len(paginas_bytes) == 1:
@@ -1012,21 +1027,22 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
         return
 
     print("-> [FASE 0 CARTOGRÁFICA] Buscando planos reales de Murcia y Catastro de Ensenada (1756)...")
-    # Paréntesis obligatorios según manual oficial CARM pág. 3
     consultas_planos = [
-        "(ref_id: PLANERO*) AND (titulo_completo: Murcia)",
-        '(titulo_completo: "García Faria") OR (titulo_completo: "Pedro Cerdán")',
+        "ref_id: PLANERO*",
+        '"García Faria" OR "Pedro Cerdán"',
         "(alcance_con: Ensenada) AND (alcance_con: Salzillo)",
-        "(ref_id: HACIENDA,3845*)",
+        "ref_id: HACIENDA,3845*",
     ]
     for q in consultas_planos:
         if len(ya_planos) >= 5:
             break
         try:
             r = s.get("https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo", params={"campo_busqueda": q, "filtro_radio": "con_imagenes", "idses": "0", "pagina": "1", "num_docs_pagina": "25"}, timeout=15)
+            trs = BeautifulSoup(r.text, "html.parser").find_all("tr") if r.status_code == 200 else []
+            print(f"   [Fase 0 CARM] {q} -> HTTP {r.status_code} ({len(trs)} filas)")
             if r.status_code != 200:
                 continue
-            for tr in BeautifulSoup(r.text, "html.parser").find_all("tr"):
+            for tr in trs:
                 if len(ya_planos) >= 5:
                     break
                 celdas = [re.sub(r"\s+", " ", td.get_text(" ", strip=True)) for td in tr.find_all("td") if td.get_text(strip=True)]
@@ -1071,11 +1087,24 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
                 sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_PLANOS}'!A:G", valueInputOption="USER_ENTERED", body={"values": [[sig, txt[:220], m_y.group(1) if m_y else "s. XVIII-XIX", url_res or doc_pl["url_fuente"], drive_u, ", ".join(toponimos_nuevos) or "Plano archivado", datetime.now().strftime("%Y-%m-%d %H:%M")]]}).execute()
                 ya_planos.add(sig)
                 print(f"   ✓ Plano/Catastro guardado: {sig} ({len(toponimos_nuevos)} topónimos geocodificados)")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [Fase 0 ERROR] {e}")
 
 
-# --- 7. PALEOGRAFÍA (DOBLE FOLIO + CLAHE + REALCE TINTA FERROGÁLICA + KRAKEN + IA) ---
+# --- 7. PALEOGRAFÍA (COMPRESIÓN VLM + DOBLE FOLIO + CLAHE + REALCE TINTA + KRAKEN + IA LOGGED) ---
+def _preparar_img_vlm(img_bytes: bytes, max_lado: int = 1500, calidad: int = 82) -> bytes:
+    """Reduce peso a ~180-350 KB manteniendo nitidez paleográfica para evitar 413/timeouts en Gemini, Groq y OpenRouter."""
+    try:
+        im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+        if max(im.size) > max_lado:
+            im.thumbnail((max_lado, max_lado), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=calidad, optimize=True)
+        return buf.getvalue()
+    except Exception:
+        return img_bytes
+
+
 def _encontrar_modelo_kraken() -> str:
     if not os.path.isdir(MODELS_HTR_DIR):
         return ""
@@ -1175,24 +1204,35 @@ def ejecutar_kraken_htr(img_mejorada_bytes: bytes) -> str:
 
 
 def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mode: bool = False, preferir_groq: bool = False) -> str:
+    global _GROQ_AGOTADO, _OR_AGOTADO
+    imgs_comp = [_preparar_img_vlm(b) for b in (partes_binarias or [])[:3]]
+
     def _post_groq() -> str:
-        if not GROQ_API_KEY:
+        global _GROQ_AGOTADO
+        if not GROQ_API_KEY or _GROQ_AGOTADO:
             return ""
         try:
             content = [{"type": "text", "text": prompt}]
             model_g = "openai/gpt-oss-120b"
-            if partes_binarias:
-                for b in partes_binarias[:2]:
-                    content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}})
-                model_g = "qwen/qwen3.8-27b"
             payload = {"model": model_g, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 2500}
+            if imgs_comp:
+                for b in imgs_comp[:2]:
+                    content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}})
+                payload["model"] = "qwen/qwen3.8-27b"
+                payload["reasoning_effort"] = "none"
             if json_mode:
                 payload["response_format"] = {"type": "json_object"}
             r = cffi_requests.post("https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}, json=payload, timeout=35)
             if r.status_code == 200:
-                return (r.json()["choices"][0]["message"].get("content") or "").strip()
-        except Exception:
-            pass
+                txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
+                if txt:
+                    return txt
+            else:
+                print(f"   [Groq HTTP {r.status_code}] {r.text[:160]}")
+                if r.status_code in (401, 403):
+                    _GROQ_AGOTADO = True
+        except Exception as e:
+            print(f"   [Groq ERROR] {type(e).__name__}: {str(e)[:140]}")
         return ""
 
     if preferir_groq:
@@ -1200,17 +1240,23 @@ def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mo
         if out:
             return out
 
-    for k in GEMINI_KEYS:
-        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=35_000))
+    for idx_k, k in enumerate(GEMINI_KEYS):
+        if idx_k in _CLAVES_GEMINI_AGOTADAS:
+            continue
+        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=40_000))
         for mod in MODELOS_GEMINI:
             try:
-                parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in partes_binarias[:4]] + [prompt]
+                parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in imgs_comp[:3]] + [prompt]
                 cfg = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0) if json_mode else types.GenerateContentConfig(temperature=0.0)
                 r = client.models.generate_content(model=mod, contents=parts, config=cfg)
                 if r.text and r.text.strip():
                     return r.text.strip()
+                print(f"   [Gemini {mod} k{idx_k+1}] respuesta vacía")
             except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                err = str(e)
+                print(f"   [Gemini {mod} k{idx_k+1}] {err[:160]}")
+                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "API_KEY_INVALID")):
+                    _CLAVES_GEMINI_AGOTADAS.add(idx_k)
                     break
 
     if not preferir_groq:
@@ -1218,18 +1264,23 @@ def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mo
         if out:
             return out
 
-    if OPENROUTER_API_KEY:
-        modelos_or = ["qwen/qwen2.5-vl-72b-instruct:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free"] if partes_binarias else ["openrouter/free"]
+    if OPENROUTER_API_KEY and not _OR_AGOTADO:
+        modelos_or = ["google/gemma-4-31b-it:free", "qwen/qwen3.8-27b:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free"] if imgs_comp else ["openrouter/free"]
         for mod_or in modelos_or:
             try:
-                content = [{"type": "text", "text": prompt}] + [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}} for b in partes_binarias[:2]]
+                content = [{"type": "text", "text": prompt}] + [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}} for b in imgs_comp[:2]]
                 r = cffi_requests.post("https://openrouter.ai/api/v1/chat/completions", headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}, json={"model": mod_or, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 2500}, timeout=35)
                 if r.status_code == 200:
                     txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
                     if txt:
                         return txt
-            except Exception:
-                continue
+                else:
+                    print(f"   [OpenRouter {mod_or} HTTP {r.status_code}] {r.text[:150]}")
+                    if r.status_code in (401, 402):
+                        _OR_AGOTADO = True
+                        break
+            except Exception as e:
+                print(f"   [OpenRouter {mod_or} ERROR] {type(e).__name__}: {str(e)[:120]}")
     return ""
 
 
@@ -1237,23 +1288,29 @@ def _llamar_ia_json(prompt: str, partes_binarias: list, preferir_groq: bool = Fa
     return _extraer_json(_llamar_ia_texto_o_vision(prompt, partes_binarias, json_mode=True, preferir_groq=preferir_groq))
 
 
-def filtro_previo_pagina1(doc: dict, primera_img: bytes) -> tuple[bool, str]:
+def filtro_previo_pagina1(doc: dict, primera_img: bytes) -> tuple[bool, str, bool]:
+    """Devuelve (aceptar, motivo, hubo_respuesta_ia)."""
     p = f"""Inspecciona únicamente esta primera imagen del registro CARM ({doc['signatura']}, año catálogo {doc['anio']}).
 Responde "aceptar": false si ocurre CUALQUIERA de estas cosas:
 1) Es un impreso moderno de los siglos XIX-XXI (ej. ficha mecanografiada de 1940, juzgado, tribunal, sentencia, boletín oficial, manual de ayuda de buscador).
 2) NO es un documento manuscrito o impreso de la época 1698-1835 ni trata de la familia Salzillo / Juana Vallejos / Catastro Ensenada / obras de Salzillo.
 SOLO JSON: {{"aceptar": true/false, "motivo": "..."}}"""
     d = _llamar_ia_json(p, [primera_img, mejorar_imagen_paleografica(primera_img)])
-    if d and d.get("aceptar") is False:
-        return False, str(d.get("motivo") or "descartado en filtro previo")
-    return True, "OK"
+    if d is None:
+        return True, "SIN_IA", False
+    if d.get("aceptar") is False:
+        return False, str(d.get("motivo") or "descartado en filtro previo"), True
+    return True, "OK", True
 
 
-def descifrar_todas_las_paginas(doc: dict, imgs_raw: list[bytes]) -> tuple[str, list[bytes]]:
+def descifrar_todas_las_paginas(doc: dict, imgs_raw: list[bytes], inicio: float) -> tuple[str, list[bytes]]:
     if not imgs_raw:
         return "", []
     transcripciones_paginas, imgs_muestra = [], []
     for idx, img_pagina in enumerate(imgs_raw, start=1):
+        if (time.time() - inicio) > (MAX_SEGUNDOS_TURNO - 45):
+            print("   ⏱️ Límite de tiempo del turno alcanzado durante transcripción; consolidando folios leídos.")
+            break
         for etq_sub, img_orig in dividir_si_doble_folio(img_pagina):
             img_clahe = mejorar_imagen_paleografica(img_orig)
             img_tinta = realzar_tinta_ferrogalica(img_orig)
@@ -1341,7 +1398,7 @@ Devuelve SOLO JSON:
   "obras_escultoricas": [{{"autor":"Francisco Salzillo|Nicolás Salzillo","obra":"","comitente":"","lugar":"Murcia","importe_literal":"[ilegible]","importe_reales_num":0,"plazos_condiciones":""}}]
 }}"""
 
-    d1 = _llamar_ia_json(prompt_p1, imgs_muestra[:4], preferir_groq=False)
+    d1 = _llamar_ia_json(prompt_p1, imgs_muestra[:3], preferir_groq=False)
     if not d1 or not d1.get("es_familia_salzillo"):
         return d1
 
@@ -1354,7 +1411,7 @@ Si una cifra, calle o nombre no aparece en el texto, pon [ilegible] y 0 en impor
     return d2 if (d2 and "es_familia_salzillo" in d2) else d1
 
 
-# --- 8. MODO PURGAR_Y_REPARAR (ELIMINA BASURA EN DRIVE + HUÉRFANOS + SHEETS + PLANOS FALSOS) ---
+# --- 8. MODO PURGAR_Y_REPARAR ---
 def ejecutar_purga_total_basura(sheet_ids: dict):
     print("-> [MODO PURGAR_Y_REPARAR] Auditando documentos, planos y archivos huérfanos en Drive...")
     rows_d = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:N").execute().get("values", [])
@@ -1363,7 +1420,6 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
 
     claves_purgar, borrados_drive, urls_validas = set(), 0, set()
 
-    # 1) Auditar Salzillo_Documentos
     for r in rows_d:
         if not r or not r[0]:
             continue
@@ -1392,7 +1448,6 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
         elif url_drive:
             urls_validas.add(url_drive)
 
-    # 2) Auditar Salzillo_Planos_Originales (quitar falsos JTA,... colados antes)
     idx_borrar_pl = []
     for i, r in enumerate(rows_pl):
         if not r or not r[0]:
@@ -1410,13 +1465,11 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
     if idx_borrar_pl:
         _borrar_filas_sheet(sheet_ids[TAB_PLANOS], idx_borrar_pl)
 
-    # 3) Purgar archivos huérfanos SALZILLO_* / PLANO_MURCIA_* en la carpeta de Drive
     ids_validos = set()
     for u in urls_validas:
         m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", u) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", u)
         if m:
             ids_validos.add(m.group(1))
-    # También proteger enlaces a .txt de transcripción dentro de Salzillo_Documentos
     for r in rows_d:
         if r and str(r[0]).strip() not in claves_purgar and len(r) > 8:
             for fid_txt in re.findall(r"/d/([a-zA-Z0-9_-]{15,})", str(r[8])):
@@ -1434,7 +1487,6 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
             borrados_drive += 1
             huerfanos_borrados += 1
 
-    # 4) Limpiar Salzillo_Indice y resetear cursores
     idx_borrar_ind, updates_ind = [], []
     for i, r in enumerate(rows_i):
         if not r or not r[0]:
@@ -1497,8 +1549,9 @@ def _leer_docs_completitud_map() -> dict:
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v5.2 (CARM + CALLEJERO XVIII + HTR)")
+    print("  BOT INVESTIGADOR SALZILLO v5.3 (CARM + CALLEJERO XVIII + HTR)")
     print(f"  Modo: {MODO_EJECUCION} | Modelo HTR: {_encontrar_modelo_kraken() or 'Solo Vision'}")
+    print(f"  Claves IA -> Gemini:{len(GEMINI_KEYS)} | Groq:{bool(GROQ_API_KEY)} | OpenRouter:{bool(OPENROUTER_API_KEY)}")
     print("==========================================================")
 
     sheet_ids = asegurar_hojas_salzillo()
@@ -1585,7 +1638,11 @@ def main():
             sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["SIN_IMAGEN_CARM"]]}).execute()
             continue
 
-        ok_p1, motivo_p1 = filtro_previo_pagina1(doc, imgs_raw[0])
+        ok_p1, motivo_p1, hubo_ia = filtro_previo_pagina1(doc, imgs_raw[0])
+        if not hubo_ia:
+            print("   ⛔ Ningún proveedor IA Vision respondió en página 1; abortando turno sin quemar páginas.")
+            sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["ERROR_IA_REINTENTAR"]]}).execute()
+            break
         if not ok_p1:
             print(f"   ✗ Descartado en filtro previo ({motivo_p1}); NO se sube a Drive.")
             if drive_url:
@@ -1594,10 +1651,11 @@ def main():
             eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
             continue
 
-        transcripcion_completa, imgs_muestra = descifrar_todas_las_paginas(doc, imgs_raw)
+        transcripcion_completa, imgs_muestra = descifrar_todas_las_paginas(doc, imgs_raw, inicio)
         corr = buscar_corroboracion_academica(s, doc["anio"])
         analisis = analizar_y_verificar_documento(doc, transcripcion_completa, imgs_muestra, len(imgs_raw), corr)
         if not analisis:
+            print("   ❌ Sin JSON válido del Comité IA; marcado ERROR_IA_REINTENTAR.")
             sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["ERROR_IA_REINTENTAR"]]}).execute()
             continue
 
@@ -1617,7 +1675,7 @@ def main():
                 drive_url = subir_a_drive(_unir_imagenes_a_pdf_sin_perdida(imgs_raw, calidad_fallback=72), nom_f, "application/pdf")
             print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url}")
 
-        txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v52.txt", "text/plain") if transcripcion_completa else ""
+        txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v53.txt", "text/plain") if transcripcion_completa else ""
 
         sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["GUARDADO"]]}).execute()
         eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
@@ -1654,7 +1712,7 @@ def main():
         guardados += 1
         print(f"   ✓ [GUARDADO #{guardados}] {doc['anio']} | {doc['signatura']} | {len(imgs_raw)} pág(s) | {analisis.get('categoria')}")
 
-    print(f"\n[FIN TURNO SALZILLO v5.2] Guardados verificados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v5.3] Guardados verificados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
