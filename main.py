@@ -10,7 +10,7 @@ import unicodedata
 import requests
 from urllib.parse import urlparse, parse_qs, urljoin, quote
 from datetime import datetime
-from PIL import Image, ImageDraw
+from PIL import Image
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -56,7 +56,6 @@ OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 indice_clave = 0
-carm_bloqueado = False
 
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
@@ -70,7 +69,6 @@ ANIO_INICIO_HISTORICO = 1850
 MAX_DESCARGAS_TURNO = 4
 MAX_CONSULTAS_IA_TURNO = 8
 MAX_SEGUNDOS_TURNO = 195
-MAX_PAGINAS_AVANCE = 10
 
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
@@ -209,12 +207,13 @@ def _limpiar_str(texto: str) -> str:
 
 def es_de_otro_municipio(texto: str) -> bool:
     t = _limpiar_str(texto)
-    if not t: return False
+    if not t:
+        return False
     t_eval = re.sub(r"diocesis de cartagena|obispado de cartagena|region de murcia|archivo municipal de cartagena", " ", t)
     if not any(re.search(rf"\b{re.escape(m)}\b", t_eval) for m in OTROS_MUNICIPIOS):
         return False
-    if "villena" in t_eval or "alicante" in t_eval or "orihuela" in t_eval:
-        return True
+    if "villena" in t_eval or "alicante" in t_eval or "orihuela" in t_eval or "cartagena" in t_eval and "diocesis" not in t:
+        return not any(cap in t_eval for cap in MARCADORES_MURCIA_CAPITAL)
     return not any(cap in t_eval for cap in MARCADORES_MURCIA_CAPITAL)
 
 
@@ -252,26 +251,25 @@ def _tupla_fecha(fecha_str: str) -> tuple:
     return (int(m_y.group(1)), 12, 31) if m_y else (9999, 12, 31)
 
 
-def _anio_de_fecha(fecha_str: str) -> int:
-    t = _tupla_fecha(fecha_str)
-    return t[0] if t[0] < 9999 else 0
-
-
 def _extraer_json_texto(texto: str):
     texto = (texto or "").strip()
     try:
         data = json.loads(texto)
     except Exception:
         m = re.search(r"\{[\s\S]*\}", texto)
-        if not m: return None
-        try: data = json.loads(m.group())
-        except Exception: return None
+        if not m:
+            return None
+        try:
+            data = json.loads(m.group())
+        except Exception:
+            return None
     return data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else None)
 
 
 def investigar_contexto_asunto_previo(cofradia: str, asunto: str) -> dict:
     info_def = {"anio_inicio": ANIO_INICIO_HISTORICO, "escultor": "", "terminos": [], "resumen_contexto": ""}
-    if not asunto: return info_def
+    if not asunto:
+        return info_def
     prompt = f"Eres historiador de Semana Santa de Murcia capital. Cofradía: '{cofradia}', Asunto: '{asunto}'. Calcula anio_inicio_recomendado (estreno - 3 años) y 3 búsquedas cortas SIN poner 'Murcia' dentro de comillas. SOLO JSON: {{\"anio_inicio_recomendado\": 1991, \"escultor\": \"...\", \"terminos_busqueda\": [\"...\"], \"resumen_contexto\": \"...\"}}"
     for k in GEMINI_KEYS:
         for mod in MODELOS_GEMINI:
@@ -282,7 +280,8 @@ def investigar_contexto_asunto_previo(cofradia: str, asunto: str) -> dict:
                 data = _extraer_json_texto(resp.text)
                 if data and data.get("anio_inicio_recomendado"):
                     anio_rec = int(data["anio_inicio_recomendado"])
-                    if 1850 <= anio_rec <= datetime.now().year: info_def["anio_inicio"] = max(ANIO_INICIO_HISTORICO, anio_rec)
+                    if 1850 <= anio_rec <= datetime.now().year:
+                        info_def["anio_inicio"] = max(ANIO_INICIO_HISTORICO, anio_rec)
                     info_def["escultor"] = str(data.get("escultor") or "").strip()
                     info_def["resumen_contexto"] = str(data.get("resumen_contexto") or "").strip()
                     info_def["terminos"] = [str(t).strip() for t in (data.get("terminos_busqueda") or []) if str(t).strip()][:4]
@@ -299,12 +298,14 @@ def _extraer_consultas_asunto(asunto: str, cofradia_clave: str, inv_info: dict =
     tag_cof = "" if cofradia_clave == "otros" else cofradia_clave
     consultas = list((inv_info or {}).get("terminos") or [])
     if palabras_clave:
-        if tag_cof: consultas.append(" ".join(palabras_clave[:3] + [tag_cof]))
+        if tag_cof:
+            consultas.append(" ".join(palabras_clave[:3] + [tag_cof]))
         consultas.append(" ".join(palabras_clave[:3]))
     unicas = []
     for c in consultas:
         c_s = c.strip()
-        if c_s and _limpiar_str(c_s) not in [_limpiar_str(x) for x in unicas]: unicas.append(c_s)
+        if c_s and _limpiar_str(c_s) not in [_limpiar_str(x) for x in unicas]:
+            unicas.append(c_s)
     return unicas[:5], slug
 
 
@@ -315,10 +316,14 @@ def construir_tareas_cofradia_objetivo(cola_base, objetivo: str, asunto: str = "
     if not asunto:
         for item in cola_base:
             t_low = _limpiar_str(item["termino"])
-            if clave in t_low: coinciden.append(item); vistas.add(t_low)
+            if clave in t_low:
+                coinciden.append(item)
+                vistas.add(t_low)
     for q in consultas:
         q_low = _limpiar_str(q)
-        if q_low not in vistas: coinciden.append({"fila": None, "termino": q, "pagina": 1, "fecha": ""}); vistas.add(q_low)
+        if q_low not in vistas:
+            coinciden.append({"fila": None, "termino": q, "pagina": 1, "fecha": ""})
+            vistas.add(q_low)
     return coinciden
 
 
@@ -331,8 +336,10 @@ def tiene_contexto_nazareno(texto: str) -> bool:
 
 
 def es_falso_positivo_obvio(pista: str) -> bool:
-    if not pista: return False
-    if es_de_otro_municipio(pista): return True
+    if not pista:
+        return False
+    if es_de_otro_municipio(pista):
+        return True
     p = pista.lower()
     return any(fp in p for fp in FALSOS_POSITIVOS_PISTA) and not tiene_contexto_nazareno(p)
 
@@ -343,46 +350,65 @@ def construir_consultas_pandora(termino: str):
     for clave, sins in TESAURO_MURCIANO.items():
         if clave in t_norm.lower():
             for s in sins:
-                if s.lower() not in [b.lower() for b in bases]: bases.append(s)
+                if s.lower() not in [b.lower() for b in bases]:
+                    bases.append(s)
     consultas, vistas = [], set()
     def _add(q_str, desc):
-        if q_str not in vistas: vistas.add(q_str); consultas.append((q_str, desc))
+        if q_str not in vistas:
+            vistas.add(q_str)
+            consultas.append((q_str, desc))
     if not any(ti in t_norm.lower() for ti in TERMINOS_INEQUIVOCOS):
         _add(f'"{t_norm}" procesión', f'ancla "{t_norm}" + procesión')
         _add(f'"{t_norm}" cofradía', f'ancla "{t_norm}" + cofradía')
     for b in bases:
         _add(f'"{b}"' if " " in b else b, b)
         palabras = [p for p in b.split() if p.lower() not in STOP_WORDS and len(p) > 2]
-        if len(palabras) >= 2: _add(" ".join(palabras), "AND " + " ".join(palabras))
+        if len(palabras) >= 2:
+            _add(" ".join(palabras), "AND " + " ".join(palabras))
     return consultas[:6]
 
 
 def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
     global ai_client, indice_clave
-    if not GEMINI_KEYS: return None
+    if not GEMINI_KEYS:
+        return None
     part = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
     for _ in range(len(GEMINI_KEYS)):
         cambio = False
         for mod in MODELOS_GEMINI:
-            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO: return None
+            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                return None
             try:
                 resp = ai_client.models.generate_content(model=mod, contents=[part, prompt], config=types.GenerateContentConfig(response_mime_type="application/json"))
                 datos = _extraer_json_texto(resp.text)
-                if datos: return datos
+                if datos:
+                    return datos
             except Exception as e:
                 if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                    if indice_clave + 1 < len(GEMINI_KEYS): indice_clave += 1; ai_client = get_ai_client(); cambio = True; break
+                    if indice_clave + 1 < len(GEMINI_KEYS):
+                        indice_clave += 1
+                        ai_client = get_ai_client()
+                        cambio = True
+                        break
                     break
-        if not cambio: break
+        if not cambio:
+            break
     return None
 
 
-def _llamar_openai_vision(nombre, url, token, modelo, prompt, contenido_bytes, mime_type):
-    if mime_type == "application/pdf": return None
+def _llamar_openai_vision(url, token, modelo, prompt, contenido_bytes, mime_type):
+    if mime_type == "application/pdf":
+        return None
     b64 = base64.b64encode(contenido_bytes).decode("utf-8")
     try:
-        r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json={"model": modelo, "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}}]}], "temperature": 0.1, "max_tokens": 900}, timeout=20)
-        if r.status_code == 200: return _extraer_json_texto(r.json()["choices"][0]["message"].get("content") or "")
+        r = cffi_requests.post(
+            url,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json={"model": modelo, "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}}]}], "temperature": 0.1, "max_tokens": 900},
+            timeout=20,
+        )
+        if r.status_code == 200:
+            return _extraer_json_texto(r.json()["choices"][0]["message"].get("content") or "")
     except Exception:
         pass
     return None
@@ -396,20 +422,24 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
     prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace("{pista_archivo}", pista_archivo or "").replace("{bloque_filtro_asunto}", bloque_filtro)
     if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
         d = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
-        if d: return d
+        if d:
+            return d
     if GROQ_API_KEY and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        d = _llamar_openai_vision("Groq", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "qwen/qwen3.8-27b", prompt, contenido_bytes, mime_type)
-        if d: return d
+        d = _llamar_openai_vision("https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "qwen/qwen3.8-27b", prompt, contenido_bytes, mime_type)
+        if d:
+            return d
     if OPENROUTER_API_KEY and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        return _llamar_openai_vision("OR", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "google/gemma-4-31b-it:free", prompt, contenido_bytes, mime_type)
+        return _llamar_openai_vision("https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "google/gemma-4-31b-it:free", prompt, contenido_bytes, mime_type)
     return None
 
 
 def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
-    if not DRIVE_UPLOAD_URL: return {}
+    if not DRIVE_UPLOAD_URL:
+        return {}
     try:
         r = requests.post(DRIVE_UPLOAD_URL, json={"folderId": DRIVE_FOLDER_ID, "fileName": nombre_archivo, "mimeType": mime_type, "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8")}, timeout=(8, 22))
-        if r.status_code == 200: return r.json()
+        if r.status_code == 200:
+            return r.json()
     except Exception:
         pass
     return {}
@@ -429,7 +459,8 @@ def leer_estado_hemeroteca():
     existentes, fechas_cofradia, fechas_fuente = set(), set(), set()
     try:
         for f in sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:D").execute().get("values", []):
-            if not f: continue
+            if not f:
+                continue
             arch = str(f[0]).strip() if len(f) > 0 else ""
             fecha = _normalizar_fecha_str(f[1]) if len(f) > 1 else ""
             fuente = _limpiar_str(f[2]) if len(f) > 2 else ""
@@ -447,14 +478,16 @@ def leer_memoria_bots():
     vistos = set()
     try:
         for f in sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A2:A").execute().get("values", []):
-            if f and f[0]: vistos.add(str(f[0]).strip())
+            if f and f[0]:
+                vistos.add(str(f[0]).strip())
     except Exception:
         pass
     return vistos
 
 
 def registrar_en_memoria_bots(clave_doc: str, bot_tag: str, fecha_doc: str, estado: str):
-    if not clave_doc: return
+    if not clave_doc:
+        return
     try:
         sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A:E", valueInputOption="USER_ENTERED", body={"values": [[clave_doc, bot_tag, fecha_doc, estado, datetime.now().strftime("%Y-%m-%d %H:%M")]]}).execute()
     except Exception:
@@ -475,8 +508,10 @@ def leer_cursor_anio(clave_cursor: str, anio_defecto: int):
 def guardar_cursor_anio(clave_cursor: str, cursor_info: dict, anio: int, pagina: int, ultima_fecha: str, estado: str):
     vals = [clave_cursor, anio, pagina, ultima_fecha or cursor_info.get("ultima_fecha", ""), estado, datetime.now().strftime("%Y-%m-%d %H:%M")]
     try:
-        if cursor_info.get("fila"): sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A{cursor_info['fila']}:F{cursor_info['fila']}", valueInputOption="USER_ENTERED", body={"values": [vals]}).execute()
-        else: sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A:F", valueInputOption="USER_ENTERED", body={"values": [vals]}).execute()
+        if cursor_info.get("fila"):
+            sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A{cursor_info['fila']}:F{cursor_info['fila']}", valueInputOption="USER_ENTERED", body={"values": [vals]}).execute()
+        else:
+            sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A:F", valueInputOption="USER_ENTERED", body={"values": [vals]}).execute()
     except Exception:
         pass
 
@@ -485,7 +520,8 @@ def leer_cola_carrusel():
     cola = []
     for idx, f in enumerate(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_CONTROL}'!A2:D").execute().get("values", [])):
         termino = f[0].strip() if len(f) > 0 and f[0] else ""
-        if not termino or (len(f) > 3 and f[3].strip().upper() == "PAUSADO"): continue
+        if not termino or (len(f) > 3 and f[3].strip().upper() == "PAUSADO"):
+            continue
         cola.append({"fila": idx + 2, "termino": termino, "pagina": int(f[1]) if len(f) > 1 and str(f[1]).isdigit() else 1, "fecha": f[2].strip() if len(f) > 2 else ""})
     cola.sort(key=lambda x: x["fecha"] if x["fecha"] else "0000-00-00 00:00")
     return cola
@@ -499,15 +535,18 @@ def actualizar_termino(fila, pag):
 def calcular_nombre(fecha_str, ext, existentes, pista=""):
     if (not fecha_str or "desconocid" in fecha_str.lower() or "1900" in fecha_str) and pista:
         m = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
-        if m: fecha_str = m.group(1)
+        if m:
+            fecha_str = m.group(1)
     try:
         p = fecha_str.split("/")
         base = f"{int(p[0]) or 1}-{int(p[1]) or 1}-{p[2] if int(p[2]) > 1000 else '1900'}.{ext}"
     except Exception:
         base = f"doc_{int(time.time())}.{ext}"
-    if base not in existentes: return base
+    if base not in existentes:
+        return base
     orden = 1
-    while f"{orden}-{base}" in existentes: orden += 1
+    while f"{orden}-{base}" in existentes:
+        orden += 1
     return f"{orden}-{base}"
 
 
@@ -537,7 +576,8 @@ def _extraer_docs_archivo_murcia(html_text: str, base_am: str, q_usada: str, mem
         if did and did.isdigit() and f"{did}_{pag}" not in vistos and clave not in mem:
             vistos.add(f"{did}_{pag}")
             pista = _extraer_pista_html(html_text, m.end(), matches[i + 1].start() if i + 1 < len(matches) else min(len(html_text), m.end() + 700))
-            if es_de_otro_municipio(pista): continue
+            if es_de_otro_municipio(pista):
+                continue
             m_f = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
             docs.append({"clave_doc": clave, "fuente": "Archivo Municipal de Murcia", "id": did, "pagina": pag, "url_high": f"{base_am}/medium.raw?id={did}&page={pag}", "url_img": f"{base_am}/medium.raw?id={did}&page={pag}", "fecha_pista": _normalizar_fecha_str(m_f.group(1)) if m_f else "", "pista": pista, "termino_exitoso": q_usada})
     return docs
@@ -548,28 +588,58 @@ def _buscar_web_hemeroteca_moderna(termino: str, anio_min: int, mem: set) -> lis
     def _add_web(u: str, tit: str):
         url_c = (u or "").split("?")[0].strip()
         low = url_c.lower()
-        if not url_c or url_c in vistas or es_de_otro_municipio(f"{url_c} {tit}"): return
-        if not any(dom in low for dom in ("laopiniondemurcia.es", "laverdad.es", "regmurcia.com", "cabildosuperior", "murcia.es")): return
-        if any(x in low for x in ("/cartagena/", "/lorca/", "/alicante/", "/villena/", "/yecla/", "/jumilla/")): return
+        if not url_c or url_c in vistas or es_de_otro_municipio(f"{url_c} {tit}"):
+            return
+        if not any(dom in low for dom in ("laopiniondemurcia.es", "laverdad.es", "regmurcia.com", "carmesi.regmurcia.com", "murcia.es")):
+            return
+        if any(x in low for x in ("/cartagena/", "/lorca/", "/alicante/", "/villena/", "/yecla/", "/jumilla/")):
+            return
         vistas.add(url_c)
         clave = f"WEB:{url_c.rstrip('/').split('/')[-1][:40]}"
-        if clave in mem: return
+        if clave in mem:
+            return
         m_f = re.search(r"/(\d{4})/(\d{2})/(\d{2})/", url_c)
         fecha_pista = f"{m_f.group(3)}/{m_f.group(2)}/{m_f.group(1)}" if m_f else ""
-        fuente_n = "La Opinión de Murcia" if "laopiniondemurcia" in low else ("La Verdad" if "laverdad.es" in low else "Hemeroteca Digital Murcia")
+        fuente_n = "La Opinión de Murcia" if "laopiniondemurcia" in low else ("La Verdad" if "laverdad.es" in low else "Proyecto Carmesí / RegMurcia")
         candidatos.append({"clave_doc": clave, "fuente": fuente_n, "id": clave, "pagina": "2", "tipo_pagina_resolver": "ARTICULO_WEB", "url_high": url_c, "url_img": url_c, "fecha_pista": fecha_pista, "pista": f"{fuente_n} {fecha_pista} | {tit}", "termino_exitoso": termino})
     if DDGS is not None:
         try:
-            for q_w in (f"site:laopiniondemurcia.es {termino} Murcia", f"site:laverdad.es {termino} Murcia"):
-                for it in list(DDGS(timeout=12).text(q_w, region="es-es", max_results=6)):
+            for q_w in (f"site:laopiniondemurcia.es {termino} Murcia", f"site:laverdad.es {termino} Murcia", f"site:carmesi.regmurcia.com {termino}"):
+                for it in list(DDGS(timeout=12).text(q_w, region="es-es", max_results=5)):
                     _add_web(it.get("href") or it.get("url") or "", it.get("title") or "")
         except Exception:
             pass
     return candidatos
 
 
+def _extraer_registros_hispana_sru(xml_text: str, q_usada: str, mem: set) -> list[dict]:
+    lote_h = []
+    bloques = re.findall(r"<srw:record>([\s\S]*?)</srw:record>", xml_text, re.I) or [xml_text]
+    for blk in bloques:
+        txt_plano = html.unescape(re.sub(r"<[^>]+>", " ", blk))
+        txt_plano = re.sub(r"\s+", " ", txt_plano).strip()[:320]
+        if es_de_otro_municipio(txt_plano):
+            continue
+        m_f = re.search(r"\b(\d{1,2}/\d{1,2}/\d{4}|\d{4})\b", txt_plano)
+        fecha_pista = _normalizar_fecha_str(m_f.group(1)) if (m_f and "/" in m_f.group(1)) else (f"01/01/{m_f.group(1)}" if m_f else "")
+
+        for did in dict.fromkeys(re.findall(r"https?://archivo\.murcia\.es/fondos/(?:medium\.raw|viewer\.vm)\?id=([0-9]+)", blk)):
+            if f"HISP:{did}" not in mem:
+                lote_h.append({"clave_doc": f"HISP:{did}", "fuente": "Hispana -> Archivo Murcia", "id": did, "pagina": "1", "url_high": f"https://archivo.murcia.es/fondos/medium.raw?id={did}", "url_img": f"https://archivo.murcia.es/fondos/medium.raw?id={did}", "fecha_pista": fecha_pista, "pista": txt_plano or f"Archivo Murcia Hispana ({q_usada})", "termino_exitoso": q_usada})
+
+        for base_mcu, nombre_mcu, pref in (
+            ("prensahistorica.mcu.es", "Biblioteca Virtual de Prensa Histórica (BVPH)", "BVPH"),
+            ("bvpb.mcu.es", "Biblioteca Virtual Patrimonio Bibliográfico (BVPB)", "BVPB"),
+        ):
+            for u_mcu in dict.fromkeys(re.findall(rf"https?://{re.escape(base_mcu)}/es/consulta/registro\.do\?id=([0-9]+)", blk)):
+                clave = f"{pref}:{u_mcu}"
+                if clave not in mem:
+                    url_reg = f"https://{base_mcu}/es/consulta/registro.do?id={u_mcu}"
+                    lote_h.append({"clave_doc": clave, "fuente": nombre_mcu, "id": u_mcu, "pagina": "2", "tipo_pagina_resolver": "BVPH_BVPB", "url_high": url_reg, "url_img": url_reg, "fecha_pista": fecha_pista, "pista": txt_plano or f"{nombre_mcu} ({q_usada})", "termino_exitoso": q_usada})
+    return lote_h
+
+
 def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, memoria_vistos=None):
-    global carm_bloqueado
     offset, mem = (pagina - 1) * 10, (memoria_vistos or set())
     consultas = construir_consultas_pandora(termino)
     s, hubo_error_red, todos_docs, claves_acum = _crear_sesion_cffi(), False, [], set()
@@ -577,8 +647,10 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
     def _agregar_lote(lote: list[dict]):
         for d in lote:
             cd = d.get("clave_doc", "")
-            if cd and cd in claves_acum: continue
-            if cd: claves_acum.add(cd)
+            if cd and cd in claves_acum:
+                continue
+            if cd:
+                claves_acum.add(cd)
             todos_docs.append(d)
 
     # 1) ARCHIVO MUNICIPAL DE MURCIA (100% Murcia capital)
@@ -586,25 +658,29 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
     try:
         s.get(f"{base_am}/index.vm?view=hemeroteca&lang=es", timeout=10)
         for q, desc in consultas[:4]:
-            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO: break
+            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                break
             r = s.get(f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15&t=%2Bcreation&g=pages&s={offset}&c=1&lang=es&view=hemeroteca", timeout=12)
             docs = _extraer_docs_archivo_murcia(r.text, base_am, q, mem) if r.status_code == 200 else []
             print(f"   [Archivo Murcia] ({desc}) -> HTTP {r.status_code} | {len(docs)} nuevas")
             _agregar_lote(docs)
-            if len(todos_docs) >= 6: break
+            if len(todos_docs) >= 6:
+                break
         if len(todos_docs) < 4 and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-            for q, desc in consultas[:2]:
+            for q, _ in consultas[:2]:
                 r_all = s.get(f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15&t=%2Bcreation&g=pages&s={offset}&lang=es", timeout=12)
-                if r_all.status_code == 200: _agregar_lote(_extraer_docs_archivo_murcia(r_all.text, base_am, q, mem))
+                if r_all.status_code == 200:
+                    _agregar_lote(_extraer_docs_archivo_murcia(r_all.text, base_am, q, mem))
     except Exception:
         hubo_error_red = True
 
-    # 2) HEMEROTECA REGIONAL DE MURCIA (filtrando fuera otros municipios)
+    # 2) HEMEROTECA REGIONAL DE MURCIA
     base_reg = "http://hemeroteca.regmurcia.com"
     try:
         s.get(f"{base_reg}/index.vm?lang=es", timeout=10)
-        for q, desc in consultas[:3]:
-            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO: break
+        for q, _ in consultas[:3]:
+            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                break
             r = s.get(f"{base_reg}/results.vm?o=AND&w={quote(q)}&f=text&t=%2Bcreation&g=pages&view=hemeroteca&l=15&s={offset}&lang=es", timeout=12)
             if r.status_code == 200:
                 matches = list(re.finditer(r'href=["\']([^"\']*(?:page|issue)\.vm[^"\']*)["\']', r.text, re.I))
@@ -613,36 +689,39 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
                     full = urljoin(base_reg + "/", m.group(1).replace("&amp;", "&"))
                     qs = parse_qs(urlparse(full).query)
                     did = (qs.get("id") or [None])[0]
-                    if not did or not did.isdigit() or did in vistos: continue
+                    if not did or not did.isdigit() or did in vistos:
+                        continue
                     vistos.add(did)
                     pista = _extraer_pista_html(r.text, m.end(), matches[idx + 1].start() if idx + 1 < len(matches) else min(len(r.text), m.end() + 500))
-                    if es_de_otro_municipio(pista): continue
+                    if es_de_otro_municipio(pista):
+                        continue
                     m_f = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
                     pag = (qs.get("page") or ["2"])[0]
                     clave = f"RM:{did}_{'OCR' if 'page.vm' in full else pag}"
-                    if clave in mem: continue
+                    if clave in mem:
+                        continue
                     lote_rm.append({"clave_doc": clave, "fuente": "Hemeroteca RegMurcia", "id": did, "pagina": pag, "url_high": f"{base_reg}/high.raw?id={did}" if "page.vm" in full else f"{base_reg}/high.raw?id={did}&page={pag}", "url_img": f"{base_reg}/medium.raw?id={did}" if "page.vm" in full else f"{base_reg}/medium.raw?id={did}&page={pag}", "fecha_pista": _normalizar_fecha_str(m_f.group(1)) if m_f else "", "pista": pista, "termino_exitoso": q})
                 _agregar_lote(lote_rm)
-                if lote_rm: break
+                if lote_rm:
+                    break
     except Exception:
         hubo_error_red = True
 
-    # 3) PRENSA DIGITAL MODERNA (Murcia capital)
+    # 3) PRENSA DIGITAL MODERNA + PROYECTO CARMESÍ
     if (anio_min >= 1980 or ASUNTO_OBJETIVO) and pagina == 1 and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
         _agregar_lote(_buscar_web_hemeroteca_moderna(termino, anio_min, mem))
 
-    # 4) HISPANA SRU (con exclusiones estrictas de Cartagena/Villena/Lorca/Alicante)
-    for q, desc in consultas[:2]:
-        if (time.time() - inicio) > MAX_SEGUNDOS_TURNO: break
+    # 4) HISPANA SRU -> ARCHIVO MURCIA + BVPH (prensahistorica.mcu.es) + BVPB (bvpb.mcu.es)
+    for q, _ in consultas[:2]:
+        if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+            break
         try:
             q_sru = q if q.startswith('"') else f'"{q}"'
             query_cql = f'Murcia AND {q_sru} NOT Cartagena NOT Villena NOT Lorca NOT Alicante NOT Orihuela'
-            r = s.get("https://hispana.mcu.es/es/sru/sru.do", params={"version": "1.1", "operation": "searchRetrieve", "query": query_cql, "startRecord": offset + 1, "maximumRecords": 10}, timeout=12)
+            r = s.get("https://hispana.mcu.es/es/sru/sru.do", params={"version": "1.1", "operation": "searchRetrieve", "query": query_cql, "startRecord": offset + 1, "maximumRecords": 12}, timeout=12)
             if r.status_code == 200:
-                lote_h = []
-                for did in dict.fromkeys(re.findall(r'https?://archivo\.murcia\.es/fondos/(?:medium\.raw|viewer\.vm)\?id=([0-9]+)', r.text)):
-                    if f"HISP:{did}" not in mem:
-                        lote_h.append({"clave_doc": f"HISP:{did}", "fuente": "Hispana -> Archivo Murcia", "id": did, "pagina": "1", "url_high": f"https://archivo.murcia.es/fondos/medium.raw?id={did}", "url_img": f"https://archivo.murcia.es/fondos/medium.raw?id={did}", "fecha_pista": "", "pista": f"Registro Archivo Murcia Hispana para {q}", "termino_exitoso": q})
+                lote_h = _extraer_registros_hispana_sru(r.text, q, mem)
+                print(f"   [Hispana/BVPH/BVPB] ({q}) -> {len(lote_h)} registros válidos")
                 _agregar_lote(lote_h)
         except Exception:
             pass
@@ -651,17 +730,22 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
 
 
 def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
-    if len(contenido) <= 2_200_000: return contenido
+    if len(contenido) <= 2_200_000:
+        return contenido
     try:
-        img = Image.open(io.BytesIO(contenido)).convert("RGB"); img.thumbnail((2200, 2200))
-        buf = io.BytesIO(); img.save(buf, format="JPEG", quality=85, optimize=True); return buf.getvalue()
+        img = Image.open(io.BytesIO(contenido)).convert("RGB")
+        img.thumbnail((2200, 2200))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85, optimize=True)
+        return buf.getvalue()
     except Exception:
         return contenido
 
 
 def _render_articulo_web_archivo(cabecera: str, fecha_art: str, url_real: str, tit: str, cuerpo: str):
     if pymupdf is not None:
-        doc = pymupdf.open(); page = doc.new_page(width=595, height=842)
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
         page.insert_textbox(pymupdf.Rect(42, 38, 553, 88), f"{cabecera.upper()}  •  {fecha_art or 'ARCHIVO DIGITAL'}\nFuente: {url_real}", fontsize=10, fontname="hebo", color=(0.42, 0.11, 0.10))
         page.draw_line((42, 86), (553, 86), color=(0.42, 0.11, 0.10), width=1.2)
         page.insert_textbox(pymupdf.Rect(42, 96, 553, 175), tit, fontsize=15, fontname="hebo", color=(0.12, 0.12, 0.12))
@@ -670,16 +754,50 @@ def _render_articulo_web_archivo(cabecera: str, fecha_art: str, url_real: str, t
     return None, None, None
 
 
+def _resolver_y_descargar_bvph_bvpb(s, url_reg: str):
+    try:
+        r = s.get(url_reg, timeout=15)
+        if r.status_code != 200:
+            return None, None, None
+        if es_de_otro_municipio(r.text[:4000]):
+            return None, None, "DESCARTADO_OCR"
+        m_pdf = re.search(r'href=["\']([^"\']*\.pdf[^"\']*)["\']', r.text, re.I)
+        if m_pdf:
+            u_pdf = urljoin(url_reg, html.unescape(m_pdf.group(1)))
+            rp = s.get(u_pdf, timeout=22)
+            if rp.status_code == 200 and rp.content.startswith(b"%PDF") and len(rp.content) < 16_000_000:
+                return rp.content, "pdf", "application/pdf"
+        m_grp = re.search(r'href=["\']([^"\']*catalogo_imagenes/grupo\.do\?[^"\']+)["\']', r.text, re.I)
+        if m_grp:
+            rg = s.get(urljoin(url_reg, html.unescape(m_grp.group(1))), timeout=15)
+            if rg.status_code == 200:
+                m_img = re.search(r'(?:src|href)=["\']([^"\']*(?:imagen\.do|archivo)[^"\']+)["\']', rg.text, re.I)
+                if m_img:
+                    ri = s.get(urljoin(url_reg, html.unescape(m_img.group(1))), timeout=18)
+                    if ri.status_code == 200 and ri.content.startswith(b"\xff\xd8\xff") and len(ri.content) > 4000:
+                        return _optimizar_imagen_para_ia(ri.content), "jpg", "image/jpeg"
+                    if ri.status_code == 200 and ri.content.startswith(b"%PDF"):
+                        return ri.content, "pdf", "application/pdf"
+    except Exception:
+        pass
+    return None, None, None
+
+
 def descargar_facsimil(doc):
     s = _crear_sesion_cffi()
+    if doc.get("tipo_pagina_resolver") == "BVPH_BVPB":
+        return _resolver_y_descargar_bvph_bvpb(s, doc["url_high"])
+
     if doc.get("tipo_pagina_resolver") == "ARTICULO_WEB":
         try:
             r = s.get(doc["url_high"], timeout=14)
-            if r.status_code != 200 or len(r.text) < 500: return None, None, None
+            if r.status_code != 200 or len(r.text) < 500:
+                return None, None, None
             soup = BeautifulSoup(r.text, "html.parser") if BeautifulSoup else None
             tit = (soup.find("h1").get_text(" ", strip=True) if soup and soup.find("h1") else doc["fuente"])
             cuerpo = trafilatura.extract(r.text, include_comments=False, include_tables=False) if trafilatura else ""
-            if len(cuerpo) < 180 or es_de_otro_municipio(f"{tit} {cuerpo[:500]}"): return None, None, "DESCARTADO_OCR"
+            if len(cuerpo) < 180 or es_de_otro_municipio(f"{tit} {cuerpo[:500]}"):
+                return None, None, "DESCARTADO_OCR"
             doc["pista"] = f"{doc['fuente']} {doc.get('fecha_pista','')} | {tit}"
             return _render_articulo_web_archivo(doc["fuente"], doc.get("fecha_pista", ""), str(getattr(r, "url", doc["url_high"])), tit, cuerpo)
         except Exception:
@@ -691,8 +809,10 @@ def descargar_facsimil(doc):
         try:
             r = s.get(url, timeout=14)
             if r.status_code == 200 and 3000 < len(r.content) < 15_000_000:
-                if r.content.startswith(b"\xff\xd8\xff"): return _optimizar_imagen_para_ia(r.content), "jpg", "image/jpeg"
-                if r.content.startswith(b"%PDF"): return r.content, "pdf", "application/pdf"
+                if r.content.startswith(b"\xff\xd8\xff"):
+                    return _optimizar_imagen_para_ia(r.content), "jpg", "image/jpeg"
+                if r.content.startswith(b"%PDF"):
+                    return r.content, "pdf", "application/pdf"
         except Exception:
             pass
     return None, None, None
@@ -710,7 +830,7 @@ def _es_relevante(datos_ia: dict) -> bool:
 
 def main():
     inicio = time.time()
-    existentes, fechas_cofradia, fechas_fuente = leer_estado_hemeroteca()
+    existentes, _, _ = leer_estado_hemeroteca()
     memoria_vistos = leer_memoria_bots()
     cola = leer_cola_carrusel()
 
@@ -741,8 +861,10 @@ def main():
         print(f"\n[PROBANDO TURNO MURCIA CAPITAL] '{termino}' | Pág: {pagina}")
         documentos, _ = buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=anio_inicio_acotado if modo_demanda else 0, memoria_vistos=memoria_vistos)
         if not documentos:
-            if modo_demanda: guardar_cursor_anio(cursor_key, cursor_info, ANIO_INICIO_HISTORICO, 1, ultima_fecha_procesada, "COMPLETADO")
-            else: actualizar_termino(fila, pagina + 1)
+            if modo_demanda:
+                guardar_cursor_anio(cursor_key, cursor_info, ANIO_INICIO_HISTORICO, 1, ultima_fecha_procesada, "COMPLETADO")
+            else:
+                actualizar_termino(fila, pagina + 1)
             continue
 
         for doc in documentos[:12]:
@@ -750,22 +872,30 @@ def main():
                 break
             clave_doc = doc.get("clave_doc", "")
             fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
-            if clave_doc and clave_doc in memoria_vistos: continue
+            if clave_doc and clave_doc in memoria_vistos:
+                continue
             pista = doc.get("pista", "")
             if es_falso_positivo_obvio(pista):
-                if clave_doc: memoria_vistos.add(clave_doc); registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_PISTA")
+                if clave_doc:
+                    memoria_vistos.add(clave_doc)
+                    registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_PISTA")
                 continue
 
             contenido, ext, mime = descargar_facsimil(doc)
             if mime == "DESCARTADO_OCR":
-                if clave_doc: memoria_vistos.add(clave_doc); registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_MUNICIPIO")
+                if clave_doc:
+                    memoria_vistos.add(clave_doc)
+                    registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_MUNICIPIO")
                 continue
-            if not contenido: continue
+            if not contenido:
+                continue
 
             datos_ia = analizar_con_comite_ia(contenido, mime, termino, doc.get("pista", pista), inicio=inicio, inv_info=inv_info)
             consultas_ia += 1
             if not datos_ia or not _es_relevante(datos_ia):
-                if clave_doc: memoria_vistos.add(clave_doc); registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_IA")
+                if clave_doc:
+                    memoria_vistos.add(clave_doc)
+                    registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_IA")
                 continue
 
             fecha_doc = datos_ia.get("fecha_publicacion") or doc.get("fecha_pista") or "01/01/1900"
@@ -780,13 +910,18 @@ def main():
             if filas:
                 sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A:J", valueInputOption="USER_ENTERED", body={"values": filas}).execute()
             existentes.add(nombre_def)
-            if clave_doc: memoria_vistos.add(clave_doc); registrar_en_memoria_bots(clave_doc, "MAIN", fecha_norm, "GUARDADO")
-            if fecha_norm: ultima_fecha_procesada = fecha_norm
+            if clave_doc:
+                memoria_vistos.add(clave_doc)
+                registrar_en_memoria_bots(clave_doc, "MAIN", fecha_norm, "GUARDADO")
+            if fecha_norm:
+                ultima_fecha_procesada = fecha_norm
             guardados += 1
             print(f"   -> [GUARDADO {guardados}/{MAX_DESCARGAS_TURNO}] {nombre_def} ({periodico})")
 
-        if modo_demanda: guardar_cursor_anio(cursor_key, cursor_info, ANIO_INICIO_HISTORICO, pagina + 1, ultima_fecha_procesada, "ACTIVO")
-        else: actualizar_termino(fila, pagina + 1)
+        if modo_demanda:
+            guardar_cursor_anio(cursor_key, cursor_info, ANIO_INICIO_HISTORICO, pagina + 1, ultima_fecha_procesada, "ACTIVO")
+        else:
+            actualizar_termino(fila, pagina + 1)
 
     print(f"\n[FIN] Guardados Murcia Capital: {guardados}")
 
