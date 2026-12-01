@@ -65,21 +65,20 @@ MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_HTR_DIR = os.path.join(BASE_DIR, "models_htr")
 
-MARCA_V5 = "[v5.1|"
+MARCA_V5 = "[v5.2|"
 MARCA_V4_TXT = "[Transcripción completa (.txt):"
 
 CONSULTAS_SALZILLO_CARM = [
-    ("sal*illo", "sal*illo"),
-    ("zar*illo OR sar*illo", "zar*illo/sar*illo"),
-    ('"Francisco Salzillo" OR "Salzillo Alcaraz"', "Francisco Salzillo"),
-    ('"Nicolás Salzillo" OR "Nicolas Salzillo"', "Nicolás Salzillo"),
-    ('"Juana Vallejos" OR "Juana Vallejo" OR ("Vallejos" AND "Taibilla")', "Juana Vallejos"),
-    ('"Salzillo" AND "Murcia"', "Salzillo AND Murcia"),
+    ("salzillo OR zarzillo OR sarcillo OR salcillo OR saltillo OR salsillo", "Variantes Salzillo"),
+    ("Francisco AND (salzillo OR zarzillo OR salcillo)", "Francisco Salzillo"),
+    ("Nicolas AND (salzillo OR zarzillo OR salcillo)", "Nicolás Salzillo"),
+    ("Juana AND (vallejo OR vallejos OR taibilla)", "Juana Vallejos"),
     ("alcance_con: sal*illo", "alcance:sal*illo"),
+    ("titulo_completo: sal*illo", "titulo:sal*illo"),
 ]
 
 SERIES_MODERNAS_EXCLUIDAS = (
-    "IAX,", "EDUCACION_", "DIP,", "GOB,", "JEF,", "AISS,", "TRG,", "POL,", "AUD,", "FIS,", "MIL,", "JUS,"
+    "IAX,", "EDUCACION_", "DIP,", "GOB,", "JEF,", "AISS,", "TRG,", "POL,", "AUD,", "FIS,", "MIL,", "JUS,", "JTA,"
 )
 
 PALABRAS_BASURA_CATALOGO = (
@@ -317,7 +316,7 @@ def guardar_cursor_kv(clave: str, fila: int | None, v1: str, v2: str = "", v3: s
         sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CURSOR}'!A:E", valueInputOption="USER_ENTERED", body={"values": vals}).execute()
 
 
-# --- 3. DRIVE (SUBIDA SEGURA 302 + DESCARGA + ELIMINACIÓN) ---
+# --- 3. DRIVE (SUBIDA SEGURA 302 + LISTADO + DESCARGA + ELIMINACIÓN) ---
 def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -> str:
     if not DRIVE_UPLOAD_URL or not contenido_bytes:
         return ""
@@ -351,13 +350,32 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
     return ""
 
 
-def eliminar_archivo_drive(url_drive: str) -> bool:
-    if not DRIVE_UPLOAD_URL or not url_drive:
+def listar_archivos_salzillo_drive() -> list[dict]:
+    if not DRIVE_UPLOAD_URL:
+        return []
+    try:
+        r = requests.post(
+            DRIVE_UPLOAD_URL,
+            json={"accion": "listar_carpeta", "folderId": DRIVE_FOLDER_ID or "INVESTIGACION_SALZILLO"},
+            allow_redirects=True,
+            timeout=25,
+        )
+        if r.status_code == 200 and r.text.strip().startswith("{"):
+            d = r.json()
+            if d.get("ok"):
+                return [f for f in (d.get("files") or []) if str(f.get("name", "")).startswith(("SALZILLO_", "PLANO_MURCIA_"))]
+    except Exception:
+        pass
+    return []
+
+
+def eliminar_archivo_drive(url_o_id: str) -> bool:
+    if not DRIVE_UPLOAD_URL or not url_o_id:
         return False
-    m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", url_drive) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", url_drive)
-    if not m:
+    m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", url_o_id) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", url_o_id)
+    fid = m.group(1) if m else (url_o_id.strip() if re.match(r"^[a-zA-Z0-9_-]{15,}$", url_o_id.strip()) else "")
+    if not fid:
         return False
-    fid = m.group(1)
     try:
         r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "eliminar_archivo", "fileId": fid}, allow_redirects=True, timeout=20)
         if r.status_code == 200 and r.text.strip().startswith("{"):
@@ -367,11 +385,11 @@ def eliminar_archivo_drive(url_drive: str) -> bool:
     return False
 
 
-def descargar_pdf_desde_drive_url(url_drive: str) -> bytes:
-    m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", url_drive or "") or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", url_drive or "")
-    if not m:
+def descargar_pdf_desde_drive_url(url_o_id: str) -> bytes:
+    m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", url_o_id or "") or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", url_o_id or "")
+    fid = m.group(1) if m else (url_o_id.strip() if re.match(r"^[a-zA-Z0-9_-]{15,}$", str(url_o_id or "").strip()) else "")
+    if not fid:
         return b""
-    fid = m.group(1)
     try:
         r = cffi_requests.Session(impersonate="chrome").get(
             f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t",
@@ -436,7 +454,7 @@ def _geocodificar_osm(consulta: str) -> tuple[str, str]:
         r = requests.get(
             "https://nominatim.openstreetmap.org/search",
             params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1},
-            headers={"User-Agent": "CorrelativasSalzilloBot/2.1"},
+            headers={"User-Agent": "CorrelativasSalzilloBot/2.2"},
             timeout=10,
         )
         if r.status_code == 200 and r.json():
@@ -450,7 +468,6 @@ def _geocodificar_osm(consulta: str) -> tuple[str, str]:
 
 
 def resolver_equivalencia_calle_historica_web(ubicacion_txt: str, parroquia_txt: str) -> tuple[str, str]:
-    """Busca con Gemini + Google Search a qué calle o pago ACTUAL de Murcia equivale un nombre antiguo/coloquial del XVIII."""
     if not GEMINI_KEYS or not ubicacion_txt:
         return "", ""
     prompt = (
@@ -477,7 +494,6 @@ def resolver_equivalencia_calle_historica_web(ubicacion_txt: str, parroquia_txt:
 
 
 def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
-    """Consulta el WFS INSPIRE oficial de Catastro SOLO cuando existe dirección/finca exacta identificada."""
     if not _coord_valida_murcia(lat_s, lon_s):
         return ""
     try:
@@ -509,7 +525,6 @@ def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
 
 
 def emparejar_con_callejero(ubicacion_txt: str, parroquia_txt: str, callejero: list[dict]) -> tuple[str, str, str, str, str]:
-    """Devuelve (match_callejero, lat, lon, precision_geo, geojson_parcela) respetando alias coloquiales del XVIII."""
     ub_clean = _limpiar(ubicacion_txt)
     par_clean = _limpiar(parroquia_txt)
     if not ub_clean and not par_clean:
@@ -589,17 +604,21 @@ def descubrir_buscador_carm(s) -> dict:
         if r.status_code != 200:
             return info
         soup = BeautifulSoup(r.text, "html.parser")
+        campos_form = []
         for inp in soup.find_all(["input", "select"]):
             name = (inp.get("name") or "").strip()
             nl = name.lower()
             if not name:
                 continue
-            if any(k in nl for k in ("desde", "fecha_ini", "fec_ini", "fecha1")):
+            campos_form.append(name)
+            if any(k in nl for k in ("desde", "fecha_ini", "fec_ini", "fecha1", "fechad")):
                 info["desde_key"] = name
-            elif any(k in nl for k in ("hasta", "fecha_fin", "fec_fin", "fecha2")):
+            elif any(k in nl for k in ("hasta", "fecha_fin", "fec_fin", "fecha2", "fechah")):
                 info["hasta_key"] = name
             elif "num_docs" in nl:
                 info["docs_key"] = name
+        if campos_form:
+            print(f"   [Form CARM] campos detectados: {', '.join(dict.fromkeys(campos_form))}")
     except Exception:
         pass
     return info
@@ -928,7 +947,7 @@ def ampliar_indice_exhaustivo(s, inicio: float):
     busc = descubrir_buscador_carm(s)
     nuevos = []
 
-    f_ci, idx_ci_s, pag_s, done_ci = leer_cursor_kv("INDICE_SALZILLO_V5", "0")
+    f_ci, idx_ci_s, pag_s, done_ci = leer_cursor_kv("INDICE_SALZILLO_V52", "0")
     if done_ci == "COMPLETADO":
         return
 
@@ -967,12 +986,12 @@ def ampliar_indice_exhaustivo(s, inicio: float):
             except Exception:
                 break
         if (time.time() - inicio) >= 160:
-            guardar_cursor_kv("INDICE_SALZILLO_V5", f_ci, str(idx_c), str(pag), "EN_CURSO")
+            guardar_cursor_kv("INDICE_SALZILLO_V52", f_ci, str(idx_c), str(pag), "EN_CURSO")
             break
         idx_c += 1
         pag = 1
     else:
-        guardar_cursor_kv("INDICE_SALZILLO_V5", f_ci, str(idx_c), "1", "COMPLETADO" if idx_c >= len(CONSULTAS_SALZILLO_CARM) else "EN_CURSO")
+        guardar_cursor_kv("INDICE_SALZILLO_V52", f_ci, str(idx_c), "1", "COMPLETADO" if idx_c >= len(CONSULTAS_SALZILLO_CARM) else "EN_CURSO")
 
     if nuevos:
         nuevos.sort(key=lambda x: (x["anio"], x["signatura"]))
@@ -992,12 +1011,13 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
     if len(ya_planos) >= 4:
         return
 
-    print("-> [FASE 0 CARTOGRÁFICA] Buscando planos de Murcia y Catastro de Ensenada (1756)...")
+    print("-> [FASE 0 CARTOGRÁFICA] Buscando planos reales de Murcia y Catastro de Ensenada (1756)...")
+    # Paréntesis obligatorios según manual oficial CARM pág. 3
     consultas_planos = [
-        'ref_id: PLANERO* AND "Murcia"',
-        '"Plano general de Murcia" OR "García Faria" OR "Pedro Cerdán"',
-        '"Catastro de Ensenada" AND "Murcia" AND "Salzillo"',
-        'ref_id: HACIENDA,3845*',
+        "(ref_id: PLANERO*) AND (titulo_completo: Murcia)",
+        '(titulo_completo: "García Faria") OR (titulo_completo: "Pedro Cerdán")',
+        "(alcance_con: Ensenada) AND (alcance_con: Salzillo)",
+        "(ref_id: HACIENDA,3845*)",
     ]
     for q in consultas_planos:
         if len(ya_planos) >= 5:
@@ -1013,11 +1033,16 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
                 if not celdas:
                     continue
                 txt = " | ".join(celdas)[:450]
-                if "murcia" not in _limpiar(txt) and "hacienda,3845" not in _limpiar(txt):
+                t_low = _limpiar(txt)
+                if _es_texto_basura_catalogo(txt):
+                    continue
+                if not any(k in t_low for k in ("planero", "plano", "ensenada", "vecindario", "hacienda,3845")):
+                    continue
+                if "murcia" not in t_low and "hacienda,3845" not in t_low:
                     continue
                 m_sig = re.search(r"\b(PLANERO,[^\s|;]+|HACIENDA,\d+[^\s|;]*|[A-Z]{2,8},\d+[^\s|;]*)", txt)
                 sig = m_sig.group(1) if m_sig else txt[:32]
-                if sig in ya_planos:
+                if sig in ya_planos or sig.startswith("JTA,"):
                     continue
                 img = tr.find("img", src=re.compile(r"archivoconsulta\.carm\.es/.*\.jpe?g", re.I))
                 doc_pl = {"signatura": sig, "grafia": "PLANERO", "anio": "", "url_fuente": _extraer_enlace_detalle_tr(tr), "img_url": img["src"].strip() if img else ""}
@@ -1329,14 +1354,16 @@ Si una cifra, calle o nombre no aparece en el texto, pon [ilegible] y 0 en impor
     return d2 if (d2 and "es_familia_salzillo" in d2) else d1
 
 
-# --- 8. MODO PURGAR_Y_REPARAR (ELIMINA BASURA EN DRIVE + SHEETS + RESETEA ÍNDICE) ---
+# --- 8. MODO PURGAR_Y_REPARAR (ELIMINA BASURA EN DRIVE + HUÉRFANOS + SHEETS + PLANOS FALSOS) ---
 def ejecutar_purga_total_basura(sheet_ids: dict):
-    print("-> [MODO PURGAR_Y_REPARAR] Auditando documentos ya guardados en Sheets y Drive...")
+    print("-> [MODO PURGAR_Y_REPARAR] Auditando documentos, planos y archivos huérfanos en Drive...")
     rows_d = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:N").execute().get("values", [])
     rows_i = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H").execute().get("values", [])
+    rows_pl = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PLANOS}'!A2:G").execute().get("values", [])
 
-    claves_purgar, borrados_drive = set(), 0
+    claves_purgar, borrados_drive, urls_validas = set(), 0, set()
 
+    # 1) Auditar Salzillo_Documentos
     for r in rows_d:
         if not r or not r[0]:
             continue
@@ -1357,12 +1384,57 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
                 es_basura, motivo = True, "PDF Ayuda CARM en Drive"
 
         if es_basura:
-            print(f"   🗑️ Purgando {clave} ({motivo})...")
+            print(f"   🗑️ Purgando Doc {clave} ({motivo})...")
             claves_purgar.add(clave)
             if url_drive and eliminar_archivo_drive(url_drive):
                 borrados_drive += 1
             eliminar_registros_previos_doc(sheet_ids, clave, r[3] if len(r) > 3 else "", anio, url_drive)
+        elif url_drive:
+            urls_validas.add(url_drive)
 
+    # 2) Auditar Salzillo_Planos_Originales (quitar falsos JTA,... colados antes)
+    idx_borrar_pl = []
+    for i, r in enumerate(rows_pl):
+        if not r or not r[0]:
+            continue
+        sig = str(r[0]).strip()
+        tit = str(r[1] if len(r) > 1 else "")
+        u_dr = str(r[4] if len(r) > 4 else "").strip()
+        if sig.startswith(SERIES_MODERNAS_EXCLUIDAS) or _es_texto_basura_catalogo(tit):
+            print(f"   🗑️ Purgando Plano falso {sig}...")
+            idx_borrar_pl.append(i + 1)
+            if u_dr and eliminar_archivo_drive(u_dr):
+                borrados_drive += 1
+        elif u_dr:
+            urls_validas.add(u_dr)
+    if idx_borrar_pl:
+        _borrar_filas_sheet(sheet_ids[TAB_PLANOS], idx_borrar_pl)
+
+    # 3) Purgar archivos huérfanos SALZILLO_* / PLANO_MURCIA_* en la carpeta de Drive
+    ids_validos = set()
+    for u in urls_validas:
+        m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", u) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", u)
+        if m:
+            ids_validos.add(m.group(1))
+    # También proteger enlaces a .txt de transcripción dentro de Salzillo_Documentos
+    for r in rows_d:
+        if r and str(r[0]).strip() not in claves_purgar and len(r) > 8:
+            for fid_txt in re.findall(r"/d/([a-zA-Z0-9_-]{15,})", str(r[8])):
+                ids_validos.add(fid_txt)
+
+    archivos_dr = listar_archivos_salzillo_drive()
+    huerfanos_borrados = 0
+    for af in archivos_dr:
+        fid = str(af.get("id") or "")
+        nom = str(af.get("name") or "")
+        if not fid or fid in ids_validos:
+            continue
+        print(f"   🗑️ Borrando archivo huérfano/basura en Drive: {nom}")
+        if eliminar_archivo_drive(fid):
+            borrados_drive += 1
+            huerfanos_borrados += 1
+
+    # 4) Limpiar Salzillo_Indice y resetear cursores
     idx_borrar_ind, updates_ind = [], []
     for i, r in enumerate(rows_i):
         if not r or not r[0]:
@@ -1380,12 +1452,16 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
     if updates_ind:
         sheets_svc.spreadsheets().values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "USER_ENTERED", "data": updates_ind}).execute()
 
-    for ck in ("INDICE_SALZILLO_V5", "INDICE_CON_IMAGENES", "INDICE_GRAFIAS", "BARRIDO_ANUAL"):
+    for ck in ("INDICE_SALZILLO_V52", "INDICE_SALZILLO_V5", "INDICE_CON_IMAGENES", "INDICE_GRAFIAS", "BARRIDO_ANUAL"):
         fc, _, _, _ = leer_cursor_kv(ck)
         if fc:
             guardar_cursor_kv(ck, fc, "0", "1", "PENDIENTE")
 
-    print(f"✓ Purga completada: {len(claves_purgar)} documentos eliminados ({borrados_drive} archivos en Drive) | {len(idx_borrar_ind)} falsos quitados del Índice | {len(updates_ind)} reseteados a PENDIENTE.")
+    print(
+        f"✓ Purga completada: {len(claves_purgar)} docs + {len(idx_borrar_pl)} planos falsos eliminados | "
+        f"{borrados_drive} archivos borrados en Drive ({huerfanos_borrados} huérfanos) | "
+        f"{len(idx_borrar_ind)} falsos quitados del Índice | {len(updates_ind)} reseteados a PENDIENTE."
+    )
 
 
 # --- 9. ORQUESTADOR PRINCIPAL ---
@@ -1421,7 +1497,7 @@ def _leer_docs_completitud_map() -> dict:
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v5.1 (CARM + CALLEJERO XVIII + HTR)")
+    print("  BOT INVESTIGADOR SALZILLO v5.2 (CARM + CALLEJERO XVIII + HTR)")
     print(f"  Modo: {MODO_EJECUCION} | Modelo HTR: {_encontrar_modelo_kraken() or 'Solo Vision'}")
     print("==========================================================")
 
@@ -1541,7 +1617,7 @@ def main():
                 drive_url = subir_a_drive(_unir_imagenes_a_pdf_sin_perdida(imgs_raw, calidad_fallback=72), nom_f, "application/pdf")
             print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url}")
 
-        txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v51.txt", "text/plain") if transcripcion_completa else ""
+        txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v52.txt", "text/plain") if transcripcion_completa else ""
 
         sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["GUARDADO"]]}).execute()
         eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
@@ -1578,7 +1654,7 @@ def main():
         guardados += 1
         print(f"   ✓ [GUARDADO #{guardados}] {doc['anio']} | {doc['signatura']} | {len(imgs_raw)} pág(s) | {analisis.get('categoria')}")
 
-    print(f"\n[FIN TURNO SALZILLO v5.1] Guardados verificados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v5.2] Guardados verificados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
