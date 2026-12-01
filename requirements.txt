@@ -3,7 +3,10 @@ curl_cffi
 beautifulsoup4
 lxml
 pymupdf
+img2pdf
 pillow
+numpy
+opencv-python-headless
 trafilatura
 google-auth
 google-api-python-client
