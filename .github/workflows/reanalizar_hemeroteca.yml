@@ -1,0 +1,50 @@
+name: Reanálisis No Destructivo Hemeroteca + Drive
+
+on:
+  workflow_dispatch:
+    inputs:
+      reiniciar_cursor:
+        description: "Empezar desde la fila 2 de Hemeroteca"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      forzar_ia_completo:
+        description: "Releer con IA incluso fichas que ya tienen resumen"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+jobs:
+  reanalizar-hemeroteca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Ejecutar reanálisis por lotes sobre Hemeroteca + Drive
+        env:
+          PYTHONUNBUFFERED: "1"
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          REINICIAR_CURSOR: ${{ github.event.inputs.reiniciar_cursor || 'false' }}
+          FORZAR_IA_COMPLETO: ${{ github.event.inputs.forzar_ia_completo || 'false' }}
+        run: python reanalizador_hemeroteca_drive.py
