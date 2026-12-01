@@ -12,6 +12,7 @@ on:
         type: choice
         options:
           - reprocesar_y_nuevos
+          - reanalizar_drive
           - solo_reprocesar_incompletos
           - solo_nuevos
           - forzar_todos_guardados
