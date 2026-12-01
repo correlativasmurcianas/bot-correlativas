@@ -65,12 +65,10 @@ MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_HTR_DIR = os.path.join(BASE_DIR, "models_htr")
 
-MARCA_V5 = "[v5.0|"
+MARCA_V5 = "[v5.1|"
 MARCA_V4_TXT = "[Transcripción completa (.txt):"
-MARCA_V42_TXT = "[v4.2|"
-MARCA_V4_SIN_IMAGEN = "[v4: SOLO_CATALOGO_SIN_FACSIMIL_CARM]"
 
-# Sintaxis oficial CARM: operadores AND / OR / NOT en MAYÚSCULA, comodines en minúscula, frases entre comillas
+# Sintaxis oficial CARM: operadores AND / OR / NOT en MAYÚSCULA, comodines en minúscula, frases exactas
 CONSULTAS_SALZILLO_CARM = [
     ("sal*illo", "sal*illo"),
     ("zar*illo OR sar*illo", "zar*illo/sar*illo"),
@@ -78,7 +76,7 @@ CONSULTAS_SALZILLO_CARM = [
     ('"Nicolás Salzillo" OR "Nicolas Salzillo"', "Nicolás Salzillo"),
     ('"Juana Vallejos" OR "Juana Vallejo" OR ("Vallejos" AND "Taibilla")', "Juana Vallejos"),
     ('"Salzillo" AND "Murcia"', "Salzillo AND Murcia"),
-    ('alcance_con: sal*illo', "alcance:sal*illo"),
+    ("alcance_con: sal*illo", "alcance:sal*illo"),
 ]
 
 SERIES_MODERNAS_EXCLUIDAS = (
@@ -97,36 +95,59 @@ FIRMAS_PDF_AYUDA = (
     "puerto de cartagena", "bienes desamortizados", "operadores de búsqueda",
 )
 
-GLOSARIO_NOTARIAL_XVIII = """GLOSARIO NOTARIAL MURCIANO S. XVIII (NO expandir ni inventar si no se lee claro):
-- Moneda: Rs vn = reales de vellón; mrs = maravedíes (34 mrs = 1 real); ducados (11 reales y 1 maravedí); doblones; pesos sencillos.
-- Agrimensura huerta Murcia: tahúlla (1.118 m² aprox.), ochava (1/8 tahúlla), braza, cuarta; riego por arroba/hila/tanda de acequia mayor (Aljufía / Alquibla).
-- Seda y morerales: moreral / moreras, hoja de morera, onza de simiente de seda, arroba/libra de seda en capullo o hilada.
-- Jurídico: censo al quitar / redimible (rédito anual al 3%), carta de pago, dote y arras, obligación, poder, testamento nuncupativo, codicilo, linderos (levante/saliente, poniente, mediodía, norte/tramontana), colación/parroquia, partido/pago de huerta.
-- Fórmulas: dho = d[ic]ho; fha = f[ec]ha; esno = es[criba]no; vzo = v[ecin]o; Franco = Fran[cis]co; Juª = Jua[n]a; Mª = Mar[í]a; Ygª = Ig[lesi]a; Inqon = Inq[uisici]ón."""
+GLOSARIO_NOTARIAL_XVIII = """GLOSARIO PALEOGRÁFICO Y NOTARIAL MURCIANO S. XVIII (NO expandir ni inventar si no se lee claro):
+- Moneda: Rs vn / Rls = reales de vellón; mrs = maravedíes (34 mrs = 1 real); ducados (11 rs y 1 mrv); doblones; pesos sencillos; quartos.
+- Agrimensura huerta Murcia: tahúlla (1.118 m² aprox.), ochava (1/8 tahúlla), braza, cuarta, fanega, celemín; riego por arroba/hila/tanda de acequia mayor (Aljufía / Alquibla / Churra / Caravija).
+- Seda y morerales: moreral / moreras, hoja de morera, arroba/libra de hoja o seda en capullo/hilada, onza de simiente de seda, torno, Contraste de la Seda.
+- Jurídico: censo al quitar / redimible (rédito anual al 3%), carta de pago, obligación, poder, dote y arras, testamento nuncupativo, codicilo, partición, almoneda, linderos (levante/saliente, poniente, mediodía/sur, norte/tramontana), colación/parroquia, pago/partido.
+- Abreviaturas frecuentes: dho/dha = d[ic]ho/a; fha = f[ec]ha; esno = es[criba]no; vzo = v[ecin]o; Franco = Fran[cis]co; Jph = J[ose]ph; Antº = Ant[oni]o; Bme = B[artolo]mé; Mgl = M[i]g[ue]l; Xptobal = C[h]ristóbal; Juª = Jua[n]a; Mª = Mar[í]a; Nra Sra = N[uest]ra S[eño]ra; Ygª = Ig[lesi]a; Inqon = Inq[uisici]ón; Rl = R[ea]l; Mrd = M[e]r[ce]d; S.M. = S[u] M[ajestad]; q.D.g. = q[ue] D[ios] g[uarde]."""
 
+# Callejero real de Murcia s. XVIII (vías oficiales, nombres populares/coloquiales, colaciones, conventos y pagos de huerta)
 CALLEJERO_BASE_XVIII = [
-    ["Calle de San Nicolás", "CALLE", "San Nicolás", "Calle San Nicolás", "37.9844", "-1.1353", "Planero CARM / Ensenada 1756", "Parroquia de San Nicolás"],
-    ["Calle de la Acequia (San Miguel)", "CALLE", "San Miguel", "Calle San Miguel / Acequia", "37.9868", "-1.1342", "Ensenada 1756 / Casa Salzillo", "Entorno parroquia de San Miguel y taller Salzillo"],
-    ["Plaza de San Agustín / San Andrés", "PLAZA", "San Andrés", "Plaza de San Agustín", "37.9862", "-1.1369", "Ensenada 1756", "Junto a Iglesia de Jesús (Moraos)"],
-    ["Calle de la Trapería", "CALLE", "Santa María / San Bartolomé", "Calle Trapería", "37.9852", "-1.1292", "Planero CARM 185/4/1", "Eje comercial histórico s. XVIII"],
-    ["Calle de la Platería", "CALLE", "San Bartolomé / Santa Catalina", "Calle Platería", "37.9857", "-1.1310", "Planero CARM 185/4/1", "Gremios y talleres"],
-    ["Plaza de Santa Catalina", "PLAZA", "Santa Catalina", "Plaza de Santa Catalina", "37.9847", "-1.1322", "Ensenada 1756", "Colación de Santa Catalina"],
-    ["Calle de la Frenería", "CALLE", "Santa María", "Calle Frenería", "37.9838", "-1.1295", "Planero CARM", "Junto a la Catedral"],
-    ["Calle de los Apóstoles", "CALLE", "Santa María", "Calle Apóstoles", "37.9835", "-1.1280", "Planero CARM", "Trasera Catedral"],
-    ["Calle de San Antolín", "CALLE", "San Antolín", "Calle San Antolín", "37.9849", "-1.1384", "Ensenada 1756", "Colación de San Antolín"],
-    ["Plaza de San Pedro", "PLAZA", "San Pedro", "Plaza de San Pedro", "37.9840", "-1.1329", "Ensenada 1756", "Colación de San Pedro"],
+    # --- Calles y Plazas Intramuros + Nombres Coloquiales s. XVIII ---
+    ["Calle de San Nicolás", "CALLE", "San Nicolás", "Calle San Nicolás", "37.9844", "-1.1353", "Planero CARM / Ensenada 1756", "Parroquia de San Nicolás; vía hacia Puerta de Castilla"],
+    ["Calle de la Acequia (San Miguel)", "CALLE", "San Miguel", "Calle Acisclo Díaz / Calle San Miguel", "37.9868", "-1.1342", "Ensenada 1756 / Casa Salzillo", "Alias: Calle de la Acequia de Aljufía, San Miguel; taller y casa de Salzillo"],
+    ["Convento de Capuchinas Descalzas", "CALLE", "San Miguel", "Actual Delegación de Hacienda (Gran Vía / San Miguel)", "37.9862", "-1.1328", "Testamento 1783 / Partida entierro San Miguel", "Lugar donde fue enterrado Francisco Salzillo"],
+    ["Plaza de San Agustín / Iglesia de Jesús", "PLAZA", "San Andrés", "Plaza de San Agustín / Museo Salzillo", "37.9862", "-1.1369", "Ensenada 1756", "Alias: Plaza de San Agustín, Ermita de Jesús (Moraos)"],
+    ["Calle de la Trapería", "CALLE", "Santa María / San Bartolomé", "Calle Trapería", "37.9860", "-1.1293", "Planero CARM 185/4/1", "Alias: Príncipe Alfonso; eje Catedral-Santo Domingo"],
+    ["Calle de la Platería", "CALLE", "San Bartolomé / Santa Catalina", "Calle Platería / Cuatro Esquinas", "37.9857", "-1.1310", "Planero CARM 185/4/1", "Alias: Gremio de Plateros, Cuatro Esquinas"],
+    ["Plaza de Santa Catalina", "PLAZA", "Santa Catalina", "Plaza de Santa Catalina", "37.9847", "-1.1322", "Ensenada 1756", "Plaza mayor comercial y capilla del Santo Cristo"],
+    ["Calle del Contraste", "CALLE", "Santa Catalina", "Calle Pintor Pascual", "37.9843", "-1.1321", "Contraste de la Seda / AMM", "Alias: Calle del Contraste de la Seda (une Sta. Catalina con Jara Carrillo)"],
+    ["Plaza de las Carnicerías", "PLAZA", "San Pedro / Santa Catalina", "Plaza de las Flores", "37.9847", "-1.1331", "Carnicería Mayor s. XVII-XIX", "Alias: Carnicería Mayor, Plaza de las Flores, Díaz Cassou"],
+    ["Calle de las Mulas", "CALLE", "San Pedro / Santa Catalina", "Calle Ruipérez", "37.9846", "-1.1326", "Mercado medieval / Plaza Flores", "Alias: Calle de las Mulas (junto a Plaza de las Carnicerías)"],
+    ["Calle de Bodegones", "CALLE", "San Pedro", "Calle Arzobispo Simón López", "37.9843", "-1.1332", "Archivo Parroquial San Pedro", "Alias: Calle de Bodegones (mesones tras San Pedro)"],
+    ["Calle de la Inquisición", "CALLE", "San Pedro", "Entorno Plaza de San Pedro / Calle Madre de Dios", "37.9838", "-1.1333", "Palacio del Santo Oficio", "Alias: Calle del Santo Oficio / Inquisición (junto a San Pedro)"],
+    ["Calle de los Desamparados", "CALLE", "San Pedro", "Calle de los Desamparados", "37.9836", "-1.1336", "Hospital de Niños Huérfanos", "Junto a la parroquia de San Pedro"],
+    ["Plaza de San Pedro", "PLAZA", "San Pedro", "Plaza de San Pedro", "37.9840", "-1.1329", "Ensenada 1756", "Alias: Lencería / Zapateros; parroquia de Francisco Salzillo en 1783"],
+    ["Plaza de San Julián", "PLAZA", "San Pedro / Verónicas", "Entorno Plaza Julián Romea / Verónicas-San Pedro", "37.9835", "-1.1342", "Hospital de San Julián / AMM", "Alias: Hospital de Peregrinos, Posada del Lebrel, Calle de la Faz"],
+    ["Plaza de la Cruz / de las Cadenas", "PLAZA", "Santa María", "Plaza Hernández Amores", "37.9844", "-1.1292", "Planero CARM / Catedral", "Alias: Plaza de la Cruz, Plaza de las Cadenas (frente a la Catedral)"],
+    ["Calle de Barrionuevo", "CALLE", "Santa María", "Calle Barrionuevo", "37.9846", "-1.1297", "Planero CARM", "Junto a Plazuela de las Cadenas / Hernández Amores"],
+    ["Calle de Lucas", "CALLE", "Santa María", "Calle Lucas", "37.9849", "-1.1295", "Planero CARM", "Junto a la Plaza de la Cruz"],
+    ["Calle de la Frenería", "CALLE", "Santa María", "Calle Frenería", "37.9838", "-1.1295", "Planero CARM", "Alias: Freneros, junto a la Catedral y Palacio Episcopal"],
+    ["Calle de los Apóstoles", "CALLE", "Santa María", "Calle Apóstoles", "37.9835", "-1.1280", "Planero CARM", "Trasera Catedral / Colegio de San Leandro"],
+    ["Plaza del Arenal / de Santa María", "PLAZA", "Santa María", "Plaza del Cardenal Belluga / Glorieta de España", "37.9833", "-1.1288", "Planero CARM", "Alias: El Arenal, Plaza de Palacio, Plaza de Belluga"],
+    ["Puerta del Puente / Plaza del Almudí", "PLAZA", "San Pedro / San Nicolás", "Plano de San Francisco / Palacio del Almudí", "37.9826", "-1.1319", "Pósito del Almudí / AMM", "Alias: Puerta de la Aduana, El Almudí, Plano de San Francisco"],
+    ["Calle de San Antolín", "CALLE", "San Antolín", "Calle San Antolín / Calle del Pilar", "37.9849", "-1.1384", "Ensenada 1756", "Colación de San Antolín"],
+    ["Calle del Rosario", "CALLE", "San Antolín", "Entorno San Antolín / Calle del Rosario", "37.9852", "-1.1391", "AMM s. XVIII", "Parroquia de San Antolín"],
+    ["Puerta de Molina / San Roque", "CALLE", "San Antolín / San Miguel", "Entorno Ermita de San Roque / Puerta de Molina", "37.9866", "-1.1388", "AMM s. XVIII", "Salida noroeste hacia Molina"],
     ["Plaza de San Juan", "PLAZA", "San Juan Bautista", "Plaza de San Juan", "37.9829", "-1.1255", "Ensenada 1756", "Colación de San Juan"],
-    ["Plaza de Santa Eulalia", "PLAZA", "Santa Eulalia", "Plaza de Santa Eulalia", "37.9856", "-1.1243", "Ensenada 1756", "Colación de Santa Eulalia"],
+    ["Plaza de Santa Eulalia", "PLAZA", "Santa Eulalia", "Plaza de Santa Eulalia", "37.9856", "-1.1243", "Ensenada 1756", "Alias: Santa Olalla"],
     ["Calle de San Lorenzo", "CALLE", "San Lorenzo", "Calle San Lorenzo", "37.9873", "-1.1277", "Ensenada 1756", "Colación de San Lorenzo"],
-    ["Calle de San Esteban", "CALLE", "San Miguel / San Esteban", "Calle Acisclo Díaz / San Esteban", "37.9877", "-1.1318", "Ensenada 1756", "Compañía de Jesús / San Esteban"],
+    ["Calle del Granero", "CALLE", "San Lorenzo", "Calle Granero", "37.9870", "-1.1272", "AMM / Almudí medieval", "Parroquia de San Lorenzo"],
+    ["Calle de los Descabezados", "CALLE", "San Lorenzo", "Entorno San Lorenzo (desaparecida s. XIX)", "37.9875", "-1.1282", "AMM s. XVIII", "Casa de los Descabezados en San Lorenzo"],
+    ["Calle de San Esteban", "CALLE", "San Miguel / San Esteban", "Calle Acisclo Díaz / San Esteban", "37.9877", "-1.1318", "Ensenada 1756", "Compañía de Jesús / Iglesia de San Esteban"],
     ["Calle del Pilar", "CALLE", "San Antolín / San Miguel", "Calle del Pilar", "37.9862", "-1.1361", "Planero CARM", "Zona oeste intramuros"],
-    ["Calle de la Vidriería", "CALLE", "San Bartolomé", "Calle Vidrieros", "37.9860", "-1.1303", "Planero CARM", "Junto a Santa Catalina"],
-    ["Calle de las Cadenas / Jabonerías", "CALLE", "Santa Catalina / San Nicolás", "Calle Jabonerías", "37.9863", "-1.1328", "Planero CARM", "Intramuros"],
-    ["Barrio de San Benito", "PARTIDO_HUERTA", "San Benito (El Carmen)", "Barrio del Carmen / San Benito", "37.9776", "-1.1292", "Ensenada 1756", "Huerta sur del Segura"],
-    ["Pago de La Urdienca", "PARTIDO_HUERTA", "Huerta de Murcia (Aljufía)", "Pago de La Urdienca / Zarandona", "37.9978", "-1.1085", "Protocolos Salzillo CARM", "Morerales documentados en protocolos Salzillo"],
+    ["Calle de la Vidriería", "CALLE", "San Bartolomé", "Calle Vidrieros", "37.9860", "-1.1303", "Planero CARM", "Alias: Vidrieros, Puerta de Vidrieros"],
+    ["Calle de las Cadenas / Jabonerías", "CALLE", "Santa Catalina / San Nicolás", "Calle Jabonerías", "37.9863", "-1.1328", "Planero CARM", "Alias: Jaboneros, Palacio de Riquelme"],
+    ["Calle de Zarandona", "CALLE", "San Bartolomé / Santa María", "Calle Zarandona", "37.9851", "-1.1302", "AMM / Casa de Zarandona", "Casco antiguo intramuros"],
+    ["Calle de Santa Teresa", "CALLE", "San Nicolás / San Pedro", "Calle Santa Teresa", "37.9838", "-1.1359", "Convento Sta. Teresa / Puerta Sta. Florentina", "Junto a la antigua Puerta de Santa Florentina"],
+    ["Plaza de Santo Domingo / Puerta de Orihuela", "PLAZA", "San Lorenzo / Santa María", "Plaza de Santo Domingo", "37.9875", "-1.1292", "Convento Santo Domingo", "Alias: Plaza del Mercado, Santo Domingo"],
+    # --- Pagos, Partidos y Acequias Reales de la Huerta de Murcia ---
+    ["Barrio de San Benito", "PARTIDO_HUERTA", "San Benito (El Carmen)", "Barrio del Carmen / San Benito", "37.9776", "-1.1292", "Ensenada 1756", "Arrabal sur del Segura; Iglesia del Carmen"],
+    ["Pago de La Urdienca", "PARTIDO_HUERTA", "Huerta Este (Monteagudo / El Esparragal)", "La Urdienca / El Esparragal", "38.0382", "-1.0804", "Protocolos Salzillo CARM / Azarbe Mayor", "Morerales documentados en protocolos Salzillo"],
     ["Partido de Cobatillas", "PARTIDO_HUERTA", "Huerta Noreste", "Cobatillas", "38.0342", "-1.0715", "Protocolos Salzillo CARM", "Tierras y morerales familia Salzillo"],
-    ["Pago de El Raiguero", "PARTIDO_HUERTA", "Huerta / Campo", "El Raiguero (Cobatillas)", "38.0410", "-1.0640", "Protocolos Salzillo CARM", "Documentado en escrituras Salzillo"],
-    ["Pago de Belchí", "PARTIDO_HUERTA", "Huerta de Murcia", "Belchí / Espinardo-Churra", "38.0068", "-1.1415", "Protocolos Salzillo CARM", "Documentado en protocolos de moreras"],
+    ["Pago de El Raiguero", "PARTIDO_HUERTA", "Huerta Este (Beniel / Cobatillas)", "El Raiguero-La Villa", "38.0133", "-1.0050", "Protocolos Salzillo CARM", "Documentado en escrituras Salzillo"],
+    ["Pago de Belchí", "PARTIDO_HUERTA", "Huerta Oeste (La Arboleja / Aljufía)", "Acequia de Belchí / La Arboleja", "37.9799", "-1.1544", "Protocolos Salzillo CARM / Catastro Ensenada", "Morerales cerrados en La Arboleja"],
     ["Partido de Churra", "PARTIDO_HUERTA", "Huerta Norte", "Churra", "38.0215", "-1.1338", "Ensenada 1756", "Acequia Mayor Churra la Nueva"],
     ["Partido de Espinardo", "PARTIDO_HUERTA", "Huerta Norte", "Espinardo", "38.0102", "-1.1508", "Ensenada 1756", "Huerta y morerales"],
     ["Partido de Aljucer", "PARTIDO_HUERTA", "Huerta Sur", "Aljucer", "37.9628", "-1.1489", "Ensenada 1756", "Huerta y regadío tradicional"],
@@ -135,7 +156,7 @@ CALLEJERO_BASE_XVIII = [
     ["Partido de Guadalupe", "PARTIDO_HUERTA", "Huerta Noroeste", "Guadalupe", "38.0056", "-1.1744", "Ensenada 1756", "Huerta y morerales"],
     ["Partido de Beniaján", "PARTIDO_HUERTA", "Huerta Este", "Beniaján", "37.9658", "-1.0762", "Ensenada 1756", "Cordillera Sur / Huerta"],
     ["Partido de Algezares", "PARTIDO_HUERTA", "Huerta Sur", "Algezares", "37.9472", "-1.1095", "Ensenada 1756", "Santuario y huerta"],
-    ["Partido de El Palmar", "PARTIDO_HUERTA", "Campo / Huerta Sur", "El Palmar", "37.9390", "-1.1642", "Ensenada 1756", "Tierras al sur de Murcia"],
+    ["Partido de El Palmar", "PARTIDO_HUERTA", "Campo / Huerta Sur", "El Palmar (Lugar de Don Juan)", "37.9390", "-1.1642", "Ensenada 1756", "Alias: Lugar de Don Juan; tierras al sur"],
     ["Partido de Monteagudo", "PARTIDO_HUERTA", "Huerta Noreste", "Monteagudo", "38.0155", "-1.0974", "Ensenada 1756", "Huerta tradicional"],
     ["Partido de Patiño", "PARTIDO_HUERTA", "Huerta Sur", "Patiño", "37.9697", "-1.1271", "Ensenada 1756", "Huerta inmediata al sur"],
     ["Partido de Santiago y Zaraiche", "PARTIDO_HUERTA", "Huerta Norte", "Santiago y Zaraíche", "38.0020", "-1.1260", "Ensenada 1756", "Huerta norte de Murcia"],
@@ -143,6 +164,7 @@ CALLEJERO_BASE_XVIII = [
     ["Partido de Zarandona", "PARTIDO_HUERTA", "Huerta Norte-Este", "Zarandona", "37.9972", "-1.1160", "Ensenada 1756", "Huerta tradicional"],
     ["Partido de La Alberca", "PARTIDO_HUERTA", "Huerta Sur", "La Alberca", "37.9389", "-1.1398", "Ensenada 1756", "Huerta sur de Murcia"],
     ["Partido de Era Alta", "PARTIDO_HUERTA", "Huerta Oeste", "Era Alta", "37.9718", "-1.1652", "Ensenada 1756", "Huerta oeste de Murcia"],
+    ["Partido de La Arboleja", "PARTIDO_HUERTA", "Huerta Oeste", "La Arboleja", "37.9810", "-1.1510", "Ensenada 1756", "Acequia Aljufía y Belchí"],
     ["Colación de Santa María", "PARROQUIA", "Santa María (Catedral)", "Entorno Catedral / Belluga", "37.9839", "-1.1286", "Ensenada 1756", "Centro urbano histórico"],
     ["Colación de San Bartolomé", "PARROQUIA", "San Bartolomé", "Plaza San Bartolomé", "37.9854", "-1.1299", "Ensenada 1756", "Centro histórico intramuros"],
     ["Colación de San Miguel", "PARROQUIA", "San Miguel", "Plaza San Miguel", "37.9870", "-1.1346", "Ensenada 1756", "Parroquia de Francisco Salzillo"],
@@ -187,10 +209,8 @@ def _es_texto_basura_catalogo(txt: str) -> bool:
         return True
     if any(pal in t for pal in PALABRAS_BASURA_CATALOGO):
         return True
-    # Rechazar documentos con fechas explícitas modernas 1836..2026 fuera de signaturas
     sin_sig = re.sub(r"\b(?:NOT|CAJ|LEG|IAX|PLANERO|HACIENDA|DOC|EXP)[,_/ -]*\d+[^\s|;]*", " ", txt, flags=re.I)
     if re.search(r"\b(18[4-9]\d|19\d{2}|20[0-2]\d)\b", sin_sig):
-        # Permitir solo si es un estudio/plano del XIX-XX sobre Ensenada/Salzillo explícito, no fichas sueltas
         if not ("salzillo" in t or "zarzillo" in t or "sarcillo" in t):
             return True
         if any(w in t for w in ("juzgado", "tribunal", "causa", "reemplazo", "sobreseido", "policia")):
@@ -202,7 +222,6 @@ def _extraer_anio_real_carm(texto_fila: str) -> int:
     if _es_texto_basura_catalogo(texto_fila):
         return 0
     limpio = re.sub(r"\b(?:NOT|CAJ|LEG|IAX|PLANERO|HACIENDA|DOC|EXP)[,_/ -]*\d+[^\s|;]*", " ", texto_fila, flags=re.I)
-    # Si hay año moderno 1836-2026 junto con número 17xx sospechoso (ej. ficha #1710 de 1941) -> descartar
     if re.search(r"\b(18[4-9]\d|19\d{2}|20[0-2]\d)\b", limpio):
         return 0
     m_f = re.search(r"\b\d{1,2}[/-]\d{1,2}[/-](169\d|17\d{2}|18[0-3]\d)\b", limpio)
@@ -212,7 +231,7 @@ def _extraer_anio_real_carm(texto_fila: str) -> int:
     return int(m_y.group(1)) if m_y else 0
 
 
-# --- 2. GOOGLE SHEETS Y BORRADO ---
+# --- 2. GOOGLE SHEETS Y LIMPIEZA ---
 def asegurar_hojas_salzillo() -> dict:
     meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
     sheet_ids = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
@@ -258,8 +277,7 @@ def _borrar_filas_sheet(sheet_id: int, indices_cero_based: list[int]):
 
 def eliminar_registros_previos_doc(sheet_ids: dict, clave_doc: str, signatura: str, anio: int, url_drive: str = ""):
     rows_d = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:L").execute().get("values", [])
-    urls_d = set()
-    idx_d = []
+    urls_d, idx_d = set(), []
     for i, r in enumerate(rows_d):
         if r and str(r[0]).strip() == str(clave_doc).strip():
             idx_d.append(i + 1)
@@ -271,20 +289,18 @@ def eliminar_registros_previos_doc(sheet_ids: dict, clave_doc: str, signatura: s
         _borrar_filas_sheet(sheet_ids[TAB_DOCS], idx_d)
 
     rows_p = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!A2:O").execute().get("values", [])
-    idx_p = []
-    for i, r in enumerate(rows_p):
-        u_p = str(r[14]).strip() if len(r) > 14 else ""
-        if (u_p and u_p in urls_d) or (not urls_d and len(r) >= 3 and str(r[0]).strip() == str(anio) and str(r[2]).strip() == str(signatura).strip()):
-            idx_p.append(i + 1)
+    idx_p = [
+        i + 1 for i, r in enumerate(rows_p)
+        if ((len(r) > 14 and str(r[14]).strip() in urls_d) or (not urls_d and len(r) >= 3 and str(r[0]).strip() == str(anio) and str(r[2]).strip() == str(signatura).strip()))
+    ]
     if idx_p:
         _borrar_filas_sheet(sheet_ids[TAB_PROPS], idx_p)
 
     rows_o = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A2:L").execute().get("values", [])
-    idx_o = []
-    for i, r in enumerate(rows_o):
-        u_o = str(r[11]).strip() if len(r) > 11 else ""
-        if (u_o and u_o in urls_d) or (not urls_d and len(r) >= 3 and str(r[0]).strip() == str(anio) and str(r[2]).strip() == str(signatura).strip()):
-            idx_o.append(i + 1)
+    idx_o = [
+        i + 1 for i, r in enumerate(rows_o)
+        if ((len(r) > 11 and str(r[11]).strip() in urls_d) or (not urls_d and len(r) >= 3 and str(r[0]).strip() == str(anio) and str(r[2]).strip() == str(signatura).strip()))
+    ]
     if idx_o:
         _borrar_filas_sheet(sheet_ids[TAB_OBRAS], idx_o)
 
@@ -348,8 +364,8 @@ def eliminar_archivo_drive(url_drive: str) -> bool:
     fid = m.group(1)
     try:
         r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "eliminar_archivo", "fileId": fid}, allow_redirects=True, timeout=20)
-        if r.status_code == 200 and "ok" in r.text.lower():
-            return True
+        if r.status_code == 200 and r.text.strip().startswith("{"):
+            return bool(r.json().get("ok"))
     except Exception:
         pass
     return False
@@ -372,7 +388,7 @@ def descargar_pdf_desde_drive_url(url_drive: str) -> bytes:
     return b""
 
 
-# --- 4. CARTOGRAFÍA HISTÓRICA (CALLEJERO XVIII + IGN + CATASTRO WFS INSPIRE) ---
+# --- 4. CARTOGRAFÍA HISTÓRICA (CALLEJERO XVIII + EQUIVALENCIAS COLOQUIALES + IGN + CATASTRO WFS) ---
 def cargar_callejero_mapa() -> list[dict]:
     rows = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A2:H").execute().get("values", [])
     return [
@@ -380,6 +396,7 @@ def cargar_callejero_mapa() -> list[dict]:
             "toponimo": r[0], "tipo": r[1] if len(r) > 1 else "",
             "parroquia": r[2] if len(r) > 2 else "", "actual": r[3] if len(r) > 3 else "",
             "lat": r[4] if len(r) > 4 else "", "lon": r[5] if len(r) > 5 else "",
+            "notas": r[7] if len(r) > 7 else "",
         }
         for r in rows if r and r[0]
     ]
@@ -399,8 +416,7 @@ def _geocodificar_cartociudad_ign(consulta: str) -> tuple[str, str]:
                     muni = _limpiar(c.get("muni") or c.get("municipality") or c.get("address") or "")
                     if muni and "murcia" not in muni:
                         continue
-                    lat = str(c.get("lat") or "")
-                    lon = str(c.get("lng") or c.get("lon") or "")
+                    lat, lon = str(c.get("lat") or ""), str(c.get("lng") or c.get("lon") or "")
                     if _coord_valida_murcia(lat, lon):
                         return lat, lon
                     if c.get("id") and c.get("type"):
@@ -419,20 +435,64 @@ def _geocodificar_cartociudad_ign(consulta: str) -> tuple[str, str]:
     return "", ""
 
 
+def _geocodificar_osm(consulta: str) -> tuple[str, str]:
+    try:
+        r = requests.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1},
+            headers={"User-Agent": "CorrelativasSalzilloBot/2.1"},
+            timeout=10,
+        )
+        if r.status_code == 200 and r.json():
+            hit = r.json()[0]
+            lat, lon = str(hit.get("lat", "")), str(hit.get("lon", ""))
+            if _coord_valida_murcia(lat, lon):
+                return lat, lon
+    except Exception:
+        pass
+    return "", ""
+
+
+def resolver_equivalencia_calle_historica_web(ubicacion_txt: str, parroquia_txt: str) -> tuple[str, str]:
+    """Busca con Gemini + Google Search a qué calle o pago ACTUAL de Murcia equivale un nombre antiguo/coloquial del XVIII."""
+    if not GEMINI_KEYS or not ubicacion_txt:
+        return "", ""
+    prompt = (
+        f"Eres historiador del callejero antiguo de la ciudad de Murcia (siglo XVIII).\n"
+        f"En un protocolo notarial de época aparece esta ubicación o nombre popular antiguo: '{ubicacion_txt}' (colación/partido: '{parroquia_txt}').\n"
+        f"Busca en fuentes históricas murcianas a qué calle, plaza o pedanía ACTUAL de Murcia equivale exactamente (si es un nombre que cambió, p.ej. Calle del Contraste -> Calle Pintor Pascual; Calle Bodegones -> Arzobispo Simón López).\n"
+        f"PROHIBIDO inventar: si no estás seguro devuelve cadena vacía.\n"
+        f'SOLO JSON: {{"equivalente_actual": "...", "explicacion": "..."}}'
+    )
+    for k in GEMINI_KEYS[:2]:
+        for mod in MODELOS_GEMINI:
+            try:
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=18_000))
+                resp = client.models.generate_content(
+                    model=mod, contents=prompt,
+                    config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0),
+                )
+                d = _extraer_json(resp.text)
+                if d and d.get("equivalente_actual"):
+                    return str(d["equivalente_actual"]).strip(), str(d.get("explicacion") or "").strip()
+            except Exception:
+                pass
+    return "", ""
+
+
 def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
-    """Consulta el WFS INSPIRE oficial de Catastro para obtener el polígono GeoJSON de la parcela en (lat, lon)."""
+    """Consulta el WFS INSPIRE oficial de Catastro SOLO cuando existe dirección/finca exacta identificada."""
     if not _coord_valida_murcia(lat_s, lon_s):
         return ""
     try:
         lat, lon = float(lat_s), float(lon_s)
         d = 0.00018
-        bbox = f"{lat - d},{lon - d},{lat + d},{lon + d},EPSG:4326"
         r = requests.get(
             "https://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx",
             params={
                 "service": "WFS", "version": "2.0.0", "request": "GetFeature",
                 "TYPENAMES": "CP.CadastralParcel", "SRSNAME": "EPSG:4326",
-                "BBOX": bbox, "COUNT": "1",
+                "BBOX": f"{lat - d},{lon - d},{lat + d},{lon + d},EPSG:4326", "COUNT": "1",
             },
             timeout=10,
         )
@@ -453,59 +513,67 @@ def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
 
 
 def emparejar_con_callejero(ubicacion_txt: str, parroquia_txt: str, callejero: list[dict]) -> tuple[str, str, str, str, str]:
-    """Devuelve (match_callejero, lat, lon, precision_geo, geojson_parcela) sin falsos positivos de palabra suelta."""
+    """Devuelve (match_callejero, lat, lon, precision_geo, geojson_parcela) respetando alias coloquiales del XVIII."""
     ub_clean = _limpiar(ubicacion_txt)
     par_clean = _limpiar(parroquia_txt)
     if not ub_clean and not par_clean:
         return "", "", "", "SIN_UBICAR", ""
 
-    genericas = {"calle", "plaza", "partido", "pago", "barrio", "villa", "colacion", "parroquia", "acequia", "huerta", "murcia", "mayor", "camino", "real", "santa", "santo"}
+    genericas = {
+        "calle", "plaza", "plazuela", "partido", "pago", "barrio", "villa", "colacion",
+        "parroquia", "acequia", "huerta", "murcia", "mayor", "camino", "real", "santa", "santo", "alias",
+    }
 
-    # 1) Coincidencia precisa por núcleo de topónimo (>=2 palabras clave o coincidencia exacta del núcleo distintivo)
+    # 1) Búsqueda contra Toponimo_XVIII, Equivalente_Actual y Alias coloquiales en Notas
     mejor_item, mejor_score = None, 0
     for item in callejero:
-        top_c = _limpiar(item["toponimo"])
-        nucleo_tokens = [w for w in re.findall(r"[a-z]{4,}", top_c) if w not in genericas]
-        if not nucleo_tokens or not ub_clean:
-            continue
-        hits = sum(1 for w in nucleo_tokens if re.search(rf"\b{re.escape(w)}\b", ub_clean))
-        if hits == len(nucleo_tokens) or (hits >= 2):
-            if hits > mejor_score:
-                mejor_score = hits
-                mejor_item = item
+        campo_busq = _limpiar(f"{item['toponimo']} {item.get('actual', '')} {item.get('notas', '')}")
+        # Extraer bloques por topónimo y equivalente para exigir coincidencia de núcleo real
+        candidatos_texto = [item["toponimo"], item.get("actual", "")]
+        if "alias:" in _limpiar(item.get("notas", "")):
+            candidatos_texto.extend(re.split(r"[,;]", item.get("notas", "").split(":")[-1]))
+
+        for cand in candidatos_texto:
+            tokens = [w for w in re.findall(r"[a-z]{4,}", _limpiar(cand)) if w not in genericas]
+            if not tokens or not ub_clean:
+                continue
+            hits = sum(1 for w in tokens if re.search(rf"\b{re.escape(w)}\b", ub_clean))
+            if hits == len(tokens) or hits >= 2:
+                if hits > mejor_score:
+                    mejor_score = hits
+                    mejor_item = item
+
+    tiene_portal = bool(re.search(r"\b(?:n[ºo°.]?|num(?:ero)?)\s*\d{1,3}\b", ub_clean))
 
     if mejor_item:
         prec = "CALLEJERO_VERIFICADO" if mejor_item.get("tipo") in ("CALLE", "PLAZA", "PARTIDO_HUERTA") else "APROXIMADA"
-        geojson = obtener_parcela_catastro_wfs(mejor_item["lat"], mejor_item["lon"]) if prec == "CALLEJERO_VERIFICADO" else ""
-        return mejor_item["toponimo"], mejor_item["lat"], mejor_item["lon"], prec, geojson
+        geojson = ""
+        if tiene_portal:
+            lat_p, lon_p = _geocodificar_cartociudad_ign(f"{mejor_item.get('actual') or mejor_item['toponimo']} {re.search(r'\\d{1,3}', ub_clean).group()}")
+            if lat_p and lon_p:
+                geojson = obtener_parcela_catastro_wfs(lat_p, lon_p)
+                return mejor_item["toponimo"], lat_p, lon_p, "EXACTA", geojson
+        return mejor_item["toponimo"], mejor_item["lat"], mejor_item["lon"], prec, ""
 
-    # 2) Geocodificación exacta en CartoCiudad IGN / OSM y alta automática en Callejero
+    # 2) Si es un nombre histórico/coloquial nuevo, resolver equivalencia actual con Google Search + IGN + OSM
     if ubicacion_txt and len(ubicacion_txt) >= 5 and "[ilegible]" not in ub_clean:
-        lat_cc, lon_cc = _geocodificar_cartociudad_ign(ubicacion_txt)
-        if lat_cc and lon_cc:
+        eq_actual, expl = resolver_equivalencia_calle_historica_web(ubicacion_txt, parroquia_txt)
+        q_geo = eq_actual or ubicacion_txt
+        lat_g, lon_g = _geocodificar_cartociudad_ign(q_geo)
+        fuente_geo = "Protocolo + Equivalencia Web + IGN" if eq_actual else "Protocolo + IGN CartoCiudad"
+        if not (lat_g and lon_g):
+            lat_g, lon_g = _geocodificar_osm(q_geo)
+            fuente_geo = "Protocolo + Equivalencia Web + OSM" if eq_actual else "Protocolo + OSM"
+        if lat_g and lon_g:
             sheets_svc.spreadsheets().values().append(
                 spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="USER_ENTERED",
-                body={"values": [[ubicacion_txt, "CALLE", parroquia_txt, ubicacion_txt, lat_cc, lon_cc, "Protocolo + IGN CartoCiudad", "Verificado Murcia capital"]]},
+                body={"values": [[ubicacion_txt, "CALLE", parroquia_txt, eq_actual or ubicacion_txt, lat_g, lon_g, fuente_geo, expl[:180] or "Verificado Murcia"]]},
             ).execute()
-            callejero.append({"toponimo": ubicacion_txt, "tipo": "CALLE", "parroquia": parroquia_txt, "lat": lat_cc, "lon": lon_cc})
-            return ubicacion_txt, lat_cc, lon_cc, "EXACTA", obtener_parcela_catastro_wfs(lat_cc, lon_cc)
+            callejero.append({"toponimo": ubicacion_txt, "tipo": "CALLE", "parroquia": parroquia_txt, "actual": eq_actual or ubicacion_txt, "lat": lat_g, "lon": lon_g, "notas": expl})
+            geojson = obtener_parcela_catastro_wfs(lat_g, lon_g) if tiene_portal else ""
+            return ubicacion_txt, lat_g, lon_g, ("EXACTA" if tiene_portal else "CALLEJERO_VERIFICADO"), geojson
 
-        try:
-            r = requests.get("https://nominatim.openstreetmap.org/search", params={"q": f"{ubicacion_txt}, Murcia, España", "format": "json", "limit": 1}, headers={"User-Agent": "CorrelativasSalzilloBot/2.0"}, timeout=10)
-            if r.status_code == 200 and r.json():
-                hit = r.json()[0]
-                lat, lon = str(hit.get("lat", "")), str(hit.get("lon", ""))
-                if _coord_valida_murcia(lat, lon):
-                    sheets_svc.spreadsheets().values().append(
-                        spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="USER_ENTERED",
-                        body={"values": [[ubicacion_txt, "DETECTADO_PROTOCOLO", parroquia_txt, ubicacion_txt, lat, lon, "Protocolo + OSM", "Verificado Murcia"]]},
-                    ).execute()
-                    callejero.append({"toponimo": ubicacion_txt, "tipo": "DETECTADO_PROTOCOLO", "parroquia": parroquia_txt, "lat": lat, "lon": lon})
-                    return ubicacion_txt, lat, lon, "EXACTA", obtener_parcela_catastro_wfs(lat, lon)
-        except Exception:
-            pass
-
-    # 3) Fallback controlado solo por parroquia/partido explícito
+    # 3) Fallback controlado solo por parroquia/partido explícito (marcado siempre como APROXIMADA)
     busq = f"{ub_clean} {par_clean}"
     for item in callejero:
         pal_par = [w for w in re.findall(r"[a-z]{4,}", _limpiar(item["parroquia"])) if w not in genericas]
@@ -565,11 +633,9 @@ def _extraer_recursos_visor_carm(html_text: str, base_url: str) -> tuple[list[st
     soup = BeautifulSoup(html_text, "html.parser")
     pdfs, imgs = [], []
 
-    # Detectar número esperado de imágenes anunciado por CARM ("Recuperados 16 imágenes/documentos digitalizados")
     m_rec = re.search(r"Recuperados\s+(\d+)\s+im[aá]genes", html_text, re.I)
     total_esperado = int(m_rec.group(1)) if m_rec else 0
 
-    # Eliminar cabecera/menú/pie para jamás atrapar el PDF de Ayuda
     for nav in soup.find_all(["header", "nav", "footer"]):
         nav.decompose()
 
@@ -580,8 +646,7 @@ def _extraer_recursos_visor_carm(html_text: str, base_url: str) -> tuple[list[st
         full = urljoin(base_url, u)
         if "fichero=" in full:
             try:
-                qs = parse_qs(urlparse(full).query)
-                for fv in qs.get("fichero", []):
+                for fv in parse_qs(urlparse(full).query).get("fichero", []):
                     _add_url(fv)
             except Exception:
                 pass
@@ -630,7 +695,6 @@ def _es_pdf_basura(pdf_bytes: bytes) -> bool:
 
 
 def _unir_imagenes_a_pdf_sin_perdida(imgs_bytes: list[bytes], calidad_fallback: int = 84) -> bytes:
-    """Usa img2pdf (lossless para JPG) y solo recomprime con PyMuPDF si supera 28 MB."""
     if not imgs_bytes:
         return b""
     try:
@@ -700,7 +764,6 @@ def _sondear_folios_correlativos_carm(s, url_base: str, imgs_encontradas: list[s
         return
     pref, num_s, ext = m.groups()
     ancho, num_ini = len(num_s), int(num_s)
-
     for delta in range(1, max_pags):
         cand = f"{pref}{str(num_ini + delta).zfill(ancho)}{ext}"
         if cand in imgs_encontradas:
@@ -800,7 +863,6 @@ def descargar_documento_completo_carm(s, doc: dict) -> tuple[bytes | None, str, 
     if img_portada and _es_url_imagen_doc_carm(img_portada) and img_portada.split("?")[0] not in img_urls:
         img_urls.insert(0, img_portada.split("?")[0])
 
-    # PRIORIDAD 1 en protocolos: imágenes documentales de archivoconsulta.carm.es
     paginas_bytes, vistas_hashes = [], set()
     if img_urls:
         primer_b = _url_valida_recurso(s, img_urls[0])
@@ -825,7 +887,6 @@ def descargar_documento_completo_carm(s, doc: dict) -> tuple[bytes | None, str, 
             return paginas_bytes[0], "jpg", "image/jpeg", paginas_bytes, doc_url, img_portada
         return _unir_imagenes_a_pdf_sin_perdida(paginas_bytes), "pdf", "application/pdf", paginas_bytes, doc_url, img_portada
 
-    # PRIORIDAD 2: PDF directo válido (nunca Ayuda)
     for u_pdf in pdf_urls:
         pb = _url_valida_recurso(s, u_pdf)
         if pb and not _es_pdf_basura(pb):
@@ -853,7 +914,6 @@ def _parsear_filas_carm(html_text: str, grafia: str, solo_digitalizados: bool = 
         m_sig = re.search(r"\b(NOT,\d+[^\s|;]*|HACIENDA,\d+[^\s|;]*|CAJ,\d+[^\s|;]*|LEG,\d+[^\s|;]*|PLANERO,[^\s|;]+|[A-Z]{2,8},\d+[^\s|;]*)", txt)
         sig = m_sig.group(1) if m_sig else re.sub(r"\W+", "_", txt[:36])
         det_url = _extraer_enlace_detalle_tr(tr)
-        # Clave única sin colisiones aunque compartan NOT,XXXX y año
         m_id = re.search(r"[?&]id=(\d+)", det_url)
         sufijo_unico = m_id.group(1) if m_id else hashlib.md5(txt.encode("utf-8")).hexdigest()[:8]
         out.append({
@@ -928,14 +988,14 @@ def ampliar_indice_exhaustivo(s, inicio: float):
         print(f"   ✓ Añadidos {len(nuevos)} documentos reales digitalizados (1698–1835) al índice.")
 
 
-# --- 6. FASE 0: MAPA CALLEJERO REAL XVIII + PLANOS + CATASTRO ENSENADA ---
+# --- 6. FASE 0: MAPA CALLEJERO REAL XVIII + PLANOS CARM + ENSENADA ---
 def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
     ya_planos = {
         str(r[0]).strip()
         for r in sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PLANOS}'!A2:A").execute().get("values", [])
         if r and r[0]
     }
-    if len(ya_planos) >= 3:
+    if len(ya_planos) >= 4:
         return
 
     print("-> [FASE 0 CARTOGRÁFICA] Buscando planos de Murcia y Catastro de Ensenada (1756)...")
@@ -943,6 +1003,7 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
         'ref_id: PLANERO* AND "Murcia"',
         '"Plano general de Murcia" OR "García Faria" OR "Pedro Cerdán"',
         '"Catastro de Ensenada" AND "Murcia" AND "Salzillo"',
+        'ref_id: HACIENDA,3845*',
     ]
     for q in consultas_planos:
         if len(ya_planos) >= 5:
@@ -958,7 +1019,7 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
                 if not celdas:
                     continue
                 txt = " | ".join(celdas)[:450]
-                if "murcia" not in _limpiar(txt):
+                if "murcia" not in _limpiar(txt) and "hacienda,3845" not in _limpiar(txt):
                     continue
                 m_sig = re.search(r"\b(PLANERO,[^\s|;]+|HACIENDA,\d+[^\s|;]*|[A-Z]{2,8},\d+[^\s|;]*)", txt)
                 sig = m_sig.group(1) if m_sig else txt[:32]
@@ -972,7 +1033,7 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
                 drive_u = subir_a_drive(cont, f"PLANO_MURCIA_{re.sub(r'[^A-Za-z0-9_-]', '_', sig)}.{ext}", mime)
                 toponimos_nuevos = []
                 if imgs_pl:
-                    p_plano = "Extrae SOLO nombres literales de calles, plazas, parroquias o partidos de Murcia visibles en este plano/documento. Devuelve JSON: {\"toponimos\": [\"...\"]}"
+                    p_plano = "Extrae SOLO nombres literales de calles, plazas, colaciones/parroquias o pagos de huerta de Murcia visibles en este documento/plano. Devuelve JSON: {\"toponimos\": [\"...\"]}"
                     res_p = _llamar_ia_json(p_plano, imgs_pl[:2])
                     if res_p and isinstance(res_p.get("toponimos"), list):
                         toponimos_nuevos = [str(t).strip() for t in res_p["toponimos"] if str(t).strip()][:18]
@@ -980,9 +1041,11 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
                         for top in toponimos_nuevos:
                             if _limpiar(top) not in existentes_c and len(top) >= 5:
                                 lat, lon = _geocodificar_cartociudad_ign(top)
+                                if not (lat and lon):
+                                    lat, lon = _geocodificar_osm(top)
                                 if lat and lon:
-                                    sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="USER_ENTERED", body={"values": [[top, "CALLE", "Murcia", top, lat, lon, f"Plano CARM {sig}", "Extraído de cartografía histórica"]]}).execute()
-                                    callejero.append({"toponimo": top, "tipo": "CALLE", "parroquia": "Murcia", "lat": lat, "lon": lon})
+                                    sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="USER_ENTERED", body={"values": [[top, "CALLE", "Murcia", top, lat, lon, f"Plano/Catastro CARM {sig}", "Extraído de cartografía histórica"]]}).execute()
+                                    callejero.append({"toponimo": top, "tipo": "CALLE", "parroquia": "Murcia", "actual": top, "lat": lat, "lon": lon, "notas": ""})
                                     existentes_c.add(_limpiar(top))
                 m_y = re.search(r"\b(17\d{2}|18\d{2}|19\d{2})\b", txt)
                 sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_PLANOS}'!A:G", valueInputOption="USER_ENTERED", body={"values": [[sig, txt[:220], m_y.group(1) if m_y else "s. XVIII-XIX", url_res or doc_pl["url_fuente"], drive_u, ", ".join(toponimos_nuevos) or "Plano archivado", datetime.now().strftime("%Y-%m-%d %H:%M")]]}).execute()
@@ -992,7 +1055,7 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
             pass
 
 
-# --- 7. PALEOGRAFÍA (DOBLE FOLIO REAL + CLAHE + KRAKEN TICHA/MCCATMUS + IA) ---
+# --- 7. PALEOGRAFÍA (DOBLE FOLIO + CLAHE + REALCE TINTA FERROGÁLICA + KRAKEN + IA) ---
 def _encontrar_modelo_kraken() -> str:
     if not os.path.isdir(MODELS_HTR_DIR):
         return ""
@@ -1004,7 +1067,6 @@ def _encontrar_modelo_kraken() -> str:
 
 
 def dividir_si_doble_folio(img_bytes: bytes) -> list[tuple[str, bytes]]:
-    """Solo parte la imagen si es apaisada Y tiene un pliegue/lomo central real (evita cortar recibos o planos)."""
     try:
         img = cv2.imdecode(np.frombuffer(img_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
         if img is None:
@@ -1018,7 +1080,6 @@ def dividir_si_doble_folio(img_bytes: bytes) -> list[tuple[str, bytes]]:
             x_min_local = int(np.argmin(franja))
             x_lomo = c_ini + x_min_local
             brillo_lados = float(np.median(col_means[int(w * 0.2):int(w * 0.35)]) + np.median(col_means[int(w * 0.65):int(w * 0.8)])) / 2.0
-            # Si hay lomo más oscuro en el centro, o relación >= 1.38 de libro abierto
             if float(franja[x_min_local]) < (brillo_lados * 0.86) or w > int(h * 1.38):
                 c_izq = min(w, x_lomo + int(w * 0.025))
                 c_der = max(0, x_lomo - int(w * 0.025))
@@ -1032,6 +1093,7 @@ def dividir_si_doble_folio(img_bytes: bytes) -> list[tuple[str, bytes]]:
 
 
 def mejorar_imagen_paleografica(img_bytes: bytes) -> bytes:
+    """Normalización morfológica + CLAHE para anular transparencia del reverso en papel verjurado del XVIII."""
     try:
         img = cv2.imdecode(np.frombuffer(img_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
         if img is None:
@@ -1041,6 +1103,23 @@ def mejorar_imagen_paleografica(img_bytes: bytes) -> bytes:
         norm = cv2.divide(gray, fondo, scale=255)
         mejorada = cv2.createCLAHE(clipLimit=2.3, tileGridSize=(8, 8)).apply(norm)
         ok, enc = cv2.imencode(".jpg", mejorada, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        return enc.tobytes() if ok else img_bytes
+    except Exception:
+        return img_bytes
+
+
+def realzar_tinta_ferrogalica(img_bytes: bytes) -> bytes:
+    """Respaldo para tinta ferrogálica muy desvaída: umbral adaptativo suave + sharpening sobre canal gris."""
+    try:
+        img = cv2.imdecode(np.frombuffer(img_bytes, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            return img_bytes
+        fondo = cv2.GaussianBlur(img, (51, 51), 0)
+        norm = cv2.divide(img, np.maximum(fondo, 1), scale=255)
+        # Combinar contraste suave con máscara adaptativa para resaltar trazos tenues sin romper letras
+        adapt = cv2.adaptiveThreshold(norm, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 14)
+        mezcla = cv2.addWeighted(norm, 0.55, adapt, 0.45, 0)
+        ok, enc = cv2.imencode(".jpg", mezcla, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
         return enc.tobytes() if ok else img_bytes
     except Exception:
         return img_bytes
@@ -1142,7 +1221,6 @@ def _llamar_ia_json(prompt: str, partes_binarias: list, preferir_groq: bool = Fa
 
 
 def filtro_previo_pagina1(doc: dict, primera_img: bytes) -> tuple[bool, str]:
-    """Descarta fichas modernas (ej. 1941), PDFs de ayuda o documentos ajenos ANTES de transcribir todo o subir a Drive."""
     p = f"""Inspecciona únicamente esta primera imagen del registro CARM ({doc['signatura']}, año catálogo {doc['anio']}).
 Responde "aceptar": false si ocurre CUALQUIERA de estas cosas:
 1) Es un impreso moderno de los siglos XIX-XXI (ej. ficha mecanografiada de 1940, juzgado, tribunal, sentencia, boletín oficial, manual de ayuda de buscador).
@@ -1160,18 +1238,20 @@ def descifrar_todas_las_paginas(doc: dict, imgs_raw: list[bytes]) -> tuple[str, 
     transcripciones_paginas, imgs_muestra = [], []
     for idx, img_pagina in enumerate(imgs_raw, start=1):
         for etq_sub, img_orig in dividir_si_doble_folio(img_pagina):
-            img_limpia = mejorar_imagen_paleografica(img_orig)
+            img_clahe = mejorar_imagen_paleografica(img_orig)
+            img_tinta = realzar_tinta_ferrogalica(img_orig)
             if len(imgs_muestra) < 4:
-                imgs_muestra.extend([img_orig, img_limpia])
-            htr = ejecutar_kraken_htr(img_limpia)
+                imgs_muestra.extend([img_orig, img_clahe])
+            htr = ejecutar_kraken_htr(img_clahe) or ejecutar_kraken_htr(img_orig)
             prompt_folio = f"""Eres paleógrafo experto en escritura notarial castellana del siglo XVIII (Murcia).
 Descifra íntegramente este FOLIO {idx}/{len(imgs_raw)} ({etq_sub}) — Signatura: {doc['signatura']}, Año: {doc['anio']}.
+Se adjuntan 3 vistas del mismo folio: (1) original, (2) contraste CLAHE sin transparencia y (3) realce de tinta ferrogálica.
 {GLOSARIO_NOTARIAL_XVIII}
-{f'Lectura automática de líneas (Kraken HTR):{chr(10)}{htr}' if htr else ''}
+{f'Lectura automática de líneas (Kraken HTR, úsala como apoyo de estructura y corrige errores):{chr(10)}{htr}' if htr else ''}
 
-INSTRUCCIONES: Lee línea por línea (encabezado, cuerpo, linderos, precios en reales/maravedíes, notas marginales y firmas). PROHIBIDO inventar datos; si algo es dudoso escribe [ilegible].
+INSTRUCCIONES: Lee línea por línea (encabezado, cuerpo, nombres, calles/pagos, linderos, precios en reales/maravedíes, notas marginales y firmas). PROHIBIDO inventar datos; si algo es ilegible escribe [ilegible].
 Devuelve primero la TRANSCRIPCIÓN PALEOGÁFICA FIEL y al final un breve RESUMEN DE DATOS CLAVE DEL FOLIO."""
-            lectura = _llamar_ia_texto_o_vision(prompt_folio, [img_orig, img_limpia], json_mode=False) or (f"[Solo HTR Kraken]:\n{htr}" if htr else "[Sin lectura]")
+            lectura = _llamar_ia_texto_o_vision(prompt_folio, [img_orig, img_clahe, img_tinta], json_mode=False) or (f"[Solo HTR Kraken]:\n{htr}" if htr else "[Sin lectura]")
             transcripciones_paginas.append(f"================ FOLIO {idx}/{len(imgs_raw)} ({etq_sub}) ================\n{lectura}")
             print(f"   -> Folio {idx}/{len(imgs_raw)} ({etq_sub}) descifrado ({len(lectura)} chars | Kraken: {'sí' if htr else 'no'}).")
     return "\n\n".join(transcripciones_paginas), imgs_muestra
@@ -1180,12 +1260,12 @@ Devuelve primero la TRANSCRIPCIÓN PALEOGÁFICA FIEL y al final un breve RESUMEN
 def _recortar_transcripcion_conservando_extremos(texto: str, max_chars: int = 34000) -> str:
     if len(texto) <= max_chars:
         return texto
-    # Conserva principio (otorgantes), final (cuantías, fechas, firmas) y parte central
     mitad = max_chars // 2 - 200
     return texto[:mitad] + "\n\n[... FOLIOS INTERMEDIOS RESUMIDOS ...]\n\n" + texto[-mitad:]
 
 
 def buscar_corroboracion_academica(s, anio: int) -> str:
+    """Respaldo documental en repositorios abiertos de Murcia (DIGITUM, Revistas UM, Hispana, Archivo Municipal)."""
     hallazgos = []
     try:
         r = s.get("https://digitum.um.es/digitum_server/api/discover/search/objects", params={"query": f"Salzillo {anio}", "size": "3"}, headers={"Accept": "application/json"}, timeout=10)
@@ -1196,16 +1276,24 @@ def buscar_corroboracion_academica(s, anio: int) -> str:
                     hallazgos.append(f"DIGITUM: {nom}")
     except Exception:
         pass
+    for rev in ("imafronte", "rmu"):
+        try:
+            r2 = s.get(f"https://revistas.um.es/{rev}/search/search", params={"query": f"Salzillo {anio}"}, timeout=8)
+            if r2.status_code == 200:
+                for a in BeautifulSoup(r2.text, "html.parser").find_all("a", href=re.compile(r"/article/view/\d+", re.I))[:2]:
+                    t = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
+                    if t:
+                        hallazgos.append(f"UM/{rev}: {t}")
+        except Exception:
+            pass
     try:
-        r2 = s.get("https://revistas.um.es/imafronte/search/search", params={"query": f"Salzillo {anio}"}, timeout=8)
-        if r2.status_code == 200:
-            for a in BeautifulSoup(r2.text, "html.parser").find_all("a", href=re.compile(r"/article/view/\d+", re.I))[:2]:
-                t = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
-                if t:
-                    hallazgos.append(f"Imafronte UM: {t}")
+        r3 = s.get("https://hispana.mcu.es/es/sru/sru.do", params={"version": "1.1", "operation": "searchRetrieve", "query": f'"Salzillo" AND "Murcia" AND "{anio}"', "maximumRecords": 3}, timeout=10)
+        if r3.status_code == 200:
+            for tit in re.findall(r"<dc:title>([^<]+)</dc:title>", r3.text)[:2]:
+                hallazgos.append(f"Hispana: {tit}")
     except Exception:
         pass
-    return "\n".join(hallazgos)[:600]
+    return "\n".join(hallazgos)[:750]
 
 
 def analizar_y_verificar_documento(doc: dict, transcripcion_completa: str, imgs_muestra: list[bytes], total_paginas: int, corr_academica: str) -> dict | None:
@@ -1254,7 +1342,7 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
     rows_d = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:N").execute().get("values", [])
     rows_i = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H").execute().get("values", [])
 
-    claves_purgar, urls_purgar, borrados_drive = set(), set(), 0
+    claves_purgar, borrados_drive = set(), 0
 
     for r in rows_d:
         if not r or not r[0]:
@@ -1265,8 +1353,7 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
         trans = str(r[8] if len(r) > 8 else "")
         url_drive = str(r[11] if len(r) > 11 else "").strip()
 
-        es_basura = False
-        motivo = ""
+        es_basura, motivo = False, ""
         if _es_texto_basura_catalogo(f"{tit} {trans[:900]}") or anio < ANIO_MIN_SALZILLO or anio > ANIO_MAX_SALZILLO:
             es_basura, motivo = True, "fuera de época o serie moderna"
         elif any(sig in _limpiar(trans) for sig in FIRMAS_PDF_AYUDA):
@@ -1279,13 +1366,10 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
         if es_basura:
             print(f"   🗑️ Purgando {clave} ({motivo})...")
             claves_purgar.add(clave)
-            if url_drive:
-                urls_purgar.add(url_drive)
-                if eliminar_archivo_drive(url_drive):
-                    borrados_drive += 1
+            if url_drive and eliminar_archivo_drive(url_drive):
+                borrados_drive += 1
             eliminar_registros_previos_doc(sheet_ids, clave, r[3] if len(r) > 3 else "", anio, url_drive)
 
-    # Limpiar también TAB_INDICE: borrar falsos positivos modernos y resetear a PENDIENTE los válidos que tenían basura
     idx_borrar_ind, updates_ind = [], []
     for i, r in enumerate(rows_i):
         if not r or not r[0]:
@@ -1295,7 +1379,7 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
         est = str(r[7] if len(r) > 7 else "").upper()
         if _es_texto_basura_catalogo(tit) or est == "DESCARTADO_AJENO":
             idx_borrar_ind.append(i + 1)
-        elif clave in claves_purgar or est in ("SOLO_CATALOGO_SIN_IMAGEN", "ERROR_IA_REINTENTAR"):
+        elif clave in claves_purgar or est in ("SOLO_CATALOGO_SIN_IMAGEN", "SIN_IMAGEN_CARM", "ERROR_IA_REINTENTAR"):
             updates_ind.append({"range": f"'{TAB_INDICE}'!H{i + 2}", "values": [["PENDIENTE"]]})
 
     if idx_borrar_ind:
@@ -1303,7 +1387,6 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
     if updates_ind:
         sheets_svc.spreadsheets().values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "USER_ENTERED", "data": updates_ind}).execute()
 
-    # Resetear cursores de búsqueda para que vuelva a indexar con el buscador corregido
     for ck in ("INDICE_SALZILLO_V5", "INDICE_CON_IMAGENES", "INDICE_GRAFIAS", "BARRIDO_ANUAL"):
         fc, _, _, _ = leer_cursor_kv(ck)
         if fc:
@@ -1345,7 +1428,7 @@ def _leer_docs_completitud_map() -> dict:
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v5.0 (CARM + MAPA XVIII + HTR)")
+    print("  BOT INVESTIGADOR SALZILLO v5.1 (CARM + CALLEJERO XVIII + HTR)")
     print(f"  Modo: {MODO_EJECUCION} | Modelo HTR: {_encontrar_modelo_kraken() or 'Solo Vision'}")
     print("==========================================================")
 
@@ -1363,7 +1446,6 @@ def main():
         construir_callejero_y_planos_fase0(s, callejero)
         return
 
-    # Fase 0 imprescindible antes de situar propiedades
     construir_callejero_y_planos_fase0(s, callejero)
     if MODO_EJECUCION not in ("solo_reprocesar_incompletos", "reanalizar_drive"):
         ampliar_indice_exhaustivo(s, inicio)
@@ -1433,7 +1515,6 @@ def main():
             sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["SIN_IMAGEN_CARM"]]}).execute()
             continue
 
-        # PRE-FILTRO EN MEMORIA (antes de transcribir todo ni subir a Drive)
         ok_p1, motivo_p1 = filtro_previo_pagina1(doc, imgs_raw[0])
         if not ok_p1:
             print(f"   ✗ Descartado en filtro previo ({motivo_p1}); NO se sube a Drive.")
@@ -1458,7 +1539,6 @@ def main():
             eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
             continue
 
-        # SOLO AHORA (100% verificado) subimos PDF unificado + transcripción a Drive
         sig_limpia = re.sub(r'[^A-Za-z0-9_-]', '_', doc['signatura'])
         if contenido and not drive_url:
             nom_f = f"SALZILLO_{doc['anio']}_{sig_limpia}.{ext}"
@@ -1467,7 +1547,7 @@ def main():
                 drive_url = subir_a_drive(_unir_imagenes_a_pdf_sin_perdida(imgs_raw, calidad_fallback=72), nom_f, "application/pdf")
             print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url}")
 
-        txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v5.txt", "text/plain") if transcripcion_completa else ""
+        txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v51.txt", "text/plain") if transcripcion_completa else ""
 
         sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["GUARDADO"]]}).execute()
         eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
@@ -1504,7 +1584,7 @@ def main():
         guardados += 1
         print(f"   ✓ [GUARDADO #{guardados}] {doc['anio']} | {doc['signatura']} | {len(imgs_raw)} pág(s) | {analisis.get('categoria')}")
 
-    print(f"\n[FIN TURNO SALZILLO v5.0] Guardados verificados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v5.1] Guardados verificados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
