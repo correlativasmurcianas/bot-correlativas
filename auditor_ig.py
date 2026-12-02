@@ -311,8 +311,16 @@ def _auditar_seo_caption(caption: str) -> dict:
     }
 
 
+def _normalizar_fecha_dmy(fecha_txt: str) -> str:
+    partes = str(fecha_txt or "").strip().split("/")
+    if len(partes) == 3 and all(p.isdigit() for p in partes):
+        return f"{int(partes[0])}/{int(partes[1])}/{int(partes[2])}"
+    return str(fecha_txt or "").strip()
+
+
 def leer_agenda_y_stories_recientes(ahora_es: datetime) -> dict:
     hoy_str = ahora_es.strftime("%d/%m/%Y")
+    hoy_norm = f"{ahora_es.day}/{ahora_es.month}/{ahora_es.year}"
     posts_hoy, prox_muro, ult_stories = [], [], []
     try:
         rows_p = sheets_svc.spreadsheets().values().get(
@@ -325,7 +333,7 @@ def leer_agenda_y_stories_recientes(ahora_es: datetime) -> dict:
             if est not in ("PROGRAMADO", "REINTENTO_1", "REINTENTO_2", "PUBLICADO", "PUBLICADO_DIRECTO"):
                 continue
             fec, cof = str(r[2]).strip(), str(r[1]).strip()
-            if fec == hoy_str:
+            if _normalizar_fecha_dmy(fec) == hoy_norm or fec == hoy_str:
                 posts_hoy.append(f"{cof} ({r[3]} - {est})")
             elif est == "PROGRAMADO":
                 prox_muro.append(f"{fec} {cof}")
