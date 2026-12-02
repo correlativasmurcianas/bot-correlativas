@@ -33,15 +33,43 @@ except Exception:
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
+
+def _limpiar_cf_token(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"Bearer\s+([A-Za-z0-9_.\-=]+)", s)
+    if m:
+        tok = m.group(1).strip()
+        return "" if ("{" in tok or "}" in tok) else tok
+    return "" if ("\n" in s or "curl " in s or "{" in s) else s
+
+
+def _limpiar_cf_account(raw: str) -> str:
+    s = (raw or "").strip()
+    m = re.search(r"/accounts/([a-f0-9]{32})", s)
+    if m:
+        return m.group(1)
+    m2 = re.search(r"\b([a-f0-9]{32})\b", s)
+    return m2.group(1) if m2 else ("" if ("\n" in s or " " in s) else s)
+
+
 # --- 1. CONFIGURACIÓN ---
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
+MODO_EJECUCION = os.environ.get("MODO_EJECUCION", "reprocesar_y_nuevos").strip() or "reprocesar_y_nuevos"
+
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-MODO_EJECUCION = os.environ.get("MODO_EJECUCION", "reprocesar_y_nuevos").strip() or "reprocesar_y_nuevos"
+CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", "")) or "efd1615872b59df3c81add2512c09392"
+CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
+MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "").strip()
+NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
+SAMBANOVA_API_KEY = os.environ.get("SAMBANOVA_API_KEY", "").strip()
+COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
 
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
@@ -66,14 +94,11 @@ MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_HTR_DIR = os.path.join(BASE_DIR, "models_htr")
 
-MARCA_V5 = "[v5.4|"
+MARCA_V5 = "[v5.5|"
 MARCA_V4_TXT = "[Transcripción completa (.txt):"
 
-# Cuota por (clave_idx, modelo) para no bloquear un modelo libre cuando otro da 429
 _GEMINI_AGOTADOS = set()
-_GROQ_VISION_AGOTADO = False
-_GROQ_TEXTO_AGOTADO = False
-_OR_AGOTADO = False
+_PROVS_AGOTADOS = set()
 
 CONSULTAS_SALZILLO_CARM = [
     ("salzillo OR zarzillo OR sarcillo OR salcillo OR saltillo OR salsillo", "Variantes Salzillo"),
@@ -461,7 +486,7 @@ def _geocodificar_osm(consulta: str) -> tuple[str, str]:
         r = requests.get(
             "https://nominatim.openstreetmap.org/search",
             params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1},
-            headers={"User-Agent": "CorrelativasSalzilloBot/2.4"},
+            headers={"User-Agent": "CorrelativasSalzilloBot/2.5"},
             timeout=10,
         )
         if r.status_code == 200 and r.json():
@@ -1091,7 +1116,7 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
             print(f"   [Fase 0 ERROR] {e}")
 
 
-# --- 7. PALEOGRAFÍA EN LOTES DE 4 PÁGINAS (AHORRO 75% CUOTAS + DOBLE FOLIO + HTR) ---
+# --- 7. PALEOGRAFÍA EN LOTES DE 4 PÁGINAS + CASCADA 8 IAs GRATUITAS ---
 def _preparar_img_vlm(img_bytes: bytes, max_lado: int = 1500, calidad: int = 82) -> bytes:
     try:
         im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
@@ -1105,7 +1130,6 @@ def _preparar_img_vlm(img_bytes: bytes, max_lado: int = 1500, calidad: int = 82)
 
 
 def _pagina_parece_en_blanco(img_bytes: bytes) -> bool:
-    """Detecta guardas totalmente lisas o folios en blanco sin texto para no gastar tokens."""
     try:
         gray = cv2.imdecode(np.frombuffer(img_bytes, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
         if gray is None:
@@ -1113,8 +1137,7 @@ def _pagina_parece_en_blanco(img_bytes: bytes) -> bool:
         h, w = gray.shape
         centro = gray[int(h * 0.12):int(h * 0.88), int(w * 0.12):int(w * 0.88)]
         edges = cv2.Canny(cv2.GaussianBlur(centro, (5, 5), 0), 50, 140)
-        densidad = float(np.count_nonzero(edges)) / max(1, edges.size)
-        return densidad < 0.0025
+        return (float(np.count_nonzero(edges)) / max(1, edges.size)) < 0.0025
     except Exception:
         return False
 
@@ -1202,49 +1225,52 @@ def ejecutar_kraken_htr(img_mejorada_bytes: bytes) -> str:
     return ""
 
 
-def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mode: bool = False, preferir_groq: bool = False) -> str:
-    global _GROQ_VISION_AGOTADO, _GROQ_TEXTO_AGOTADO, _OR_AGOTADO
-    imgs_comp = [_preparar_img_vlm(b) for b in (partes_binarias or [])[:4]]
-
-    def _post_groq() -> str:
-        global _GROQ_VISION_AGOTADO, _GROQ_TEXTO_AGOTADO
-        if not GROQ_API_KEY:
-            return ""
-        es_vis = bool(imgs_comp)
-        if (es_vis and _GROQ_VISION_AGOTADO) or (not es_vis and _GROQ_TEXTO_AGOTADO):
-            return ""
+def _llamar_openai_compat(prov: str, url: str, token: str, modelos: list[str], prompt: str, imgs_comp: list[bytes], json_mode: bool = False, extra_params: dict = None) -> str:
+    if not token or prov in _PROVS_AGOTADOS:
+        return ""
+    for mod in modelos:
         try:
             content = [{"type": "text", "text": prompt}]
-            payload = {"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 3000}
-            if es_vis:
+            if imgs_comp:
                 for b in imgs_comp[:3]:
                     content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}})
-                payload["model"] = "qwen/qwen3.8-27b"
-                payload["reasoning_effort"] = "none"
-            if json_mode:
+            payload = {"model": mod, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 3000}
+            if extra_params:
+                payload.update(extra_params)
+            if json_mode and prov in ("Groq", "SambaNova", "Mistral"):
                 payload["response_format"] = {"type": "json_object"}
-            r = cffi_requests.post("https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}, json=payload, timeout=38)
+            r = cffi_requests.post(
+                url,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json=payload,
+                timeout=42,
+            )
             if r.status_code == 200:
                 txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
                 if txt:
                     return txt
             else:
-                print(f"   [Groq HTTP {r.status_code}] {r.text[:150]}")
-                if r.status_code in (401, 403, 429):
-                    if es_vis:
-                        _GROQ_VISION_AGOTADO = True
-                    else:
-                        _GROQ_TEXTO_AGOTADO = True
+                print(f"   [{prov} {mod} HTTP {r.status_code}] {r.text[:140]}")
+                if r.status_code in (401, 402, 403, 429):
+                    _PROVS_AGOTADOS.add(prov)
+                    break
         except Exception as e:
-            print(f"   [Groq ERROR] {type(e).__name__}: {str(e)[:140]}")
-        return ""
+            print(f"   [{prov} {mod} ERROR] {type(e).__name__}: {str(e)[:120]}")
+    return ""
 
-    if preferir_groq:
-        out = _post_groq()
+
+def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mode: bool = False, preferir_groq: bool = False) -> str:
+    imgs_comp = [_preparar_img_vlm(b) for b in (partes_binarias or [])[:4]]
+    es_vis = bool(imgs_comp)
+    etq = "VIS" if es_vis else "TXT"
+
+    if preferir_groq and GROQ_API_KEY:
+        m_g = ["qwen/qwen3.8-27b"] if es_vis else ["openai/gpt-oss-120b"]
+        ex_g = {"reasoning_effort": "none"} if es_vis else None
+        out = _llamar_openai_compat(f"Groq_{etq}", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, m_g, prompt, imgs_comp, json_mode, ex_g)
         if out:
             return out
 
-    # Rotación por modelo primero, o por clave+modelo sin bloquear una clave entera si solo un modelo dio 429
     for mod in MODELOS_GEMINI:
         for idx_k, k in enumerate(GEMINI_KEYS):
             if (idx_k, mod) in _GEMINI_AGOTADOS:
@@ -1257,38 +1283,37 @@ def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mo
                 if r.text and r.text.strip():
                     time.sleep(1.2)
                     return r.text.strip()
-                print(f"   [Gemini {mod} k{idx_k+1}] respuesta vacía")
             except Exception as e:
                 err = str(e)
-                print(f"   [Gemini {mod} k{idx_k+1}] {err[:150]}")
+                print(f"   [Gemini {mod} k{idx_k+1}] {err[:140]}")
                 if any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
                     _GEMINI_AGOTADOS.add((idx_k, mod))
                 elif any(c in err for c in ("403", "API_KEY_INVALID")):
                     for m_all in MODELOS_GEMINI:
                         _GEMINI_AGOTADOS.add((idx_k, m_all))
 
-    if not preferir_groq:
-        out = _post_groq()
-        if out:
-            return out
+    cascada = []
+    if not preferir_groq and GROQ_API_KEY:
+        cascada.append((f"Groq_{etq}", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["qwen/qwen3.8-27b"] if es_vis else ["openai/gpt-oss-120b"], {"reasoning_effort": "none"} if es_vis else None))
+    if SAMBANOVA_API_KEY:
+        cascada.append(("SambaNova", "https://api.sambanova.ai/v1/chat/completions", SAMBANOVA_API_KEY, ["gemma-4-31B-it", "MiniMax-M3.1-Flash"] if es_vis else ["gpt-oss-120b", "gemma-4-31B-it"], None))
+    if MISTRAL_API_KEY:
+        cascada.append(("Mistral", "https://api.mistral.ai/v1/chat/completions", MISTRAL_API_KEY, ["mistral-small-latest", "ministral-14b-2512"] if es_vis else ["mistral-small-latest", "mistral-large-latest"], None))
+    if NVIDIA_API_KEY:
+        cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, ["nvidia/nemotron-3.5-super-vl-120b-a12b", "deepseek-ai/deepseek-v4.1-flash"] if es_vis else ["meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-v4.1-flash"], None))
+    if COHERE_API_KEY:
+        cascada.append(("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-vision-07-2025", "aya-vision-32b"] if es_vis else ["command-a-03-2025"], None))
+    if CF_ACCOUNT_ID and CF_API_TOKEN:
+        cf_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions"
+        cascada.append(("Cloudflare", cf_url, CF_API_TOKEN, ["@cf/google/gemma-4-26b-a4b-it", "@cf/qwen/qwen3.8-27b", "@cf/meta/llama-3.2-11b-vision-instruct"] if es_vis else ["@cf/openai/gpt-oss-120b", "@cf/google/gemma-4-26b-a4b-it"], None))
+    if OPENROUTER_API_KEY:
+        cascada.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ["google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free"] if es_vis else ["openrouter/free"], None))
 
-    if OPENROUTER_API_KEY and not _OR_AGOTADO:
-        modelos_or = ["google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free"] if imgs_comp else ["openrouter/free"]
-        for mod_or in modelos_or:
-            try:
-                content = [{"type": "text", "text": prompt}] + [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}} for b in imgs_comp[:3]]
-                r = cffi_requests.post("https://openrouter.ai/api/v1/chat/completions", headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}, json={"model": mod_or, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 3000}, timeout=38)
-                if r.status_code == 200:
-                    txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
-                    if txt:
-                        return txt
-                else:
-                    print(f"   [OpenRouter {mod_or} HTTP {r.status_code}] {r.text[:150]}")
-                    if r.status_code in (401, 402, 429):
-                        _OR_AGOTADO = True
-                        break
-            except Exception as e:
-                print(f"   [OpenRouter {mod_or} ERROR] {type(e).__name__}: {str(e)[:120]}")
+    for prov, url, tok, mods, ex in cascada:
+        out = _llamar_openai_compat(prov, url, tok, mods, prompt, imgs_comp, json_mode, ex)
+        if out:
+            time.sleep(0.8)
+            return out
     return ""
 
 
@@ -1314,7 +1339,6 @@ def descifrar_todas_las_paginas(doc: dict, imgs_raw: list[bytes], inicio: float)
     if not imgs_raw:
         return "", []
 
-    # 1) Preprocesar sub-folios, descartar guardas en blanco y correr Kraken HTR local
     sub_folios_validos = []
     imgs_muestra = []
     for idx, img_pagina in enumerate(imgs_raw, start=1):
@@ -1335,7 +1359,6 @@ def descifrar_todas_las_paginas(doc: dict, imgs_raw: list[bytes], inicio: float)
     if not sub_folios_validos:
         return "", imgs_muestra
 
-    # 2) Agrupar de 4 en 4 para ahorrar 75% de llamadas Vision
     transcripciones = []
     for start_i in range(0, len(sub_folios_validos), BATCH_PAGINAS_IA):
         if (time.time() - inicio) > (MAX_SEGUNDOS_TURNO - 45):
@@ -1585,9 +1608,14 @@ def _leer_docs_completitud_map() -> dict:
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v5.4 (LOTES x4 + CALLEJERO + HTR)")
+    print("  BOT INVESTIGADOR SALZILLO v5.5 (8 IAs + LOTES x4 + HTR)")
     print(f"  Modo: {MODO_EJECUCION} | Modelo HTR: {_encontrar_modelo_kraken() or 'Solo Vision'}")
-    print(f"  Claves IA -> Gemini:{len(GEMINI_KEYS)} | Groq:{bool(GROQ_API_KEY)} | OpenRouter:{bool(OPENROUTER_API_KEY)}")
+    print(
+        f"  IAs activas -> Gemini:{len(GEMINI_KEYS)} | Groq:{bool(GROQ_API_KEY)} | "
+        f"SambaNova:{bool(SAMBANOVA_API_KEY)} | Mistral:{bool(MISTRAL_API_KEY)} | "
+        f"NVIDIA:{bool(NVIDIA_API_KEY)} | Cohere:{bool(COHERE_API_KEY)} | "
+        f"Cloudflare:{bool(CF_API_TOKEN)} | OpenRouter:{bool(OPENROUTER_API_KEY)}"
+    )
     print("==========================================================")
 
     sheet_ids = asegurar_hojas_salzillo()
@@ -1711,7 +1739,7 @@ def main():
                 drive_url = subir_a_drive(_unir_imagenes_a_pdf_sin_perdida(imgs_raw, calidad_fallback=72), nom_f, "application/pdf")
             print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url}")
 
-        txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v54.txt", "text/plain") if transcripcion_completa else ""
+        txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v55.txt", "text/plain") if transcripcion_completa else ""
 
         sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["GUARDADO"]]}).execute()
         eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
@@ -1748,7 +1776,7 @@ def main():
         guardados += 1
         print(f"   ✓ [GUARDADO #{guardados}] {doc['anio']} | {doc['signatura']} | {len(imgs_raw)} pág(s) | {analisis.get('categoria')}")
 
-    print(f"\n[FIN TURNO SALZILLO v5.4] Guardados verificados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v5.5] Guardados verificados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
