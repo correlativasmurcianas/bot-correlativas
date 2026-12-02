@@ -1447,9 +1447,7 @@ SOLO JSON: {{"aceptar": true/false, "motivo": "..."}}"""
 
 def descifrar_todas_las_paginas(doc: dict, imgs_raw: list[bytes], inicio: float, es_salz_en_titulo: bool) -> tuple[str, list[bytes], bool]:
     if not imgs_raw:
-            procesados_turno_sa.add(k_sa)
-            sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["SIN_IMAGEN_CARM"]]}).execute()
-            continue
+        return "", [], False
 
     sub_folios_validos = []
     imgs_muestra = []
