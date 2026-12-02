@@ -2,7 +2,7 @@ name: Auditoría Diaria Instagram
 
 on:
   schedule:
-    - cron: '0 7 * * *' # Todos los días a las 08:00 AM en invierno / 09:00 AM en verano (España)
+    - cron: '0 5 * * *' # Todos los días a las 05:00 AM en invierno / 06:00 AM en verano (España)
   workflow_dispatch:    # Botón manual para lanzarla cuando quieras
 
 jobs:
