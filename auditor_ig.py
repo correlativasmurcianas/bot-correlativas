@@ -233,7 +233,6 @@ def extraer_metricas_cuenta_28d():
         elif n == "profile_views":
             resumen["visitas_perfil_28d"] = tv
 
-    # Desglose oficial FOLLOWER vs NON_FOLLOWER (clave para romper estancamiento)
     try:
         r_ft = meta_get(
             f"{META_IG_ID}/insights",
@@ -261,7 +260,6 @@ def extraer_metricas_cuenta_28d():
     except Exception as e:
         print(f"   [AVISO follow_type] {e}")
 
-    # Desglose por tipo de producto (REEL, CAROUSEL_CONTAINER, POST, STORY)
     try:
         r_fmt = meta_get(
             f"{META_IG_ID}/insights",
@@ -312,6 +310,7 @@ def _auditar_seo_caption(caption: str) -> dict:
         "gancho": " / ".join(lineas[:2])[:140],
     }
 
+
 def leer_agenda_y_stories_recientes(ahora_es: datetime) -> dict:
     hoy_str = ahora_es.strftime("%d/%m/%Y")
     posts_hoy, prox_muro, ult_stories = [], [], []
@@ -347,6 +346,7 @@ def leer_agenda_y_stories_recientes(ahora_es: datetime) -> dict:
         "proximas_programadas": prox_muro[:6],
         "ultimas_stories": ult_stories,
     }
+
 
 def main():
     print("==================================================")
@@ -467,7 +467,6 @@ def main():
 
     por_dia, por_hora, por_formato = {}, {}, {}
     for p in posts_procesados:
-        # En 2026 Sends per Reach (shares) es el motor #1 para no seguidores
         score = p["reach"] + (p["saved"] * 12) + (p["shares"] * 22) + (p["comments"] * 8)
         por_dia.setdefault(p["dia"], []).append(score)
         por_hora.setdefault(f"{p['hora_int']:02d}:00h", []).append(score)
@@ -553,29 +552,44 @@ Devuelve SOLO este JSON:
         esperar_json=True,
     ) or {}
 
-    print("-> Consultando Agente 3 (Estratega de Crecimiento Orgánico)...")
+    ahora_es_dt = datetime.now(TZ_ES)
+    agenda_ctx = leer_agenda_y_stories_recientes(ahora_es_dt)
+
+    print("-> Consultando Agente 3 (Estratega de Crecimiento Orgánico + Decisión de Stories)...")
     inf_estratega = llamar_ia_texto(
         f"""Eres Estratega de Crecimiento Orgánico para @lascorrelativasmurcianas (3-5 posts/semana, Trial Reels para no seguidores, carruseles con audio, CTA a compartir por DM y ARCHIVO).
-Sintetiza los hallazgos:
+Sintetiza los hallazgos y DECIDE estratégicamente si HOY ({agenda_ctx['hoy_es']}) conviene o no publicar una Story de rescate:
 - Algoritmo: {json.dumps(inf_algoritmo, ensure_ascii=False)}
 - SEO/Ganchos: {json.dumps(inf_copy, ensure_ascii=False)}
+- Agenda muro HOY y próximos días: {json.dumps(agenda_ctx, ensure_ascii=False)}
+
+Criterio estratégico para Stories: NO publiques Story automáticamente todos los días para evitar fatiga; prioriza publicar Story en días sin post principal en el muro o tras un post con alto potencial de rescate/guardados, dejando 1-2 días de respiro entre Stories salvo necesidad estratégica.
 
 Devuelve SOLO este JSON:
 {{
   "resumen_ejecutivo": "Resumen claro en 3 frases de cómo romper el estancamiento hacia No Seguidores",
   "que_potenciar": ["Acción 1", "Acción 2", "Acción 3"],
   "que_corregir": ["Error 1 a evitar", "Error 2 a evitar"],
-  "plan_semanal": "Parrilla concreta semanal (ej. X Reels + X Carruseles con audio en días/horas óptimos + Trial Reels)"
+  "plan_semanal": "Parrilla concreta semanal (ej. X Reels + X Carruseles con audio en días/horas óptimos + Trial Reels)",
+  "publicar_story_hoy": true,
+  "motivo_story_hoy": "Razón concreta basada en agenda de hoy, últimas Stories y métricas",
+  "frecuencia_stories_recomendada": "Ej: 3-4 Stories/semana en días sin publicación principal"
 }}""",
         esperar_json=True,
     ) or {}
 
-    ahora_es = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
+    ahora_es = ahora_es_dt.strftime("%d/%m/%Y %H:%M")
+    hoy_solo_fecha = ahora_es_dt.strftime("%d/%m/%Y")
+    pub_story_hoy = "SI" if inf_estratega.get("publicar_story_hoy") else "NO"
+    motivo_story = inf_estratega.get("motivo_story_hoy", "Evaluado según agenda y métricas de la auditoría.")
+    freq_story = inf_estratega.get("frecuencia_stories_recomendada", "3-4 Stories/semana según descanso del muro")
     kw_seo = ", ".join(inf_copy.get("palabras_clave_seo", [])) or "Semana Santa de Murcia, hemeroteca histórica Murcia, Salzillo Murcia"
     no_seg_str = f"{cuenta_28d['no_seguidores_pct']}% ({cuenta_28d['views_no_seguidores']} views)" if (cuenta_28d["views_no_seguidores"] or cuenta_28d["views_seguidores"]) else "-"
 
     filas_aud = [
         ["AUDITORÍA ESPECIALIZADA DE INSTAGRAM", f"@{username}", "Actualizado (ES)", ahora_es],
+        ["Publicar Story hoy (SI/NO)", pub_story_hoy, "Fecha decisión Story", hoy_solo_fecha],
+        ["Motivo decisión Story hoy", motivo_story, "Frecuencia Stories recomendada", freq_story],
         ["Seguidores", seguidores, "Posts Auditados", n],
         ["Alcance 28 días", cuenta_28d["alcance_28d"], "Visualizaciones (Views) 28 días", cuenta_28d["views_28d"]],
         ["Visitas Perfil 28d", cuenta_28d["visitas_perfil_28d"], "Cuentas Interactuaron 28d", cuenta_28d["cuentas_interactuaron_28d"]],
@@ -605,7 +619,7 @@ Devuelve SOLO este JSON:
     ]
 
     escribir_hoja(PESTANA_AUDITORIA, filas_aud)
-    print(f"-> Auditoría completa de los 3 Agentes + SEO guardada en '{PESTANA_AUDITORIA}'.")
+    print(f"-> Auditoría completa + decisión Stories ('{pub_story_hoy}') guardada en '{PESTANA_AUDITORIA}'.")
     print("==================================================")
     print("  FIN DE AUDITORÍA CON ÉXITO")
     print("==================================================")
