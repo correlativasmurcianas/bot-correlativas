@@ -89,12 +89,13 @@ MAX_DOCS_TURNO = 5
 MAX_FOLIOS_PDF = 36
 BATCH_PAGINAS_IA = 4
 MAX_SEGUNDOS_TURNO = 660
+MAX_BYTES_APPS_SCRIPT = 3_500_000
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_HTR_DIR = os.path.join(BASE_DIR, "models_htr")
 
-MARCA_V5 = "[v5.6|"
+MARCA_V5 = "[v5.7|"
 MARCA_V4_TXT = "[Transcripción completa (.txt):"
 
 _GEMINI_AGOTADOS = set()
@@ -207,6 +208,10 @@ def _limpiar(txt: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn").lower().strip()
 
 
+def _norm_sig(sig: str) -> str:
+    return re.sub(r"\s+", "", str(sig or "")).upper().strip()
+
+
 def _extraer_json(txt: str):
     txt = (txt or "").strip()
     try:
@@ -265,7 +270,7 @@ def _extraer_anio_real_carm(texto_fila: str) -> int:
     return int(m_y.group(1)) if m_y else 0
 
 
-# --- 2. GOOGLE SHEETS Y LIMPIEZA ---
+# --- 2. GOOGLE SHEETS Y DEDUPLICACIÓN ---
 def asegurar_hojas_salzillo() -> dict:
     meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
     sheet_ids = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
@@ -293,7 +298,6 @@ def asegurar_hojas_salzillo() -> dict:
     existentes_cal = {_limpiar(r[0]) for r in vals_cal if r and r[0]}
     faltan_cal = [fila for fila in CALLEJERO_BASE_XVIII if _limpiar(fila[0]) not in existentes_cal]
     if faltan_cal:
-        # RAW evita que Google Sheets España convierta puntos decimales en miles
         sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="RAW", body={"values": faltan_cal}).execute()
     return sheet_ids
 
@@ -310,11 +314,69 @@ def _borrar_filas_sheet(sheet_id: int, indices_cero_based: list[int]):
         sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": reqs[i:i+50]}).execute()
 
 
+def deduplicar_registros_repetidos(sheet_ids: dict):
+    """Elimina filas repetidas del mismo (año, signatura) en Documentos, Obras y Propiedades."""
+    rows_d = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:N").execute().get("values", [])
+    grupos_d = {}
+    for i, r in enumerate(rows_d):
+        if not r or len(r) < 4:
+            continue
+        k = (str(r[1]).strip(), _norm_sig(r[3]))
+        grupos_d.setdefault(k, []).append((i + 1, r))
+    borrar_d = []
+    for k, items in grupos_d.items():
+        if len(items) <= 1:
+            continue
+        items.sort(key=lambda it: (1 if (len(it[1]) > 11 and str(it[1][11]).strip()) else 0, len(str(it[1][8] if len(it[1]) > 8 else ""))), reverse=True)
+        for idx_b, _ in items[1:]:
+            borrar_d.append(idx_b)
+    if borrar_d:
+        _borrar_filas_sheet(sheet_ids[TAB_DOCS], borrar_d)
+
+    rows_o = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A2:L").execute().get("values", [])
+    grupos_o, borrar_o = {}, []
+    for i, r in enumerate(rows_o):
+        if not r or len(r) < 5:
+            continue
+        k = (str(r[0]).strip(), _norm_sig(r[2]), _limpiar(r[4])[:45])
+        grupos_o.setdefault(k, []).append((i + 1, r))
+    for k, items in grupos_o.items():
+        if len(items) > 1:
+            items.sort(key=lambda it: (1 if (len(it[1]) > 11 and str(it[1][11]).strip()) else 0, len(str(it[1][7] if len(it[1]) > 7 else ""))), reverse=True)
+            for idx_b, _ in items[1:]:
+                borrar_o.append(idx_b)
+    if borrar_o:
+        _borrar_filas_sheet(sheet_ids[TAB_OBRAS], borrar_o)
+
+    rows_p = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!A2:Q").execute().get("values", [])
+    grupos_p, borrar_p = {}, []
+    for i, r in enumerate(rows_p):
+        if not r or len(r) < 6:
+            continue
+        k = (str(r[0]).strip(), _norm_sig(r[2]), _limpiar(r[5])[:45])
+        grupos_p.setdefault(k, []).append((i + 1, r))
+    for k, items in grupos_p.items():
+        if len(items) > 1:
+            items.sort(key=lambda it: (1 if (len(it[1]) > 14 and str(it[1][14]).strip()) else 0), reverse=True)
+            for idx_b, _ in items[1:]:
+                borrar_p.append(idx_b)
+    if borrar_p:
+        _borrar_filas_sheet(sheet_ids[TAB_PROPS], borrar_p)
+
+    if borrar_d or borrar_o or borrar_p:
+        print(f"   ✓ Deduplicados en Sheets: {len(borrar_d)} Docs, {len(borrar_o)} Obras, {len(borrar_p)} Propiedades.")
+
+
 def eliminar_registros_previos_doc(sheet_ids: dict, clave_doc: str, signatura: str, anio: int, url_drive: str = ""):
     rows_d = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:L").execute().get("values", [])
     urls_d, idx_d = set(), []
+    sig_n = _norm_sig(signatura)
     for i, r in enumerate(rows_d):
-        if r and str(r[0]).strip() == str(clave_doc).strip():
+        if not r:
+            continue
+        coincide_clave = str(r[0]).strip() == str(clave_doc).strip()
+        coincide_sig = len(r) >= 4 and str(r[1]).strip() == str(anio) and _norm_sig(r[3]) == sig_n
+        if coincide_clave or coincide_sig:
             idx_d.append(i + 1)
             if len(r) > 11 and r[11]:
                 urls_d.add(str(r[11]).strip())
@@ -326,7 +388,7 @@ def eliminar_registros_previos_doc(sheet_ids: dict, clave_doc: str, signatura: s
     rows_p = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!A2:O").execute().get("values", [])
     idx_p = [
         i + 1 for i, r in enumerate(rows_p)
-        if ((len(r) > 14 and str(r[14]).strip() in urls_d) or (not urls_d and len(r) >= 3 and str(r[0]).strip() == str(anio) and str(r[2]).strip() == str(signatura).strip()))
+        if ((len(r) > 14 and str(r[14]).strip() in urls_d) or (len(r) >= 3 and str(r[0]).strip() == str(anio) and _norm_sig(r[2]) == sig_n))
     ]
     if idx_p:
         _borrar_filas_sheet(sheet_ids[TAB_PROPS], idx_p)
@@ -334,7 +396,7 @@ def eliminar_registros_previos_doc(sheet_ids: dict, clave_doc: str, signatura: s
     rows_o = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A2:L").execute().get("values", [])
     idx_o = [
         i + 1 for i, r in enumerate(rows_o)
-        if ((len(r) > 11 and str(r[11]).strip() in urls_d) or (not urls_d and len(r) >= 3 and str(r[0]).strip() == str(anio) and str(r[2]).strip() == str(signatura).strip()))
+        if ((len(r) > 11 and str(r[11]).strip() in urls_d) or (len(r) >= 3 and str(r[0]).strip() == str(anio) and _norm_sig(r[2]) == sig_n))
     ]
     if idx_o:
         _borrar_filas_sheet(sheet_ids[TAB_OBRAS], idx_o)
@@ -356,11 +418,38 @@ def guardar_cursor_kv(clave: str, fila: int | None, v1: str, v2: str = "", v3: s
         sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CURSOR}'!A:E", valueInputOption="USER_ENTERED", body={"values": vals}).execute()
 
 
-# --- 3. DRIVE ---
-def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -> str:
+# --- 3. DRIVE (CON COMPRESIÓN AUTOMÁTICA <= 3.5 MB PARA APPS SCRIPT) ---
+def _preparar_bytes_para_drive(contenido_bytes: bytes, imgs_raw: list[bytes], mime_type: str) -> bytes:
+    if len(contenido_bytes) <= MAX_BYTES_APPS_SCRIPT:
+        return contenido_bytes
+    if mime_type == "application/pdf" and imgs_raw and pymupdf is not None:
+        for max_lado, cal in ((1500, 74), (1300, 64), (1100, 56)):
+            doc = pymupdf.open()
+            for b in imgs_raw:
+                try:
+                    im = Image.open(io.BytesIO(b)).convert("RGB")
+                    if max(im.size) > max_lado:
+                        im.thumbnail((max_lado, max_lado), Image.Resampling.LANCZOS)
+                    buf = io.BytesIO()
+                    im.save(buf, format="JPEG", quality=cal, optimize=True)
+                    w, h = im.size
+                    p = doc.new_page(width=w, height=h)
+                    p.insert_image(pymupdf.Rect(0, 0, w, h), stream=buf.getvalue())
+                except Exception:
+                    pass
+            out = doc.tobytes()
+            if len(out) <= MAX_BYTES_APPS_SCRIPT:
+                print(f"   -> PDF comprimido para Drive: {len(contenido_bytes)//1024} KB -> {len(out)//1024} KB")
+                return out
+        return out
+    return contenido_bytes
+
+
+def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str, imgs_raw: list[bytes] = None) -> str:
     if not DRIVE_UPLOAD_URL or not contenido_bytes:
         return ""
-    b64 = base64.b64encode(contenido_bytes).decode("utf-8")
+    data_enviar = _preparar_bytes_para_drive(contenido_bytes, imgs_raw or [], mime_type)
+    b64 = base64.b64encode(data_enviar).decode("utf-8")
     payload = {
         "folderId": DRIVE_FOLDER_ID or "INVESTIGACION_SALZILLO",
         "fileName": nombre_archivo,
@@ -372,19 +461,37 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
             for intento in range(3):
                 time.sleep(1.2 + intento)
-                recho = requests.get(r.headers["Location"], timeout=20)
+                recho = requests.get(r.headers["Location"], timeout=25)
                 if recho.status_code == 200 and recho.text.strip().startswith("{"):
                     d = recho.json()
-                    return d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else "")
+                    if d.get("error"):
+                        print(f"   [Drive doPost ERROR] {d['error']}")
+                        break
+                    u = d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else "")
+                    if u:
+                        return u
+                else:
+                    print(f"   [Drive echo HTTP {recho.status_code}] {recho.text[:140]}")
         elif r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
-            return d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else "")
+            if d.get("error"):
+                print(f"   [Drive doPost ERROR] {d['error']}")
+            else:
+                u = d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else "")
+                if u:
+                    return u
+        else:
+            print(f"   [Drive POST HTTP {r.status_code}] {r.text[:140]}")
+
         time.sleep(1.8)
-        rfind = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}, timeout=20)
-        if rfind.status_code == 200 and rfind.text.strip().startswith("{"):
-            df = rfind.json()
-            if df.get("id"):
-                return df.get("url") or f"https://drive.google.com/file/d/{df['id']}/view"
+        for f_try in (DRIVE_FOLDER_ID, "INVESTIGACION_SALZILLO"):
+            if not f_try:
+                continue
+            rfind = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": nombre_archivo, "folderId": f_try}, timeout=20)
+            if rfind.status_code == 200 and rfind.text.strip().startswith("{"):
+                df = rfind.json()
+                if df.get("id"):
+                    return df.get("url") or f"https://drive.google.com/file/d/{df['id']}/view"
     except Exception as e:
         print(f"   ⚠️ Error subiendo a Drive: {e}")
     return ""
@@ -494,7 +601,7 @@ def _geocodificar_osm(consulta: str) -> tuple[str, str]:
         r = requests.get(
             "https://nominatim.openstreetmap.org/search",
             params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1},
-            headers={"User-Agent": "CorrelativasSalzilloBot/2.6"},
+            headers={"User-Agent": "CorrelativasSalzilloBot/2.7"},
             timeout=10,
         )
         if r.status_code == 200 and r.json():
@@ -985,6 +1092,7 @@ def _parsear_filas_carm(html_text: str, grafia: str, solo_digitalizados: bool = 
 def ampliar_indice_exhaustivo(s, inicio: float):
     rows_ind = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H").execute().get("values", [])
     claves_ya = {str(r[0]).strip() for r in rows_ind if r and r[0]}
+    sig_anio_ya = {(str(r[1]).strip(), _norm_sig(r[2])) for r in rows_ind if r and len(r) >= 3}
     busc = descubrir_buscador_carm(s)
     nuevos = []
 
@@ -1017,8 +1125,10 @@ def ampliar_indice_exhaustivo(s, inicio: float):
                 filas_tr = BeautifulSoup(r.text, "html.parser").find_all("tr")
                 lote = _parsear_filas_carm(r.text, etq, solo_digitalizados=True)
                 for d in lote:
-                    if d["clave_doc"] not in claves_ya:
+                    k_sa = (str(d["anio"]), _norm_sig(d["signatura"]))
+                    if d["clave_doc"] not in claves_ya and k_sa not in sig_anio_ya:
                         claves_ya.add(d["clave_doc"])
+                        sig_anio_ya.add(k_sa)
                         nuevos.append(d)
                 print(f"   [Índice CARM] {etq} pág {pag} -> {len(lote)} válidos ({len(filas_tr)} filas)")
                 if len(filas_tr) < 15:
@@ -1090,7 +1200,7 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
                 if not cont:
                     continue
                 sig_seg = re.sub(r"[^A-Za-z0-9_-]", "_", sig)
-                drive_u = subir_a_drive(cont, f"PLANO_MURCIA_{sig_seg}.{ext}", mime)
+                drive_u = subir_a_drive(cont, f"PLANO_MURCIA_{sig_seg}.{ext}", mime, imgs_raw=imgs_pl)
                 toponimos_nuevos = []
                 if imgs_pl:
                     p_plano = "Extrae SOLO nombres literales de calles, plazas, colaciones/parroquias o pagos de huerta de Murcia visibles en este documento/plano. Devuelve JSON: {\"toponimos\": [\"...\"]}"
@@ -1336,7 +1446,6 @@ SOLO JSON: {{"aceptar": true/false, "motivo": "..."}}"""
 
 
 def descifrar_todas_las_paginas(doc: dict, imgs_raw: list[bytes], inicio: float, es_salz_en_titulo: bool) -> tuple[str, list[bytes], bool]:
-    """Devuelve (transcripcion, imgs_muestra, abortado_ajeno_en_lote1)."""
     if not imgs_raw:
         return "", [], False
 
@@ -1379,7 +1488,6 @@ INSTRUCCIONES:
 
         lectura = _llamar_ia_texto_o_vision(prompt_lote, imgs_lote, json_mode=False)
 
-        # Solo si Vision falla o da texto pobre (<220 chars), corremos Kraken HTR en CPU como respaldo
         if not lectura or len(lectura) < 220:
             print(f"   -> Vision escasa en [{etqs}]; activando respaldo Kraken HTR...")
             htr_lote = []
@@ -1393,7 +1501,6 @@ INSTRUCCIONES:
         transcripciones.append(lectura)
         print(f"   -> Lote [{etqs}] descifrado ({len(lectura)} chars).")
 
-        # Corte temprano si el título NO mencionaba a Salzillo y el lote 1 (folios 1..4) no muestra ninguna relación
         if start_i == 0 and not es_salz_en_titulo and len(sub_folios_validos) > 6:
             l1_low = _limpiar(lectura)
             if not any(w in l1_low for w in ("salz", "zarz", "sarc", "salc", "vallej", "ensenada", "escult")):
@@ -1484,7 +1591,9 @@ Si una cifra, calle o nombre no aparece en el texto, pon [ilegible] y 0 en impor
 
 # --- 8. MODO PURGAR_Y_REPARAR ---
 def ejecutar_purga_total_basura(sheet_ids: dict):
-    print("-> [MODO PURGAR_Y_REPARAR] Auditando documentos, planos y archivos huérfanos en Drive...")
+    print("-> [MODO PURGAR_Y_REPARAR] Auditando documentos, planos, duplicados y archivos huérfanos en Drive...")
+    deduplicar_registros_repetidos(sheet_ids)
+
     rows_d = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:N").execute().get("values", [])
     rows_i = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H").execute().get("values", [])
     rows_pl = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PLANOS}'!A2:G").execute().get("values", [])
@@ -1559,16 +1668,25 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
             huerfanos_borrados += 1
 
     idx_borrar_ind, updates_ind = [], []
+    vistos_ind_sa = set()
     for i, r in enumerate(rows_i):
         if not r or not r[0]:
             continue
         clave = str(r[0]).strip()
+        anio_s = str(r[1] if len(r) > 1 else "").strip()
+        sig_s = _norm_sig(r[2] if len(r) > 2 else "")
         tit = str(r[4] if len(r) > 4 else "")
         est = str(r[7] if len(r) > 7 else "").upper()
-        if _es_texto_basura_catalogo(tit) or est == "DESCARTADO_AJENO":
+        k_sa = (anio_s, sig_s)
+
+        if _es_texto_basura_catalogo(tit) or est in ("DESCARTADO_AJENO", "DUPLICADO"):
             idx_borrar_ind.append(i + 1)
-        elif clave in claves_purgar or est in ("SOLO_CATALOGO_SIN_IMAGEN", "SIN_IMAGEN_CARM", "ERROR_IA_REINTENTAR"):
-            updates_ind.append({"range": f"'{TAB_INDICE}'!H{i + 2}", "values": [["PENDIENTE"]]})
+        elif k_sa in vistos_ind_sa:
+            idx_borrar_ind.append(i + 1)
+        else:
+            vistos_ind_sa.add(k_sa)
+            if clave in claves_purgar or est in ("SOLO_CATALOGO_SIN_IMAGEN", "SIN_IMAGEN_CARM", "ERROR_IA_REINTENTAR"):
+                updates_ind.append({"range": f"'{TAB_INDICE}'!H{i + 2}", "values": [["PENDIENTE"]]})
 
     if idx_borrar_ind:
         _borrar_filas_sheet(sheet_ids[TAB_INDICE], idx_borrar_ind)
@@ -1583,7 +1701,7 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
     print(
         f"✓ Purga completada: {len(claves_purgar)} docs + {len(idx_borrar_pl)} planos falsos eliminados | "
         f"{borrados_drive} archivos borrados en Drive ({huerfanos_borrados} huérfanos) | "
-        f"{len(idx_borrar_ind)} falsos quitados del Índice | {len(updates_ind)} reseteados a PENDIENTE."
+        f"{len(idx_borrar_ind)} falsos/duplicados quitados del Índice | {len(updates_ind)} reseteados a PENDIENTE."
     )
 
 
@@ -1604,23 +1722,27 @@ def _leer_indice_dict() -> list[dict]:
     return lista
 
 
-def _leer_docs_completitud_map() -> dict:
+def _leer_docs_estado_maps() -> tuple[dict, set]:
     rows = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:N").execute().get("values", [])
-    mapa = {}
+    por_clave, por_sig_anio_con_drive = {}, set()
     for r in rows:
-        if r and r[0]:
-            trans = str(r[8] if len(r) > 8 else "")
-            mapa[str(r[0]).strip()] = {
-                "completo_v5": ("[v5." in trans),
-                "drive_url": str(r[11] if len(r) > 11 else "").strip(),
-            }
-    return mapa
+        if not r or not r[0]:
+            continue
+        clave = str(r[0]).strip()
+        anio_s = str(r[1] if len(r) > 1 else "").strip()
+        sig_n = _norm_sig(r[3] if len(r) > 3 else "")
+        trans = str(r[8] if len(r) > 8 else "")
+        drive_u = str(r[11] if len(r) > 11 else "").strip()
+        por_clave[clave] = {"completo_v5": ("[v5." in trans and bool(drive_u)), "drive_url": drive_u}
+        if anio_s and sig_n and drive_u:
+            por_sig_anio_con_drive.add((anio_s, sig_n))
+    return por_clave, por_sig_anio_con_drive
 
 
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v5.6 (RÁPIDO + PRIORIDAD SALZILLO)")
+    print("  BOT INVESTIGADOR SALZILLO v5.7 (SIN DUPLICADOS + DRIVE <=3.5MB)")
     print(f"  Modo: {MODO_EJECUCION} | Modelo HTR respaldo: {_encontrar_modelo_kraken() or 'Solo Vision'}")
     print(
         f"  IAs activas -> Gemini:{len(GEMINI_KEYS)} | Groq:{bool(GROQ_API_KEY)} | "
@@ -1644,20 +1766,25 @@ def main():
         construir_callejero_y_planos_fase0(s, callejero)
         return
 
+    # Limpieza instantánea de duplicados de turnos previos
+    deduplicar_registros_repetidos(sheet_ids)
+
     construir_callejero_y_planos_fase0(s, callejero)
     if MODO_EJECUCION not in ("solo_reprocesar_incompletos", "reanalizar_drive"):
         ampliar_indice_exhaustivo(s, inicio)
 
     indice = _leer_indice_dict()
-    docs_map = _leer_docs_completitud_map()
+    docs_por_clave, docs_sig_anio_ok = _leer_docs_estado_maps()
 
     incompletos_previos = []
     for d in indice:
         if not (ANIO_MIN_SALZILLO <= d["anio"] <= ANIO_MAX_SALZILLO) or _es_texto_basura_catalogo(d["titulo_catalogo"]):
             continue
         if d["estado"] == "GUARDADO":
-            info_d = docs_map.get(d["clave_doc"])
-            if MODO_EJECUCION in ("forzar_todos_guardados", "reanalizar_drive") or not info_d or not info_d["completo_v5"]:
+            info_d = docs_por_clave.get(d["clave_doc"])
+            k_sa = (str(d["anio"]), _norm_sig(d["signatura"]))
+            # Si falta URL_Drive o falta v5 (y no hay otro duplicado ya guardado con Drive), reprocesar
+            if MODO_EJECUCION in ("forzar_todos_guardados", "reanalizar_drive") or (not info_d and k_sa not in docs_sig_anio_ok) or (info_d and not info_d["completo_v5"]):
                 d["_es_reproceso"] = True
                 d["_drive_url_prev"] = (info_d or {}).get("drive_url", "")
                 incompletos_previos.append(d)
@@ -1670,7 +1797,6 @@ def main():
         and not _es_texto_basura_catalogo(d["titulo_catalogo"])
     ]
 
-    # PRIORIDAD 0: Documentos cuyo título cita explícitamente a Salzillo / Zarzillo / Vallejos / Ensenada
     incompletos_previos.sort(key=lambda x: (0 if _es_salzillo_explicito_titulo(x["titulo_catalogo"]) else 1, 0 if (x.get("_drive_url_prev") or x["img_url"]) else 1, x["anio"], x["signatura"]))
     nuevos_pendientes.sort(key=lambda x: (0 if _es_salzillo_explicito_titulo(x["titulo_catalogo"]) else 1, 0 if x["img_url"] else 1, x["anio"], x["signatura"]))
 
@@ -1682,12 +1808,21 @@ def main():
         cola = incompletos_previos + nuevos_pendientes
 
     prioritarios = sum(1 for x in nuevos_pendientes if _es_salzillo_explicito_titulo(x["titulo_catalogo"]))
-    print(f"-> Reproceso/Drive: {len(incompletos_previos)} | Pendientes: {len(nuevos_pendientes)} (de ellos {prioritarios} explícitos de Salzillo en título) | Índice: {len(indice)}")
+    print(f"-> Reproceso/Drive pendiente: {len(incompletos_previos)} | Pendientes nuevos: {len(nuevos_pendientes)} ({prioritarios} explícitos de Salzillo) | Índice: {len(indice)}")
 
     guardados = 0
+    procesados_turno_sa = set(docs_sig_anio_ok) if MODO_EJECUCION not in ("forzar_todos_guardados", "reanalizar_drive") else set()
+    updates_dup_ind = []
+
     for doc in cola:
         if guardados >= MAX_DOCS_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
             break
+
+        k_sa = (str(doc["anio"]), _norm_sig(doc["signatura"]))
+        if k_sa in procesados_turno_sa:
+            if doc["estado"] != "GUARDADO":
+                updates_dup_ind.append({"range": f"'{TAB_INDICE}'!H{doc['fila']}", "values": [["DUPLICADO"]]})
+            continue
 
         es_salz_tit = _es_salzillo_explicito_titulo(doc["titulo_catalogo"])
         etq_modo = "REANALIZANDO" if doc.get("_es_reproceso") else ("PRIORITARIO" if es_salz_tit else "NUEVO")
@@ -1753,12 +1888,10 @@ def main():
         sig_limpia = re.sub(r"[^A-Za-z0-9_-]", "_", doc["signatura"])
         if contenido and not drive_url:
             nom_f = f"SALZILLO_{doc['anio']}_{sig_limpia}.{ext}"
-            drive_url = subir_a_drive(contenido, nom_f, mime)
-            if not drive_url and ext == "pdf" and imgs_raw:
-                drive_url = subir_a_drive(_unir_imagenes_a_pdf_sin_perdida(imgs_raw, calidad_fallback=72), nom_f, "application/pdf")
-            print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url}")
+            drive_url = subir_a_drive(contenido, nom_f, mime, imgs_raw=imgs_raw)
+            print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url or 'FALLO_DRIVE'}")
 
-        txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v56.txt", "text/plain") if transcripcion_completa else ""
+        txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v57.txt", "text/plain") if transcripcion_completa else ""
 
         sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["GUARDADO"]]}).execute()
         eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
@@ -1792,10 +1925,15 @@ def main():
         if filas_o:
             sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A:L", valueInputOption="USER_ENTERED", body={"values": filas_o}).execute()
 
+        procesados_turno_sa.add(k_sa)
         guardados += 1
         print(f"   ✓ [GUARDADO #{guardados}] {doc['anio']} | {doc['signatura']} | {len(imgs_raw)} pág(s) | {analisis.get('categoria')}")
 
-    print(f"\n[FIN TURNO SALZILLO v5.6] Guardados verificados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    if updates_dup_ind:
+        sheets_svc.spreadsheets().values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "USER_ENTERED", "data": updates_dup_ind[:80]}).execute()
+        print(f"   ✓ Marcados {len(updates_dup_ind[:80])} registros duplicados en el Índice.")
+
+    print(f"\n[FIN TURNO SALZILLO v5.7] Guardados verificados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
