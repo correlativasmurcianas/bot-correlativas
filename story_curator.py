@@ -177,11 +177,19 @@ def llamar_ia_json(prompt: str, preferir_groq: bool = False):
     return None
 
 
+def _normalizar_fecha_dmy(fecha_txt: str) -> str:
+    partes = str(fecha_txt or "").strip().split("/")
+    if len(partes) == 3 and all(p.isdigit() for p in partes):
+        return f"{int(partes[0])}/{int(partes[1])}/{int(partes[2])}"
+    return str(fecha_txt or "").strip()
+
+
 def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, str]:
     if os.environ.get("FORZAR_STORY", "").strip().lower() in ("true", "1", "si"):
         return True, "Forzado manualmente por el editor."
 
     hoy_str = ahora_es.strftime("%d/%m/%Y")
+    hoy_norm = f"{ahora_es.day}/{ahora_es.month}/{ahora_es.year}"
     aud_rows = leer_hoja("Auditoria_IG")
     mapa = {}
     for r in aud_rows:
@@ -196,12 +204,14 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
         if len(r) < 9:
             continue
         est = str(r[8]).strip().upper()
-        if str(r[2]).strip() == hoy_str and est in ("PROGRAMADO", "PUBLICADO", "PUBLICADO_DIRECTO", "EN_PROCESO"):
+        fec_r = str(r[2]).strip()
+        if (_normalizar_fecha_dmy(fec_r) == hoy_norm or fec_r == hoy_str) and est in ("PROGRAMADO", "PUBLICADO", "PUBLICADO_DIRECTO", "EN_PROCESO"):
             if "STORY" in str(r[1]).upper() or "STORY" in str(r[6]).upper():
                 return False, f"Ya existe una Story registrada hoy ({hoy_str})."
             posts_hoy.append(f"{r[1]} ({r[3]} - {est})")
 
-    if mapa.get("Fecha decisión Story") == hoy_str and mapa.get("Publicar Story hoy (SI/NO)") in ("SI", "NO"):
+    fec_dec = mapa.get("Fecha decisión Story", "")
+    if (_normalizar_fecha_dmy(fec_dec) == hoy_norm or fec_dec == hoy_str) and mapa.get("Publicar Story hoy (SI/NO)") in ("SI", "NO"):
         ok = mapa["Publicar Story hoy (SI/NO)"] == "SI"
         return ok, mapa.get("Motivo decisión Story hoy", "Decisión directa de Auditoria_IG de hoy.")
 
@@ -248,7 +258,7 @@ def elegir_post_y_hora_con_agentes():
     if len(metricas) <= 1:
         raise RuntimeError("No hay datos en 'Metricas_Posts_IG'.")
     auditoria = leer_hoja("Auditoria_IG")
-    aud_resumen = "\n".join([" | ".join(r[:4]) for r in auditoria[:14]])
+    aud_resumen = "\n".join([" | ".join(r[:4]) for r in auditoria[:18]])
 
     asegurar_pestana("Historial_Historias_IG", ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia"])
     hist_rows = leer_hoja("Historial_Historias_IG")
