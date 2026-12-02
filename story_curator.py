@@ -177,6 +177,51 @@ def llamar_ia_json(prompt: str, preferir_groq: bool = False):
     return None
 
 
+def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, str]:
+    if os.environ.get("FORZAR_STORY", "").strip().lower() in ("true", "1", "si"):
+        return True, "Forzado manualmente por el editor."
+
+    hoy_str = ahora_es.strftime("%d/%m/%Y")
+    aud_rows = leer_hoja("Auditoria_IG")
+    mapa = {}
+    for r in aud_rows:
+        if len(r) >= 2 and r[0]:
+            mapa[str(r[0]).strip()] = str(r[1]).strip()
+        if len(r) >= 4 and r[2]:
+            mapa[str(r[2]).strip()] = str(r[3]).strip()
+
+    prog_rows = leer_hoja("Programadas_IG")
+    posts_hoy = []
+    for r in prog_rows[1:]:
+        if len(r) < 9:
+            continue
+        est = str(r[8]).strip().upper()
+        if str(r[2]).strip() == hoy_str and est in ("PROGRAMADO", "PUBLICADO", "PUBLICADO_DIRECTO", "EN_PROCESO"):
+            if "STORY" in str(r[1]).upper() or "STORY" in str(r[6]).upper():
+                return False, f"Ya existe una Story registrada hoy ({hoy_str})."
+            posts_hoy.append(f"{r[1]} ({r[3]} - {est})")
+
+    if mapa.get("Fecha decisión Story") == hoy_str and mapa.get("Publicar Story hoy (SI/NO)") in ("SI", "NO"):
+        ok = mapa["Publicar Story hoy (SI/NO)"] == "SI"
+        return ok, mapa.get("Motivo decisión Story hoy", "Decisión directa de Auditoria_IG de hoy.")
+
+    hist_rows = leer_hoja("Historial_Historias_IG")
+    ult_stories = [f"{r[1] if len(r) > 1 else ''}: {r[2] if len(r) > 2 else ''}" for r in hist_rows[1:][-5:]]
+    prompt = (
+        f"Eres el Director de Estrategia de @lascorrelativasmurcianas. Hoy es {ahora_es.strftime('%A %d/%m/%Y %H:%M')}.\n"
+        f"- Resumen Auditoría reciente: {mapa.get('Resumen ejecutivo', 'Sin auditoría reciente')}\n"
+        f"- Frecuencia recomendada: {mapa.get('Frecuencia Stories recomendada', '3-4 por semana evitando saturar')}\n"
+        f"- Publicaciones principales hoy en el muro: {json.dumps(posts_hoy, ensure_ascii=False)}\n"
+        f"- Últimas Stories publicadas: {json.dumps(ult_stories, ensure_ascii=False)}\n"
+        "Decide si HOY conviene crear y programar una Story de rescate (true/false).\n"
+        'SOLO JSON: {"publicar_hoy": true/false, "motivo": "explicación breve"}'
+    )
+    dec = llamar_ia_json(prompt, preferir_groq=False)
+    if dec and "publicar_hoy" in dec:
+        return bool(dec["publicar_hoy"]), str(dec.get("motivo") or "Evaluación estratégica al vuelo.")
+    return (len(posts_hoy) == 0), "Respaldo: publicar solo si hoy no hay post principal en el muro."
+
+
 def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
     if os.path.isdir("musica"):
         locales = [os.path.join("musica", f) for f in os.listdir("musica") if f.lower().endswith((".mp3", ".ogg", ".wav", ".m4a"))]
@@ -273,7 +318,6 @@ def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str, str]
 def redactar_y_verificar_guion_cliffhanger(caption_post: str, post_fecha_es: str, ahora_es: datetime) -> dict:
     ctx_temp = contexto_temporal_y_liturgico(caption_post, post_fecha_es, ahora_es)
 
-    # PASO 1: Redacción estricta con fecha real de hoy + calendario litúrgico
     prompt_red = f"""Eres el Guionista de Instagram Stories para Las Correlativas Murcianas.
 {ctx_temp}
 
@@ -295,7 +339,6 @@ Devuelve SOLO JSON: {{"titular_historia": "...", "locucion": "..."}}"""
         "locucion": "Este documento de la hemeroteca murciana guarda un testimonio clave de nuestra Semana Santa. Tienes el artículo completo y el facsímil original ya publicados en nuestro muro. Toca en nuestro perfil arriba para leerlo.",
     }
 
-    # PASO 2: VERIFICADOR INDEPENDIENTE (segundo modelo distinto: Groq GPT-OSS 120B)
     prompt_ver = f"""Eres el Verificador Temporal e Histórico de Stories.
 {ctx_temp}
 Caption original del post: {caption_post[:1200]}
@@ -484,6 +527,13 @@ def main():
     print("==================================================")
     print("  CURADOR PRO DE HISTORIAS (DOBLE VERIFICADOR TEMPORAL)")
     print("==================================================")
+    ahora_check = datetime.now(TZ_ES)
+    autorizado, motivo_aut = comprobar_autorizacion_especialistas_ig(ahora_check)
+    if not autorizado:
+        print(f"⏸️ [DECISIÓN DE ESPECIALISTAS IG] Hoy NO se crea Story: {motivo_aut}")
+        return
+    print(f"✓ [ESPECIALISTAS IG AUTORIZAN STORY HOY] {motivo_aut}")
+
     decision = elegir_post_y_hora_con_agentes()
     post_id = decision["post_id"]
     ahora_es = datetime.now(TZ_ES)
