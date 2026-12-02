@@ -312,6 +312,41 @@ def _auditar_seo_caption(caption: str) -> dict:
         "gancho": " / ".join(lineas[:2])[:140],
     }
 
+def leer_agenda_y_stories_recientes(ahora_es: datetime) -> dict:
+    hoy_str = ahora_es.strftime("%d/%m/%Y")
+    posts_hoy, prox_muro, ult_stories = [], [], []
+    try:
+        rows_p = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range="'Programadas_IG'!A2:I"
+        ).execute().get("values", [])
+        for r in rows_p:
+            if len(r) < 9:
+                continue
+            est = str(r[8]).strip().upper()
+            if est not in ("PROGRAMADO", "REINTENTO_1", "REINTENTO_2", "PUBLICADO", "PUBLICADO_DIRECTO"):
+                continue
+            fec, cof = str(r[2]).strip(), str(r[1]).strip()
+            if fec == hoy_str:
+                posts_hoy.append(f"{cof} ({r[3]} - {est})")
+            elif est == "PROGRAMADO":
+                prox_muro.append(f"{fec} {cof}")
+    except Exception:
+        pass
+    try:
+        rows_h = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range="'Historial_Historias_IG'!A2:D"
+        ).execute().get("values", [])
+        for r in rows_h[-7:]:
+            if r:
+                ult_stories.append(f"{r[1] if len(r) > 1 else ''}: {r[2] if len(r) > 2 else ''}")
+    except Exception:
+        pass
+    return {
+        "hoy_es": f"{DIAS_ES[ahora_es.weekday()]} {hoy_str}",
+        "publicaciones_hoy_muro": posts_hoy,
+        "proximas_programadas": prox_muro[:6],
+        "ultimas_stories": ult_stories,
+    }
 
 def main():
     print("==================================================")
