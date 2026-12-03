@@ -7,6 +7,8 @@ import time
 import base64
 import unicodedata
 import requests
+import pymupdf
+import ia_comite
 from bs4 import BeautifulSoup
 from urllib.parse import quote, urlparse, parse_qs, urljoin
 from datetime import datetime
@@ -587,11 +589,7 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
         anio_min = (inv_info or {}).get("anio_inicio", 0)
         bloque_filtro = f"\nFILTRO ESTRICTO DE ASUNTO: Busca EXCLUSIVAMENTE sobre '{ASUNTO_OBJETIVO}' en '{COFRADIA_OBJETIVO}'." + (f" Descarta si es anterior a {anio_min}." if anio_min else "")
     prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace("{pista_archivo}", pista_archivo or "").replace("{bloque_filtro_asunto}", bloque_filtro)
-    if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        datos = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
-        if datos: return datos
-    if (GROQ_API_KEY or OPENROUTER_API_KEY) and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        return _llamar_respaldo_vision(prompt, contenido_bytes, mime_type)
+    return ia_comite.analizar_documento_multimotor(contenido_bytes, mime_type, prompt, inicio=inicio, max_seg=MAX_SEGUNDOS_TURNO)
     return None
 
 
