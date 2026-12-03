@@ -1754,6 +1754,19 @@ def main():
     sheet_ids = asegurar_hojas_salzillo()
     callejero = cargar_callejero_mapa()
     s = cffi_requests.Session(impersonate="chrome")
+    sb_ctx = {
+        "dividir_si_doble_folio": dividir_si_doble_folio,
+        "pagina_parece_en_blanco": _pagina_parece_en_blanco,
+        "mejorar_imagen_paleografica": mejorar_imagen_paleografica,
+        "ejecutar_kraken_htr": ejecutar_kraken_htr,
+        "llamar_ia_texto_o_vision": _llamar_ia_texto_o_vision,
+        "llamar_ia_json": _llamar_ia_json,
+        "emparejar_con_callejero": emparejar_con_callejero,
+        "obtener_parcela_catastro_wfs": obtener_parcela_catastro_wfs,
+        "geocodificar_ign": _geocodificar_cartociudad_ign,
+        "glosario": GLOSARIO_NOTARIAL_XVIII,
+        "max_seg": MAX_SEGUNDOS_TURNO,
+    }
 
     if MODO_EJECUCION == "purgar_y_reparar":
         ejecutar_purga_total_basura(sheet_ids)
@@ -1864,7 +1877,7 @@ def main():
             eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
             continue
 
-        transcripcion_completa, imgs_muestra, abortado_lote1 = descifrar_todas_las_paginas(doc, imgs_raw, inicio, es_salz_tit)
+        transcripcion_completa, imgs_muestra = salzillo_agentes.descifrar_folios_consejo_paleografico(doc, imgs_raw, inicio, sb_ctx)
         if abortado_lote1:
             sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["DESCARTADO_AJENO"]]}).execute()
             continue
@@ -1908,14 +1921,14 @@ def main():
         filas_p = []
         for p in (analisis.get("propiedades") or []):
             ub, par = str(p.get("ubicacion_literal") or "").strip(), str(p.get("parroquia_partido") or "").strip()
-            match_cal, lat, lon, prec_geo, geojson_parc = emparejar_con_callejero(ub, par, callejero)
+            match_cal, lat, lon, prec_geo, geojson_parc, nota_geo = salzillo_agentes.geolocalizar_propiedad_con_agentes(p, callejero, sb_ctx)
             obs = str(p.get("observaciones") or "").strip()
             lind = str(p.get("linderos") or "").strip()
             if lind and lind not in obs:
                 obs = f"Linderos: {lind}" + (f" | {obs}" if obs else "")
+            if nota_geo and nota_geo not in obs:
+                obs = (obs + " | " + nota_geo).strip(" | ")
             filas_p.append([doc["anio"], fecha_ex, doc["signatura"], p.get("comprador_vendedor", ""), p.get("tipo_bien", ""), ub, par, match_cal, lat, lon, p.get("extension_tahullas", "-"), p.get("importe_literal", "[ilegible]"), p.get("importe_reales_num", 0), obs, drive_url, prec_geo, geojson_parc])
-        if filas_p:
-            sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!A:Q", valueInputOption="RAW", body={"values": filas_p}).execute()
 
         filas_o = [
             [doc["anio"], fecha_ex, doc["signatura"], o.get("autor", "Francisco Salzillo"), o.get("obra", ""), o.get("comitente", ""), o.get("lugar", "Murcia"), o.get("importe_literal", "[ilegible]"), o.get("importe_reales_num", 0), o.get("plazos_condiciones", ""), grado, drive_url]
