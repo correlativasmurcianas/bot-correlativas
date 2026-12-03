@@ -14,7 +14,6 @@ from google.genai import types
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
-# --- 1. CONFIGURACIÓN ---
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
@@ -120,22 +119,12 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True):
             r = cffi_requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={
-                    "model": "openai/gpt-oss-120b",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.2,
-                    "max_tokens": 2200,
-                },
+                json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 2200},
                 timeout=22,
             )
             if r.status_code == 200:
                 txt = r.json()["choices"][0]["message"].get("content") or ""
-                if esperar_json:
-                    data = _extraer_json(txt)
-                    if data:
-                        return data
-                elif txt.strip():
-                    return txt.strip()
+                return _extraer_json(txt) if esperar_json else txt.strip()
         except Exception as e:
             print(f"   [Groq ERROR] {e}")
 
@@ -144,25 +133,14 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True):
             r = cffi_requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
-                json={
-                    "model": "openrouter/free",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.2,
-                    "max_tokens": 1800,
-                },
+                json={"model": "openrouter/free", "messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 1800},
                 timeout=22,
             )
             if r.status_code == 200:
                 txt = r.json()["choices"][0]["message"].get("content") or ""
-                if esperar_json:
-                    data = _extraer_json(txt)
-                    if data:
-                        return data
-                elif txt.strip():
-                    return txt.strip()
+                return _extraer_json(txt) if esperar_json else txt.strip()
         except Exception as e:
             print(f"   [OpenRouter ERROR] {e}")
-
     return None
 
 
@@ -189,7 +167,6 @@ def extraer_insights_post(media_id: str, media_product_type: str, aviso_error_in
             vals = item.get("values") or []
             if name and vals:
                 datos[name] = vals[0].get("value", 0)
-
     return datos
 
 
@@ -197,15 +174,9 @@ def extraer_metricas_cuenta_28d():
     ahora = int(time.time())
     hace_28d = ahora - (28 * 86400)
     resumen = {
-        "alcance_28d": 0,
-        "views_28d": 0,
-        "cuentas_interactuaron_28d": 0,
-        "visitas_perfil_28d": 0,
-        "mejores_horas_seguidores": [],
-        "views_seguidores": 0,
-        "views_no_seguidores": 0,
-        "no_seguidores_pct": 0.0,
-        "views_por_formato": {},
+        "alcance_28d": 0, "views_28d": 0, "cuentas_interactuaron_28d": 0, "visitas_perfil_28d": 0,
+        "mejores_horas_seguidores": [], "views_seguidores": 0, "views_no_seguidores": 0,
+        "no_seguidores_pct": 0.0, "views_por_formato": {},
     }
 
     r_reach = meta_get(f"{META_IG_ID}/insights", {"metric": "reach", "period": "day", "since": hace_28d, "until": ahora})
@@ -213,73 +184,39 @@ def extraer_metricas_cuenta_28d():
         if item.get("name") == "reach":
             resumen["alcance_28d"] = sum(v.get("value", 0) for v in item.get("values", []))
 
-    r_tot = meta_get(
-        f"{META_IG_ID}/insights",
-        {
-            "metric": "views,accounts_engaged,profile_views",
-            "metric_type": "total_value",
-            "period": "day",
-            "since": hace_28d,
-            "until": ahora,
-        },
-    )
+    r_tot = meta_get(f"{META_IG_ID}/insights", {"metric": "views,accounts_engaged,profile_views", "metric_type": "total_value", "period": "day", "since": hace_28d, "until": ahora})
     for item in r_tot.get("data", []):
         n = item.get("name")
         tv = (item.get("total_value") or {}).get("value", 0)
-        if n == "views":
-            resumen["views_28d"] = tv
-        elif n == "accounts_engaged":
-            resumen["cuentas_interactuaron_28d"] = tv
-        elif n == "profile_views":
-            resumen["visitas_perfil_28d"] = tv
+        if n == "views": resumen["views_28d"] = tv
+        elif n == "accounts_engaged": resumen["cuentas_interactuaron_28d"] = tv
+        elif n == "profile_views": resumen["visitas_perfil_28d"] = tv
 
     try:
-        r_ft = meta_get(
-            f"{META_IG_ID}/insights",
-            {
-                "metric": "views",
-                "metric_type": "total_value",
-                "breakdown": "follow_type",
-                "period": "day",
-                "since": hace_28d,
-                "until": ahora,
-            },
-        )
+        r_ft = meta_get(f"{META_IG_ID}/insights", {"metric": "views", "metric_type": "total_value", "breakdown": "follow_type", "period": "day", "since": hace_28d, "until": ahora})
         for item in r_ft.get("data", []):
             for bd in (item.get("total_value") or {}).get("breakdowns", []):
                 for res in bd.get("results", []):
                     dims = [str(d).upper() for d in (res.get("dimension_values") or [])]
                     val = int(res.get("value") or 0)
-                    if "NON_FOLLOWER" in dims:
-                        resumen["views_no_seguidores"] += val
-                    elif "FOLLOWER" in dims:
-                        resumen["views_seguidores"] += val
+                    if "NON_FOLLOWER" in dims: resumen["views_no_seguidores"] += val
+                    elif "FOLLOWER" in dims: resumen["views_seguidores"] += val
         tot_ft = resumen["views_seguidores"] + resumen["views_no_seguidores"]
         if tot_ft > 0:
             resumen["no_seguidores_pct"] = round((resumen["views_no_seguidores"] / tot_ft) * 100, 1)
-    except Exception as e:
-        print(f"   [AVISO follow_type] {e}")
+    except Exception:
+        pass
 
     try:
-        r_fmt = meta_get(
-            f"{META_IG_ID}/insights",
-            {
-                "metric": "views",
-                "metric_type": "total_value",
-                "breakdown": "media_product_type",
-                "period": "day",
-                "since": hace_28d,
-                "until": ahora,
-            },
-        )
+        r_fmt = meta_get(f"{META_IG_ID}/insights", {"metric": "views", "metric_type": "total_value", "breakdown": "media_product_type", "period": "day", "since": hace_28d, "until": ahora})
         for item in r_fmt.get("data", []):
             for bd in (item.get("total_value") or {}).get("breakdowns", []):
                 for res in bd.get("results", []):
                     dims = res.get("dimension_values") or []
                     if dims:
                         resumen["views_por_formato"][str(dims[0])] = int(res.get("value") or 0)
-    except Exception as e:
-        print(f"   [AVISO media_product_type] {e}")
+    except Exception:
+        pass
 
     r_on = meta_get(f"{META_IG_ID}/insights", {"metric": "online_followers", "period": "lifetime"})
     horas_acum = {}
@@ -289,10 +226,47 @@ def extraer_metricas_cuenta_28d():
             for h_str, cant in vals[-1]["value"].items():
                 horas_acum[int(h_str)] = horas_acum.get(int(h_str), 0) + cant
     if horas_acum:
-        top_h = sorted(horas_acum.items(), key=lambda x: x[1], reverse=True)[:5]
-        resumen["mejores_horas_seguidores"] = [f"{h:02d}:00h" for h, _ in top_h]
-
+        resumen["mejores_horas_seguidores"] = [f"{h:02d}:00h" for h, _ in sorted(horas_acum.items(), key=lambda x: x[1], reverse=True)[:5]]
     return resumen
+
+
+def actualizar_y_analizar_trial_reels_lab() -> list[dict]:
+    try:
+        rows = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range="'Trial_Reels_Lab'!A1:M"
+        ).execute().get("values", [])
+    except Exception:
+        return []
+    if len(rows) <= 1:
+        return []
+
+    resultados, aviso = [], []
+    for idx, r in enumerate(rows[1:], start=2):
+        tid = str(r[0] if len(r) > 0 else "").strip()
+        if not tid or not tid.isdigit():
+            continue
+        ins = extraer_insights_post(tid, "REELS", aviso)
+        views = ins.get("views", 0) or 0
+        reach = ins.get("reach", 0) or 0
+        avg_w = ins.get("ig_reels_avg_watch_time", "")
+        skip_r = ins.get("reels_skip_rate", "")
+        saved = ins.get("saved", 0) or 0
+        shares = ins.get("shares", 0) or 0
+        try:
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID, range=f"'Trial_Reels_Lab'!G{idx}:L{idx}",
+                valueInputOption="USER_ENTERED",
+                body={"values": [[views, reach, avg_w, skip_r, saved, shares]]},
+            ).execute()
+        except Exception:
+            pass
+        resultados.append({
+            "cofradia": r[2] if len(r) > 2 else "",
+            "gancho": r[4] if len(r) > 4 else "",
+            "views": views, "reach": reach, "avg_watch_ms": avg_w,
+            "skip_rate": skip_r, "saved": saved, "shares": shares,
+        })
+    return resultados
 
 
 def _auditar_seo_caption(caption: str) -> dict:
@@ -302,12 +276,9 @@ def _auditar_seo_caption(caption: str) -> dict:
     cap_low = (caption or "").lower()
     tiene_cta = any(k in cap_low for k in ("comparte", "envía", "envia", "dm", "whatsapp", "archivo"))
     return {
-        "hook_l1_chars": len(l1),
-        "hook_ok": 12 <= len(l1) <= 105,
-        "hashtags_count": len(tags),
-        "hashtags_ok": 3 <= len(tags) <= 5,
-        "tiene_cta": tiene_cta,
-        "gancho": " / ".join(lineas[:2])[:140],
+        "hook_l1_chars": len(l1), "hook_ok": 12 <= len(l1) <= 105,
+        "hashtags_count": len(tags), "hashtags_ok": 3 <= len(tags) <= 5,
+        "tiene_cta": tiene_cta, "gancho": " / ".join(lineas[:2])[:140],
     }
 
 
@@ -358,7 +329,7 @@ def leer_agenda_y_stories_recientes(ahora_es: datetime) -> dict:
 
 def main():
     print("==================================================")
-    print("  AUDITORÍA REAL INSTAGRAM + SEO 2026 - @lascorrelativasmurcianas")
+    print("  AUDITORÍA REAL IG + LABORATORIO TRIAL + SEO 2026")
     print("==================================================")
 
     perfil = meta_get(META_IG_ID, {"fields": "id,username,name,followers_count,follows_count,media_count"})
@@ -373,6 +344,9 @@ def main():
     print("-> Extrayendo métricas 28d + desglose No Seguidores + formatos...")
     cuenta_28d = extraer_metricas_cuenta_28d()
 
+    print("-> Actualizando Laboratorio Trial Reels (No Seguidores)...")
+    trial_lab = actualizar_y_analizar_trial_reels_lab()
+
     print("-> Descargando últimas 50 publicaciones y sus Insights reales...")
     media_resp = meta_get(
         f"{META_IG_ID}/media",
@@ -386,14 +360,11 @@ def main():
         print("[AVISO] No hay publicaciones en la cuenta todavía.")
         return
 
-    aviso_error = []
-    posts_procesados = []
-
+    aviso_error, posts_procesados = [], []
     for idx, p in enumerate(posts_raw, 1):
         ts_str = p.get("timestamp", "")
         try:
-            dt_utc = datetime.strptime(ts_str, "%Y-%m-%dT%H:%M:%S%z")
-            dt_es = dt_utc.astimezone(TZ_ES)
+            dt_es = datetime.strptime(ts_str, "%Y-%m-%dT%H:%M:%S%z").astimezone(TZ_ES)
         except Exception:
             dt_es = datetime.now(TZ_ES)
 
@@ -417,30 +388,14 @@ def main():
         seo_diag = _auditar_seo_caption(caption)
 
         posts_procesados.append({
-            "id": p["id"],
-            "fecha_es": dt_es.strftime("%d/%m/%Y"),
-            "dia": DIAS_ES[dt_es.weekday()],
-            "hora_es": dt_es.strftime("%H:%M"),
-            "hora_int": dt_es.hour,
-            "formato": m_prod if m_prod else m_type,
-            "views": views,
-            "reach": reach,
-            "saved": saved,
-            "shares": shares,
-            "likes": likes,
-            "comments": comments,
-            "total_interactions": total_int,
-            "tasa_guardado": tasa_guardado,
-            "tasa_viralidad": tasa_compartidos,
-            "tasa_eng": tasa_eng,
-            "avg_watch_ms": ins.get("ig_reels_avg_watch_time", ""),
-            "skip_rate": ins.get("reels_skip_rate", ""),
-            "gancho": seo_diag["gancho"],
-            "hook_l1_chars": seo_diag["hook_l1_chars"],
-            "hashtags_count": seo_diag["hashtags_count"],
-            "tiene_cta": "SI" if seo_diag["tiene_cta"] else "NO",
-            "caption_len": len(caption),
-            "url": p.get("permalink", ""),
+            "id": p["id"], "fecha_es": dt_es.strftime("%d/%m/%Y"), "dia": DIAS_ES[dt_es.weekday()],
+            "hora_es": dt_es.strftime("%H:%M"), "hora_int": dt_es.hour, "formato": m_prod if m_prod else m_type,
+            "views": views, "reach": reach, "saved": saved, "shares": shares, "likes": likes, "comments": comments,
+            "total_interactions": total_int, "tasa_guardado": tasa_guardado, "tasa_viralidad": tasa_compartidos,
+            "tasa_eng": tasa_eng, "avg_watch_ms": ins.get("ig_reels_avg_watch_time", ""), "skip_rate": ins.get("reels_skip_rate", ""),
+            "gancho": seo_diag["gancho"], "hook_l1_chars": seo_diag["hook_l1_chars"],
+            "hashtags_count": seo_diag["hashtags_count"], "tiene_cta": "SI" if seo_diag["tiene_cta"] else "NO",
+            "caption_len": len(caption), "url": p.get("permalink", ""),
         })
         if idx % 10 == 0:
             print(f"   ... {idx}/{len(posts_raw)} publicaciones auditadas")
@@ -452,17 +407,11 @@ def main():
         "Engagement_Alcance_%", "Reel_AvgWatch_ms", "Reel_Skip_Rate", "Gancho_Inicio", "Permalink",
         "Hook_L1_Chars", "Hashtags_Count", "Tiene_CTA_Envio"
     ]
-    filas_metricas = [cab_metricas]
-    for it in posts_procesados:
-        filas_metricas.append([
-            it["id"], it["fecha_es"], it["dia"], it["hora_es"], it["formato"],
-            it["views"], it["reach"], it["saved"], it["shares"], it["likes"], it["comments"],
-            it["total_interactions"], it["tasa_guardado"], it["tasa_viralidad"],
-            it["tasa_eng"], it["avg_watch_ms"], it["skip_rate"], it["gancho"], it["url"],
-            it["hook_l1_chars"], it["hashtags_count"], it["tiene_cta"],
-        ])
+    filas_metricas = [cab_metricas] + [
+        [it["id"], it["fecha_es"], it["dia"], it["hora_es"], it["formato"], it["views"], it["reach"], it["saved"], it["shares"], it["likes"], it["comments"], it["total_interactions"], it["tasa_guardado"], it["tasa_viralidad"], it["tasa_eng"], it["avg_watch_ms"], it["skip_rate"], it["gancho"], it["url"], it["hook_l1_chars"], it["hashtags_count"], it["tiene_cta"]]
+        for it in posts_procesados
+    ]
     escribir_hoja(PESTANA_METRICAS, filas_metricas)
-    print(f"-> Tabla de {len(posts_procesados)} posts guardada en '{PESTANA_METRICAS}'.")
 
     n = len(posts_procesados)
     posts_con_reach = [p for p in posts_procesados if p["reach"] > 0]
@@ -484,78 +433,51 @@ def main():
     ranking_horas = sorted([(h, len(v), round(sum(v) / len(v))) for h, v in por_hora.items()], key=lambda x: x[2], reverse=True)
     ranking_formatos = sorted([(f, len(v), round(sum(v) / len(v))) for f, v in por_formato.items()], key=lambda x: x[2], reverse=True)
 
-    formato_top_no_seg = "-"
-    if cuenta_28d["views_por_formato"]:
-        formato_top_no_seg = max(cuenta_28d["views_por_formato"].items(), key=lambda x: x[1])[0]
-    elif ranking_formatos:
-        formato_top_no_seg = ranking_formatos[0][0]
-
-    ordenados_valor = sorted(
-        posts_procesados,
-        key=lambda p: (p["saved"] * 12 + p["shares"] * 22 + p["reach"] * 0.25 + p["comments"] * 8),
-        reverse=True,
-    )
+    formato_top_no_seg = max(cuenta_28d["views_por_formato"].items(), key=lambda x: x[1])[0] if cuenta_28d["views_por_formato"] else (ranking_formatos[0][0] if ranking_formatos else "-")
+    ordenados_valor = sorted(posts_procesados, key=lambda p: (p["saved"] * 12 + p["shares"] * 22 + p["reach"] * 0.25 + p["comments"] * 8), reverse=True)
     top_5 = ordenados_valor[:5]
     bottom_5 = ordenados_valor[-5:] if len(ordenados_valor) >= 10 else ordenados_valor[-3:]
 
     resumen_datos = {
-        "cuenta": f"@{username}",
-        "seguidores": seguidores,
-        "posts_analizados": n,
-        "ultimos_28_dias": cuenta_28d,
-        "promedios_por_post": {
-            "views": prom_views,
-            "reach": prom_reach,
-            "saved": prom_saved,
-            "shares": prom_shares,
-            "tasa_guardados_pct": prom_tasa_guard,
-            "tasa_compartidos_pct": prom_tasa_vir,
-        },
-        "ranking_dias_es": ranking_dias,
-        "ranking_horas_es": ranking_horas,
-        "ranking_formatos": ranking_formatos,
-        "top_5_posts": top_5,
-        "bottom_posts": bottom_5,
+        "cuenta": f"@{username}", "seguidores": seguidores, "posts_analizados": n,
+        "ultimos_28_dias": cuenta_28d, "trial_reels_lab": trial_lab,
+        "promedios_por_post": {"views": prom_views, "reach": prom_reach, "saved": prom_saved, "shares": prom_shares, "tasa_guardados_pct": prom_tasa_guard, "tasa_compartidos_pct": prom_tasa_vir},
+        "ranking_dias_es": ranking_dias, "ranking_horas_es": ranking_horas, "ranking_formatos": ranking_formatos,
+        "top_5_posts": top_5, "bottom_posts": bottom_5,
     }
     resumen_json = json.dumps(resumen_datos, ensure_ascii=False)
 
     print("-> Consultando Agente 1 (Analista de Algoritmo, No Seguidores & Horarios)...")
     inf_algoritmo = llamar_ia_texto(
-        f"""Eres Analista Senior del Algoritmo de Instagram 2026 para divulgación histórica (@{username}).
-Señales clave de Instagram hoy: Watch time, Likes/reach y Sends/reach (compartidos por DM para llegar a NO seguidores); límite oficial de 5 hashtags; SEO en captions y Alt Text.
-Analiza estos datos REALES (en hora local de España):
+        f"""Eres Analista Senior del Algoritmo de Instagram 2026 (@{username}).
+Señales clave: Watch time, Likes/reach y Sends/reach (compartidos por DM hacia NO seguidores).
+Analiza estos datos REALES y los experimentos de 'trial_reels_lab' (si existen):
 {resumen_json}
 
-Devuelve SOLO este JSON:
+Devuelve SOLO JSON:
 {{
   "nota_salud_cuenta": 8,
-  "cuello_botella": "Diagnóstico directo de por qué se estancan los seguidores (Sends/reach={prom_tasa_vir}%, % no seguidores={cuenta_28d['no_seguidores_pct']}%)",
+  "cuello_botella": "Diagnóstico directo (Sends/reach={prom_tasa_vir}%, % no seguidores={cuenta_28d['no_seguidores_pct']}%)",
   "mejores_dias": ["Día 1", "Día 2", "Día 3"],
   "mejor_hora_es": "HH:MM",
-  "analisis_formatos": "Comparativa clara entre Reels, Carruseles (con/sin audio) y Posts según alcance y compartidos",
-  "metricas_clave": "Lectura concreta de guardados ({prom_tasa_guard}%) y tasa de compartidos ({prom_tasa_vir}%)"
+  "analisis_formatos": "Comparativa clara entre Reels, Carruseles y Mixtos",
+  "metricas_clave": "Lectura concreta de guardados ({prom_tasa_guard}%) y compartidos ({prom_tasa_vir}%)"
 }}""",
         esperar_json=True,
     ) or {}
 
     print("-> Consultando Agente 2 (Editor SEO, Keywords IG y Ganchos <100 car.)...")
     inf_copy = llamar_ia_texto(
-        f"""Eres Editor Jefe de Social SEO y Retención para @lascorrelativasmurcianas (Semana Santa e historia de Murcia capital).
-Compara los 'top_5_posts' contra los 'bottom_posts':
-{json.dumps({"top_5": top_5, "bottom": bottom_5}, ensure_ascii=False)}
+        f"""Eres Editor Jefe de Social SEO y Retención para @lascorrelativasmurcianas (Murcia capital).
+Compara 'top_5' contra 'bottom' y mira 'trial_reels_lab' (qué gancho obtuvo menor skip_rate y más avg_watch_ms):
+{json.dumps({"top_5": top_5, "bottom": bottom_5, "trial_reels_lab": trial_lab}, ensure_ascii=False)}
 
-Devuelve SOLO este JSON:
+Devuelve SOLO JSON:
 {{
-  "por_que_funcionan_los_top": "Patrón concreto de tema, gancho o formato que dispara envíos por DM y guardados",
+  "por_que_funcionan_los_top": "Patrón concreto que dispara envíos por DM y guardados",
   "por_que_fallan_los_peores": "Error SEO o de gancho en los posts con menor alcance",
   "palabras_clave_seo": ["Semana Santa de Murcia", "Salzillo Murcia", "hemeroteca histórica de Murcia", "cofradías Murcia capital", "archivo histórico Murcia"],
-  "5_ganchos_recomendados": [
-    "Gancho <100 caracteres 1",
-    "Gancho <100 caracteres 2",
-    "Gancho <100 caracteres 3",
-    "Gancho <100 caracteres 4",
-    "Gancho <100 caracteres 5"
-  ]
+  "5_ganchos_recomendados": ["Gancho 1", "Gancho 2", "Gancho 3", "Gancho 4", "Gancho 5"]
 }}""",
         esperar_json=True,
     ) or {}
@@ -563,25 +485,32 @@ Devuelve SOLO este JSON:
     ahora_es_dt = datetime.now(TZ_ES)
     agenda_ctx = leer_agenda_y_stories_recientes(ahora_es_dt)
 
-    print("-> Consultando Agente 3 (Estratega de Crecimiento Orgánico + Decisión de Stories)...")
+    print("-> Consultando Agente 3 (Estratega + Laboratorio Trial + Decisión de Stories)...")
     inf_estratega = llamar_ia_texto(
-        f"""Eres Estratega de Crecimiento Orgánico para @lascorrelativasmurcianas (3-5 posts/semana, Trial Reels para no seguidores, carruseles con audio, CTA a compartir por DM y ARCHIVO).
-Sintetiza los hallazgos y DECIDE estratégicamente si HOY ({agenda_ctx['hoy_es']}) conviene o no publicar una Story de rescate:
+        f"""Eres Estratega Jefe de Crecimiento Orgánico para @lascorrelativasmurcianas.
+Sintetiza todo y decide:
+1) Si HOY ({agenda_ctx['hoy_es']}) conviene publicar Story de rescate (evita fatiga diaria si ya hay post principal o Story ayer).
+2) Qué aprendizajes reales salen de 'trial_reels_lab' para implantar automáticamente en captions, ganchos y formatos.
+3) Qué mejoras concretas ya quedan auto-implantadas en la parrilla y qué cambios recomiendas al editor humano (duración de vídeo, estilo, horarios, formatos).
+
+Datos:
 - Algoritmo: {json.dumps(inf_algoritmo, ensure_ascii=False)}
 - SEO/Ganchos: {json.dumps(inf_copy, ensure_ascii=False)}
-- Agenda muro HOY y próximos días: {json.dumps(agenda_ctx, ensure_ascii=False)}
+- Trial Reels Lab: {json.dumps(trial_lab, ensure_ascii=False)}
+- Agenda muro HOY: {json.dumps(agenda_ctx, ensure_ascii=False)}
 
-Criterio estratégico para Stories: NO publiques Story automáticamente todos los días para evitar fatiga; prioriza publicar Story en días sin post principal en el muro o tras un post con alto potencial de rescate/guardados, dejando 1-2 días de respiro entre Stories salvo necesidad estratégica.
-
-Devuelve SOLO este JSON:
+Devuelve SOLO JSON:
 {{
-  "resumen_ejecutivo": "Resumen claro en 3 frases de cómo romper el estancamiento hacia No Seguidores",
-  "que_potenciar": ["Acción 1", "Acción 2", "Acción 3"],
-  "que_corregir": ["Error 1 a evitar", "Error 2 a evitar"],
-  "plan_semanal": "Parrilla concreta semanal (ej. X Reels + X Carruseles con audio en días/horas óptimos + Trial Reels)",
+  "resumen_ejecutivo": "...",
+  "que_potenciar": ["...", "...", "..."],
+  "que_corregir": ["...", "..."],
+  "plan_semanal": "...",
   "publicar_story_hoy": true,
-  "motivo_story_hoy": "Razón concreta basada en agenda de hoy, últimas Stories y métricas",
-  "frecuencia_stories_recomendada": "Ej: 3-4 Stories/semana en días sin publicación principal"
+  "motivo_story_hoy": "...",
+  "frecuencia_stories_recomendada": "...",
+  "aprendizajes_trial_reels": "Reglas probadas en Trial Reels (o 'Pendiente de primeras pruebas en Trial_Reels_Lab')",
+  "mejoras_auto_implantadas": "Qué parámetros SEO/horarios/ganchos se aplican desde hoy automáticamente",
+  "cambios_sugeridos_editor": "Recomendaciones concretas para el editor humano"
 }}""",
         esperar_json=True,
     ) or {}
@@ -589,15 +518,13 @@ Devuelve SOLO este JSON:
     ahora_es = ahora_es_dt.strftime("%d/%m/%Y %H:%M")
     hoy_solo_fecha = ahora_es_dt.strftime("%d/%m/%Y")
     pub_story_hoy = "SI" if inf_estratega.get("publicar_story_hoy") else "NO"
-    motivo_story = inf_estratega.get("motivo_story_hoy", "Evaluado según agenda y métricas de la auditoría.")
-    freq_story = inf_estratega.get("frecuencia_stories_recomendada", "3-4 Stories/semana según descanso del muro")
     kw_seo = ", ".join(inf_copy.get("palabras_clave_seo", [])) or "Semana Santa de Murcia, hemeroteca histórica Murcia, Salzillo Murcia"
     no_seg_str = f"{cuenta_28d['no_seguidores_pct']}% ({cuenta_28d['views_no_seguidores']} views)" if (cuenta_28d["views_no_seguidores"] or cuenta_28d["views_seguidores"]) else "-"
 
     filas_aud = [
         ["AUDITORÍA ESPECIALIZADA DE INSTAGRAM", f"@{username}", "Actualizado (ES)", ahora_es],
         ["Publicar Story hoy (SI/NO)", pub_story_hoy, "Fecha decisión Story", hoy_solo_fecha],
-        ["Motivo decisión Story hoy", motivo_story, "Frecuencia Stories recomendada", freq_story],
+        ["Motivo decisión Story hoy", inf_estratega.get("motivo_story_hoy", ""), "Frecuencia Stories recomendada", inf_estratega.get("frecuencia_stories_recomendada", "")],
         ["Seguidores", seguidores, "Posts Auditados", n],
         ["Alcance 28 días", cuenta_28d["alcance_28d"], "Visualizaciones (Views) 28 días", cuenta_28d["views_28d"]],
         ["Visitas Perfil 28d", cuenta_28d["visitas_perfil_28d"], "Cuentas Interactuaron 28d", cuenta_28d["cuentas_interactuaron_28d"]],
@@ -619,18 +546,18 @@ Devuelve SOLO este JSON:
         ["Qué falla en los peores", inf_copy.get("por_que_fallan_los_peores", ""), "", ""],
         ["5 Ganchos listos para usar", "\n".join(inf_copy.get("5_ganchos_recomendados", [])), "", ""],
         ["", "", "", ""],
-        ["AGENTE 3: ESTRATEGA COFRADE (PLAN SEMANAL)", "", "", ""],
+        ["AGENTE 3: ESTRATEGA Y LABORATORIO TRIAL REELS", "", "", ""],
         ["Resumen ejecutivo", inf_estratega.get("resumen_ejecutivo", ""), "", ""],
         ["Qué potenciar ya", " | ".join(inf_estratega.get("que_potenciar", [])), "", ""],
         ["Qué corregir ya", " | ".join(inf_estratega.get("que_corregir", [])), "", ""],
         ["Parrilla semanal óptima", inf_estratega.get("plan_semanal", ""), "", ""],
+        ["Aprendizajes Trial Reels", inf_estratega.get("aprendizajes_trial_reels", "Sin pruebas aún"), "", ""],
+        ["Mejoras Auto-Implantadas", inf_estratega.get("mejoras_auto_implantadas", ""), "", ""],
+        ["Cambios Sugeridos al Editor", inf_estratega.get("cambios_sugeridos_editor", ""), "", ""],
     ]
 
     escribir_hoja(PESTANA_AUDITORIA, filas_aud)
-    print(f"-> Auditoría completa + decisión Stories ('{pub_story_hoy}') guardada en '{PESTANA_AUDITORIA}'.")
-    print("==================================================")
-    print("  FIN DE AUDITORÍA CON ÉXITO")
-    print("==================================================")
+    print(f"-> Auditoría + Trial Lab + decisión Story ('{pub_story_hoy}') guardada en '{PESTANA_AUDITORIA}'.")
 
 
 if __name__ == "__main__":
