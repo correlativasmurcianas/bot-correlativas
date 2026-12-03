@@ -8,6 +8,7 @@ import time
 import base64
 import unicodedata
 import requests
+import ia_comite
 from urllib.parse import urlparse, parse_qs, urljoin, quote
 from datetime import datetime
 from PIL import Image
@@ -420,16 +421,7 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
         anio_min = (inv_info or {}).get("anio_inicio", 0)
         bloque_filtro = f"\nFILTRO ESTRICTO: Busca EXCLUSIVAMENTE '{ASUNTO_OBJETIVO}' en '{COFRADIA_OBJETIVO}'." + (f" Descarta si es anterior a {anio_min}." if anio_min else "")
     prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace("{pista_archivo}", pista_archivo or "").replace("{bloque_filtro_asunto}", bloque_filtro)
-    if GEMINI_KEYS and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        d = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
-        if d:
-            return d
-    if GROQ_API_KEY and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        d = _llamar_openai_vision("https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "qwen/qwen3.8-27b", prompt, contenido_bytes, mime_type)
-        if d:
-            return d
-    if OPENROUTER_API_KEY and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        return _llamar_openai_vision("https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "google/gemma-4-31b-it:free", prompt, contenido_bytes, mime_type)
+    return ia_comite.analizar_documento_multimotor(contenido_bytes, mime_type, prompt, inicio=inicio, max_seg=MAX_SEGUNDOS_TURNO)
     return None
 
 
