@@ -136,27 +136,32 @@ def analizar_documento_multimotor(contenido_bytes: bytes, mime_type: str, prompt
     if GEMINI_KEYS and (not inicio or (time.time() - inicio) <= max_seg):
         indices = list(range(len(GEMINI_KEYS)))
         random.shuffle(indices)
-        part = types.Part.from_bytes(data=contenido_bytes if (not es_pdf or len(contenido_bytes) <= 4_500_000) else imgs_vis[0], mime_type=mime_type if (not es_pdf or len(contenido_bytes) <= 4_500_000) else "image/jpeg")
-        for idx_k in indices:
-            client = genai.Client(api_key=GEMINI_KEYS[idx_k], http_options=types.HttpOptions(timeout=22_000))
-            for mod in MODELOS_GEMINI:
-                if (idx_k, mod) in _GEMINI_AGOTADOS:
-                    continue
-                if inicio and (time.time() - inicio) > max_seg:
-                    return None
-                try:
-                    resp = client.models.generate_content(model=mod, contents=[part, prompt], config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.05))
-                    d = _extraer_json(resp.text)
-                    if d:
-                        return d
-                except Exception as e:
-                    err = str(e)
-                    print(f"   [Gemini {mod} k{idx_k+1}] {err[:110]}")
-                    if any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
-                        _GEMINI_AGOTADOS.add((idx_k, mod))
-                    elif any(c in err for c in ("403", "API_KEY_INVALID")):
-                        for m_all in MODELOS_GEMINI:
-                            _GEMINI_AGOTADOS.add((idx_k, m_all))
+        if es_pdf and len(contenido_bytes) > 4_500_000:
+            part = types.Part.from_bytes(data=imgs_vis[0], mime_type="image/jpeg") if imgs_vis else None
+        else:
+            part = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
+
+        if part is not None:
+            for idx_k in indices:
+                client = genai.Client(api_key=GEMINI_KEYS[idx_k], http_options=types.HttpOptions(timeout=22_000))
+                for mod in MODELOS_GEMINI:
+                    if (idx_k, mod) in _GEMINI_AGOTADOS:
+                        continue
+                    if inicio and (time.time() - inicio) > max_seg:
+                        return None
+                    try:
+                        resp = client.models.generate_content(model=mod, contents=[part, prompt], config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.05))
+                        d = _extraer_json(resp.text)
+                        if d:
+                            return d
+                    except Exception as e:
+                        err = str(e)
+                        print(f"   [Gemini {mod} k{idx_k+1}] {err[:110]}")
+                        if any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
+                            _GEMINI_AGOTADOS.add((idx_k, mod))
+                        elif any(c in err for c in ("403", "API_KEY_INVALID")):
+                            for m_all in MODELOS_GEMINI:
+                                _GEMINI_AGOTADOS.add((idx_k, m_all))
 
     if not imgs_vis:
         return None
