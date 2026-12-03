@@ -8,6 +8,7 @@ pillow
 numpy
 opencv-python-headless
 trafilatura
+ddgs
 google-auth
 google-api-python-client
 google-genai
