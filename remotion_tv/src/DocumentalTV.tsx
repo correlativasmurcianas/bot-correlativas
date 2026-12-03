@@ -30,10 +30,12 @@ export interface DocumentalTVProps {
   periodico: string;
   fechaDoc: string;
   anio: number;
+  epocaNombre?: string;
   titular: string;
   logoSrc: string;
   escudoSrc: string;
   origSrc: string;
+  estudioSrc?: string;
   ambienteImgSrc: string;
   ambienteVideoSrc: string;
   ambienteFrames: number;
