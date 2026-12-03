@@ -7,6 +7,7 @@ import time
 import base64
 import unicodedata
 import requests
+import ia_comite
 import pymupdf
 from bs4 import BeautifulSoup
 from urllib.parse import quote, urljoin
@@ -658,13 +659,13 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
         "Si el documento trata únicamente de otra cofradía o hermandad distinta (sin mencionar la buscada), "
         'responde OBLIGATORIAMENTE "es_relevante": false.\n'
     ) if COFRADIA_OBJETIVO else ""
-    prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace("{pista_archivo}", pista_archivo or "Sin metadatos previos").replace("{regla_cofradia_objetivo}", regla_obj)
-    if GEMINI_KEYS and not gemini_caido and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        datos = _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio)
-        if datos:
-            return datos
-    if (GROQ_API_KEY or OPENROUTER_API_KEY) and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-        return _llamar_respaldo_vision(prompt, contenido_bytes, mime_type)
+    prompt = (
+        PROMPT_ANALISTA_MURCIANO
+        .replace("{termino}", termino)
+        .replace("{pista_archivo}", pista_archivo or "Sin metadatos previos")
+        .replace("{regla_cofradia_objetivo}", regla_obj)
+    )
+    return ia_comite.analizar_documento_multimotor(contenido_bytes, mime_type, prompt, inicio=inicio, max_seg=MAX_SEGUNDOS_TURNO)
     return None
 
 
