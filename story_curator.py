@@ -4,6 +4,8 @@ import io
 import sys
 import json
 import time
+import wave
+import math
 import random
 import base64
 import asyncio
@@ -11,7 +13,8 @@ import tempfile
 import subprocess
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 import edge_tts
 import requests
 from curl_cffi import requests as cffi_requests
@@ -37,7 +40,9 @@ GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
-VOZ_NARRACION = "es-ES-AlvaroNeural"
+MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
+VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
+
 FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
 FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
 FONT_FALLBACK = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
@@ -90,7 +95,7 @@ def contexto_temporal_y_liturgico(caption: str, post_fecha_es: str, ahora_es: da
     lineas = [
         f"FECHA REAL DE HOY EN ESPAÑA: {hoy_str}. La Semana Santa de {ahora_es.year} {estado_actual}.",
         f"La publicación del muro que estás promocionando se publicó el {post_fecha_es or 'pasado'}." if post_fecha_es else "",
-        f"PROHIBIDO hablar en presente o futuro como si la procesión de {ahora_es.year} (o de un archivo histórico antiguo) 'se estuviera preparando ahora' o 'fuera a salir pronto'. Presenta SIEMPRE la historia como un testimonio histórico/documental publicado en nuestro muro."
+        f"PROHIBIDO hablar en presente o futuro como si la procesión de {ahora_es.year} (o de un archivo histórico antiguo) 'se estuviera preparando ahora' o 'fuera a salir pronto'. Presenta SIEMPRE la historia como un hallazgo documental publicado en nuestro muro."
     ]
     m = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](18\d{2}|19\d{2}|20\d{2})", caption or "")
     if m:
@@ -128,6 +133,16 @@ def leer_hoja(nombre: str) -> list[list]:
         return sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1:Z").execute().get("values", [])
     except Exception:
         return []
+
+
+def _leer_mapa_auditoria() -> dict:
+    mapa = {}
+    for r in leer_hoja("Auditoria_IG"):
+        if len(r) >= 2 and r[0]:
+            mapa[str(r[0]).strip()] = str(r[1]).strip()
+        if len(r) >= 4 and r[2]:
+            mapa[str(r[2]).strip()] = str(r[3]).strip()
+    return mapa
 
 
 def _extraer_json(texto: str):
@@ -190,13 +205,7 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
 
     hoy_str = ahora_es.strftime("%d/%m/%Y")
     hoy_norm = f"{ahora_es.day}/{ahora_es.month}/{ahora_es.year}"
-    aud_rows = leer_hoja("Auditoria_IG")
-    mapa = {}
-    for r in aud_rows:
-        if len(r) >= 2 and r[0]:
-            mapa[str(r[0]).strip()] = str(r[1]).strip()
-        if len(r) >= 4 and r[2]:
-            mapa[str(r[2]).strip()] = str(r[3]).strip()
+    mapa = _leer_mapa_auditoria()
 
     prog_rows = leer_hoja("Programadas_IG")
     posts_hoy = []
@@ -279,7 +288,7 @@ def elegir_post_y_hora_con_agentes():
     dec = llamar_ia_json(prompt)
     if not dec or not dec.get("post_id"):
         mejor = sorted(candidatos, key=lambda x: float(str(x.get("tasa_guardado_pct", 0)).replace(",", ".") or 0), reverse=True)[0]
-        dec = {"post_id": mejor["id"], "estrategia": "Rescate por Tasa de Guardados", "hora_es": "20:30", "etiqueta_superior": "JOYA DE HEMEROTECA"}
+        dec = {"post_id": mejor["id"], "estrategia": "Rescate por Tasa de Guardados", "hora_es": "20:30", "etiqueta_superior": "ARCHIVO HISTÓRICO"}
     return dec
 
 
@@ -327,26 +336,33 @@ def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str, str]
 
 def redactar_y_verificar_guion_cliffhanger(caption_post: str, post_fecha_es: str, ahora_es: datetime) -> dict:
     ctx_temp = contexto_temporal_y_liturgico(caption_post, post_fecha_es, ahora_es)
+    mapa_aud = _leer_mapa_auditoria()
+    ganchos_top = mapa_aud.get("Qué funciona en tus Top 5", "") + "\n" + mapa_aud.get("5 Ganchos listos para usar", "")
 
-    prompt_red = f"""Eres el Guionista de Instagram Stories para Las Correlativas Murcianas.
+    prompt_red = f"""Eres el Director Editorial de Instagram Stories de 'Las Correlativas Murcianas' (estética elegante de museo y archivo histórico de Murcia).
 {ctx_temp}
 
-Caption del post ya publicado en nuestro muro:
+Patrones que mejor funcionan según tu Auditoría real:
+{ganchos_top[:700]}
+
+Caption del post publicado en nuestro muro:
 ---
 {caption_post[:1800]}
 ---
 
 REGLAS INQUEBRANTABLES:
-1. PROHIBIDO decir "se está preparando", "saldrá pronto" o hablar en futuro sobre una procesión de {ahora_es.year} o de años pasados; hoy es {ahora_es.strftime('%d/%m/%Y')}. Preséntalo SIEMPRE como un hallazgo/documento histórico o recuerdo ya publicado en nuestro muro.
+1. PROHIBIDO decir "se está preparando", "saldrá pronto" o hablar en futuro sobre una procesión de {ahora_es.year} o de años pasados; hoy es {ahora_es.strftime('%d/%m/%Y')}. Preséntalo SIEMPRE como un hallazgo documental publicado en nuestro muro.
 2. Cero datos inventados que no estén en el caption.
-3. 'titular_historia': máximo 8 palabras con tildes y ¿ ¡ si proceden.
-4. 'locucion': ENTRE 34 Y 42 PALABRAS con cierre invitando a tocar nuestro perfil arriba para leer el documento completo (sin @).
+3. 'titular_historia': GANCHO REAL de curiosidad histórica en MÁXIMO 7 palabras (directo, elegante, con tildes, sin emojis ni exclamaciones vacías).
+4. 'subtitulo_historia': dato breve de archivo (ej: "Hemeroteca de Murcia • Año XXXX", máx 6 palabras).
+5. 'locucion': ENTRE 32 Y 40 PALABRAS de tono documental serio, terminando con una invitación elegante a tocar nuestro perfil arriba para leer el documento completo (sin @).
 
-Devuelve SOLO JSON: {{"titular_historia": "...", "locucion": "..."}}"""
+Devuelve SOLO JSON: {{"titular_historia": "...", "subtitulo_historia": "...", "locucion": "..."}}"""
 
     d = llamar_ia_json(prompt_red, preferir_groq=False) or {
-        "titular_historia": "¿Qué revela este documento murciano?",
-        "locucion": "Este documento de la hemeroteca murciana guarda un testimonio clave de nuestra Semana Santa. Tienes el artículo completo y el facsímil original ya publicados en nuestro muro. Toca en nuestro perfil arriba para leerlo.",
+        "titular_historia": "El documento olvidado en la hemeroteca",
+        "subtitulo_historia": "Archivo Histórico de Murcia",
+        "locucion": "Este documento de la hemeroteca murciana guarda un testimonio clave de nuestra Semana Santa. Tienes el artículo completo y el facsímil original ya publicados en nuestro muro. Toca nuestro perfil arriba para leerlo.",
     }
 
     prompt_ver = f"""Eres el Verificador Temporal e Histórico de Stories.
@@ -357,24 +373,23 @@ Borrador Story generado:
 - Locución: {d.get('locucion', '')}
 
 Comprueba OBLIGATORIAMENTE:
-1) ¿Dice o insinúa el borrador que la procesión de {ahora_es.year} (o de otro año pasado) "se está preparando ahora" o "va a celebrarse pronto"? Si es así, es UN ERROR GRAVE DE TIEMPO ACTUAL.
-2) ¿Inventa algún dato que no esté en el caption original?
-Si hay CUALQUIER fallo, corrige el titular y la locución manteniendo 34-42 palabras y devolviendo JSON:
+1) ¿Dice o insinúa que la procesión de {ahora_es.year} (o de otro año pasado) "se está preparando ahora" o "va a celebrarse pronto"? Si es así, es UN ERROR GRAVE.
+2) ¿Inventa algún dato ausente del caption?
+Si hay CUALQUIER fallo, corrige titular y locución (32-40 palabras) y devuelve JSON:
 {{"aprobado": true/false, "motivo": "...", "titular_corregido": "...", "locucion_corregida": "..."}}"""
 
     ver = llamar_ia_json(prompt_ver, preferir_groq=True)
-    verificado_ok = True
     if ver and ver.get("aprobado") is False and ver.get("locucion_corregida"):
         print(f"   -> [Verificador 2 Story CORRIGIÓ anacronismo] {ver.get('motivo', '')}")
         d["titular_historia"] = ver.get("titular_corregido") or d["titular_historia"]
         d["locucion"] = ver["locucion_corregida"]
-        verificado_ok = True
     elif ver:
         print(f"   -> [Verificador 2 Story OK] {ver.get('motivo', 'coherente con fecha actual')}")
 
     loc = re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", str(d.get("locucion", "")))).strip()
-    tit = re.sub(r"[*_#\[\]]", "", str(d.get("titular_historia", "Historia en nuestro archivo"))).strip()
-    return {"titular_historia": tit, "locucion": loc, "verificado": verificado_ok}
+    tit = re.sub(r"[*_#\[\]]", "", str(d.get("titular_historia", "Hallazgo en nuestro archivo"))).strip()
+    sub = re.sub(r"[*_#\[\]]", "", str(d.get("subtitulo_historia", "Archivo de Murcia"))).strip()
+    return {"titular_historia": tit, "subtitulo_historia": sub, "locucion": loc}
 
 
 def _formato_tiempo_srt(segundos: float) -> str:
@@ -386,8 +401,50 @@ def obtener_duracion_audio(path_audio: str) -> float:
     return float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path_audio]).decode().strip())
 
 
+def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str):
+    path_wav = path_mp3 + ".src.wav"
+    if audio_bytes.startswith(b"RIFF"):
+        with open(path_wav, "wb") as fw:
+            fw.write(audio_bytes)
+    else:
+        with wave.open(path_wav, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(audio_bytes)
+    subprocess.run(["ffmpeg", "-y", "-i", path_wav, "-ar", "48000", "-ac", "2", "-b:a", "128k", path_mp3], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        os.remove(path_wav)
+    except Exception:
+        pass
+
+
+def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> bool:
+    estilo_doc = "Mature adult male Spanish documentary narrator from Spain (Castilian accent). Deep warm baritone voice, clear solemn pacing."
+    for k in GEMINI_KEYS:
+        client = genai.Client(api_key=k, http_options={"api_version": "v1beta", "timeout": 45_000})
+        for mod in MODELOS_GEMINI_TTS:
+            try:
+                sc = types.SpeechConfig(voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")), language_code="es-ES")
+                resp = client.models.generate_content(
+                    model=mod,
+                    contents=[{"role": "user", "parts": [{"text": texto, "speech_metadata": {"style": estilo_doc}}]}],
+                    config=types.GenerateContentConfig(response_modalities=["AUDIO"], speech_config=sc),
+                )
+                for cand in (getattr(resp, "candidates", None) or []):
+                    for part in (getattr(getattr(cand, "content", None), "parts", None) or []):
+                        inl = getattr(part, "inline_data", None)
+                        if inl and getattr(inl, "data", None):
+                            _guardar_bytes_audio_a_mp3(bytes(inl.data), path_mp3)
+                            return True
+            except Exception as e:
+                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                    break
+    return False
+
+
 async def _sintetizar_edge_tts(texto: str, path_mp3: str):
-    communicate = edge_tts.Communicate(texto, VOZ_NARRACION, rate="+2%", boundary="WordBoundary")
+    communicate = edge_tts.Communicate(texto, VOZ_NARRACION_RESPALDO, rate="-3%", pitch="-8Hz", boundary="WordBoundary")
     eventos = []
     with open(path_mp3, "wb") as f_out:
         async for chunk in communicate.stream():
@@ -401,8 +458,29 @@ async def _sintetizar_edge_tts(texto: str, path_mp3: str):
 
 
 def generar_voz_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
-    eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
-    duracion = obtener_duracion_audio(path_mp3)
+    ok_gemini = False
+    try:
+        ok_gemini = _sintetizar_gemini_tts(texto, path_mp3)
+    except Exception:
+        ok_gemini = False
+
+    eventos = []
+    if ok_gemini:
+        print("   -> Voz Story generada con Gemini TTS (Charon documental).")
+        duracion = obtener_duracion_audio(path_mp3)
+        palabras = [w for w in texto.split() if w.strip()]
+        pesos = [max(2.0, float(len(w)) + (1.3 if w.endswith((".", "!", "?")) else (0.7 if w.endswith((",", ";", ":")) else 0.0))) for w in palabras]
+        tot = sum(pesos) or 1.0
+        cur_t = 0.05
+        for w, p in zip(palabras, pesos):
+            dw = max(0.08, (duracion - 0.1) * (p / tot))
+            eventos.append((cur_t, cur_t + dw, w))
+            cur_t += dw
+    else:
+        print("   -> Voz Story generada con EdgeTTS (Álvaro documental).")
+        eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
+        duracion = obtener_duracion_audio(path_mp3)
+
     bloques, grupo = [], []
     for ev in eventos:
         grupo.append(ev)
@@ -432,56 +510,117 @@ def envolver_texto(draw: ImageDraw.ImageDraw, texto: str, fuente, max_w: int) ->
     return lineas[:2]
 
 
-def _preparar_fondo_vivo(portada: Image.Image) -> Image.Image:
-    bg = portada.convert("RGB").resize((1080, 1920), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(radius=28))
-    bg = ImageEnhance.Brightness(bg).enhance(0.24)
-    return Image.alpha_composite(bg.convert("RGBA"), Image.new("RGBA", (1080, 1920), (38, 14, 14, 110)))
+def _preparar_fondo_fullbleed(img_pil: Image.Image) -> Image.Image:
+    """Rellena toda la pantalla 1080x1920 de borde a borde con degradados oscuros arriba y abajo estilo museo."""
+    W, H = 1080, 1920
+    src = img_pil.convert("RGB")
+    rw, rh = src.size
+    ratio_src = rw / max(1, rh)
+    ratio_dst = W / H
+
+    # Para imágenes cuadradas/verticales: llenar toda la pantalla con zoom suave elegante sin marcos vacíos
+    if ratio_src >= ratio_dst:
+        nh = H
+        nw = int(round(nh * ratio_src))
+    else:
+        nw = W
+        nh = int(round(nw / ratio_src))
+    scaled = src.resize((nw, nh), Image.Resampling.LANCZOS)
+    cx, cy = (nw - W) // 2, (nh - H) // 2
+    full = scaled.crop((cx, cy, cx + W, cy + H))
+
+    arr = np.array(full, dtype=np.float32)
+    # Tinte sutil cálido para unificar visualmente con la estética de Las Correlativas
+    arr = arr * np.array([1.0, 0.96, 0.91], dtype=np.float32)
+
+    # Gradientes cinematográficos en zonas superior (cabecera) e inferior (subtítulos + CTA)
+    ys = np.arange(H, dtype=np.float32)[:, None]
+    top_dark = np.clip((580.0 - ys) / 580.0, 0.0, 1.0) ** 1.35 * 0.86
+    bot_dark = np.clip((ys - 1180.0) / 740.0, 0.0, 1.0) ** 1.25 * 0.90
+    mid_soft = 0.14
+    dark = np.clip(np.maximum(np.maximum(top_dark, bot_dark), mid_soft), 0.0, 0.92)[:, :, None]
+
+    tint_oscuro = np.array([22.0, 11.0, 10.0], dtype=np.float32)
+    comp = arr * (1.0 - dark) + tint_oscuro * dark
+    return Image.fromarray(np.clip(comp, 0, 255).astype(np.uint8)).convert("RGBA")
 
 
-def construir_story_pro_mp4(tmp_dir, imagenes, etiqueta, titular, path_voz, path_srt, dur_voz, audio_marcha, marcha_start, out_mp4):
-    dur_total = min(19.0, max(14.5, dur_voz + 1.6))
+def _dibujar_capa_editorial_fullbleed(etiqueta: str, titular: str, subtitulo: str, slide_idx: int, total_slides: int) -> Image.Image:
+    """Capa transparente elegante (paleta #F4EFE6, #6A1B1A, #D4AF37) respetando las zonas seguras de IG Stories."""
+    W, H = 1080, 1920
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov)
+
+    f_kicker = cargar_fuente(FONT_SERIF_BOLD, 21)
+    f_tit = cargar_fuente(FONT_SERIF_BOLD, 48)
+    f_sub = cargar_fuente(FONT_SERIF_ITALIC, 25)
+    f_cta = cargar_fuente(FONT_SERIF_BOLD, 24)
+    f_cta_sub = cargar_fuente(FONT_SERIF_ITALIC, 21)
+
+    # Filete dorado muy fino y elegante
+    draw.rectangle([(34, 34), (1046, 1886)], outline=(212, 175, 55, 130), width=2)
+
+    # ZONA SUPERIOR SEGURA (y >= 210, debajo de la barra de perfil de IG)
+    kicker_txt = f"LAS CORRELATIVAS MURCIANAS  •  {etiqueta.upper()[:28]}"
+    draw.text((540, 222), kicker_txt, fill=(212, 175, 55, 245), font=f_kicker, anchor="mm")
+    draw.line([(310, 248), (770, 248)], fill=(212, 175, 55, 165), width=2)
+
+    yt = 294
+    for lin in envolver_texto(draw, titular, f_tit, 930):
+        draw.text((542, yt + 3), lin, fill=(10, 5, 4, 210), font=f_tit, anchor="mm")
+        draw.text((540, yt), lin, fill=(244, 239, 230, 255), font=f_tit, anchor="mm")
+        yt += 58
+
+    draw.text((540, yt + 14), subtitulo[:52], fill=(229, 216, 191, 235), font=f_sub, anchor="mm")
+
+    # ZONA INFERIOR SEGURA (por encima del cajón de respuesta de IG en y=1740+)
+    draw.rounded_rectangle([(120, 1595), (960, 1705)], radius=12, fill=(106, 27, 26, 225), outline=(212, 175, 55, 215), width=2)
+    draw.text((540, 1632), "CRÓNICA Y FACSIMIL ORIGINAL EN EL MURO", fill=(244, 239, 230, 255), font=f_cta, anchor="mm")
+    draw.text((540, 1672), "Toca @lascorrelativasmurcianas arriba para leerlo completo", fill=(255, 218, 138, 245), font=f_cta_sub, anchor="mm")
+
+    # Indicador minimalista de láminas
+    if total_slides > 1:
+        ancho_seg = 120
+        gap = 12
+        tot_w = total_slides * ancho_seg + (total_slides - 1) * gap
+        sx = (W - tot_w) // 2
+        for i in range(total_slides):
+            col_b = (212, 175, 55, 245) if i == slide_idx else (244, 239, 230, 75)
+            draw.rectangle([(sx + i * (ancho_seg + gap), 1742), (sx + i * (ancho_seg + gap) + ancho_seg, 1747)], fill=col_b)
+
+    return ov
+
+
+def construir_story_pro_mp4(tmp_dir, imagenes, etiqueta, titular, subtitulo, path_voz, path_srt, dur_voz, audio_marcha, marcha_start, out_mp4):
+    dur_total = min(19.0, max(14.0, dur_voz + 1.5))
     n = len(imagenes)
-    trans_dur = 0.35 if n > 1 else 0.0
+    trans_dur = 0.45 if n > 1 else 0.0
     dur_clip = max(2.8, (dur_total + (n - 1) * trans_dur) / n)
     frames_clip = int(round(dur_clip * 30))
 
-    f_tag = cargar_fuente(FONT_SERIF_BOLD, 23)
-    f_tit = cargar_fuente(FONT_SERIF_BOLD, 38)
-    f_cta = cargar_fuente(FONT_SERIF_BOLD, 23)
-    f_sub = cargar_fuente(FONT_SERIF_ITALIC, 21)
-    fondo_base = _preparar_fondo_vivo(imagenes[0])
-
     clips = []
     for idx, im in enumerate(imagenes):
-        overlay = fondo_base.copy()
-        draw = ImageDraw.Draw(overlay)
-        draw.rectangle([(32, 32), (1048, 1888)], outline="#C59B6D", width=3)
-        draw.text((70, 78), "👆 TOCA EL PERFIL ARRIBA PARA VER EL POST", fill="#FFD280", font=f_sub)
-        draw.rounded_rectangle([(200, 130), (880, 184)], radius=24, fill="#6A1B1A", outline="#C59B6D", width=2)
-        draw.text((540, 157), f"  {etiqueta.upper()[:32]}  ", fill="#F5F0E6", font=f_tag, anchor="mm")
-        yt = 235
-        for lin in envolver_texto(draw, titular, f_tit, 920):
-            draw.text((540, yt), lin, fill="#F5F0E6", font=f_tit, anchor="mm")
-            yt += 48
-        draw.rounded_rectangle([(86, 376), (986, 1366)], radius=18, fill="#F4EFE6", outline="#C59B6D", width=3)
-        draw.text((122, 412), "@lascorrelativasmurcianas", fill="#6A1B1A", font=f_tag)
-        draw.text((950, 412), f"Lámina {idx+1}/{n}", fill="#5A4A42", font=f_sub, anchor="ra")
-        draw.rectangle([(116, 456), (956, 1296)], fill=(0, 0, 0, 0), outline="#6E2625", width=3)
-        draw.rounded_rectangle([(110, 1690), (970, 1796)], radius=22, fill="#6A1B1A", outline="#C59B6D", width=3)
-        draw.text((540, 1726), "📖 LEE EL DOCUMENTO COMPLETO EN EL MURO", fill="#F5F0E6", font=f_cta, anchor="mm")
-        draw.text((540, 1766), "Pulsa @lascorrelativasmurcianas arriba para entrar", fill="#FFD280", font=f_sub, anchor="mm")
+        fondo_full = _preparar_fondo_fullbleed(im).convert("RGB")
+        capa_txt = _dibujar_capa_editorial_fullbleed(etiqueta, titular, subtitulo, idx, n)
 
-        ov_p, sl_p = os.path.join(tmp_dir, f"st_ov_{idx:02d}.png"), os.path.join(tmp_dir, f"st_lam_{idx:02d}.png")
-        overlay.save(ov_p)
-        im.convert("RGB").save(sl_p, quality=95)
-        zp = f"z='1.0+0.18*(on/{frames_clip})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.25'"
+        bg_p = os.path.join(tmp_dir, f"st_bg_{idx:02d}.jpg")
+        ov_p = os.path.join(tmp_dir, f"st_ov_{idx:02d}.png")
+        fondo_full.save(bg_p, quality=94)
+        capa_txt.save(ov_p)
+
+        # Movimiento cinematográfico fluido a pantalla completa (alternando zoom y barrido suave)
+        if idx % 2 == 0:
+            zp = f"z='1.0+0.12*(on/{frames_clip})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.45'"
+        else:
+            zp = f"z='1.12-0.10*(on/{frames_clip})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.52'"
+
         clip_p = os.path.join(tmp_dir, f"st_clip_{idx:02d}.mp4")
-        vf_clip = f"[0:v]scale=1680:1680,zoompan={zp}:d={frames_clip}:s=840x840:fps=30[card];color=c=#1A0E0E:s=1080x1920:d={dur_clip:.3f}:r=30[base];[base][card]overlay=116:456[wc];[wc][1:v]overlay=0:0,format=yuv420p[v]"
-        subprocess.run(["ffmpeg", "-y", "-loop", "1", "-i", sl_p, "-i", ov_p, "-filter_complex", vf_clip, "-map", "[v]", "-t", f"{dur_clip:.3f}", "-r", "30", "-c:v", "libx264", "-preset", "fast", "-crf", "24", clip_p], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        vf_clip = f"[0:v]scale=1620:2880,zoompan={zp}:d={frames_clip}:s=1080x1920:fps=30[bg];[bg][1:v]overlay=0:0,format=yuv420p[v]"
+        subprocess.run(["ffmpeg", "-y", "-loop", "1", "-i", bg_p, "-i", ov_p, "-filter_complex", vf_clip, "-map", "[v]", "-t", f"{dur_clip:.3f}", "-r", "30", "-c:v", "libx264", "-preset", "fast", "-crf", "23", clip_p], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         clips.append(clip_p)
 
     srt_esc = path_srt.replace("\\", "/").replace(":", "\\:")
-    estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F5F0E6,BackColour=&HBB181010,BorderStyle=4,Outline=0,Shadow=0,MarginV=165,Alignment=2"
+    estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F4EFE6,BackColour=&H99160B0A,BorderStyle=4,Outline=0,Shadow=0,MarginV=245,Alignment=2"
     inputs = []
     for c in clips:
         inputs.extend(["-i", c])
@@ -501,8 +640,8 @@ def construir_story_pro_mp4(tmp_dir, imagenes, etiqueta, titular, path_voz, path
         filter_v = ";".join(partes)
 
     idx_v, idx_m = len(clips), len(clips) + 1
-    filter_a = f"[{idx_v}:a]adelay=250|250,aresample=48000,volume=1.35[voz];[{idx_m}:a]aresample=48000,atrim=0:{dur_total:.2f},afade=t=in:st=0:d=0.8,afade=t=out:st={dur_total-1.4:.2f}:d=1.4,volume=0.26[mar];[voz][mar]amix=inputs=2:duration=longest:dropout_transition=2,volume=1.55[aout]"
-    subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", f"{filter_v};{filter_a}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "libx264", "-crf", "26", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    filter_a = f"[{idx_v}:a]adelay=250|250,aresample=48000,volume=1.35[voz];[{idx_m}:a]aresample=48000,atrim=0:{dur_total:.2f},afade=t=in:st=0:d=0.8,afade=t=out:st={dur_total-1.4:.2f}:d=1.4,volume=0.22[mar];[voz][mar]amix=inputs=2:duration=longest:dropout_transition=2,volume=1.6[aout]"
+    subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", f"{filter_v};{filter_a}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "libx264", "-crf", "24", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
@@ -535,7 +674,7 @@ def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
 
 def main():
     print("==================================================")
-    print("  CURADOR PRO DE HISTORIAS (DOBLE VERIFICADOR TEMPORAL)")
+    print("  CURADOR PRO DE HISTORIAS (FULL-SCREEN + CHARON TTS)")
     print("==================================================")
     ahora_check = datetime.now(TZ_ES)
     autorizado, motivo_aut = comprobar_autorizacion_especialistas_ig(ahora_check)
@@ -564,7 +703,12 @@ def main():
         audio_marcha, start_sec = obtener_audio_marcha(tmp_dir)
         nombre_mp4 = f"story_{int(time.time())}.mp4"
         out_mp4 = os.path.join(tmp_dir, nombre_mp4)
-        construir_story_pro_mp4(tmp_dir, imagenes, decision.get("etiqueta_superior", "JOYA DE HEMEROTECA"), guion["titular_historia"], path_voz, path_srt, dur_voz, audio_marcha, start_sec, out_mp4)
+        construir_story_pro_mp4(
+            tmp_dir, imagenes,
+            decision.get("etiqueta_superior", "ARCHIVO HISTÓRICO"),
+            guion["titular_historia"], guion["subtitulo_historia"],
+            path_voz, path_srt, dur_voz, audio_marcha, start_sec, out_mp4
+        )
         with open(out_mp4, "rb") as f:
             res_drive = subir_story_drive(f.read(), nombre_mp4)
         file_id = res_drive.get("id", "")
@@ -574,7 +718,7 @@ def main():
     asegurar_pestana("Programadas_IG", ["ID_Publicacion", "Cofradia", "Fecha_Programada", "Hora_Programada", "Timestamp_ISO", "Drive_Folder_Id", "File_IDs_JSON", "Caption", "Estado", "Resultado_IG", "Colaboradores", "Bloqueado", "Resultado_FB", "Limpieza_Drive"])
     id_prog = f"STORY_AUTO_{int(time.time() * 1000)}"
     titulo_cola = f"📱 STORY: {guion['titular_historia'][:40]}"
-    sello_rigor = "RIGOR_VERIFICADO_OK: Story verificada con fecha real actual y calendario litúrgico."
+    sello_rigor = "RIGOR_VERIFICADO_OK: Story editorial 9:16 verificada con fecha real actual."
 
     sheets_svc.spreadsheets().values().append(
         spreadsheetId=SHEET_ID,
@@ -591,7 +735,7 @@ def main():
         valueInputOption="USER_ENTERED",
         body={"values": [[post_id, dt_prog.strftime("%d/%m/%Y %H:%M"), guion["titular_historia"], decision.get("estrategia", "")]]},
     ).execute()
-    print(f"-> [PROGRAMADO] Story verificada y agendada para {dt_prog.strftime('%d/%m/%Y %H:%M')} (ES).")
+    print(f"-> [PROGRAMADO] Story editorial 9:16 agendada para {dt_prog.strftime('%d/%m/%Y %H:%M')} (ES).")
 
 
 if __name__ == "__main__":
