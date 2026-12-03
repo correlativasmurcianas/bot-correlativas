@@ -213,8 +213,6 @@ def es_de_otro_municipio(texto: str) -> bool:
     t_eval = re.sub(r"diocesis de cartagena|obispado de cartagena|region de murcia|archivo municipal de cartagena", " ", t)
     if not any(re.search(rf"\b{re.escape(m)}\b", t_eval) for m in OTROS_MUNICIPIOS):
         return False
-    if "villena" in t_eval or "alicante" in t_eval or "orihuela" in t_eval or "cartagena" in t_eval and "diocesis" not in t:
-        return not any(cap in t_eval for cap in MARCADORES_MURCIA_CAPITAL)
     return not any(cap in t_eval for cap in MARCADORES_MURCIA_CAPITAL)
 
 
@@ -369,52 +367,6 @@ def construir_consultas_pandora(termino: str):
     return consultas[:6]
 
 
-def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
-    global ai_client, indice_clave
-    if not GEMINI_KEYS:
-        return None
-    part = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
-    for _ in range(len(GEMINI_KEYS)):
-        cambio = False
-        for mod in MODELOS_GEMINI:
-            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
-                return None
-            try:
-                resp = ai_client.models.generate_content(model=mod, contents=[part, prompt], config=types.GenerateContentConfig(response_mime_type="application/json"))
-                datos = _extraer_json_texto(resp.text)
-                if datos:
-                    return datos
-            except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                    if indice_clave + 1 < len(GEMINI_KEYS):
-                        indice_clave += 1
-                        ai_client = get_ai_client()
-                        cambio = True
-                        break
-                    break
-        if not cambio:
-            break
-    return None
-
-
-def _llamar_openai_vision(url, token, modelo, prompt, contenido_bytes, mime_type):
-    if mime_type == "application/pdf":
-        return None
-    b64 = base64.b64encode(contenido_bytes).decode("utf-8")
-    try:
-        r = cffi_requests.post(
-            url,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            json={"model": modelo, "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}}]}], "temperature": 0.1, "max_tokens": 900},
-            timeout=20,
-        )
-        if r.status_code == 200:
-            return _extraer_json_texto(r.json()["choices"][0]["message"].get("content") or "")
-    except Exception:
-        pass
-    return None
-
-
 def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo="", inicio=0.0, inv_info=None):
     bloque_filtro = ""
     if ASUNTO_OBJETIVO:
@@ -422,7 +374,6 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
         bloque_filtro = f"\nFILTRO ESTRICTO: Busca EXCLUSIVAMENTE '{ASUNTO_OBJETIVO}' en '{COFRADIA_OBJETIVO}'." + (f" Descarta si es anterior a {anio_min}." if anio_min else "")
     prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace("{pista_archivo}", pista_archivo or "").replace("{bloque_filtro_asunto}", bloque_filtro)
     return ia_comite.analizar_documento_multimotor(contenido_bytes, mime_type, prompt, inicio=inicio, max_seg=MAX_SEGUNDOS_TURNO)
-    return None
 
 
 def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
@@ -787,7 +738,9 @@ def descargar_facsimil(doc):
                 return None, None, None
             soup = BeautifulSoup(r.text, "html.parser") if BeautifulSoup else None
             tit = (soup.find("h1").get_text(" ", strip=True) if soup and soup.find("h1") else doc["fuente"])
-            cuerpo = trafilatura.extract(r.text, include_comments=False, include_tables=False) if trafilatura else ""
+            cuerpo = (trafilatura.extract(r.text, include_comments=False, include_tables=False) or "") if trafilatura else ""
+            if len(cuerpo) < 150 and soup:
+                cuerpo = "\n\n".join(p.get_text(" ", strip=True) for p in (soup.find("article") or soup).find_all("p") if len(p.get_text(strip=True)) > 35)
             if len(cuerpo) < 180 or es_de_otro_municipio(f"{tit} {cuerpo[:500]}"):
                 return None, None, "DESCARTADO_OCR"
             doc["pista"] = f"{doc['fuente']} {doc.get('fecha_pista','')} | {tit}"
