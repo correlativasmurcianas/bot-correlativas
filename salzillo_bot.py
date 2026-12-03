@@ -12,6 +12,7 @@ import subprocess
 import unicodedata
 import xml.etree.ElementTree as ET
 import requests
+import salzillo_agentes
 import numpy as np
 import cv2
 import img2pdf
@@ -1572,9 +1573,7 @@ Devuelve SOLO JSON:
   "grado_verificacion": "VERIFICADO_CATALOGO_Y_FACSIMIL | PALEOGRAFIA_PARCIAL_REVISAR",
   "transcripcion_fiel": "Síntesis fiel y detallada de todos los folios...",
   "citas_literales": "«...»",
-  "propiedades": [{{"comprador_vendedor":"","tipo_bien":"CASA|HUERTO_MORERALES|SEDA_GUSANOS|CENSO|HERENCIA","ubicacion_literal":"","parroquia_partido":"","linderos":"","extension_tahullas":"-","importe_literal":"[ilegible]","importe_reales_num":0,"observaciones":""}}],
-  "obras_escultoricas": [{{"autor":"Francisco Salzillo|Nicolás Salzillo","obra":"","comitente":"","lugar":"Murcia","importe_literal":"[ilegible]","importe_reales_num":0,"plazos_condiciones":""}}]
-}}"""
+ "propiedades": [{{"comprador_vendedor":"","tipo_bien":"CASA|HUERTO_MORERALES|SEDA_GUSANOS|CENSO|HERENCIA","ubicacion_literal":"","parroquia_partido":"","linderos":"","linderos_estructurados":{{"levante":"","poniente":"","mediodia":"","norte":"","acequia_riego":"","hito_cercano":""}},"extension_tahullas":"-","importe_literal":"[ilegible]","importe_reales_num":0,"observaciones":""}}],
 
     d1 = _llamar_ia_json(prompt_p1, imgs_muestra[:2], preferir_groq=False)
     if not d1 or not d1.get("es_familia_salzillo"):
