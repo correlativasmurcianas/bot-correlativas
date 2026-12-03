@@ -476,6 +476,40 @@ def _titulo_natural_para_tts(titulo: str, fallback: str) -> str:
     return t
 
 
+LEXICO_MURCIANO_REGLA = (
+    "LÉXICO NAZARENO DE MURCIA CAPITAL (ESTRICTA OBSERVANCIA):\n"
+    "- CORRECTO EN MURCIA: estante / estantes, cabo de andas, mayordomo, penitente, capuz, túnica, enagüilla, senojil, esparteñas, horquilla (para calzar el trono), trono / paso, burlas, caramelos, carrera.\n"
+    "- PALABROS PROHIBIDOS (rechazar y sustituir siempre): 'cabo de varas', 'capataz', 'contraguía', 'costalero/s', 'cargador/es', 'hombre de trono', 'chicotá', 'levantá', 'arriá', 'madrugá', 'misterio', 'saeta', 'hábito' (salvo cita literal exacta del periódico entre « »)."
+)
+
+
+def validar_lexico_nazareno_murciano(texto: str) -> str:
+    if not texto:
+        return texto
+    prohibidos = re.compile(
+        r"\b(cabo de varas|cabos de varas|capataz|capataces|contragu[ií]a|costalero|costaleros|cargador|cargadores|hombre de trono|hombres de trono|chicot[aá]|levant[aá]|arri[aá]|madrug[aá]|paso de misterio)\b",
+        re.IGNORECASE,
+    )
+    if prohibidos.search(texto):
+        prompt_esp = (
+            f"Eres el Especialista en Cultura y Léxico Nazareno de la Semana Santa de Murcia capital.\n"
+            f"{LEXICO_MURCIANO_REGLA}\n\n"
+            f"Corrige este guion eliminando esos palabros ajenos y usando términos 100 % murcianos sin inventar ni alterar hechos ni fechas. Devuelve SOLO el texto hablado corregido:\n{texto}"
+        )
+        cor = _llamar_ia_guion(prompt_esp, temp=0.0)
+        if cor and len(cor.split()) >= 15:
+            texto = re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", cor)).strip()
+    reemplazos = [
+        (r"\bcabos? de varas\b", "cabo de andas"),
+        (r"\bcapataz\b", "cabo de andas"),
+        (r"\bcostaleros\b", "estantes"),
+        (r"\bcostalero\b", "estante"),
+    ]
+    for pat, rep in reemplazos:
+        texto = re.sub(pat, rep, texto, flags=re.IGNORECASE)
+    return texto
+
+
 def generar_guion_locucion(
     cofradia: str, periodico: str, fecha_doc: str, laminas: list, caption: str,
     palabras_objetivo: str = "55 y 68 palabras exactas", max_palabras_tope: int = 74,
@@ -493,20 +527,20 @@ def generar_guion_locucion(
     prompt = (
         f"Eres el narrador documental de 'Las Correlativas Murcianas'. "
         f"Redacta un RESUMEN fiel y solemne para locutar un Reel sobre '{tema_eff}' ({periodico}, {fecha_doc}) de entre {palabras_objetivo}.\n"
-        f"{lit_ctx}\n{bloque_corr}\n"
+        f"{lit_ctx}\n{bloque_corr}\n{LEXICO_MURCIANO_REGLA}\n\n"
         f"REGLAS INQUEBRANTABLES (RIGOR HISTÓRICO AL MILÍMETRO):\n"
         f"- Céntrate EXCLUSIVAMENTE en '{tema_eff}', sin mezclar otras cofradías.\n"
         f"- PROHIBIDO INVENTAR datos o cambiar un anuncio/previsión previo a Semana Santa en una crónica pasada.\n"
-        f"- Terminología murciana: estantes (nunca costaleros), cabo de varas (nunca capataz).\n"
         f"- Castellano perfecto CON TILDES y ¿ ¡. Termina invitando a comentar ARCHIVO.\n"
         f"- SOLO texto corrido para leer.\n\nTEXTO BASE:\n{base_editorial}"
     )
     guion = _llamar_ia_guion(prompt, temp=0.05)
     if guion:
         guion = re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", guion)).strip()
+        guion = validar_lexico_nazareno_murciano(guion)
         return _recortar_locucion_por_oraciones(guion, max_palabras_tope)
     fallback = re.sub(r"\s+", " ", " ".join(f"{str(l.get('titulo','')).strip()}. {str(l.get('cuerpo','')).strip()}" for l in laminas[:3])).strip()
-    return _recortar_locucion_por_oraciones(fallback, min(62, max_palabras_tope))
+    return _recortar_locucion_por_oraciones(validar_lexico_nazareno_murciano(fallback), min(62, max_palabras_tope))
 
 
 # --- VOZ + WHISPER ---
