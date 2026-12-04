@@ -237,23 +237,20 @@ out center 5;"""
 # 3. CONSEJO DE 2 AGENTES CARTÓGRAFOS DE LINDES (TRIANGULACIÓN DE HACE 300 AÑOS)
 # ==============================================================================
 def geolocalizar_propiedad_con_agentes(prop: dict, callejero: list[dict], sb_ctx: dict) -> tuple[str, str, str, str, str, str]:
-    """
-    Devuelve: (match_callejero, lat, lon, precision_geo, geojson_str, nota_cartografica)
-    Triangula propiedades del s. XVIII usando calle + parroquia + los 4 linderos + acequias CARM + Overpass OSM.
-    """
     ub = str(prop.get("ubicacion_literal") or "").strip()
     par = str(prop.get("parroquia_partido") or "").strip()
     lind_raw = prop.get("linderos_estructurados") if isinstance(prop.get("linderos_estructurados"), dict) else {}
     lind_txt = str(prop.get("linderos") or "").strip()
-    obs = str(prop.get("observaciones") or "").strip()
-    texto_completo = " ".join([
-        ub, par, lind_txt, obs,
+
+    # SOLO ubicación, parroquia/partido y linderos (NUNCA observaciones para no mezclar domicilio de testigos/escribano)
+    texto_ubicacion = " ".join([
+        ub, par, lind_txt,
         str(lind_raw.get("levante") or ""), str(lind_raw.get("poniente") or ""),
         str(lind_raw.get("mediodia") or ""), str(lind_raw.get("norte") or ""),
         str(lind_raw.get("acequia_riego") or ""), str(lind_raw.get("hito_cercano") or ""),
     ]).strip()
 
-    if not texto_completo or len(_limpiar(texto_completo)) < 4:
+    if not texto_ubicacion or len(_limpiar(texto_ubicacion)) < 4:
         return "", "", "", "SIN_UBICAR", "", ""
 
     emparejar_base_fn = sb_ctx["emparejar_con_callejero"]
@@ -268,14 +265,20 @@ def geolocalizar_propiedad_con_agentes(prop: dict, callejero: list[dict], sb_ctx
     if _coord_valida_murcia(lat_base, lon_base):
         anclas.append({"tipo": "principal", "nombre": match_cal or ub or par, "lat": float(lat_base), "lon": float(lon_base)})
 
-    for ac in buscar_acequias_en_texto(texto_completo):
+    for ac in buscar_acequias_en_texto(texto_ubicacion):
         anclas.append({"tipo": "acequia", "nombre": ac["nombre"], "lat": ac["lat"], "lon": ac["lon"], "linea": ac["linea"]})
 
-    for item in callejero:
-        pal_t = [w for w in re.findall(r"[a-z]{4,}", _limpiar(item["toponimo"])) if w not in {"calle", "plaza", "partido", "pago", "barrio", "murcia"}]
-        if pal_t and all(re.search(rf"\b{re.escape(w)}\b", _limpiar(texto_completo)) for w in pal_t[:2]):
-            if _coord_valida_murcia(item["lat"], item["lon"]) and not any(a["nombre"] == item["toponimo"] for a in anclas):
-                anclas.append({"tipo": "lindero_callejero", "nombre": item["toponimo"], "lat": float(item["lat"]), "lon": float(item["lon"])})
+    # Buscar otros hitos/calles citados SOLO en los linderos (no en todo el documento)
+    solo_linderos = _limpiar(" ".join([
+        lind_txt, str(lind_raw.get("levante") or ""), str(lind_raw.get("poniente") or ""),
+        str(lind_raw.get("mediodia") or ""), str(lind_raw.get("norte") or ""), str(lind_raw.get("hito_cercano") or ""),
+    ]))
+    if solo_linderos:
+        for item in callejero:
+            pal_t = [w for w in re.findall(r"[a-z]{4,}", _limpiar(item["toponimo"])) if w not in {"calle", "plaza", "partido", "pago", "barrio", "murcia"}]
+            if pal_t and all(re.search(rf"\b{re.escape(w)}\b", solo_linderos) for w in pal_t[:2]):
+                if _coord_valida_murcia(item["lat"], item["lon"]) and not any(a["nombre"] == item["toponimo"] for a in anclas):
+                    anclas.append({"tipo": "lindero_callejero", "nombre": item["toponimo"], "lat": float(item["lat"]), "lon": float(item["lon"])})
 
     hito_cerc = str(lind_raw.get("hito_cercano") or "").strip()
     if hito_cerc and "[ilegible]" not in _limpiar(hito_cerc):
@@ -285,15 +288,13 @@ def geolocalizar_propiedad_con_agentes(prop: dict, callejero: list[dict], sb_ctx
 
     if not anclas:
         p_cart1 = f"""Eres el Agente Cartógrafo 1 experto en Murcia del s. XVIII (urbano y huerta).
-De un protocolo de hace 300 años solo tenemos esta descripción y linderos:
+De un protocolo de hace 300 años tenemos esta descripción y linderos:
 - Ubicación literal: {ub}
 - Parroquia / Partido: {par}
 - Linderos: {lind_txt} | {json.dumps(lind_raw, ensure_ascii=False)}
 
-Sin inventar direcciones falsas, dime:
-1) Nombre actual en Murcia (calle, iglesia, convento, pedanía o acequia) que permita situarlo aproximadamente.
-2) Nivel de certeza posible: "CALLE_CON_REFERENCIA" | "ZONA_PARROQUIA_PARTIDO" | "IMP_UBICAR".
-Devuelve SOLO JSON: {{"consulta_mapa": "...", "nivel": "...", "explicacion": "..."}}"""
+Sin inventar direcciones falsas, dime el nombre actual en Murcia (calle, iglesia, convento, pedanía o acequia) para situarlo.
+Devuelve SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQUIA_PARTIDO|IMP_UBICAR", "explicacion": "..."}}"""
         d_c1 = ia_json_fn(p_cart1, [], preferir_groq=False)
         if d_c1 and d_c1.get("consulta_mapa") and d_c1.get("nivel") != "IMP_UBICAR":
             q_m = str(d_c1["consulta_mapa"]).strip()
@@ -301,39 +302,40 @@ Devuelve SOLO JSON: {{"consulta_mapa": "...", "nivel": "...", "explicacion": "..
             if not _coord_valida_murcia(la_i, lo_i):
                 la_i, lo_i, _ = buscar_hito_overpass_osm(q_m)
             if _coord_valida_murcia(la_i, lo_i):
-                anclas.append({"tipo": "cartografo_1", "nombre": q_m, "lat": float(la_i), "lon": float(lo_i), "expl": d_c1.get("explicacion", "")})
+                anclas.append({"tipo": "cartografo_1", "nombre": q_m, "lat": float(la_i), "lon": float(lo_i)})
 
     if not anclas:
         return "", "", "", "SIN_UBICAR", "", ""
 
     base_a = anclas[0]
+    es_huerta = any(k in _limpiar(texto_ubicacion) for k in ("huerta", "partido", "pago", "moreral", "tahulla", "acequia", "azarbe"))
+    max_dist_km = 2.4 if es_huerta else 1.1
+
     anclas_coherentes = [base_a]
     for a in anclas[1:]:
         dist_km = math.hypot((a["lat"] - base_a["lat"]) * 111.0, (a["lon"] - base_a["lon"]) * 87.0)
-        if dist_km <= 3.2:
+        if dist_km <= max_dist_km:
             anclas_coherentes.append(a)
 
     if len(anclas_coherentes) >= 2:
         w_sum, lat_acc, lon_acc = 0.0, 0.0, 0.0
         for a in anclas_coherentes:
-            w = 1.3 if a["tipo"] in ("principal", "hito_osm") else 1.0
+            w = 1.6 if a["tipo"] in ("principal", "hito_osm") else 0.85
             lat_acc += a["lat"] * w
             lon_acc += a["lon"] * w
             w_sum += w
-        lat_fin = round(lat_acc / w_sum, 6)
-        lon_fin = round(lon_acc / w_sum, 6)
+        lat_fin, lon_fin = round(lat_acc / w_sum, 5), round(lon_acc / w_sum, 5)
         prec_fin = "TRIANGULADA_LINDES"
-        radio_m = 95 if any(a["tipo"] in ("hito_osm", "lindero_callejero") for a in anclas_coherentes) else 170
+        radio_m = 85 if not es_huerta else 160
         refs_str = " + ".join(a["nombre"] for a in anclas_coherentes[:3])
         nota_geo = f"Triangulada por linderos ({refs_str}, radio ~{radio_m}m)"
     else:
-        lat_fin = round(base_a["lat"], 6)
-        lon_fin = round(base_a["lon"], 6)
+        lat_fin, lon_fin = round(base_a["lat"], 5), round(base_a["lon"], 5)
         if prec_base == "CALLEJERO_VERIFICADO":
             prec_fin, radio_m = "CALLEJERO_VERIFICADO", 85
             nota_geo = f"Situada en vía s. XVIII ({base_a['nombre']})"
         else:
-            prec_fin, radio_m = "APROXIMADA_ZONA", 260
+            prec_fin, radio_m = "APROXIMADA_ZONA", 240
             nota_geo = f"Zona aproximada por parroquia/pago ({base_a['nombre']}, radio ~{radio_m}m)"
 
     geo_obj = {"tipo": "zona_aprox", "radio_m": radio_m, "nota": nota_geo}
@@ -343,7 +345,4 @@ Devuelve SOLO JSON: {{"consulta_mapa": "...", "nivel": "...", "explicacion": "..
             geo_obj["acequia_coords"] = a["linea"]
             break
 
-    if not match_cal:
-        match_cal = base_a["nombre"]
-
-    return match_cal, str(lat_fin), str(lon_fin), prec_fin, json.dumps(geo_obj, ensure_ascii=False), nota_geo
+    return (match_cal or base_a["nombre"]), str(lat_fin), str(lon_fin), prec_fin, json.dumps(geo_obj, ensure_ascii=False), nota_geo
