@@ -1140,20 +1140,38 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
         elif u_dr: urls_validas.add(u_dr)
     if idx_borrar_pl: _borrar_filas_sheet(sheet_ids[TAB_PLANOS], idx_borrar_pl)
 
-    idx_borrar_ind, updates_ind = [], []
-    for i, r in enumerate(rows_i):
-        if not r or not r[0]: continue
-        clave, tit, est = str(r[0]).strip(), str(r[4] if len(r) > 4 else ""), str(r[7] if len(r) > 7 else "").upper()
-        if _es_texto_basura_catalogo(tit) or est == "DESCARTADO_AJENO": idx_borrar_ind.append(i + 1)
-        elif clave in claves_purgar or est in ("SOLO_CATALOGO_SIN_IMAGEN", "SIN_IMAGEN_CARM", "ERROR_IA_REINTENTAR"):
-            updates_ind.append({"range": f"'{TAB_INDICE}'!H{i + 2}", "values": [["PENDIENTE"]]})
-    if idx_borrar_ind: _borrar_filas_sheet(sheet_ids[TAB_INDICE], idx_borrar_ind)
-    if updates_ind: _sheets_exec(sheets_svc.spreadsheets().values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "USER_ENTERED", "data": updates_ind}))
+    # 1) Borrar primero las filas basura del Índice
+    idx_borrar_ind = [
+        i + 1 for i, r in enumerate(rows_i)
+        if r and r[0] and (_es_texto_basura_catalogo(str(r[4] if len(r) > 4 else "")) or str(r[7] if len(r) > 7 else "").upper() == "DESCARTADO_AJENO")
+    ]
+    if idx_borrar_ind:
+        _borrar_filas_sheet(sheet_ids[TAB_INDICE], idx_borrar_ind)
+
+    # 2) Releer las filas reales restantes y actualizar H2:H{N} en 1 sola llamada
+    rows_i_post = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H")).get("values", [])
+    nuevos_estados_h = []
+    reseteados = 0
+    for r in rows_i_post:
+        clave = str(r[0]).strip() if r and len(r) > 0 else ""
+        est = str(r[7]).strip().upper() if r and len(r) > 7 else "PENDIENTE"
+        if clave in claves_purgar or est in ("SOLO_CATALOGO_SIN_IMAGEN", "SIN_IMAGEN_CARM", "ERROR_IA_REINTENTAR"):
+            nuevos_estados_h.append(["PENDIENTE"])
+            reseteados += 1
+        else:
+            nuevos_estados_h.append([est or "PENDIENTE"])
+    if nuevos_estados_h:
+        _sheets_exec(sheets_svc.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_INDICE}'!H2:H{len(nuevos_estados_h) + 1}",
+            valueInputOption="USER_ENTERED",
+            body={"values": nuevos_estados_h},
+        ))
 
     for ck in ("INDICE_SALZILLO_V6", "INDICE_UM_SALZILLO", "INDICE_SALZILLO_V52"):
         fc, _, _, _ = leer_cursor_kv(ck)
         if fc: guardar_cursor_kv(ck, fc, "0", "1", "PENDIENTE")
-    print(f"✓ Purga completada: {len(claves_purgar)} docs borrados | {len(updates_ind)} reseteados.")
+    print(f"✓ Purga completada: {len(claves_purgar)} docs borrados | {len(idx_borrar_ind)} falsos quitados | {reseteados} reseteados.")
 
 
 # --- ORQUESTADOR PRINCIPAL ---
