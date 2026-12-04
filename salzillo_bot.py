@@ -84,7 +84,7 @@ ANIO_MIN_SALZILLO = 1698
 ANIO_MAX_SALZILLO = 1835
 MAX_DOCS_TURNO = 4
 MAX_FOLIOS_PDF = 36
-MAX_SEGUNDOS_TURNO = 900
+MAX_SEGUNDOS_TURNO = 1150
 MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -826,7 +826,6 @@ def ampliar_indice_exhaustivo(s, inicio: float):
         else:
             guardar_cursor_kv("INDICE_SALZILLO_V6", f_ci, str(idx_c), "1", "COMPLETADO" if idx_c >= len(CONSULTAS_SALZILLO_CARM) else "EN_CURSO")
 
-    # Conector complementario DIGITUM UM (estudios publicados con transcripciones de propiedades/testamentos)
     f_um, _, _, done_um = leer_cursor_kv("INDICE_UM_SALZILLO", "0")
     if done_um != "COMPLETADO" and (time.time() - inicio) < 180:
         for q_um in ("Salzillo patrimonio testamento Murcia", "Salzillo morerales casas Juana Vallejo"):
@@ -989,17 +988,18 @@ def _llamar_openai_compat(prov: str, url: str, token: str, modelos: list[str], p
     for mod in modelos:
         try:
             content = [{"type": "text", "text": prompt}] + [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}} for b in imgs_comp[:3]]
-            payload = {"model": mod, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 3000}
+            payload = {"model": mod, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 4500}
             if extra_params: payload.update(extra_params)
             if json_mode and prov in ("Groq", "SambaNova", "Mistral"): payload["response_format"] = {"type": "json_object"}
-            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json=payload, timeout=42)
+            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json=payload, timeout=45)
             if r.status_code == 200:
                 txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
                 if txt: return txt
             else:
+                print(f"   [{prov} {mod} HTTP {r.status_code}] {r.text[:120]}")
                 if r.status_code in (401, 402, 403, 429): _PROVS_AGOTADOS.add(prov); break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [{prov} {mod} ERR] {str(e)[:100]}")
     return ""
 
 
@@ -1019,6 +1019,7 @@ def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mo
                 r = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=45_000)).models.generate_content(model=mod, contents=parts, config=cfg)
                 if r.text and r.text.strip(): time.sleep(1.0); return r.text.strip()
             except Exception as e:
+                print(f"   [Gemini {mod} k{idx_k+1}] {str(e)[:110]}")
                 if any(c in str(e) for c in ("429", "RESOURCE_EXHAUSTED")): _GEMINI_AGOTADOS.add((idx_k, mod))
                 elif any(c in str(e) for c in ("403", "API_KEY_INVALID")):
                     for m_all in MODELOS_GEMINI: _GEMINI_AGOTADOS.add((idx_k, m_all))
@@ -1038,7 +1039,11 @@ def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mo
 
 
 def _llamar_ia_json(prompt: str, partes_binarias: list, preferir_groq: bool = False) -> dict | None:
-    return _extraer_json(_llamar_ia_texto_o_vision(prompt, partes_binarias, json_mode=True, preferir_groq=preferir_groq))
+    raw = _llamar_ia_texto_o_vision(prompt, partes_binarias, json_mode=True, preferir_groq=preferir_groq)
+    d = _extraer_json(raw)
+    if raw and not d:
+        print(f"   [WARN JSON no parseado] {raw[:180]}")
+    return d
 
 
 def filtro_previo_pagina1(doc: dict, primera_img: bytes) -> tuple[bool, str, bool]:
@@ -1092,7 +1097,7 @@ Devuelve SOLO JSON:
   "protagonista": "Nicolás Salzillo | Francisco Salzillo | Juana Vallejos | Herederos | Otro",
   "categoria": "COMPRAVENTA_CASA | COMPRAVENTA_HUERTO_MORERALES | ARRENDAMIENTO | CENSO | TESTAMENTO | PARTICION_HERENCIA | CONTRATO_ESCULTURA | SUMINISTRO_SEDA | DEUDA_PODER | VECINDARIO_CATASTRO | OTRO",
   "grado_verificacion": "VERIFICADO_CATALOGO_Y_FACSIMIL | PALEOGRAFIA_PARCIAL_REVISAR",
-  "transcripcion_fiel": "Síntesis fiel y detallada de todos los folios...",
+  "transcripcion_fiel": "Resumen ejecutivo conciso (máx 180 palabras; la transcripción completa ya se guarda aparte)",
   "citas_literales": "«...»",
   "propiedades": [{{"comprador_vendedor":"","tipo_bien":"CASA|HUERTO_MORERALES|SEDA_GUSANOS|CENSO|HERENCIA","ubicacion_literal":"","parroquia_partido":"","linderos":"","linderos_estructurados":{{"levante":"","poniente":"","mediodia":"","norte":"","acequia_riego":"","hito_cercano":""}},"extension_tahullas":"-","importe_literal":"[ilegible]","importe_reales_num":0,"observaciones":""}}],
   "obras_escultoricas": [{{"autor":"Francisco Salzillo|Nicolás Salzillo","obra":"","comitente":"","lugar":"Murcia","importe_literal":"[ilegible]","importe_reales_num":0,"plazos_condiciones":""}}]
@@ -1140,7 +1145,6 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
         elif u_dr: urls_validas.add(u_dr)
     if idx_borrar_pl: _borrar_filas_sheet(sheet_ids[TAB_PLANOS], idx_borrar_pl)
 
-    # 1) Borrar primero las filas basura del Índice
     idx_borrar_ind = [
         i + 1 for i, r in enumerate(rows_i)
         if r and r[0] and (_es_texto_basura_catalogo(str(r[4] if len(r) > 4 else "")) or str(r[7] if len(r) > 7 else "").upper() == "DESCARTADO_AJENO")
@@ -1148,24 +1152,19 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
     if idx_borrar_ind:
         _borrar_filas_sheet(sheet_ids[TAB_INDICE], idx_borrar_ind)
 
-    # 2) Releer las filas reales restantes y actualizar H2:H{N} en 1 sola llamada
     rows_i_post = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H")).get("values", [])
-    nuevos_estados_h = []
-    reseteados = 0
+    nuevos_estados_h, reseteados = [], 0
     for r in rows_i_post:
         clave = str(r[0]).strip() if r and len(r) > 0 else ""
         est = str(r[7]).strip().upper() if r and len(r) > 7 else "PENDIENTE"
         if clave in claves_purgar or est in ("SOLO_CATALOGO_SIN_IMAGEN", "SIN_IMAGEN_CARM", "ERROR_IA_REINTENTAR"):
-            nuevos_estados_h.append(["PENDIENTE"])
-            reseteados += 1
+            nuevos_estados_h.append(["PENDIENTE"]); reseteados += 1
         else:
             nuevos_estados_h.append([est or "PENDIENTE"])
     if nuevos_estados_h:
         _sheets_exec(sheets_svc.spreadsheets().values().update(
-            spreadsheetId=SHEET_ID,
-            range=f"'{TAB_INDICE}'!H2:H{len(nuevos_estados_h) + 1}",
-            valueInputOption="USER_ENTERED",
-            body={"values": nuevos_estados_h},
+            spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H2:H{len(nuevos_estados_h) + 1}",
+            valueInputOption="USER_ENTERED", body={"values": nuevos_estados_h},
         ))
 
     for ck in ("INDICE_SALZILLO_V6", "INDICE_UM_SALZILLO", "INDICE_SALZILLO_V52"):
@@ -1188,7 +1187,7 @@ def _leer_docs_completitud_map() -> dict:
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v6.0 (CONSEJO 5 AGENTES + GIS)")
+    print("  BOT INVESTIGADOR SALZILLO v6.1 (CONSEJO 5 AGENTES + GIS)")
     print(f"  Modo: {MODO_EJECUCION} | HTR: {_encontrar_modelo_kraken() or 'Solo Vision'}")
     print("==========================================================")
 
@@ -1239,7 +1238,14 @@ def main():
     incompletos_previos.sort(key=lambda x: (0 if (x.get("_drive_url_prev") or x["img_url"]) else 1, x["anio"], x["signatura"]))
     nuevos_pendientes.sort(key=lambda x: (0 if x["img_url"] else 1, x["anio"], x["signatura"]))
     cola = incompletos_previos if MODO_EJECUCION in ("solo_reprocesar_incompletos", "forzar_todos_guardados", "reanalizar_drive") else (nuevos_pendientes if MODO_EJECUCION == "solo_nuevos" else (incompletos_previos + nuevos_pendientes))
-    print(f"-> Reproceso: {len(incompletos_previos)} | Nuevos pendientes: {len(nuevos_pendientes)} | Índice total: {len(indice)}")
+
+    # Intercalar 1 estudio DIGITUM UM por turno para extraer propiedades/morerales ya transcritos
+    cola_um = [d for d in nuevos_pendientes if d["clave_doc"].startswith("UM:")]
+    cola_no_um = [d for d in cola if not d["clave_doc"].startswith("UM:")]
+    if cola_um and MODO_EJECUCION not in ("solo_reprocesar_incompletos", "forzar_todos_guardados", "reanalizar_drive"):
+        cola = cola_um[:1] + cola_no_um
+
+    print(f"-> Reproceso: {len(incompletos_previos)} | Nuevos pendientes: {len(nuevos_pendientes)} | UM pendientes: {len(cola_um)} | Índice total: {len(indice)}")
 
     guardados, sondeos_sin_url, sin_img_logs = 0, 0, 0
     sin_imagen_batch = []
@@ -1306,9 +1312,11 @@ def main():
             corr = buscar_corroboracion_academica(s, doc["anio"])
             analisis = analizar_y_verificar_documento(doc, transcripcion_completa, imgs_muestra, len(imgs_raw), corr)
             if not analisis:
+                print(f"   ❌ Sin JSON válido en {doc['signatura']}; marcado ERROR_IA_REINTENTAR.")
                 sin_imagen_batch.append({"range": f"'{TAB_INDICE}'!H{doc['fila']}", "values": [["ERROR_IA_REINTENTAR"]]})
                 continue
             if not analisis.get("es_familia_salzillo"):
+                print(f"   ✗ Descartado por análisis completo en {doc['signatura']} (no pertenece a Salzillo).")
                 if drive_url: eliminar_archivo_drive(drive_url)
                 _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["DESCARTADO_AJENO"]]}))
                 eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
@@ -1322,7 +1330,7 @@ def main():
                     drive_url = subir_a_drive(_unir_imagenes_a_pdf_sin_perdida(imgs_raw, calidad_fallback=72), nom_f, "application/pdf")
                 print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url}")
 
-            txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v60.txt", "text/plain") if transcripcion_completa else ""
+            txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v61.txt", "text/plain") if transcripcion_completa else ""
             _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["GUARDADO"]]}))
             eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
 
@@ -1357,7 +1365,7 @@ def main():
     finally:
         _volcar_sin_imagen()
 
-    print(f"\n[FIN TURNO SALZILLO v6.0] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v6.1] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
