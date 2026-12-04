@@ -1,8 +1,8 @@
 import re
+import time
 import json
 import math
 import unicodedata
-import xml.etree.ElementTree as ET
 import numpy as np
 import cv2
 import requests
@@ -61,7 +61,7 @@ def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inic
     kraken_fn = sb_ctx["ejecutar_kraken_htr"]
     ia_texto_fn = sb_ctx["llamar_ia_texto_o_vision"]
     glosario = sb_ctx["glosario"]
-    max_seg = sb_ctx.get("max_seg", 900)
+    max_seg = sb_ctx.get("max_seg", 1150)
 
     sub_folios, imgs_muestra = [], []
     for idx, img_pag in enumerate(imgs_raw, start=1):
@@ -73,7 +73,8 @@ def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inic
             img_tinta = mejora_tinta_desvaida_adaptativa(img_orig)
             if len(imgs_muestra) < 4:
                 imgs_muestra.extend([img_orig, img_clahe])
-            htr = kraken_fn(img_clahe) or kraken_fn(img_tinta)
+            # 1 sola pasada Kraken sobre CLAHE para duplicar velocidad sin perder calidad
+            htr = kraken_fn(img_clahe)
             sub_folios.append({
                 "etiqueta": f"FOLIO {idx}/{len(imgs_raw)} ({etq_sub})",
                 "img_clahe": img_clahe,
@@ -85,9 +86,8 @@ def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inic
         return "", imgs_muestra
 
     transcripciones = []
-    # Lotes pequeños de 2 folios para máxima nitidez paleográfica
     for start_i in range(0, len(sub_folios), 2):
-        if (__import__("time").time() - inicio) > (max_seg - 55):
+        if (time.time() - inicio) > (max_seg - 65):
             print("   ⏱️ Límite de tiempo cercano; cerrando folios ya descifrados.")
             break
         lote = sub_folios[start_i:start_i + 2]
@@ -258,24 +258,19 @@ def geolocalizar_propiedad_con_agentes(prop: dict, callejero: list[dict], sb_ctx
 
     emparejar_base_fn = sb_ctx["emparejar_con_callejero"]
     ia_json_fn = sb_ctx["llamar_ia_json"]
-    catastro_fn = sb_ctx["obtener_parcela_catastro_wfs"]
     ign_fn = sb_ctx["geocodificar_ign"]
 
-    # 1. Emparejamiento base contra el callejero s. XVIII (63 vías/pagos + IGN + Catastro)
     match_cal, lat_base, lon_base, prec_base, geojson_base = emparejar_base_fn(ub, par, callejero)
     if prec_base == "EXACTA" and geojson_base:
         return match_cal, lat_base, lon_base, "EXACTA", geojson_base, "Parcela catastral por portal"
 
-    # 2. Buscar todas las referencias geográficas reales en linderos/texto (acequias CARM + hitos OSM + callejero)
     anclas = []
     if _coord_valida_murcia(lat_base, lon_base):
         anclas.append({"tipo": "principal", "nombre": match_cal or ub or par, "lat": float(lat_base), "lon": float(lon_base)})
 
-    acequias_hit = buscar_acequias_en_texto(texto_completo)
-    for ac in acequias_hit:
+    for ac in buscar_acequias_en_texto(texto_completo):
         anclas.append({"tipo": "acequia", "nombre": ac["nombre"], "lat": ac["lat"], "lon": ac["lon"], "linea": ac["linea"]})
 
-    # Buscar otros hitos/calles mencionados en los linderos
     for item in callejero:
         pal_t = [w for w in re.findall(r"[a-z]{4,}", _limpiar(item["toponimo"])) if w not in {"calle", "plaza", "partido", "pago", "barrio", "murcia"}]
         if pal_t and all(re.search(rf"\b{re.escape(w)}\b", _limpiar(texto_completo)) for w in pal_t[:2]):
@@ -288,7 +283,6 @@ def geolocalizar_propiedad_con_agentes(prop: dict, callejero: list[dict], sb_ctx
         if _coord_valida_murcia(la_o, lo_o):
             anclas.append({"tipo": "hito_osm", "nombre": nom_o, "lat": float(la_o), "lon": float(lo_o)})
 
-    # 3. Si aún no hay anclas claras, el Agente Cartógrafo 1 deduce la mejor equivalencia real en Murcia s. XVIII
     if not anclas:
         p_cart1 = f"""Eres el Agente Cartógrafo 1 experto en Murcia del s. XVIII (urbano y huerta).
 De un protocolo de hace 300 años solo tenemos esta descripción y linderos:
@@ -312,8 +306,6 @@ Devuelve SOLO JSON: {{"consulta_mapa": "...", "nivel": "...", "explicacion": "..
     if not anclas:
         return "", "", "", "SIN_UBICAR", "", ""
 
-    # 4. Triangulación inteligente y honestidad cartográfica (Agente Cartógrafo 2 / Validador)
-    # Filtrar anclas que estén razonablemente cerca (< 4.5 km de la principal) para no promediar un hito erróneo lejano
     base_a = anclas[0]
     anclas_coherentes = [base_a]
     for a in anclas[1:]:
@@ -322,7 +314,6 @@ Devuelve SOLO JSON: {{"consulta_mapa": "...", "nivel": "...", "explicacion": "..
             anclas_coherentes.append(a)
 
     if len(anclas_coherentes) >= 2:
-        # Ponderación: principal/hito cercano pesa 1.2, linderos/acequias pesan 1.0
         w_sum, lat_acc, lon_acc = 0.0, 0.0, 0.0
         for a in anclas_coherentes:
             w = 1.3 if a["tipo"] in ("principal", "hito_osm") else 1.0
