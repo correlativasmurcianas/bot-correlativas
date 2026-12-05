@@ -98,10 +98,10 @@ def _extraer_json(texto: str):
 
 def llamar_ia_texto(prompt: str, esperar_json: bool = True):
     for idx_k, k in enumerate(GEMINI_KEYS):
-        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=22_000))
+        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000))
         for mod in MODELOS_GEMINI:
             try:
-                cfg = types.GenerateContentConfig(response_mime_type="application/json") if esperar_json else None
+                cfg = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0) if esperar_json else types.GenerateContentConfig(temperature=0.0)
                 resp = client.models.generate_content(model=mod, contents=prompt, config=cfg)
                 if esperar_json:
                     data = _extraer_json(resp.text)
@@ -110,8 +110,8 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True):
                 elif resp.text:
                     return resp.text.strip()
             except Exception as e:
-                print(f"   [Gemini {mod} clave {idx_k+1}] {str(e)[:120]}")
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                print(f"   [Gemini {mod} clave {idx_k+1}] {str(e)[:110]}")
+                if any(c in str(e) for c in ("429", "RESOURCE_EXHAUSTED", "503", "504")):
                     break
 
     if GROQ_API_KEY:
@@ -119,7 +119,7 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True):
             r = cffi_requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 2200},
+                json={"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.0, "max_tokens": 2200},
                 timeout=22,
             )
             if r.status_code == 200:
@@ -133,7 +133,7 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True):
             r = cffi_requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"},
-                json={"model": "openrouter/free", "messages": [{"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 1800},
+                json={"model": "openrouter/free", "messages": [{"role": "user", "content": prompt}], "temperature": 0.0, "max_tokens": 1800},
                 timeout=22,
             )
             if r.status_code == 200:
@@ -218,15 +218,23 @@ def extraer_metricas_cuenta_28d():
     except Exception:
         pass
 
+    # online_followers devuelve claves 0..23 en hora del Pacífico (UTC-7 / UTC-8 -> +8/+9h hasta España)
     r_on = meta_get(f"{META_IG_ID}/insights", {"metric": "online_followers", "period": "lifetime"})
-    horas_acum = {}
+    offset_es = int(datetime.now(TZ_ES).utcoffset().total_seconds() // 3600) if datetime.now(TZ_ES).utcoffset() else 1
+    horas_acum_es = {}
     for item in r_on.get("data", []):
         vals = item.get("values") or []
         if vals and isinstance(vals[-1].get("value"), dict):
+            end_str = str(vals[-1].get("end_time") or "")
+            # end_time típico acaba en T07:00:00+0000 (UTC-7) o T08:00:00+0000 (UTC-8)
+            base_utc_shift = 8 if "T08:" in end_str else 7
             for h_str, cant in vals[-1]["value"].items():
-                horas_acum[int(h_str)] = horas_acum.get(int(h_str), 0) + cant
-    if horas_acum:
-        resumen["mejores_horas_seguidores"] = [f"{h:02d}:00h" for h, _ in sorted(horas_acum.items(), key=lambda x: x[1], reverse=True)[:5]]
+                if str(h_str).isdigit():
+                    h_es = (int(h_str) + base_utc_shift + offset_es) % 24
+                    if 9 <= h_es <= 23:
+                        horas_acum_es[h_es] = horas_acum_es.get(h_es, 0) + int(cant or 0)
+    if horas_acum_es:
+        resumen["mejores_horas_seguidores"] = [f"{h:02d}:00h" for h, _ in sorted(horas_acum_es.items(), key=lambda x: x[1], reverse=True)[:5]]
     return resumen
 
 
@@ -327,6 +335,23 @@ def leer_agenda_y_stories_recientes(ahora_es: datetime) -> dict:
     }
 
 
+def _sanear_hora_es_razonable(hora_raw: str, mejores_horas_seg: list, ranking_horas: list) -> str:
+    m = re.match(r"(\d{1,2}):(\d{2})", str(hora_raw or "").strip())
+    if m:
+        hh, mm = int(m.group(1)), int(m.group(2))
+        if 10 <= hh <= 22:
+            return f"{hh:02d}:{mm:02d}"
+    for h_str in (mejores_horas_seg or []):
+        m2 = re.match(r"(\d{1,2})", str(h_str))
+        if m2 and 10 <= int(m2.group(1)) <= 22:
+            return f"{int(m2.group(1)):02d}:30"
+    for h_str, cnt, _ in (ranking_horas or []):
+        m3 = re.match(r"(\d{1,2})", str(h_str))
+        if m3 and 10 <= int(m3.group(1)) <= 22 and cnt >= 2:
+            return f"{int(m3.group(1)):02d}:30"
+    return "20:30"
+
+
 def main():
     print("==================================================")
     print("  AUDITORÍA REAL IG + LABORATORIO TRIAL + SEO 2026")
@@ -338,16 +363,11 @@ def main():
 
     username = perfil.get("username", "")
     seguidores = perfil.get("followers_count", 0)
-    total_posts = perfil.get("media_count", 0)
-    print(f"-> Cuenta: @{username} | Seguidores: {seguidores} | Posts totales: {total_posts}")
+    print(f"-> Cuenta: @{username} | Seguidores: {seguidores}")
 
-    print("-> Extrayendo métricas 28d + desglose No Seguidores + formatos...")
     cuenta_28d = extraer_metricas_cuenta_28d()
-
-    print("-> Actualizando Laboratorio Trial Reels (No Seguidores)...")
     trial_lab = actualizar_y_analizar_trial_reels_lab()
 
-    print("-> Descargando últimas 50 publicaciones y sus Insights reales...")
     media_resp = meta_get(
         f"{META_IG_ID}/media",
         {"fields": "id,caption,media_type,media_product_type,timestamp,like_count,comments_count,permalink", "limit": 50},
@@ -357,11 +377,10 @@ def main():
 
     posts_raw = media_resp.get("data", [])
     if not posts_raw:
-        print("[AVISO] No hay publicaciones en la cuenta todavía.")
         return
 
     aviso_error, posts_procesados = [], []
-    for idx, p in enumerate(posts_raw, 1):
+    for p in posts_raw:
         ts_str = p.get("timestamp", "")
         try:
             dt_es = datetime.strptime(ts_str, "%Y-%m-%dT%H:%M:%S%z").astimezone(TZ_ES)
@@ -383,9 +402,7 @@ def main():
         tasa_guardado = round((saved / reach) * 100, 2) if reach > 0 else 0.0
         tasa_compartidos = round((shares / reach) * 100, 2) if reach > 0 else 0.0
         tasa_eng = round((total_int / reach) * 100, 2) if reach > 0 else 0.0
-
-        caption = (p.get("caption") or "").strip()
-        seo_diag = _auditar_seo_caption(caption)
+        seo_diag = _auditar_seo_caption((p.get("caption") or "").strip())
 
         posts_procesados.append({
             "id": p["id"], "fecha_es": dt_es.strftime("%d/%m/%Y"), "dia": DIAS_ES[dt_es.weekday()],
@@ -395,10 +412,8 @@ def main():
             "tasa_eng": tasa_eng, "avg_watch_ms": ins.get("ig_reels_avg_watch_time", ""), "skip_rate": ins.get("reels_skip_rate", ""),
             "gancho": seo_diag["gancho"], "hook_l1_chars": seo_diag["hook_l1_chars"],
             "hashtags_count": seo_diag["hashtags_count"], "tiene_cta": "SI" if seo_diag["tiene_cta"] else "NO",
-            "caption_len": len(caption), "url": p.get("permalink", ""),
+            "caption_len": len((p.get("caption") or "").strip()), "url": p.get("permalink", ""),
         })
-        if idx % 10 == 0:
-            print(f"   ... {idx}/{len(posts_raw)} publicaciones auditadas")
 
     cab_metricas = [
         "ID_Post", "Fecha_ES", "Dia", "Hora_ES", "Formato",
@@ -407,11 +422,10 @@ def main():
         "Engagement_Alcance_%", "Reel_AvgWatch_ms", "Reel_Skip_Rate", "Gancho_Inicio", "Permalink",
         "Hook_L1_Chars", "Hashtags_Count", "Tiene_CTA_Envio"
     ]
-    filas_metricas = [cab_metricas] + [
+    escribir_hoja(PESTANA_METRICAS, [cab_metricas] + [
         [it["id"], it["fecha_es"], it["dia"], it["hora_es"], it["formato"], it["views"], it["reach"], it["saved"], it["shares"], it["likes"], it["comments"], it["total_interactions"], it["tasa_guardado"], it["tasa_viralidad"], it["tasa_eng"], it["avg_watch_ms"], it["skip_rate"], it["gancho"], it["url"], it["hook_l1_chars"], it["hashtags_count"], it["tiene_cta"]]
         for it in posts_procesados
-    ]
-    escribir_hoja(PESTANA_METRICAS, filas_metricas)
+    ])
 
     n = len(posts_procesados)
     posts_con_reach = [p for p in posts_procesados if p["reach"] > 0]
@@ -422,16 +436,22 @@ def main():
     prom_tasa_guard = round(sum(p["tasa_guardado"] for p in posts_con_reach) / len(posts_con_reach), 2) if posts_con_reach else 0.0
     prom_tasa_vir = round(sum(p["tasa_viralidad"] for p in posts_con_reach) / len(posts_con_reach), 2) if posts_con_reach else 0.0
 
+    # Ranking Bayesiano ponderado (C=5) para evitar que 1 post suelto mueva los días o recomiende 06:00 AM
+    scores_tot = [p["reach"] + (p["saved"] * 12) + (p["shares"] * 22) + (p["comments"] * 8) for p in posts_procesados]
+    media_global = (sum(scores_tot) / len(scores_tot)) if scores_tot else 100.0
     por_dia, por_hora, por_formato = {}, {}, {}
-    for p in posts_procesados:
-        score = p["reach"] + (p["saved"] * 12) + (p["shares"] * 22) + (p["comments"] * 8)
-        por_dia.setdefault(p["dia"], []).append(score)
-        por_hora.setdefault(f"{p['hora_int']:02d}:00h", []).append(score)
-        por_formato.setdefault(p["formato"], []).append(score)
+    for p, sc in zip(posts_procesados, scores_tot):
+        por_dia.setdefault(p["dia"], []).append(sc)
+        if 10 <= p["hora_int"] <= 22:
+            por_hora.setdefault(f"{p['hora_int']:02d}:00h", []).append(sc)
+        por_formato.setdefault(p["formato"], []).append(sc)
 
-    ranking_dias = sorted([(d, len(v), round(sum(v) / len(v))) for d, v in por_dia.items()], key=lambda x: x[2], reverse=True)
-    ranking_horas = sorted([(h, len(v), round(sum(v) / len(v))) for h, v in por_hora.items()], key=lambda x: x[2], reverse=True)
-    ranking_formatos = sorted([(f, len(v), round(sum(v) / len(v))) for f, v in por_formato.items()], key=lambda x: x[2], reverse=True)
+    def _bayes(vals: list, c_peso: int = 5) -> int:
+        return round((sum(vals) + c_peso * media_global) / (len(vals) + c_peso))
+
+    ranking_dias = sorted([(d, len(v), _bayes(v, 5)) for d, v in por_dia.items()], key=lambda x: x[2], reverse=True)
+    ranking_horas = sorted([(h, len(v), _bayes(v, 5)) for h, v in por_hora.items()], key=lambda x: x[2], reverse=True)
+    ranking_formatos = sorted([(f, len(v), _bayes(v, 4)) for f, v in por_formato.items()], key=lambda x: x[2], reverse=True)
 
     formato_top_no_seg = max(cuenta_28d["views_por_formato"].items(), key=lambda x: x[1])[0] if cuenta_28d["views_por_formato"] else (ranking_formatos[0][0] if ranking_formatos else "-")
     ordenados_valor = sorted(posts_procesados, key=lambda p: (p["saved"] * 12 + p["shares"] * 22 + p["reach"] * 0.25 + p["comments"] * 8), reverse=True)
@@ -442,23 +462,25 @@ def main():
         "cuenta": f"@{username}", "seguidores": seguidores, "posts_analizados": n,
         "ultimos_28_dias": cuenta_28d, "trial_reels_lab": trial_lab,
         "promedios_por_post": {"views": prom_views, "reach": prom_reach, "saved": prom_saved, "shares": prom_shares, "tasa_guardados_pct": prom_tasa_guard, "tasa_compartidos_pct": prom_tasa_vir},
-        "ranking_dias_es": ranking_dias, "ranking_horas_es": ranking_horas, "ranking_formatos": ranking_formatos,
+        "ranking_dias_bayesiano_es": ranking_dias,
+        "ranking_horas_diurnas_es": ranking_horas,
+        "ranking_formatos": ranking_formatos,
         "top_5_posts": top_5, "bottom_posts": bottom_5,
     }
     resumen_json = json.dumps(resumen_datos, ensure_ascii=False)
 
-    print("-> Consultando Agente 1 (Analista de Algoritmo, No Seguidores & Horarios)...")
+    print("-> Consultando Agente 1 (Analista de Algoritmo y Horarios España)...")
     inf_algoritmo = llamar_ia_texto(
-        f"""Eres Analista Senior del Algoritmo de Instagram 2026 (@{username}).
-Señales clave: Watch time, Likes/reach y Sends/reach (compartidos por DM hacia NO seguidores).
-Analiza estos datos REALES y los experimentos de 'trial_reels_lab' (si existen):
+        f"""Eres Analista Senior del Algoritmo de Instagram 2026 (@{username}, audiencia en España).
+REGLA DE ESTABILIDAD: Los mejores días deben basarse EXCLUSIVAMENTE en 'ranking_dias_bayesiano_es' (donde los días con más muestra y mejor media ponderada ganan). La mejor hora debe estar SIEMPRE en horario activo en España (entre 11:00 y 22:00, NUNCA de madrugada como 06:00).
+Datos:
 {resumen_json}
 
 Devuelve SOLO JSON:
 {{
   "nota_salud_cuenta": 8,
   "cuello_botella": "Diagnóstico directo (Sends/reach={prom_tasa_vir}%, % no seguidores={cuenta_28d['no_seguidores_pct']}%)",
-  "mejores_dias": ["Día 1", "Día 2", "Día 3"],
+  "mejores_dias": ["Día 1", "Día 2", "Día 3", "Día 4"],
   "mejor_hora_es": "HH:MM",
   "analisis_formatos": "Comparativa clara entre Reels, Carruseles y Mixtos",
   "metricas_clave": "Lectura concreta de guardados ({prom_tasa_guard}%) y compartidos ({prom_tasa_vir}%)"
@@ -466,10 +488,13 @@ Devuelve SOLO JSON:
         esperar_json=True,
     ) or {}
 
-    print("-> Consultando Agente 2 (Editor SEO, Keywords IG y Ganchos <100 car.)...")
+    hora_final_es = _sanear_hora_es_razonable(inf_algoritmo.get("mejor_hora_es", ""), cuenta_28d["mejores_horas_seguidores"], ranking_horas)
+    dias_finales = inf_algoritmo.get("mejores_dias") or [d[0] for d in ranking_dias[:4]]
+
+    print("-> Consultando Agente 2 (Editor SEO y Ganchos <100 car.)...")
     inf_copy = llamar_ia_texto(
         f"""Eres Editor Jefe de Social SEO y Retención para @lascorrelativasmurcianas (Murcia capital).
-Compara 'top_5' contra 'bottom' y mira 'trial_reels_lab' (qué gancho obtuvo menor skip_rate y más avg_watch_ms):
+Compara 'top_5' contra 'bottom' y revisa 'trial_reels_lab':
 {json.dumps({"top_5": top_5, "bottom": bottom_5, "trial_reels_lab": trial_lab}, ensure_ascii=False)}
 
 Devuelve SOLO JSON:
@@ -490,8 +515,8 @@ Devuelve SOLO JSON:
         f"""Eres Estratega Jefe de Crecimiento Orgánico para @lascorrelativasmurcianas.
 Sintetiza todo y decide:
 1) Si HOY ({agenda_ctx['hoy_es']}) conviene publicar Story de rescate (evita fatiga diaria si ya hay post principal o Story ayer).
-2) Qué aprendizajes reales salen de 'trial_reels_lab' para implantar automáticamente en captions, ganchos y formatos.
-3) Qué mejoras concretas ya quedan auto-implantadas en la parrilla y qué cambios recomiendas al editor humano (duración de vídeo, estilo, horarios, formatos).
+2) Qué aprendizajes reales salen de 'trial_reels_lab'.
+3) Qué mejoras concretas quedan auto-implantadas y qué cambios recomiendas al editor humano.
 
 Datos:
 - Algoritmo: {json.dumps(inf_algoritmo, ensure_ascii=False)}
@@ -508,9 +533,9 @@ Devuelve SOLO JSON:
   "publicar_story_hoy": true,
   "motivo_story_hoy": "...",
   "frecuencia_stories_recomendada": "...",
-  "aprendizajes_trial_reels": "Reglas probadas en Trial Reels (o 'Pendiente de primeras pruebas en Trial_Reels_Lab')",
-  "mejoras_auto_implantadas": "Qué parámetros SEO/horarios/ganchos se aplican desde hoy automáticamente",
-  "cambios_sugeridos_editor": "Recomendaciones concretas para el editor humano"
+  "aprendizajes_trial_reels": "...",
+  "mejoras_auto_implantadas": "...",
+  "cambios_sugeridos_editor": "..."
 }}""",
         esperar_json=True,
     ) or {}
@@ -532,11 +557,11 @@ Devuelve SOLO JSON:
         ["Media Reach / Post", prom_reach, "Media Views / Post", prom_views],
         ["Media Guardados / Post", prom_saved, "Tasa Guardados %", f"{prom_tasa_guard}%"],
         ["Media Compartidos / Post", prom_shares, "Tasa Viralidad %", f"{prom_tasa_vir}%"],
-        ["Horas Seguidores Activos", ", ".join(cuenta_28d["mejores_horas_seguidores"]) or "Datos insuficientes (<100 seg.)", "Nota Salud (1-10)", inf_algoritmo.get("nota_salud_cuenta", "-")],
+        ["Horas Seguidores Activos", ", ".join(cuenta_28d["mejores_horas_seguidores"]) or "Calculando audiencia ES", "Nota Salud (1-10)", inf_algoritmo.get("nota_salud_cuenta", "-")],
         ["", "", "", ""],
         ["AGENTE 1: ALGORITMO Y HORARIOS", "", "", ""],
         ["Cuello de botella actual", inf_algoritmo.get("cuello_botella", ""), "", ""],
-        ["Mejores días reales (ES)", ", ".join(inf_algoritmo.get("mejores_dias", [])), "Mejor hora real (ES)", inf_algoritmo.get("mejor_hora_es", "")],
+        ["Mejores días reales (ES)", ", ".join(dias_finales), "Mejor hora real (ES)", hora_final_es],
         ["Análisis de formatos", inf_algoritmo.get("analisis_formatos", ""), "", ""],
         ["Lectura Guardados y Viralidad", inf_algoritmo.get("metricas_clave", ""), "", ""],
         ["", "", "", ""],
@@ -557,7 +582,7 @@ Devuelve SOLO JSON:
     ]
 
     escribir_hoja(PESTANA_AUDITORIA, filas_aud)
-    print(f"-> Auditoría + Trial Lab + decisión Story ('{pub_story_hoy}') guardada en '{PESTANA_AUDITORIA}'.")
+    print(f"-> Auditoría guardada en '{PESTANA_AUDITORIA}' | Mejor hora ES: {hora_final_es} | Días: {', '.join(dias_finales)}")
 
 
 if __name__ == "__main__":
