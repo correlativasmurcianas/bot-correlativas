@@ -256,6 +256,16 @@ def bytes_a_imagen_pil(contenido: bytes) -> Image.Image:
     return Image.open(io.BytesIO(contenido)).convert("RGBA")
 
 
+def _descargar_pil_seguro(file_id: str) -> Image.Image | None:
+    if not file_id:
+        return None
+    try:
+        b = descargar_drive_por_id(file_id)
+        return bytes_a_imagen_pil(b) if b else None
+    except Exception:
+        return None
+
+
 def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: str, mime_type: str) -> dict:
     if not DRIVE_UPLOAD_URL:
         raise RuntimeError("Falta DRIVE_UPLOAD_URL en GitHub Secrets.")
@@ -817,48 +827,66 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
     if CF_ACCOUNT_ID and CF_API_TOKEN:
         for mod in ("@cf/black-forest-labs/flux-2-klein-4b", "@cf/black-forest-labs/flux-2-klein-9b"):
             try:
-                r = requests.post(f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{mod}", headers={"Authorization": f"Bearer {CF_API_TOKEN}"}, files={"prompt": (None, prompt_en[:1400]), "width": (None, str(width)), "height": (None, str(height)), "seed": (None, str(sv)), "guidance": (None, "4.5")}, timeout=55)
+                r = requests.post(
+                    f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{mod}",
+                    headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
+                    files={"prompt": (None, prompt_en[:1400]), "width": (None, str(width)), "height": (None, str(height)), "seed": (None, str(sv)), "guidance": (None, "4.5")},
+                    timeout=55,
+                )
                 if r.status_code == 200 and ((r.json().get("result") or {}).get("image") or "").strip():
                     return Image.open(io.BytesIO(base64.b64decode(r.json()["result"]["image"]))).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-            except Exception: pass
+            except Exception:
+                pass
     if POLLINATIONS_API_KEY:
         try:
             r = requests.get(f"https://gen.pollinations.ai/image/{urllib.parse.quote(prompt_en[:600])}?model=flux&width={width}&height={height}&seed={sv}&nologo=true", headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"}, timeout=50)
-            if r.status_code == 200 and len(r.content) > 5000: return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-        except Exception: pass
+            if r.status_code == 200 and len(r.content) > 5000:
+                return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+        except Exception:
+            pass
     if HF_TOKEN:
         try:
             r = requests.post("https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell", headers={"Authorization": f"Bearer {HF_TOKEN}"}, json={"inputs": prompt_en}, timeout=50)
-            if r.status_code == 200 and len(r.content) > 5000: return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-        except Exception: pass
+            if r.status_code == 200 and len(r.content) > 5000:
+                return Image.open(io.BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+        except Exception:
+            pass
     return None
 
 
 def _llamar_hf_space_wan_i2v(room_pil: Image.Image, prompt_mov: str, tmp_dir: str, epoca_id: str) -> str:
-    if GradioClient is None or gradio_handle_file is None: return ""
+    if GradioClient is None or gradio_handle_file is None:
+        return ""
     in_png = os.path.join(tmp_dir, f"wan_in_{epoca_id}.png")
     room_pil.convert("RGB").resize((576, 1024), Image.Resampling.LANCZOS).save(in_png, format="PNG")
     for sp in ("r3gm/wan2-2-fp8da-aoti-preview", "prithivMLmods/Wan2.2-Fast"):
         try:
             sig = inspect.signature(GradioClient.__init__)
             kw = {"httpx_kwargs": {"timeout": 240}} if "httpx_kwargs" in sig.parameters else {}
-            if HF_TOKEN and "token" in sig.parameters: kw["token"] = HF_TOKEN
+            if HF_TOKEN and "token" in sig.parameters:
+                kw["token"] = HF_TOKEN
             client = GradioClient(sp, **kw)
             for ep, info in (client.view_api(return_format="dict").get("named_endpoints") or {}).items():
                 kwargs = {}
                 for p in (info.get("parameters") or []):
                     pn = p.get("parameter_name") or ""
-                    if "image" in pn.lower() or "start" in pn.lower(): kwargs[pn] = gradio_handle_file(in_png)
-                    elif "prompt" in pn.lower() and "negative" not in pn.lower(): kwargs[pn] = prompt_mov[:500]
-                    elif p.get("parameter_has_default"): kwargs[pn] = p.get("parameter_default")
+                    if "image" in pn.lower() or "start" in pn.lower():
+                        kwargs[pn] = gradio_handle_file(in_png)
+                    elif "prompt" in pn.lower() and "negative" not in pn.lower():
+                        kwargs[pn] = prompt_mov[:500]
+                    elif p.get("parameter_has_default"):
+                        kwargs[pn] = p.get("parameter_default")
                 res = client.predict(**kwargs, api_name=ep)
                 vp = res["video"] if isinstance(res, dict) and "video" in res else (res[0] if isinstance(res, (list, tuple)) else str(res))
-                if isinstance(vp, dict): vp = vp.get("path") or vp.get("url") or ""
+                if isinstance(vp, dict):
+                    vp = vp.get("path") or vp.get("url") or ""
                 if isinstance(vp, str) and os.path.exists(vp):
                     loop_mp4 = os.path.join(tmp_dir, f"wan_loop_{epoca_id}.mp4")
                     subprocess.run(["ffmpeg", "-y", "-i", vp, "-filter_complex", "[0:v]fps=30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,split[f][r];[r]reverse,trim=start_frame=1,setpts=PTS-STARTPTS[rr];[f][rr]concat=n=2:v=1:a=0,format=yuv420p[vout]", "-map", "[vout]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", loop_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    if os.path.exists(loop_mp4): return loop_mp4
-        except Exception: pass
+                    if os.path.exists(loop_mp4):
+                        return loop_mp4
+        except Exception:
+            pass
     return ""
 
 
@@ -868,7 +896,8 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
     raw = _llamar_ia_guion(f"Director de Arte Historiador de 'Las Correlativas Murcianas'.\n{GUIA_COFRADIAS_MURCIA}\n\nCofradía: {tema_eff} ({periodico}, {fecha_doc}).\nLocución: {texto_locucion}\nHechos:\n{resumen}\n{correcciones} {datos_verificados}\nDevuelve JSON con EXACTAMENTE 3 objetos en 'dibujos' ('titulo_breve', 'tipo_sujeto', 'entidad_exacta', 'query_foto', 'prompt_en'). SOLO JSON.", temp=0.05)
     if raw:
         data = _parsear_json_vision(raw)
-        if data and isinstance(data.get("dibujos"), list) and len(data["dibujos"]) >= 2: return data
+        if data and isinstance(data.get("dibujos"), list) and len(data["dibujos"]) >= 2:
+            return data
     return {"dibujos": [{"titulo_breve": f"Crónica {periodico or 'Murcia'}", "tipo_sujeto": "prensa_ciudad", "entidad_exacta": f"{periodico or 'La Verdad'} Murcia", "query_foto": f"{periodico or 'La Verdad'} Murcia", "prompt_en": "Spanish copperplate engraving on aged cream papyrus #EDE1C8, no text"}, {"titulo_breve": tema_eff[:30], "tipo_sujeto": "paso_cofradia", "entidad_exacta": f"{tema_eff} Murcia", "query_foto": f"{tema_eff} Murcia", "prompt_en": f"Spanish copperplate engraving on aged cream papyrus #EDE1C8, {tema_eff} Murcia, no text"}, {"titulo_breve": f"Murcia {fecha_doc}", "tipo_sujeto": "paso_cofradia", "entidad_exacta": f"Nazarenos {tema_eff} Murcia", "query_foto": f"nazarenos {tema_eff} Murcia", "prompt_en": "Spanish copperplate engraving on aged cream papyrus #EDE1C8, Murcia procession, no text"}]}
 
 
@@ -1026,29 +1055,41 @@ def construir_reel_documental_tv(tmp_dir, orig_img, lamina_imgs, logo_img, escud
         foto = None
         if c_fid:
             bm = descargar_drive_por_id(c_fid)
-            if bm: foto = bytes_a_imagen_pil(bm).convert("RGB")
-        if foto is None: foto = ch.buscar_foto_cine_huerta_afinado(ctx_cine, q_foto, ent_ex, tipo_s, foco or cofradia, ctx_doc, urls_usadas, firmas_vistas)
+            if bm:
+                foto = bytes_a_imagen_pil(bm).convert("RGB")
+        if foto is None:
+            foto = ch.buscar_foto_cine_huerta_afinado(ctx_cine, q_foto, ent_ex, tipo_s, foco or cofradia, ctx_doc, urls_usadas, firmas_vistas)
         if foto is None:
             ref = buscar_referencia_exacta_escena(ent_ex, tipo_s, ctx_doc, urls_usadas, firmas_vistas)
-            if ref is not None: foto = ref.get("pil")
-        if foto is not None: fotos_reales.append((foto, tit_b))
+            if ref is not None:
+                foto = ref.get("pil")
+        if foto is not None:
+            fotos_reales.append((foto, tit_b))
 
     escenas, fuentes_laminas = [], (lamina_imgs[:-1] if len(lamina_imgs) > 1 else lamina_imgs)
     for idx in range(max(len(fotos_reales), len(fuentes_laminas))):
-        if len(escenas) >= 6: break
+        if len(escenas) >= 6:
+            break
         if idx < len(fotos_reales):
-            im_f, tit_f = fotos_reales[idx]; fn = f"foto_{idx}.jpg"; im_f.convert("RGB").save(os.path.join(job_dir, fn), quality=92); escenas.append({"imgSrc": f"job/{fn}", "titulo": tit_f, "cita": ""})
-        if len(escenas) >= 6: break
+            im_f, tit_f = fotos_reales[idx]
+            fn = f"foto_{idx}.jpg"
+            im_f.convert("RGB").save(os.path.join(job_dir, fn), quality=92)
+            escenas.append({"imgSrc": f"job/{fn}", "titulo": tit_f, "cita": ""})
+        if len(escenas) >= 6:
+            break
         if idx < len(fuentes_laminas):
-            fn_l = f"lam_{idx}.jpg"; fuentes_laminas[idx].convert("RGB").save(os.path.join(job_dir, fn_l), quality=92)
+            fn_l = f"lam_{idx}.jpg"
+            fuentes_laminas[idx].convert("RGB").save(os.path.join(job_dir, fn_l), quality=92)
             txt_o = laminas_texto[idx] if (idx < len(laminas_texto) and isinstance(laminas_texto[idx], dict)) else {}
             m_c = re.search(r"«([^»]{12,130})»", str(txt_o.get("cuerpo") or ""))
             escenas.append({"imgSrc": f"job/{fn_l}", "titulo": str(txt_o.get("titulo") or cofradia).strip()[:75], "cita": f"«{m_c.group(1)}»" if m_c else ""})
-    if not escenas and orig_src: escenas.append({"imgSrc": orig_src, "titulo": cofradia, "cita": ""})
+    if not escenas and orig_src:
+        escenas.append({"imgSrc": orig_src, "titulo": cofradia, "cita": ""})
 
     titular_portada = str(laminas_texto[0].get("titulo") or cofradia).strip() if (laminas_texto and isinstance(laminas_texto[0], dict)) else cofradia
     props = {"durationInFrames": total_frames, "cofradia": cofradia, "periodico": periodico, "fechaDoc": fecha_doc, "anio": anio_doc, "epocaNombre": epoca.get("nombre", ""), "titular": titular_portada, "logoSrc": logo_src, "escudoSrc": escudo_src, "origSrc": orig_src, "estudioSrc": estudio_src, "ambienteImgSrc": estudio_src, "ambienteVideoSrc": "", "ambienteFrames": 150, "torreSrc": torre_src, "escenas": escenas, "subtitulos": _leer_bloques_srt(path_srt)}
-    with open(os.path.join(remotion_dir, "props.json"), "w", encoding="utf-8") as fp: json.dump(props, fp, ensure_ascii=False)
+    with open(os.path.join(remotion_dir, "props.json"), "w", encoding="utf-8") as fp:
+        json.dump(props, fp, ensure_ascii=False)
     raw_mp4 = os.path.join(tmp_dir, "remotion_raw.mp4")
     subprocess.run(["npx", "remotion", "render", "src/index.ts", "DocumentalTV", raw_mp4, "--props=./props.json"], cwd=remotion_dir, check=True)
     inputs = ["-i", raw_mp4, "-i", path_mp3] + (["-ss", str(marcha_start), "-i", audio_marcha] if audio_marcha else [])
@@ -1074,8 +1115,10 @@ def generar_portada_reel_jpg(orig_img, lamina_imgs: list, logo_img, escudo_img, 
     W, H = 1080, 1920
     src = (orig_img or (lamina_imgs[0] if lamina_imgs else Image.new("RGB", (W, H), "#241110"))).convert("RGB")
     rw, rh = src.size
-    if rw / max(1, rh) >= W / H: nh, nw = H, int(round(H * (rw / max(1, rh))))
-    else: nw, nh = W, int(round(W / (rw / max(1, rh))))
+    if rw / max(1, rh) >= W / H:
+        nh, nw = H, int(round(H * (rw / max(1, rh))))
+    else:
+        nw, nh = W, int(round(W / (rw / max(1, rh))))
     cropped = src.resize((nw, nh), Image.Resampling.LANCZOS).crop(((nw - W) // 2, (nh - H) // 2, (nw - W) // 2 + W, (nh - H) // 2 + H)).filter(ImageFilter.GaussianBlur(radius=3))
     ys, xs = np.mgrid[0:H, 0:W].astype(np.float32)
     vig = np.clip(1.0 - np.sqrt(((xs - W * 0.5) / (W * 0.65)) ** 2 + ((ys - H * 0.5) / (H * 0.45)) ** 2) * 0.52, 0.25, 1.0)[:, :, None]
@@ -1108,9 +1151,13 @@ def generar_portada_reel_jpg(orig_img, lamina_imgs: list, logo_img, escudo_img, 
     palabras, lineas, act = gancho_txt.split(), [], ""
     for w in palabras:
         p = f"{act} {w}".strip()
-        if draw.textbbox((0, 0), p, font=f_hook)[2] <= 860 or not act: act = p
-        else: lineas.append(act); act = w
-    if act: lineas.append(act)
+        if draw.textbbox((0, 0), p, font=f_hook)[2] <= 860 or not act:
+            act = p
+        else:
+            lineas.append(act)
+            act = w
+    if act:
+        lineas.append(act)
     yg = 845
     for lin in lineas[:3]:
         draw.text((542, yg + 2), lin, fill=(0, 0, 0, 190), font=f_hook, anchor="mm")
@@ -1126,8 +1173,6 @@ def generar_portada_reel_jpg(orig_img, lamina_imgs: list, logo_img, escudo_img, 
     draw.text((985, 1385), "@lascorrelativasmurcianas", fill=(212, 175, 55, 235), font=f_kick, anchor="rm")
     canvas.convert("RGB").save(out_jpg, format="JPEG", quality=92)
     return out_jpg
-
-
 def generar_portadas_reels_programados():
     if not DRIVE_UPLOAD_URL:
         return
@@ -1165,8 +1210,7 @@ def generar_portadas_reels_programados():
         if not folder_id or '"REEL"' not in raw_json:
             continue
         try:
-            parsed = json.loads(raw_json)
-            vid_id = str(parsed.get("videoFileId") or "")
+            vid_id = str(json.loads(raw_json).get("videoFileId") or "")
         except Exception:
             vid_id = ""
         m_meta = meta_por_vid.get(vid_id, {})
@@ -1199,15 +1243,19 @@ def generar_portadas_reels_programados():
             b_reg = descargar_drive_por_id(nombres["registro_publicacion.txt"]).decode("utf-8", errors="ignore")
             mp = re.search(r"Periódico / Fondo:\s*(.+)", b_reg, re.I)
             mf = re.search(r"Ficha histórica:.*?\(([^)]+)\)", b_reg, re.I)
-            if mp and not periodico: periodico = mp.group(1).strip()
-            if mf and not fecha_doc: fecha_doc = mf.group(1).strip()
+            if mp and not periodico:
+                periodico = mp.group(1).strip()
+            if mf and not fecha_doc:
+                fecha_doc = mf.group(1).strip()
 
-        try: lams_txt = json.loads(m_meta.get("guion") or "[]")
-        except Exception: lams_txt = []
+        try:
+            lams_txt = json.loads(m_meta.get("guion") or "[]")
+        except Exception:
+            lams_txt = []
 
-        logo_img = bytes_a_imagen_pil(descargar_drive_por_id(logo_id)) if logo_id else None
-        esc_img = bytes_a_imagen_pil(descargar_drive_por_id(esc_id)) if esc_id else None
-        orig_img = bytes_a_imagen_pil(descargar_drive_por_id(orig_id)) if orig_id else None
+        logo_img = _descargar_pil_seguro(logo_id)
+        esc_img = _descargar_pil_seguro(esc_id)
+        orig_img = _descargar_pil_seguro(orig_id)
         gancho = _extraer_gancho_portada(caption, lams_txt, cofradia)
 
         with tempfile.TemporaryDirectory() as tmp_c:
@@ -1249,37 +1297,46 @@ def procesar_trabajo(fila: int, row: list):
     print(f"-> Procesando {id_reel} | Modo={modo} | Tema={cofradia_eff}")
     actualizar_fila_reel(fila, "PROCESANDO")
 
-    try: laminas_texto = json.loads(guion_str)
-    except Exception: laminas_texto = []
-    try: file_ids = json.loads(file_ids_str)
-    except Exception: file_ids = []
+    try:
+        laminas_texto = json.loads(guion_str)
+    except Exception:
+        laminas_texto = []
+    try:
+        file_ids = json.loads(file_ids_str)
+    except Exception:
+        file_ids = []
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         lamina_imgs = []
         for fid in file_ids:
-            b = descargar_drive_por_id(str(fid))
-            if b: lamina_imgs.append(bytes_a_imagen_pil(b))
+            im_l = _descargar_pil_seguro(str(fid))
+            if im_l is not None:
+                lamina_imgs.append(im_l)
         if not lamina_imgs and modo in ("CARRUSEL", "MIXTO"):
             raise RuntimeError("No se pudieron descargar las láminas PNG de Drive.")
 
-        orig_img = bytes_a_imagen_pil(descargar_drive_por_id(orig_id)) if orig_id else None
-        logo_img = bytes_a_imagen_pil(descargar_drive_por_id(logo_id)) if logo_id else None
-        escudo_img = bytes_a_imagen_pil(descargar_drive_por_id(escudo_id)) if escudo_id else None
+        orig_img = _descargar_pil_seguro(orig_id)
+        logo_img = _descargar_pil_seguro(logo_id)
+        escudo_img = _descargar_pil_seguro(escudo_id)
         audio_marcha, start_sec = obtener_audio_marcha(tmp_dir)
 
         if modo == "MIXTO":
-            if len(lamina_imgs) < 2: raise RuntimeError("El Carrusel Mixto necesita al menos 2 láminas.")
+            if len(lamina_imgs) < 2:
+                raise RuntimeError("El Carrusel Mixto necesita al menos 2 láminas.")
             t1, t_fin = (laminas_texto[0] if laminas_texto else {}), (laminas_texto[-1] if laminas_texto else {})
             voz1 = _titulo_natural_para_tts(t1.get("titulo", ""), cofradia_eff)
             voz2 = _titulo_natural_para_tts(t_fin.get("titulo", ""), "Documento histórico original. Comenta ARCHIVO para recibirlo.")
-            if "archivo" not in voz2.lower(): voz2 += " Comenta ARCHIVO para recibir el documento original."
+            if "archivo" not in voz2.lower():
+                voz2 += " Comenta ARCHIVO para recibir el documento original."
             p_v1, p_v2 = os.path.join(tmp_dir, "mix_v1.mp3"), os.path.join(tmp_dir, "mix_v2.mp3")
             dv1, dv2 = generar_audio_solo(voz1, p_v1), generar_audio_solo(voz2, p_v2)
             out1, out_fin = os.path.join(tmp_dir, "mixto_01.mp4"), os.path.join(tmp_dir, "mixto_fin.mp4")
             construir_clip_mixto_1x1(tmp_dir, lamina_imgs[0], True, audio_marcha, start_sec, out1, p_v1, dv1)
             construir_clip_mixto_1x1(tmp_dir, lamina_imgs[-1], False, audio_marcha, start_sec + 12, out_fin, p_v2, dv2)
-            with open(out1, "rb") as f1: r1 = subir_video_a_drive(f1.read(), folder_id, f"mixto_portada_{int(time.time())}.mp4")
-            with open(out_fin, "rb") as f2: r2 = subir_video_a_drive(f2.read(), folder_id, f"mixto_final_{int(time.time())}.mp4")
+            with open(out1, "rb") as f1:
+                r1 = subir_video_a_drive(f1.read(), folder_id, f"mixto_portada_{int(time.time())}.mp4")
+            with open(out_fin, "rb") as f2:
+                r2 = subir_video_a_drive(f2.read(), folder_id, f"mixto_final_{int(time.time())}.mp4")
             actualizar_fila_reel(fila, "LISTO", json.dumps({"vidFirst": r1.get("id", ""), "vidLast": r2.get("id", "")}), r1.get("url", ""), locucion_txt=f"Portada: {voz1} | Cierre: {voz2}")
             print(f"-> [LISTO MIXTO] {id_reel}")
             return
@@ -1303,11 +1360,19 @@ def procesar_trabajo(fila: int, row: list):
         elif modo == "DOCUMENTAL_TV":
             construir_reel_documental_tv(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados="", escenas_custom=escenas_custom)
         elif modo == "CINE_HUERTA":
-            ch.construir_reel_cine_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, ctx=_ctx_cine_completo(), folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados="", escenas_custom=escenas_custom)
+            sig_cine = inspect.signature(ch.construir_reel_cine_huerta)
+            kwargs_cine = {
+                "folder_id": folder_id, "foco": foco, "correcciones": correcciones,
+                "datos_verificados": "", "escenas_custom": escenas_custom,
+                "ctx": _ctx_cine_completo(),
+            }
+            acepta_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_cine.parameters.values())
+            if not acepta_var:
+                kwargs_cine = {k: v for k, v in kwargs_cine.items() if k in sig_cine.parameters}
+            ch.construir_reel_cine_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, **kwargs_cine)
         else:
             construir_reel_carrusel(tmp_dir, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
 
-        # Generar portada de lujo 1080x1920 (con cuadrado central 1:1 para el muro)
         try:
             cov_jpg = os.path.join(tmp_dir, "portada_reel_cover.jpg")
             gancho_cov = _extraer_gancho_portada(caption, laminas_texto, cofradia_eff)
