@@ -404,8 +404,6 @@ TEXTO BASE:\n{base_editorial}"""
         return _recortar_locucion_por_oraciones(validar_lexico_nazareno_murciano(re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", guion)).strip()), max_palabras_tope)
     fallback = re.sub(r"\s+", " ", " ".join(f"{str(l.get('titulo','')).strip()}. {str(l.get('cuerpo','')).strip()}" for l in laminas[:3])).strip()
     return _recortar_locucion_por_oraciones(validar_lexico_nazareno_murciano(fallback), min(62, max_palabras_tope))
-
-
 # --- VOZ + WHISPER ---
 def _formato_tiempo_srt(segundos: float) -> str:
     ms = max(0, int(round(segundos * 1000)))
@@ -903,8 +901,6 @@ def generar_storyboard_huerta(cofradia: str, periodico: str, fecha_doc: str, tex
 
 def _ctx_cine_completo() -> dict:
     return {"sheets_svc": sheets_svc, "SHEET_ID": SHEET_ID, "DRIVE_UPLOAD_URL": DRIVE_UPLOAD_URL, "GEMINI_KEYS": GEMINI_KEYS, "GROQ_API_KEY": GROQ_API_KEY, "descargar_drive_por_id": descargar_drive_por_id, "bytes_a_imagen_pil": bytes_a_imagen_pil, "subir_archivo_generico_a_drive": subir_archivo_generico_a_drive, "subir_video_a_drive": subir_video_a_drive, "generar_imagen_ia_gratis": generar_imagen_ia_gratis, "llamar_hf_space_wan_i2v": _llamar_hf_space_wan_i2v, "descargar_torre_catedral_murcia": ch.descargar_torre_catedral_murcia, "generar_storyboard_huerta": generar_storyboard_huerta, "buscar_referencia_exacta_escena": buscar_referencia_exacta_escena, "queries_cortas_limpias": _queries_cortas_limpias, "buscar_bing_images_directo": _buscar_bing_images_directo, "buscar_paginas_google_y_ddg": _buscar_paginas_google_y_ddg, "extraer_imagenes_de_pagina": _extraer_imagenes_de_pagina, "buscar_wikipedia_es_fotos": _buscar_wikipedia_es_fotos, "es_duplicada_visual": _es_duplicada_visual, "firma_visual_img": _firma_visual_img, "parsear_json_vision": _parsear_json_vision, "leer_bloques_srt": _leer_bloques_srt, "obtener_duracion_audio": obtener_duracion_audio, "construir_filtro_audio_mezcla": _construir_filtro_audio_mezcla}
-
-
 # --- 4º MODO: CRÓNICA HUERTA 2.5D ---
 def construir_reel_cronica_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia, periodico, fecha_doc, texto_locucion, laminas_texto, path_mp3, path_ass, dur_audio, audio_marcha, marcha_start, out_mp4, folder_id="", foco="", correcciones="", datos_verificados="", escenas_custom=None):
     dur_total = min(88.0, max(dur_audio + 4.5, 38.0))
@@ -1055,41 +1051,29 @@ def construir_reel_documental_tv(tmp_dir, orig_img, lamina_imgs, logo_img, escud
         foto = None
         if c_fid:
             bm = descargar_drive_por_id(c_fid)
-            if bm:
-                foto = bytes_a_imagen_pil(bm).convert("RGB")
-        if foto is None:
-            foto = ch.buscar_foto_cine_huerta_afinado(ctx_cine, q_foto, ent_ex, tipo_s, foco or cofradia, ctx_doc, urls_usadas, firmas_vistas)
+            if bm: foto = bytes_a_imagen_pil(bm).convert("RGB")
+        if foto is None: foto = ch.buscar_foto_cine_huerta_afinado(ctx_cine, q_foto, ent_ex, tipo_s, foco or cofradia, ctx_doc, urls_usadas, firmas_vistas)
         if foto is None:
             ref = buscar_referencia_exacta_escena(ent_ex, tipo_s, ctx_doc, urls_usadas, firmas_vistas)
-            if ref is not None:
-                foto = ref.get("pil")
-        if foto is not None:
-            fotos_reales.append((foto, tit_b))
+            if ref is not None: foto = ref.get("pil")
+        if foto is not None: fotos_reales.append((foto, tit_b))
 
     escenas, fuentes_laminas = [], (lamina_imgs[:-1] if len(lamina_imgs) > 1 else lamina_imgs)
     for idx in range(max(len(fotos_reales), len(fuentes_laminas))):
-        if len(escenas) >= 6:
-            break
+        if len(escenas) >= 6: break
         if idx < len(fotos_reales):
-            im_f, tit_f = fotos_reales[idx]
-            fn = f"foto_{idx}.jpg"
-            im_f.convert("RGB").save(os.path.join(job_dir, fn), quality=92)
-            escenas.append({"imgSrc": f"job/{fn}", "titulo": tit_f, "cita": ""})
-        if len(escenas) >= 6:
-            break
+            im_f, tit_f = fotos_reales[idx]; fn = f"foto_{idx}.jpg"; im_f.convert("RGB").save(os.path.join(job_dir, fn), quality=92); escenas.append({"imgSrc": f"job/{fn}", "titulo": tit_f, "cita": ""})
+        if len(escenas) >= 6: break
         if idx < len(fuentes_laminas):
-            fn_l = f"lam_{idx}.jpg"
-            fuentes_laminas[idx].convert("RGB").save(os.path.join(job_dir, fn_l), quality=92)
+            fn_l = f"lam_{idx}.jpg"; fuentes_laminas[idx].convert("RGB").save(os.path.join(job_dir, fn_l), quality=92)
             txt_o = laminas_texto[idx] if (idx < len(laminas_texto) and isinstance(laminas_texto[idx], dict)) else {}
             m_c = re.search(r"«([^»]{12,130})»", str(txt_o.get("cuerpo") or ""))
             escenas.append({"imgSrc": f"job/{fn_l}", "titulo": str(txt_o.get("titulo") or cofradia).strip()[:75], "cita": f"«{m_c.group(1)}»" if m_c else ""})
-    if not escenas and orig_src:
-        escenas.append({"imgSrc": orig_src, "titulo": cofradia, "cita": ""})
+    if not escenas and orig_src: escenas.append({"imgSrc": orig_src, "titulo": cofradia, "cita": ""})
 
     titular_portada = str(laminas_texto[0].get("titulo") or cofradia).strip() if (laminas_texto and isinstance(laminas_texto[0], dict)) else cofradia
     props = {"durationInFrames": total_frames, "cofradia": cofradia, "periodico": periodico, "fechaDoc": fecha_doc, "anio": anio_doc, "epocaNombre": epoca.get("nombre", ""), "titular": titular_portada, "logoSrc": logo_src, "escudoSrc": escudo_src, "origSrc": orig_src, "estudioSrc": estudio_src, "ambienteImgSrc": estudio_src, "ambienteVideoSrc": "", "ambienteFrames": 150, "torreSrc": torre_src, "escenas": escenas, "subtitulos": _leer_bloques_srt(path_srt)}
-    with open(os.path.join(remotion_dir, "props.json"), "w", encoding="utf-8") as fp:
-        json.dump(props, fp, ensure_ascii=False)
+    with open(os.path.join(remotion_dir, "props.json"), "w", encoding="utf-8") as fp: json.dump(props, fp, ensure_ascii=False)
     raw_mp4 = os.path.join(tmp_dir, "remotion_raw.mp4")
     subprocess.run(["npx", "remotion", "render", "src/index.ts", "DocumentalTV", raw_mp4, "--props=./props.json"], cwd=remotion_dir, check=True)
     inputs = ["-i", raw_mp4, "-i", path_mp3] + (["-ss", str(marcha_start), "-i", audio_marcha] if audio_marcha else [])
@@ -1115,10 +1099,8 @@ def generar_portada_reel_jpg(orig_img, lamina_imgs: list, logo_img, escudo_img, 
     W, H = 1080, 1920
     src = (orig_img or (lamina_imgs[0] if lamina_imgs else Image.new("RGB", (W, H), "#241110"))).convert("RGB")
     rw, rh = src.size
-    if rw / max(1, rh) >= W / H:
-        nh, nw = H, int(round(H * (rw / max(1, rh))))
-    else:
-        nw, nh = W, int(round(W / (rw / max(1, rh))))
+    if rw / max(1, rh) >= W / H: nh, nw = H, int(round(H * (rw / max(1, rh))))
+    else: nw, nh = W, int(round(W / (rw / max(1, rh))))
     cropped = src.resize((nw, nh), Image.Resampling.LANCZOS).crop(((nw - W) // 2, (nh - H) // 2, (nw - W) // 2 + W, (nh - H) // 2 + H)).filter(ImageFilter.GaussianBlur(radius=3))
     ys, xs = np.mgrid[0:H, 0:W].astype(np.float32)
     vig = np.clip(1.0 - np.sqrt(((xs - W * 0.5) / (W * 0.65)) ** 2 + ((ys - H * 0.5) / (H * 0.45)) ** 2) * 0.52, 0.25, 1.0)[:, :, None]
@@ -1151,13 +1133,9 @@ def generar_portada_reel_jpg(orig_img, lamina_imgs: list, logo_img, escudo_img, 
     palabras, lineas, act = gancho_txt.split(), [], ""
     for w in palabras:
         p = f"{act} {w}".strip()
-        if draw.textbbox((0, 0), p, font=f_hook)[2] <= 860 or not act:
-            act = p
-        else:
-            lineas.append(act)
-            act = w
-    if act:
-        lineas.append(act)
+        if draw.textbbox((0, 0), p, font=f_hook)[2] <= 860 or not act: act = p
+        else: lineas.append(act); act = w
+    if act: lineas.append(act)
     yg = 845
     for lin in lineas[:3]:
         draw.text((542, yg + 2), lin, fill=(0, 0, 0, 190), font=f_hook, anchor="mm")
@@ -1173,6 +1151,8 @@ def generar_portada_reel_jpg(orig_img, lamina_imgs: list, logo_img, escudo_img, 
     draw.text((985, 1385), "@lascorrelativasmurcianas", fill=(212, 175, 55, 235), font=f_kick, anchor="rm")
     canvas.convert("RGB").save(out_jpg, format="JPEG", quality=92)
     return out_jpg
+
+
 def generar_portadas_reels_programados():
     if not DRIVE_UPLOAD_URL:
         return
@@ -1360,16 +1340,14 @@ def procesar_trabajo(fila: int, row: list):
         elif modo == "DOCUMENTAL_TV":
             construir_reel_documental_tv(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados="", escenas_custom=escenas_custom)
         elif modo == "CINE_HUERTA":
-            sig_cine = inspect.signature(ch.construir_reel_cine_huerta)
-            kwargs_cine = {
-                "folder_id": folder_id, "foco": foco, "correcciones": correcciones,
-                "datos_verificados": "", "escenas_custom": escenas_custom,
-                "ctx": _ctx_cine_completo(),
-            }
-            acepta_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_cine.parameters.values())
-            if not acepta_var:
-                kwargs_cine = {k: v for k, v in kwargs_cine.items() if k in sig_cine.parameters}
-            ch.construir_reel_cine_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, **kwargs_cine)
+            ch.construir_reel_cine_huerta(
+                tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
+                cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto,
+                path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4,
+                folder_id=folder_id, foco=foco, correcciones=correcciones,
+                datos_verificados="", escenas_custom=escenas_custom,
+                rm_ctx=_ctx_cine_completo()
+            )
         else:
             construir_reel_carrusel(tmp_dir, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
 
