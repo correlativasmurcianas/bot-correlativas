@@ -89,7 +89,7 @@ MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_HTR_DIR = os.path.join(BASE_DIR, "models_htr")
-MARCA_V5 = "[v6.0|"
+MARCA_V5 = "[v6.3|"
 MARCA_V4_TXT = "[Transcripción completa (.txt):"
 
 _GEMINI_AGOTADOS = set()
@@ -197,11 +197,38 @@ creds = service_account.Credentials.from_service_account_info(SA_KEY_JSON, scope
 sheets_svc = build("sheets", "v4", credentials=creds)
 
 
+def _asegurar_limites_sheet(sheet_id: int, fila_necesaria: int):
+    try:
+        meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
+        for s in meta.get("sheets", []):
+            if s["properties"]["sheetId"] == sheet_id:
+                filas_actuales = s["properties"]["gridProperties"]["rowCount"]
+                if fila_necesaria >= filas_actuales:
+                    nuevas_filas = fila_necesaria + 100
+                    _sheets_exec(sheets_svc.spreadsheets().batchUpdate(
+                        spreadsheetId=SHEET_ID,
+                        body={"requests": [{"appendDimension": {"sheetId": sheet_id, "dimension": "ROWS", "length": nuevas_filas - filas_actuales}}]}
+                    ))
+                break
+    except Exception:
+        pass
+
+
 def _sheets_exec(req):
     for intento in range(3):
         try:
             return req.execute()
         except HttpError as e:
+            msg = str(e)
+            if "exceeds grid limits" in msg and "max rows:" in msg:
+                try:
+                    meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
+                    for s in meta.get("sheets", []):
+                        sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"appendDimension": {"sheetId": s["properties"]["sheetId"], "dimension": "ROWS", "length": 250}}]}).execute()
+                except Exception:
+                    pass
+                time.sleep(2)
+                continue
             if getattr(e.resp, "status", None) in (429, 500, 503) and intento < 2:
                 espera = 25 * (intento + 1)
                 print(f"   [Sheets cuota HTTP {e.resp.status}] Esperando {espera}s...")
@@ -864,7 +891,6 @@ def ampliar_indice_exhaustivo(s, inicio: float):
         print(f"   ✓ Añadidos {len(nuevos)} registros (CARM + DIGITUM UM) al índice.")
 
 
-# --- FASE 0: PLANOS HISTÓRICOS ---
 def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
     ya_planos = {str(r[0]).strip() for r in _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PLANOS}'!A2:A")).get("values", []) if r and r[0]}
     if len(ya_planos) >= 4:
@@ -910,7 +936,6 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
             print(f"   [Fase 0 ERROR] {e}")
 
 
-# --- PALEOGRAPHIA + HTR + 8 IAs ---
 def _preparar_img_vlm(img_bytes: bytes, max_lado: int = 2050, calidad: int = 85) -> bytes:
     try:
         im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
@@ -1084,6 +1109,8 @@ def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mo
 def _llamar_ia_json(prompt: str, partes_binarias: list, preferir_groq: bool = False) -> dict | None:
     raw = _llamar_ia_texto_o_vision(prompt, partes_binarias, json_mode=True, preferir_groq=preferir_groq)
     return _extraer_json(raw)
+
+
 def filtro_previo_pagina1(doc: dict, primera_img: bytes) -> tuple[bool, str, bool]:
     if doc["clave_doc"].startswith("UM:"):
         return True, "ESTUDIO_UM", True
@@ -1152,7 +1179,6 @@ Si alguna cifra, calle o nombre no figura en la transcripción, pon [ilegible] y
     return d2 if (d2 and "es_familia_salzillo" in d2) else d1
 
 
-# --- PURGA ---
 def ejecutar_purga_total_basura(sheet_ids: dict):
     print("-> [MODO PURGAR_Y_REPARAR] Auditando documentos, planos y archivos en Drive...")
     rows_d = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:N")).get("values", [])
@@ -1211,7 +1237,6 @@ def ejecutar_purga_total_basura(sheet_ids: dict):
     print(f"✓ Purga completada: {len(claves_purgar)} docs borrados | {len(idx_borrar_ind)} falsos quitados | {reseteados} reseteados.")
 
 
-# --- ORQUESTADOR PRINCIPAL ---
 def _leer_indice_dict() -> list[dict]:
     rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H")).get("values", [])
     return [{"fila": idx + 2, "clave_doc": r[0], "anio": int(r[1]) if len(r) > 1 and str(r[1]).isdigit() else 9999, "signatura": r[2] if len(r) > 2 else "", "grafia": r[3] if len(r) > 3 else "", "titulo_catalogo": r[4] if len(r) > 4 else "", "url_fuente": r[5] if len(r) > 5 else "", "img_url": r[6] if len(r) > 6 else "", "estado": r[7] if len(r) > 7 else "PENDIENTE"} for idx, r in enumerate(rows) if r and r[0]]
@@ -1225,7 +1250,7 @@ def _leer_docs_completitud_map() -> dict:
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v6.2 (CONSEJO 5 AGENTES + GIS)")
+    print("  BOT INVESTIGADOR SALZILLO v6.3 (CONSEJO 5 AGENTES + GIS)")
     print(f"  Modo: {MODO_EJECUCION} | HTR: {_encontrar_modelo_kraken() or 'Solo Vision'}")
     print("==========================================================")
 
@@ -1303,7 +1328,8 @@ def main():
                 if sondeos_sin_url >= 15: continue
                 sondeos_sin_url += 1
 
-            print(f"\n-> [{'REANALIZANDO' if doc.get('_es_reproceso') else 'NUEVO'}] [{doc['anio']}] {doc['signatura']} ({doc['grafia']})")
+            tipo_proceso = 'REANALIZANDO' if doc.get('_es_reproceso') else 'NUEVO'
+            print(f"\n-> [{tipo_proceso}] [{doc['anio']}] {doc['signatura']} ({doc['grafia']})")
             contenido, ext, mime, imgs_raw, texto_um_directo = None, "", "", [], ""
             drive_url = doc.get("_drive_url_prev") or ""
 
@@ -1339,6 +1365,7 @@ def main():
                 if not ok_p1:
                     print(f"   ✗ Descartado ({motivo_p1}).")
                     if drive_url: eliminar_archivo_drive(drive_url)
+                    _asegurar_limites_sheet(sheet_ids[TAB_INDICE], doc["fila"])
                     _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["DESCARTADO_AJENO"]]}))
                     eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
                     continue
@@ -1355,6 +1382,7 @@ def main():
             if not analisis.get("es_familia_salzillo"):
                 print(f"   ✗ Descartado por análisis completo en {doc['signatura']} (no pertenece a Salzillo).")
                 if drive_url: eliminar_archivo_drive(drive_url)
+                _asegurar_limites_sheet(sheet_ids[TAB_INDICE], doc["fila"])
                 _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["DESCARTADO_AJENO"]]}))
                 eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
                 continue
@@ -1367,7 +1395,8 @@ def main():
                     drive_url = subir_a_drive(_unir_imagenes_a_pdf_sin_perdida(imgs_raw, calidad_fallback=72), nom_f, "application/pdf")
                 print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url}")
 
-            txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v62.txt", "text/plain") if transcripcion_completa else ""
+            txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v63.txt", "text/plain") if transcripcion_completa else ""
+            _asegurar_limites_sheet(sheet_ids[TAB_INDICE], doc["fila"])
             _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["GUARDADO"]]}))
             eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
 
@@ -1437,7 +1466,7 @@ def main():
     finally:
         _volcar_sin_imagen()
 
-    print(f"\n[FIN TURNO SALZILLO v6.2] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v6.3] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
