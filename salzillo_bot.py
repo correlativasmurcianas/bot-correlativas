@@ -85,7 +85,7 @@ ANIO_MAX_SALZILLO = 1835
 MAX_DOCS_TURNO = 4
 MAX_FOLIOS_PDF = 36
 MAX_SEGUNDOS_TURNO = 1150
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_HTR_DIR = os.path.join(BASE_DIR, "models_htr")
@@ -94,6 +94,7 @@ MARCA_V4_TXT = "[Transcripción completa (.txt):"
 
 _GEMINI_AGOTADOS = set()
 _PROVS_AGOTADOS = set()
+_CLIENTES_GEMINI_PERSISTENTES = {}
 
 CONSULTAS_SALZILLO_CARM = [
     ("salzillo OR zarzillo OR sarcillo OR salcillo OR saltillo OR salsillo", "Variantes Salzillo"),
@@ -209,6 +210,20 @@ def _sheets_exec(req):
             raise
 
 
+def _sanear_celda_sheet(val):
+    if val is None:
+        return ""
+    if isinstance(val, (list, tuple, set)):
+        return " | ".join(str(x).strip() for x in val if x is not None and str(x).strip())
+    if isinstance(val, dict):
+        return json.dumps(val, ensure_ascii=False)
+    return str(val)
+
+
+def _sanear_fila_sheet(fila: list) -> list:
+    return [_sanear_celda_sheet(x) for x in fila]
+
+
 def _limpiar(txt: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn").lower().strip()
 
@@ -264,7 +279,6 @@ def _extraer_anio_real_carm(texto_fila: str) -> int:
     return int(m_y.group(1)) if m_y else 0
 
 
-# --- GOOGLE SHEETS ---
 def asegurar_hojas_salzillo() -> dict:
     meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
     sheet_ids = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
@@ -443,7 +457,8 @@ def resolver_equivalencia_calle_historica_web(ubicacion_txt: str, parroquia_txt:
         for mod in MODELOS_GEMINI:
             if (idx_k, mod) in _GEMINI_AGOTADOS: continue
             try:
-                resp = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=20_000)).models.generate_content(model=mod, contents=prompt, config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0))
+                client = _obtener_cliente_gemini(k)
+                resp = client.models.generate_content(model=mod, contents=prompt, config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0))
                 d = _extraer_json(resp.text)
                 if d and d.get("equivalente_actual"): return str(d["equivalente_actual"]).strip(), str(d.get("explicacion") or "").strip()
             except Exception:
@@ -734,7 +749,6 @@ def descargar_documento_completo_carm(s, doc: dict) -> tuple[bytes | None, str, 
 
 
 def descargar_estudio_um_salzillo(s, doc: dict) -> tuple[bytes | None, str, str, list[bytes], str]:
-    """Descarga un PDF académico abierto de DIGITUM UM y recorta solo las páginas con patrimonio/obras/testamentos de Salzillo."""
     uuid = doc["clave_doc"].replace("UM:", "")
     try:
         rb = s.get(f"https://digitum.um.es/digitum_server/api/core/items/{uuid}/bundles", headers={"Accept": "application/json"}, timeout=12)
@@ -996,16 +1010,27 @@ def _llamar_openai_compat(prov: str, url: str, token: str, modelos: list[str], p
                 txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
                 if txt: return txt
             else:
-                print(f"   [{prov} {mod} HTTP {r.status_code}] {r.text[:120]}")
-                if r.status_code in (401, 402, 403, 429): _PROVS_AGOTADOS.add(prov); break
-        except Exception as e:
-            print(f"   [{prov} {mod} ERR] {str(e)[:100]}")
+                if r.status_code in (401, 402, 403, 404, 410, 429):
+                    _PROVS_AGOTADOS.add(prov)
+                    break
+        except Exception:
+            pass
     return ""
+
+
+def _obtener_cliente_gemini(api_key: str, forzar_nuevo: bool = False):
+    global _CLIENTES_GEMINI_PERSISTENTES
+    if forzar_nuevo or api_key not in _CLIENTES_GEMINI_PERSISTENTES:
+        _CLIENTES_GEMINI_PERSISTENTES[api_key] = genai.Client(
+            api_key=api_key, http_options=types.HttpOptions(timeout=45_000)
+        )
+    return _CLIENTES_GEMINI_PERSISTENTES[api_key]
 
 
 def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mode: bool = False, preferir_groq: bool = False) -> str:
     imgs_comp = [_preparar_img_vlm(b) for b in (partes_binarias or [])[:4]]
     es_vis, etq = bool(imgs_comp), ("VIS" if imgs_comp else "TXT")
+
     if preferir_groq and GROQ_API_KEY:
         out = _llamar_openai_compat(f"Groq_{etq}", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["qwen/qwen3.8-27b"] if es_vis else ["openai/gpt-oss-120b"], prompt, imgs_comp, json_mode, {"reasoning_effort": "none"} if es_vis else None)
         if out: return out
@@ -1014,38 +1039,51 @@ def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mo
         for idx_k, k in enumerate(GEMINI_KEYS):
             if (idx_k, mod) in _GEMINI_AGOTADOS: continue
             try:
+                client = _obtener_cliente_gemini(k)
                 parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in imgs_comp] + [prompt]
                 cfg = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0) if json_mode else types.GenerateContentConfig(temperature=0.0)
-                r = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=45_000)).models.generate_content(model=mod, contents=parts, config=cfg)
-                if r.text and r.text.strip(): time.sleep(1.0); return r.text.strip()
+                try:
+                    r = client.models.generate_content(model=mod, contents=parts, config=cfg)
+                except RuntimeError as e_rt:
+                    if "closed" in str(e_rt).lower():
+                        client = _obtener_cliente_gemini(k, forzar_nuevo=True)
+                        r = client.models.generate_content(model=mod, contents=parts, config=cfg)
+                    else:
+                        raise
+                if r.text and r.text.strip():
+                    time.sleep(0.8)
+                    return r.text.strip()
             except Exception as e:
-                print(f"   [Gemini {mod} k{idx_k+1}] {str(e)[:110]}")
-                if any(c in str(e) for c in ("429", "RESOURCE_EXHAUSTED")): _GEMINI_AGOTADOS.add((idx_k, mod))
-                elif any(c in str(e) for c in ("403", "API_KEY_INVALID")):
+                err = str(e)
+                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED")): _GEMINI_AGOTADOS.add((idx_k, mod))
+                elif any(c in err for c in ("403", "API_KEY_INVALID")):
                     for m_all in MODELOS_GEMINI: _GEMINI_AGOTADOS.add((idx_k, m_all))
 
     cascada = []
-    if not preferir_groq and GROQ_API_KEY: cascada.append((f"Groq_{etq}", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["qwen/qwen3.8-27b"] if es_vis else ["openai/gpt-oss-120b"], {"reasoning_effort": "none"} if es_vis else None))
-    if SAMBANOVA_API_KEY: cascada.append(("SambaNova", "https://api.sambanova.ai/v1/chat/completions", SAMBANOVA_API_KEY, ["gemma-4-31B-it", "MiniMax-M3.1-Flash"] if es_vis else ["gpt-oss-120b", "gemma-4-31B-it"], None))
-    if MISTRAL_API_KEY: cascada.append(("Mistral", "https://api.mistral.ai/v1/chat/completions", MISTRAL_API_KEY, ["mistral-small-latest", "ministral-14b-2512"] if es_vis else ["mistral-small-latest", "mistral-large-latest"], None))
-    if NVIDIA_API_KEY: cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, ["nvidia/nemotron-3.5-super-vl-120b-a12b", "deepseek-ai/deepseek-v4.1-flash"] if es_vis else ["meta/llama-3.3-70b-instruct"], None))
-    if COHERE_API_KEY: cascada.append(("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-vision-07-2025", "aya-vision-32b"] if es_vis else ["command-a-03-2025"], None))
-    if CF_ACCOUNT_ID and CF_API_TOKEN: cascada.append(("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/google/gemma-4-26b-a4b-it", "@cf/qwen/qwen3.8-27b"] if es_vis else ["@cf/openai/gpt-oss-120b"], None))
-    if OPENROUTER_API_KEY: cascada.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ["google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free"] if es_vis else ["openrouter/free"], None))
+    if not preferir_groq and GROQ_API_KEY:
+        cascada.append((f"Groq_{etq}", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["qwen/qwen3.8-27b"] if es_vis else ["openai/gpt-oss-120b"], {"reasoning_effort": "none"} if es_vis else None))
+    if SAMBANOVA_API_KEY:
+        cascada.append(("SambaNova", "https://api.sambanova.ai/v1/chat/completions", SAMBANOVA_API_KEY, ["gemma-4-31B-it", "MiniMax-M3.1-Flash"] if es_vis else ["gpt-oss-120b", "gemma-4-31B-it"], None))
+    if NVIDIA_API_KEY:
+        cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, ["meta/llama-3.3-70b-instruct", "mistralai/mistral-large-2-instruct"], None))
+    if COHERE_API_KEY:
+        cascada.append(("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-vision-07-2025"] if es_vis else ["command-a-03-2025"], None))
+    if CF_ACCOUNT_ID and CF_API_TOKEN:
+        cascada.append(("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/google/gemma-4-26b-a4b-it", "@cf/qwen/qwen3.8-27b"] if es_vis else ["@cf/openai/gpt-oss-120b"], None))
+    if OPENROUTER_API_KEY:
+        cascada.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ["google/gemma-4-31b-it:free", "openrouter/free"] if es_vis else ["openrouter/free"], None))
+
     for prov, url, tok, mods, ex in cascada:
         out = _llamar_openai_compat(prov, url, tok, mods, prompt, imgs_comp, json_mode, ex)
-        if out: time.sleep(0.6); return out
+        if out:
+            time.sleep(0.5)
+            return out
     return ""
 
 
 def _llamar_ia_json(prompt: str, partes_binarias: list, preferir_groq: bool = False) -> dict | None:
     raw = _llamar_ia_texto_o_vision(prompt, partes_binarias, json_mode=True, preferir_groq=preferir_groq)
-    d = _extraer_json(raw)
-    if raw and not d:
-        print(f"   [WARN JSON no parseado] {raw[:180]}")
-    return d
-
-
+    return _extraer_json(raw)
 def filtro_previo_pagina1(doc: dict, primera_img: bytes) -> tuple[bool, str, bool]:
     if doc["clave_doc"].startswith("UM:"):
         return True, "ESTUDIO_UM", True
@@ -1187,7 +1225,7 @@ def _leer_docs_completitud_map() -> dict:
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v6.1 (CONSEJO 5 AGENTES + GIS)")
+    print("  BOT INVESTIGADOR SALZILLO v6.2 (CONSEJO 5 AGENTES + GIS)")
     print(f"  Modo: {MODO_EJECUCION} | HTR: {_encontrar_modelo_kraken() or 'Solo Vision'}")
     print("==========================================================")
 
@@ -1239,7 +1277,6 @@ def main():
     nuevos_pendientes.sort(key=lambda x: (0 if x["img_url"] else 1, x["anio"], x["signatura"]))
     cola = incompletos_previos if MODO_EJECUCION in ("solo_reprocesar_incompletos", "forzar_todos_guardados", "reanalizar_drive") else (nuevos_pendientes if MODO_EJECUCION == "solo_nuevos" else (incompletos_previos + nuevos_pendientes))
 
-    # Intercalar 1 estudio DIGITUM UM por turno para extraer propiedades/morerales ya transcritos
     cola_um = [d for d in nuevos_pendientes if d["clave_doc"].startswith("UM:")]
     cola_no_um = [d for d in cola if not d["clave_doc"].startswith("UM:")]
     if cola_um and MODO_EJECUCION not in ("solo_reprocesar_incompletos", "forzar_todos_guardados", "reanalizar_drive"):
@@ -1266,7 +1303,7 @@ def main():
                 if sondeos_sin_url >= 15: continue
                 sondeos_sin_url += 1
 
-            print(f"\n-> [{'REANALIZANDO' if doc.get('_es_reproceso') else 'NUEVO'}] [{doc['anio']}] {doc['signatura']} ({doc['grafia']})")
+            print(f"\n-> [{'REANALIZANDO' if doc.get('_es_reproceso'] else 'NUEVO'}] [{doc['anio']}] {doc['signatura']} ({doc['grafia']})")
             contenido, ext, mime, imgs_raw, texto_um_directo = None, "", "", [], ""
             drive_url = doc.get("_drive_url_prev") or ""
 
@@ -1330,7 +1367,7 @@ def main():
                     drive_url = subir_a_drive(_unir_imagenes_a_pdf_sin_perdida(imgs_raw, calidad_fallback=72), nom_f, "application/pdf")
                 print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url}")
 
-            txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v61.txt", "text/plain") if transcripcion_completa else ""
+            txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v62.txt", "text/plain") if transcripcion_completa else ""
             _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="USER_ENTERED", body={"values": [["GUARDADO"]]}))
             eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
 
@@ -1339,9 +1376,22 @@ def main():
             cabecera_v6 = f"{MARCA_V5} {MARCA_V4_TXT} {txt_url or 'sin_enlace'} | Páginas: {len(imgs_raw)}]\n\n"
             texto_sheet = (cabecera_v6 + (transcripcion_completa or analisis.get("transcripcion_fiel", "")))[:45000]
 
+            fila_doc_raw = [
+                doc["clave_doc"], doc["anio"], fecha_ex, doc["signatura"],
+                analisis.get("escribano_notario", "[ilegible]"),
+                analisis.get("protagonista", "Francisco Salzillo"),
+                analisis.get("categoria", "OTRO"),
+                doc["titulo_catalogo"][:450],
+                texto_sheet,
+                analisis.get("citas_literales", ""),
+                doc["url_fuente"], drive_url, grado,
+                datetime.now().strftime("%Y-%m-%d %H:%M")
+            ]
             _sheets_exec(sheets_svc.spreadsheets().values().append(
-                spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A:N", valueInputOption="USER_ENTERED",
-                body={"values": [[doc["clave_doc"], doc["anio"], fecha_ex, doc["signatura"], analisis.get("escribano_notario", "[ilegible]"), analisis.get("protagonista", "Francisco Salzillo"), analisis.get("categoria", "OTRO"), doc["titulo_catalogo"][:450], texto_sheet, analisis.get("citas_literales", ""), doc["url_fuente"], drive_url, grado, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_DOCS}'!A:N",
+                valueInputOption="USER_ENTERED",
+                body={"values": [_sanear_fila_sheet(fila_doc_raw)]},
             ))
 
             filas_p = []
@@ -1350,22 +1400,44 @@ def main():
                 match_cal, lat, lon, prec_geo, geojson_parc, nota_geo = salzillo_agentes.geolocalizar_propiedad_con_agentes(p, callejero, sb_ctx)
                 obs = str(p.get("observaciones") or "").strip()
                 lind = str(p.get("linderos") or "").strip()
-                if lind and lind not in obs: obs = f"Linderos: {lind}" + (f" | {obs}" if obs else "")
-                if nota_geo and nota_geo not in obs: obs = (obs + " | " + nota_geo).strip(" | ")
-                filas_p.append([doc["anio"], fecha_ex, doc["signatura"], p.get("comprador_vendedor", ""), p.get("tipo_bien", ""), ub, par, match_cal, lat, lon, p.get("extension_tahullas", "-"), p.get("importe_literal", "[ilegible]"), p.get("importe_reales_num", 0), obs, drive_url, prec_geo, geojson_parc])
+                if lind and lind not in obs:
+                    obs = f"Linderos: {lind}" + (f" | {obs}" if obs else "")
+                if nota_geo and nota_geo not in obs:
+                    obs = (obs + " | " + nota_geo).strip(" | ")
+                filas_p.append(_sanear_fila_sheet([
+                    doc["anio"], fecha_ex, doc["signatura"], p.get("comprador_vendedor", ""),
+                    p.get("tipo_bien", ""), ub, par, match_cal, lat, lon,
+                    p.get("extension_tahullas", "-"), p.get("importe_literal", "[ilegible]"),
+                    p.get("importe_reales_num", 0), obs, drive_url, prec_geo, geojson_parc
+                ]))
             if filas_p:
-                _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!A:Q", valueInputOption="RAW", body={"values": filas_p}))
+                _sheets_exec(sheets_svc.spreadsheets().values().append(
+                    spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!A:Q",
+                    valueInputOption="RAW", body={"values": filas_p}
+                ))
 
-            filas_o = [[doc["anio"], fecha_ex, doc["signatura"], o.get("autor", "Francisco Salzillo"), o.get("obra", ""), o.get("comitente", ""), o.get("lugar", "Murcia"), o.get("importe_literal", "[ilegible]"), o.get("importe_reales_num", 0), o.get("plazos_condiciones", ""), grado, drive_url] for o in (analisis.get("obras_escultoricas") or [])]
+            filas_o = [
+                _sanear_fila_sheet([
+                    doc["anio"], fecha_ex, doc["signatura"],
+                    o.get("autor", "Francisco Salzillo"), o.get("obra", ""),
+                    o.get("comitente", ""), o.get("lugar", "Murcia"),
+                    o.get("importe_literal", "[ilegible]"), o.get("importe_reales_num", 0),
+                    o.get("plazos_condiciones", ""), grado, drive_url
+                ])
+                for o in (analisis.get("obras_escultoricas") or [])
+            ]
             if filas_o:
-                _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A:L", valueInputOption="USER_ENTERED", body={"values": filas_o}))
+                _sheets_exec(sheets_svc.spreadsheets().values().append(
+                    spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A:L",
+                    valueInputOption="USER_ENTERED", body={"values": filas_o}
+                ))
 
             guardados += 1
             print(f"   ✓ [GUARDADO #{guardados}] {doc['anio']} | {doc['signatura']} | {len(imgs_raw)} pág(s) | Props: {len(filas_p)} | Obras: {len(filas_o)}")
     finally:
         _volcar_sin_imagen()
 
-    print(f"\n[FIN TURNO SALZILLO v6.1] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v6.2] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
