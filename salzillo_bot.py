@@ -1303,7 +1303,7 @@ def main():
                 if sondeos_sin_url >= 15: continue
                 sondeos_sin_url += 1
 
-            print(f"\n-> [{'REANALIZANDO' if doc.get('_es_reproceso'] else 'NUEVO'}] [{doc['anio']}] {doc['signatura']} ({doc['grafia']})")
+            print(f"\n-> [{'REANALIZANDO' if doc.get('_es_reproceso') else 'NUEVO'}] [{doc['anio']}] {doc['signatura']} ({doc['grafia']})")
             contenido, ext, mime, imgs_raw, texto_um_directo = None, "", "", [], ""
             drive_url = doc.get("_drive_url_prev") or ""
 
