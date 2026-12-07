@@ -281,9 +281,9 @@ def extraer_metricas_cuenta_28d():
                     dims = [str(d).upper() for d in (res.get("dimension_values") or [])]
                     val = int(res.get("value") or 0)
                     if "NON_FOLLOWER" in dims:
-                        resumen["altas_seguidores_28d"] += val
-                    elif "FOLLOWER" in dims:
                         resumen["bajas_seguidores_28d"] += val
+                    elif "FOLLOWER" in dims:
+                        resumen["altas_seguidores_28d"] += val
             if not tv_obj.get("breakdowns") and tv_obj.get("value") is not None:
                 resumen["neto_seguidores_28d"] = int(tv_obj.get("value") or 0)
         if resumen["altas_seguidores_28d"] or resumen["bajas_seguidores_28d"]:
