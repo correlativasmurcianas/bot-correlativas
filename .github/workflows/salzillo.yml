@@ -10,18 +10,26 @@ on:
         type: choice
         options:
           - reprocesar_y_nuevos
-          - purgar_y_reparar
-          - construir_callejero
           - solo_nuevos
+          - solo_reprocesar_incompletos
+          - solo_mapa
+          - construir_callejero
           - reanalizar_drive
           - forzar_todos_guardados
   schedule:
-    - cron: "0 4 * * *"
+    - cron: "0 4 * * *" # 05:00 AM invierno / 06:00 AM verano (España)
+
+permissions:
+  contents: write
+
+concurrency:
+  group: salzillo-investigador
+  cancel-in-progress: true
 
 jobs:
   investigar_salzillo:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    runs-on: ubuntu-slim
+    timeout-minutes: 14
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
@@ -32,12 +40,11 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Instalar dependencias base + Kraken HTR
+      - name: Instalar dependencias base + Kraken HTR (CPU)
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai
-          pip install kraken huggingface_hub
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai kraken huggingface_hub
 
       - name: Cachear modelos HTR español s. XVII-XIX
         id: cache-htr
@@ -76,7 +83,7 @@ jobs:
                   print("Aviso McCATMuS:", e)
           EOF
 
-      - name: Ejecutar Bot Salzillo v5.0
+      - name: Ejecutar Bot Salzillo v6.4
         env:
           SHEET_ID: ${{ secrets.SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
@@ -92,4 +99,24 @@ jobs:
           SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
           MODO_EJECUCION: ${{ github.event.inputs.modo_ejecucion || 'reprocesar_y_nuevos' }}
+          MAX_SEGUNDOS_TURNO: "600"
+          MAX_DOCS_TURNO: "4"
         run: python salzillo_bot.py
+
+      - name: Guardar mapa histórico HTML como Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapa-salzillo-xviii
+          path: mapa_salzillo_xviii.html
+          if-no-files-found: ignore
+
+      - name: Publicar mapa histórico HTML en el repositorio
+        if: always()
+        run: |
+          if [ -f mapa_salzillo_xviii.html ]; then
+            git config user.name "Salzillo Bot"
+            git config user.email "bot@users.noreply.github.com"
+            git add mapa_salzillo_xviii.html
+            git diff --staged --quiet || (git commit -m "Actualizar mapa histórico Salzillo XVIII" && git push)
+          fi
