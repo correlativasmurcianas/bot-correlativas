@@ -2,7 +2,6 @@ import re
 import time
 import json
 import math
-import html
 import unicodedata
 import numpy as np
 import cv2
@@ -11,7 +10,6 @@ import requests
 _CACHE_ACEQUIAS_CARM = None
 _CACHE_OVERPASS_HITOS = {}
 
-# Respaldo de trazados orientativos de acequias mayores históricas por si el WFS de CARM cae
 ACEQUIAS_RESPALDO_MURCIA = [
     {"nombre": "Acequia Mayor Aljufía", "nombre_clean": "acequia mayor aljufia", "toma": "Contraparada", "cola": "Orihuela", "lat": 37.9895, "lon": -1.1480, "linea": [[37.997, -1.225], [37.992, -1.185], [37.988, -1.150], [37.986, -1.134], [37.992, -1.105], [38.004, -1.065]]},
     {"nombre": "Acequia Mayor Alquibla (Barreras)", "nombre_clean": "acequia mayor alquibla barreras", "toma": "Contraparada", "cola": "Beniel", "lat": 37.9715, "lon": -1.1450, "linea": [[37.991, -1.225], [37.976, -1.180], [37.970, -1.145], [37.974, -1.115], [37.972, -1.075], [37.978, -1.020]]},
@@ -89,7 +87,7 @@ def _normalizar_punto_murcia(p) -> list[float] | None:
 
 
 # ==============================================================================
-# 1. REVELADO PALEOGRÁFICO DUAL + CONSEJO PALEÓGRAFO OPTIMIZADO (SIN SATURACIÓN)
+# 1. REVELADO PALEOGRÁFICO DUAL + CONSEJO PALEÓGRAFOS (ROTACIÓN MULTI-IA)
 # ==============================================================================
 def mejora_tinta_desvaida_adaptativa(img_bytes: bytes) -> bytes:
     """Segundo revelado complementario al CLAHE para tinta tenue o papel manchado del s. XVIII."""
@@ -113,10 +111,11 @@ def mejora_tinta_desvaida_adaptativa(img_bytes: bytes) -> bytes:
 def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inicio: float, sb_ctx: dict) -> tuple[str, list[bytes]]:
     """
     Lee en lotes de 2 sub-folios repartiendo entre proveedores distintos:
-    - Paleógrafo 1 (Visión Proveedor A): Transcripción integral + Kraken HTR.
+    - Paleógrafo 1 (Visión Proveedor A): Transcripción integral + apoyo Kraken HTR.
     - Paleógrafo 2 (Visión Proveedor B distinto): Auditor de linderos, acequias y cifras.
-    Solo invoca un 3er conciliador si ambos discrepan gravemente; reduce 33% el tiempo y cuota.
+    Informa en sb_ctx['ultimo_descifrado_completo'] si se leyeron todos los lotes sin corte por tiempo.
     """
+    sb_ctx["ultimo_descifrado_completo"] = False
     if not imgs_raw:
         return "", []
 
@@ -126,12 +125,10 @@ def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inic
     kraken_fn = sb_ctx["ejecutar_kraken_htr"]
     ia_texto_fn = sb_ctx["llamar_ia_texto_o_vision"]
     glosario = sb_ctx["glosario"]
-    max_seg = sb_ctx.get("max_seg", 650)
+    max_seg = sb_ctx.get("max_seg", 420)
 
     sub_folios, imgs_muestra = [], []
     for idx, img_pag in enumerate(imgs_raw, start=1):
-        if (time.time() - inicio) > (max_seg - 90):
-            break
         for etq_sub, img_orig in dividir_fn(img_pag):
             if blanco_fn(img_orig):
                 print(f"   -> Folio {idx}/{len(imgs_raw)} ({etq_sub}): en blanco, omitido.")
@@ -140,8 +137,8 @@ def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inic
             img_tinta = mejora_tinta_desvaida_adaptativa(img_orig)
             if len(imgs_muestra) < 4:
                 imgs_muestra.extend([img_orig, img_clahe])
-            # Kraken solo si queda holgura de tiempo (> 180s de margen)
-            htr = kraken_fn(img_clahe) if (max_seg - (time.time() - inicio)) > 180 else ""
+            # Kraken solo en los primeros 3 sub-folios y si hay margen de tiempo suficiente
+            htr = kraken_fn(img_clahe) if (len(sub_folios) < 3 and (max_seg - (time.time() - inicio)) > 150) else ""
             sub_folios.append({
                 "etiqueta": f"FOLIO {idx}/{len(imgs_raw)} ({etq_sub})",
                 "img_clahe": img_clahe,
@@ -150,18 +147,20 @@ def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inic
             })
 
     if not sub_folios:
+        sb_ctx["ultimo_descifrado_completo"] = True
         return "", imgs_muestra
 
     transcripciones = []
+    cortado_por_tiempo = False
     for lote_idx, start_i in enumerate(range(0, len(sub_folios), 2)):
-        if (time.time() - inicio) > (max_seg - 55):
-            print("   ⏱️ Límite de tiempo cercano; cerrando folios ya descifrados.")
+        if (time.time() - inicio) > (max_seg - 45):
+            print("   ⏱️ Límite de tiempo cercano; cerrando lectura antes de agotar el turno.")
+            cortado_por_tiempo = True
             break
         lote = sub_folios[start_i:start_i + 2]
         etqs = ", ".join(it["etiqueta"] for it in lote)
         bloques_htr = "\n\n".join(f"[{it['etiqueta']}]\nKraken HTR:\n{it['htr'] or '(sin lectura HTR)'}" for it in lote)
 
-        # AGENTE 1: Transcripción paleográfica integral (alternando proveedor inicial por lote)
         p_a1 = f"""Eres Paleógrafo del s. XVIII experto en protocolos notariales de Murcia.
 Signatura: {doc['signatura']} | Año: {doc['anio']} | Imágenes: {etqs}.
 {glosario}
@@ -171,7 +170,6 @@ Apoyo Kraken HTR:
 Transcribe fielmente cada imagen con cabecera === FOLIO X ===. Extrae otorgantes, escribano, fecha exacta, objeto/obra/bien, calles/pagos/parroquias, linderos e importes. Escribe [ilegible] si algo no se distingue; PROHIBIDO inventar."""
         lect_1 = ia_texto_fn(p_a1, [it["img_clahe"] for it in lote], json_mode=False, preferir_groq=(lote_idx % 2 == 1), turno_offset=lote_idx)
 
-        # AGENTE 2: Auditor de Linderos, Acequias, Calles y Cifras (en proveedor distinto)
         p_a2 = f"""Eres especialista en GEOGRAFÍA HISTÓRICA Y CIFRAS de Murcia del s. XVIII.
 Inspecciona estas imágenes ({etqs}) y extrae ÚNICAMENTE lo que consta literalmente:
 1. Calles, plazuelas, parroquias/colaciones, partidos/pagos de huerta, conventos o ermitas.
@@ -193,6 +191,7 @@ Marca [ilegible] si es dudoso."""
         transcripciones.append(texto_lote)
         print(f"   -> Consejo Paleógrafos [{etqs}] completado ({len(texto_lote)} chars).")
 
+    sb_ctx["ultimo_descifrado_completo"] = (not cortado_por_tiempo) and bool(transcripciones)
     return "\n\n".join(transcripciones), imgs_muestra
 
 
@@ -210,12 +209,12 @@ def cargar_acequias_historicas_carm() -> list[dict]:
         ("https://mapas-gis-inter.carm.es/geoserver/SIT_HID_RED_RIEGO_MURCIA_CARM/ows", {
             "service": "WFS", "version": "2.0.0", "request": "GetFeature",
             "typeNames": "SIT_HID_RED_RIEGO_MURCIA_CARM:acequias",
-            "outputFormat": "application/json", "srsName": "EPSG:4326", "count": "300",
+            "outputFormat": "application/json", "srsName": "EPSG:4326", "count": "500",
         }),
         ("https://mapas-gis-inter.carm.es/geoserver/SIT_HID_RED_RIEGO_MURCIA_CARM/wfs", {
             "service": "WFS", "version": "1.0.0", "request": "GetFeature",
             "typeName": "SIT_HID_RED_RIEGO_MURCIA_CARM:acequias",
-            "outputFormat": "application/json", "srsName": "EPSG:4326", "maxFeatures": "300",
+            "outputFormat": "application/json", "srsName": "EPSG:4326", "maxFeatures": "500",
         }),
     ]
     for url_wfs, params_wfs in endpoints:
@@ -235,7 +234,7 @@ def cargar_acequias_historicas_carm() -> list[dict]:
                         nombre = str(props[k_pref]).strip()
                         break
                 if not nombre:
-                    for kv, vv in props.items():
+                    for _, vv in props.items():
                         if isinstance(vv, str) and len(vv.strip()) >= 3 and not vv.strip().isdigit():
                             nombre = vv.strip()
                             break
@@ -390,11 +389,12 @@ SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQU
         d_c1 = ia_json_fn(p_cart1, [], preferir_groq=True)
         if d_c1 and d_c1.get("consulta_mapa") and d_c1.get("nivel") != "IMP_UBICAR":
             q_m = str(d_c1["consulta_mapa"]).strip()
-            la_i, lo_i = ign_fn(q_m)
-            if not _coord_valida_murcia(la_i, lo_i):
-                la_i, lo_i, _ = buscar_hito_overpass_osm(q_m)
-            if _coord_valida_murcia(la_i, lo_i):
-                anclas.insert(0, {"tipo": "cartografo_1", "nombre": q_m, "lat": float(la_i), "lon": float(lo_i)})
+            if len(q_m) >= 4 and _limpiar(q_m) not in ("murcia", "huerta de murcia", "ciudad de murcia"):
+                la_i, lo_i = ign_fn(q_m)
+                if not _coord_valida_murcia(la_i, lo_i):
+                    la_i, lo_i, _ = buscar_hito_overpass_osm(q_m)
+                if _coord_valida_murcia(la_i, lo_i):
+                    anclas.insert(0, {"tipo": "cartografo_1", "nombre": q_m, "lat": float(la_i), "lon": float(lo_i)})
 
     if not anclas:
         return "", "", "", "SIN_UBICAR", "", ""
@@ -477,7 +477,6 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
             "geo": geo_extra,
         })
 
-    # Mapear obras que coincidan con un lugar del callejero
     cal_idx = {_limpiar(c["toponimo"]): c for c in callejero if _coord_valida_murcia(c.get("lat"), c.get("lon"))}
     puntos_obras = []
     for r in obras_rows or []:
@@ -516,7 +515,7 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         "obras": puntos_obras,
         "callejero": hitos_xviii,
         "acequias": acequias_json,
-    }, ensure_ascii=False)
+    }, ensure_ascii=False).replace("</", "<\\/")
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="es">
@@ -555,6 +554,9 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
 <div id="map"></div>
 <script>
 const DATA = {data_js};
+const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const escUrl = u => (u && /^https?:\\/\\//i.test(String(u).trim())) ? String(u).trim() : '';
+
 const map = L.map('map').setView([37.9852, -1.1315], 15);
 
 const capaPergamino = L.tileLayer('https://{{s}}.basemaps.cartocdn.com/light_all/{{z}}/{{x}}/{{y}}{{r}}.png', {{
@@ -575,7 +577,6 @@ const grpAcequias = L.layerGroup().addTo(map);
 const grpProps = L.layerGroup().addTo(map);
 const grpObras = L.layerGroup().addTo(map);
 
-// Recinto amurallado aproximado de Murcia s. XVIII (referencia visual)
 L.polygon([
   [37.9885,-1.1388],[37.9890,-1.1292],[37.9862,-1.1235],[37.9822,-1.1245],
   [37.9818,-1.1318],[37.9835,-1.1380]
@@ -583,13 +584,13 @@ L.polygon([
 
 DATA.acequias.forEach(a => {{
   if (a.linea && a.linea.length > 1) {{
-    L.polyline(a.linea, {{color:'#1d6fa5', weight:2.5, opacity:0.7}}).bindTooltip('💧 ' + a.nombre).addTo(grpAcequias);
+    L.polyline(a.linea, {{color:'#1d6fa5', weight:2.5, opacity:0.7}}).bindTooltip('💧 ' + esc(a.nombre)).addTo(grpAcequias);
   }}
 }});
 
 DATA.callejero.forEach(c => {{
   L.circleMarker([c.lat, c.lon], {{radius:4, color:'#5c4033', fillColor:'#d4b483', fillOpacity:0.75, weight:1}})
-    .bindPopup(`<b>${{c.nom}}</b><br/><small>Tipo: ${{c.tipo}} | Parroquia/Pago: ${{c.par}}</small><br/>Actual: <i>${{c.actual}}</i>`)
+    .bindPopup(`<b>${{esc(c.nom)}}</b><br/><small>Tipo: ${{esc(c.tipo)}} | Parroquia/Pago: ${{esc(c.par)}}</small><br/>Actual: <i>${{esc(c.actual)}}</i>`)
     .addTo(grpCallejero);
 }});
 
@@ -608,11 +609,12 @@ function render() {{
       const radio = (p.geo && p.geo.radio_m) ? p.geo.radio_m : (p.prec === 'EXACTA' ? 20 : 180);
       L.circle([p.lat, p.lon], {{radius: radio, color: color, fillOpacity: 0.14, weight: 1.5}}).addTo(grpProps);
       if (p.geo && p.geo.type === 'Polygon' && p.geo.coordinates) {{
-        L.polygon(p.geo.coordinates[0], {{color:'#1b7a3d', weight:2, fillOpacity:0.25}}).addTo(grpProps);
+        L.geoJSON(p.geo, {{style: {{color:'#1b7a3d', weight:2, fillOpacity:0.25}}}}).addTo(grpProps);
       }}
-      const btn = p.drive ? `<br/><a class="btn-drive" href="${{p.drive}}" target="_blank">📄 Ver PDF original</a>` : '';
+      const u = escUrl(p.drive);
+      const btn = u ? `<br/><a class="btn-drive" href="${{esc(u)}}" target="_blank" rel="noopener">📄 Ver PDF original</a>` : '';
       L.circleMarker([p.lat, p.lon], {{radius:7, color:'#2c1e16', fillColor:color, fillOpacity:0.95, weight:1.5}})
-        .bindPopup(`<b>[${{p.anio}}] ${{p.tipo}}</b> (${{p.sig}})<br/><b>Ubicación XVIII:</b> ${{p.ubicacion}}<br/><b>Parroquia/Pago:</b> ${{p.parroquia}}<br/><b>Callejero:</b> ${{p.match}} <small>(${{p.prec}})</small><br/><b>Partes:</b> ${{p.partes}}<br/><b>Extensión/Importe:</b> ${{p.ext}} | ${{p.importe}}<br/><small>${{p.obs}}</small>${{btn}}`)
+        .bindPopup(`<b>[${{esc(p.anio)}}] ${{esc(p.tipo)}}</b> (${{esc(p.sig)}})<br/><b>Ubicación XVIII:</b> ${{esc(p.ubicacion)}}<br/><b>Parroquia/Pago:</b> ${{esc(p.parroquia)}}<br/><b>Callejero:</b> ${{esc(p.match)}} <small>(${{esc(p.prec)}})</small><br/><b>Partes:</b> ${{esc(p.partes)}}<br/><b>Extensión/Importe:</b> ${{esc(p.ext)}} | ${{esc(p.importe)}}<br/><small>${{esc(p.obs)}}</small>${{btn}}`)
         .addTo(grpProps);
     }});
   }}
@@ -622,9 +624,10 @@ function render() {{
       const txt = `${{o.anio}} ${{o.sig}} ${{o.autor}} ${{o.obra}} ${{o.comitente}} ${{o.lugar}}`.toLowerCase();
       if (q && !txt.includes(q)) return;
       shown++;
-      const btn = o.drive ? `<br/><a class="btn-drive" href="${{o.drive}}" target="_blank">📄 Ver PDF original</a>` : '';
+      const u = escUrl(o.drive);
+      const btn = u ? `<br/><a class="btn-drive" href="${{esc(u)}}" target="_blank" rel="noopener">📄 Ver PDF original</a>` : '';
       L.circleMarker([o.lat, o.lon], {{radius:7, color:'#2c1e16', fillColor:'#6b3fa0', fillOpacity:0.95, weight:1.5}})
-        .bindPopup(`<b>[${{o.anio}}] 🎨 ${{o.obra}}</b><br/><b>Autor:</b> ${{o.autor}}<br/><b>Comitente:</b> ${{o.comitente}}<br/><b>Lugar:</b> ${{o.lugar}}<br/><b>Importe:</b> ${{o.importe}}<br/><small>Signatura: ${{o.sig}}</small>${{btn}}`)
+        .bindPopup(`<b>[${{esc(o.anio)}}] 🎨 ${{esc(o.obra)}}</b><br/><b>Autor:</b> ${{esc(o.autor)}}<br/><b>Comitente:</b> ${{esc(o.comitente)}}<br/><b>Lugar:</b> ${{esc(o.lugar)}}<br/><b>Importe:</b> ${{esc(o.importe)}}<br/><small>Signatura: ${{esc(o.sig)}}</small>${{btn}}`)
         .addTo(grpObras);
     }});
   }}
