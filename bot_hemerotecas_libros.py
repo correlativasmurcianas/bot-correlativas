@@ -834,6 +834,11 @@ def _es_relevante(datos_ia: dict) -> bool:
 
 def main():
     inicio = time.time()
+    print("==========================================================")
+    print("  BOT HEMEROTECAS NACIONALES, LIBROS Y REVISTAS (IA + DIGITUM)")
+    print(f"  Objetivo forzado: {COFRADIA_OBJETIVO or 'Modo Carrusel Auto'}")
+    print("==========================================================")
+
     existentes, fechas_cofradia, fechas_fuente = leer_estado_hemeroteca()
     memoria_vistos = leer_memoria_bots()
     cursores_cache = leer_todos_cursores()
@@ -846,6 +851,7 @@ def main():
     if modo_demanda:
         cola = construir_tareas_cofradia_objetivo(cola, COFRADIA_OBJETIVO)
     if not cola:
+        print("⚠️ No hay términos activos en la cola de 'Control_Bot'.")
         return
 
     s = _sesion()
@@ -879,24 +885,36 @@ def main():
             cursor_info = obtener_cursor_cache(cursores_cache, cursor_key, cursor_base["anio"])
             anio_cursor, pagina, ultima_fecha_procesada = cursor_info["anio"], cursor_info["pagina"], cursor_info["ultima_fecha"]
 
+            print(f"\n🔍 [BÚSQUEDA] Término: '{termino}' | Pág: {pagina} | Año base: {anio_cursor}")
+
             cands_ia = buscar_en_archive_org(s, termino, pagina, anio_desde=anio_cursor) if guardados_por_origen["IA"] < MAX_DESCARGAS_FUENTE else []
             cands_um = buscar_en_um_academico(s, termino, pagina) if guardados_por_origen["UM"] < MAX_DESCARGAS_FUENTE else []
+
+            print(f"   -> Encontrados: {len(cands_ia)} en Internet Archive, {len(cands_um)} en DIGITUM/UM")
 
             def _filtrar(lista):
                 val = []
                 nonlocal saltados_memoria
                 for doc in lista:
-                    clave_doc, fecha_pista = doc.get("clave_doc", ""), _normalizar_fecha_str(doc.get("fecha_pista", ""))
+                    clave_doc = doc.get("clave_doc", "")
+                    fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
+                    pista_corta = doc.get("pista", "")[:80]
                     anio_doc = _anio_de_fecha(fecha_pista)
                     if clave_doc and clave_doc in memoria_vistos:
-                        saltados_memoria += 1; continue
+                        saltados_memoria += 1
+                        print(f"   [SALTADO MEMORIA] {pista_corta}")
+                        continue
                     if modo_demanda and fecha_pista and (fecha_pista, cof_key) in fechas_cofradia:
                         saltados_memoria += 1
                         if clave_doc: memoria_vistos.add(clave_doc)
+                        print(f"   [SALTADO YA EXISTE] {pista_corta}")
                         continue
                     if not modo_demanda and fecha_pista and (fecha_pista, _limpiar_str(doc["fuente"])) in fechas_fuente:
-                        saltados_memoria += 1; continue
+                        saltados_memoria += 1
+                        print(f"   [SALTADO YA EXISTE] {pista_corta}")
+                        continue
                     if anio_doc and anio_doc < anio_cursor:
+                        print(f"   [SALTADO AÑO ANTERIOR {anio_doc}<{anio_cursor}] {pista_corta}")
                         continue
                     val.append(doc)
                 return val
@@ -913,23 +931,34 @@ def main():
                 orig = doc["origen"]
                 if guardados_por_origen.get(orig, 0) >= MAX_DESCARGAS_FUENTE:
                     continue
-                clave_doc, fecha_pista, pista = doc.get("clave_doc", ""), _normalizar_fecha_str(doc.get("fecha_pista", "")), doc.get("pista", "")
+                clave_doc = doc.get("clave_doc", "")
+                fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
+                pista = doc.get("pista", "")
+
+                print(f"\n   📄 Procesando: {pista[:100]}")
+
                 if es_falso_positivo_obvio(pista):
+                    print("      ✗ Descartado por filtro de pista (otro municipio / admin / no cofrade).")
                     if clave_doc: memoria_vistos.add(clave_doc); _cola_memoria(clave_doc, fecha_pista, "DESCARTADO_PISTA")
                     continue
 
                 contenido, ext, mime = descargar_archive_org(s, doc, termino) if orig == "IA" else descargar_um_academico(s, doc, termino)
                 if mime in ("DESCARTADO_OCR", "SIN_COINCIDENCIA_TEXTO", "SIN_TEXTO_OCR", "DESCARTADO_MUNICIPIO"):
+                    print(f"      ✗ Descartado tras leer texto ({mime}).")
                     if clave_doc: memoria_vistos.add(clave_doc); _cola_memoria(clave_doc, fecha_pista, mime)
                     continue
                 if not contenido:
+                    print("      ✗ No se pudo descargar el archivo o superó el tamaño máximo.")
                     continue
 
                 datos_ia = analizar_con_comite_ia(contenido, mime, termino, pista, inicio=inicio)
                 consultas_ia += 1
                 if not datos_ia:
+                    print("      ⚠️ La IA no devolvió JSON válido.")
                     continue
                 if not _es_relevante(datos_ia):
+                    motivo = datos_ia.get("motivo_descarte", "No relevante para Murcia capital")
+                    print(f"      ✗ Descartado por IA: {motivo}")
                     if clave_doc: memoria_vistos.add(clave_doc); _cola_memoria(clave_doc, fecha_pista, "DESCARTADO_IA")
                     continue
 
@@ -963,7 +992,7 @@ def main():
 
                 guardados_total += 1
                 guardados_por_origen[orig] = guardados_por_origen.get(orig, 0) + 1
-                print(f"   -> [GUARDADO {guardados_total}/{MAX_DESCARGAS_TOTAL}] {nombre_def}")
+                print(f"   ✓ [GUARDADO {guardados_total}/{MAX_DESCARGAS_TOTAL}] {nombre_def}")
 
             _cola_cursor_y_control(cursor_key, cursor_info, anio_cursor, pagina + 1, ultima_fecha_procesada, "ACTIVO", fila)
     finally:
