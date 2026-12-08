@@ -340,8 +340,11 @@ def extraer_metricas_cuenta_28d():
     return resumen
 
 
-def construir_cruce_sheets_y_dms() -> tuple[dict, dict]:
-    """Cruza Programadas_IG + Cola_Reels + Historial_DM_Archivo para saber subformato real, cofradía, colaboradores y DMs por post."""
+def _norm_cap_cruce(txt: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\sáéíóúüñ]", "", (txt or "").lower())).strip()[:50]
+
+
+def construir_cruce_sheets_y_dms() -> tuple[dict, dict, dict]:
     mapa_modos_vid = {}
     try:
         for rc in sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!A2:N").execute().get("values", []):
@@ -359,11 +362,11 @@ def construir_cruce_sheets_y_dms() -> tuple[dict, dict]:
     except Exception:
         pass
 
-    meta_por_post = {}
+    meta_por_post, meta_por_cap = {}, {}
     try:
         for rp in sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Programadas_IG'!A2:K").execute().get("values", []):
-            pid = re.sub(r"^ID:\s*", "", str(rp[9] if len(rp) > 9 else ""), flags=re.I).strip()
-            if not pid or not pid.isdigit():
+            est = str(rp[8] if len(rp) > 8 else "").upper()
+            if est not in ("PUBLICADO", "PUBLICADO_DIRECTO", "PROGRAMADO"):
                 continue
             cof = re.sub(r"^(🎬 REEL|🧪 REEL TRIAL|🎭 MIXTO|📱 STORY)\s*:\s*", "", str(rp[1] if len(rp) > 1 else ""), flags=re.I).strip()
             raw_g = str(rp[6] if len(rp) > 6 else "")
@@ -374,11 +377,17 @@ def construir_cruce_sheets_y_dms() -> tuple[dict, dict]:
             elif '"VIDEO"' in raw_g:
                 subfmt = "MIXTO"
             coll = str(rp[10] if len(rp) > 10 else "").strip()
-            meta_por_post[pid] = {"cofradia": cof, "subformato": subfmt, "tiene_collab": bool(coll), "colaboradores": coll}
+            info_obj = {"cofradia": cof, "subformato": subfmt, "tiene_collab": bool(coll), "colaboradores": coll}
+
+            pid = re.sub(r"^ID:\s*", "", str(rp[9] if len(rp) > 9 else ""), flags=re.I).strip()
+            if pid and pid.isdigit():
+                meta_por_post[pid] = info_obj
+            cap_k = _norm_cap_cruce(str(rp[7] if len(rp) > 7 else ""))
+            if len(cap_k) >= 18:
+                meta_por_cap[cap_k] = info_obj
     except Exception:
         pass
-    return meta_por_post, dms_por_post
-
+    return meta_por_post, meta_por_cap, dms_por_post
 
 def registrar_y_leer_tendencia_7d(hoy_solo_fecha: str, seguidores: int, cuenta_28d: dict, prom_tasa_guard: float, prom_tasa_vir: float) -> str:
     """Guarda snapshot diario en Historial_Auditoria_IG y calcula la tendencia real frente a hace 7 días."""
@@ -529,7 +538,7 @@ def main():
     cuenta_28d = extraer_metricas_cuenta_28d()
     stories_vivas = extraer_y_guardar_stories_vivas()
     trial_lab = actualizar_y_analizar_trial_reels_lab()
-    meta_por_post, dms_por_post = construir_cruce_sheets_y_dms()
+    meta_por_post, meta_por_cap, dms_por_post = construir_cruce_sheets_y_dms()
 
     media_resp = meta_get(f"{META_IG_ID}/media", {"fields": "id,caption,media_type,media_product_type,timestamp,like_count,comments_count,permalink", "limit": 50})
     if "error" in media_resp:
@@ -551,7 +560,7 @@ def main():
         saved, shares, reposts = ins.get("saved", 0) or 0, ins.get("shares", 0) or 0, ins.get("reposts", 0) or 0
         total_int = ins.get("total_interactions", likes + comments + saved + shares + reposts) or 0
         seo_diag = _auditar_seo_caption((p.get("caption") or "").strip())
-        info_sh = meta_por_post.get(p["id"], {})
+        info_sh = meta_por_post.get(p["id"]) or meta_por_cap.get(_norm_cap_cruce(p.get("caption", ""))) or {}
         posts_procesados.append({
             "id": p["id"], "fecha_es": dt_es.strftime("%d/%m/%Y"), "dia": DIAS_ES[dt_es.weekday()],
             "hora_es": dt_es.strftime("%H:%M"), "hora_int": dt_es.hour, "edad_horas": round(edad_horas, 1),
@@ -617,7 +626,30 @@ def main():
 
     ordenados_valor = sorted(posts_maduros, key=lambda p: (p["saved"] * 12 + (p["shares"] + p["reposts"]) * 22 + p["reach"] * 0.25 + p["comments"] * 8 + p["dms_archivo"] * 25), reverse=True)
     top_5, bottom_5 = ordenados_valor[:5], (ordenados_valor[-5:] if len(ordenados_valor) >= 10 else ordenados_valor[-3:])
-
+comp_subfmt = {}
+    for p in posts_maduros:
+        sf = p["subformato"]
+        comp_subfmt.setdefault(sf, {"n": 0, "views": 0, "saved": 0, "shares": 0, "dms": 0, "watch_s": [], "skip": []})
+        c = comp_subfmt[sf]
+        c["n"] += 1; c["views"] += p["views"]; c["saved"] += p["saved"]; c["shares"] += p["shares"]; c["dms"] += p["dms_archivo"]
+        if str(p["avg_watch_ms"]).isdigit(): c["watch_s"].append(int(p["avg_watch_ms"]) / 1000.0)
+        try:
+            if p["skip_rate"] != "": c["skip"].append(float(p["skip_rate"]))
+        except Exception:
+            pass
+    comparativa_tipos_reel = {
+        sf: {
+            "posts": c["n"],
+            "media_views": round(c["views"] / c["n"]),
+            "media_guardados": round(c["saved"] / c["n"], 1),
+            "media_compartidos": round(c["shares"] / c["n"], 1),
+            "dms_archivo": c["dms"],
+            "retencion_media_seg": round(sum(c["watch_s"]) / len(c["watch_s"]), 1) if c["watch_s"] else "-",
+            "skip_rate_3s_pct": round(sum(c["skip"]) / len(c["skip"]), 1) if c["skip"] else "-",
+        }
+        for sf, c in comp_subfmt.items()
+    }
+    
     resumen_datos = {
         "cuenta": f"@{username}", "seguidores": seguidores, "biografia": bio, "tendencia_7d": tendencia_7d,
         "ultimos_28_dias": cuenta_28d, "efecto_colaboradores": efecto_collab, "top_dms_archivo": top_dms,
@@ -626,6 +658,7 @@ def main():
         "ranking_dias_bayesiano_es": ranking_dias, "ranking_horas_diurnas_es": ranking_horas,
         "ranking_subformatos_reales": ranking_subformatos, "ranking_cofradias": ranking_cofradias,
         "top_5_posts": top_5, "bottom_posts": bottom_5,
+        "comparativa_exacta_tipos_reel": comparativa_tipos_reel
     }
     resumen_json = json.dumps(resumen_datos, ensure_ascii=False)
 
