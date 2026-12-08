@@ -2,6 +2,7 @@ import re
 import time
 import json
 import math
+import difflib
 import unicodedata
 import numpy as np
 import cv2
@@ -45,12 +46,11 @@ def normalizar_toponimo_xviii(txt: str) -> str:
     t = _limpiar(txt)
     t = re.sub(r"\[?\bilegible\b\]?", " ", t)
     reemplazos = (
-        (r"\bpago de la audiencia\b", "pago de la urdienca"),
         (r"\balboleja\b|\balvoleja\b|\bharboleja\b", "arboleja"),
         (r"\bvadienca\b|\burdienca\b|\burdiença\b|\balturdianca\b|\bhurrenca\b|\bvidienca\b|\bouxenca\b|\bhuendierca\b|\bvdienda\b", "urdienca"),
         (r"\bcathalica\b|\bcathalina\b|\bcachalina\b|\bsanta catharina\b", "santa catalina"),
         (r"\bsanta\s+santa\b", "santa"),
-        (r"\bsan(?:ta)?\s+olall?a\b|\bsan(?:ta)?\s+eularea\b|\bsanta\s+ulera\b", "santa eulalia"),
+        (r"\bsan(?:ta)?\s+olall?a\b|\bsan(?:ta)?\s+eularea\b", "santa eulalia"),
         (r"\bs\.?\s*miguel\b|\bsn\.?\s*miguel\b", "san miguel"),
         (r"\bs\.?\s*bartolome\b|\bsn\.?\s*bartolome\b|\bbartholome\b", "san bartolome"),
         (r"\bs\.?\s*anton\b|\bsn\.?\s*antonio\b", "san anton"),
@@ -58,7 +58,6 @@ def normalizar_toponimo_xviii(txt: str) -> str:
         (r"\bs\.?\s*nicolas\b|\bsn\.?\s*nicolas\b", "san nicolas"),
         (r"\bs\.?\s*antolin\b|\bsn\.?\s*antolin\b", "san antolin"),
         (r"\bs\.?\s*lorenzo\b|\bsn\.?\s*lorenzo\b|\bllorente\b", "san lorenzo"),
-        (r"\bcapuchinas\b", "capuchinas"),
     )
     for pat, rep in reemplazos:
         t = re.sub(pat, rep, t)
@@ -363,7 +362,7 @@ out center 5;"""
 
 
 def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | None, int]:
-    """Empareja topónimos dividiendo por '/' y exigiendo coincidencia completa de cada candidato."""
+    """Empareja topónimos exactos y aplica deducción fonética/HTR automática si no hay coincidencia literal."""
     t_norm = normalizar_toponimo_xviii(texto)
     if not t_norm or t_norm in ("murcia", "ciudad de murcia"):
         return None, 0
@@ -375,6 +374,7 @@ def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | N
         "descalzas", "ilegible", "hermandad", "cofradia", "fabriquero", "eremitorio",
         "religiosas", "religiosos", "entorno", "centro", "historico", "intramuros",
     }
+    es_huerta_txt = bool(re.search(r"\b(huerta|pago|partido|heredamiento|tahulla|fanega|moreral|acequia|azarbe)\b", t_norm))
 
     mejor_item, mejor_score = None, 0
     for item in callejero:
@@ -395,6 +395,8 @@ def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | N
         for sub in re.split(r"[/|]", str(item.get("parroquia") or "")):
             cands_peso.append((sub, 4))
 
+        bonus_rural = 10 if (es_huerta_txt and item.get("tipo") == "PARTIDO_HUERTA") else 0
+
         for cand, base_peso in cands_peso:
             cand_norm = normalizar_toponimo_xviii(cand)
             if not cand_norm or cand_norm in BASURA_CALLEJERO:
@@ -406,10 +408,36 @@ def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | N
             if not nucleos:
                 continue
             if all(re.search(rf"\b{re.escape(n)}\b", t_norm) for n in nucleos):
-                peso = base_peso * len(nucleos) + (8 if cand_frases else 0)
+                peso = base_peso * len(nucleos) + (8 if cand_frases else 0) + bonus_rural
                 if peso > mejor_score:
                     mejor_score, mejor_item = peso, item
-    return mejor_item, mejor_score
+
+    if mejor_item:
+        return mejor_item, mejor_score
+
+    # Deducción automática para erratas paleográficas/HTR tras "pago de...", "partido de...", "plazuela de...", "calle de..."
+    ignorar_fuzzy = genericas | {"santa", "santo", "llaman", "dicha", "nuestra", "nuevo", "nueva", "viejo", "vieja"}
+    m_loc = re.findall(
+        r"\b(?:pago|partido|heredamiento|plazuela|plaza|calle|barrio|villa)\s+(?:que\s+llaman\s+)?(?:de\s+(?:la|el|los|las)?\s*)?([a-z]{5,})\b",
+        t_norm,
+    )
+    mejor_ratio = 0.0
+    for token_txt in m_loc:
+        if token_txt in ignorar_fuzzy:
+            continue
+        for item in callejero:
+            if not _coord_valida_murcia(item.get("lat"), item.get("lon")):
+                continue
+            if _limpiar(item["toponimo"]) in BASURA_CALLEJERO:
+                continue
+            for sub in re.split(r"[/|]", str(item.get("toponimo") or "")):
+                pals = [w for w in re.findall(r"[a-z]{5,}", normalizar_toponimo_xviii(sub)) if w not in ignorar_fuzzy]
+                for p_ref in pals:
+                    ratio = difflib.SequenceMatcher(None, token_txt, p_ref).ratio()
+                    umbral = 0.72 if len(token_txt) >= 6 else 0.78
+                    if ratio >= umbral and ratio > mejor_ratio:
+                        mejor_ratio, mejor_item = ratio, item
+    return (mejor_item, int(mejor_ratio * 20)) if mejor_item else (None, 0)
 
 
 # ==============================================================================
@@ -470,17 +498,23 @@ Descripción de protocolo notarial:
 - Parroquia / Partido: {par}
 - Linderos: {lind_txt} | {json.dumps(lind_raw, ensure_ascii=False)}
 
-Sin inventar direcciones falsas, dime el nombre ACTUAL más preciso en Murcia (calle, plaza, iglesia, convento, pedanía o acequia; nunca respondas solo 'Murcia').
+REGLAS:
+1. Si el nombre del pago o calle parece una errata paleográfica/HTR (ej. Portillas->Cobatillas, Vadienca->La Urdienca, Alboleja->La Arboleja, Tinader->Vinader), dedúcelo usando los linderos y acequias.
+2. Sin inventar direcciones falsas, dime el nombre ACTUAL más preciso en Murcia (calle, plaza, iglesia, convento, pedanía o acequia; nunca respondas solo 'Murcia').
 SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQUIA_PARTIDO|IMP_UBICAR", "explicacion": "..."}}"""
         d_c1 = ia_json_fn(p_cart1, [], preferir_groq=True)
         if d_c1 and d_c1.get("consulta_mapa") and d_c1.get("nivel") != "IMP_UBICAR":
             q_m = str(d_c1["consulta_mapa"]).strip()
             if len(q_m) >= 5 and _limpiar(q_m) not in ("murcia", "huerta de murcia", "ciudad de murcia", "centro de murcia"):
-                la_i, lo_i = ign_fn(q_m)
-                if not _coord_valida_murcia(la_i, lo_i):
-                    la_i, lo_i, _ = buscar_hito_overpass_osm(q_m)
-                if _coord_valida_murcia(la_i, lo_i):
-                    anclas.insert(0, {"tipo": "cartografo_1", "nombre": q_m, "lat": float(la_i), "lon": float(lo_i)})
+                m_c1, _ = emparejar_texto_offline(q_m, callejero)
+                if m_c1:
+                    anclas.insert(0, {"tipo": "cartografo_1", "nombre": m_c1["toponimo"], "lat": float(parse_coord(m_c1["lat"])), "lon": float(parse_coord(m_c1["lon"]))})
+                else:
+                    la_i, lo_i = ign_fn(q_m)
+                    if not _coord_valida_murcia(la_i, lo_i):
+                        la_i, lo_i, _ = buscar_hito_overpass_osm(q_m)
+                    if _coord_valida_murcia(la_i, lo_i):
+                        anclas.insert(0, {"tipo": "cartografo_1", "nombre": q_m, "lat": float(la_i), "lon": float(lo_i)})
 
     if not anclas:
         if "murcia" in _limpiar(f"{ub} {par}"):
@@ -619,8 +653,16 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         comitente = str(r[5] or "").strip()
         lugar = str(r[6] or "Murcia").strip()
 
-        # Solo buscar en comitente + lugar (nunca en título de obra para evitar 'Torres de Jerusalén' -> Cabezo de Torres)
         m_ob, _ = emparejar_texto_offline(f"{comitente} {lugar}", callejero)
+        if not m_ob:
+            m_templo = re.search(
+                r"\b((?:iglesia|parroquia|convento|ermita|capilla|hospital|monasterio)\s+(?:parroquial\s+)?(?:de\s+(?:la|el|las|los)?\s*)?(?:san|santa|santo)?\s*[a-záéíóúñ]+(?:\s+[a-záéíóúñ]+)?)",
+                obra_nom,
+                re.I,
+            )
+            if m_templo:
+                m_ob, _ = emparejar_texto_offline(m_templo.group(1), callejero)
+
         if m_ob:
             lat_o = parse_coord(m_ob["lat"]) or 37.9848
             lon_o = parse_coord(m_ob["lon"]) or -1.1305
