@@ -31,6 +31,11 @@ PUERTAS_MURALLA_XVIII = [
     {"nom": "Puerta del Toro", "lat": 37.9882, "lon": -1.1316},
 ]
 
+BASURA_CALLEJERO = {
+    "murcia", "ciudad de murcia", "esta vadienca",
+    "poblacion de esta santa cathalina", "pago de la alboleja",
+}
+
 
 def _limpiar(txt: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn").lower().strip()
@@ -38,11 +43,14 @@ def _limpiar(txt: str) -> str:
 
 def normalizar_toponimo_xviii(txt: str) -> str:
     t = _limpiar(txt)
+    t = re.sub(r"\[?\bilegible\b\]?", " ", t)
     reemplazos = (
+        (r"\bpago de la audiencia\b", "pago de la urdienca"),
         (r"\balboleja\b|\balvoleja\b|\bharboleja\b", "arboleja"),
-        (r"\bvadienca\b|\burdienca\b|\burdiença\b", "urdienca"),
-        (r"\bcathalica\b|\bcathalina\b|\bsanta catharina\b", "catalina"),
-        (r"\bolalla\b|\beularea\b", "eulalia"),
+        (r"\bvadienca\b|\burdienca\b|\burdiença\b|\balturdianca\b|\bhurrenca\b|\bvidienca\b|\bouxenca\b|\bhuendierca\b|\bvdienda\b", "urdienca"),
+        (r"\bcathalica\b|\bcathalina\b|\bcachalina\b|\bsanta catharina\b", "santa catalina"),
+        (r"\bsanta\s+santa\b", "santa"),
+        (r"\bsan(?:ta)?\s+olall?a\b|\bsan(?:ta)?\s+eularea\b|\bsanta\s+ulera\b", "santa eulalia"),
         (r"\bs\.?\s*miguel\b|\bsn\.?\s*miguel\b", "san miguel"),
         (r"\bs\.?\s*bartolome\b|\bsn\.?\s*bartolome\b|\bbartholome\b", "san bartolome"),
         (r"\bs\.?\s*anton\b|\bsn\.?\s*antonio\b", "san anton"),
@@ -54,7 +62,7 @@ def normalizar_toponimo_xviii(txt: str) -> str:
     )
     for pat, rep in reemplazos:
         t = re.sub(pat, rep, t)
-    return t
+    return re.sub(r"\s+", " ", t).strip()
 
 
 def parse_coord(v) -> float | None:
@@ -355,31 +363,52 @@ out center 5;"""
 
 
 def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | None, int]:
-    """Busca el mejor topónimo del callejero base/histórico normalizando grafías del s. XVIII."""
+    """Empareja topónimos dividiendo por '/' y exigiendo coincidencia completa de cada candidato."""
     t_norm = normalizar_toponimo_xviii(texto)
-    if not t_norm or t_norm in ("murcia", "ciudad de murcia", "[ilegible]", "ilegible"):
+    if not t_norm or t_norm in ("murcia", "ciudad de murcia"):
         return None, 0
-    genericas = {"calle", "plaza", "plazuela", "partido", "pago", "barrio", "villa", "colacion", "parroquia", "acequia", "huerta", "murcia", "mayor", "camino", "real", "santa", "santo", "alias", "iglesia", "convento", "ciudad", "poblacion", "esta", "dicha", "senora", "senor"}
+    genericas = {
+        "calle", "plaza", "plazuela", "partido", "pago", "barrio", "villa", "colacion",
+        "parroquia", "acequia", "huerta", "murcia", "mayor", "camino", "real",
+        "alias", "iglesia", "convento", "ermita", "hospital", "monasterio", "casa",
+        "casas", "ciudad", "poblacion", "esta", "dicha", "senora", "senor",
+        "descalzas", "ilegible", "hermandad", "cofradia", "fabriquero", "eremitorio",
+        "religiosas", "religiosos", "entorno", "centro", "historico", "intramuros",
+    }
+
     mejor_item, mejor_score = None, 0
     for item in callejero:
         if not _coord_valida_murcia(item.get("lat"), item.get("lon")):
             continue
-        if _limpiar(item["toponimo"]) in ("murcia", "ciudad de murcia"):
+        if _limpiar(item["toponimo"]) in BASURA_CALLEJERO:
             continue
-        cands = [item["toponimo"], item.get("actual", ""), item.get("parroquia", "")]
+
+        cands_peso = []
+        for sub in re.split(r"[/|]", str(item.get("toponimo") or "")):
+            cands_peso.append((sub, 20))
         if "alias:" in _limpiar(item.get("notas", "")):
-            cands.extend(re.split(r"[,;]", item["notas"].split(":")[-1]))
-        for idx_c, cand in enumerate(cands):
-            tokens = [w for w in re.findall(r"[a-z]{4,}", normalizar_toponimo_xviii(cand)) if w not in genericas]
-            if not tokens:
+            for sub in re.split(r"[,;/]", item["notas"].split(":", 1)[-1]):
+                cands_peso.append((sub, 16))
+        actual_sin_par = re.sub(r"\([^)]*\)", " ", str(item.get("actual") or ""))
+        for sub in re.split(r"[/|]", actual_sin_par):
+            cands_peso.append((sub, 10))
+        for sub in re.split(r"[/|]", str(item.get("parroquia") or "")):
+            cands_peso.append((sub, 4))
+
+        for cand, base_peso in cands_peso:
+            cand_norm = normalizar_toponimo_xviii(cand)
+            if not cand_norm or cand_norm in BASURA_CALLEJERO:
                 continue
-            hits = sum(1 for w in tokens if re.search(rf"\b{re.escape(w)}\b", t_norm))
-            if hits == 0:
+            cand_frases = re.findall(r"\b(?:san|santa|santo)\s+[a-z]{4,}\b", cand_norm)
+            cand_sin_santos = re.sub(r"\b(?:san|santa|santo)\s+[a-z]{4,}\b", " ", cand_norm)
+            palabras = [w for w in re.findall(r"[a-z]{4,}", cand_sin_santos) if w not in genericas]
+            nucleos = cand_frases + palabras
+            if not nucleos:
                 continue
-            # Priorizar coincidencia en calle/pago (idx_c < 2) frente a parroquia genérica (idx_c == 2)
-            peso = hits * (10 if idx_c < 2 else 3) + (5 if hits == len(tokens) else 0)
-            if (hits == len(tokens) or hits >= 1) and peso > mejor_score:
-                mejor_score, mejor_item = peso, item
+            if all(re.search(rf"\b{re.escape(n)}\b", t_norm) for n in nucleos):
+                peso = base_peso * len(nucleos) + (8 if cand_frases else 0)
+                if peso > mejor_score:
+                    mejor_score, mejor_item = peso, item
     return mejor_item, mejor_score
 
 
@@ -401,14 +430,14 @@ def geolocalizar_propiedad_con_agentes(prop: dict, callejero: list[dict], sb_ctx
         str(lind_raw.get("acequia_riego") or ""), str(lind_raw.get("hito_cercano") or ""),
     ]).strip()
 
-    if not texto_ubicacion or len(_limpiar(texto_ubicacion)) < 4:
+    if not texto_ubicacion or len(normalizar_toponimo_xviii(texto_ubicacion)) < 4:
         return "", "", "", "SIN_UBICAR", "", ""
 
     emparejar_base_fn = sb_ctx["emparejar_con_callejero"]
     ia_json_fn = sb_ctx["llamar_ia_json"]
     ign_fn = sb_ctx["geocodificar_ign"]
 
-    match_cal, lat_base, lon_base, prec_base, geojson_base = emparejar_base_fn(f"{ub} {lind_txt}", par, callejero)
+    match_cal, lat_base, lon_base, prec_base, geojson_base = emparejar_base_fn(ub, par, callejero)
     if prec_base == "EXACTA" and geojson_base:
         return match_cal, lat_base, lon_base, "EXACTA", geojson_base, "Parcela catastral por portal"
 
@@ -419,11 +448,11 @@ def geolocalizar_propiedad_con_agentes(prop: dict, callejero: list[dict], sb_ctx
     for ac in buscar_acequias_en_texto(texto_ubicacion):
         anclas.append({"tipo": "acequia", "nombre": ac["nombre"], "lat": ac["lat"], "lon": ac["lon"], "linea": ac["linea"]})
 
-    solo_linderos = normalizar_toponimo_xviii(" ".join([
+    solo_linderos = " ".join([
         lind_txt, str(lind_raw.get("levante") or ""), str(lind_raw.get("poniente") or ""),
         str(lind_raw.get("mediodia") or ""), str(lind_raw.get("norte") or ""), str(lind_raw.get("hito_cercano") or ""),
-    ]))
-    if solo_linderos:
+    ])
+    if solo_linderos.strip():
         m_lind, _ = emparejar_texto_offline(solo_linderos, callejero)
         if m_lind and not any(a["nombre"] == m_lind["toponimo"] for a in anclas):
             anclas.append({"tipo": "lindero_callejero", "nombre": m_lind["toponimo"], "lat": float(parse_coord(m_lind["lat"])), "lon": float(parse_coord(m_lind["lon"]))})
@@ -454,13 +483,12 @@ SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQU
                     anclas.insert(0, {"tipo": "cartografo_1", "nombre": q_m, "lat": float(la_i), "lon": float(lo_i)})
 
     if not anclas:
-        # Si dice "Murcia" sin calle ni parroquia, marcar centro histórico en vez de perder el punto
-        if "murcia" in _limpiar(texto_ubicacion):
+        if "murcia" in _limpiar(f"{ub} {par}"):
             return "Ciudad de Murcia (sin calle especificada)", "37.9848", "-1.1305", "APROXIMADA_ZONA", json.dumps({"tipo": "zona_aprox", "radio_m": 420, "nota": "Ciudad de Murcia s. XVIII (sin calle literal)"}), "Ciudad de Murcia (sin calle literal)"
         return "", "", "", "SIN_UBICAR", "", ""
 
     base_a = anclas[0]
-    es_huerta = any(k in normalizar_toponimo_xviii(texto_ubicacion) for k in ("huerta", "partido", "pago", "moreral", "tahulla", "acequia", "azarbe", "arboleja", "urdienca", "cobatillas", "raiguero", "belchi", "churra", "alcantarilla"))
+    es_huerta = any(k in normalizar_toponimo_xviii(texto_ubicacion) for k in ("huerta", "partido", "pago", "moreral", "tahulla", "acequia", "azarbe", "arboleja", "urdienca", "cobatillas", "raiguero", "belchi", "churra", "alcantarilla", "santomera"))
     max_dist_km = 2.4 if es_huerta else 1.1
 
     anclas_coherentes = [base_a]
@@ -504,7 +532,7 @@ SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQU
 # 4. GENERADOR DE VISOR INTERACTIVO DEL CALLEJERO HISTÓRICO DE MURCIA (S. XVIII)
 # ==============================================================================
 def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: list[dict], acequias: list[dict], output_path: str) -> bytes:
-    """Genera el mapa HTML interactivo con reparación automática de coordenadas para propiedades y obras."""
+    """Genera el mapa HTML interactivo con el callejero histórico del s. XVIII, acequias, propiedades y obras."""
     puntos_props = []
     vistas_props = {}
     for r in props_rows or []:
@@ -521,16 +549,20 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         coord_sospechosa = (
             lat_f is None or lon_f is None
             or not _coord_valida_murcia(lat_f, lon_f)
-            or (abs(lat_f - 37.93475) < 0.002 and abs(lon_f - (-1.1131)) < 0.002)  # Falso "Murcia" en monte sur
+            or (abs(lat_f - 37.93475) < 0.002 and abs(lon_f - (-1.1131)) < 0.002)
+            or (abs(lat_f - 37.96273) < 0.002 and abs(lon_f - (-1.13751)) < 0.002)
+            or (abs(lat_f - 38.000156) < 0.0025 and abs(lon_f - (-1.147698)) < 0.0025)
+            or _limpiar(match_txt) in BASURA_CALLEJERO
         )
-        if coord_sospechosa:
-            m_off, _ = emparejar_texto_offline(f"{ub} {par} {obs}", callejero)
+        m_directo, _ = emparejar_texto_offline(f"{ub} {par}", callejero)
+        if coord_sospechosa or (m_directo and _limpiar(m_directo["toponimo"]) != _limpiar(match_txt)):
+            m_off = m_directo or emparejar_texto_offline(obs, callejero)[0]
             if m_off:
                 lat_f = parse_coord(m_off["lat"])
                 lon_f = parse_coord(m_off["lon"])
                 match_txt = m_off["toponimo"]
                 prec = "CALLEJERO_VERIFICADO" if m_off.get("tipo") in ("CALLE", "PLAZA", "PARTIDO_HUERTA") else "APROXIMADA_ZONA"
-            else:
+            elif coord_sospechosa:
                 acs = buscar_acequias_en_texto(f"{ub} {par} {obs}")
                 if acs:
                     lat_f, lon_f = acs[0]["lat"], acs[0]["lon"]
@@ -538,12 +570,11 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
                     prec = "APROXIMADA_ZONA"
                 elif "murcia" in _limpiar(f"{ub} {par}"):
                     lat_f, lon_f = 37.9848, -1.1305
-                    match_txt = match_txt or "Ciudad de Murcia (centro histórico)"
+                    match_txt = "Ciudad de Murcia (centro histórico)"
                     prec = "APROXIMADA_ZONA"
                 else:
                     continue
 
-        # Pequeña separación en espiral si hay varias propiedades en la misma coordenada exacta
         key_c = (round(lat_f, 4), round(lon_f, 4))
         idx_rep = vistas_props.get(key_c, 0)
         vistas_props[key_c] = idx_rep + 1
@@ -579,7 +610,6 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
             "geo": geo_extra,
         })
 
-    # Localizar obras usando Comitente + Lugar + Obra contra el callejero completo
     puntos_obras = []
     vistas_obras = {}
     for r in obras_rows or []:
@@ -589,13 +619,14 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         comitente = str(r[5] or "").strip()
         lugar = str(r[6] or "Murcia").strip()
 
-        m_ob, _ = emparejar_texto_offline(f"{comitente} {lugar} {obra_nom}", callejero)
+        # Solo buscar en comitente + lugar (nunca en título de obra para evitar 'Torres de Jerusalén' -> Cabezo de Torres)
+        m_ob, _ = emparejar_texto_offline(f"{comitente} {lugar}", callejero)
         if m_ob:
-            lat_o = parse_coord(m_ob["lat"]) or 37.9845
+            lat_o = parse_coord(m_ob["lat"]) or 37.9848
             lon_o = parse_coord(m_ob["lon"]) or -1.1305
             sitio_match = m_ob["toponimo"]
         else:
-            lat_o, lon_o = 37.9845, -1.1305
+            lat_o, lon_o = 37.9848, -1.1305
             sitio_match = lugar or "Murcia"
 
         key_o = (round(lat_o, 4), round(lon_o, 4))
@@ -624,7 +655,7 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
     hitos_xviii = []
     for c in (callejero or []):
         la, lo = parse_coord(c.get("lat")), parse_coord(c.get("lon"))
-        if _coord_valida_murcia(la, lo) and _limpiar(c.get("toponimo")) not in ("murcia", "ciudad de murcia"):
+        if _coord_valida_murcia(la, lo) and _limpiar(c.get("toponimo")) not in BASURA_CALLEJERO:
             hitos_xviii.append({
                 "nom": c["toponimo"], "tipo": c.get("tipo", ""), "par": c.get("parroquia", ""),
                 "actual": c.get("actual", ""), "lat": la, "lon": lo,
@@ -659,7 +690,7 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
   .dot {{ display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }}
   .btn-drive {{ display:inline-block; margin-top:6px; padding:4px 9px; background:#7a2e1d; color:#fff !important; text-decoration:none; border-radius:4px; font-size:12px; font-family:system-ui,sans-serif; }}
   .sepia-tiles {{ filter: sepia(48%) contrast(96%) brightness(97%); }}
-  .lbl-xviii {{ background:rgba(255,250,240,0.86); border:1px solid #8a6d3b; color:#4b2e19; font-size:11px; padding:1px 5px; border-radius:3px; }}
+  .lbl-xviii {{ background:rgba(255,250,240,0.88); border:1px solid #8a6d3b; color:#4b2e19; font-size:11px; padding:1px 5px; border-radius:3px; }}
 </style>
 </head>
 <body>
@@ -701,7 +732,6 @@ const grpAcequias = L.layerGroup().addTo(map);
 const grpProps = L.layerGroup().addTo(map);
 const grpObras = L.layerGroup().addTo(map);
 
-// Recinto amurallado aproximado de Murcia s. XVIII + Puertas históricas
 L.polygon([
   [37.9885,-1.1388],[37.9890,-1.1292],[37.9862,-1.1235],[37.9822,-1.1245],
   [37.9818,-1.1318],[37.9835,-1.1380]
