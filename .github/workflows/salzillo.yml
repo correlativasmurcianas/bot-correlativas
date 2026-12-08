@@ -146,14 +146,26 @@ jobs:
         if: always()
         run: |
           if [ -f mapa_salzillo_xviii.html ]; then
+            cp mapa_salzillo_xviii.html /tmp/mapa_salzillo_nuevo.html
             grep -qxF '.venv/' .git/info/exclude || echo '.venv/' >> .git/info/exclude
             grep -qxF 'models_htr/' .git/info/exclude || echo 'models_htr/' >> .git/info/exclude
             git config user.name "Salzillo Bot"
             git config user.email "bot@users.noreply.github.com"
-            git add mapa_salzillo_xviii.html
-            if ! git diff --staged --quiet; then
+            for i in 1 2 3; do
+              git fetch origin "${{ github.ref_name }}" || true
+              git reset --hard FETCH_HEAD || true
+              cp /tmp/mapa_salzillo_nuevo.html mapa_salzillo_xviii.html
+              git add mapa_salzillo_xviii.html
+              if git diff --staged --quiet; then
+                echo "El mapa HTML no ha cambiado."
+                exit 0
+              fi
               git commit -m "Actualizar mapa histórico Salzillo XVIII"
-              git pull --rebase --autostash || true
-              git push
-            fi
+              if git push; then
+                echo "✓ Mapa publicado en GitHub"
+                exit 0
+              fi
+              sleep 3
+            done
+            echo "⚠️ No se pudo hacer push tras 3 intentos (el mapa sigue en Artifacts y Drive)."
           fi
