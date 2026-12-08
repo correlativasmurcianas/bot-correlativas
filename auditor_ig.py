@@ -389,6 +389,7 @@ def construir_cruce_sheets_y_dms() -> tuple[dict, dict, dict]:
         pass
     return meta_por_post, meta_por_cap, dms_por_post
 
+
 def registrar_y_leer_tendencia_7d(hoy_solo_fecha: str, seguidores: int, cuenta_28d: dict, prom_tasa_guard: float, prom_tasa_vir: float) -> str:
     """Guarda snapshot diario en Historial_Auditoria_IG y calcula la tendencia real frente a hace 7 días."""
     asegurar_pestana(PESTANA_HIST_AUD)
@@ -626,7 +627,7 @@ def main():
 
     ordenados_valor = sorted(posts_maduros, key=lambda p: (p["saved"] * 12 + (p["shares"] + p["reposts"]) * 22 + p["reach"] * 0.25 + p["comments"] * 8 + p["dms_archivo"] * 25), reverse=True)
     top_5, bottom_5 = ordenados_valor[:5], (ordenados_valor[-5:] if len(ordenados_valor) >= 10 else ordenados_valor[-3:])
-comp_subfmt = {}
+    comp_subfmt = {}
     for p in posts_maduros:
         sf = p["subformato"]
         comp_subfmt.setdefault(sf, {"n": 0, "views": 0, "saved": 0, "shares": 0, "dms": 0, "watch_s": [], "skip": []})
@@ -649,7 +650,7 @@ comp_subfmt = {}
         }
         for sf, c in comp_subfmt.items()
     }
-    
+
     resumen_datos = {
         "cuenta": f"@{username}", "seguidores": seguidores, "biografia": bio, "tendencia_7d": tendencia_7d,
         "ultimos_28_dias": cuenta_28d, "efecto_colaboradores": efecto_collab, "top_dms_archivo": top_dms,
