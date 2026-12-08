@@ -23,7 +23,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: salzillo-investigador
+  group: ${{ github.event.inputs.modo_ejecucion == 'solo_mapa' && 'salzillo-mapa' || 'salzillo-escritura' }}
   cancel-in-progress: false
 
 jobs:
@@ -38,10 +38,19 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
+
+      - name: Cachear entorno Python (.venv)
+        id: cache-venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: salzillo-venv-py311-v1-${{ hashFiles('requirements.txt') }}
 
       - name: Instalar dependencias base + Kraken HTR (CPU)
+        if: steps.cache-venv.outputs.cache-hit != 'true'
         run: |
+          python -m venv .venv
+          . .venv/bin/activate
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai kraken huggingface_hub
@@ -56,6 +65,7 @@ jobs:
       - name: Descargar modelos HTR (Ticha Español XVII-XIX + McCATMuS)
         if: steps.cache-htr.outputs.cache-hit != 'true'
         run: |
+          . .venv/bin/activate
           mkdir -p models_htr
           python - << 'EOF'
           from huggingface_hub import snapshot_download
@@ -83,7 +93,7 @@ jobs:
                   print("Aviso McCATMuS:", e)
           EOF
 
-      - name: Ejecutar Bot Salzillo v6.4
+      - name: Ejecutar Bot Salzillo v6.5
         env:
           SHEET_ID: ${{ secrets.SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
@@ -99,9 +109,11 @@ jobs:
           SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
           MODO_EJECUCION: ${{ github.event.inputs.modo_ejecucion || 'reprocesar_y_nuevos' }}
-          MAX_SEGUNDOS_TURNO: "600"
-          MAX_DOCS_TURNO: "4"
-        run: python salzillo_bot.py
+          MAX_SEGUNDOS_TURNO: "420"
+          MAX_DOCS_TURNO: "3"
+        run: |
+          . .venv/bin/activate
+          python salzillo_bot.py
 
       - name: Guardar mapa histórico HTML como Artifact
         if: always()
@@ -115,6 +127,8 @@ jobs:
         if: always()
         run: |
           if [ -f mapa_salzillo_xviii.html ]; then
+            grep -qxF '.venv/' .git/info/exclude || echo '.venv/' >> .git/info/exclude
+            grep -qxF 'models_htr/' .git/info/exclude || echo 'models_htr/' >> .git/info/exclude
             git config user.name "Salzillo Bot"
             git config user.email "bot@users.noreply.github.com"
             git add mapa_salzillo_xviii.html
