@@ -89,7 +89,7 @@ MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_HTR_DIR = os.path.join(BASE_DIR, "models_htr")
-MARCA_V5 = "[v6.5|"
+MARCA_V5 = "[v6.6|"
 MARCA_V4_TXT = "[Transcripción completa (.txt):"
 
 _GEMINI_AGOTADOS = set()
@@ -97,6 +97,7 @@ _PROVS_AGOTADOS = set()
 _PROVS_COOLDOWN = {}
 _CLIENTES_GEMINI_PERSISTENTES = {}
 _KRAKEN_MODELO_CACHE = None
+_KRAKEN_NET_CACHE = None
 
 CONSULTAS_SALZILLO_CARM = [
     ("salzillo OR zarzillo OR sarcillo OR salcillo OR saltillo OR salsillo", "Variantes Salzillo"),
@@ -131,11 +132,11 @@ GLOSARIO_NOTARIAL_XVIII = """GLOSARIO PALEOGRÁFICO Y NOTARIAL MURCIANO S. XVIII
 CALLEJERO_BASE_XVIII = [
     ["Calle de San Nicolás", "CALLE", "San Nicolás", "Calle San Nicolás", "37.9844", "-1.1353", "Planero CARM / Ensenada 1756", "Parroquia de San Nicolás; vía hacia Puerta de Castilla"],
     ["Calle de la Acequia (San Miguel)", "CALLE", "San Miguel", "Calle Acisclo Díaz / Calle San Miguel", "37.9868", "-1.1342", "Ensenada 1756 / Casa Salzillo", "Alias: Calle de la Acequia de Aljufía, San Miguel; taller y casa de Salzillo"],
-    ["Convento de Capuchinas Descalzas", "CALLE", "San Miguel", "Actual Delegación de Hacienda (Gran Vía / San Miguel)", "37.9862", "-1.1328", "Testamento 1783 / Partida entierro San Miguel", "Lugar donde fue enterrado Francisco Salzillo"],
-    ["Plaza de San Agustín / Iglesia de Jesús", "PLAZA", "San Andrés", "Plaza de San Agustín / Museo Salzillo", "37.9862", "-1.1369", "Ensenada 1756", "Alias: Plaza de San Agustín, Ermita de Jesús (Moraos)"],
+    ["Convento de Capuchinas Descalzas", "CALLE", "San Miguel", "Actual Delegación de Hacienda (Gran Vía / San Miguel)", "37.9862", "-1.1328", "Testamento 1783 / Partida entierro San Miguel", "Alias: Capuchinas, Madres Capuchinas; donde fue enterrado Francisco Salzillo"],
+    ["Plaza de San Agustín / Iglesia de Jesús", "PLAZA", "San Andrés", "Plaza de San Agustín / Museo Salzillo", "37.9862", "-1.1369", "Ensenada 1756", "Alias: Plaza de San Agustín, Ermita de Jesús, San Andrés, Moraos"],
     ["Calle de la Trapería", "CALLE", "Santa María / San Bartolomé", "Calle Trapería", "37.9860", "-1.1293", "Planero CARM 185/4/1", "Alias: Príncipe Alfonso; eje Catedral-Santo Domingo"],
     ["Calle de la Platería", "CALLE", "San Bartolomé / Santa Catalina", "Calle Platería / Cuatro Esquinas", "37.9857", "-1.1310", "Planero CARM 185/4/1", "Alias: Gremio de Plateros, Cuatro Esquinas"],
-    ["Plaza de Santa Catalina", "PLAZA", "Santa Catalina", "Plaza de Santa Catalina", "37.9847", "-1.1322", "Ensenada 1756", "Plaza mayor comercial y capilla del Santo Cristo"],
+    ["Plaza de Santa Catalina", "PLAZA", "Santa Catalina", "Plaza de Santa Catalina", "37.9847", "-1.1322", "Ensenada 1756", "Alias: Santa Catalina, Santa Cathalina, Santa Cathalica"],
     ["Calle del Contraste", "CALLE", "Santa Catalina", "Calle Pintor Pascual", "37.9843", "-1.1321", "Contraste de la Seda / AMM", "Alias: Calle del Contraste de la Seda"],
     ["Plaza de las Carnicerías", "PLAZA", "San Pedro / Santa Catalina", "Plaza de las Flores", "37.9847", "-1.1331", "Carnicería Mayor s. XVII-XIX", "Alias: Carnicería Mayor, Plaza de las Flores, Díaz Cassou"],
     ["Calle de las Mulas", "CALLE", "San Pedro / Santa Catalina", "Calle Ruipérez", "37.9846", "-1.1326", "Mercado medieval / Plaza Flores", "Alias: Calle de las Mulas"],
@@ -156,6 +157,9 @@ CALLEJERO_BASE_XVIII = [
     ["Puerta de Molina / San Roque", "CALLE", "San Antolín / San Miguel", "Ermita de San Roque / Puerta de Molina", "37.9866", "-1.1388", "AMM s. XVIII", "Salida noroeste hacia Molina"],
     ["Plaza de San Juan", "PLAZA", "San Juan Bautista", "Plaza de San Juan", "37.9829", "-1.1255", "Ensenada 1756", "Colación de San Juan"],
     ["Plaza de Santa Eulalia", "PLAZA", "Santa Eulalia", "Plaza de Santa Eulalia", "37.9856", "-1.1243", "Ensenada 1756", "Alias: Santa Olalla, Puerta de Orihuela"],
+    ["Ermita de San Ginés", "CALLE", "Santa Eulalia / San Juan", "Entorno San Ginés / Calle San Ginés", "37.9838", "-1.1264", "AMM / Cofradía Victoria", "Alias: San Ginés, Ermita de San Ginés"],
+    ["Iglesia de Santa Lucía", "CALLE", "San Lorenzo / Santa María", "Entorno Plaza Santa Lucía / Santo Domingo", "37.9867", "-1.1284", "AMM s. XVIII", "Alias: Cofradía de Santa Lucía, Santa Lucía"],
+    ["Hospital de San Antonio Abad", "CALLE", "San Antón / San Miguel", "Calle San Antón / Ermita San Antón", "37.9896", "-1.1395", "AMM s. XVIII", "Alias: San Antonio Abad, Cofradía de San Antonio Abad"],
     ["Calle de San Lorenzo", "CALLE", "San Lorenzo", "Calle San Lorenzo", "37.9873", "-1.1277", "Ensenada 1756", "Colación de San Lorenzo, Calle Sociedad"],
     ["Calle del Granero", "CALLE", "San Lorenzo", "Calle Granero", "37.9870", "-1.1272", "AMM / Almudí medieval", "Parroquia de San Lorenzo"],
     ["Calle de los Descabezados", "CALLE", "San Lorenzo", "Entorno San Lorenzo (desaparecida)", "37.9875", "-1.1282", "AMM s. XVIII", "Casa de los Descabezados en San Lorenzo"],
@@ -165,12 +169,12 @@ CALLEJERO_BASE_XVIII = [
     ["Calle de las Cadenas / Jabonerías", "CALLE", "Santa Catalina / San Nicolás", "Calle Jabonerías", "37.9863", "-1.1328", "Planero CARM", "Alias: Jaboneros, Palacio de Riquelme"],
     ["Calle de Zarandona", "CALLE", "San Bartolomé / Santa María", "Calle Zarandona", "37.9851", "-1.1302", "AMM / Casa de Zarandona", "Casco antiguo intramuros"],
     ["Calle de Santa Teresa", "CALLE", "San Nicolás / San Pedro", "Calle Santa Teresa", "37.9838", "-1.1359", "Convento Sta. Teresa / Puerta Sta. Florentina", "Junto a Puerta de Santa Florentina"],
-    ["Plaza de Santo Domingo / Convento", "PLAZA", "San Lorenzo / Santa María", "Plaza de Santo Domingo", "37.9875", "-1.1292", "Convento Santo Domingo", "Alias: Plaza del Mercado, Santo Domingo, Santa Clara, Las Anas"],
+    ["Plaza de Santo Domingo / Convento", "PLAZA", "San Lorenzo / Santa María", "Plaza de Santo Domingo", "37.9875", "-1.1292", "Convento Santo Domingo", "Alias: Plaza del Mercado, Santo Domingo, Las Anas"],
     ["Convento de Santa Clara la Real", "CALLE", "San Lorenzo / San Bartolomé", "Monasterio de Santa Clara", "37.9873", "-1.1307", "Ensenada 1756", "Alias: Santa Clara, Gran Vía Alfonso X"],
     ["Convento de la Merced", "CALLE", "San Lorenzo / Santa Eulalia", "Iglesia de la Merced / Campus", "37.9878", "-1.1260", "Ensenada 1756", "Alias: Mercedarios, Puerta Nueva"],
     ["Barrio de San Antón", "PARTIDO_HUERTA", "San Antón / San Miguel", "Barrio de San Antón", "37.9912", "-1.1408", "Ensenada 1756", "Arrabal noroeste / Camino de Castilla"],
     ["Barrio de San Benito", "PARTIDO_HUERTA", "San Benito (El Carmen)", "Barrio del Carmen / San Benito", "37.9776", "-1.1292", "Ensenada 1756", "Arrabal sur del Segura; Iglesia del Carmen"],
-    ["Pago de La Urdienca", "PARTIDO_HUERTA", "Huerta Este (Monteagudo / El Esparragal)", "La Urdienca / El Esparragal", "38.0382", "-1.0804", "Protocolos Salzillo CARM / Azarbe Mayor", "Morerales documentados en protocolos Salzillo"],
+    ["Pago de La Urdienca", "PARTIDO_HUERTA", "Huerta Este (Monteagudo / El Esparragal)", "La Urdienca / El Esparragal", "38.0382", "-1.0804", "Protocolos Salzillo CARM / Azarbe Mayor", "Alias: La Urdienca, Vadienca, morerales Salzillo"],
     ["Partido de Cobatillas", "PARTIDO_HUERTA", "Huerta Noreste", "Cobatillas", "38.0342", "-1.0715", "Protocolos Salzillo CARM", "Tierras y morerales familia Salzillo"],
     ["Pago de El Raiguero", "PARTIDO_HUERTA", "Huerta Este (Beniel / Cobatillas)", "El Raiguero-La Villa", "38.0133", "-1.0050", "Protocolos Salzillo CARM", "Documentado en escrituras Salzillo"],
     ["Pago de Belchí", "PARTIDO_HUERTA", "Huerta Oeste (La Arboleja / Aljufía)", "Acequia de Belchí / La Arboleja", "37.9799", "-1.1544", "Protocolos Salzillo CARM / Catastro Ensenada", "Morerales cerrados en La Arboleja"],
@@ -190,7 +194,7 @@ CALLEJERO_BASE_XVIII = [
     ["Partido de Zarandona", "PARTIDO_HUERTA", "Huerta Norte-Este", "Zarandona", "37.9972", "-1.1160", "Ensenada 1756", "Huerta tradicional"],
     ["Partido de La Alberca", "PARTIDO_HUERTA", "Huerta Sur", "La Alberca", "37.9389", "-1.1398", "Ensenada 1756", "Huerta sur de Murcia"],
     ["Partido de Era Alta", "PARTIDO_HUERTA", "Huerta Oeste", "Era Alta", "37.9718", "-1.1652", "Ensenada 1756", "Huerta oeste de Murcia"],
-    ["Partido de La Arboleja", "PARTIDO_HUERTA", "Huerta Oeste", "La Arboleja", "37.9810", "-1.1510", "Ensenada 1756", "Acequia Aljufía y Belchí"],
+    ["Partido de La Arboleja", "PARTIDO_HUERTA", "Huerta Oeste", "La Arboleja", "37.9810", "-1.1510", "Ensenada 1756", "Alias: La Alboleja, Acequia Aljufía y Belchí"],
     ["Partido de Rincón de Seca", "PARTIDO_HUERTA", "Huerta Oeste", "Rincón de Seca", "37.9765", "-1.1612", "Ensenada 1756", "Huerta oeste de Murcia"],
     ["Partido de Cabezo de Torres", "PARTIDO_HUERTA", "Huerta Norte", "Cabezo de Torres", "38.0265", "-1.1288", "Ensenada 1756", "Huerta norte / Churra"],
     ["Partido de Llano de Brujas", "PARTIDO_HUERTA", "Huerta Este", "Llano de Brujas", "37.9912", "-1.0725", "Ensenada 1756", "Huerta este de Murcia"],
@@ -198,6 +202,7 @@ CALLEJERO_BASE_XVIII = [
     ["Colación de San Bartolomé", "PARROQUIA", "San Bartolomé", "Plaza San Bartolomé", "37.9854", "-1.1299", "Ensenada 1756", "Centro histórico intramuros"],
     ["Colación de San Miguel", "PARROQUIA", "San Miguel", "Plaza San Miguel", "37.9870", "-1.1346", "Ensenada 1756", "Parroquia de Francisco Salzillo"],
     ["Villa de Alcantarilla", "EXTERIOR_MURCIA", "Vega del Segura", "Alcantarilla", "37.9722", "-1.2134", "Ensenada 1756", "Fuera de término capital"],
+    ["Villa de Librilla", "EXTERIOR_MURCIA", "Valle del Guadalentín", "Librilla", "37.8878", "-1.3497", "Protocolos Salzillo CARM", "Alias: Librilla"],
 ]
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
@@ -278,12 +283,8 @@ def _extraer_json(txt: str):
     return d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
 
 
-def _coord_valida_murcia(lat_s: str, lon_s: str) -> bool:
-    try:
-        lat, lon = float(lat_s), float(lon_s)
-        return 37.70 <= lat <= 38.25 and -1.40 <= lon <= -0.85
-    except Exception:
-        return False
+def _coord_valida_murcia(lat_s, lon_s) -> bool:
+    return salzillo_agentes._coord_valida_murcia(lat_s, lon_s)
 
 
 def _es_texto_basura_catalogo(txt: str) -> bool:
@@ -330,18 +331,37 @@ def asegurar_hojas_salzillo() -> dict:
         if nombre not in sheet_ids:
             resp = _sheets_exec(sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre}}}]}))
             sheet_ids[nombre] = resp["replies"][0]["addSheet"]["properties"]["sheetId"]
-            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="USER_ENTERED", body={"values": [cols]}))
+            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="RAW", body={"values": [cols]}))
         elif nombre == TAB_PROPS:
             try:
-                _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!P1:Q1", valueInputOption="USER_ENTERED", body={"values": [["Precision_Geo", "GeoJSON_Parcela"]]}))
+                _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!P1:Q1", valueInputOption="RAW", body={"values": [["Precision_Geo", "GeoJSON_Parcela"]]}))
             except Exception:
                 pass
 
-    vals_cal = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A2:A")).get("values", [])
-    existentes_cal = {_limpiar(r[0]) for r in vals_cal if r and r[0]}
+    # Leer todo el callejero para detectar coordenadas dañadas por antiguo USER_ENTERED (379844 o comas)
+    rows_cal = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A2:H")).get("values", [])
+    base_map = {_limpiar(f[0]): f for f in CALLEJERO_BASE_XVIII}
+    existentes_cal = {}
+    reparar_batch = []
+    for idx, r in enumerate(rows_cal):
+        if not r or not r[0]:
+            continue
+        k_n = _limpiar(r[0])
+        existentes_cal[k_n] = idx + 2
+        lat_cur = r[4] if len(r) > 4 else ""
+        lon_cur = r[5] if len(r) > 5 else ""
+        if k_n in base_map and not _coord_valida_murcia(lat_cur, lon_cur):
+            b_row = base_map[k_n]
+            reparar_batch.append({"range": f"'{TAB_CALLEJERO}'!E{idx + 2}:F{idx + 2}", "values": [[b_row[4], b_row[5]]]})
+
+    if reparar_batch:
+        for i in range(0, len(reparar_batch), 40):
+            _sheets_exec(sheets_svc.spreadsheets().values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "RAW", "data": reparar_batch[i:i+40]}))
+        print(f"   ✓ Reparadas {len(reparar_batch)} coordenadas del callejero histórico dañadas por formato regional.")
+
     faltan_cal = [fila for fila in CALLEJERO_BASE_XVIII if _limpiar(fila[0]) not in existentes_cal]
     if faltan_cal:
-        _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="USER_ENTERED", body={"values": faltan_cal}))
+        _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="RAW", body={"values": faltan_cal}))
     return sheet_ids
 
 
@@ -397,9 +417,9 @@ def leer_cursor_kv(clave: str, default_v1: str = "") -> tuple[int | None, str, s
 def guardar_cursor_kv(clave: str, fila: int | None, v1: str, v2: str = "", v3: str = ""):
     vals = [[clave, v1, v2, v3, datetime.now().strftime("%Y-%m-%d %H:%M")]]
     if fila:
-        _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_CURSOR}'!A{fila}:E{fila}", valueInputOption="USER_ENTERED", body={"values": vals}))
+        _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_CURSOR}'!A{fila}:E{fila}", valueInputOption="RAW", body={"values": vals}))
     else:
-        _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CURSOR}'!A:E", valueInputOption="USER_ENTERED", body={"values": vals}))
+        _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CURSOR}'!A:E", valueInputOption="RAW", body={"values": vals}))
 
 
 # --- DRIVE ---
@@ -490,10 +510,29 @@ def descargar_pdf_desde_drive_url(url_o_id: str) -> bytes:
 # --- CARTOGRAFÍA BASE ---
 def cargar_callejero_mapa() -> list[dict]:
     rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A2:H")).get("values", [])
-    return [{"toponimo": r[0], "tipo": r[1] if len(r) > 1 else "", "parroquia": r[2] if len(r) > 2 else "", "actual": r[3] if len(r) > 3 else "", "lat": r[4] if len(r) > 4 else "", "lon": r[5] if len(r) > 5 else "", "notas": r[7] if len(r) > 7 else ""} for r in rows if r and r[0]]
+    out = []
+    vistas = set()
+    for r in rows:
+        if not r or not r[0]:
+            continue
+        if _limpiar(r[0]) in ("murcia", "ciudad de murcia"):
+            continue
+        la, lo = salzillo_agentes.parse_coord(r[4] if len(r) > 4 else ""), salzillo_agentes.parse_coord(r[5] if len(r) > 5 else "")
+        if not _coord_valida_murcia(la, lo):
+            continue
+        vistas.add(_limpiar(r[0]))
+        out.append({"toponimo": r[0], "tipo": r[1] if len(r) > 1 else "", "parroquia": r[2] if len(r) > 2 else "", "actual": r[3] if len(r) > 3 else "", "lat": str(la), "lon": str(lo), "notas": r[7] if len(r) > 7 else ""})
+    # Asegurar que toda la base histórica esté en memoria aunque la hoja hubiera tenido duplicados
+    for f in CALLEJERO_BASE_XVIII:
+        if _limpiar(f[0]) not in vistas:
+            out.append({"toponimo": f[0], "tipo": f[1], "parroquia": f[2], "actual": f[3], "lat": f[4], "lon": f[5], "notas": f[7]})
+    return out
 
 
 def _geocodificar_cartociudad_ign(consulta: str) -> tuple[str, str]:
+    c_clean = _limpiar(consulta)
+    if not c_clean or c_clean in ("murcia", "ciudad de murcia", "poblacion de esta ciudad de murcia"):
+        return "", ""
     try:
         r = requests.get("https://www.cartociudad.es/geocoder/api/geocoder/candidates", params={"q": f"{consulta}, Murcia", "poblacion_filter": "Murcia", "limit": 5}, timeout=10)
         if r.status_code == 200 and isinstance(r.json(), list):
@@ -510,8 +549,11 @@ def _geocodificar_cartociudad_ign(consulta: str) -> tuple[str, str]:
 
 
 def _geocodificar_osm(consulta: str) -> tuple[str, str]:
+    c_clean = _limpiar(consulta)
+    if not c_clean or c_clean in ("murcia", "ciudad de murcia", "poblacion de esta ciudad de murcia"):
+        return "", ""
     try:
-        r = requests.get("https://nominatim.openstreetmap.org/search", params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1}, headers={"User-Agent": "CorrelativasSalzilloBot/2.7"}, timeout=10)
+        r = requests.get("https://nominatim.openstreetmap.org/search", params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1}, headers={"User-Agent": "CorrelativasSalzilloBot/2.8"}, timeout=10)
         if r.status_code == 200 and r.json():
             lat, lon = str(r.json()[0].get("lat", "")), str(r.json()[0].get("lon", ""))
             if _coord_valida_murcia(lat, lon):
@@ -522,12 +564,15 @@ def _geocodificar_osm(consulta: str) -> tuple[str, str]:
 
 
 def resolver_equivalencia_calle_historica_web(ubicacion_txt: str, parroquia_txt: str) -> tuple[str, str]:
-    if not ubicacion_txt:
+    ub_clean = _limpiar(ubicacion_txt)
+    if not ubicacion_txt or ub_clean in ("murcia", "ciudad de murcia", "[ilegible]"):
         return "", ""
-    prompt = f"Historiador callejero s. XVIII Murcia. Ubicación: '{ubicacion_txt}' ({parroquia_txt}). Dime su equivalente actual en Murcia (sin inventar). SOLO JSON: {{\"equivalente_actual\": \"...\", \"explicacion\": \"...\"}}"
+    prompt = f"Historiador callejero s. XVIII Murcia. Ubicación: '{ubicacion_txt}' ({parroquia_txt}). Dime su equivalente actual en Murcia (sin inventar; nunca respondas solo 'Murcia'). SOLO JSON: {{\"equivalente_actual\": \"...\", \"explicacion\": \"...\"}}"
     d = _llamar_ia_json(prompt, [], preferir_groq=True)
     if d and d.get("equivalente_actual"):
-        return str(d["equivalente_actual"]).strip(), str(d.get("explicacion") or "").strip()
+        eq = str(d["equivalente_actual"]).strip()
+        if _limpiar(eq) not in ("murcia", "ciudad de murcia", "ilegible", "[ilegible]"):
+            return eq, str(d.get("explicacion") or "").strip()
     return "", ""
 
 
@@ -535,7 +580,7 @@ def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
     if not _coord_valida_murcia(lat_s, lon_s):
         return ""
     try:
-        lat, lon, d = float(lat_s), float(lon_s), 0.00018
+        lat, lon, d = salzillo_agentes.parse_coord(lat_s), salzillo_agentes.parse_coord(lon_s), 0.00018
         r = requests.get("https://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx", params={"service": "WFS", "version": "2.0.0", "request": "GetFeature", "TYPENAMES": "CP.CadastralParcel", "SRSNAME": "EPSG:4326", "BBOX": f"{lat - d},{lon - d},{lat + d},{lon + d},EPSG:4326", "COUNT": "1"}, timeout=10)
         if r.status_code != 200 or "<" not in r.text:
             return ""
@@ -553,25 +598,13 @@ def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
 
 
 def emparejar_con_callejero(ubicacion_txt: str, parroquia_txt: str, callejero: list[dict]) -> tuple[str, str, str, str, str]:
-    ub_clean, par_clean = _limpiar(ubicacion_txt), _limpiar(parroquia_txt)
-    if not ub_clean and not par_clean:
+    ub_norm = salzillo_agentes.normalizar_toponimo_xviii(ubicacion_txt)
+    par_norm = salzillo_agentes.normalizar_toponimo_xviii(parroquia_txt)
+    if not ub_norm and not par_norm:
         return "", "", "", "SIN_UBICAR", ""
-    genericas = {"calle", "plaza", "plazuela", "partido", "pago", "barrio", "villa", "colacion", "parroquia", "acequia", "huerta", "murcia", "mayor", "camino", "real", "santa", "santo", "alias"}
 
-    mejor_item, mejor_score = None, 0
-    for item in callejero:
-        cands = [item["toponimo"], item.get("actual", "")]
-        if "alias:" in _limpiar(item.get("notas", "")):
-            cands.extend(re.split(r"[,;]", item["notas"].split(":")[-1]))
-        for cand in cands:
-            tokens = [w for w in re.findall(r"[a-z]{4,}", _limpiar(cand)) if w not in genericas]
-            if not tokens or not ub_clean:
-                continue
-            hits = sum(1 for w in tokens if re.search(rf"\b{re.escape(w)}\b", ub_clean))
-            if (hits == len(tokens) or hits >= 2) and hits > mejor_score:
-                mejor_score, mejor_item = hits, item
-
-    m_portal = re.search(r"\b(?:n[ºo°.]?|num(?:ero)?)\s*(\d{1,3})\b", ub_clean)
+    m_portal = re.search(r"\b(?:n[ºo°.]?|num(?:ero)?)\s*(\d{1,3})\b", ub_norm)
+    mejor_item, mejor_score = salzillo_agentes.emparejar_texto_offline(f"{ubicacion_txt} {parroquia_txt}", callejero)
     if mejor_item:
         prec = "CALLEJERO_VERIFICADO" if mejor_item.get("tipo") in ("CALLE", "PLAZA", "PARTIDO_HUERTA") else "APROXIMADA"
         if m_portal:
@@ -580,22 +613,18 @@ def emparejar_con_callejero(ubicacion_txt: str, parroquia_txt: str, callejero: l
                 return mejor_item["toponimo"], lat_p, lon_p, "EXACTA", obtener_parcela_catastro_wfs(lat_p, lon_p)
         return mejor_item["toponimo"], mejor_item["lat"], mejor_item["lon"], prec, ""
 
-    if ubicacion_txt and len(ubicacion_txt) >= 5 and "[ilegible]" not in ub_clean:
+    if ubicacion_txt and len(ub_norm) >= 6 and ub_norm not in ("murcia", "ciudad de murcia") and "[ilegible]" not in ub_norm:
         eq_actual, expl = resolver_equivalencia_calle_historica_web(ubicacion_txt, parroquia_txt)
         q_geo = eq_actual or ubicacion_txt
-        lat_g, lon_g = _geocodificar_cartociudad_ign(q_geo)
-        if not (lat_g and lon_g):
-            lat_g, lon_g = _geocodificar_osm(q_geo)
-        if lat_g and lon_g:
-            _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="USER_ENTERED", body={"values": [[ubicacion_txt, "CALLE", parroquia_txt, q_geo, lat_g, lon_g, "Protocolo + IGN/OSM", expl[:180] or "Verificado Murcia"]]}))
-            callejero.append({"toponimo": ubicacion_txt, "tipo": "CALLE", "parroquia": parroquia_txt, "actual": q_geo, "lat": lat_g, "lon": lon_g, "notas": expl})
-            return ubicacion_txt, lat_g, lon_g, ("EXACTA" if m_portal else "CALLEJERO_VERIFICADO"), (obtener_parcela_catastro_wfs(lat_g, lon_g) if m_portal else "")
+        if _limpiar(q_geo) not in ("murcia", "ciudad de murcia"):
+            lat_g, lon_g = _geocodificar_cartociudad_ign(q_geo)
+            if not (lat_g and lon_g):
+                lat_g, lon_g = _geocodificar_osm(q_geo)
+            if lat_g and lon_g:
+                _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="RAW", body={"values": [[ubicacion_txt[:90], "CALLE", parroquia_txt, q_geo, lat_g, lon_g, "Protocolo + IGN/OSM", expl[:180] or "Verificado Murcia"]]}))
+                callejero.append({"toponimo": ubicacion_txt[:90], "tipo": "CALLE", "parroquia": parroquia_txt, "actual": q_geo, "lat": lat_g, "lon": lon_g, "notas": expl})
+                return ubicacion_txt[:90], lat_g, lon_g, ("EXACTA" if m_portal else "CALLEJERO_VERIFICADO"), (obtener_parcela_catastro_wfs(lat_g, lon_g) if m_portal else "")
 
-    busq = f"{ub_clean} {par_clean}"
-    for item in callejero:
-        pal_par = [w for w in re.findall(r"[a-z]{4,}", _limpiar(item["parroquia"])) if w not in genericas]
-        if pal_par and all(re.search(rf"\b{re.escape(w)}\b", busq) for w in pal_par[:2]):
-            return item["toponimo"], item["lat"], item["lon"], "APROXIMADA", ""
     return "", "", "", "SIN_UBICAR", ""
 
 
@@ -1031,16 +1060,16 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict]):
                         toponimos_nuevos = [str(t).strip() for t in res_p["toponimos"] if str(t).strip()][:18]
                         existentes_c = {_limpiar(c["toponimo"]) for c in callejero}
                         for top in toponimos_nuevos:
-                            if _limpiar(top) not in existentes_c and len(top) >= 5:
+                            if _limpiar(top) not in existentes_c and len(top) >= 5 and _limpiar(top) not in ("murcia", "ciudad de murcia"):
                                 lat, lon = _geocodificar_cartociudad_ign(top)
                                 if not (lat and lon):
                                     lat, lon = _geocodificar_osm(top)
                                 if lat and lon:
-                                    _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="USER_ENTERED", body={"values": [[top, "CALLE", "Murcia", top, lat, lon, f"Plano/Catastro CARM {sig}", "Extraído de cartografía histórica"]]}))
+                                    _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CALLEJERO}'!A:H", valueInputOption="RAW", body={"values": [[top, "CALLE", "Murcia", top, lat, lon, f"Plano/Catastro CARM {sig}", "Extraído de cartografía histórica"]]}))
                                     callejero.append({"toponimo": top, "tipo": "CALLE", "parroquia": "Murcia", "actual": top, "lat": lat, "lon": lon, "notas": ""})
                                     existentes_c.add(_limpiar(top))
                 m_y = re.search(r"\b(17\d{2}|18\d{2}|19\d{2})\b", txt)
-                _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_PLANOS}'!A:G", valueInputOption="USER_ENTERED", body={"values": [[sig, txt[:220], m_y.group(1) if m_y else "s. XVIII-XIX", url_res or doc_pl["url_fuente"], drive_u, ", ".join(toponimos_nuevos) or "Plano archivado", datetime.now().strftime("%Y-%m-%d %H:%M")]]}))
+                _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_PLANOS}'!A:G", valueInputOption="RAW", body={"values": [[sig, txt[:220], m_y.group(1) if m_y else "s. XVIII-XIX", url_res or doc_pl["url_fuente"], drive_u, ", ".join(toponimos_nuevos) or "Plano archivado", datetime.now().strftime("%Y-%m-%d %H:%M")]]}))
                 ya_planos.add(sig)
                 print(f"   ✓ Plano/Catastro guardado: {sig}")
         except Exception as e:
@@ -1121,9 +1150,22 @@ def mejorar_imagen_paleografica(img_bytes: bytes) -> bytes:
 
 
 def ejecutar_kraken_htr(img_mejorada_bytes: bytes) -> str:
+    global _KRAKEN_NET_CACHE
     modelo_htr = _encontrar_modelo_kraken()
     if not modelo_htr:
         return ""
+    try:
+        from kraken.lib import models as k_models
+        from kraken import blla as k_blla, rpred as k_rpred
+        if _KRAKEN_NET_CACHE is None:
+            _KRAKEN_NET_CACHE = k_models.load_any(modelo_htr)
+        im = Image.open(io.BytesIO(img_mejorada_bytes)).convert("RGB")
+        seg = k_blla.segment(im)
+        lineas = [rec.prediction for rec in k_rpred.rpred(_KRAKEN_NET_CACHE, im, seg) if getattr(rec, "prediction", "")]
+        if lineas:
+            return "\n".join(lineas)[:4800]
+    except Exception:
+        pass
     tmp_dir = tempfile.mkdtemp(prefix="htr_")
     in_p, out_p = os.path.join(tmp_dir, "page.jpg"), os.path.join(tmp_dir, "page.txt")
     try:
@@ -1361,11 +1403,51 @@ def _leer_docs_completitud_map() -> dict:
     return {str(r[0]).strip(): {"completo": MARCA_V5 in str(r[8] if len(r) > 8 else ""), "drive_url": str(r[11] if len(r) > 11 else "").strip()} for r in rows if r and r[0]}
 
 
+def _reparar_coordenadas_props_offline(props_rows: list, callejero: list[dict], acequias: list[dict]) -> list:
+    """Repara coordenadas vacías, dañadas por coma/USER_ENTERED o falsas en monte sur sin gastar IA."""
+    reparar_batch = []
+    for idx, r in enumerate(props_rows):
+        if len(r) < 6:
+            continue
+        lat_cur = salzillo_agentes.parse_coord(r[8] if len(r) > 8 else "")
+        lon_cur = salzillo_agentes.parse_coord(r[9] if len(r) > 9 else "")
+        es_falso_murcia = lat_cur is not None and lon_cur is not None and abs(lat_cur - 37.93475) < 0.002 and abs(lon_cur - (-1.1131)) < 0.002
+        if lat_cur is not None and lon_cur is not None and _coord_valida_murcia(lat_cur, lon_cur) and not es_falso_murcia:
+            continue
+        ub = str(r[5] if len(r) > 5 else "").strip()
+        par = str(r[6] if len(r) > 6 else "").strip()
+        obs = str(r[13] if len(r) > 13 else "").strip()
+        m_off, _ = salzillo_agentes.emparejar_texto_offline(f"{ub} {par} {obs}", callejero)
+        new_match, new_lat, new_lon, new_prec = "", "", "", ""
+        if m_off:
+            new_match = m_off["toponimo"]
+            new_lat, new_lon = str(m_off["lat"]), str(m_off["lon"])
+            new_prec = "CALLEJERO_VERIFICADO" if m_off.get("tipo") in ("CALLE", "PLAZA", "PARTIDO_HUERTA") else "APROXIMADA_ZONA"
+        else:
+            acs = salzillo_agentes.buscar_acequias_en_texto(f"{ub} {par} {obs}")
+            if acs:
+                new_match, new_lat, new_lon, new_prec = acs[0]["nombre"], str(acs[0]["lat"]), str(acs[0]["lon"]), "APROXIMADA_ZONA"
+            elif "murcia" in _limpiar(f"{ub} {par}"):
+                new_match, new_lat, new_lon, new_prec = "Ciudad de Murcia (centro histórico)", "37.9848", "-1.1305", "APROXIMADA_ZONA"
+        if new_lat and new_lon:
+            while len(r) < 16:
+                r.append("")
+            r[7], r[8], r[9], r[15] = new_match, new_lat, new_lon, new_prec
+            reparar_batch.append({"range": f"'{TAB_PROPS}'!H{idx + 2}:J{idx + 2}", "values": [[new_match, new_lat, new_lon]]})
+            reparar_batch.append({"range": f"'{TAB_PROPS}'!P{idx + 2}", "values": [[new_prec]]})
+    if reparar_batch:
+        for i in range(0, len(reparar_batch), 40):
+            _sheets_exec(sheets_svc.spreadsheets().values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "RAW", "data": reparar_batch[i:i+40]}))
+        print(f"   ✓ Auto-reparadas en Sheets {len(reparar_batch)//2} propiedades con coordenadas vacías o dañadas.")
+    return props_rows
+
+
 def _regenerar_y_subir_mapa_historico(callejero: list[dict]):
     try:
         props_rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!A2:Q")).get("values", [])
         obras_rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A2:L")).get("values", [])
         acequias = salzillo_agentes.cargar_acequias_historicas_carm()
+        props_rows = _reparar_coordenadas_props_offline(props_rows, callejero, acequias)
         ruta_html = os.path.join(BASE_DIR, "mapa_salzillo_xviii.html")
         html_bytes = salzillo_agentes.generar_mapa_historico_html(props_rows, obras_rows, callejero, acequias, ruta_html)
         url_mapa = subir_a_drive(html_bytes, "MAPA_HISTORICO_SALZILLO_XVIII.html", "text/html")
@@ -1377,7 +1459,7 @@ def _regenerar_y_subir_mapa_historico(callejero: list[dict]):
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v6.5 (MULTI-IA + GIS + MAPA XVIII)")
+    print("  BOT INVESTIGADOR SALZILLO v6.6 (MULTI-IA + GIS + MAPA XVIII)")
     print(f"  Modo: {MODO_EJECUCION} | HTR: {_encontrar_modelo_kraken() or 'Solo Vision'} | MaxSeg: {MAX_SEGUNDOS_TURNO}s")
     print("==========================================================")
 
@@ -1487,7 +1569,7 @@ def main():
                 if doc["clave_doc"].startswith("UM:"):
                     contenido, ext, mime, imgs_raw, texto_um_directo = descargar_estudio_um_salzillo(s, doc)
                 else:
-                    if drive_url and MODO_EJECUCION in ("reanalizar_drive", "reprocesar_y_nuevos", "solo_reprocesar_incompletos"):
+                    if drive_url and MODO_EJECUCION in ("reanalizar_drive", "reprocesar_y_nuevos", "solo_reprocesar_incompletos", "forzar_todos_guardados"):
                         b_dr = descargar_pdf_desde_drive_url(drive_url)
                         if b_dr and not _es_pdf_basura(b_dr):
                             contenido, ext, mime, imgs_raw = (b_dr, "pdf", "application/pdf", _renderizar_pdf_a_imagenes(b_dr)) if b_dr.startswith(b"%PDF-") else (b_dr, "jpg", "image/jpeg", [b_dr])
@@ -1556,7 +1638,7 @@ def main():
                     if drive_url:
                         print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url}")
 
-                txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v65.txt", "text/plain") if transcripcion_completa else ""
+                txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v66.txt", "text/plain") if transcripcion_completa else ""
 
                 fecha_ex = analisis.get("fecha_exacta") or str(doc["anio"])
                 grado = (analisis.get("grado_verificacion") or "VERIFICADO_CATALOGO_Y_FACSIMIL") if lectura_completa else "PALEOGRAFIA_PARCIAL_REVISAR"
@@ -1661,7 +1743,7 @@ def main():
         _volcar_sin_imagen()
 
     _regenerar_y_subir_mapa_historico(callejero)
-    print(f"\n[FIN TURNO SALZILLO v6.5] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v6.6] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
