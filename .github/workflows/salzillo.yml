@@ -39,31 +39,50 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Cachear entorno Python (.venv)
-        id: cache-venv
+      # --- CARRIL LIGERO PARA solo_mapa (SIN PYTORCH NI KRAKEN) ---
+      - name: Cachear entorno ligero (solo_mapa)
+        id: cache-venv-mapa
+        if: github.event.inputs.modo_ejecucion == 'solo_mapa'
         uses: actions/cache@v4
         with:
           path: .venv
-          key: salzillo-venv-py311-v1-${{ hashFiles('requirements.txt') }}
+          key: salzillo-venv-mapa-v1
 
-      - name: Instalar dependencias base + Kraken HTR (CPU)
-        if: steps.cache-venv.outputs.cache-hit != 'true'
+      - name: Instalar dependencias ligeras (solo_mapa)
+        if: github.event.inputs.modo_ejecucion == 'solo_mapa' && steps.cache-venv-mapa.outputs.cache-hit != 'true'
         run: |
+          pip install -q uv
           python -m venv .venv
-          . .venv/bin/activate
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai kraken huggingface_hub
+          uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai
+
+      # --- CARRIL COMPLETO CON KRAKEN HTR (SOLO CPU) ---
+      - name: Cachear entorno completo (HTR CPU)
+        id: cache-venv-htr
+        if: github.event.inputs.modo_ejecucion != 'solo_mapa'
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: salzillo-venv-htr-v2-${{ hashFiles('requirements.txt') }}
+
+      - name: Instalar dependencias completas + Kraken HTR (CPU)
+        if: github.event.inputs.modo_ejecucion != 'solo_mapa' && steps.cache-venv-htr.outputs.cache-hit != 'true'
+        run: |
+          pip install -q uv
+          python -m venv .venv
+          uv pip install --python .venv/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai kraken huggingface_hub
+          if [ -f requirements.txt ]; then uv pip install --python .venv/bin/python -r requirements.txt; fi
 
       - name: Cachear modelos HTR español s. XVII-XIX
         id: cache-htr
+        if: github.event.inputs.modo_ejecucion != 'solo_mapa'
         uses: actions/cache@v4
         with:
           path: models_htr
           key: salzillo-htr-models-v2
 
       - name: Descargar modelos HTR (Ticha Español XVII-XIX + McCATMuS)
-        if: steps.cache-htr.outputs.cache-hit != 'true'
+        if: github.event.inputs.modo_ejecucion != 'solo_mapa' && steps.cache-htr.outputs.cache-hit != 'true'
         run: |
           . .venv/bin/activate
           mkdir -p models_htr
