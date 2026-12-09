@@ -1,16 +1,16 @@
-name: Alta Produccion Hemeroteca y Laminas
+name: Alta Produccion Forense Hemeroteca
 
 on:
   schedule:
-    - cron: '15 */2 * * *' # Corre cada 2 horas (12 veces al día)
+    - cron: '15 */2 * * *' # Corre cada 2 horas en ubuntu-slim
   workflow_dispatch:
     inputs:
       max_filas:
-        description: 'Cantidad de filas en esta pasada'
+        description: 'Cantidad de filas por turno'
         required: false
         default: '15'
       forzar_todo:
-        description: '¿Forzar reanálisis aunque ya esté blindado? (true/false)'
+        description: '¿Forzar reanálisis aunque ya esté verificado? (true/false)'
         required: false
         default: 'false'
       reiniciar_cursor:
@@ -22,9 +22,9 @@ permissions:
   contents: read
 
 jobs:
-  procesar_lote_produccion:
+  procesar_lote_forense:
     runs-on: ubuntu-slim
-    timeout-minutes: 6
+    timeout-minutes: 8
 
     steps:
       - name: Checkout repositorio
@@ -40,15 +40,17 @@ jobs:
         run: |
           pip install requests curl_cffi pymupdf pillow google-auth google-api-python-client google-genai
 
-      - name: Ejecutar motor de alta producción
+      - name: Ejecutar Reanalizador Forense de Planas
         env:
           PYTHONUNBUFFERED: "1"
           SHEET_ID: ${{ secrets.SHEET_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           MAX_FILAS_LOTE: ${{ github.event.inputs.max_filas || '15' }}
           FORZAR_TODO: ${{ github.event.inputs.forzar_todo || 'false' }}
           REINICIAR_CURSOR: ${{ github.event.inputs.reiniciar_cursor || 'false' }}
