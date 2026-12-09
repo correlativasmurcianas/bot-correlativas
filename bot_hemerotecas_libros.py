@@ -91,6 +91,9 @@ FALSOS_POSITIVOS_ADMIN = {
     "trafico", "tráfico", "licencias de conduccion", "permiso de conducir", "carnet de conducir",
     "jefatura provincial de trafico", "servicio militar", "requisitorias", "pozos artesianos",
     "boletin de minas", "illustrated london news", "rescate naval", "naufragio", "boletin oficial del estado",
+    "sainete", "comedia en", "drama historico", "drama histórico", "zarzuela", "almanaque",
+    "el paso electric", "environmental", "arkansas", "texas", "bogota", "bogotá", "mexico", "méxico",
+    "paco plaza", "pelicula", "película", "horror", "terror", "novela", "poesia", "poesía",
 }
 
 OTROS_MUNICIPIOS = {
@@ -394,9 +397,13 @@ def _recortar_pdf_por_termino(pdf_bytes: bytes, termino: str, max_pags: int = 3,
         puntuadas = []
         for idx in range(min(total_pags, 180)):
             txt_p = _limpiar_str(doc[idx].get_text("text") or "")
-            if not txt_p or es_expediente_admin_ajeno(txt_p): continue
+            if not txt_p or es_expediente_admin_ajeno(txt_p):
+                continue
+            if "murcia" not in txt_p and "salzillo" not in txt_p:
+                continue
             hits = sum(1 for w in palabras if w in txt_p)
-            if hits > 0 and (hits >= 2 or tiene_contexto_cofrade_estricto(txt_p)):
+            if hits > 0 and tiene_contexto_cofrade_estricto(txt_p) and not es_de_otro_municipio(txt_p):
+                puntuadas.append((hits, idx))
                 if not es_de_otro_municipio(txt_p):
                     puntuadas.append((hits, idx))
         if not puntuadas:
@@ -441,10 +448,11 @@ def _descargar_pdf_seguro(s, url_pdf: str, referer: str = "") -> bytes | None:
 def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
     candidatos, vistos = [], set()
     pals = [w for w in _limpiar_str(re.sub(r"[()\[\]]", " ", termino)).split() if w not in STOP_WORDS and len(w) > 2]
-    q_and = " AND ".join(pals[:4]) if pals else "Semana AND Santa AND Murcia"
+    pals_sin_m = [w for w in pals if w not in ("murcia", "salzillo")]
+    q_tema = " AND ".join(pals_sin_m[:3]) if pals_sin_m else "Semana AND Santa"
     queries = [
-        f"({q_and}) AND mediatype:texts",
-        f'("Semana Santa" OR Salzillo OR cofradia OR nazarenos) AND Murcia AND mediatype:texts',
+        f"({q_tema}) AND (Murcia OR Salzillo) AND (cofradia OR procesion OR nazareno OR \"Semana Santa\" OR Salzillo OR Cristo OR Virgen) AND mediatype:texts",
+        f'("Semana Santa" OR cofradias OR nazarenos OR Salzillo) AND Murcia AND mediatype:texts',
     ]
     for idx_q, q_ia in enumerate(queries):
         for p_try in ([pagina, 1] if pagina > 1 else [1]):
@@ -599,6 +607,9 @@ def buscar_en_openalex_pdf(s, termino: str, pagina: int):
                 tit = str(w.get("title") or "").strip()
                 if not wid or not tit or wid in vistos or es_de_otro_municipio(tit) or es_expediente_admin_ajeno(tit):
                     continue
+                    abs_words = " ".join((w.get("abstract_inverted_index") or {}).keys())
+                if not tiene_contexto_cofrade_estricto(f"{tit} {abs_words}"):
+                  continue
                 pdf_u = ((w.get("best_oa_location") or {}).get("pdf_url")) or ((w.get("primary_location") or {}).get("pdf_url")) or ""
                 if not pdf_u:
                     for loc in (w.get("locations") or []):
@@ -643,11 +654,14 @@ def buscar_en_hemerotecas_web_pdf(s, termino: str, pagina: int):
             for it in list(DDGS_cls(timeout=12).text(q_ddg, region="es-es", max_results=8)):
                 u = (it.get("href") or it.get("url") or "").strip()
                 tit = (it.get("title") or "").strip()
+                body_it = (it.get("body") or "").strip()
+                combo = _limpiar_str(f"{tit} {body_it} {u}")
                 if not u.startswith("http") or u in vistos or es_de_otro_municipio(f"{tit} {u}") or es_expediente_admin_ajeno(tit):
                     continue
+                if "murcia" not in combo and "salzillo" not in combo:
+                    continue
                 vistos.add(u)
-                fecha_p = _normalizar_fecha_str(f"{tit} {it.get('body', '')}")
-                if "murcia" not in _limpiar_str(tit_f) and "salzillo" not in _limpiar_str(tit_f): continue
+                fecha_p = _normalizar_fecha_str(f"{tit} {body_it}")
                 candidatos.append({"clave_doc": f"WEB:{abs(hash(u)) % 10**10}", "origen": "WEB", "fuente": "Hemeroteca/Repositorio ES", "url_pdf": u, "fecha_pista": fecha_p, "pista": f"Portal ES ({fecha_p or 'PDF'}) | {tit[:190]}"})
         except Exception:
             pass
@@ -658,7 +672,10 @@ def buscar_en_hemerotecas_web_pdf(s, termino: str, pagina: int):
         if rw.status_code == 200:
             for hit in ((rw.json().get("query") or {}).get("search") or []):
                 tit_f = str(hit.get("title") or "")
-                if not tit_f.lower().endswith(".pdf") or tit_f in vistos:
+                tl = _limpiar_str(tit_f)
+                if not tl.endswith(".pdf") or tit_f in vistos:
+                    continue
+                if not (("murcia" in tl or "salzillo" in tl) and any(k in tl for k in ("semana", "cofrad", "salzillo", "nazaren", "cristo", "virgen", "iglesia", "procesi"))):
                     continue
                 ri = s.get("https://commons.wikimedia.org/w/api.php", params={"action": "query", "titles": tit_f, "prop": "imageinfo", "iiprop": "url", "format": "json"}, timeout=10)
                 for _, pg in ((ri.json().get("query") or {}).get("pages") or {}).items():
