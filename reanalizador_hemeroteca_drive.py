@@ -141,20 +141,14 @@ def extraer_id_drive(drive_url: str) -> str:
 
 def buscar_archivo_en_drive_api(nombre_archivo: str, url_drive_fila: str = "", service_creds=None) -> tuple[str, str]:
     """Busca y descarga el archivo de Drive de forma robusta, devolviendo (file_id, url_drive)."""
-    import urllib.parse
     fid = ""
-    
-    # 1. Intento por ID directo desde la URL guardada en Sheets
     if url_drive_fila:
         m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", url_drive_fila) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", url_drive_fila)
         if m:
             fid = m.group(1)
     
-    # 2. Si no hay ID en la URL, buscamos por nombre vía API de Google Drive
-    if not fid and nombre_archivo and service_creds:
+    if not fid and nombre_archivo:
         try:
-            from googleapiclient.discovery import build
-            drive_svc = build('drive', 'v3', credentials=service_creds)
             query = f"name = '{nombre_archivo.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
             results = drive_svc.files().list(q=query, pageSize=1, fields="files(id, name)").execute()
             files = results.get('files', [])
@@ -172,33 +166,8 @@ def buscar_archivo_en_drive_api(nombre_archivo: str, url_drive_fila: str = "", s
     url_res = f"https://drive.google.com/file/d/{fid}/view" if fid else url_drive_fila
     return fid, url_res
 
-def _descargar_bytes_drive_id_sa(file_id: str, creds) -> bytes:
-    try:
-        from googleapiclient.discovery import build
-        from googleapiclient.http import MediaIoBaseDownload
-        import io
-        drive_svc = build('drive', 'v3', credentials=creds)
-        request = drive_svc.files().get_media(fileId=file_id)
-        fh = io.BytesIO()
-        downloader = MediaIoBaseDownload(fh, request)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        return fh.getvalue()
-    except Exception:
-        # Respaldo por enlace público de descarga directa
-        try:
-            s_pub = cffi_requests.Session(impersonate="chrome")
-            r = s_pub.get(f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t", timeout=25)
-            if r.status_code == 200 and len(r.content) > 500:
-                return r.content
-        except Exception:
-            pass
-    return b""
-
 
 def descargar_desde_drive_api(drive_url_o_id: str) -> tuple[bytes, str]:
-    """Descarga el contenido binario real del archivo usando las credenciales oficiales de Drive."""
     fid = extraer_id_drive(drive_url_o_id)
     if not fid:
         return b"", ""
@@ -216,10 +185,10 @@ def descargar_desde_drive_api(drive_url_o_id: str) -> tuple[bytes, str]:
             if "pdf" in mime.lower() or contenido.startswith(b"%PDF-"):
                 return contenido, "application/pdf"
             return contenido, "image/jpeg"
-    except Exception as e:
-        # Fallback HTTP autenticado si hiciera falta
+    except Exception:
         try:
-            r = cffi_requests.Session(impersonate="chrome").get(f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t", timeout=25)
+            s_pub = cffi_requests.Session(impersonate="chrome")
+            r = s_pub.get(f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t", timeout=25)
             if r.status_code == 200 and len(r.content) > 1500 and "text/html" not in (r.headers.get("content-type") or "").lower():
                 return r.content, ("application/pdf" if r.content.startswith(b"%PDF-") else "image/jpeg")
         except Exception:
@@ -228,7 +197,6 @@ def descargar_desde_drive_api(drive_url_o_id: str) -> tuple[bytes, str]:
 
 
 def recortar_pdf_inteligente(pdf_bytes: bytes, cofradia: str) -> tuple[bytes, int, str]:
-    """Escanea el PDF y selecciona exactamente las páginas que hablan de Semana Santa."""
     if pymupdf is None or not pdf_bytes or not pdf_bytes.startswith(b"%PDF-"):
         return pdf_bytes, 1, ""
     try:
@@ -250,7 +218,6 @@ def recortar_pdf_inteligente(pdf_bytes: bytes, cofradia: str) -> tuple[bytes, in
                 puntuadas.append((score, idx, doc[idx].get_text("text") or ""))
 
         if not puntuadas:
-            # Si no hay texto OCR detectable, enviar las primeras 3 páginas
             nuevo = pymupdf.open()
             for p in range(min(3, total_pags)):
                 nuevo.insert_pdf(doc, from_page=p, to_page=p)
@@ -405,35 +372,29 @@ def main():
         cita_lit = str(r[11] if len(r) > 11 else "").strip()
         laminas_json = str(r[12] if len(r) > 12 else "").strip()
 
-        # Si ya tiene cita literal, página y láminas verificadas, no gastar saldo salvo forzar
         ya_blindado = bool(evid_pag and cita_lit and laminas_json.startswith("{"))
         if ya_blindado and not FORZAR_TODO:
             continue
 
         print(f"\n-> [FILA {row_num}/{total_filas}] {archivo} ({cofradia})")
 
-        # 1) Asegurar Drive_URL si falta
-        fid = extraer_id_drive(drive_url)
-        if not fid:
-            fid, drive_url_nueva = buscar_archivo_en_drive_api(archivo)
-            if fid:
-                drive_url = drive_url_nueva
-                sheets_svc.spreadsheets().values().update(
-                    spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!J{row_num}",
-                    valueInputOption="RAW", body={"values": [[drive_url]]}
-                ).execute()
-                enlazadas_drive += 1
-                print(f"   ✓ Enlazado a Drive: {drive_url}")
-            else:
-                print(f"   ⚠️ Archivo no encontrado en Drive por nombre: {archivo}")
+        fid, drive_url_nueva = buscar_archivo_en_drive_api(archivo, drive_url, drive_svc)
+        if fid and drive_url_nueva != drive_url:
+            drive_url = drive_url_nueva
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!J{row_num}",
+                valueInputOption="RAW", body={"values": [[drive_url]]}
+            ).execute()
+            enlazadas_drive += 1
+            print(f"   ✓ Enlazado a Drive: {drive_url}")
+        elif not fid:
+            print(f"   ⚠️ Archivo no encontrado en Drive por nombre: {archivo}")
 
-        # 2) Proteger filas ya publicadas o descartadas definitivamente
         if estado in ("UTILIZADO", "USADO", "PUBLICADO", "DESCARTADO"):
             print(f"   -> Fila protegida por estado: {estado}")
             procesadas += 1
             continue
 
-        # 3) Filtro rápido geográfico (fuera de Murcia capital)
         if es_de_otro_municipio(f"{archivo} {periodico} {cofradia} {resumen}"):
             print("   ✗ Descartado: municipio ajeno a Murcia capital.")
             sheets_svc.spreadsheets().values().update(
@@ -445,20 +406,17 @@ def main():
             procesadas += 1
             continue
 
-        # 4) Descarga real del archivo desde Drive
         if not fid:
             print("   ✗ Imposible reanalizar sin enlace de Drive.")
             continue
 
-        contenido, mime = descargar_desde_drive_api(fid)
+        contenido, mime = descargar_desde_drive_api(drive_url)
         if not contenido:
             print("   ✗ Error al descargar el contenido del archivo de Drive.")
             continue
 
-        # 5) Recorte inteligente al pasaje cofrade real
         contenido_recortado, pag_hallazgo, muestra_ocr = recortar_pdf_inteligente(contenido, cofradia)
 
-        # 6) Reanálisis Forense con IA
         res_ia = ejecutar_analisis_ia_forense(contenido_recortado, mime, archivo, cofradia, pag_hallazgo)
         if not res_ia:
             print("   ⚠️ La IA no devolvió un JSON válido.")
@@ -475,7 +433,6 @@ def main():
             procesadas += 1
             continue
 
-        # 7) Guardar resultados blindados
         n_fec = res_ia.get("fecha_exacta") or fecha
         n_per = res_ia.get("periodico_o_fuente") or periodico
         n_cof = res_ia.get("cofradia_real") or cofradia
