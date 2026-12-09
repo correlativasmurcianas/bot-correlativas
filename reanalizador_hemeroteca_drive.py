@@ -15,6 +15,8 @@ from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
 
+import ia_comite
+
 try:
     import pymupdf
 except Exception:
@@ -35,7 +37,6 @@ FORZAR_TODO = os.environ.get("FORZAR_TODO", "false").strip().lower() == "true"
 
 MAX_FILAS_LOTE = int(os.environ.get("MAX_FILAS_LOTE", "8") or 8)
 MAX_SEGUNDOS = int(os.environ.get("MAX_SEGUNDOS", "320") or 320)
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 TERMINOS_VETADOS_MURCIA = [
     "cabo de varas", "enaguilla", "enaguillas", "costalero", "costaleros",
@@ -96,21 +97,6 @@ def validar_lexico_murciano(texto: str) -> str:
     return t
 
 
-def _extraer_json(texto: str):
-    texto = (texto or "").strip()
-    try:
-        d = json.loads(texto)
-    except Exception:
-        m = re.search(r"\{[\s\S]*\}", texto)
-        if not m:
-            return None
-        try:
-            d = json.loads(m.group())
-        except Exception:
-            return None
-    return d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
-
-
 def leer_cursor() -> tuple[int | None, int]:
     try:
         rows = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cursor_Anos_Bots'!A2:E").execute().get("values", [])
@@ -140,7 +126,7 @@ def extraer_id_drive(drive_url: str) -> str:
 
 
 def buscar_archivo_en_drive_api(nombre_archivo: str, url_drive_fila: str = "", service_creds=None) -> tuple[str, str]:
-    """Busca y descarga el archivo de Drive de forma robusta, devolviendo (file_id, url_drive)."""
+    """Busca el archivo en Drive de forma tolerante a prefijos de duplicados (ej. '1-28-3-1978.pdf')."""
     fid = ""
     if url_drive_fila:
         m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", url_drive_fila) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", url_drive_fila)
@@ -149,16 +135,16 @@ def buscar_archivo_en_drive_api(nombre_archivo: str, url_drive_fila: str = "", s
     
     if not fid and nombre_archivo:
         try:
-            query = f"name = '{nombre_archivo.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
-            results = drive_svc.files().list(q=query, pageSize=1, fields="files(id, name)").execute()
+            limpio_nom = nombre_archivo.strip()
+            base_n = os.path.splitext(limpio_nom)[0]
+            base_limpia = re.sub(r"^\d+-", "", base_n)
+            
+            query = f"name contains '{base_limpia.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
+            results = drive_svc.files().list(q=query, pageSize=5, fields="files(id, name)").execute()
             files = results.get('files', [])
-            if not files:
-                base_n = os.path.splitext(nombre_archivo)[0]
-                if len(base_n) >= 4:
-                    query_parcial = f"name contains '{base_n.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
-                    results = drive_svc.files().list(q=query_parcial, pageSize=3, fields="files(id, name)").execute()
-                    files = results.get('files', [])
+            
             if files:
+                files.sort(key=lambda x: (0 if x['name'].lower() == limpio_nom.lower() else 1, len(x['name'])))
                 fid = files[0]['id']
         except Exception:
             pass
@@ -238,78 +224,6 @@ def recortar_pdf_inteligente(pdf_bytes: bytes, cofradia: str) -> tuple[bytes, in
         return pdf_bytes, 1, ""
 
 
-def ejecutar_analisis_ia_forense(contenido: bytes, mime: str, archivo: str, cofradia_pista: str, pag_estimada: int) -> dict | None:
-    prompt = f"""Eres el Archivero Mayor e Historiador de la Semana Santa de la CIUDAD DE MURCIA para 'Correlativas Murcianas'.
-Analiza con RIGOR HISTÓRICO ABSOLUTO (cero invención) este documento original ya guardado en Drive:
-- Archivo: "{archivo}"
-- Cofradía orientativa: "{cofradia_pista}"
-- Página estimada del hallazgo: {pag_estimada}
-
-REGLAS INQUEBRANTABLES:
-1. ÁMBITO ESTRICTO MURCIA CAPITAL: Si el documento trata sobre la Semana Santa de Cartagena, Lorca, Villena, Cieza, Jumilla, Yecla, Totana, Fortuna u otro municipio ajeno a Murcia capital, responde obligatoriamente: "es_murcia_capital": false.
-2. CERO INVENCIÓN: Extrae SOLO lo que esté literalmente impreso. Si el texto no menciona flores, túnicas o imagineros, PROHIBIDO inventarlos.
-3. LÉXICO GENUINO DE MURCIA CAPITAL:
-   - Prohibido terminantemente: "cabo de varas", "costalero", "enaguilla", "palio", "chicota", "capataz".
-   - En Murcia se dice: "cabo de andas", "estante", "paso / trono", "capuz", "túnica", "seno".
-4. LOCALIZACIÓN VISUAL OBLIGATORIA: Identifica la página exacta del hallazgo y copia una cita literal exacta de 3 a 6 líneas entrecomilladas que demuestre la noticia.
-5. GENERAR LÁMINAS MAXIMIZADAS: Genera entre 3 y 8 láminas con datos reales desglosados (nombres, fechas, horarios, precios, anécdotas documentadas).
-
-Devuelve EXCLUSIVAMENTE este JSON:
-{{
-  "es_murcia_capital": true,
-  "fecha_exacta": "DD/MM/AAAA",
-  "periodico_o_fuente": "Nombre exacto de la cabecera o libro",
-  "cofradia_real": "Nombre de la cofradía de Murcia capital",
-  "resumen_fiel": "Resumen histórico riguroso (50-90 palabras basado SOLO en el texto)",
-  "anecdota_literal": "Curiosidad o detalle comprobable presente en el documento",
-  "valoracion": 8,
-  "evidencia_localizada": {{
-    "pagina": {pag_estimada},
-    "cita_literal_exacta": "«...párrafo literal copiado exactamente como está escrito...»",
-    "ubicacion_en_pagina": "Columna / faldón / párrafo"
-  }},
-  "laminas_carrusel": [
-    {{
-      "numero": 1,
-      "tipo": "PORTADA",
-      "titular": "Titular riguroso de impacto (máx 9 palabras)",
-      "bajada": "Fuente histórica y fecha exacta",
-      "cita_destacada": ""
-    }},
-    {{
-      "numero": 2,
-      "tipo": "CRONICA_DATOS",
-      "titular": "Subtítulo temático",
-      "cuerpo": "Desarrollo con nombres, datos o acuerdos sin inventar nada.",
-      "cita_destacada": "«Frase literal del documento»"
-    }}
-  ]
-}}"""
-
-    for k in GEMINI_KEYS:
-        client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=35_000))
-        for mod in MODELOS_GEMINI:
-            try:
-                cfg = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0)
-                if "3.8" in mod:
-                    cfg.thinking_config = types.ThinkingConfig(thinking_level="low")
-                resp = client.models.generate_content(
-                    model=mod,
-                    contents=[types.Part.from_bytes(data=contenido, mime_type=mime), prompt],
-                    config=cfg,
-                )
-                raw = resp.text.strip()
-                raw_limpio = validar_lexico_murciano(raw)
-                d = _extraer_json(raw_limpio)
-                if d and ("es_murcia_capital" in d or "resumen_fiel" in d):
-                    return d
-            except Exception as e:
-                err = str(e)
-                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "400", "404")):
-                    break
-    return None
-
-
 def asegurar_cabeceras_rigor():
     try:
         res = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!K1:M1").execute()
@@ -378,7 +292,8 @@ def main():
 
         print(f"\n-> [FILA {row_num}/{total_filas}] {archivo} ({cofradia})")
 
-        fid, drive_url_nueva = buscar_archivo_en_drive_api(archivo, drive_url, drive_svc)
+        # Llamada corregida con empaquetado de 2 valores
+        fid, drive_url_nueva = buscar_archivo_en_drive_api(archivo, drive_url)
         if fid and drive_url_nueva != drive_url:
             drive_url = drive_url_nueva
             sheets_svc.spreadsheets().values().update(
@@ -417,7 +332,49 @@ def main():
 
         contenido_recortado, pag_hallazgo, muestra_ocr = recortar_pdf_inteligente(contenido, cofradia)
 
-        res_ia = ejecutar_analisis_ia_forense(contenido_recortado, mime, archivo, cofradia, pag_hallazgo)
+        # Conectado al nuevo ia_comite con lupa de párrafos y nota 0-10
+        res_ia = ia_comite.analizar_documento_multimotor(
+            contenido_recortado, mime,
+            prompt_custom=f"""Eres el Archivero Mayor e Historiador de la Semana Santa de la CIUDAD DE MURCIA para 'Correlativas Murcianas'.
+Analiza con RIGOR HISTÓRICO ABSOLUTO este documento original de Drive:
+- Archivo: "{archivo}"
+- Cofradía orientativa: "{cofradia}"
+- Página estimada del hallazgo: {pag_hallazgo}
+
+APLICA LA TÉCNICA DE MARCAJE DE PÁRRAFOS Y VALORACIÓN 0 AL 10:
+1. Identifica si es de Murcia capital ("es_murcia_capital": true/false).
+2. Calcula la valoración (0-10) buscando anécdotas, accidentes, datos económicos de patrimonio o crónicas de impacto.
+3. Extrae la cita literal exacta en evidencias.
+4. Genera entre 3 y 8 láminas con datos reales desglosados.
+
+DEVUELVE EXCLUSIVAMENTE ESTE JSON:
+{{
+  "es_murcia_capital": true,
+  "motivo_descarte": "",
+  "fecha_exacta": "DD/MM/AAAA",
+  "periodico_o_fuente": "Nombre exacto",
+  "cofradia_real": "Cofradía de Murcia",
+  "resumen_fiel": "Resumen riguroso (50-90 palabras)",
+  "anecdota_literal": "Curiosidad, suceso o detalle comprobable",
+  "valoracion": 8,
+  "evidencia_localizada": {{
+    "pagina": {pag_hallazgo},
+    "cita_literal_exacta": "«...párrafo literal copiado...»",
+    "ubicacion_en_pagina": "Columna / faldón"
+  }},
+  "laminas_carrusel": [
+    {{
+      "numero": 1,
+      "tipo": "PORTADA",
+      "titular": "Titular de impacto (máx 9 palabras)",
+      "bajada": "Fuente y fecha",
+      "cita_destacada": ""
+    }}
+  ]
+}}""",
+            inicio=t0, max_seg=MAX_SEGUNDOS
+        )
+
         if not res_ia:
             print("   ⚠️ La IA no devolvió un JSON válido.")
             continue
@@ -459,7 +416,7 @@ def main():
 
         enriquecidas += 1
         procesadas += 1
-        print(f"   ✓ [REANALIZADO Y BLINDADO] Pág. {n_pag} | Cita: {n_cita[:80]}... | Láminas: {len(res_ia.get('laminas_carrusel', []))}")
+        print(f"   ✓ [REANALIZADO Y BLINDADO] Pág. {n_pag} | Nota: {n_val}/10 | Cita: {n_cita[:70]}...")
 
     sig = ultima_fila + 1 if ultima_fila < total_filas else 2
     guardar_cursor(fila_c, sig, "COMPLETADO_VUELTA" if sig == 2 else "EN_CURSO")
