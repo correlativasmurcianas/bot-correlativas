@@ -139,31 +139,79 @@ def extraer_id_drive(drive_url: str) -> str:
     return m.group(1) if m else (drive_url.strip() if re.match(r"^[a-zA-Z0-9_-]{15,}$", str(drive_url or "").strip()) else "")
 
 
-def buscar_archivo_en_drive_api(nombre_archivo: str) -> tuple[str, str]:
-    """Busca el archivo directamente con la API de Drive v3 de forma 100% segura."""
-    if not nombre_archivo:
-        return "", ""
+def buscar_archivo_en_drive_api(nombre_archivo: str, url_drive_fila: str = "", service_creds=None) -> bytes:
+    """Busca y descarga el archivo de Drive de forma robusta:
+       1º Directo por ID si la URL de la celda lo contiene.
+       2º Por nombre exacto.
+       3º Por coincidencia parcial o búsqueda en la carpeta general de Hemeroteca.
+    """
+    import urllib.parse
+    
+    # 1. Intento por ID directo desde la URL guardada en Sheets
+    if url_drive_fila:
+        m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", url_drive_fila) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", url_drive_fila)
+        if m:
+            fid = m.group(1)
+            try:
+                # Descarga usando las credenciales de Service Account de Google Drive API v3
+                res_bytes = _descargar_bytes_drive_id_sa(fid, service_creds)
+                if res_bytes and len(res_bytes) > 500:
+                    return res_bytes
+            except Exception:
+                pass
+
+    # 2. Si no hay URL o falló, intentamos buscar el archivo por nombre vía API de Google Drive
+    if not nombre_archivo or not service_creds:
+        return b""
+    
     try:
-        q = f"name = '{nombre_archivo}' and trashed = false"
-        res = drive_svc.files().list(q=q, fields="files(id, name, webViewLink, mimeType)").execute()
-        files = res.get("files", [])
+        from googleapiclient.discovery import build
+        drive_svc = build('drive', 'v3', credentials=service_creds)
+        
+        # Búsqueda por nombre exacto
+        query = f"name = '{nombre_archivo.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
+        results = drive_svc.files().list(q=query, pageSize=1, fields="files(id, name)").execute()
+        files = results.get('files', [])
+        
+        # Si no aparece exacto, búsqueda parcial por si cambió el formato
+        if not files:
+            base_n = os.path.splitext(nombre_archivo)[0]
+            if len(base_n) >= 4:
+                query_parcial = f"name contains '{base_n.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
+                results = drive_svc.files().list(q=query_parcial, pageSize=3, fields="files(id, name)").execute()
+                files = results.get('files', [])
+
         if files:
-            f = files[0]
-            url = f.get("webViewLink") or f"https://drive.google.com/file/d/{f['id']}/view"
-            return f["id"], url
+            fid = files[0]['id']
+            return _descargar_bytes_drive_id_sa(fid, service_creds)
+    except Exception as e:
+        print(f"   [AVISO DRIVE API] {e}")
+
+    return b""
+
+def _descargar_bytes_drive_id_sa(file_id: str, creds) -> bytes:
+    try:
+        from googleapiclient.discovery import build
+        from googleapiclient.http import MediaIoBaseDownload
+        import io
+        drive_svc = build('drive', 'v3', credentials=creds)
+        request = drive_svc.files().get_media(fileId=file_id)
+        fh = io.BytesIO()
+        downloader = MediaIoBaseDownload(fh, request)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+        return fh.getvalue()
     except Exception:
-        pass
-    # Fallback con Apps Script si estuviera configurado
-    if DRIVE_UPLOAD_URL:
+        # Respaldo por enlace público de descarga directa
         try:
-            r = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}, timeout=15)
-            if r.status_code == 200 and r.text.strip().startswith("{"):
-                d = r.json()
-                if d.get("id"):
-                    return d["id"], d.get("url") or f"https://drive.google.com/file/d/{d['id']}/view"
+            s_pub = cffi_requests.Session(impersonate="chrome")
+            r = s_pub.get(f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t", timeout=25)
+            if r.status_code == 200 and len(r.content) > 500:
+                return r.content
         except Exception:
             pass
-    return "", ""
+    return b""
 
 
 def descargar_desde_drive_api(drive_url_o_id: str) -> tuple[bytes, str]:
