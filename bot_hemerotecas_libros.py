@@ -75,6 +75,38 @@ TERMINOS_POR_COFRADIA = {
     "yacente": ["Cristo Yacente Murcia", "Virgen de la Soledad Murcia"],
     "resucitado": ["Archicofradía del Resucitado Murcia", "Procesión del Resucitado Murcia"],
     "otros": ["Semana Santa Murcia", "Salzillo Murcia", "Cofradías Murcia", "Nazarenos Murcia"],
+    EXPANSION_CONSULTAS_ACADEMICAS = {
+    "lunes santo": '("Cristo del Perdon" OR "San Antolin") AND Murcia',
+    "martes santo": '("Cristo del Rescate" OR "Cristo de la Salud") AND Murcia',
+    "miercoles santo": '("Los Coloraos" OR "Cristo de la Sangre" OR "Iglesia del Carmen") AND Murcia',
+    "miércoles santo": '("Los Coloraos" OR "Cristo de la Sangre" OR "Iglesia del Carmen") AND Murcia',
+    "jueves santo": '("Cristo del Refugio" OR "Silencio") AND Murcia',
+    "viernes santo": '("Cofradia de Jesus" OR Salzillo OR "Santo Sepulcro" OR Servitas) AND Murcia',
+    "sabado santo": '("Cristo Yacente" OR "Soledad") AND Murcia',
+    "sábado santo": '("Cristo Yacente" OR "Soledad") AND Murcia',
+    "domingo de ramos": '("Cristo de la Esperanza" OR "San Pedro") AND Murcia',
+    "domingo de resurreccion": '("El Resucitado" OR "Santa Eulalia") AND Murcia',
+    "domingo de resurrección": '("El Resucitado" OR "Santa Eulalia") AND Murcia',
+    "viernes de dolores": '("Cristo del Amparo" OR "San Nicolas") AND Murcia',
+    "sabado de pasion": '("Cofradia de la Fe" OR "Cristo de la Caridad") AND Murcia',
+    "sábado de pasión": '("Cofradia de la Fe" OR "Cristo de la Caridad") AND Murcia',
+    "estante mayor": '("estantes" OR "cabo de andas") AND (trono OR nazarenos) AND Murcia',
+    "estante murciano": '("estantes" OR "cabo de andas") AND (trono OR nazarenos) AND Murcia',
+    "nueva tarima": '("trono" OR "paso") AND cofradia AND Murcia',
+    "nuevo paso": '("trono" OR "paso" OR escultor) AND cofradia AND Murcia',
+    "nuevo trono": '("trono" OR "andas") AND cofradia AND Murcia',
+}
+
+def afinar_termino_para_repositorios(termino_raw: str) -> str:
+    t_clean = _limpiar_str(termino_raw)
+    if t_clean in EXPANSION_CONSULTAS_ACADEMICAS:
+        return EXPANSION_CONSULTAS_ACADEMICAS[t_clean]
+    for k, v in EXPANSION_CONSULTAS_ACADEMICAS.items():
+        if k in t_clean:
+            return v
+    pals = [w for w in t_clean.split() if w not in STOP_WORDS and len(w) > 2]
+    base = " ".join(pals[:3]) if pals else "Semana Santa"
+    return f'("{base}") AND Murcia' if "murcia" not in base else base
 }
 
 CONTEXTO_COFRADE_ESTRICTO = {
@@ -457,37 +489,38 @@ def _descargar_pdf_seguro(s, url_pdf: str, referer: str = "") -> bytes | None:
 
 def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
     candidatos, vistos = [], set()
-    pals = [w for w in _limpiar_str(re.sub(r"[()\[\]]", " ", termino)).split() if w not in STOP_WORDS and len(w) > 2]
-    q_simple = " ".join(pals[:2]) if pals else "Semana Santa"
+    q_afinado = afinar_termino_para_repositorios(termino)
+    
+    # 1. Búsqueda específica por el tema afinado
+    # 2. Búsqueda amplia en fondos y libros históricos digitalizados de Murcia capital
     queries = [
-        f'("{q_simple}") AND (Murcia OR Salzillo) AND mediatype:texts',
-        f'(Murcia) AND ("Semana Santa" OR Salzillo OR "cofradias" OR "nazarenos" OR "procesiones") AND mediatype:texts',
+        f'({q_afinado}) AND mediatype:texts',
+        f'(title:(Murcia) OR description:(Murcia)) AND ("Semana Santa" OR Salzillo OR cofradia OR procesion OR "Pasion Murciana") AND mediatype:texts',
     ]
-    fb_usado = getattr(buscar_en_archive_org, "_fb_usado", False)
+    
     for idx_q, q_ia in enumerate(queries):
-        if idx_q == 1 and fb_usado:
+        # En la consulta general de libros de Murcia solo buscamos una vez
+        if idx_q == 1 and getattr(buscar_en_archive_org, "_fondos_vistos", False):
             break
         if idx_q == 1:
-            buscar_en_archive_org._fb_usado = True
-        for p_try in ([pagina, 1] if pagina > 1 else [1]):
-            try:
-                r = s.get("https://archive.org/advancedsearch.php", params={"q": q_ia, "fl[]": ["identifier", "title", "date", "year"], "sort[]": "downloads desc", "rows": "12", "start": str((p_try - 1) * 12), "output": "json"}, timeout=12)
-                if r.status_code == 200:
-                    docs = r.json().get("response", {}).get("docs", [])
-                    for d in docs:
-                        ident, titulo = str(d.get("identifier", "")).strip(), str(d.get("title", "")).strip()
-                        if not ident or ident in vistos or es_de_otro_municipio(f"{ident} {titulo}") or es_expediente_admin_ajeno(titulo):
-                            continue
-                        vistos.add(ident)
-                        fecha_raw = str(d.get("date") or d.get("year") or "").strip()
-                        fecha_pista = _normalizar_fecha_str(fecha_raw)
-                        candidatos.append({"clave_doc": f"IA:{ident}", "origen": "IA", "fuente": "Internet Archive", "identifier": ident, "fecha_pista": fecha_pista, "pista": f"Archive.org ({fecha_pista or fecha_raw}) | {titulo[:200]}"})
-                    if docs:
-                        break
-            except Exception:
-                pass
-        if candidatos:
-            break
+            buscar_en_archive_org._fondos_vistos = True
+            
+        try:
+            r = s.get("https://archive.org/advancedsearch.php", params={"q": q_ia, "fl[]": ["identifier", "title", "date", "year"], "sort[]": "downloads desc", "rows": "10", "start": str((max(1, pagina) - 1) * 10), "output": "json"}, timeout=12)
+            if r.status_code == 200:
+                docs = r.json().get("response", {}).get("docs", [])
+                for d in docs:
+                    ident, titulo = str(d.get("identifier", "")).strip(), str(d.get("title", "")).strip()
+                    if not ident or ident in vistos or es_de_otro_municipio(f"{ident} {titulo}") or es_expediente_admin_ajeno(titulo):
+                        continue
+                    vistos.add(ident)
+                    fecha_raw = str(d.get("date") or d.get("year") or "").strip()
+                    fecha_pista = _normalizar_fecha_str(fecha_raw)
+                    candidatos.append({"clave_doc": f"IA:{ident}", "origen": "IA", "fuente": "Internet Archive", "identifier": ident, "fecha_pista": fecha_pista, "pista": f"Archive.org ({fecha_pista or fecha_raw}) | {titulo[:200]}"})
+                if docs:
+                    break
+        except Exception:
+            pass
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
     
@@ -518,7 +551,7 @@ def descargar_archive_org(s, doc: dict, termino: str):
 def buscar_en_um_academico(s, termino: str, pagina: int):
     candidatos, vistos = [], set()
     pals = [w for w in _limpiar_str(re.sub(r"[()\[\]]", " ", termino)).split() if w not in STOP_WORDS and len(w) > 2]
-    q_base = " ".join(pals[:3]) if pals else normalizar_acentos_consulta(termino)
+    q_afinado = afinar_termino_para_repositorios(termino).replace('"', '').replace(' AND ', ' ')
     q_dig = q_base if "murcia" in _limpiar_str(q_base) else f"{q_base} murcia"
 
     for p_try in ([pagina, 1] if pagina > 1 else [1]):
@@ -617,7 +650,7 @@ def buscar_en_openalex_pdf(s, termino: str, pagina: int):
     """Herramienta nueva: OpenAlex API gratuita (Dialnet, CSIC, revistas de arte e historia de España con PDF directo)."""
     candidatos, vistos = [], set()
     pals = [w for w in _limpiar_str(re.sub(r"[()\[\]]", " ", termino)).split() if w not in STOP_WORDS and len(w) > 2]
-    q_oa = " ".join(pals[:4]) if pals else termino
+    q_afinado = afinar_termino_para_repositorios(termino).replace('"', '').replace(' AND ', ' ')
     if "murcia" not in _limpiar_str(q_oa):
         q_oa += " murcia"
 
