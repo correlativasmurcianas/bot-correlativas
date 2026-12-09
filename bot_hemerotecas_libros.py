@@ -102,6 +102,7 @@ OTROS_MUNICIPIOS = {
     "mula", "bullas", "alhama de murcia", "alcantarilla", "molina de segura",
     "aguilas", "águilas", "mazarron", "mazarrón", "san javier", "san pedro del pinatar",
     "torre pacheco", "la union", "la unión", "archena", "calasparra", "moratalla",
+    "blanca", "ricote", "ulea", "ojos", "ojós", "librilla", "pliego", "beniel", "santomera",
     "paso azul", "paso blanco", "marrajos", "californios", "resucitado de cartagena",
 }
 
@@ -454,7 +455,12 @@ def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
         f"({q_tema}) AND (Murcia OR Salzillo) AND (cofradia OR procesion OR nazareno OR \"Semana Santa\" OR Salzillo OR Cristo OR Virgen) AND mediatype:texts",
         f'("Semana Santa" OR cofradias OR nazarenos OR Salzillo) AND Murcia AND mediatype:texts',
     ]
+    fb_usado = getattr(buscar_en_archive_org, "_fb_usado", False)
     for idx_q, q_ia in enumerate(queries):
+        if idx_q == 1 and fb_usado:
+            break
+        if idx_q == 1:
+            buscar_en_archive_org._fb_usado = True
         for p_try in ([pagina, 1] if pagina > 1 else [1]):
             try:
                 r = s.get("https://archive.org/advancedsearch.php", params={"q": q_ia, "fl[]": ["identifier", "title", "date", "year"], "sort[]": "downloads desc", "rows": "12", "start": str((p_try - 1) * 12), "output": "json"}, timeout=12)
@@ -467,7 +473,7 @@ def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
                         vistos.add(ident)
                         fecha_raw = str(d.get("date") or d.get("year") or "").strip()
                         fecha_pista = _normalizar_fecha_str(fecha_raw)
-                        candidatos.append({"clave_doc": f"IA:{ident}" if idx_q == 0 else f"IA:{ident}:{_slug_cursor(termino)}", "origen": "IA", "fuente": "Internet Archive", "identifier": ident, "fecha_pista": fecha_pista, "pista": f"Archive.org ({fecha_pista or fecha_raw}) | {titulo[:200]}"})
+                        candidatos.append({"clave_doc": f"IA:{ident}", "origen": "IA", "fuente": "Internet Archive", "identifier": ident, "fecha_pista": fecha_pista, "pista": f"Archive.org ({fecha_pista or fecha_raw}) | {titulo[:200]}"})
                     if docs:
                         break
             except Exception:
@@ -571,7 +577,17 @@ def descargar_um_academico(s, doc: dict, termino: str):
             if r_art.status_code == 200:
                 m_gal = re.search(r'href=["\']([^"\']*/article/view/\d+/\d+)["\']', r_art.text, re.I)
                 if m_gal:
-                    u_pdf = urljoin(doc["url_ojs"], m_gal.group(1)).replace("/article/view/", "/article/download/")
+                    u_gal = urljoin(doc["url_ojs"], m_gal.group(1))
+                    u_cand = u_gal.replace("/article/view/", "/article/download/")
+                    pb_test = _descargar_pdf_seguro(s, u_cand, referer=doc["url_ojs"])
+                    if pb_test:
+                        u_pdf = u_cand
+                    else:
+                        r_gal = s.get(u_gal, timeout=12)
+                        if r_gal.status_code == 200:
+                            m_dl = re.search(r'href=["\']([^"\']*/article/download/\d+/\d+(?:/\d+)?)["\']', r_gal.text, re.I) or re.search(r'(https?://revistas\.um\.es/[^"\'&\s]+/article/download/[^"\'&\s]+)', r_gal.text, re.I)
+                            if m_dl:
+                                u_pdf = urljoin(u_gal, m_dl.group(1))
 
         if not u_pdf:
             return None, None, None
