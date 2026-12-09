@@ -75,7 +75,6 @@ TERMINOS_POR_COFRADIA = {
     "yacente": ["Cristo Yacente Murcia", "Virgen de la Soledad Murcia"],
     "resucitado": ["Archicofradía del Resucitado Murcia", "Procesión del Resucitado Murcia"],
     "otros": ["Semana Santa Murcia", "Salzillo Murcia", "Cofradías Murcia", "Nazarenos Murcia"],
-    EXPANSION_CONSULTAS_ACADEMICAS = {
     "lunes santo": '("Cristo del Perdon" OR "San Antolin") AND Murcia',
     "martes santo": '("Cristo del Rescate" OR "Cristo de la Salud") AND Murcia',
     "miercoles santo": '("Los Coloraos" OR "Cristo de la Sangre" OR "Iglesia del Carmen") AND Murcia',
