@@ -94,7 +94,7 @@ FALSOS_POSITIVOS_ADMIN = {
 }
 
 OTROS_MUNICIPIOS = {
-    "voz de fortuna", "fortuna", "cartagena", "lorca", "cieza", "jumilla",
+    "voz de fortuna", "sodales", "lvf", "fortuna", "cartagena", "lorca", "cieza", "jumilla",
     "yecla", "totana", "caravaca", "cehegin", "cehegín", "abaran", "abarán",
     "mula", "bullas", "alhama de murcia", "alcantarilla", "molina de segura",
     "aguilas", "águilas", "mazarron", "mazarrón", "san javier", "san pedro del pinatar",
@@ -647,6 +647,7 @@ def buscar_en_hemerotecas_web_pdf(s, termino: str, pagina: int):
                     continue
                 vistos.add(u)
                 fecha_p = _normalizar_fecha_str(f"{tit} {it.get('body', '')}")
+                if "murcia" not in _limpiar_str(tit_f) and "salzillo" not in _limpiar_str(tit_f): continue
                 candidatos.append({"clave_doc": f"WEB:{abs(hash(u)) % 10**10}", "origen": "WEB", "fuente": "Hemeroteca/Repositorio ES", "url_pdf": u, "fecha_pista": fecha_p, "pista": f"Portal ES ({fecha_p or 'PDF'}) | {tit[:190]}"})
         except Exception:
             pass
