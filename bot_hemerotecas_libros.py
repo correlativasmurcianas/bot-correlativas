@@ -458,11 +458,10 @@ def _descargar_pdf_seguro(s, url_pdf: str, referer: str = "") -> bytes | None:
 def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
     candidatos, vistos = [], set()
     pals = [w for w in _limpiar_str(re.sub(r"[()\[\]]", " ", termino)).split() if w not in STOP_WORDS and len(w) > 2]
-    pals_sin_m = [w for w in pals if w not in ("murcia", "salzillo")]
-    q_tema = " AND ".join(pals_sin_m[:3]) if pals_sin_m else "Semana AND Santa"
+    q_simple = " ".join(pals[:2]) if pals else "Semana Santa"
     queries = [
-        f"({q_tema}) AND (Murcia OR Salzillo) AND (cofradia OR procesion OR nazareno OR \"Semana Santa\" OR Salzillo OR Cristo OR Virgen) AND mediatype:texts",
-        f'("Semana Santa" OR cofradias OR nazarenos OR Salzillo) AND Murcia AND mediatype:texts',
+        f'("{q_simple}") AND (Murcia OR Salzillo) AND mediatype:texts',
+        f'(Murcia) AND ("Semana Santa" OR Salzillo OR "cofradias" OR "nazarenos" OR "procesiones") AND mediatype:texts',
     ]
     fb_usado = getattr(buscar_en_archive_org, "_fb_usado", False)
     for idx_q, q_ia in enumerate(queries):
@@ -633,8 +632,9 @@ def buscar_en_openalex_pdf(s, termino: str, pagina: int):
                 if not wid or not tit or wid in vistos or es_de_otro_municipio(tit) or es_expediente_admin_ajeno(tit):
                     continue
                     abs_words = " ".join((w.get("abstract_inverted_index") or {}).keys())
-                if not tiene_contexto_cofrade_estricto(f"{tit} {abs_words}"):
-                  continue
+                combo_txt = f"{tit} {abs_words}"
+                if not (tiene_contexto_cofrade_estricto(combo_txt) or "murcia" in _limpiar_str(tit)):
+                    continue
                 pdf_u = ((w.get("best_oa_location") or {}).get("pdf_url")) or ((w.get("primary_location") or {}).get("pdf_url")) or ""
                 if not pdf_u:
                     for loc in (w.get("locations") or []):
@@ -687,7 +687,7 @@ def buscar_en_hemerotecas_web_pdf(s, termino: str, pagina: int):
                     continue
                 vistos.add(u)
                 fecha_p = _normalizar_fecha_str(f"{tit} {body_it}")
-                candidatos.append({"clave_doc": f"WEB:{abs(hash(u)) % 10**10}", "origen": "WEB", "fuente": "Hemeroteca/Repositorio ES", "url_pdf": u, "fecha_pista": fecha_p, "pista": f"Portal ES ({fecha_p or 'PDF'}) | {tit[:190]}"})
+                candidatos.append({"clave_doc": f"WEB:{abs(hash(u)) % 10**10}", "origen": "WEB", "fuente": ("Dialnet" if "dialnet" in u else ("Proyecto Carmesí / RegMurcia" if "regmurcia" in u else ("Prensa Histórica MCU" if "prensahistorica" in u else ("BNE / Hemeroteca Digital" if "bne.es" in u else "Hemeroteca Histórica ES")))), "url_pdf": u, "fecha_pista": fecha_p, "pista": f"Portal ES ({fecha_p or 'PDF'}) | {tit[:190]}"})
         except Exception:
             pass
 
