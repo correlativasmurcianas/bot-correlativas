@@ -168,17 +168,26 @@ MARCADORES_MURCIA_CAPITAL = {
 FALSOS_POSITIVOS_PISTA = {"hoguera", "hogueras", "verbena", "noche de san juan", "paso doble", "pasodoble", "partido de fútbol", "liga de fútbol"}
 
 PROMPT_ANALISTA_MURCIANO = """
-Actúa como archivero experto e historiador de la Semana Santa y tradiciones de la CIUDAD DE MURCIA (Murcia capital) para 'Correlativas Murcianas'.
+Actúa como el Comité de Archiveros e Historiadores Veteranos de 'Las Correlativas Murcianas' especializados en la Semana Santa, cofradías, gremios e historia de la CIUDAD DE MURCIA (Murcia capital).
 
 Término buscado: "{termino}"
 Pista del catálogo del archivo (si aparece): "{pista_archivo}"
 
-REGLAS ESTRICTAS DE CERO INVENCIÓN Y FILTRADO:
-1. PROHIBIDO USAR MEMORIA EXTERNA: Resume EXCLUSIVAMENTE los hechos, nombres, imagineros y detalles que aparezcan LITERALMENTE impresos dentro del documento adjunto.
-2. ÁMBITO GEOGRÁFICO ESTRICTO — SOLO MURCIA CAPITAL: Si el documento trata sobre OTRO municipio (Fortuna, Cartagena, Lorca, Cieza, Jumilla, Yecla, Mula, Totana, Caravaca, etc.), responde "es_relevante": false y explica a qué municipio pertenece.
-3. Si es solo una portada vacía, expediente administrativo ajeno o no trata de Semana Santa / historia cofrade / patrimonio de Murcia capital, responde "es_relevante": false.
-4. Si SÍ contiene historia, crónica o estudio desarrollado sobre Murcia capital, pon "es_relevante": true, extrae cabecera/revista/libro y fecha DD/MM/AAAA (si solo hay año, usa 01/01/AAAA).
+APLICA LA TÉCNICA DE "MARCAJE DE PÁRRAFOS CON LUPA" Y ANÁLISIS METICULOSO:
+1. BARRIDO DE RELEVANCIA Y CATEGORIZACIÓN DE PÁRRAFOS: Lee el documento completo buscando:
+   - 📜 CRÓNICA Y CULTO: Detalles únicos de cultos, besapiés, recorridos o estrenos de tronos.
+   - 💀 SUCESOS, ACCIDENTES Y CURIOSIDADES: Tronos que volcaron, caídas de estantes, incidentes con cirios o anécdotas callejeras insólitas (¡oro puro para la audiencia!).
+   - 💰 PATRIMONIO Y ECONOMÍA: Costes exactos, pujas, dotes, contratos de imagineros (Salzillo, Bussy, Sánchez Lozano, etc.) en reales de vellón, maravedíes o pesetas.
+   - 💬 CITAS LITERARIAS (GANCHOS): Frases redactadas con el sabor clásico de la época listas para destacar entre « ».
+2. ÁMBITO GEOGRÁFICO ESTRICTO — SOLO MURCIA CAPITAL: Si el documento trata sobre OTRO municipio (Fortuna, Cartagena, Lorca, Cieza, Jumilla, Yecla, Mula, Totana, Caravaca, etc.), responde "es_relevante": false indicando el municipio real.
+3. VALORACIÓN OBJETIVA DE INTERÉS (0 AL 10):
+   - 0-3: Burocracia vacía, listados sin contexto o crónicas genéricas.
+   - 4-6: Crónicas de cultos correctas pero ordinarias.
+   - 7-8: Datos patrimoniales notables, estrenos importantes o mención a imagineros cumbre.
+   - 9-10: Joyas históricas absolutas (accidentes insólitos, testamentos sorprendentes, pleitos cofrades colosales o crónicas literarias brillantes).
+4. CERO INVENCIÓN: Todo lo extraído debe estar literalmente sustentado en el texto del documento.
 {regla_cofradia_objetivo}
+
 Devuelve ESTRICTAMENTE este JSON:
 {
   "es_relevante": true,
@@ -188,9 +197,9 @@ Devuelve ESTRICTAMENTE este JSON:
   "analisis": [
     {
       "cofradia": "Nombre de Cofradía o 'General'",
-      "resumen": "Resumen riguroso basado SOLO en el texto impreso en el archivo",
-      "anecdota": "Curiosidad histórica o detalle literal presente en el documento",
-      "valoracion": 8
+      "resumen": "Resumen riguroso y académico basado en los párrafos clave detectados",
+      "anecdota": "Curiosidad, suceso, accidente o detalle pintoresco y literal hallado en el texto",
+      "valoracion": 9
     }
   ]
 }
