@@ -430,6 +430,12 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
         "5. MODO CARRUSEL GENERAL (SIN COFRADÍA FORZADA): Si el documento trata sobre CUALQUIER cofradía, imagen, escultor o historia de la Semana Santa de Murcia capital "
         "(aunque sea distinta al término buscado), SÍ ES RELEVANTE -> responde 'es_relevante': true y pon en 'cofradia' la cofradía real que trata.\n"
     )
+    prompt = (
+        PROMPT_ANALISTA_MURCIANO
+        .replace("{termino}", termino)
+        .replace("{pista_archivo}", pista_archivo or "Sin metadatos previos")
+        .replace("{regla_cofradia_objetivo}", regla_obj)
+    )
     return ia_comite.analizar_documento_multimotor(contenido_bytes, mime_type, prompt, inicio=inicio, max_seg=MAX_SEGUNDOS_TURNO)
 
 
