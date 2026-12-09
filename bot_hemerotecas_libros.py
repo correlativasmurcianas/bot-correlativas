@@ -97,16 +97,34 @@ TERMINOS_POR_COFRADIA = {
 }
 
 def afinar_termino_para_repositorios(termino_raw: str) -> str:
-    t_clean = _limpiar_str(termino_raw)
-    if t_clean in EXPANSION_CONSULTAS_ACADEMICAS:
-        return EXPANSION_CONSULTAS_ACADEMICAS[t_clean]
-    for k, v in EXPANSION_CONSULTAS_ACADEMICAS.items():
-        if k in t_clean:
-            return v
-    pals = [w for w in t_clean.split() if w not in STOP_WORDS and len(w) > 2]
+    t = _limpiar_str(termino_raw)
+    if "lunes santo" in t:
+        return '("Cristo del Perdon" OR "San Antolin") AND Murcia'
+    if "martes santo" in t:
+        return '("Cristo del Rescate" OR "Cristo de la Salud") AND Murcia'
+    if "miercoles santo" in t or "colorao" in t:
+        return '("Los Coloraos" OR "Cristo de la Sangre" OR "Iglesia del Carmen") AND Murcia'
+    if "jueves santo" in t or "silencio" in t:
+        return '("Cristo del Refugio" OR "Silencio") AND Murcia'
+    if "viernes santo" in t:
+        return '("Cofradia de Jesus" OR Salzillo OR "Santo Sepulcro" OR Servitas) AND Murcia'
+    if "sabado santo" in t or "soledad" in t:
+        return '("Cristo Yacente" OR "Soledad") AND Murcia'
+    if "domingo de ramos" in t:
+        return '("Cristo de la Esperanza" OR "San Pedro") AND Murcia'
+    if "resurreccion" in t or "resucitado" in t:
+        return '("El Resucitado" OR "Santa Eulalia") AND Murcia'
+    if "dolores" in t or "amparo" in t:
+        return '("Cristo del Amparo" OR "San Nicolas") AND Murcia'
+    if "pasion" in t or "fe" in t or "caridad" in t:
+        return '("Cofradia de la Fe" OR "Cristo de la Caridad") AND Murcia'
+    if "estante" in t:
+        return '("estantes" OR "cabo de andas") AND Murcia'
+    if "trono" in t or "paso" in t or "tarima" in t:
+        return '("trono" OR "paso") AND cofradia AND Murcia'
+    pals = [w for w in t.split() if w not in STOP_WORDS and len(w) > 2]
     base = " ".join(pals[:3]) if pals else "Semana Santa"
     return f'("{base}") AND Murcia' if "murcia" not in base else base
-}
 
 CONTEXTO_COFRADE_ESTRICTO = {
     "semana santa", "cofradia", "cofradía", "archicofradia", "archicofradía",
