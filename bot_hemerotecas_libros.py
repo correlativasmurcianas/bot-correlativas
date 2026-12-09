@@ -612,63 +612,60 @@ def buscar_en_um_academico(s, termino: str, pagina: int):
     return candidatos
 
 
-def descargar_um_academico(s, doc: dict, termino: str):
-    try:
-        u_pdf = ""
-        if doc.get("uuid_digitum"):
-            r_bundles = s.get(f"https://digitum.um.es/digitum_server/api/core/items/{doc['uuid_digitum']}/bundles", headers={"Accept": "application/json"}, timeout=12)
-            if r_bundles.status_code == 200 and "json" in r_bundles.headers.get("content-type", "").lower():
-                for b in r_bundles.json().get("_embedded", {}).get("bundles", []):
-                    if b.get("name") == "ORIGINAL":
-                        href_bs = b.get("_links", {}).get("bitstreams", {}).get("href")
-                        if href_bs:
-                            r_bs = s.get(href_bs, headers={"Accept": "application/json"}, timeout=12)
-                            if r_bs.status_code == 200:
-                                for bs in r_bs.json().get("_embedded", {}).get("bitstreams", []):
-                                    if str(bs.get("name", "")).lower().endswith(".pdf"):
-                                        u_pdf = bs.get("_links", {}).get("content", {}).get("href", "")
-                                        break
-                    if u_pdf:
-                        break
-        elif doc.get("url_ojs"):
-            r_art = s.get(doc["url_ojs"], timeout=12)
-            if r_art.status_code == 200:
-                m_gal = re.search(r'href=["\']([^"\']*/article/view/\d+/\d+)["\']', r_art.text, re.I)
-                if m_gal:
-                    u_gal = urljoin(doc["url_ojs"], m_gal.group(1))
-                    u_cand = u_gal.replace("/article/view/", "/article/download/")
-                    pb_test = _descargar_pdf_seguro(s, u_cand, referer=doc["url_ojs"])
-                    if pb_test:
-                        u_pdf = u_cand
-                    else:
-                        r_gal = s.get(u_gal, timeout=12)
-                        if r_gal.status_code == 200:
-                            m_dl = re.search(r'href=["\']([^"\']*/article/download/\d+/\d+(?:/\d+)?)["\']', r_gal.text, re.I) or re.search(r'(https?://revistas\.um\.es/[^"\'&\s]+/article/download/[^"\'&\s]+)', r_gal.text, re.I)
-                            if m_dl:
-                                u_pdf = urljoin(u_gal, m_dl.group(1))
+def buscar_en_um_academico(s, termino: str, pagina: int):
+    candidatos, vistos = [], set()
+    q_afinado = afinar_termino_para_repositorios(termino).replace('"', '').replace(' AND ', ' ').replace(' OR ', ' ')
+    pals = [w for w in _limpiar_str(q_afinado).split() if w not in STOP_WORDS and len(w) > 2]
+    q_base = " ".join(pals[:3]) if pals else "semana santa murcia"
+    q_dig = q_base if "murcia" in q_base else f"{q_base} murcia"
 
-        if not u_pdf:
-            return None, None, None
-        pdf_bytes = _descargar_pdf_seguro(s, u_pdf, referer=doc.get("url_ojs", ""))
-        if not pdf_bytes:
-            return None, None, None
-        pdf_rec, pag_match, estado = _recortar_pdf_por_termino(pdf_bytes, termino, max_pags=3, pista=doc.get("pista", ""))
-        if estado in ("DESCARTADO_OCR", "SIN_COINCIDENCIA_TEXTO", "SIN_TEXTO_OCR", "DESCARTADO_MUNICIPIO"):
-            return None, None, estado
-        if pdf_rec:
-            print(f"   -> PDF UM recortado (pág ~{pag_match}, {len(pdf_rec) // 1024} KB)")
-            return pdf_rec, "pdf", "application/pdf"
-    except Exception:
-        pass
-    return None, None, None
+    for p_try in ([pagina, 1] if pagina > 1 else [1]):
+        try:
+            r = s.get("https://digitum.um.es/digitum_server/api/discover/search/objects", params={"query": q_dig, "sort": "dc.date.issued,ASC", "size": "10", "page": str(max(0, p_try - 1))}, headers={"Accept": "application/json"}, timeout=12)
+            if r.status_code == 200 and "json" in r.headers.get("content-type", "").lower():
+                objs = r.json().get("_embedded", {}).get("searchResult", {}).get("_embedded", {}).get("objects", [])
+                for obj in objs:
+                    item = obj.get("_embedded", {}).get("indexableObject", {})
+                    uuid, titulo = item.get("uuid"), item.get("name", "")
+                    if not uuid or uuid in vistos or es_de_otro_municipio(titulo) or es_expediente_admin_ajeno(titulo):
+                        continue
+                    vistos.add(uuid)
+                    fecha_vals = item.get("metadata", {}).get("dc.date.issued", [])
+                    fecha_raw = fecha_vals[0].get("value", "") if fecha_vals else ""
+                    fecha_pista = _normalizar_fecha_str(fecha_raw)
+                    candidatos.append({"clave_doc": f"DIG:{uuid}", "origen": "UM", "fuente": "DIGITUM Universidad de Murcia", "uuid_digitum": uuid, "fecha_pista": fecha_pista, "pista": f"DIGITUM UM ({fecha_pista or fecha_raw}) | {titulo[:200]}"})
+                if objs:
+                    break
+        except Exception:
+            pass
+
+    for rev in ("imafronte", "rmu", "analeshc", "estudiosromanicos", "monteagudo"):
+        try:
+            r_ojs = s.get(f"https://revistas.um.es/{rev}/search/search", params={"query": q_base, "searchPage": str(pagina)}, timeout=8)
+            if r_ojs.status_code == 200:
+                for a in BeautifulSoup(r_ojs.text, "html.parser").find_all("a", href=re.compile(r"/article/view/\d+", re.I)):
+                    u = urljoin("https://revistas.um.es", a["href"].split("#")[0])
+                    if u in vistos:
+                        continue
+                    txt = re.sub(r"\s+", " ", (a.find_parent(["div", "li", "article"]) or a).get_text(" ", strip=True))[:240]
+                    if es_de_otro_municipio(txt) or es_expediente_admin_ajeno(txt):
+                        continue
+                    vistos.add(u)
+                    fecha_pista = _normalizar_fecha_str(txt)
+                    candidatos.append({"clave_doc": f"REVUM:{u.split('/')[-1]}", "origen": "UM", "fuente": "Revistas Universidad de Murcia", "url_ojs": u, "fecha_pista": fecha_pista, "pista": f"Revistas UM/{rev} ({fecha_pista}) | {txt[:200]}"})
+        except Exception:
+            pass
+
+    candidatos.sort(key=_clave_orden_doc)
+    return candidatos
 
 
 def buscar_en_openalex_pdf(s, termino: str, pagina: int):
-    """Herramienta nueva: OpenAlex API gratuita (Dialnet, CSIC, revistas de arte e historia de España con PDF directo)."""
     candidatos, vistos = [], set()
-    pals = [w for w in _limpiar_str(re.sub(r"[()\[\]]", " ", termino)).split() if w not in STOP_WORDS and len(w) > 2]
-    q_afinado = afinar_termino_para_repositorios(termino).replace('"', '').replace(' AND ', ' ')
-    if "murcia" not in _limpiar_str(q_oa):
+    q_afinado = afinar_termino_para_repositorios(termino).replace('"', '').replace(' AND ', ' ').replace(' OR ', ' ')
+    pals = [w for w in _limpiar_str(q_afinado).split() if w not in STOP_WORDS and len(w) > 2]
+    q_oa = " ".join(pals[:4]) if pals else "semana santa murcia"
+    if "murcia" not in q_oa:
         q_oa += " murcia"
 
     for flt in ("is_oa:true,language:es", "is_oa:true"):
@@ -681,10 +678,6 @@ def buscar_en_openalex_pdf(s, termino: str, pagina: int):
                 tit = str(w.get("title") or "").strip()
                 if not wid or not tit or wid in vistos or es_de_otro_municipio(tit) or es_expediente_admin_ajeno(tit):
                     continue
-                    abs_words = " ".join((w.get("abstract_inverted_index") or {}).keys())
-                combo_txt = f"{tit} {abs_words}"
-                if not (tiene_contexto_cofrade_estricto(combo_txt) or "murcia" in _limpiar_str(tit)):
-                    continue
                 pdf_u = ((w.get("best_oa_location") or {}).get("pdf_url")) or ((w.get("primary_location") or {}).get("pdf_url")) or ""
                 if not pdf_u:
                     for loc in (w.get("locations") or []):
@@ -692,6 +685,10 @@ def buscar_en_openalex_pdf(s, termino: str, pagina: int):
                             pdf_u = loc["pdf_url"]
                             break
                 if not pdf_u or "digitum.um.es" in pdf_u:
+                    continue
+                abs_words = " ".join((w.get("abstract_inverted_index") or {}).keys())
+                combo_txt = f"{tit} {abs_words}"
+                if not (tiene_contexto_cofrade_estricto(combo_txt) or "murcia" in _limpiar_str(tit)):
                     continue
                 vistos.add(wid)
                 anio_w = str(w.get("publication_year") or "")
