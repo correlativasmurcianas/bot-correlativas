@@ -93,7 +93,7 @@ def escribir_hoja(nombre_pestana: str, filas: list[list]):
     asegurar_pestana(nombre_pestana)
     sheets_svc.spreadsheets().values().clear(spreadsheetId=SHEET_ID, range=f"'{nombre_pestana}'!A:Z").execute()
     if filas:
-        sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre_pestana}'!A1", valueInputOption="USER_ENTERED", body={"values": filas}).execute()
+        sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre_pestana}'!A1", valueInputOption="RAW", body={"values": filas}).execute()
 
 
 def _extraer_json(texto: str):
@@ -710,7 +710,7 @@ SOLO JSON: {{"diagnostico_conversion":"...","mejora_bio_sugerida":"..."}}""",
     kw_seo = ", ".join(inf_copy.get("palabras_clave_seo", [])) or "Semana Santa de Murcia, hemeroteca histórica Murcia, Salzillo Murcia"
     no_seg_str = f"{cuenta_28d['no_seguidores_pct']}% views ({cuenta_28d['views_no_seguidores']})" if (cuenta_28d["views_no_seguidores"] or cuenta_28d["views_seguidores"]) else "-"
     reach_no_seg_str = f"{cuenta_28d['reach_no_seg_pct']}% cuentas ({cuenta_28d['reach_no_seguidores']})" if (cuenta_28d["reach_no_seguidores"] or cuenta_28d["reach_seguidores"]) else "-"
-    fu_str = f"+{cuenta_28d['altas_seguidores_28d']} / -{cuenta_28d['bajas_seguidores_28d']} (Neto {cuenta_28d['neto_seguidores_28d']:+d})"
+    fu_str = f"Altas: +{cuenta_28d['altas_seguidores_28d']} | Bajas: -{cuenta_28d['bajas_seguidores_28d']} (Neto: {cuenta_28d['neto_seguidores_28d']:+d})"
     taps_rep_str = f"{cuenta_28d['profile_links_taps_28d']} toques enlace / {cuenta_28d['reposts_28d']} reposts"
 
     filas_aud = [
