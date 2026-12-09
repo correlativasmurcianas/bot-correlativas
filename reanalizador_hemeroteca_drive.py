@@ -139,55 +139,38 @@ def extraer_id_drive(drive_url: str) -> str:
     return m.group(1) if m else (drive_url.strip() if re.match(r"^[a-zA-Z0-9_-]{15,}$", str(drive_url or "").strip()) else "")
 
 
-def buscar_archivo_en_drive_api(nombre_archivo: str, url_drive_fila: str = "", service_creds=None) -> bytes:
-    """Busca y descarga el archivo de Drive de forma robusta:
-       1º Directo por ID si la URL de la celda lo contiene.
-       2º Por nombre exacto.
-       3º Por coincidencia parcial o búsqueda en la carpeta general de Hemeroteca.
-    """
+def buscar_archivo_en_drive_api(nombre_archivo: str, url_drive_fila: str = "", service_creds=None) -> tuple[str, str]:
+    """Busca y descarga el archivo de Drive de forma robusta, devolviendo (file_id, url_drive)."""
     import urllib.parse
+    fid = ""
     
     # 1. Intento por ID directo desde la URL guardada en Sheets
     if url_drive_fila:
         m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", url_drive_fila) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", url_drive_fila)
         if m:
             fid = m.group(1)
-            try:
-                # Descarga usando las credenciales de Service Account de Google Drive API v3
-                res_bytes = _descargar_bytes_drive_id_sa(fid, service_creds)
-                if res_bytes and len(res_bytes) > 500:
-                    return res_bytes
-            except Exception:
-                pass
-
-    # 2. Si no hay URL o falló, intentamos buscar el archivo por nombre vía API de Google Drive
-    if not nombre_archivo or not service_creds:
-        return b""
     
-    try:
-        from googleapiclient.discovery import build
-        drive_svc = build('drive', 'v3', credentials=service_creds)
-        
-        # Búsqueda por nombre exacto
-        query = f"name = '{nombre_archivo.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
-        results = drive_svc.files().list(q=query, pageSize=1, fields="files(id, name)").execute()
-        files = results.get('files', [])
-        
-        # Si no aparece exacto, búsqueda parcial por si cambió el formato
-        if not files:
-            base_n = os.path.splitext(nombre_archivo)[0]
-            if len(base_n) >= 4:
-                query_parcial = f"name contains '{base_n.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
-                results = drive_svc.files().list(q=query_parcial, pageSize=3, fields="files(id, name)").execute()
-                files = results.get('files', [])
+    # 2. Si no hay ID en la URL, buscamos por nombre vía API de Google Drive
+    if not fid and nombre_archivo and service_creds:
+        try:
+            from googleapiclient.discovery import build
+            drive_svc = build('drive', 'v3', credentials=service_creds)
+            query = f"name = '{nombre_archivo.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
+            results = drive_svc.files().list(q=query, pageSize=1, fields="files(id, name)").execute()
+            files = results.get('files', [])
+            if not files:
+                base_n = os.path.splitext(nombre_archivo)[0]
+                if len(base_n) >= 4:
+                    query_parcial = f"name contains '{base_n.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
+                    results = drive_svc.files().list(q=query_parcial, pageSize=3, fields="files(id, name)").execute()
+                    files = results.get('files', [])
+            if files:
+                fid = files[0]['id']
+        except Exception:
+            pass
 
-        if files:
-            fid = files[0]['id']
-            return _descargar_bytes_drive_id_sa(fid, service_creds)
-    except Exception as e:
-        print(f"   [AVISO DRIVE API] {e}")
-
-    return b""
+    url_res = f"https://drive.google.com/file/d/{fid}/view" if fid else url_drive_fila
+    return fid, url_res
 
 def _descargar_bytes_drive_id_sa(file_id: str, creds) -> bytes:
     try:
