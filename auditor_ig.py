@@ -46,8 +46,7 @@ MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "").strip()
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 SAMBANOVA_API_KEY = os.environ.get("SAMBANOVA_API_KEY", "").strip()
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
-
-MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 PESTANA_METRICAS = "Metricas_Posts_IG"
 PESTANA_AUDITORIA = "Auditoria_IG"
 PESTANA_HIST_AUD = "Historial_Auditoria_IG"
@@ -89,11 +88,22 @@ def asegurar_pestana(nombre: str):
         sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre}}}]}).execute()
 
 
+def _sanear_celda_aud(v):
+    if v is None:
+        return ""
+    if isinstance(v, (list, tuple, set)):
+        return " | ".join(str(x).strip() for x in v if x is not None and str(x).strip())
+    if isinstance(v, dict):
+        return json.dumps(v, ensure_ascii=False)
+    return v if isinstance(v, (int, float, bool)) else str(v)
+
+
 def escribir_hoja(nombre_pestana: str, filas: list[list]):
     asegurar_pestana(nombre_pestana)
     sheets_svc.spreadsheets().values().clear(spreadsheetId=SHEET_ID, range=f"'{nombre_pestana}'!A:Z").execute()
     if filas:
-        sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre_pestana}'!A1", valueInputOption="RAW", body={"values": filas}).execute()
+        filas_limpias = [[_sanear_celda_aud(c) for c in fila] for fila in filas]
+        sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre_pestana}'!A1", valueInputOption="RAW", body={"values": filas_limpias}).execute()
 
 
 def _extraer_json(texto: str):
