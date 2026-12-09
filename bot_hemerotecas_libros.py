@@ -94,6 +94,7 @@ FALSOS_POSITIVOS_ADMIN = {
     "sainete", "comedia en", "drama historico", "drama histórico", "zarzuela", "almanaque",
     "el paso electric", "environmental", "arkansas", "texas", "bogota", "bogotá", "mexico", "méxico",
     "paco plaza", "pelicula", "película", "horror", "terror", "novela", "poesia", "poesía",
+    "listado provisional", "adjudicacion", "adjudicación", "adjudicatarios", "profesores", "ensenanza", "enseñanza", "oposiciones", "aspirantes", "consejeria de educacion", "consejería de educación", "plaza en primaria",
 }
 
 OTROS_MUNICIPIOS = {
@@ -425,8 +426,10 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
     regla_obj = (
         f"5. FILTRO ESTRICTO DE COFRADÍA OBJETIVO: El usuario busca específicamente sobre '{COFRADIA_OBJETIVO}'. "
         "Si el documento trata únicamente de otra cofradía distinta (sin mencionar la buscada), responde 'es_relevante': false.\n"
-    ) if COFRADIA_OBJETIVO else ""
-    prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace("{pista_archivo}", pista_archivo or "Sin metadatos previos").replace("{regla_cofradia_objetivo}", regla_obj)
+    ) if COFRADIA_OBJETIVO else (
+        "5. MODO CARRUSEL GENERAL (SIN COFRADÍA FORZADA): Si el documento trata sobre CUALQUIER cofradía, imagen, escultor o historia de la Semana Santa de Murcia capital "
+        "(aunque sea distinta al término buscado), SÍ ES RELEVANTE -> responde 'es_relevante': true y pon en 'cofradia' la cofradía real que trata.\n"
+    )
     return ia_comite.analizar_documento_multimotor(contenido_bytes, mime_type, prompt, inicio=inicio, max_seg=MAX_SEGUNDOS_TURNO)
 
 
@@ -665,7 +668,7 @@ def buscar_en_hemerotecas_web_pdf(s, termino: str, pagina: int):
             DDGS_cls = None
 
     if DDGS_cls is not None and pagina <= 2:
-        q_ddg = f"{q_web} filetype:pdf (site:dialnet.unirioja.es OR site:prensahistorica.mcu.es OR site:bne.es OR site:regmurcia.com OR site:cervantesvirtual.com OR site:carm.es)"
+        q_ddg = f"{q_web} filetype:pdf (site:dialnet.unirioja.es OR site:prensahistorica.mcu.es OR site:bne.es OR site:regmurcia.com OR site:cervantesvirtual.com OR site:archivogeneral.carm.es)"
         try:
             for it in list(DDGS_cls(timeout=12).text(q_ddg, region="es-es", max_results=8)):
                 u = (it.get("href") or it.get("url") or "").strip()
