@@ -468,7 +468,8 @@ def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
             break
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
-    def descargar_archive_org(s, doc: dict, termino: str):
+    
+def descargar_archive_org(s, doc: dict, termino: str):
     ident = doc["identifier"]
     try:
         r_meta = s.get(f"https://archive.org/metadata/{ident}/files", timeout=12)
