@@ -1,0 +1,55 @@
+name: Alta Produccion Hemeroteca y Laminas
+
+on:
+  schedule:
+    - cron: '15 */2 * * *' # Corre cada 2 horas (12 veces al día)
+  workflow_dispatch:
+    inputs:
+      max_filas:
+        description: 'Cantidad de filas en esta pasada'
+        required: false
+        default: '15'
+      forzar_todo:
+        description: '¿Forzar reanálisis aunque ya esté blindado? (true/false)'
+        required: false
+        default: 'false'
+      reiniciar_cursor:
+        description: '¿Reiniciar cursor a la fila 2? (true/false)'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: read
+
+jobs:
+  procesar_lote_produccion:
+    runs-on: ubuntu-slim
+    timeout-minutes: 6
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Instalar dependencias
+        run: |
+          pip install requests curl_cffi pymupdf pillow google-auth google-api-python-client google-genai
+
+      - name: Ejecutar motor de alta producción
+        env:
+          PYTHONUNBUFFERED: "1"
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          MAX_FILAS_LOTE: ${{ github.event.inputs.max_filas || '15' }}
+          FORZAR_TODO: ${{ github.event.inputs.forzar_todo || 'false' }}
+          REINICIAR_CURSOR: ${{ github.event.inputs.reiniciar_cursor || 'false' }}
+        run: python reanalizador_alta_produccion.py
