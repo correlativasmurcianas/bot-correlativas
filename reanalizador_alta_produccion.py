@@ -4,7 +4,6 @@ import io
 import sys
 import json
 import time
-import difflib
 import unicodedata
 from datetime import datetime
 from PIL import Image
@@ -134,7 +133,6 @@ def descargar_de_drive(fid: str) -> tuple[bytes, str]:
 
 
 def analizar_pdf_localmente(pdf_bytes: bytes, cofradia: str) -> dict:
-    """Extrae texto con PyMuPDF en 20ms para saber si se puede mandar texto puro (0 tokens visión)."""
     if pymupdf is None or not pdf_bytes or not pdf_bytes.startswith(b"%PDF-"):
         return {"tipo": "BINARIO", "texto": "", "pag_hallazgo": 1, "bytes": pdf_bytes}
 
@@ -161,21 +159,18 @@ def analizar_pdf_localmente(pdf_bytes: bytes, cofradia: str) -> dict:
 
         todo_el_texto = " ".join(texto_acum).strip()
 
-        # Descarte local sin IA si el texto es claramente de otro pueblo o expediente
         if len(todo_el_texto) > 150:
             if es_de_otro_municipio(todo_el_texto) or es_basura_admin(todo_el_texto):
                 doc.close()
                 return {"tipo": "DESCARTADO_LOCAL", "motivo": "Municipio ajeno o expediente administrativo"}
 
-        # Caso A: El PDF tiene buen texto digital/OCR
         if paginas_cofrades and len(paginas_cofrades[0][2].strip()) > 100:
             paginas_cofrades.sort(key=lambda x: -x[0])
             mejor_pag = paginas_cofrades[0][1]
-            extracto = paginas_cofrades[0][2][:3200]
+            extracto = paginas_cofrades[0][2][:4000]
             doc.close()
             return {"tipo": "TEXTO_OCR", "texto": extracto, "pag_hallazgo": mejor_pag, "bytes": None}
 
-        # Caso B: Escaneo de imagen sin OCR (toca mandar imagen a la IA)
         mejor_pag_idx = (paginas_cofrades[0][1] - 1) if paginas_cofrades else 0
         nuevo = pymupdf.open()
         nuevo.insert_pdf(doc, from_page=mejor_pag_idx, to_page=min(total_pags - 1, mejor_pag_idx + 1))
@@ -187,59 +182,47 @@ def analizar_pdf_localmente(pdf_bytes: bytes, cofradia: str) -> dict:
         return {"tipo": "BINARIO", "texto": "", "pag_hallazgo": 1, "bytes": pdf_bytes}
 
 
-def generar_prompt_forense(archivo: str, cofradia: str, pag_hallazgo: int, texto_extracto: str = "") -> str:
-    base_fuente = f"TEXTO EXTRACTO DEL DOCUMENTO (PÁGINA {pag_hallazgo}):\n\"\"\"\n{texto_extracto}\n\"\"\"" if texto_extracto else f"DOCUMENTO ADJUNTO EN IMAGEN (PÁGINA {pag_hallazgo})"
-    return f"""Eres el Archivero Mayor de la Semana Santa de MURCIA CAPITAL para 'Correlativas Murcianas'.
-Analiza con RIGOR HISTÓRICO ABSOLUTO (cero invención):
-Archivo: "{archivo}" | Cofradía pista: "{cofradia}"
+def generar_prompt_investigacion_profunda(archivo: str, cofradia: str, pag_hallazgo: int, texto_extracto: str = "") -> str:
+    base_fuente = f"TEXTO ÍNTEGRO DEL DOCUMENTO HISTÓRICO (PÁGINA {pag_hallazgo}):\n\"\"\"\n{texto_extracto}\n\"\"\"" if texto_extracto else f"DOCUMENTO ADJUNTO EN IMAGEN (PÁGINA {pag_hallazgo})"
+    return f"""Eres un Historiador y Archivero especializado en la Semana Santa de la CIUDAD DE MURCIA (Murcia capital).
+Tu misión es realizar un ANÁLISIS HISTÓRICO RIGUROSO Y EXHAUSTIVO (cero invención) del material original:
+- Archivo: "{archivo}"
+- Cofradía orientativa: "{cofradia}"
+- Página del hallazgo: {pag_hallazgo}
 
 {base_fuente}
 
-NORMAS ESTRICTAS:
-1. ÁMBITO MURCIA CAPITAL: Si el documento trata de Cartagena, Lorca, Cieza, Jumilla, Yecla u otro pueblo, responde: "es_murcia_capital": false.
-2. CERO INVENCIÓN: Extrae SOLO hechos, personas y datos literalmente impresos. Prohibido inventar adornos o detalles ausentes.
-3. LÉXICO OBLIGATORIO DE MURCIA:
-   - Prohibido terminantemente: "cabo de varas", "costalero", "enaguilla", "palio", "chicota", "capataz".
-   - En Murcia se dice: "cabo de andas", "estante", "paso / trono", "capuz", "túnica", "seno".
-4. LOCALIZACIÓN VISUAL: Indica la página exacta y copia una cita literal exacta de 3 a 5 líneas entrecomilladas.
-5. LÁMINAS CARRUSEL: Genera entre 3 y 6 láminas desglosando los datos comprobables.
+NORMAS INQUEBRANTABLES:
+1. ÁMBITO EXCLUSIVO MURCIA CAPITAL: Si el texto trata de Cartagena, Lorca, Cieza, Jumilla, Yecla, Totana u otro municipio, responde: "es_murcia_capital": false.
+2. CERO INVENCIÓN: Extrae con fidelidad forense únicamente lo que esté escrito. Prohibido adornar con tópicos o vocabulario de otras regiones.
+3. LÉXICO ESTRICTO DE MURCIA: Prohibido usar "cabo de varas" (es cabo de andas), "costalero" (es estante), "enaguilla", "palio", "chicota", "capataz".
+4. DENSIDAD INFORMATIVA:
+   - "resumen_fiel": No hagas un resumen telegráfico. Redacta una síntesis histórica amplia, densa y detallada (120-220 palabras) con todos los datos reales aportados (acuerdos, recorrido, estrenos, música, incidencias, estado del cortejo).
+   - "texto_literal_transcripcion": Copia los párrafos textuales completos de la noticia/artículo entrecomillados («...»), con fidelidad absoluta.
+   - "datos_clave": Extrae en listas exactas: personajes/mayordomos citados, imagineros/artistas, cifras económicas y templos/calles.
 
-Devuelve SOLO JSON:
+Devuelve EXCLUSIVAMENTE este JSON:
 {{
   "es_murcia_capital": true,
   "fecha_exacta": "DD/MM/AAAA",
-  "periodico_o_fuente": "...",
-  "cofradia_real": "...",
-  "resumen_fiel": "...",
-  "anecdota_literal": "...",
+  "periodico_o_fuente": "Nombre exacto de la cabecera, libro o revista",
+  "cofradia_real": "Nombre de la cofradía de Murcia capital",
+  "resumen_fiel": "Síntesis amplia, profunda y verídica basada exclusivamente en lo que narra el documento...",
+  "anecdota_literal": "Detalle singular, curiosidad o anécdota verídica que conste literalmente en el texto",
   "valoracion": 8,
-  "evidencia_localizada": {{
-    "pagina": {pag_hallazgo},
-    "cita_literal_exacta": "«...»",
-    "ubicacion_en_pagina": "..."
-  }},
-  "laminas_carrusel": [
-    {{
-      "numero": 1,
-      "tipo": "PORTADA",
-      "titular": "...",
-      "bajada": "...",
-      "cita_destacada": ""
-    }},
-    {{
-      "numero": 2,
-      "tipo": "CRONICA_DATOS",
-      "titular": "...",
-      "cuerpo": "...",
-      "cita_destacada": "«...»"
-    }}
-  ]
+  "ubicacion_en_documento": "Página {pag_hallazgo}, columna central / faldón inferior / párrafo superior",
+  "texto_literal_transcripcion": "«Párrafos textuales íntegros copiados exactamente del original...»",
+  "datos_clave": {{
+    "personajes_y_cargos": ["Nombre Apellido (Cargo)", "..."],
+    "imagineros_o_artistas": ["Escultor / dorador citado si consta"],
+    "cifras_o_precios": ["Importe o cuota literal si figura"],
+    "templos_y_sedes": ["Templo o iglesia citada"]
+  }}
 }}"""
 
 
 def llamar_ia_multiruta(prompt: str, partes_binarias: list, es_solo_texto: bool, turno_idx: int) -> dict | None:
-    """Distribuye las llamadas en Round-Robin entre Groq, Gemini y Mistral para no agotar ninguna."""
-    # 1. Si es solo texto y tenemos Groq, usar Groq (Llama-3.3-70B es gratis, vuela y no gasta Gemini)
+    # 1. Si es solo texto y hay Groq, usar Groq (Llama-3.3-70B es gratuito y rapidísimo)
     if es_solo_texto and GROQ_API_KEY and time.time() > _PROVS_COOLDOWN.get("Groq", 0):
         try:
             r = cffi_requests.post(
@@ -263,7 +246,7 @@ def llamar_ia_multiruta(prompt: str, partes_binarias: list, es_solo_texto: bool,
         except Exception:
             pass
 
-    # 2. Si es escaneo de imagen o Groq falló, usar Gemini Flash-Lite
+    # 2. Si es imagen de escaneo o falló Groq, usar Gemini
     if GEMINI_KEYS:
         k = GEMINI_KEYS[turno_idx % len(GEMINI_KEYS)]
         try:
@@ -285,7 +268,7 @@ def llamar_ia_multiruta(prompt: str, partes_binarias: list, es_solo_texto: bool,
             if "429" in str(e):
                 time.sleep(2)
 
-    # 3. Fallback con Mistral si está configurado
+    # 3. Fallback con Mistral si estuviera configurado
     if es_solo_texto and MISTRAL_API_KEY and time.time() > _PROVS_COOLDOWN.get("Mistral", 0):
         try:
             r = cffi_requests.post(
@@ -331,13 +314,28 @@ def guardar_cursor(fila_c: int | None, proxima_fila: int, estado: str):
         pass
 
 
+def asegurar_cabeceras_investigacion():
+    try:
+        res = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!K1:M1").execute()
+        vals = res.get("values", [[]])[0] if res.get("values") else []
+        if len(vals) < 3 or not vals[0]:
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID, range="'Hemeroteca'!K1:M1",
+                valueInputOption="RAW",
+                body={"values": [["Ubicacion_Pagina", "Texto_Literal_Transcripcion", "Datos_Clave_Extraidos"]]}
+            ).execute()
+    except Exception as e:
+        print(f"   ⚠️ Error asegurando cabeceras: {e}")
+
+
 def main():
     t0 = time.time()
     print("==========================================================")
-    print("  MOTOR DE ALTA PRODUCCIÓN HEMEROTECA (COSTE $0 - TOKEN FREE)")
+    print("  ANÁLISIS HISTÓRICO Y FORENSE HEMEROTECA (100% REAL)")
     print(f"  Lote: {MAX_FILAS_LOTE} filas | Forzar todo: {FORZAR_TODO} | Timeout: {MAX_SEGUNDOS}s")
     print("==========================================================")
 
+    asegurar_cabeceras_investigacion()
     fila_c, inicio_fila = leer_cursor()
     if REINICIAR_CURSOR:
         inicio_fila = 2
@@ -351,7 +349,7 @@ def main():
         print("-> Ciclo completo terminado. Cursor reiniciado a fila 2.")
         return
 
-    procesadas, blindadas, descartadas_loc, descartadas_ia = 0, 0, 0, 0
+    procesadas, enriquecidas, descartadas_loc, descartadas_ia = 0, 0, 0, 0
     ultima_fila = inicio_fila
 
     for row_num in range(inicio_fila, total_filas + 1):
@@ -375,11 +373,10 @@ def main():
         origen = str(r[8] if len(r) > 8 else "").strip()
         drive_url = str(r[9] if len(r) > 9 else "").strip()
         evid_pag = str(r[10] if len(r) > 10 else "").strip()
-        cita_lit = str(r[11] if len(r) > 11 else "").strip()
-        laminas_json = str(r[12] if len(r) > 12 else "").strip()
+        texto_lit = str(r[11] if len(r) > 11 else "").strip()
 
-        # Si ya está blindada con láminas válidas, saltar para no gastar recursos
-        if not FORZAR_TODO and evid_pag and cita_lit and laminas_json.startswith("{"):
+        # Si ya tiene transcripción literal y ubicación guardada, no gastar saldo salvo forzar
+        if not FORZAR_TODO and evid_pag and len(texto_lit) > 60:
             continue
 
         # Proteger filas ya publicadas
@@ -392,7 +389,7 @@ def main():
 
         print(f"\n-> [FILA {row_num}/{total_filas}] {archivo} ({cofradia})")
 
-        # 1. Descarga binaria con API de Drive (0 cuotas de IA)
+        # 1. Descarga del archivo con la API de Drive
         contenido, mime = descargar_de_drive(fid)
         if not contenido:
             print("   ✗ Archivo inaccesible en Drive.")
@@ -401,7 +398,7 @@ def main():
         # 2. Análisis local con PyMuPDF (0 tokens de IA, detecta texto y filtra en 20ms)
         info_local = analizar_pdf_localmente(contenido, cofradia)
         if info_local.get("tipo") == "DESCARTADO_LOCAL":
-            print(f"   ✗ Descarte local en 0.02s (0 tokens gastados): {info_local['motivo']}")
+            print(f"   ✗ Descarte local en 0.02s: {info_local['motivo']}")
             sheets_svc.spreadsheets().values().update(
                 spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!H{row_num}:I{row_num}",
                 valueInputOption="RAW",
@@ -416,10 +413,10 @@ def main():
         pag_hallazgo = info_local.get("pag_hallazgo", 1)
         partes_bin = [info_local.get("bytes")] if info_local.get("bytes") else []
 
-        # 3. Prompt forense hiper-concentrado
-        prompt = generar_prompt_forense(archivo, cofradia, pag_hallazgo, texto_extracto)
+        # 3. Prompt de investigación profunda
+        prompt = generar_prompt_investigacion_profunda(archivo, cofradia, pag_hallazgo, texto_extracto)
 
-        # 4. Invocación Round-Robin optimizada (Groq texto -> Gemini Flash-Lite)
+        # 4. Invocación Round-Robin optimizada
         res_ia = llamar_ia_multiruta(prompt, partes_bin, es_solo_texto, procesadas)
         if not res_ia:
             print("   ⚠️ Sin respuesta válida de IA; se reintentará en el siguiente pase.")
@@ -436,7 +433,7 @@ def main():
             procesadas += 1
             continue
 
-        # 5. Guardado blindado de Evidencia y Láminas en Sheets
+        # 5. Guardado enriquecido de la Ficha Histórica en Sheets
         n_fec = res_ia.get("fecha_exacta") or fecha
         n_per = res_ia.get("periodico_o_fuente") or periodico
         n_cof = res_ia.get("cofradia_real") or cofradia
@@ -444,10 +441,9 @@ def main():
         n_ane = res_ia.get("anecdota_literal") or anecdota
         n_val = str(res_ia.get("valoracion") or valoracion)
 
-        evid = res_ia.get("evidencia_localizada") or {}
-        n_pag = str(evid.get("pagina") or pag_hallazgo)
-        n_cita = str(evid.get("cita_literal_exacta") or "").strip()
-        n_laminas = json.dumps(res_ia, ensure_ascii=False, indent=2)
+        n_ubicacion = str(res_ia.get("ubicacion_en_documento") or f"Página {pag_hallazgo}")
+        n_transcripcion = str(res_ia.get("texto_literal_transcripcion") or "").strip()
+        n_datos_clave = json.dumps(res_ia.get("datos_clave") or {}, ensure_ascii=False, indent=2)
 
         sheets_svc.spreadsheets().values().update(
             spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!B{row_num}:M{row_num}",
@@ -455,23 +451,24 @@ def main():
             body={"values": [[
                 n_fec, n_per, n_cof, n_res, n_ane, n_val,
                 estado or "SIN USAR",
-                f"{origen} [AltaProd_Blindado]".strip(),
+                f"{origen} [DocVerificado]".strip(),
                 drive_url,
-                n_pag, n_cita, n_laminas
+                n_ubicacion, n_transcripcion, n_datos_clave
             ]]}
         ).execute()
 
-        blindadas += 1
+        enriquecidas += 1
         procesadas += 1
-        modo_txt = "TEXTO (800 tokens)" if es_solo_texto else "VISIÓN (1 pág)"
-        print(f"   ✓ [BLINDADO {modo_txt}] Pág. {n_pag} | Cita: {n_cita[:70]}... | Láminas: {len(res_ia.get('laminas_carrusel', []))}")
-        time.sleep(1.2)  # Pausa profiláctica anti-burst
+        print(f"   ✓ [ANÁLISIS PROFUNDO GUARDADO] {n_ubicacion}")
+        print(f"     -> Transcripción: {n_transcripcion[:85]}...")
+        print(f"     -> Resumen denso: {n_res[:95]}...")
+        time.sleep(1.2)
 
     sig = ultima_fila + 1 if ultima_fila < total_filas else 2
     guardar_cursor(fila_c, sig, "COMPLETADO_VUELTA" if sig == 2 else "EN_CURSO")
 
     print(f"\n==========================================================")
-    print(f"  Turno finalizado en {int(time.time() - t0)}s: {procesadas} procesadas | Blindadas: {blindadas} | Descarte Local: {descartadas_loc} | Descarte IA: {descartadas_ia} | Próxima fila: {sig}")
+    print(f"  Turno finalizado en {int(time.time() - t0)}s: {procesadas} procesadas | Enriquecidas: {enriquecidas} | Descarte Local: {descartadas_loc} | Descarte IA: {descartadas_ia} | Próxima fila: {sig}")
     print("==========================================================")
 
 
