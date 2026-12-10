@@ -505,9 +505,25 @@ def _sesion():
 
 def _descargar_pdf_seguro(s, url_pdf: str, referer: str = "") -> bytes | None:
     try:
-        r = s.get(url_pdf, headers={"Referer": referer} if referer else {}, timeout=28)
-        if r.status_code == 200 and 4000 < len(r.content) <= MAX_BYTES_PDF_REMOTO and r.content.startswith(b"%PDF"):
+        hdrs = {"Referer": referer} if referer else {}
+        r = s.get(url_pdf, headers=hdrs, timeout=28)
+        if r.status_code != 200:
+            return None
+        if 4000 < len(r.content) <= MAX_BYTES_PDF_REMOTO and r.content.startswith(b"%PDF"):
             return r.content
+        if "html" in (r.headers.get("content-type") or "").lower() and len(r.content) < 600_000:
+            html_t = r.text
+            m_pdf = (
+                re.search(r'<meta[^>]+name=["\']citation_pdf_url["\'][^>]+content=["\']([^"\']+)["\']', html_t, re.I)
+                or re.search(r'href=["\']([^"\']*/article/download/\d+/\d+(?:/\d+)?)["\']', html_t, re.I)
+                or re.search(r'["\']([^"\']*\.pdf(?:\?[^"\']*)?)["\']', html_t, re.I)
+            )
+            if m_pdf:
+                u2 = urljoin(url_pdf, m_pdf.group(1).strip())
+                if u2 != url_pdf:
+                    r2 = s.get(u2, headers={"Referer": url_pdf}, timeout=28)
+                    if r2.status_code == 200 and 4000 < len(r2.content) <= MAX_BYTES_PDF_REMOTO and r2.content.startswith(b"%PDF"):
+                        return r2.content
     except Exception:
         pass
     return None
@@ -516,21 +532,15 @@ def _descargar_pdf_seguro(s, url_pdf: str, referer: str = "") -> bytes | None:
 def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
     candidatos, vistos = [], set()
     q_afinado = afinar_termino_para_repositorios(termino)
-    
-    # 1. Búsqueda específica por el tema afinado
-    # 2. Búsqueda amplia en fondos y libros históricos digitalizados de Murcia capital
     queries = [
         f'({q_afinado}) AND mediatype:texts',
         f'(title:(Murcia) OR description:(Murcia)) AND ("Semana Santa" OR Salzillo OR cofradia OR procesion OR "Pasion Murciana") AND mediatype:texts',
     ]
-    
     for idx_q, q_ia in enumerate(queries):
-        # En la consulta general de libros de Murcia solo buscamos una vez
         if idx_q == 1 and getattr(buscar_en_archive_org, "_fondos_vistos", False):
             break
         if idx_q == 1:
             buscar_en_archive_org._fondos_vistos = True
-            
         try:
             r = s.get("https://archive.org/advancedsearch.php", params={"q": q_ia, "fl[]": ["identifier", "title", "date", "year"], "sort[]": "downloads desc", "rows": "10", "start": str((max(1, pagina) - 1) * 10), "output": "json"}, timeout=12)
             if r.status_code == 200:
@@ -549,7 +559,8 @@ def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
             pass
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
-    
+
+
 def descargar_archive_org(s, doc: dict, termino: str):
     ident = doc["identifier"]
     try:
@@ -572,53 +583,6 @@ def descargar_archive_org(s, doc: dict, termino: str):
     except Exception:
         pass
     return None, None, None
-
-
-def buscar_en_um_academico(s, termino: str, pagina: int):
-    candidatos, vistos = [], set()
-    pals = [w for w in _limpiar_str(re.sub(r"[()\[\]]", " ", termino)).split() if w not in STOP_WORDS and len(w) > 2]
-    q_afinado = afinar_termino_para_repositorios(termino).replace('"', '').replace(' AND ', ' ')
-    q_dig = q_base if "murcia" in _limpiar_str(q_base) else f"{q_base} murcia"
-
-    for p_try in ([pagina, 1] if pagina > 1 else [1]):
-        try:
-            r = s.get("https://digitum.um.es/digitum_server/api/discover/search/objects", params={"query": q_dig, "sort": "dc.date.issued,ASC", "size": "10", "page": str(max(0, p_try - 1))}, headers={"Accept": "application/json"}, timeout=12)
-            if r.status_code == 200 and "json" in r.headers.get("content-type", "").lower():
-                objs = r.json().get("_embedded", {}).get("searchResult", {}).get("_embedded", {}).get("objects", [])
-                for obj in objs:
-                    item = obj.get("_embedded", {}).get("indexableObject", {})
-                    uuid, titulo = item.get("uuid"), item.get("name", "")
-                    if not uuid or uuid in vistos or es_de_otro_municipio(titulo) or es_expediente_admin_ajeno(titulo):
-                        continue
-                    vistos.add(uuid)
-                    fecha_vals = item.get("metadata", {}).get("dc.date.issued", [])
-                    fecha_raw = fecha_vals[0].get("value", "") if fecha_vals else ""
-                    fecha_pista = _normalizar_fecha_str(fecha_raw)
-                    candidatos.append({"clave_doc": f"DIG:{uuid}", "origen": "UM", "fuente": "DIGITUM Universidad de Murcia", "uuid_digitum": uuid, "fecha_pista": fecha_pista, "pista": f"DIGITUM UM ({fecha_pista or fecha_raw}) | {titulo[:200]}"})
-                if objs:
-                    break
-        except Exception:
-            pass
-
-    for rev in ("imafronte", "rmu", "analeshc", "estudiosromanicos", "monteagudo"):
-        try:
-            r_ojs = s.get(f"https://revistas.um.es/{rev}/search/search", params={"query": q_base, "searchPage": str(pagina)}, timeout=8)
-            if r_ojs.status_code == 200:
-                for a in BeautifulSoup(r_ojs.text, "html.parser").find_all("a", href=re.compile(r"/article/view/\d+", re.I)):
-                    u = urljoin("https://revistas.um.es", a["href"].split("#")[0])
-                    if u in vistos:
-                        continue
-                    txt = re.sub(r"\s+", " ", (a.find_parent(["div", "li", "article"]) or a).get_text(" ", strip=True))[:240]
-                    if es_de_otro_municipio(txt) or es_expediente_admin_ajeno(txt):
-                        continue
-                    vistos.add(u)
-                    fecha_pista = _normalizar_fecha_str(txt)
-                    candidatos.append({"clave_doc": f"REVUM:{u.split('/')[-1]}", "origen": "UM", "fuente": "Revistas Universidad de Murcia", "url_ojs": u, "fecha_pista": fecha_pista, "pista": f"Revistas UM/{rev} ({fecha_pista}) | {txt[:200]}"})
-        except Exception:
-            pass
-
-    candidatos.sort(key=_clave_orden_doc)
-    return candidatos
 
 
 def buscar_en_um_academico(s, termino: str, pagina: int):
@@ -667,6 +631,47 @@ def buscar_en_um_academico(s, termino: str, pagina: int):
 
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
+
+
+def descargar_um_academico(s, doc: dict, termino: str):
+    try:
+        u_pdf = ""
+        if doc.get("uuid_digitum"):
+            r_bundles = s.get(f"https://digitum.um.es/digitum_server/api/core/items/{doc['uuid_digitum']}/bundles", headers={"Accept": "application/json"}, timeout=12)
+            if r_bundles.status_code == 200 and "json" in r_bundles.headers.get("content-type", "").lower():
+                for b in r_bundles.json().get("_embedded", {}).get("bundles", []):
+                    if b.get("name") == "ORIGINAL":
+                        href_bs = b.get("_links", {}).get("bitstreams", {}).get("href")
+                        if href_bs:
+                            r_bs = s.get(href_bs, headers={"Accept": "application/json"}, timeout=12)
+                            if r_bs.status_code == 200:
+                                for bs in r_bs.json().get("_embedded", {}).get("bitstreams", []):
+                                    if str(bs.get("name", "")).lower().endswith(".pdf"):
+                                        u_pdf = bs.get("_links", {}).get("content", {}).get("href", "")
+                                        break
+                    if u_pdf:
+                        break
+        elif doc.get("url_ojs"):
+            r_art = s.get(doc["url_ojs"], timeout=12)
+            if r_art.status_code == 200:
+                m_gal = re.search(r'href=["\']([^"\']*/article/view/\d+/\d+)["\']', r_art.text, re.I)
+                if m_gal:
+                    u_pdf = urljoin(doc["url_ojs"], m_gal.group(1)).replace("/article/view/", "/article/download/")
+
+        if not u_pdf:
+            return None, None, None
+        pdf_bytes = _descargar_pdf_seguro(s, u_pdf, referer=doc.get("url_ojs", ""))
+        if not pdf_bytes:
+            return None, None, None
+        pdf_rec, pag_match, estado = _recortar_pdf_por_termino(pdf_bytes, termino, max_pags=3, pista=doc.get("pista", ""))
+        if estado in ("DESCARTADO_OCR", "SIN_COINCIDENCIA_TEXTO", "SIN_TEXTO_OCR", "DESCARTADO_MUNICIPIO"):
+            return None, None, estado
+        if pdf_rec:
+            print(f"   -> PDF UM recortado (pág ~{pag_match}, {len(pdf_rec) // 1024} KB)")
+            return pdf_rec, "pdf", "application/pdf"
+    except Exception:
+        pass
+    return None, None, None
 
 
 def buscar_en_openalex_pdf(s, termino: str, pagina: int):
