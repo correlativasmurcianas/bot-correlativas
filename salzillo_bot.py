@@ -1413,7 +1413,6 @@ def _leer_docs_completitud_map() -> dict:
 
 
 def _reparar_coordenadas_props_offline(props_rows: list, callejero: list[dict], acequias: list[dict]) -> list:
-    """Repara coordenadas vacías, dañadas o mal asignadas por antiguos falsos positivos (sin gastar IA)."""
     reparar_batch = []
     for idx, r in enumerate(props_rows):
         if len(r) < 6:
@@ -1516,6 +1515,53 @@ def main():
     if MODO_EJECUCION == "construir_callejero":
         construir_callejero_y_planos_fase0(s, callejero)
         _regenerar_y_subir_mapa_historico(callejero)
+        return
+    if MODO_EJECUCION == "purgar_y_reparar":
+        print("-> [PURGA Y REPARACIÓN] Auditando Drive + Sheets...")
+        rows_ind_p = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H")).get("values", [])
+        idx_bas_ind, urls_purgar = [], set()
+        for i_r, r in enumerate(rows_ind_p):
+            anio_r = int(r[1]) if len(r) > 1 and str(r[1]).isdigit() else 0
+            tit_r = r[4] if len(r) > 4 else ""
+            if not (ANIO_MIN_SALZILLO <= anio_r <= ANIO_MAX_SALZILLO) or _es_texto_basura_catalogo(tit_r):
+                idx_bas_ind.append(i_r + 1)
+        if idx_bas_ind:
+            _borrar_filas_sheet(sheet_ids[TAB_INDICE], idx_bas_ind)
+            print(f"   ✓ Purgadas {len(idx_bas_ind)} filas basura de {TAB_INDICE}.")
+
+        rows_doc_p = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:M")).get("values", [])
+        idx_bas_doc = []
+        for i_r, r in enumerate(rows_doc_p):
+            anio_r = int(r[1]) if len(r) > 1 and str(r[1]).isdigit() else 0
+            txt_r = _limpiar((r[7] if len(r) > 7 else "") + " " + (r[8] if len(r) > 8 else "")[:1200])
+            url_d = r[11] if len(r) > 11 else ""
+            es_bad = (not (ANIO_MIN_SALZILLO <= anio_r <= ANIO_MAX_SALZILLO)) or any(sig in txt_r for sig in FIRMAS_PDF_AYUDA) or _es_texto_basura_catalogo(txt_r)
+            if not es_bad and url_d:
+                b_chk = descargar_pdf_desde_drive_url(url_d)
+                if b_chk and b_chk.startswith(b"%PDF-") and _es_pdf_basura(b_chk):
+                    es_bad = True
+            if es_bad:
+                idx_bas_doc.append(i_r + 1)
+                if url_d:
+                    urls_purgar.add(url_d)
+                    eliminar_archivo_drive(url_d)
+        if idx_bas_doc:
+            _borrar_filas_sheet(sheet_ids[TAB_DOCS], idx_bas_doc)
+            print(f"   ✓ Purgados {len(idx_bas_doc)} documentos falsos/ayuda de Drive y {TAB_DOCS}.")
+
+        if urls_purgar:
+            for tab_x, col_u in ((TAB_PROPS, 14), (TAB_OBRAS, 11)):
+                rx = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{tab_x}'!A2:P")).get("values", [])
+                ix = [i + 1 for i, rr in enumerate(rx) if len(rr) > col_u and rr[col_u] in urls_purgar]
+                if ix:
+                    _borrar_filas_sheet(sheet_ids[tab_x], ix)
+
+        f_ci_p, _, _, _ = leer_cursor_kv("INDICE_SALZILLO_V6", "0")
+        guardar_cursor_kv("INDICE_SALZILLO_V6", f_ci_p, "0", "1", "EN_CURSO")
+        construir_callejero_y_planos_fase0(s, callejero)
+        ampliar_indice_exhaustivo(s, inicio)
+        _regenerar_y_subir_mapa_historico(callejero)
+        print("-> [FIN PURGA Y REPARACIÓN SALZILLO]")
         return
 
     construir_callejero_y_planos_fase0(s, callejero)
