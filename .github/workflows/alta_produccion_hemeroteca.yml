@@ -2,14 +2,15 @@ name: Reanalizador Forense Alta Producción
 
 on:
   schedule:
-    - cron: "0 2 * * *"
-    - cron: "30 9 * * *"
+    - cron: "0 2 * * *"     # 03:00/04:00 ES (vacía histórico de madrugada)
+    - cron: "30 9 * * *"    # 10:30/11:30 ES (justo tras los bots de las 08:00h)
+    - cron: "0 16 * * *"    # 17:00/18:00 ES (acelera el backlog; cuando termina gasta 0 tokens)
   workflow_dispatch:
     inputs:
       max_filas_lote:
         description: "Máximo de filas por turno"
         required: false
-        default: "25"
+        default: "45"
       forzar_todo:
         description: "Reanalizar incluso las ya marcadas (true/false)"
         required: false
@@ -43,7 +44,7 @@ jobs:
           pip install --upgrade pip
           pip install pymupdf pillow requests curl_cffi google-auth google-api-python-client google-genai
 
-      - name: Ejecutar Reanalizador Unificado v6
+      - name: Ejecutar Reanalizador Unificado v6.1 (Carril Rápido)
         env:
           PYTHONUNBUFFERED: "1"
           SHEET_ID: ${{ secrets.SHEET_ID }}
@@ -56,8 +57,8 @@ jobs:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
-          MAX_FILAS_LOTE: ${{ github.event.inputs.max_filas_lote || '25' }}
+          MAX_FILAS_LOTE: ${{ github.event.inputs.max_filas_lote || '45' }}
           FORZAR_TODO: ${{ github.event.inputs.forzar_todo || 'false' }}
           REINICIAR_CURSOR: ${{ github.event.inputs.reiniciar_cursor || 'false' }}
-          MAX_SEGUNDOS: "450"
+          MAX_SEGUNDOS: "500"
         run: python reanalizador_alta_produccion.py
