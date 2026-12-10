@@ -4,6 +4,7 @@ import io
 import sys
 import json
 import time
+import socket
 import base64
 import unicodedata
 import requests
@@ -16,6 +17,8 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
+
+socket.setdefaulttimeout(25)
 
 try:
     import pymupdf
@@ -42,8 +45,8 @@ COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
 
 REINICIAR_CURSOR = os.environ.get("REINICIAR_CURSOR", "false").strip().lower() == "true"
 FORZAR_TODO = os.environ.get("FORZAR_TODO", "false").strip().lower() == "true"
-MAX_FILAS_LOTE = int(os.environ.get("MAX_FILAS_LOTE", "25") or 25)
-MAX_SEGUNDOS = int(os.environ.get("MAX_SEGUNDOS", "450") or 450)
+MAX_FILAS_LOTE = int(os.environ.get("MAX_FILAS_LOTE", "45") or 45)
+MAX_SEGUNDOS = int(os.environ.get("MAX_SEGUNDOS", "500") or 500)
 
 MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
 
@@ -232,10 +235,10 @@ def buscar_archivo_drive_completo(campo_archivo: str, drive_url_fila: str, indic
                 return f_id, f"https://drive.google.com/file/d/{f_id}/view"
         if DRIVE_UPLOAD_URL and nl not in _APPS_SCRIPT_NO_HALLADOS:
             try:
-                r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "buscar_archivo_drive_personal", "nombre": nom}, allow_redirects=False, timeout=20)
+                r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "buscar_archivo_drive_personal", "nombre": nom}, allow_redirects=False, timeout=16)
                 data = None
                 if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
-                    recho = requests.get(r.headers["Location"], timeout=20)
+                    recho = requests.get(r.headers["Location"], timeout=16)
                     if recho.status_code == 200 and recho.text.strip().startswith("{"): data = recho.json()
                 elif r.status_code == 200 and r.text.strip().startswith("{"):
                     data = r.json()
@@ -269,7 +272,7 @@ def descargar_de_drive(fid: str) -> tuple[bytes, str]:
     try:
         s_pub = cffi_requests.Session(impersonate="chrome")
         for u in (f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t", f"https://lh3.googleusercontent.com/d/{fid}=s2400"):
-            r = s_pub.get(u, timeout=25)
+            r = s_pub.get(u, timeout=22)
             if r.status_code == 200 and len(r.content) > 1500 and "text/html" not in (r.headers.get("content-type") or "").lower():
                 return r.content, ("application/pdf" if r.content.startswith(b"%PDF-") else "image/jpeg")
     except Exception:
@@ -281,19 +284,18 @@ def subir_imagen_marcada_drive(img_bytes: bytes, nombre_archivo: str) -> str:
     if not DRIVE_UPLOAD_URL or not img_bytes: return ""
     payload = {"folderId": DRIVE_FOLDER_ID or "HEMEROTECA_MARCADOS", "fileName": nombre_archivo, "mimeType": "image/jpeg", "fileBase64": base64.b64encode(img_bytes).decode("utf-8")}
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(10, 45))
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(8, 22))
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
-            for intento in range(3):
-                time.sleep(1.2 + intento)
-                recho = requests.get(r.headers["Location"], timeout=18)
+            for intento in range(2):
+                time.sleep(0.5 + intento * 0.8)
+                recho = requests.get(r.headers["Location"], timeout=14)
                 if recho.status_code == 200 and recho.text.strip().startswith("{"):
                     d = recho.json()
                     if d.get("url") or d.get("id"): return d.get("url") or f"https://drive.google.com/file/d/{d['id']}/view"
         elif r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
             if d.get("url") or d.get("id"): return d.get("url") or f"https://drive.google.com/file/d/{d['id']}/view"
-        time.sleep(1.5)
-        rf = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}, timeout=15)
+        rf = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}, timeout=12)
         if rf.status_code == 200 and rf.text.strip().startswith("{") and rf.json().get("id"):
             return rf.json().get("url") or f"https://drive.google.com/file/d/{rf.json()['id']}/view"
     except Exception:
@@ -301,17 +303,17 @@ def subir_imagen_marcada_drive(img_bytes: bytes, nombre_archivo: str) -> str:
     return ""
 
 
-def _render_pagina_jpg(contenido: bytes, mime: str, pag_num: int = 1, max_lado: int = 2100) -> bytes:
+def _render_pagina_jpg(contenido: bytes, mime: str, pag_num: int = 1, max_lado: int = 1900) -> bytes:
     try:
         if mime == "application/pdf" and pymupdf is not None:
             doc = pymupdf.open(stream=contenido, filetype="pdf")
-            pix = doc[max(0, min(len(doc) - 1, pag_num - 1))].get_pixmap(dpi=180, alpha=False)
+            pix = doc[max(0, min(len(doc) - 1, pag_num - 1))].get_pixmap(dpi=165, alpha=False)
             im = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
             doc.close()
         else:
             im = Image.open(io.BytesIO(contenido)).convert("RGB")
         if max(im.size) > max_lado: im.thumbnail((max_lado, max_lado), Image.Resampling.LANCZOS)
-        buf = io.BytesIO(); im.save(buf, format="JPEG", quality=85, optimize=True); return buf.getvalue()
+        buf = io.BytesIO(); im.save(buf, format="JPEG", quality=82, optimize=True); return buf.getvalue()
     except Exception:
         return b""
 
@@ -324,6 +326,7 @@ def _dibujar_recuadro_rojo(img_jpg: bytes, caja_norm: list, cajas_parrafos: list
         ymax, xmax = min(1000, ymax + 8), min(1000, xmax + 8)
         if ymax <= ymin or xmax <= xmin: return b""
         im = Image.open(io.BytesIO(img_jpg)).convert("RGB")
+        if max(im.size) > 1400: im.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
         w, h = im.size; draw = ImageDraw.Draw(im)
         for cp in (cajas_parrafos or []):
             if isinstance(cp, (list, tuple)) and len(cp) == 4:
@@ -331,7 +334,7 @@ def _dibujar_recuadro_rojo(img_jpg: bytes, caja_norm: list, cajas_parrafos: list
                 if py2 > py1 and px2 > px1:
                     draw.rectangle([int((px1 / 1000.0) * w), int((py1 / 1000.0) * h), int((px2 / 1000.0) * w), int((py2 / 1000.0) * h)], outline=(240, 140, 20), width=max(2, w // 420))
         draw.rectangle([int((xmin / 1000.0) * w), int((ymin / 1000.0) * h), int((xmax / 1000.0) * w), int((ymax / 1000.0) * h)], outline=(210, 25, 25), width=max(4, w // 220))
-        buf = io.BytesIO(); im.save(buf, format="JPEG", quality=82, optimize=True); return buf.getvalue()
+        buf = io.BytesIO(); im.save(buf, format="JPEG", quality=78, optimize=True); return buf.getvalue()
     except Exception:
         return b""
 
@@ -372,7 +375,7 @@ def inspeccionar_plana_local(contenido: bytes, mime: str, cofradia: str) -> dict
         if mejor_pag_idx + 1 < len(doc) and scores_pag[mejor_pag_idx + 1] > 0:
             b_sig = _extraer_bloques_pagina(doc[mejor_pag_idx + 1])
             if b_sig:
-                cont_txt = "\n\n--- [CONTINUACIÓN PÁGINA " + str(mejor_pag_idx + 2) + "] ---\n" + "\n".join(f"[P{mejor_pag_idx + 2}-B{x['id']}] {x['texto']}" for x in b_sig[:25])
+                cont_txt = "\n\n--- [CONTINUACIÓN PÁGINA " + str(mejor_pag_idx + 2) + "] ---\n" + "\n".join(f"[P{mejor_pag_idx + 2}-B{x['id']}] {x['texto']}" for x in b_sig[:20])
             else:
                 img_sig = _render_pagina_jpg(contenido, mime, mejor_pag_idx + 2)
                 if img_sig: imgs_extra.append(img_sig)
@@ -382,8 +385,8 @@ def inspeccionar_plana_local(contenido: bytes, mime: str, cofradia: str) -> dict
 
         if sum(len(x["texto"]) for x in bloques_txt) >= 220 and bloques_txt:
             hits_idx = [i for i, b in enumerate(bloques_txt) if any(k in _limpiar(b["texto"]) for k in KEYWORDS_COFRADES) or any(w in _limpiar(b["texto"]) for w in cof_pals)]
-            sub = [bloques_txt[j] for j in sorted({j for hi in hits_idx for j in range(max(0, hi - 2), min(len(bloques_txt), hi + 4))})] if (hits_idx and len(bloques_txt) > 35) else bloques_txt
-            txt_final = ("\n".join(f"[B{b['id']} | Col.{b['col']} {b['zona']}] {b['texto']}" for b in sub) + cont_txt)[:16000]
+            sub = [bloques_txt[j] for j in sorted({j for hi in hits_idx for j in range(max(0, hi - 2), min(len(bloques_txt), hi + 4))})] if (hits_idx and len(bloques_txt) > 30) else bloques_txt
+            txt_final = ("\n".join(f"[B{b['id']} | Col.{b['col']} {b['zona']}] {b['texto']}" for b in sub) + cont_txt)[:12500]
             return {"modo": "TEXTO_BLOQUES", "pag": mejor_pag_idx + 1, "bloques": bloques_txt, "texto_bloques": txt_final, "img_jpg": img_b, "imgs_extra": imgs_extra}
         return {"modo": "VISION", "pag": mejor_pag_idx + 1, "bloques": [], "texto_bloques": "", "img_jpg": img_b, "imgs_extra": imgs_extra}
     except Exception:
@@ -405,7 +408,7 @@ Archivo: "{archivo}" | Cofradía orientativa: "{cofradia}"
 
 NORMAS ESTRICTAS DE RIGOR, MARCAJE Y MULTI-COFRADÍA:
 1. ÁMBITO MURCIA CAPITAL: Si el texto trata de Cartagena, Lorca, Cieza, Jumilla, Yecla, Fortuna u otro municipio, responde "es_murcia_capital": false.
-2. CERO INVENCIÓN: Extrae SOLO hechos, nombres, cifras, iglesias, autores y detalles literalmente impresos. Léxico genuino de Murcia (cabo de andas = quien dirige a los estantes; estantes = personas que portan el trono; capuz = capirote; enagüilla = falda plisada corta; senojil = cíngulo de tela; horquilla = vara de apoyo).
+2. CERO INVENCIÓN: Extrae SOLO hechos, nombres, cifras, iglesias, autores y detalles literalmente impresos. Léxico genuino de Murcia (cabo de andas = quien dirige a los estantes; estantes = personas que portan el trono; capuz = capirote; enagüilla = falda plisada corta; senojil = cíngulo de tela; horquilla = vara de apoyo). Si no hay titular visible pon "", jamás "No especificado".
 3. DESGLOSE MULTI-COFRADÍA: Si la plana contiene noticias, párrafos o crónicas reales sobre MÁS DE UNA cofradía de Murcia capital, devuelve UN objeto separado dentro de "cofradias_encontradas" por cada cofradía con datos reales suyos.
 4. BAREMO VALORACIÓN (0-10) Y MARCAJE DE PÁRRAFOS:
    - 0-3 trámite vacío; 4-6 crónica ordinaria; 7-8 imagineros, estrenos, patrimonio; 9-10 accidentes de tronos, incidentes insólitos, pleitos, precios exactos o revelaciones inéditas.
@@ -418,7 +421,7 @@ Devuelve SOLO JSON:
   "cofradias_encontradas": [
     {{
       "cofradia_real": "Cofradía de Murcia capital",
-      "titular_articulo": "Titular o epígrafe exacto",
+      "titular_articulo": "Titular o epígrafe exacto (o vacío si no hay)",
       "columna_posicion": "Columna X, tercio superior/medio/inferior",
       {instruccion_loc}
       "etiquetas_interes": ["ACCIDENTE/SUCESO" | "ECONOMÍA/CONTRATO" | "ESTRENO/PATRIMONIO" | "PLEITO" | "CITA_LITERARIA"],
@@ -434,40 +437,33 @@ Devuelve SOLO JSON:
 
 def _obtener_cliente_gemini(k: str, forzar: bool = False):
     if forzar or k not in _GEMINI_CLIENTES:
-        _GEMINI_CLIENTES[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=35_000))
+        _GEMINI_CLIENTES[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=28_000))
     return _GEMINI_CLIENTES[k]
 
 
-def _llamar_ia(prompt: str, imgs: list[bytes], es_texto: bool, turno: int) -> dict | None:
-    if es_texto:
-        ruteo = []
-        if GROQ_API_KEY and "Groq" not in _PROVS_BLOQUEADOS and time.time() > _PROVS_COOLDOWN.get("Groq", 0):
-            ruteo.append(("Groq", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]))
-        if COHERE_API_KEY and "Cohere" not in _PROVS_BLOQUEADOS:
-            ruteo.append(("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-03-2025"]))
-        if CF_API_TOKEN and CF_ACCOUNT_ID and "Cloudflare" not in _PROVS_BLOQUEADOS:
-            ruteo.append(("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/openai/gpt-oss-120b"]))
-        if OPENROUTER_API_KEY and "OpenRouter" not in _PROVS_BLOQUEADOS and time.time() > _PROVS_COOLDOWN.get("OpenRouter", 0):
-            ruteo.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ["google/gemma-4-31b-it:free"]))
+def _llamar_openai_rapido(prov: str, url: str, tok: str, mods: list[str], prompt: str, imgs: list[bytes] = None, timeout_s: int = 20, extra: dict = None) -> dict | None:
+    if not tok or prov in _PROVS_BLOQUEADOS or time.time() < _PROVS_COOLDOWN.get(prov, 0):
+        return None
+    for mod in mods:
+        try:
+            content = ([{"type": "text", "text": prompt}] + [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}} for b in imgs[:2]]) if imgs else prompt
+            payload = {"model": mod, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 3600}
+            if extra: payload.update(extra)
+            if prov in ("Groq", "Groq_Vis"): payload["response_format"] = {"type": "json_object"}
+            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}, json=payload, timeout=timeout_s)
+            if r.status_code == 200:
+                d = _extraer_json((r.json().get("choices") or [{}])[0].get("message", {}).get("content", ""))
+                if d: return d
+            elif r.status_code in (401, 402, 403):
+                _PROVS_BLOQUEADOS.add(prov); break
+            elif r.status_code in (429, 500, 502, 503):
+                _PROVS_COOLDOWN[prov] = time.time() + 55; break
+        except Exception:
+            _PROVS_COOLDOWN[prov] = time.time() + 30
+    return None
 
-        if ruteo:
-            rot = turno % len(ruteo)
-            for prov, url, tok, mods in ruteo[rot:] + ruteo[:rot]:
-                for mod in mods:
-                    try:
-                        payload = {"model": mod, "messages": [{"role": "user", "content": prompt}], "temperature": 0.0, "max_tokens": 3800}
-                        if prov == "Groq": payload["response_format"] = {"type": "json_object"}
-                        r = cffi_requests.post(url, headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}, json=payload, timeout=30)
-                        if r.status_code == 200:
-                            d = _extraer_json((r.json().get("choices") or [{}])[0].get("message", {}).get("content", ""))
-                            if d: return d
-                        elif r.status_code in (401, 402, 403):
-                            _PROVS_BLOQUEADOS.add(prov); break
-                        elif r.status_code in (429, 500, 503):
-                            _PROVS_COOLDOWN[prov] = time.time() + 55; break
-                    except Exception:
-                        pass
 
+def _llamar_gemini_lote(prompt: str, imgs: list[bytes], es_texto: bool, turno: int) -> dict | None:
     for mod in MODELOS_GEMINI:
         for step in range(len(GEMINI_KEYS)):
             idx_k = (turno + step) % len(GEMINI_KEYS)
@@ -489,34 +485,44 @@ def _llamar_ia(prompt: str, imgs: list[bytes], es_texto: bool, turno: int) -> di
                     else:
                         raise
                 d = _extraer_json(resp.text)
-                if d:
-                    return d
+                if d: return d
             except Exception as e:
                 err = str(e)
                 if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "API_KEY_INVALID")):
                     _GEMINI_AGOTADOS.add((idx_k, mod))
-
-    if not es_texto and imgs and GROQ_API_KEY and "Groq_Vis" not in _PROVS_BLOQUEADOS and time.time() > _PROVS_COOLDOWN.get("Groq_Vis", 0):
-        try:
-            content_v = [{"type": "text", "text": prompt}] + [
-                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}}
-                for b in imgs[:2]
-            ]
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-                json={"model": "qwen/qwen3.8-27b", "messages": [{"role": "user", "content": content_v}], "temperature": 0.0, "max_tokens": 3500, "reasoning_effort": "none", "response_format": {"type": "json_object"}},
-                timeout=35,
-            )
-            if r.status_code == 200:
-                d = _extraer_json((r.json().get("choices") or [{}])[0].get("message", {}).get("content", ""))
-                if d:
-                    return d
-            elif r.status_code in (429, 500, 503):
-                _PROVS_COOLDOWN["Groq_Vis"] = time.time() + 55
-        except Exception:
-            pass
     return None
+
+
+def _llamar_ia(prompt: str, imgs: list[bytes], es_texto: bool, turno: int) -> dict | None:
+    # CARRIL RÁPIDO EN TEXTO: alterna SOLO Groq <-> Gemini (2-5s/fila), dejando lentos para respaldo final
+    if es_texto:
+        groq_first = (turno % 2 == 0)
+        if groq_first:
+            d = _llamar_openai_rapido("Groq", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"], prompt, timeout_s=22, extra={"reasoning_effort": "low"})
+            if d: return d
+            d = _llamar_gemini_lote(prompt, imgs, True, turno)
+            if d: return d
+        else:
+            d = _llamar_gemini_lote(prompt, imgs, True, turno)
+            if d: return d
+            d = _llamar_openai_rapido("Groq", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"], prompt, timeout_s=22, extra={"reasoning_effort": "low"})
+            if d: return d
+
+        for prov, url, tok, mods in (
+            ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-03-2025"]),
+            ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/openai/gpt-oss-120b"]),
+            ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ["google/gemma-4-31b-it:free"]),
+        ):
+            d = _llamar_openai_rapido(prov, url, tok, mods, prompt, timeout_s=15)
+            if d: return d
+        return None
+
+    # CARRIL RÁPIDO EN VISIÓN: Gemini -> Groq Visión -> Cloudflare Visión
+    d = _llamar_gemini_lote(prompt, imgs, False, turno)
+    if d: return d
+    d = _llamar_openai_rapido("Groq_Vis", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["qwen/qwen3.8-27b"], prompt, imgs=imgs, timeout_s=25, extra={"reasoning_effort": "none"})
+    if d: return d
+    return _llamar_openai_rapido("Cloudflare_Vis", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/google/gemma-4-26b-a4b-it"], prompt, imgs=imgs, timeout_s=20)
 
 
 def leer_cursor() -> tuple[int | None, int]:
@@ -552,7 +558,7 @@ def asegurar_cabeceras():
 def main():
     t0 = time.time()
     print("==========================================================")
-    print("  REANALIZADOR UNIFICADO v6 (DRIVE + RECORTES + MULTI-COFRADÍA)")
+    print("  REANALIZADOR UNIFICADO v6.1 (CARRIL RÁPIDO + MULTI-COFRADÍA)")
     print(f"  Lote: {MAX_FILAS_LOTE} | MaxSeg: {MAX_SEGUNDOS}s | Forzar: {FORZAR_TODO} | Reiniciar: {REINICIAR_CURSOR}")
     print("==========================================================")
 
@@ -598,7 +604,8 @@ def main():
         fid, nueva_u = buscar_archivo_drive_completo(archivo, drive_url, indice_sa)
         if fid and nueva_u and nueva_u != drive_url:
             drive_url = nueva_u
-            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!J{row_num}", valueInputOption="RAW", body={"values": [[drive_url]]}))
+            if estado in ("UTILIZADO", "USADO", "PUBLICADO", "DESCARTADO"):
+                _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!J{row_num}", valueInputOption="RAW", body={"values": [[drive_url]]}))
             enlazadas_drive += 1
             print(f"   ✓ [Fila {row_num}] Enlazado Drive en Col. J: {drive_url}")
 
@@ -612,7 +619,7 @@ def main():
 
         info = inspeccionar_plana_local(contenido, mime, cofradia)
         if info["modo"] == "DESCARTADO_LOCAL":
-            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!H{row_num}:I{row_num}", valueInputOption="RAW", body={"values": [["DESCARTADO", f"{origen} [FiltroLocal]".strip()]]}))
+            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!H{row_num}:J{row_num}", valueInputOption="RAW", body={"values": [["DESCARTADO", f"{origen} [FiltroLocal]".strip(), drive_url]]}))
             descartadas += 1; procesadas += 1; continue
 
         es_texto = (info["modo"] == "TEXTO_BLOQUES")
@@ -622,7 +629,7 @@ def main():
             if primera_fallida is None: primera_fallida = row_num
             print("   ⚠️ Sin respuesta válida de IA; se reintentará en el próximo turno."); continue
         if res_ia.get("es_murcia_capital") is False:
-            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!H{row_num}:I{row_num}", valueInputOption="RAW", body={"values": [["DESCARTADO", f"{origen} [Descarte_IA]".strip()]]}))
+            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!H{row_num}:J{row_num}", valueInputOption="RAW", body={"values": [["DESCARTADO", f"{origen} [Descarte_IA]".strip(), drive_url]]}))
             descartadas += 1; procesadas += 1; continue
 
         lista_cofs = res_ia.get("cofradias_encontradas") or [res_ia]
@@ -656,7 +663,9 @@ def main():
                     url_marc = subir_imagen_marcada_drive(img_m, f"MARCADO_{slug_c}_{re.sub(r'[^A-Za-z0-9_.-]', '_', archivo)}.jpg")
 
             trans = str(c_item.get("texto_literal_transcripcion") or "").strip()
-            tit_a, col_p = str(c_item.get("titular_articulo") or "").strip(), str(c_item.get("columna_posicion") or f"Pág. {info['pag']}").strip()
+            tit_a = str(c_item.get("titular_articulo") or "").strip()
+            if _limpiar(tit_a) in ("no especificado", "sin titulo", "ninguno", "n/a"): tit_a = ""
+            col_p = str(c_item.get("columna_posicion") or f"Pág. {info['pag']}").strip()
             ubic = f"Pág. {info['pag']} | {col_p}" + (f" — «{tit_a}»" if tit_a else "")
             dc = c_item.get("datos_clave") if isinstance(c_item.get("datos_clave"), dict) else {}
             if c_item.get("etiquetas_interes"): dc["etiquetas_interes"] = c_item["etiquetas_interes"]
@@ -691,7 +700,7 @@ def main():
             print(f"   ➕ [DESGLOSE MULTI-COFRADÍA] Añadidas {len(nuevas_filas)} fila(s): {', '.join(nf[3] for nf in nuevas_filas)}")
 
         procesadas += 1
-        time.sleep(1.2)
+        time.sleep(0.5)
 
     sig = primera_fallida if primera_fallida is not None else (ultima_fila + 1 if ultima_fila < total_filas else 2)
     guardar_cursor(fila_c, sig, "COMPLETADO_VUELTA" if sig == 2 else "EN_CURSO")
