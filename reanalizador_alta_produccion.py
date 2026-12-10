@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
@@ -41,8 +42,8 @@ COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
 
 REINICIAR_CURSOR = os.environ.get("REINICIAR_CURSOR", "false").strip().lower() == "true"
 FORZAR_TODO = os.environ.get("FORZAR_TODO", "false").strip().lower() == "true"
-MAX_FILAS_LOTE = int(os.environ.get("MAX_FILAS_LOTE", "12") or 12)
-MAX_SEGUNDOS = int(os.environ.get("MAX_SEGUNDOS", "280") or 280)
+MAX_FILAS_LOTE = int(os.environ.get("MAX_FILAS_LOTE", "25") or 25)
+MAX_SEGUNDOS = int(os.environ.get("MAX_SEGUNDOS", "450") or 450)
 
 MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
 
@@ -104,9 +105,22 @@ creds = service_account.Credentials.from_service_account_info(SA_KEY_JSON, scope
 sheets_svc = build("sheets", "v4", credentials=creds)
 drive_svc = build("drive", "v3", credentials=creds)
 
+_GEMINI_AGOTADOS = set()
 _PROVS_BLOQUEADOS = set()
 _PROVS_COOLDOWN = {}
 _GEMINI_CLIENTES = {}
+_APPS_SCRIPT_NO_HALLADOS = set()
+
+
+def _sheets_exec(req):
+    for intento in range(3):
+        try:
+            return req.execute()
+        except HttpError as e:
+            if getattr(e.resp, "status", None) in (429, 500, 503) and intento < 2:
+                time.sleep(15 * (intento + 1))
+                continue
+            raise
 
 
 def _limpiar(txt: str) -> str:
@@ -216,7 +230,7 @@ def buscar_archivo_drive_completo(campo_archivo: str, drive_url_fila: str, indic
         for k_i, f_id in indice_sa.items():
             if base and len(base) >= 6 and (base in k_i or k_i.endswith(base)):
                 return f_id, f"https://drive.google.com/file/d/{f_id}/view"
-        if DRIVE_UPLOAD_URL:
+        if DRIVE_UPLOAD_URL and nl not in _APPS_SCRIPT_NO_HALLADOS:
             try:
                 r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "buscar_archivo_drive_personal", "nombre": nom}, allow_redirects=False, timeout=20)
                 data = None
@@ -232,6 +246,7 @@ def buscar_archivo_drive_completo(campo_archivo: str, drive_url_fila: str, indic
                     if fid_as:
                         indice_sa[nl] = fid_as
                         return fid_as, str(files[0].get("url") or f"https://drive.google.com/file/d/{fid_as}/view")
+                _APPS_SCRIPT_NO_HALLADOS.add(nl)
             except Exception:
                 pass
     return "", ""
@@ -301,7 +316,7 @@ def _render_pagina_jpg(contenido: bytes, mime: str, pag_num: int = 1, max_lado: 
         return b""
 
 
-def _dibujar_recuadro_rojo(img_jpg: bytes, caja_norm: list) -> bytes:
+def _dibujar_recuadro_rojo(img_jpg: bytes, caja_norm: list, cajas_parrafos: list | None = None) -> bytes:
     if not img_jpg or not isinstance(caja_norm, (list, tuple)) or len(caja_norm) != 4: return b""
     try:
         ymin, xmin, ymax, xmax = [max(0, min(1000, int(v))) for v in caja_norm]
@@ -310,8 +325,13 @@ def _dibujar_recuadro_rojo(img_jpg: bytes, caja_norm: list) -> bytes:
         if ymax <= ymin or xmax <= xmin: return b""
         im = Image.open(io.BytesIO(img_jpg)).convert("RGB")
         w, h = im.size; draw = ImageDraw.Draw(im)
+        for cp in (cajas_parrafos or []):
+            if isinstance(cp, (list, tuple)) and len(cp) == 4:
+                py1, px1, py2, px2 = [max(0, min(1000, int(v))) for v in cp]
+                if py2 > py1 and px2 > px1:
+                    draw.rectangle([int((px1 / 1000.0) * w), int((py1 / 1000.0) * h), int((px2 / 1000.0) * w), int((py2 / 1000.0) * h)], outline=(240, 140, 20), width=max(2, w // 420))
         draw.rectangle([int((xmin / 1000.0) * w), int((ymin / 1000.0) * h), int((xmax / 1000.0) * w), int((ymax / 1000.0) * h)], outline=(210, 25, 25), width=max(4, w // 220))
-        buf = io.BytesIO(); im.save(buf, format="JPEG", quality=80, optimize=True); return buf.getvalue()
+        buf = io.BytesIO(); im.save(buf, format="JPEG", quality=82, optimize=True); return buf.getvalue()
     except Exception:
         return b""
 
@@ -348,9 +368,7 @@ def inspeccionar_plana_local(contenido: bytes, mime: str, cofradia: str) -> dict
             doc.close(); return {"modo": "DESCARTADO_LOCAL", "motivo": "Municipio ajeno o expediente administrativo"}
 
         bloques_txt = _extraer_bloques_pagina(doc[mejor_pag_idx])
-        # Si hay página siguiente con continuación relevante (fusión con v4), la incorporamos como contexto adicional
-        cont_txt = ""
-        imgs_extra = []
+        cont_txt, imgs_extra = "", []
         if mejor_pag_idx + 1 < len(doc) and scores_pag[mejor_pag_idx + 1] > 0:
             b_sig = _extraer_bloques_pagina(doc[mejor_pag_idx + 1])
             if b_sig:
@@ -387,7 +405,7 @@ Archivo: "{archivo}" | Cofradía orientativa: "{cofradia}"
 
 NORMAS ESTRICTAS DE RIGOR, MARCAJE Y MULTI-COFRADÍA:
 1. ÁMBITO MURCIA CAPITAL: Si el texto trata de Cartagena, Lorca, Cieza, Jumilla, Yecla, Fortuna u otro municipio, responde "es_murcia_capital": false.
-2. CERO INVENCIÓN: Extrae SOLO hechos, nombres, cifras, iglesias, autores y detalles literalmente impresos. Léxico genuino de Murcia (cabo de andas, estantes, capuz, enagüilla, trono).
+2. CERO INVENCIÓN: Extrae SOLO hechos, nombres, cifras, iglesias, autores y detalles literalmente impresos. Léxico genuino de Murcia (cabo de andas = quien dirige a los estantes; estantes = personas que portan el trono; capuz = capirote; enagüilla = falda plisada corta; senojil = cíngulo de tela; horquilla = vara de apoyo).
 3. DESGLOSE MULTI-COFRADÍA: Si la plana contiene noticias, párrafos o crónicas reales sobre MÁS DE UNA cofradía de Murcia capital, devuelve UN objeto separado dentro de "cofradias_encontradas" por cada cofradía con datos reales suyos.
 4. BAREMO VALORACIÓN (0-10) Y MARCAJE DE PÁRRAFOS:
    - 0-3 trámite vacío; 4-6 crónica ordinaria; 7-8 imagineros, estrenos, patrimonio; 9-10 accidentes de tronos, incidentes insólitos, pleitos, precios exactos o revelaciones inéditas.
@@ -451,8 +469,11 @@ def _llamar_ia(prompt: str, imgs: list[bytes], es_texto: bool, turno: int) -> di
                         pass
 
     for mod in MODELOS_GEMINI:
-        for idx_k in range(len(GEMINI_KEYS)):
-            k = GEMINI_KEYS[(turno + idx_k) % len(GEMINI_KEYS)]
+        for step in range(len(GEMINI_KEYS)):
+            idx_k = (turno + step) % len(GEMINI_KEYS)
+            if (idx_k, mod) in _GEMINI_AGOTADOS:
+                continue
+            k = GEMINI_KEYS[idx_k]
             try:
                 client = _obtener_cliente_gemini(k)
                 contents = ([types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in imgs[:2]] + [prompt]) if (imgs and not es_texto) else [prompt]
@@ -465,43 +486,74 @@ def _llamar_ia(prompt: str, imgs: list[bytes], es_texto: bool, turno: int) -> di
                 except RuntimeError as e_rt:
                     if "closed" in str(e_rt).lower():
                         resp = _obtener_cliente_gemini(k, forzar=True).models.generate_content(model=mod, contents=contents, config=cfg)
-                    else: raise
+                    else:
+                        raise
                 d = _extraer_json(resp.text)
-                if d: return d
+                if d:
+                    return d
             except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e): continue
+                err = str(e)
+                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "API_KEY_INVALID")):
+                    _GEMINI_AGOTADOS.add((idx_k, mod))
+
+    if not es_texto and imgs and GROQ_API_KEY and "Groq_Vis" not in _PROVS_BLOQUEADOS and time.time() > _PROVS_COOLDOWN.get("Groq_Vis", 0):
+        try:
+            content_v = [{"type": "text", "text": prompt}] + [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}}
+                for b in imgs[:2]
+            ]
+            r = cffi_requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+                json={"model": "qwen/qwen3.8-27b", "messages": [{"role": "user", "content": content_v}], "temperature": 0.0, "max_tokens": 3500, "reasoning_effort": "none", "response_format": {"type": "json_object"}},
+                timeout=35,
+            )
+            if r.status_code == 200:
+                d = _extraer_json((r.json().get("choices") or [{}])[0].get("message", {}).get("content", ""))
+                if d:
+                    return d
+            elif r.status_code in (429, 500, 503):
+                _PROVS_COOLDOWN["Groq_Vis"] = time.time() + 55
+        except Exception:
+            pass
     return None
 
 
 def leer_cursor() -> tuple[int | None, int]:
     try:
-        for idx, r in enumerate(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cursor_Anos_Bots'!A2:E").execute().get("values", [])):
-            if r and r[0] == "ALTA_PRODUCCION_HEM": return idx + 2, max(2, int(r[1]) if len(r) > 1 and str(r[1]).isdigit() else 2)
-    except Exception: pass
+        for idx, r in enumerate(_sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cursor_Anos_Bots'!A2:E")).get("values", [])):
+            if r and r[0] == "ALTA_PRODUCCION_HEM":
+                return idx + 2, max(2, int(r[1]) if len(r) > 1 and str(r[1]).isdigit() else 2)
+    except Exception:
+        pass
     return None, 2
 
 
 def guardar_cursor(fila_c: int | None, proxima_fila: int, estado: str):
     vals = [["ALTA_PRODUCCION_HEM", proxima_fila, 1, "", estado, datetime.now().strftime("%Y-%m-%d %H:%M")]]
     try:
-        if fila_c: sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Cursor_Anos_Bots'!A{fila_c}:F{fila_c}", valueInputOption="RAW", body={"values": vals}).execute()
-        else: sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range="'Cursor_Anos_Bots'!A:F", valueInputOption="RAW", body={"values": vals}).execute()
-    except Exception: pass
+        if fila_c:
+            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Cursor_Anos_Bots'!A{fila_c}:F{fila_c}", valueInputOption="RAW", body={"values": vals}))
+        else:
+            _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range="'Cursor_Anos_Bots'!A:F", valueInputOption="RAW", body={"values": vals}))
+    except Exception:
+        pass
 
 
 def asegurar_cabeceras():
     try:
-        vals = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!K1:M1").execute().get("values", [[]])[0]
+        vals = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!K1:M1")).get("values", [[]])[0]
         if len(vals) < 3 or not vals[0]:
-            sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range="'Hemeroteca'!K1:M1", valueInputOption="RAW", body={"values": [["Ubicacion_en_Plana", "Texto_Literal_Transcripcion", "Datos_Clave_y_Marcado"]]}).execute()
-    except Exception: pass
+            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range="'Hemeroteca'!K1:M1", valueInputOption="RAW", body={"values": [["Ubicacion_en_Plana", "Texto_Literal_Transcripcion", "Datos_Clave_y_Marcado"]]}))
+    except Exception:
+        pass
 
 
 def main():
     t0 = time.time()
     print("==========================================================")
     print("  REANALIZADOR UNIFICADO v6 (DRIVE + RECORTES + MULTI-COFRADÍA)")
-    print(f"  Lote: {MAX_FILAS_LOTE} | Forzar: {FORZAR_TODO} | Reiniciar: {REINICIAR_CURSOR}")
+    print(f"  Lote: {MAX_FILAS_LOTE} | MaxSeg: {MAX_SEGUNDOS}s | Forzar: {FORZAR_TODO} | Reiniciar: {REINICIAR_CURSOR}")
     print("==========================================================")
 
     asegurar_cabeceras()
@@ -509,18 +561,18 @@ def main():
     fila_c, inicio_fila = leer_cursor()
     if REINICIAR_CURSOR: inicio_fila = 2
 
-    rows = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!A1:M").execute().get("values", [])
+    rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!A1:M")).get("values", [])
     total_filas = len(rows)
     if inicio_fila > total_filas:
         guardar_cursor(fila_c, 2, "COMPLETADO_VUELTA"); return
 
     pares_existentes = {(_limpiar(r[0]), _clave_cofradia(r[3] if len(r) > 3 else "")) for r in rows[1:] if r and r[0]}
     procesadas, enriquecidas, desglosadas, descartadas, enlazadas_drive = 0, 0, 0, 0, 0
-    ultima_fila = inicio_fila
+    ultima_fila, primera_fallida = inicio_fila, None
 
     for row_num in range(inicio_fila, total_filas + 1):
         if procesadas >= MAX_FILAS_LOTE or (time.time() - t0) > (MAX_SEGUNDOS - 25):
-            print("⏱️ Fin de ventana de tiempo. Guardando cursor."); break
+            print("⏱️ Fin de ventana de tiempo/lote. Guardando cursor."); break
         ultima_fila = row_num
         r = rows[row_num - 1]
         if not r or not str(r[0]).strip(): continue
@@ -540,14 +592,13 @@ def main():
         json_prev = str(r[12] if len(r) > 12 else "").strip()
 
         ya_v5 = ubic_prev.startswith("Pág.") and len(trans_prev) > 80 and ("caja_recorte_norm" in json_prev or "cajas_parrafos" in json_prev)
-        if not FORZAR_TODO and ya_v5 and drive_url:
+        if not FORZAR_TODO and ((ya_v5 and drive_url) or (estado in ("UTILIZADO", "USADO", "PUBLICADO", "DESCARTADO") and drive_url)):
             continue
 
-        # Enlaza Drive incluso en filas ya UTILIZADAS/PUBLICADAS si aún no tienen URL en col. J
         fid, nueva_u = buscar_archivo_drive_completo(archivo, drive_url, indice_sa)
         if fid and nueva_u and nueva_u != drive_url:
             drive_url = nueva_u
-            sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!J{row_num}", valueInputOption="RAW", body={"values": [[drive_url]]}).execute()
+            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!J{row_num}", valueInputOption="RAW", body={"values": [[drive_url]]}))
             enlazadas_drive += 1
             print(f"   ✓ [Fila {row_num}] Enlazado Drive en Col. J: {drive_url}")
 
@@ -557,20 +608,21 @@ def main():
         print(f"\n-> [FILA {row_num}/{total_filas}] {archivo} ({cofradia})")
         contenido, mime = descargar_de_drive(fid)
         if not contenido:
-            print("   ✗ No se pudo descargar de Drive."); continue
+            print("   ✗ No se pudo descargar de Drive (saltada sin bloquear cola)."); continue
 
         info = inspeccionar_plana_local(contenido, mime, cofradia)
         if info["modo"] == "DESCARTADO_LOCAL":
-            sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!H{row_num}:I{row_num}", valueInputOption="RAW", body={"values": [["DESCARTADO", f"{origen} [FiltroLocal]".strip()]]}).execute()
+            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!H{row_num}:I{row_num}", valueInputOption="RAW", body={"values": [["DESCARTADO", f"{origen} [FiltroLocal]".strip()]]}))
             descartadas += 1; procesadas += 1; continue
 
         es_texto = (info["modo"] == "TEXTO_BLOQUES")
         imgs_envio = [info["img_jpg"]] + (info.get("imgs_extra") or [])
         res_ia = _llamar_ia(_construir_prompt(archivo, cofradia, info["pag"], info["texto_bloques"]), [x for x in imgs_envio if x], es_texto, procesadas)
         if not res_ia:
-            print("   ⚠️ Sin respuesta válida de IA; se reintentará."); continue
+            if primera_fallida is None: primera_fallida = row_num
+            print("   ⚠️ Sin respuesta válida de IA; se reintentará en el próximo turno."); continue
         if res_ia.get("es_murcia_capital") is False:
-            sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!H{row_num}:I{row_num}", valueInputOption="RAW", body={"values": [["DESCARTADO", f"{origen} [Descarte_IA]".strip()]]}).execute()
+            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!H{row_num}:I{row_num}", valueInputOption="RAW", body={"values": [["DESCARTADO", f"{origen} [Descarte_IA]".strip()]]}))
             descartadas += 1; procesadas += 1; continue
 
         lista_cofs = res_ia.get("cofradias_encontradas") or [res_ia]
@@ -598,7 +650,7 @@ def main():
             cof_nom = _normalizar_cofradia_oficial(c_item.get("cofradia_real") or cofradia)
             url_marc = ""
             if caja and info["img_jpg"] and DRIVE_UPLOAD_URL:
-                img_m = _dibujar_recuadro_rojo(info["img_jpg"], caja)
+                img_m = _dibujar_recuadro_rojo(info["img_jpg"], caja, cajas_p)
                 if img_m:
                     slug_c = re.sub(r"[^A-Za-z0-9_-]", "", _clave_cofradia(cof_nom))
                     url_marc = subir_imagen_marcada_drive(img_m, f"MARCADO_{slug_c}_{re.sub(r'[^A-Za-z0-9_.-]', '_', archivo)}.jpg")
@@ -618,10 +670,10 @@ def main():
         cof_p, res_p, ane_p, val_p, ubi_p, tra_p, js_p, url_m_p = _preparar_campos_cofradia(lista_cofs[idx_ppal])
         pares_existentes.add((_limpiar(archivo), _clave_cofradia(cof_p)))
 
-        sheets_svc.spreadsheets().values().update(
+        _sheets_exec(sheets_svc.spreadsheets().values().update(
             spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!B{row_num}:M{row_num}", valueInputOption="RAW",
             body={"values": [[n_fec, n_per, cof_p, res_p, ane_p, val_p, estado or "SIN USAR", f"{origen} [Forense_Plana_v6]".strip(), drive_url, ubi_p, tra_p, js_p]]},
-        ).execute()
+        ))
         enriquecidas += 1
         print(f"   ✓ [BLINDADO {'TEXTO' if es_texto else 'VISIÓN'}] {cof_p} ({val_p}/10) | {ubi_p}" + (f" | Marcado: {url_m_p}" if url_m_p else ""))
 
@@ -634,14 +686,14 @@ def main():
             pares_existentes.add(par_k)
             nuevas_filas.append([archivo, n_fec, n_per, cof_e, res_e, ane_e, val_e, "SIN USAR", f"{origen} [Forense_Desglose_v6]".strip(), drive_url, ubi_e, tra_e, js_e])
         if nuevas_filas:
-            sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range="'Hemeroteca'!A:M", valueInputOption="RAW", body={"values": nuevas_filas}).execute()
+            _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range="'Hemeroteca'!A:M", valueInputOption="RAW", body={"values": nuevas_filas}))
             desglosadas += len(nuevas_filas)
             print(f"   ➕ [DESGLOSE MULTI-COFRADÍA] Añadidas {len(nuevas_filas)} fila(s): {', '.join(nf[3] for nf in nuevas_filas)}")
 
         procesadas += 1
-        time.sleep(0.8)
+        time.sleep(1.2)
 
-    sig = ultima_fila + 1 if ultima_fila < total_filas else 2
+    sig = primera_fallida if primera_fallida is not None else (ultima_fila + 1 if ultima_fila < total_filas else 2)
     guardar_cursor(fila_c, sig, "COMPLETADO_VUELTA" if sig == 2 else "EN_CURSO")
     print(f"\n[FIN TURNO] Procesadas: {procesadas} | Enlazadas Drive: {enlazadas_drive} | Enriquecidas: {enriquecidas} | Desglose nuevas: {desglosadas} | Descartadas: {descartadas} | Próxima: {sig}")
 
