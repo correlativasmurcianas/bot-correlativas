@@ -3,12 +3,13 @@ name: Reanalizador Forense Alta Producción
 on:
   schedule:
     - cron: "0 2 * * *"
+    - cron: "30 9 * * *"
   workflow_dispatch:
     inputs:
       max_filas_lote:
         description: "Máximo de filas por turno"
         required: false
-        default: "15"
+        default: "25"
       forzar_todo:
         description: "Reanalizar incluso las ya marcadas (true/false)"
         required: false
@@ -17,6 +18,10 @@ on:
         description: "Volver a empezar desde la fila 2 (true/false)"
         required: false
         default: "false"
+
+concurrency:
+  group: reanalizador-alta-produccion
+  cancel-in-progress: false
 
 jobs:
   reanalizar:
@@ -38,7 +43,7 @@ jobs:
           pip install --upgrade pip
           pip install pymupdf pillow requests curl_cffi google-auth google-api-python-client google-genai
 
-      - name: Ejecutar Reanalizador Forense Alta Producción v5
+      - name: Ejecutar Reanalizador Unificado v6
         env:
           PYTHONUNBUFFERED: "1"
           SHEET_ID: ${{ secrets.SHEET_ID }}
@@ -51,8 +56,8 @@ jobs:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
-          MAX_FILAS_LOTE: ${{ github.event.inputs.max_filas_lote || '15' }}
+          MAX_FILAS_LOTE: ${{ github.event.inputs.max_filas_lote || '25' }}
           FORZAR_TODO: ${{ github.event.inputs.forzar_todo || 'false' }}
           REINICIAR_CURSOR: ${{ github.event.inputs.reiniciar_cursor || 'false' }}
-          MAX_SEGUNDOS: "280"
+          MAX_SEGUNDOS: "450"
         run: python reanalizador_alta_produccion.py
