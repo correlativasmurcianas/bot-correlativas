@@ -44,7 +44,7 @@ FORZAR_TODO = os.environ.get("FORZAR_TODO", "false").strip().lower() == "true"
 MAX_FILAS_LOTE = int(os.environ.get("MAX_FILAS_LOTE", "12") or 12)
 MAX_SEGUNDOS = int(os.environ.get("MAX_SEGUNDOS", "280") or 280)
 
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
 
 TERMINOS_VETADOS = [
     "cabo de varas", "enaguilla", "enaguillas", "costalero", "costaleros",
@@ -286,17 +286,17 @@ def subir_imagen_marcada_drive(img_bytes: bytes, nombre_archivo: str) -> str:
     return ""
 
 
-def _render_pagina_jpg(contenido: bytes, mime: str, pag_num: int = 1, max_lado: int = 1850) -> bytes:
+def _render_pagina_jpg(contenido: bytes, mime: str, pag_num: int = 1, max_lado: int = 2100) -> bytes:
     try:
         if mime == "application/pdf" and pymupdf is not None:
             doc = pymupdf.open(stream=contenido, filetype="pdf")
-            pix = doc[max(0, min(len(doc) - 1, pag_num - 1))].get_pixmap(dpi=165, alpha=False)
+            pix = doc[max(0, min(len(doc) - 1, pag_num - 1))].get_pixmap(dpi=180, alpha=False)
             im = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
             doc.close()
         else:
             im = Image.open(io.BytesIO(contenido)).convert("RGB")
         if max(im.size) > max_lado: im.thumbnail((max_lado, max_lado), Image.Resampling.LANCZOS)
-        buf = io.BytesIO(); im.save(buf, format="JPEG", quality=82, optimize=True); return buf.getvalue()
+        buf = io.BytesIO(); im.save(buf, format="JPEG", quality=85, optimize=True); return buf.getvalue()
     except Exception:
         return b""
 
@@ -316,47 +316,66 @@ def _dibujar_recuadro_rojo(img_jpg: bytes, caja_norm: list) -> bytes:
         return b""
 
 
+def _extraer_bloques_pagina(page) -> list:
+    w, h = max(1.0, page.rect.width), max(1.0, page.rect.height)
+    bloques = []
+    for b in (page.get_text("blocks") or []):
+        if len(b) >= 7 and b[6] == 0:
+            txt_b = re.sub(r"\s+", " ", str(b[4] or "")).strip()
+            if len(txt_b) < 12: continue
+            col_aprox = min(5, max(1, int((b[0] / w) * 5) + 1))
+            tercio = "sup." if b[1] < h * 0.33 else ("med." if b[1] < h * 0.66 else "inf.")
+            bloques.append({"id": len(bloques) + 1, "col": col_aprox, "zona": tercio, "box": [int((b[1] / h) * 1000), int((b[0] / w) * 1000), int((b[3] / h) * 1000), int((b[2] / w) * 1000)], "texto": txt_b})
+    bloques.sort(key=lambda x: (x["col"], x["box"][0]))
+    for i, b in enumerate(bloques, start=1): b["id"] = i
+    return bloques
+
+
 def inspeccionar_plana_local(contenido: bytes, mime: str, cofradia: str) -> dict:
     if mime != "application/pdf" or pymupdf is None or not contenido.startswith(b"%PDF-"):
-        return {"modo": "VISION", "pag": 1, "bloques": [], "texto_bloques": "", "img_jpg": _render_pagina_jpg(contenido, mime, 1)}
+        return {"modo": "VISION", "pag": 1, "bloques": [], "texto_bloques": "", "img_jpg": _render_pagina_jpg(contenido, mime, 1), "imgs_extra": []}
     try:
         doc = pymupdf.open(stream=contenido, filetype="pdf")
         cof_pals = [w for w in _limpiar(cofradia).split() if len(w) > 3]
-        mejor_pag_idx, mejor_score_pag, todo_txt = 0, -1, []
+        mejor_pag_idx, mejor_score_pag, todo_txt, scores_pag = 0, -1, [], []
         for idx in range(len(doc)):
             t_p = doc[idx].get_text("text") or ""; todo_txt.append(t_p); t_n = _limpiar(t_p)
             sc = sum(1 for k in KEYWORDS_COFRADES if k in t_n) + sum(2 for w in cof_pals if w in t_n)
+            scores_pag.append(sc)
             if sc > mejor_score_pag: mejor_score_pag, mejor_pag_idx = sc, idx
         txt_total = " ".join(todo_txt).strip()
         if len(txt_total) > 160 and (es_de_otro_municipio(txt_total) or es_basura_admin(txt_total)):
             doc.close(); return {"modo": "DESCARTADO_LOCAL", "motivo": "Municipio ajeno o expediente administrativo"}
 
-        page = doc[mejor_pag_idx]; w, h = max(1.0, page.rect.width), max(1.0, page.rect.height)
-        bloques_txt = []
-        for b in (page.get_text("blocks") or []):
-            if len(b) >= 7 and b[6] == 0:
-                txt_b = re.sub(r"\s+", " ", str(b[4] or "")).strip()
-                if len(txt_b) < 12: continue
-                col_aprox = min(5, max(1, int((b[0] / w) * 5) + 1))
-                tercio = "sup." if b[1] < h * 0.33 else ("med." if b[1] < h * 0.66 else "inf.")
-                bloques_txt.append({"id": len(bloques_txt) + 1, "col": col_aprox, "zona": tercio, "box": [int((b[1] / h) * 1000), int((b[0] / w) * 1000), int((b[3] / h) * 1000), int((b[2] / w) * 1000)], "texto": txt_b})
-        doc.close()
+        bloques_txt = _extraer_bloques_pagina(doc[mejor_pag_idx])
+        # Si hay página siguiente con continuación relevante (fusión con v4), la incorporamos como contexto adicional
+        cont_txt = ""
+        imgs_extra = []
+        if mejor_pag_idx + 1 < len(doc) and scores_pag[mejor_pag_idx + 1] > 0:
+            b_sig = _extraer_bloques_pagina(doc[mejor_pag_idx + 1])
+            if b_sig:
+                cont_txt = "\n\n--- [CONTINUACIÓN PÁGINA " + str(mejor_pag_idx + 2) + "] ---\n" + "\n".join(f"[P{mejor_pag_idx + 2}-B{x['id']}] {x['texto']}" for x in b_sig[:25])
+            else:
+                img_sig = _render_pagina_jpg(contenido, mime, mejor_pag_idx + 2)
+                if img_sig: imgs_extra.append(img_sig)
+
         img_b = _render_pagina_jpg(contenido, mime, mejor_pag_idx + 1)
+        doc.close()
+
         if sum(len(x["texto"]) for x in bloques_txt) >= 220 and bloques_txt:
-            bloques_txt.sort(key=lambda x: (x["col"], x["box"][0]))
-            for i, b in enumerate(bloques_txt, start=1): b["id"] = i
             hits_idx = [i for i, b in enumerate(bloques_txt) if any(k in _limpiar(b["texto"]) for k in KEYWORDS_COFRADES) or any(w in _limpiar(b["texto"]) for w in cof_pals)]
             sub = [bloques_txt[j] for j in sorted({j for hi in hits_idx for j in range(max(0, hi - 2), min(len(bloques_txt), hi + 4))})] if (hits_idx and len(bloques_txt) > 35) else bloques_txt
-            return {"modo": "TEXTO_BLOQUES", "pag": mejor_pag_idx + 1, "bloques": bloques_txt, "texto_bloques": "\n".join(f"[B{b['id']} | Col.{b['col']} {b['zona']}] {b['texto']}" for b in sub)[:14000], "img_jpg": img_b}
-        return {"modo": "VISION", "pag": mejor_pag_idx + 1, "bloques": [], "texto_bloques": "", "img_jpg": img_b}
+            txt_final = ("\n".join(f"[B{b['id']} | Col.{b['col']} {b['zona']}] {b['texto']}" for b in sub) + cont_txt)[:16000]
+            return {"modo": "TEXTO_BLOQUES", "pag": mejor_pag_idx + 1, "bloques": bloques_txt, "texto_bloques": txt_final, "img_jpg": img_b, "imgs_extra": imgs_extra}
+        return {"modo": "VISION", "pag": mejor_pag_idx + 1, "bloques": [], "texto_bloques": "", "img_jpg": img_b, "imgs_extra": imgs_extra}
     except Exception:
-        return {"modo": "VISION", "pag": 1, "bloques": [], "texto_bloques": "", "img_jpg": _render_pagina_jpg(contenido, mime, 1)}
+        return {"modo": "VISION", "pag": 1, "bloques": [], "texto_bloques": "", "img_jpg": _render_pagina_jpg(contenido, mime, 1), "imgs_extra": []}
 
 
 def _construir_prompt(archivo: str, cofradia: str, pag: int, texto_bloques: str = "") -> str:
     if texto_bloques:
         fuente = f"BLOQUES EXTRAÍDOS DE LA PLANA (PÁGINA {pag}):\n\"\"\"\n{texto_bloques}\n\"\"\""
-        instruccion_loc = '"bloques_articulo": [IDs exactos de bloques B... de ESA cofradía, ej: [4, 5, 6]],\n      "cajas_parrafos": [[ymin, xmin, ymax, xmax], ...],'
+        instruccion_loc = '"bloques_articulo": [IDs exactos de bloques B... de ESA cofradía en la página principal, ej: [4, 5, 6]],\n      "cajas_parrafos": [[ymin, xmin, ymax, xmax], ...],'
     else:
         fuente = f"PLANA HISTÓRICA ADJUNTA EN IMAGEN (PÁGINA {pag})"
         instruccion_loc = '"caja_recorte": [ymin, xmin, ymax, xmax] en escala 0-1000 rodeando el artículo completo,\n      "cajas_parrafos": [[ymin, xmin, ymax, xmax], ...] coordenadas de cada párrafo destacado,'
@@ -368,8 +387,8 @@ Archivo: "{archivo}" | Cofradía orientativa: "{cofradia}"
 
 NORMAS ESTRICTAS DE RIGOR, MARCAJE Y MULTI-COFRADÍA:
 1. ÁMBITO MURCIA CAPITAL: Si el texto trata de Cartagena, Lorca, Cieza, Jumilla, Yecla, Fortuna u otro municipio, responde "es_murcia_capital": false.
-2. CERO INVENCIÓN: Extrae SOLO hechos, nombres, cifras y detalles literalmente impresos. Léxico genuino de Murcia (cabo de andas, estantes, capuz, enagüilla, trono).
-3. DESGLOSE MULTI-COFRADÍA: Si la plana contiene noticias, párrafos o crónicas reales sobre MÁS DE UNA cofradía de Murcia capital, devuelve UN objeto separado dentro de "cofradias_encontradas" por cada cofradía con datos reales suyos (cada una con sus propios bloques/recuadro, su transcripción íntegra, su anécdota/accidente y su valoración 0-10 independiente).
+2. CERO INVENCIÓN: Extrae SOLO hechos, nombres, cifras, iglesias, autores y detalles literalmente impresos. Léxico genuino de Murcia (cabo de andas, estantes, capuz, enagüilla, trono).
+3. DESGLOSE MULTI-COFRADÍA: Si la plana contiene noticias, párrafos o crónicas reales sobre MÁS DE UNA cofradía de Murcia capital, devuelve UN objeto separado dentro de "cofradias_encontradas" por cada cofradía con datos reales suyos.
 4. BAREMO VALORACIÓN (0-10) Y MARCAJE DE PÁRRAFOS:
    - 0-3 trámite vacío; 4-6 crónica ordinaria; 7-8 imagineros, estrenos, patrimonio; 9-10 accidentes de tronos, incidentes insólitos, pleitos, precios exactos o revelaciones inéditas.
 
@@ -401,7 +420,7 @@ def _obtener_cliente_gemini(k: str, forzar: bool = False):
     return _GEMINI_CLIENTES[k]
 
 
-def _llamar_ia(prompt: str, img_jpg: bytes | None, es_texto: bool, turno: int) -> dict | None:
+def _llamar_ia(prompt: str, imgs: list[bytes], es_texto: bool, turno: int) -> dict | None:
     if es_texto:
         ruteo = []
         if GROQ_API_KEY and "Groq" not in _PROVS_BLOQUEADOS and time.time() > _PROVS_COOLDOWN.get("Groq", 0):
@@ -411,14 +430,14 @@ def _llamar_ia(prompt: str, img_jpg: bytes | None, es_texto: bool, turno: int) -
         if CF_API_TOKEN and CF_ACCOUNT_ID and "Cloudflare" not in _PROVS_BLOQUEADOS:
             ruteo.append(("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/openai/gpt-oss-120b"]))
         if OPENROUTER_API_KEY and "OpenRouter" not in _PROVS_BLOQUEADOS and time.time() > _PROVS_COOLDOWN.get("OpenRouter", 0):
-            ruteo.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ["openrouter/free"]))
+            ruteo.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ["google/gemma-4-31b-it:free"]))
 
         if ruteo:
             rot = turno % len(ruteo)
             for prov, url, tok, mods in ruteo[rot:] + ruteo[:rot]:
                 for mod in mods:
                     try:
-                        payload = {"model": mod, "messages": [{"role": "user", "content": prompt}], "temperature": 0.0, "max_tokens": 3500}
+                        payload = {"model": mod, "messages": [{"role": "user", "content": prompt}], "temperature": 0.0, "max_tokens": 3800}
                         if prov == "Groq": payload["response_format"] = {"type": "json_object"}
                         r = cffi_requests.post(url, headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}, json=payload, timeout=30)
                         if r.status_code == 200:
@@ -431,13 +450,16 @@ def _llamar_ia(prompt: str, img_jpg: bytes | None, es_texto: bool, turno: int) -
                     except Exception:
                         pass
 
-    for idx_k in range(len(GEMINI_KEYS)):
-        k = GEMINI_KEYS[(turno + idx_k) % len(GEMINI_KEYS)]
-        for mod in MODELOS_GEMINI:
+    for mod in MODELOS_GEMINI:
+        for idx_k in range(len(GEMINI_KEYS)):
+            k = GEMINI_KEYS[(turno + idx_k) % len(GEMINI_KEYS)]
             try:
                 client = _obtener_cliente_gemini(k)
-                contents = [types.Part.from_bytes(data=img_jpg, mime_type="image/jpeg"), prompt] if (img_jpg and not es_texto) else [prompt]
-                cfg = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0)
+                contents = ([types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in imgs[:2]] + [prompt]) if (imgs and not es_texto) else [prompt]
+                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.0}
+                if "3.8" in mod or "4-" in mod:
+                    cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+                cfg = types.GenerateContentConfig(**cfg_kw)
                 try:
                     resp = client.models.generate_content(model=mod, contents=contents, config=cfg)
                 except RuntimeError as e_rt:
@@ -447,7 +469,7 @@ def _llamar_ia(prompt: str, img_jpg: bytes | None, es_texto: bool, turno: int) -
                 d = _extraer_json(resp.text)
                 if d: return d
             except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e): break
+                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e): continue
     return None
 
 
@@ -478,7 +500,7 @@ def asegurar_cabeceras():
 def main():
     t0 = time.time()
     print("==========================================================")
-    print("  REANALIZADOR ALTA PRODUCCIÓN v5 (RECORTES + MULTI-COFRADÍA)")
+    print("  REANALIZADOR UNIFICADO v6 (DRIVE + RECORTES + MULTI-COFRADÍA)")
     print(f"  Lote: {MAX_FILAS_LOTE} | Forzar: {FORZAR_TODO} | Reiniciar: {REINICIAR_CURSOR}")
     print("==========================================================")
 
@@ -493,7 +515,7 @@ def main():
         guardar_cursor(fila_c, 2, "COMPLETADO_VUELTA"); return
 
     pares_existentes = {(_limpiar(r[0]), _clave_cofradia(r[3] if len(r) > 3 else "")) for r in rows[1:] if r and r[0]}
-    procesadas, enriquecidas, desglosadas, descartadas = 0, 0, 0, 0
+    procesadas, enriquecidas, desglosadas, descartadas, enlazadas_drive = 0, 0, 0, 0, 0
     ultima_fila = inicio_fila
 
     for row_num in range(inicio_fila, total_filas + 1):
@@ -515,14 +537,22 @@ def main():
         drive_url = str(r[9] if len(r) > 9 else "").strip()
         ubic_prev = str(r[10] if len(r) > 10 else "").strip()
         trans_prev = str(r[11] if len(r) > 11 else "").strip()
+        json_prev = str(r[12] if len(r) > 12 else "").strip()
 
-        if not FORZAR_TODO and ubic_prev and len(trans_prev) > 80: continue
-        if estado in ("UTILIZADO", "USADO", "PUBLICADO", "DESCARTADO"): continue
+        ya_v5 = ubic_prev.startswith("Pág.") and len(trans_prev) > 80 and ("caja_recorte_norm" in json_prev or "cajas_parrafos" in json_prev)
+        if not FORZAR_TODO and ya_v5 and drive_url:
+            continue
 
+        # Enlaza Drive incluso en filas ya UTILIZADAS/PUBLICADAS si aún no tienen URL en col. J
         fid, nueva_u = buscar_archivo_drive_completo(archivo, drive_url, indice_sa)
-        if not fid: continue
-        if nueva_u and nueva_u != drive_url:
+        if fid and nueva_u and nueva_u != drive_url:
             drive_url = nueva_u
+            sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!J{row_num}", valueInputOption="RAW", body={"values": [[drive_url]]}).execute()
+            enlazadas_drive += 1
+            print(f"   ✓ [Fila {row_num}] Enlazado Drive en Col. J: {drive_url}")
+
+        if estado in ("UTILIZADO", "USADO", "PUBLICADO", "DESCARTADO") or not fid:
+            continue
 
         print(f"\n-> [FILA {row_num}/{total_filas}] {archivo} ({cofradia})")
         contenido, mime = descargar_de_drive(fid)
@@ -535,7 +565,8 @@ def main():
             descartadas += 1; procesadas += 1; continue
 
         es_texto = (info["modo"] == "TEXTO_BLOQUES")
-        res_ia = _llamar_ia(_construir_prompt(archivo, cofradia, info["pag"], info["texto_bloques"]), info["img_jpg"], es_texto, procesadas)
+        imgs_envio = [info["img_jpg"]] + (info.get("imgs_extra") or [])
+        res_ia = _llamar_ia(_construir_prompt(archivo, cofradia, info["pag"], info["texto_bloques"]), [x for x in imgs_envio if x], es_texto, procesadas)
         if not res_ia:
             print("   ⚠️ Sin respuesta válida de IA; se reintentará."); continue
         if res_ia.get("es_murcia_capital") is False:
@@ -552,8 +583,7 @@ def main():
                 ids_ok = set()
                 for x in c_item["bloques_articulo"]:
                     m_id = re.search(r"\d+", str(x))
-                    if m_id:
-                        ids_ok.add(int(m_id.group()))
+                    if m_id: ids_ok.add(int(m_id.group()))
                 b_sel = [b["box"] for b in info["bloques"] if b["id"] in ids_ok]
                 if b_sel:
                     cajas_p = b_sel[:12]
@@ -590,7 +620,7 @@ def main():
 
         sheets_svc.spreadsheets().values().update(
             spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!B{row_num}:M{row_num}", valueInputOption="RAW",
-            body={"values": [[n_fec, n_per, cof_p, res_p, ane_p, val_p, estado or "SIN USAR", f"{origen} [Forense_Plana_v5]".strip(), drive_url, ubi_p, tra_p, js_p]]},
+            body={"values": [[n_fec, n_per, cof_p, res_p, ane_p, val_p, estado or "SIN USAR", f"{origen} [Forense_Plana_v6]".strip(), drive_url, ubi_p, tra_p, js_p]]},
         ).execute()
         enriquecidas += 1
         print(f"   ✓ [BLINDADO {'TEXTO' if es_texto else 'VISIÓN'}] {cof_p} ({val_p}/10) | {ubi_p}" + (f" | Marcado: {url_m_p}" if url_m_p else ""))
@@ -602,7 +632,7 @@ def main():
             par_k = (_limpiar(archivo), _clave_cofradia(cof_e))
             if par_k in pares_existentes or _clave_cofradia(cof_e) == "otros": continue
             pares_existentes.add(par_k)
-            nuevas_filas.append([archivo, n_fec, n_per, cof_e, res_e, ane_e, val_e, "SIN USAR", f"{origen} [Forense_Desglose_v5]".strip(), drive_url, ubi_e, tra_e, js_e])
+            nuevas_filas.append([archivo, n_fec, n_per, cof_e, res_e, ane_e, val_e, "SIN USAR", f"{origen} [Forense_Desglose_v6]".strip(), drive_url, ubi_e, tra_e, js_e])
         if nuevas_filas:
             sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range="'Hemeroteca'!A:M", valueInputOption="RAW", body={"values": nuevas_filas}).execute()
             desglosadas += len(nuevas_filas)
@@ -613,7 +643,7 @@ def main():
 
     sig = ultima_fila + 1 if ultima_fila < total_filas else 2
     guardar_cursor(fila_c, sig, "COMPLETADO_VUELTA" if sig == 2 else "EN_CURSO")
-    print(f"\n[FIN TURNO] Procesadas: {procesadas} | Enriquecidas: {enriquecidas} | Desglose nuevas: {desglosadas} | Descartadas: {descartadas} | Próxima: {sig}")
+    print(f"\n[FIN TURNO] Procesadas: {procesadas} | Enlazadas Drive: {enlazadas_drive} | Enriquecidas: {enriquecidas} | Desglose nuevas: {desglosadas} | Descartadas: {descartadas} | Próxima: {sig}")
 
 
 if __name__ == "__main__":
