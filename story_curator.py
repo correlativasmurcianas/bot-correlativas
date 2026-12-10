@@ -29,7 +29,8 @@ RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
-DRIVE_FOLDER_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
+RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
+DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
 
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
