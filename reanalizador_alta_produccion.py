@@ -27,6 +27,7 @@ if hasattr(sys.stdout, "reconfigure"):
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
+
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
@@ -355,10 +356,10 @@ def inspeccionar_plana_local(contenido: bytes, mime: str, cofradia: str) -> dict
 def _construir_prompt(archivo: str, cofradia: str, pag: int, texto_bloques: str = "") -> str:
     if texto_bloques:
         fuente = f"BLOQUES EXTRAÍDOS DE LA PLANA (PÁGINA {pag}):\n\"\"\"\n{texto_bloques}\n\"\"\""
-        instruccion_loc = '"bloques_articulo": [IDs exactos de bloques B... de ESA cofradía, ej: [4, 5, 6]],'
+        instruccion_loc = '"bloques_articulo": [IDs exactos de bloques B... de ESA cofradía, ej: [4, 5, 6]],\n      "cajas_parrafos": [[ymin, xmin, ymax, xmax], ...],'
     else:
         fuente = f"PLANA HISTÓRICA ADJUNTA EN IMAGEN (PÁGINA {pag})"
-        instruccion_loc = '"caja_recorte": [ymin, xmin, ymax, xmax] en escala 0-1000 rodeando SOLO el artículo de esa cofradía,'
+        instruccion_loc = '"caja_recorte": [ymin, xmin, ymax, xmax] en escala 0-1000 rodeando el artículo completo,\n      "cajas_parrafos": [[ymin, xmin, ymax, xmax], ...] coordenadas de cada párrafo destacado,'
 
     return f"""Eres el Archivero Mayor e Historiador de la Semana Santa de MURCIA CAPITAL ('Correlativas Murcianas').
 Archivo: "{archivo}" | Cofradía orientativa: "{cofradia}"
@@ -546,13 +547,23 @@ def main():
         n_per = str(res_ia.get("periodico_o_fuente") or periodico)
 
         def _preparar_campos_cofradia(c_item):
-            caja = None
+            caja, cajas_p = None, []
             if es_texto and isinstance(c_item.get("bloques_articulo"), list) and info["bloques"]:
-                ids_ok = {int(x) for x in c_item["bloques_articulo"] if str(x).isdigit()}
+                ids_ok = set()
+                for x in c_item["bloques_articulo"]:
+                    m_id = re.search(r"\d+", str(x))
+                    if m_id:
+                        ids_ok.add(int(m_id.group()))
                 b_sel = [b["box"] for b in info["bloques"] if b["id"] in ids_ok]
-                if b_sel: caja = [min(x[0] for x in b_sel), min(x[1] for x in b_sel), max(x[2] for x in b_sel), max(x[3] for x in b_sel)]
+                if b_sel:
+                    cajas_p = b_sel[:12]
+                    caja = [min(x[0] for x in b_sel), min(x[1] for x in b_sel), max(x[2] for x in b_sel), max(x[3] for x in b_sel)]
+            if isinstance(c_item.get("cajas_parrafos"), list):
+                cajas_p = [cp for cp in c_item["cajas_parrafos"] if isinstance(cp, list) and len(cp) == 4][:12] or cajas_p
             if not caja and isinstance(c_item.get("caja_recorte"), list) and len(c_item["caja_recorte"]) == 4:
                 caja = c_item["caja_recorte"]
+            if not caja and cajas_p:
+                caja = [min(x[0] for x in cajas_p), min(x[1] for x in cajas_p), max(x[2] for x in cajas_p), max(x[3] for x in cajas_p)]
 
             cof_nom = _normalizar_cofradia_oficial(c_item.get("cofradia_real") or cofradia)
             url_marc = ""
@@ -568,6 +579,7 @@ def main():
             dc = c_item.get("datos_clave") if isinstance(c_item.get("datos_clave"), dict) else {}
             if c_item.get("etiquetas_interes"): dc["etiquetas_interes"] = c_item["etiquetas_interes"]
             if caja: dc["caja_recorte_norm"] = caja
+            if cajas_p: dc["cajas_parrafos"] = cajas_p
             if url_marc: dc["url_plana_marcada"] = url_marc
             return (cof_nom, limpiar_lexico_murciano(c_item.get("resumen_fiel") or resumen, trans), limpiar_lexico_murciano(c_item.get("anecdota_literal") or anecdota, trans), str(c_item.get("valoracion") or valoracion), ubic, trans, json.dumps(dc, ensure_ascii=False, indent=2), url_marc)
 
