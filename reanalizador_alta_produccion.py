@@ -27,7 +27,8 @@ if hasattr(sys.stdout, "reconfigure"):
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
-DRIVE_FOLDER_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
+RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
+DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 
 GEMINI_KEYS = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
@@ -192,7 +193,7 @@ def construir_indice_drive_sa() -> dict:
             ).execute()
             for f in res.get("files", []):
                 nl = str(f.get("name", "")).lower().strip()
-                if nl and not nl.startswith(("lamina_", "portada_reel", "MARCADO_")) and not nl.endswith((".txt", ".mp4")):
+                if nl and not nl.startswith(("lamina_", "portada_reel", "marcado_")) and not nl.endswith((".txt", ".mp4")):
                     idx.setdefault(nl, f["id"])
                     idx.setdefault(os.path.splitext(nl)[0], f["id"])
             pt = res.get("nextPageToken")
@@ -303,6 +304,8 @@ def _dibujar_recuadro_rojo(img_jpg: bytes, caja_norm: list) -> bytes:
     if not img_jpg or not isinstance(caja_norm, (list, tuple)) or len(caja_norm) != 4: return b""
     try:
         ymin, xmin, ymax, xmax = [max(0, min(1000, int(v))) for v in caja_norm]
+        ymin, xmin = max(0, ymin - 8), max(0, xmin - 8)
+        ymax, xmax = min(1000, ymax + 8), min(1000, xmax + 8)
         if ymax <= ymin or xmax <= xmin: return b""
         im = Image.open(io.BytesIO(img_jpg)).convert("RGB")
         w, h = im.size; draw = ImageDraw.Draw(im)
