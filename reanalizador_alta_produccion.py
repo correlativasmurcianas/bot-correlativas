@@ -48,7 +48,11 @@ FORZAR_TODO = os.environ.get("FORZAR_TODO", "false").strip().lower() == "true"
 MAX_FILAS_LOTE = int(os.environ.get("MAX_FILAS_LOTE", "45") or 45)
 MAX_SEGUNDOS = int(os.environ.get("MAX_SEGUNDOS", "500") or 500)
 
-MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+try:
+    import ia_comite
+    MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
+except Exception:
+    MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 TERMINOS_VETADOS = [
     "cabo de varas", "enaguilla", "enaguillas", "costalero", "costaleros",
