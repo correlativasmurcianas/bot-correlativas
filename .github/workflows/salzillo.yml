@@ -54,24 +54,25 @@ jobs:
           pip install -q uv
           python -m venv .venv
           uv pip install --python .venv/bin/python "torch>=2.9,<=2.14" torchvision --index-url https://download.pytorch.org/whl/cpu
-      - name: Cachear entorno completo (HTR CPU ligero)
+     - name: Cachear entorno completo (HTR CPU ligero)
         id: cache-venv-htr
         if: github.event.inputs.modo_ejecucion != 'solo_mapa'
         uses: actions/cache@v4
         with:
           path: .venv
-          key: salzillo-venv-htr-cpu-v3-${{ hashFiles('requirements.txt') }}
+          key: salzillo-venv-htr-cpu-v4-${{ hashFiles('requirements.txt') }}
 
       - name: Instalar dependencias completas + Kraken HTR (solo CPU sin CUDA)
         if: github.event.inputs.modo_ejecucion != 'solo_mapa' && steps.cache-venv-htr.outputs.cache-hit != 'true'
         run: |
           pip install -q uv
           python -m venv .venv
-          uv pip install --python .venv/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --python .venv/bin/python "torch<=2.14" torchvision --index-url https://download.pytorch.org/whl/cpu
           uv pip freeze --python .venv/bin/python | grep -E '^(torch|torchvision)==' > /tmp/cpu_pins.txt
           uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai kraken huggingface_hub
           if [ -f requirements.txt ]; then
-            uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -r requirements.txt
+            grep -viE '^(torch|torchvision|torchaudio|nvidia-)' requirements.txt > /tmp/req_clean.txt
+            uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -r /tmp/req_clean.txt
           fi
 
       - name: Cachear modelos HTR español s. XVII-XIX
