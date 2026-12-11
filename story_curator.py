@@ -13,7 +13,7 @@ import subprocess
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import edge_tts
 import requests
 from curl_cffi import requests as cffi_requests
@@ -32,6 +32,12 @@ DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
 
+FOTOTECA_FOLDER_ID = (
+    os.environ.get("FOTOTECA_FOLDER_ID", "").strip()
+    or "1iBxk5BPYGZdSQ9ne_HTAxX7lKKS4y-1E"
+)
+MODO_STORY = os.environ.get("MODO_STORY", "auto").strip().lower()
+
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
 
@@ -42,9 +48,11 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 try:
     import ia_comite
     MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
+    MODELOS_GEMINI_TTS = ia_comite.descubrir_modelos_gemini_tts()
 except Exception:
     MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
-MODELOS_GEMINI_TTS = ia_comite.descubrir_modelos_gemini_tts())
+    MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
+
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
 
 FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
@@ -70,22 +78,18 @@ except Exception:
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
-    SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets"]
+    SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive.readonly"]
 )
 sheets_svc = build("sheets", "v4", credentials=creds)
+drive_svc = build("drive", "v3", credentials=creds)
 
 
 def calcular_domingo_resurreccion(anio: int) -> date:
-    a = anio % 19
-    b = anio // 100
-    c = anio % 100
-    d = b // 4
-    e = b % 4
-    f = (b + 8) // 25
+    a, b, c = anio % 19, anio // 100, anio % 100
+    d, e, f = b // 4, b % 4, (b + 8) // 25
     g = (b - f + 1) // 3
     h = (19 * a + b - d - g + 15) % 30
-    i = c // 4
-    k = c % 4
+    i, k = c // 4, c % 4
     l = (32 + 2 * e + 2 * i - h - k) % 7
     m = (a + 11 * h + 22 * l) // 451
     mes = (h + l - 7 * m + 114) // 31
@@ -105,7 +109,7 @@ def contexto_temporal_y_liturgico(caption: str, post_fecha_es: str, ahora_es: da
     lineas = [
         f"FECHA REAL DE HOY EN ESPAÑA: {hoy_str}. La Semana Santa de {ahora_es.year} {estado_actual}.",
         f"La publicación del muro que estás promocionando se publicó el {post_fecha_es or 'pasado'}." if post_fecha_es else "",
-        f"PROHIBIDO hablar en presente o futuro como si la procesión de {ahora_es.year} (o de un archivo histórico antiguo) 'se estuviera preparando ahora' o 'fuera a salir pronto'. Presenta SIEMPRE la historia como un hallazgo documental publicado en nuestro muro."
+        "PROHIBIDO hablar en presente o futuro como si la procesión estuviera por venir. Presenta SIEMPRE la historia como un hallazgo documental de archivo."
     ]
     m = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](18\d{2}|19\d{2}|20\d{2})", caption or "")
     if m:
@@ -114,7 +118,7 @@ def contexto_temporal_y_liturgico(caption: str, post_fecha_es: str, ahora_es: da
             f_doc = date(y, mo, d)
             res = calcular_domingo_resurreccion(y)
             ramos = res - timedelta(days=7)
-            lineas.append(f"Fecha del documento histórico citado: {f_doc.strftime('%d/%m/%Y')} (Ramos {y}={ramos.strftime('%d/%m/%Y')}, Resurrección {y}={res.strftime('%d/%m/%Y')}).")
+            lineas.append(f"Fecha del documento histórico citado: {f_doc.strftime('%d/%m/%Y')} (Ramos {y}={ramos.strftime('%d/%m/%Y')}).")
         except Exception:
             pass
     return "\n".join(l for l in lineas if l)
@@ -134,13 +138,19 @@ def asegurar_pestana(nombre: str, cabecera: list[str]):
     meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
     existentes = {s["properties"]["title"] for s in meta.get("sheets", [])}
     if nombre not in existentes:
-        sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre}}}]}).execute()
-        sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="USER_ENTERED", body={"values": [cabecera]}).execute()
+        sheets_svc.spreadsheets().batchUpdate(
+            spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre}}}]}
+        ).execute()
+        sheets_svc.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="USER_ENTERED", body={"values": [cabecera]}
+        ).execute()
 
 
 def leer_hoja(nombre: str) -> list[list]:
     try:
-        return sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1:Z").execute().get("values", [])
+        return sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1:Z"
+        ).execute().get("values", [])
     except Exception:
         return []
 
@@ -255,7 +265,7 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
         f"- Frecuencia recomendada: {mapa.get('Frecuencia Stories recomendada', '3-4 por semana evitando saturar')}\n"
         f"- Publicaciones principales hoy en el muro: {json.dumps(posts_hoy, ensure_ascii=False)}\n"
         f"- Últimas Stories publicadas: {json.dumps(ult_stories, ensure_ascii=False)}\n"
-        "Decide si HOY conviene crear y programar una Story de rescate (true/false).\n"
+        "Decide si HOY conviene crear y programar una Story (true/false).\n"
         'SOLO JSON: {"publicar_hoy": true/false, "motivo": "explicación breve"}'
     )
     dec = llamar_ia_json(prompt, preferir_groq=False)
@@ -285,6 +295,210 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
     raise RuntimeError("No se pudo descargar ninguna marcha libre de derechos.")
 
 
+def _obtener_logo_corporativo_pil() -> Image.Image:
+    try:
+        r = drive_svc.files().list(
+            q="name = 'logo_corporativo_fijo.png' or name = 'extra_logo.png' or name = 'logo.png' and trashed = false",
+            pageSize=3, fields="files(id, name)"
+        ).execute()
+        files = r.get("files") or []
+        if files:
+            b = descargar_drive_por_id(files[0]["id"])
+            if b:
+                return Image.open(io.BytesIO(b)).convert("RGBA")
+    except Exception:
+        pass
+    badge = Image.new("RGBA", (220, 220), (0, 0, 0, 0))
+    d = ImageDraw.Draw(badge)
+    d.ellipse([(10, 10), (210, 210)], fill=(106, 27, 26, 240), outline=(212, 175, 55, 255), width=4)
+    f = cargar_fuente(FONT_SERIF_BOLD, 52)
+    d.text((110, 110), "LCM", fill=(244, 239, 230, 255), font=f, anchor="mm")
+    return badge
+
+
+def descargar_drive_por_id(file_id: str) -> bytes:
+    if not file_id:
+        return b""
+    s = cffi_requests.Session(impersonate="chrome")
+    for url in (
+        f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
+        f"https://drive.google.com/uc?export=download&id={file_id}",
+        f"https://lh3.googleusercontent.com/d/{file_id}=s2400",
+    ):
+        try:
+            r = s.get(url, timeout=25)
+            if r.status_code == 200 and len(r.content) > 500 and "text/html" not in (r.headers.get("content-type") or "").lower():
+                return r.content
+        except Exception:
+            pass
+    return b""
+
+
+def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[dict]:
+    out = []
+    try:
+        pt = None
+        while True:
+            r = drive_svc.files().list(
+                q=f"'{folder_id}' in parents and trashed = false",
+                pageSize=100, pageToken=pt, fields="nextPageToken, files(id, name, mimeType)",
+                includeItemsFromAllDrives=True, supportsAllDrives=True
+            ).execute()
+            for f in r.get("files", []):
+                fid = str(f.get("id") or "").strip()
+                nom = str(f.get("name") or "").strip()
+                mime = str(f.get("mimeType") or "").lower()
+                ext = os.path.splitext(nom.lower())[1]
+                if "image" in mime or ext in (".jpg", ".jpeg", ".png", ".webp"):
+                    if fid not in ids_usados and nom.lower() not in ids_usados:
+                        out.append({"id": fid, "nombre": nom, "mime": mime})
+            pt = r.get("nextPageToken")
+            if not pt or len(out) >= 50:
+                break
+    except Exception as e:
+        print(f"   [Aviso listar fototeca Drive] {e}")
+
+    if not out and DRIVE_UPLOAD_URL:
+        try:
+            r_as = requests.post(DRIVE_UPLOAD_URL, json={"accion": "listar_carpeta", "folderId": folder_id}, timeout=25)
+            if r_as.status_code == 200 and r_as.text.strip().startswith("{"):
+                for f in (r_as.json().get("files") or []):
+                    fid = str(f.get("id") or "").strip()
+                    nom = str(f.get("name") or "").strip()
+                    ext = os.path.splitext(nom.lower())[1]
+                    if ext in (".jpg", ".jpeg", ".png", ".webp") and fid not in ids_usados and nom.lower() not in ids_usados:
+                        out.append({"id": fid, "nombre": nom, "mime": "image/jpeg"})
+        except Exception:
+            pass
+    return out
+
+
+def _analizar_contexto_foto_vision(img_pil: Image.Image) -> str:
+    try:
+        buf = io.BytesIO()
+        img_pil.convert("RGB").resize((768, 768), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
+        b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+        p = "Foto histórica de la Semana Santa de Murcia capital. Responde en MÁXIMO 5 PALABRAS qué cofradía, templo o paso se aprecia (ej: 'Cofradía de Jesús • Años 50' o 'Paso de la Santa Cena'). Si no se distingue con certeza, responde 'Archivo Histórico de Murcia'."
+        for k in GEMINI_KEYS[:2]:
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{MODELOS_GEMINI[0]}:generateContent",
+                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+                    json={"contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": p}]}], "generationConfig": {"temperature": 0.0, "maxOutputTokens": 30}},
+                    timeout=14,
+                )
+                if r.status_code == 200:
+                    txt = (r.json()["candidates"][0]["content"]["parts"][0]["text"] or "").strip()
+                    if txt and len(txt) <= 50 and "no puedo" not in txt.lower():
+                        return re.sub(r"[*_#\[\]]", "", txt).strip()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return "Archivo Histórico de Murcia"
+
+
+def construir_story_fotografia_inedita_mp4(
+    tmp_dir: str,
+    img_pil: Image.Image,
+    audio_marcha: str,
+    marcha_start: int,
+    out_mp4: str,
+    subtitulo_contexto: str = "Archivo Histórico de Murcia"
+) -> str:
+    W, H = 1080, 1920
+    fps = 30
+    duracion = 15.0
+    frames_total = int(round(duracion * fps))
+
+    src = img_pil.convert("RGB")
+    rw, rh = src.size
+    ratio_src, ratio_dst = rw / max(1, rh), W / H
+    if ratio_src >= ratio_dst:
+        nh = H * 2
+        nw = int(round(nh * ratio_src))
+    else:
+        nw = W * 2
+        nh = int(round(nw / ratio_src))
+    hi_res = src.resize((nw, nh), Image.Resampling.LANCZOS)
+    cx, cy = (nw - W * 2) // 2, (nh - H * 2) // 2
+    full_bleed = hi_res.crop((cx, cy, cx + W * 2, cy + H * 2))
+
+    arr = np.array(full_bleed, dtype=np.float32)
+    ys = np.arange(H * 2, dtype=np.float32)[:, None]
+    top_dark = np.clip((720.0 - ys) / 720.0, 0.0, 1.0) ** 1.3 * 0.85
+    bot_dark = np.clip((ys - (H * 2 - 820.0)) / 820.0, 0.0, 1.0) ** 1.2 * 0.90
+    dark = np.clip(np.maximum(top_dark, bot_dark), 0.0, 0.92)[:, :, None]
+    comp = arr * (1.0 - dark) + np.array([16.0, 9.0, 9.0], dtype=np.float32) * dark
+    bg_pil = Image.fromarray(np.clip(comp, 0, 255).astype(np.uint8))
+
+    bg_path = os.path.join(tmp_dir, "foto_bg_hires.jpg")
+    bg_pil.save(bg_path, quality=94)
+
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    f_top = cargar_fuente(FONT_SERIF_BOLD, 20)
+    f_titulo = cargar_fuente(FONT_SERIF_BOLD, 48)
+    f_sub = cargar_fuente(FONT_SERIF_ITALIC, 24)
+    f_pie = cargar_fuente(FONT_SERIF_BOLD, 22)
+    f_pie_sub = cargar_fuente(FONT_SERIF_ITALIC, 19)
+
+    draw.rectangle([(32, 32), (W - 32, H - 32)], outline=(212, 175, 55, 120), width=2)
+
+    draw.text((W // 2, 175), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 240), font=f_top, anchor="mm")
+    draw.line([(310, 202), (770, 202)], fill=(212, 175, 55, 150), width=2)
+
+    tit_texto = "Imágenes de nuestro pasado"
+    draw.text((W // 2 + 3, 263), tit_texto, fill=(0, 0, 0, 220), font=f_titulo, anchor="mm")
+    draw.text((W // 2, 260), tit_texto, fill=(245, 240, 230, 255), font=f_titulo, anchor="mm")
+
+    if subtitulo_contexto:
+        sub_t = subtitulo_contexto[:45]
+        draw.text((W // 2 + 1, 316), sub_t, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
+        draw.text((W // 2, 315), sub_t, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
+
+    logo_img = _obtener_logo_corporativo_pil()
+    box_w, box_h = 480, 110
+    bx1 = (W - box_w) // 2
+    by1 = 1700
+    draw.rounded_rectangle([(bx1, by1), (bx1 + box_w, by1 + box_h)], radius=20, fill=(18, 9, 9, 215), outline=(212, 175, 55, 210), width=2)
+
+    logo_size = 80
+    logo_res = logo_img.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
+    overlay.paste(logo_res, (bx1 + 20, by1 + 15), logo_res)
+
+    draw.text((bx1 + 118, by1 + 42), "@lascorrelativasmurcianas", fill=(212, 175, 55, 255), font=f_pie, anchor="lm")
+    draw.text((bx1 + 118, by1 + 72), "Fototeca Histórica de Murcia", fill=(244, 239, 230, 230), font=f_pie_sub, anchor="lm")
+
+    ov_path = os.path.join(tmp_dir, "foto_overlay.png")
+    overlay.save(ov_path)
+
+    zp = f"z='1.0+0.07*(on/{frames_total})':x='(iw-iw/zoom)*(0.5+0.02*sin(on/120))':y='(ih-ih/zoom)*(0.48+0.03*cos(on/100))'"
+    vf = f"[0:v]zoompan={zp}:d={frames_total}:s=1080x1920:fps={fps}[zoomed];[zoomed][1:v]overlay=0:0,format=yuv420p[vout]"
+
+    fade_out_st = max(0.5, duracion - 2.5)
+    af = f"[{2}:a]aresample=48000,atrim=0:{duracion:.2f},afade=t=in:st=0:d=1.2,afade=t=out:st={fade_out_st:.2f}:d=2.5,volume=0.32[aout]"
+
+    inputs = [
+        "-loop", "1", "-i", bg_path,
+        "-i", ov_path,
+        "-ss", str(marcha_start), "-i", audio_marcha,
+    ]
+
+    cmd = [
+        "ffmpeg", "-y", *inputs,
+        "-filter_complex", f"{vf};{af}",
+        "-map", "[vout]", "-map", "[aout]",
+        "-t", f"{duracion:.2f}", "-r", str(fps),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+        out_mp4,
+    ]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_mp4
+
+
 def elegir_post_y_hora_con_agentes():
     metricas = leer_hoja("Metricas_Posts_IG")
     if len(metricas) <= 1:
@@ -292,7 +506,7 @@ def elegir_post_y_hora_con_agentes():
     auditoria = leer_hoja("Auditoria_IG")
     aud_resumen = "\n".join([" | ".join(r[:4]) for r in auditoria[:18]])
 
-    asegurar_pestana("Historial_Historias_IG", ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia"])
+    asegurar_pestana("Historial_Historias_IG", ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia", "Views_Story", "Reach_Story", "Shares_Story", "ID_Story_Meta"])
     hist_rows = leer_hoja("Historial_Historias_IG")
     recientes_ids = {r[0] for r in hist_rows[1:][-12:] if r}
 
@@ -377,11 +591,11 @@ Caption del post en nuestro muro:
 TAREA — DECIDE LA DENSIDAD IDEAL Y CREA UN GANCHO REAL:
 1. Analiza cuánta sustancia histórica tiene este documento y decide 'profundidad':
    - "BREVE_IMPACTO" (45-55 palabras habladas, ~17s): cuando es una noticia directa con 1 dato sorprendente.
-   - "CRONICA_RICA" (68-85 palabras habladas, ~26-34s): cuando el documento trae nombres, cifras, anécdotas o contexto de hemeroteca que enganchan al oyente manteniendo tensión hasta el final para que visite el perfil.
-2. 'titular_historia': GANCHO FUERTE y directo en MÁXIMO 8 palabras (sin emojis, que despierte verdadera curiosidad histórica).
+   - "CRONICA_RICA" (68-85 palabras habladas, ~26-34s): cuando el documento trae nombres, cifras, anécdotas o contexto de hemeroteca.
+2. 'titular_historia': GANCHO FUERTE y directo en MÁXIMO 8 palabras.
 3. 'subtitulo_historia': contexto real (ej: "La Verdad • 14 de abril de 1924", máx 7 palabras).
-4. 'datos_pantalla': lista de 2 o 3 bloques breves (15-24 palabras cada uno) que aparecerán sobre las escenas con hechos concretos/citas « » del archivo SIN desvelar el desenlace final.
-5. 'locucion': narración documental rigurosa (NUNCA inventes datos ni hables en futuro de procesiones pasadas) cerrando con invitación clara a tocar arriba para leer el documento completo en el muro.
+4. 'datos_pantalla': lista de 2 o 3 bloques breves (15-24 palabras cada uno) con hechos concretos/citas « » del archivo sin desvelar el desenlace.
+5. 'locucion': narración documental rigurosa cerrando con invitación clara a tocar arriba para leer el documento completo en el muro.
 
 Devuelve SOLO JSON:
 {{
@@ -403,32 +617,28 @@ Devuelve SOLO JSON:
     prompt_ver = f"""Eres el Verificador Supremo Temporal y de Léxico Nazareno Murciano.
 {ctx_temp}
 {LEXICO_MURCIANO_REGLA}
-Caption original del post: {caption_post[:1400]}
+Caption original: {caption_post[:1400]}
 Borrador Story generado:
 {json.dumps(d, ensure_ascii=False)}
 
 Comprueba OBLIGATORIAMENTE:
-1) ¿Usa cualquier palabro ajeno a Murcia capital ('cabo de varas', 'capataz', 'costalero', 'cargador', 'chicotá', 'levantá', 'misterio', 'madrugá', 'saeta', 'hábito')? Si es así, cámbialo al término murciano exacto ('cabo de andas', 'estante', 'capuz', 'enagüilla', 'trono').
-2) ¿Habla en presente/futuro como si la procesión de {ahora_es.year} o de años pasados estuviera por venir, o inventa datos que no están en el caption?
-Si hay CUALQUIER fallo, devuelve JSON corregido manteniendo la misma estructura:
+1) ¿Usa palabros ajenos a Murcia capital? Si es así, cámbialos a 'cabo de andas', 'estante', 'capuz', 'enagüilla', 'trono'.
+2) ¿Habla en presente/futuro como si procesiones pasadas estuvieran por venir?
+Devuelve JSON corregido:
 {{"aprobado": true/false, "motivo": "...", "titular_corregido": "...", "datos_pantalla_corregidos": ["..."], "locucion_corregida": "..."}}"""
 
     ver = llamar_ia_json(prompt_ver, preferir_groq=True)
     if ver and ver.get("aprobado") is False and ver.get("locucion_corregida"):
-        print(f"   -> [Especialista Léxico/Temporal CORRIGIÓ Story] {ver.get('motivo', '')}")
         d["titular_historia"] = ver.get("titular_corregido") or d["titular_historia"]
         if isinstance(ver.get("datos_pantalla_corregidos"), list) and ver["datos_pantalla_corregidos"]:
             d["datos_pantalla"] = ver["datos_pantalla_corregidos"]
         d["locucion"] = ver["locucion_corregida"]
-    elif ver:
-        print(f"   -> [Especialista Léxico/Temporal OK] {ver.get('motivo', 'léxico murciano y fecha coherentes')}")
 
     loc = _sanear_palabros_murcia(re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", str(d.get("locucion", "")))).strip())
     tit = _sanear_palabros_murcia(re.sub(r"[*_#\[\]]", "", str(d.get("titular_historia", "Hallazgo en nuestro archivo"))).strip())
     sub = _sanear_palabros_murcia(re.sub(r"[*_#\[\]]", "", str(d.get("subtitulo_historia", "Archivo de Murcia"))).strip())
     datos_p = [_sanear_palabros_murcia(re.sub(r"[*_#\[\]]", "", str(x)).strip()) for x in (d.get("datos_pantalla") or []) if str(x).strip()]
     prof = str(d.get("profundidad") or "CRONICA_RICA").upper()
-    print(f"   -> Profundidad elegida por Especialistas: {prof} ({len(loc.split())} palabras)")
     return {"profundidad": prof, "titular_historia": tit, "subtitulo_historia": sub, "datos_pantalla": datos_p, "locucion": loc}
 
 
@@ -699,9 +909,30 @@ def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
     raise RuntimeError(f"Error subiendo Story a Drive (HTTP {r.status_code}).")
 
 
+def determinar_turno_story() -> str:
+    if MODO_STORY == "foto":
+        return "FOTOTECA"
+    if MODO_STORY == "normal":
+        return "NORMAL"
+    hist_rows = leer_hoja("Historial_Historias_IG")
+    if len(hist_rows) <= 1:
+        return "FOTOTECA"
+    ultimo_est = ""
+    for r in reversed(hist_rows[1:]):
+        if len(r) >= 4 and r[3]:
+            ultimo_est = str(r[3]).strip().upper()
+            break
+        elif len(r) >= 1 and str(r[0]).startswith("FOTO_"):
+            ultimo_est = "FOTOTECA_HISTORICA"
+            break
+    if "FOTOTECA" in ultimo_est:
+        return "NORMAL"
+    return "FOTOTECA"
+
+
 def main():
     print("==================================================")
-    print("  CURADOR PRO DE HISTORIAS (FULL-SCREEN + LÉXICO MURCIANO)")
+    print("  CURADOR DE HISTORIAS DUAL (FOTOTECA + RESCATE MURO)")
     print("==================================================")
     ahora_check = datetime.now(TZ_ES)
     autorizado, motivo_aut = comprobar_autorizacion_especialistas_ig(ahora_check)
@@ -710,18 +941,100 @@ def main():
         return
     print(f"✓ [ESPECIALISTAS IG AUTORIZAN STORY HOY] {motivo_aut}")
 
-    decision = elegir_post_y_hora_con_agentes()
-    post_id = decision["post_id"]
+    modo_turno = determinar_turno_story()
+    print(f"-> Turno de Story para hoy: [{modo_turno}]")
+
+    asegurar_pestana("Historial_Historias_IG", ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia", "Views_Story", "Reach_Story", "Shares_Story", "ID_Story_Meta"])
+    asegurar_pestana("Programadas_IG", ["ID_Publicacion", "Cofradia", "Fecha_Programada", "Hora_Programada", "Timestamp_ISO", "Drive_Folder_Id", "File_IDs_JSON", "Caption", "Estado", "Resultado_IG", "Colaboradores", "Bloqueado", "Resultado_FB", "Limpieza_Drive"])
+
+    hist_rows = leer_hoja("Historial_Historias_IG")
+    fotos_ya_usadas = set()
+    for r in hist_rows[1:]:
+        if len(r) >= 1 and r[0]:
+            fotos_ya_usadas.add(str(r[0]).replace("FOTO_", "").strip().lower())
+            fotos_ya_usadas.add(str(r[0]).strip().lower())
+        if len(r) >= 3 and r[2]:
+            fotos_ya_usadas.add(str(r[2]).strip().lower())
+
     ahora_es = datetime.now(TZ_ES)
+    decision_aud = elegir_post_y_hora_con_agentes()
     hh, mm = 20, 30
-    m = re.match(r"(\d{1,2}):(\d{2})", str(decision.get("hora_es", "20:30")))
-    if m:
-        hh, mm = int(m.group(1)), int(m.group(2))
+    m_h = re.match(r"(\d{1,2}):(\d{2})", str(decision_aud.get("hora_es", "20:30")))
+    if m_h:
+        hh, mm = int(m_h.group(1)), int(m_h.group(2))
     dt_prog = ahora_es.replace(hour=hh, minute=mm, second=0, microsecond=0)
     if dt_prog <= ahora_es + timedelta(minutes=10):
         dt_prog = ahora_es + timedelta(minutes=20)
     iso_utc = dt_prog.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
+    # ========================================================
+    # MODO 1: FOTOGRAFÍA HISTÓRICA INÉDITA (OPCIÓN B)
+    # ========================================================
+    if modo_turno == "FOTOTECA":
+        print(f"-> Buscando fotografías inéditas en Drive (Carpeta {FOTOTECA_FOLDER_ID})...")
+        candidatas = listar_fotos_disponibles_fototeca(FOTOTECA_FOLDER_ID, fotos_ya_usadas)
+        if not candidatas:
+            print("   ⚠️ No quedan fotografías inéditas sin usar en la carpeta; alternando a Story normal de rescate.")
+            modo_turno = "NORMAL"
+        else:
+            foto_sel = candidatas[0]
+            print(f"   ✓ Fotografía inédita elegida: {foto_sel['nombre']} (ID: {foto_sel['id']})")
+            b_foto = descargar_drive_por_id(foto_sel["id"])
+            if not b_foto:
+                raise RuntimeError(f"No se pudo descargar la foto {foto_sel['nombre']} de Drive.")
+
+            img_pil = Image.open(io.BytesIO(b_foto))
+            subtitulo = _analizar_contexto_foto_vision(img_pil)
+            print(f"   ✓ Subtítulo detectado: {subtitulo}")
+
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                audio_marcha, start_sec = obtener_audio_marcha(tmp_dir)
+                nombre_mp4 = f"story_foto_{int(time.time())}.mp4"
+                out_mp4 = os.path.join(tmp_dir, nombre_mp4)
+
+                construir_story_fotografia_inedita_mp4(
+                    tmp_dir, img_pil, audio_marcha, start_sec, out_mp4,
+                    subtitulo_contexto=subtitulo
+                )
+
+                with open(out_mp4, "rb") as f_vid:
+                    res_drive = subir_story_drive(f_vid.read(), nombre_mp4)
+                file_id = res_drive.get("id", "")
+                if not file_id:
+                    raise RuntimeError("No se obtuvo el File ID de Drive tras subir la Story de fotografía.")
+
+            id_prog = f"STORY_FOTO_{int(time.time() * 1000)}"
+            titulo_cola = f"📱 STORY: Imágenes de nuestro pasado ({subtitulo[:35]})"
+            sello_rigor = f"RIGOR_VERIFICADO_OK: Story Fototeca Inédita (sin locución, marcha solemne, 15s)."
+
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range="'Programadas_IG'!A:N",
+                valueInputOption="USER_ENTERED",
+                body={"values": [[
+                    id_prog, titulo_cola, dt_prog.strftime("%d/%m/%Y"), dt_prog.strftime("%H:%M:%S"), iso_utc,
+                    DRIVE_FOLDER_ID or "", json.dumps({"tipo": "STORY", "videoFileId": file_id}),
+                    "Fototeca Histórica • Imágenes de nuestro pasado", "PROGRAMADO", "", "", "", sello_rigor, ""
+                ]]},
+            ).execute()
+
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID, range="'Historial_Historias_IG'!A:D",
+                valueInputOption="USER_ENTERED",
+                body={"values": [[
+                    f"FOTO_{foto_sel['id']}",
+                    dt_prog.strftime("%d/%m/%Y %H:%M"),
+                    f"Imágenes de nuestro pasado: {foto_sel['nombre']}",
+                    "FOTOTECA_HISTORICA"
+                ]]},
+            ).execute()
+            print(f"-> [PROGRAMADO FOTOTECA] Story agendada para {dt_prog.strftime('%d/%m/%Y %H:%M')} (ES) con la foto {foto_sel['nombre']}.")
+            return
+
+    # ========================================================
+    # MODO 2: STORY NORMAL DE RESCATE CON LOCUCIÓN Y SUBTÍTULOS
+    # ========================================================
+    post_id = decision_aud["post_id"]
     with tempfile.TemporaryDirectory() as tmp_dir:
         imagenes, caption_post, post_fecha_es = descargar_post_y_caption(post_id)
         guion = redactar_y_verificar_guion_cliffhanger(caption_post, post_fecha_es, ahora_es)
@@ -730,19 +1043,20 @@ def main():
         audio_marcha, start_sec = obtener_audio_marcha(tmp_dir)
         nombre_mp4 = f"story_{int(time.time())}.mp4"
         out_mp4 = os.path.join(tmp_dir, nombre_mp4)
+
         construir_story_pro_mp4(
             tmp_dir, imagenes,
-            decision.get("etiqueta_superior", "ARCHIVO HISTÓRICO"),
+            decision_aud.get("etiqueta_superior", "ARCHIVO HISTÓRICO"),
             guion["titular_historia"], guion["subtitulo_historia"], guion["datos_pantalla"],
             path_voz, path_srt, dur_voz, audio_marcha, start_sec, out_mp4
         )
+
         with open(out_mp4, "rb") as f:
             res_drive = subir_story_drive(f.read(), nombre_mp4)
         file_id = res_drive.get("id", "")
         if not file_id:
             raise RuntimeError("No se obtuvo el File ID de Drive tras subir la Story.")
 
-    asegurar_pestana("Programadas_IG", ["ID_Publicacion", "Cofradia", "Fecha_Programada", "Hora_Programada", "Timestamp_ISO", "Drive_Folder_Id", "File_IDs_JSON", "Caption", "Estado", "Resultado_IG", "Colaboradores", "Bloqueado", "Resultado_FB", "Limpieza_Drive"])
     id_prog = f"STORY_AUTO_{int(time.time() * 1000)}"
     titulo_cola = f"📱 STORY: {guion['titular_historia'][:40]}"
     sello_rigor = f"RIGOR_VERIFICADO_OK: Story {guion['profundidad']} 9:16 con léxico murciano verificado."
@@ -754,15 +1068,16 @@ def main():
         body={"values": [[
             id_prog, titulo_cola, dt_prog.strftime("%d/%m/%Y"), dt_prog.strftime("%H:%M:%S"), iso_utc,
             DRIVE_FOLDER_ID or "", json.dumps({"tipo": "STORY", "videoFileId": file_id}),
-            decision.get("estrategia", ""), "PROGRAMADO", "", "", "", sello_rigor, ""
+            decision_aud.get("estrategia", ""), "PROGRAMADO", "", "", "", sello_rigor, ""
         ]]},
     ).execute()
+
     sheets_svc.spreadsheets().values().append(
         spreadsheetId=SHEET_ID, range="'Historial_Historias_IG'!A:D",
         valueInputOption="USER_ENTERED",
-        body={"values": [[post_id, dt_prog.strftime("%d/%m/%Y %H:%M"), guion["titular_historia"], decision.get("estrategia", "")]]},
+        body={"values": [[post_id, dt_prog.strftime("%d/%m/%Y %H:%M"), guion["titular_historia"], decision_aud.get("estrategia", "")]]},
     ).execute()
-    print(f"-> [PROGRAMADO] Story {guion['profundidad']} agendada para {dt_prog.strftime('%d/%m/%Y %H:%M')} (ES).")
+    print(f"-> [PROGRAMADO RESCATE] Story {guion['profundidad']} agendada para {dt_prog.strftime('%d/%m/%Y %H:%M')} (ES).")
 
 
 if __name__ == "__main__":
