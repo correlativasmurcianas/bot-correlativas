@@ -85,7 +85,43 @@ ANIO_MAX_SALZILLO = 1835
 MAX_DOCS_TURNO = int(os.environ.get("MAX_DOCS_TURNO", "3") or 3)
 MAX_FOLIOS_PDF = int(os.environ.get("MAX_FOLIOS_PDF", "24") or 24)
 MAX_SEGUNDOS_TURNO = int(os.environ.get("MAX_SEGUNDOS_TURNO", "560") or 560)
-MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+def _descubrir_modelos_gemini_gratis() -> list[str]:
+    base = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    if not GEMINI_KEYS:
+        return base
+    try:
+        r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEYS[0]}", timeout=6)
+        if r.status_code == 200:
+            cands = []
+            for m in r.json().get("models", []):
+                mid = str(m.get("name") or "").replace("models/", "").strip()
+                ml = mid.lower()
+                if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+                    continue
+                if any(x in ml for x in ("pro", "ultra", "argon", "carbon", "neon", "tts", "image", "veo", "embed", "aqa", "robotics", "computer", "research", "2.0", "1.5", "1.0", "latest")):
+                    continue
+                if any(k in ml for k in ("hydrogen", "flash")):
+                    m_ver = re.search(r"gemini-(\d+(?:\.\d+)?)", ml)
+                    ver = float(m_ver.group(1)) if m_ver else 0.0
+                    if ver >= 3.5:
+                        prio = (ver, 2 if "hydrogen" in ml else (1 if "flash-lite" not in ml else 0))
+                        cands.append((prio, mid))
+            cands.sort(key=lambda x: x[0], reverse=True)
+            out = []
+            for _, mid in cands:
+                if mid not in out:
+                    out.append(mid)
+            for b in base:
+                if b not in out:
+                    out.append(b)
+            if out:
+                return out[:5]
+    except Exception:
+        pass
+    return base
+
+
+MODELOS_GEMINI = _descubrir_modelos_gemini_gratis()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_HTR_DIR = os.path.join(BASE_DIR, "models_htr")
