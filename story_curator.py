@@ -19,6 +19,7 @@ import requests
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
 
@@ -78,7 +79,7 @@ except Exception:
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
-    SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive.readonly"]
+    SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
 )
 sheets_svc = build("sheets", "v4", credentials=creds)
 drive_svc = build("drive", "v3", credentials=creds)
@@ -317,8 +318,24 @@ def _obtener_logo_corporativo_pil() -> Image.Image:
 
 
 def descargar_drive_por_id(file_id: str) -> bytes:
+    """Descarga de Drive garantizada: 1º con API autenticada de Service Account, 2º enlaces públicos, 3º Apps Script."""
     if not file_id:
         return b""
+    # 1. Descarga oficial autenticada con Service Account (funciona en carpetas privadas)
+    try:
+        fh = io.BytesIO()
+        req = drive_svc.files().get_media(fileId=file_id, supportsAllDrives=True)
+        downloader = MediaIoBaseDownload(fh, req)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+        data = fh.getvalue()
+        if data and len(data) > 300:
+            return data
+    except Exception as e_sa:
+        print(f"   [Aviso descarga SA Drive {file_id}] {e_sa}")
+
+    # 2. Respaldo por HTTP sin autenticar
     s = cffi_requests.Session(impersonate="chrome")
     for url in (
         f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
@@ -331,6 +348,7 @@ def descargar_drive_por_id(file_id: str) -> bytes:
                 return r.content
         except Exception:
             pass
+
     return b""
 
 
@@ -377,20 +395,17 @@ def _analizar_contexto_foto_vision(img_pil: Image.Image) -> str:
     try:
         buf = io.BytesIO()
         img_pil.convert("RGB").resize((768, 768), Image.Resampling.LANCZOS).save(buf, format="JPEG", quality=80)
-        b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
         p = "Foto histórica de la Semana Santa de Murcia capital. Responde en MÁXIMO 5 PALABRAS qué cofradía, templo o paso se aprecia (ej: 'Cofradía de Jesús • Años 50' o 'Paso de la Santa Cena'). Si no se distingue con certeza, responde 'Archivo Histórico de Murcia'."
         for k in GEMINI_KEYS[:2]:
             try:
-                r = requests.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{MODELOS_GEMINI[0]}:generateContent",
-                    headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-                    json={"contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}, {"text": p}]}], "generationConfig": {"temperature": 0.0, "maxOutputTokens": 30}},
-                    timeout=14,
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=14_000))
+                resp = client.models.generate_content(
+                    model=MODELOS_GEMINI[0],
+                    contents=[types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"), p]
                 )
-                if r.status_code == 200:
-                    txt = (r.json()["candidates"][0]["content"]["parts"][0]["text"] or "").strip()
-                    if txt and len(txt) <= 50 and "no puedo" not in txt.lower():
-                        return re.sub(r"[*_#\[\]]", "", txt).strip()
+                txt = (resp.text or "").strip()
+                if txt and len(txt) <= 50 and "no puedo" not in txt.lower():
+                    return re.sub(r"[*_#\[\]\"]", "", txt).strip()
             except Exception:
                 pass
     except Exception:
@@ -415,19 +430,20 @@ def construir_story_fotografia_inedita_mp4(
     rw, rh = src.size
     ratio_src, ratio_dst = rw / max(1, rh), W / H
     if ratio_src >= ratio_dst:
-        nh = H * 2
+        nh = int(round(H * 1.5))
         nw = int(round(nh * ratio_src))
     else:
-        nw = W * 2
+        nw = int(round(W * 1.5))
         nh = int(round(nw / ratio_src))
     hi_res = src.resize((nw, nh), Image.Resampling.LANCZOS)
-    cx, cy = (nw - W * 2) // 2, (nh - H * 2) // 2
-    full_bleed = hi_res.crop((cx, cy, cx + W * 2, cy + H * 2))
+    cx, cy = (nw - int(W * 1.5)) // 2, (nh - int(H * 1.5)) // 2
+    full_bleed = hi_res.crop((cx, cy, cx + int(W * 1.5), cy + int(H * 1.5)))
 
     arr = np.array(full_bleed, dtype=np.float32)
-    ys = np.arange(H * 2, dtype=np.float32)[:, None]
-    top_dark = np.clip((720.0 - ys) / 720.0, 0.0, 1.0) ** 1.3 * 0.85
-    bot_dark = np.clip((ys - (H * 2 - 820.0)) / 820.0, 0.0, 1.0) ** 1.2 * 0.90
+    h_arr, w_arr = arr.shape[:2]
+    ys = np.arange(h_arr, dtype=np.float32)[:, None]
+    top_dark = np.clip((540.0 - ys) / 540.0, 0.0, 1.0) ** 1.3 * 0.85
+    bot_dark = np.clip((ys - (h_arr - 620.0)) / 620.0, 0.0, 1.0) ** 1.2 * 0.90
     dark = np.clip(np.maximum(top_dark, bot_dark), 0.0, 0.92)[:, :, None]
     comp = arr * (1.0 - dark) + np.array([16.0, 9.0, 9.0], dtype=np.float32) * dark
     bg_pil = Image.fromarray(np.clip(comp, 0, 255).astype(np.uint8))
@@ -474,11 +490,11 @@ def construir_story_fotografia_inedita_mp4(
     ov_path = os.path.join(tmp_dir, "foto_overlay.png")
     overlay.save(ov_path)
 
-    zp = f"z='1.0+0.07*(on/{frames_total})':x='(iw-iw/zoom)*(0.5+0.02*sin(on/120))':y='(ih-ih/zoom)*(0.48+0.03*cos(on/100))'"
-    vf = f"[0:v]zoompan={zp}:d={frames_total}:s=1080x1920:fps={fps}[zoomed];[zoomed][1:v]overlay=0:0,format=yuv420p[vout]"
+    zp = f"z='1.0+0.07*(on/{frames_total})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*(0.48+0.02*cos(on/100))'"
+    vf = f"[0:v]scale=1620:2880,zoompan={zp}:d={frames_total}:s=1080x1920:fps={fps}[zoomed];[zoomed][1:v]overlay=0:0,format=yuv420p[vout]"
 
     fade_out_st = max(0.5, duracion - 2.5)
-    af = f"[{2}:a]aresample=48000,atrim=0:{duracion:.2f},afade=t=in:st=0:d=1.2,afade=t=out:st={fade_out_st:.2f}:d=2.5,volume=0.32[aout]"
+    af = f"[2:a]aresample=48000,atrim=0:{duracion:.2f},afade=t=in:st=0:d=1.2,afade=t=out:st={fade_out_st:.2f}:d=2.5,volume=0.32[aout]"
 
     inputs = [
         "-loop", "1", "-i", bg_path,
@@ -1005,7 +1021,7 @@ def main():
 
             id_prog = f"STORY_FOTO_{int(time.time() * 1000)}"
             titulo_cola = f"📱 STORY: Imágenes de nuestro pasado ({subtitulo[:35]})"
-            sello_rigor = f"RIGOR_VERIFICADO_OK: Story Fototeca Inédita (sin locución, marcha solemne, 15s)."
+            sello_rigor = "RIGOR_VERIFICADO_OK: Story Fototeca Inédita (sin locución, marcha solemne, 15s)."
 
             sheets_svc.spreadsheets().values().append(
                 spreadsheetId=SHEET_ID,
