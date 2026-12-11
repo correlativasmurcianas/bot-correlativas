@@ -64,7 +64,11 @@ MAX_DESCARGAS_TOTAL = 5
 MAX_CONSULTAS_IA_TURNO = 10
 MAX_SEGUNDOS_TURNO = 220
 
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+try:
+    import ia_comite
+    MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
+except Exception:
+    MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
 STOP_WORDS_ASUNTO = STOP_WORDS | {"sobre", "nuevo", "nueva", "nuevos", "nuevas", "presentacion", "asunto", "tema", "paso", "cofradia", "hermandad", "acto", "historia", "noticia", "archivo", "buscar"}
 
