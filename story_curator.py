@@ -297,11 +297,11 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
 
 
 def _obtener_logo_corporativo_pil() -> Image.Image:
-    # 1. Búsqueda estricta por nombre exacto en Drive: "logo_corporativo_fijo.jpeg" o .png
+    # Búsqueda estricta del logo exacto proporcionado
     try:
         r = drive_svc.files().list(
-            q="name = 'logo_corporativo_fijo.jpeg' or name = 'logo_corporativo_fijo.png' and trashed = false",
-            pageSize=2, fields="files(id, name)"
+            q="name = 'logo_corporativo_fijo.jpeg' or name = 'logo_corporativo_fijo.png' or name = 'logo.png' and trashed = false",
+            pageSize=3, fields="files(id, name)"
         ).execute()
         files = r.get("files") or []
         if files:
@@ -311,34 +311,12 @@ def _obtener_logo_corporativo_pil() -> Image.Image:
     except Exception:
         pass
 
-    # 2. Búsqueda dentro de la carpeta "IMAGENES STORYS" o por la subcarpeta contenedora
     try:
-        r_fold = drive_svc.files().list(
-            q="name = 'IMAGENES STORYS' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
-            pageSize=1, fields="files(id)"
+        r_img = drive_svc.files().list(
+            q=f"'{FOTOTECA_FOLDER_ID}' in parents and (name contains 'logo' or name contains 'escudo' or name contains 'lcm') and trashed = false",
+            pageSize=2, fields="files(id, name)"
         ).execute()
-        folders = r_fold.get("files") or []
-        if folders:
-            sub_f_id = folders[0]["id"]
-            r_img = drive_svc.files().list(
-                q=f"'{sub_f_id}' in parents and trashed = false",
-                pageSize=5, fields="files(id, name)"
-            ).execute()
-            for f_img in (r_img.get("files") or []):
-                if "logo" in f_img["name"].lower() or "escudo" in f_img["name"].lower():
-                    b = descargar_drive_por_id(f_img["id"])
-                    if b:
-                        return Image.open(io.BytesIO(b)).convert("RGBA")
-    except Exception:
-        pass
-
-    # 3. Respaldo general por palabras clave
-    try:
-        r = drive_svc.files().list(
-            q="(name contains 'logo' or name contains 'escudo' or name contains 'lcm') and trashed = false",
-            pageSize=3, fields="files(id, name)"
-        ).execute()
-        files = r.get("files") or []
+        files = r_img.get("files") or []
         if files:
             b = descargar_drive_por_id(files[0]["id"])
             if b:
@@ -381,6 +359,7 @@ def descargar_drive_por_id(file_id: str) -> bytes:
 
 def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[dict]:
     out = []
+    palabras_prohibidas_logo = ("logo", "escudo", "marca", "watermark", "lcm", "cover", "portada")
     try:
         pt = None
         while True:
@@ -394,6 +373,11 @@ def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[d
                 nom = str(f.get("name") or "").strip()
                 mime = str(f.get("mimeType") or "").lower()
                 ext = os.path.splitext(nom.lower())[1]
+
+                # Filtrar estrictamente para que NUNCA coja el logo como fotografía principal
+                if any(p in nom.lower() for p in palabras_prohibidas_logo):
+                    continue
+
                 if "image" in mime or ext in (".jpg", ".jpeg", ".png", ".webp", ".jfif"):
                     if fid not in ids_usados and nom.lower() not in ids_usados:
                         out.append({"id": fid, "nombre": nom, "mime": mime})
@@ -402,19 +386,6 @@ def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[d
                 break
     except Exception as e:
         print(f"   [Aviso listar fototeca Drive] {e}")
-
-    if not out and DRIVE_UPLOAD_URL:
-        try:
-            r_as = requests.post(DRIVE_UPLOAD_URL, json={"accion": "listar_carpeta", "folderId": folder_id}, timeout=25)
-            if r_as.status_code == 200 and r_as.text.strip().startswith("{"):
-                for f in (r_as.json().get("files") or []):
-                    fid = str(f.get("id") or "").strip()
-                    nom = str(f.get("name") or "").strip()
-                    ext = os.path.splitext(nom.lower())[1]
-                    if ext in (".jpg", ".jpeg", ".png", ".webp") and fid not in ids_usados and nom.lower() not in ids_usados:
-                        out.append({"id": fid, "nombre": nom, "mime": "image/jpeg"})
-        except Exception:
-            pass
     return out
 
 
@@ -502,7 +473,7 @@ def construir_story_fotografia_inedita_mp4(
         draw.text((W // 2 + 1, 256), sub_t, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
         draw.text((W // 2, 255), sub_t, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
 
-    # Logo corporativo real en la parte inferior
+    # Caja del logo en la parte inferior con tu escudo real
     logo_img = _obtener_logo_corporativo_pil()
     box_w, box_h = 520, 115
     bx1 = (W - box_w) // 2
