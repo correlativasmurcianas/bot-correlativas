@@ -19,7 +19,6 @@ import requests
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
 
@@ -309,19 +308,12 @@ def _obtener_logo_corporativo_pil() -> Image.Image:
                 return Image.open(io.BytesIO(b)).convert("RGBA")
     except Exception:
         pass
-    badge = Image.new("RGBA", (220, 220), (0, 0, 0, 0))
-    d = ImageDraw.Draw(badge)
-    d.ellipse([(10, 10), (210, 210)], fill=(106, 27, 26, 240), outline=(212, 175, 55, 255), width=4)
-    f = cargar_fuente(FONT_SERIF_BOLD, 52)
-    d.text((110, 110), "LCM", fill=(244, 239, 230, 255), font=f, anchor="mm")
-    return badge
+    return None
 
 
 def descargar_drive_por_id(file_id: str) -> bytes:
-    """Descarga de Drive garantizada: 1º con API autenticada de Service Account, 2º enlaces públicos, 3º Apps Script."""
     if not file_id:
         return b""
-    # 1. Descarga oficial autenticada con Service Account (funciona en carpetas privadas)
     try:
         fh = io.BytesIO()
         req = drive_svc.files().get_media(fileId=file_id, supportsAllDrives=True)
@@ -332,10 +324,9 @@ def descargar_drive_por_id(file_id: str) -> bytes:
         data = fh.getvalue()
         if data and len(data) > 300:
             return data
-    except Exception as e_sa:
-        print(f"   [Aviso descarga SA Drive {file_id}] {e_sa}")
+    except Exception as e:
+        print(f"   [Aviso descarga SA Drive {file_id}] {e}")
 
-    # 2. Respaldo por HTTP sin autenticar
     s = cffi_requests.Session(impersonate="chrome")
     for url in (
         f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
@@ -348,7 +339,6 @@ def descargar_drive_por_id(file_id: str) -> bytes:
                 return r.content
         except Exception:
             pass
-
     return b""
 
 
@@ -430,21 +420,21 @@ def construir_story_fotografia_inedita_mp4(
     rw, rh = src.size
     ratio_src, ratio_dst = rw / max(1, rh), W / H
     if ratio_src >= ratio_dst:
-        nh = int(round(H * 1.5))
+        nh = int(round(H * 1.45))
         nw = int(round(nh * ratio_src))
     else:
-        nw = int(round(W * 1.5))
+        nw = int(round(W * 1.45))
         nh = int(round(nw / ratio_src))
     hi_res = src.resize((nw, nh), Image.Resampling.LANCZOS)
-    cx, cy = (nw - int(W * 1.5)) // 2, (nh - int(H * 1.5)) // 2
-    full_bleed = hi_res.crop((cx, cy, cx + int(W * 1.5), cy + int(H * 1.5)))
+    cx, cy = (nw - int(W * 1.45)) // 2, (nh - int(H * 1.45)) // 2
+    full_bleed = hi_res.crop((cx, cy, cx + int(W * 1.45), cy + int(H * 1.45)))
 
     arr = np.array(full_bleed, dtype=np.float32)
     h_arr, w_arr = arr.shape[:2]
     ys = np.arange(h_arr, dtype=np.float32)[:, None]
-    top_dark = np.clip((540.0 - ys) / 540.0, 0.0, 1.0) ** 1.3 * 0.85
+    top_dark = np.clip((450.0 - ys) / 450.0, 0.0, 1.0) ** 1.3 * 0.88
     bot_dark = np.clip((ys - (h_arr - 620.0)) / 620.0, 0.0, 1.0) ** 1.2 * 0.90
-    dark = np.clip(np.maximum(top_dark, bot_dark), 0.0, 0.92)[:, :, None]
+    dark = np.clip(np.maximum(top_dark, bot_dark), 0.0, 0.93)[:, :, None]
     comp = arr * (1.0 - dark) + np.array([16.0, 9.0, 9.0], dtype=np.float32) * dark
     bg_pil = Image.fromarray(np.clip(comp, 0, 255).astype(np.uint8))
 
@@ -454,38 +444,45 @@ def construir_story_fotografia_inedita_mp4(
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    f_top = cargar_fuente(FONT_SERIF_BOLD, 20)
-    f_titulo = cargar_fuente(FONT_SERIF_BOLD, 48)
+    f_top = cargar_fuente(FONT_SERIF_BOLD, 21)
+    f_titulo = cargar_fuente(FONT_SERIF_BOLD, 46)
     f_sub = cargar_fuente(FONT_SERIF_ITALIC, 24)
     f_pie = cargar_fuente(FONT_SERIF_BOLD, 22)
-    f_pie_sub = cargar_fuente(FONT_SERIF_ITALIC, 19)
+    f_pie_sub = cargar_fuente(FONT_SERIF_ITALIC, 18)
 
-    draw.rectangle([(32, 32), (W - 32, H - 32)], outline=(212, 175, 55, 120), width=2)
+    # Marco exterior dorado
+    draw.rectangle([(32, 32), (W - 32, H - 32)], outline=(212, 175, 55, 130), width=2)
 
-    draw.text((W // 2, 175), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 240), font=f_top, anchor="mm")
-    draw.line([(310, 202), (770, 202)], fill=(212, 175, 55, 150), width=2)
+    # Texto superior subido para no tapar la imagen central
+    draw.text((W // 2, 125), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 245), font=f_top, anchor="mm")
+    draw.line([(310, 152), (770, 152)], fill=(212, 175, 55, 160), width=2)
 
     tit_texto = "Imágenes de nuestro pasado"
-    draw.text((W // 2 + 3, 263), tit_texto, fill=(0, 0, 0, 220), font=f_titulo, anchor="mm")
-    draw.text((W // 2, 260), tit_texto, fill=(245, 240, 230, 255), font=f_titulo, anchor="mm")
+    draw.text((W // 2 + 3, 213), tit_texto, fill=(0, 0, 0, 220), font=f_titulo, anchor="mm")
+    draw.text((W // 2, 210), tit_texto, fill=(245, 240, 230, 255), font=f_titulo, anchor="mm")
 
     if subtitulo_contexto:
         sub_t = subtitulo_contexto[:45]
-        draw.text((W // 2 + 1, 316), sub_t, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
-        draw.text((W // 2, 315), sub_t, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
+        draw.text((W // 2 + 1, 266), sub_t, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
+        draw.text((W // 2, 265), sub_t, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
 
+    # Logo corporativo real en la parte inferior
     logo_img = _obtener_logo_corporativo_pil()
-    box_w, box_h = 480, 110
+    box_w, box_h = 520, 115
     bx1 = (W - box_w) // 2
-    by1 = 1700
-    draw.rounded_rectangle([(bx1, by1), (bx1 + box_w, by1 + box_h)], radius=20, fill=(18, 9, 9, 215), outline=(212, 175, 55, 210), width=2)
+    by1 = 1720
+    draw.rounded_rectangle([(bx1, by1), (bx1 + box_w, by1 + box_h)], radius=20, fill=(18, 9, 9, 230), outline=(212, 175, 55, 230), width=2)
 
-    logo_size = 80
-    logo_res = logo_img.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
-    overlay.paste(logo_res, (bx1 + 20, by1 + 15), logo_res)
+    if logo_img is not None:
+        logo_size = 90
+        logo_res = logo_img.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
+        overlay.paste(logo_res, (bx1 + 16, by1 + 12), logo_res)
+        text_start_x = bx1 + 122
+    else:
+        text_start_x = bx1 + 24
 
-    draw.text((bx1 + 118, by1 + 42), "@lascorrelativasmurcianas", fill=(212, 175, 55, 255), font=f_pie, anchor="lm")
-    draw.text((bx1 + 118, by1 + 72), "Fototeca Histórica de Murcia", fill=(244, 239, 230, 230), font=f_pie_sub, anchor="lm")
+    draw.text((text_start_x, by1 + 44), "@lascorrelativasmurcianas", fill=(212, 175, 55, 255), font=f_pie, anchor="lm")
+    draw.text((text_start_x, by1 + 75), "Fototeca Histórica de Murcia", fill=(244, 239, 230, 230), font=f_pie_sub, anchor="lm")
 
     ov_path = os.path.join(tmp_dir, "foto_overlay.png")
     overlay.save(ov_path)
