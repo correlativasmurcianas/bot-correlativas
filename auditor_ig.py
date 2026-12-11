@@ -46,7 +46,11 @@ MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "").strip()
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 SAMBANOVA_API_KEY = os.environ.get("SAMBANOVA_API_KEY", "").strip()
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+try:
+    import ia_comite
+    MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
+except Exception:
+    MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 PESTANA_METRICAS = "Metricas_Posts_IG"
 PESTANA_AUDITORIA = "Auditoria_IG"
 PESTANA_HIST_AUD = "Historial_Auditoria_IG"
