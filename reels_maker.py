@@ -84,7 +84,7 @@ try:
     MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
 except Exception:
     MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
-MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
+MODELOS_GEMINI_TTS = ia_comite.descubrir_modelos_gemini_tts())
 PESTANA_REELS = "Cola_Reels"
 PESTANA_ESTUDIOS = "Estudios_Epocas"
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
