@@ -16,8 +16,9 @@ on:
           - construir_callejero
           - reanalizar_drive
           - forzar_todos_guardados
+          - purgar_y_reparar
   schedule:
-    - cron: "0 4 * * *" # 05:00 AM invierno / 06:00 AM verano (España)
+    - cron: "0 4 * * *"
 
 permissions:
   contents: write
@@ -28,8 +29,8 @@ concurrency:
 
 jobs:
   investigar_salzillo:
-    runs-on: ubuntu-slim
-    timeout-minutes: 14
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
@@ -39,14 +40,13 @@ jobs:
         with:
           python-version: "3.11"
 
-      # --- CARRIL LIGERO PARA solo_mapa (SIN PYTORCH NI KRAKEN) ---
       - name: Cachear entorno ligero (solo_mapa)
         id: cache-venv-mapa
         if: github.event.inputs.modo_ejecucion == 'solo_mapa'
         uses: actions/cache@v4
         with:
           path: .venv
-          key: salzillo-venv-mapa-v1
+          key: salzillo-venv-mapa-v2
 
       - name: Instalar dependencias ligeras (solo_mapa)
         if: github.event.inputs.modo_ejecucion == 'solo_mapa' && steps.cache-venv-mapa.outputs.cache-hit != 'true'
@@ -55,23 +55,25 @@ jobs:
           python -m venv .venv
           uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai
 
-      # --- CARRIL COMPLETO CON KRAKEN HTR (SOLO CPU) ---
-      - name: Cachear entorno completo (HTR CPU)
+      - name: Cachear entorno completo (HTR CPU ligero)
         id: cache-venv-htr
         if: github.event.inputs.modo_ejecucion != 'solo_mapa'
         uses: actions/cache@v4
         with:
           path: .venv
-          key: salzillo-venv-htr-v2-${{ hashFiles('requirements.txt') }}
+          key: salzillo-venv-htr-cpu-v3-${{ hashFiles('requirements.txt') }}
 
-      - name: Instalar dependencias completas + Kraken HTR (CPU)
+      - name: Instalar dependencias completas + Kraken HTR (solo CPU sin CUDA)
         if: github.event.inputs.modo_ejecucion != 'solo_mapa' && steps.cache-venv-htr.outputs.cache-hit != 'true'
         run: |
           pip install -q uv
           python -m venv .venv
           uv pip install --python .venv/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai kraken huggingface_hub
-          if [ -f requirements.txt ]; then uv pip install --python .venv/bin/python -r requirements.txt; fi
+          uv pip freeze --python .venv/bin/python | grep -E '^(torch|torchvision)==' > /tmp/cpu_pins.txt
+          uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai kraken huggingface_hub
+          if [ -f requirements.txt ]; then
+            uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -r requirements.txt
+          fi
 
       - name: Cachear modelos HTR español s. XVII-XIX
         id: cache-htr
@@ -91,11 +93,7 @@ jobs:
           import urllib.request, os
 
           try:
-              snapshot_download(
-                  repo_id="maclenn77/ticha-htr-mccatmus-ft",
-                  local_dir="models_htr/ticha",
-                  allow_patterns=["*.safetensors", "*.mlmodel"]
-              )
+              snapshot_download(repo_id="maclenn77/ticha-htr-mccatmus-ft", local_dir="models_htr/ticha", allow_patterns=["*.safetensors", "*.mlmodel"])
               print("OK Ticha HTR descargado")
           except Exception as e:
               print("Aviso Ticha HTR:", e)
@@ -103,16 +101,13 @@ jobs:
           dest_mc = "models_htr/McCATMuS_nfd_nofix_V1.mlmodel"
           if not os.path.exists(dest_mc):
               try:
-                  urllib.request.urlretrieve(
-                      "https://zenodo.org/records/13788177/files/McCATMuS_nfd_nofix_V1.mlmodel?download=1",
-                      dest_mc
-                  )
+                  urllib.request.urlretrieve("https://zenodo.org/records/13788177/files/McCATMuS_nfd_nofix_V1.mlmodel?download=1", dest_mc)
                   print("OK McCATMuS descargado")
               except Exception as e:
                   print("Aviso McCATMuS:", e)
           EOF
 
-      - name: Ejecutar Bot Salzillo v6.5
+      - name: Ejecutar Bot Salzillo v6.6
         env:
           SHEET_ID: ${{ secrets.SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
@@ -128,7 +123,7 @@ jobs:
           SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
           MODO_EJECUCION: ${{ github.event.inputs.modo_ejecucion || 'reprocesar_y_nuevos' }}
-          MAX_SEGUNDOS_TURNO: "420"
+          MAX_SEGUNDOS_TURNO: "560"
           MAX_DOCS_TURNO: "3"
         run: |
           . .venv/bin/activate
