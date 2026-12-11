@@ -19,6 +19,7 @@ import requests
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
 
@@ -314,6 +315,7 @@ def _obtener_logo_corporativo_pil() -> Image.Image:
 def descargar_drive_por_id(file_id: str) -> bytes:
     if not file_id:
         return b""
+    # 1. Intentar con API autenticada de Service Account
     try:
         fh = io.BytesIO()
         req = drive_svc.files().get_media(fileId=file_id, supportsAllDrives=True)
@@ -324,18 +326,19 @@ def descargar_drive_por_id(file_id: str) -> bytes:
         data = fh.getvalue()
         if data and len(data) > 300:
             return data
-    except Exception as e:
-        print(f"   [Aviso descarga SA Drive {file_id}] {e}")
+    except Exception as e_sa:
+        print(f"   [Aviso descarga SA Drive {file_id}] {e_sa}")
 
+    # 2. Respaldo por enlaces web públicos (si el archivo tiene enlace compartido)
     s = cffi_requests.Session(impersonate="chrome")
     for url in (
-        f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
         f"https://drive.google.com/uc?export=download&id={file_id}",
+        f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
         f"https://lh3.googleusercontent.com/d/{file_id}=s2400",
     ):
         try:
             r = s.get(url, timeout=25)
-            if r.status_code == 200 and len(r.content) > 500 and "text/html" not in (r.headers.get("content-type") or "").lower():
+            if r.status_code == 200 and len(r.content) > 300 and "text/html" not in (r.headers.get("content-type") or "").lower():
                 return r.content
         except Exception:
             pass
@@ -450,10 +453,8 @@ def construir_story_fotografia_inedita_mp4(
     f_pie = cargar_fuente(FONT_SERIF_BOLD, 22)
     f_pie_sub = cargar_fuente(FONT_SERIF_ITALIC, 18)
 
-    # Marco exterior dorado
     draw.rectangle([(32, 32), (W - 32, H - 32)], outline=(212, 175, 55, 130), width=2)
 
-    # Texto superior subido para no tapar la imagen central
     draw.text((W // 2, 125), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 245), font=f_top, anchor="mm")
     draw.line([(310, 152), (770, 152)], fill=(212, 175, 55, 160), width=2)
 
@@ -466,7 +467,6 @@ def construir_story_fotografia_inedita_mp4(
         draw.text((W // 2 + 1, 266), sub_t, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
         draw.text((W // 2, 265), sub_t, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
 
-    # Logo corporativo real en la parte inferior
     logo_img = _obtener_logo_corporativo_pil()
     box_w, box_h = 520, 115
     bx1 = (W - box_w) // 2
