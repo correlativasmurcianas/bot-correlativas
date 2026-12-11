@@ -12,3 +12,5 @@ ddgs
 google-auth
 google-api-python-client
 google-genai
+edge-tts
+pypdfium2
