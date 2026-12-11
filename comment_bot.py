@@ -27,7 +27,11 @@ MI_USERNAME = "lascorrelativasmurcianas"
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+try:
+    import ia_comite
+    MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
+except Exception:
+    MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 KW_ARCHIVO = re.compile(
     r"\b(archivo|facsimil|facsímil|documento|original|pdf|recorte|ejemplar|enlace|link)\b",
