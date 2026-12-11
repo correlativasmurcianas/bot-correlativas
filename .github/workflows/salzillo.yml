@@ -53,8 +53,7 @@ jobs:
         run: |
           pip install -q uv
           python -m venv .venv
-          uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai
-
+          uv pip install --python .venv/bin/python "torch>=2.9,<=2.14" torchvision --index-url https://download.pytorch.org/whl/cpu
       - name: Cachear entorno completo (HTR CPU ligero)
         id: cache-venv-htr
         if: github.event.inputs.modo_ejecucion != 'solo_mapa'
