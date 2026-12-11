@@ -539,7 +539,7 @@ def puntuar_foto_documental_ia(ctx: dict, pil_img: Image.Image, entidad_exacta: 
         "SOLO JSON: {\"que_ves\": \"...\", \"nota\": 8}"
     )
     for k in gemini_keys[:1]:
-       for mod in ctx.get("MODELOS_GEMINI", ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")):
+        for mod in ctx.get("MODELOS_GEMINI", ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")):
             try:
                 r = requests.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
