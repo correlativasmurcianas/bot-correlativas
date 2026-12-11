@@ -19,6 +19,7 @@ import requests
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
 
@@ -296,11 +297,11 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
 
 
 def _obtener_logo_corporativo_pil() -> Image.Image:
-    # 1. Buscar explícitamente en la carpeta de Fototeca o raíz del Drive
+    # 1. Búsqueda estricta por nombre exacto en Drive: "logo_corporativo_fijo.jpeg" o .png
     try:
         r = drive_svc.files().list(
-            q=f"'{FOTOTECA_FOLDER_ID}' in parents and (name contains 'logo' or name contains 'escudo' or name contains 'lcm') and trashed = false",
-            pageSize=3, fields="files(id, name)"
+            q="name = 'logo_corporativo_fijo.jpeg' or name = 'logo_corporativo_fijo.png' and trashed = false",
+            pageSize=2, fields="files(id, name)"
         ).execute()
         files = r.get("files") or []
         if files:
@@ -310,10 +311,31 @@ def _obtener_logo_corporativo_pil() -> Image.Image:
     except Exception:
         pass
 
-    # 2. Respaldo general en todo Drive por nombre exacto
+    # 2. Búsqueda dentro de la carpeta "IMAGENES STORYS" o por la subcarpeta contenedora
+    try:
+        r_fold = drive_svc.files().list(
+            q="name = 'IMAGENES STORYS' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+            pageSize=1, fields="files(id)"
+        ).execute()
+        folders = r_fold.get("files") or []
+        if folders:
+            sub_f_id = folders[0]["id"]
+            r_img = drive_svc.files().list(
+                q=f"'{sub_f_id}' in parents and trashed = false",
+                pageSize=5, fields="files(id, name)"
+            ).execute()
+            for f_img in (r_img.get("files") or []):
+                if "logo" in f_img["name"].lower() or "escudo" in f_img["name"].lower():
+                    b = descargar_drive_por_id(f_img["id"])
+                    if b:
+                        return Image.open(io.BytesIO(b)).convert("RGBA")
+    except Exception:
+        pass
+
+    # 3. Respaldo general por palabras clave
     try:
         r = drive_svc.files().list(
-            q="name = 'logo_corporativo_fijo.png' or name = 'extra_logo.png' or name = 'logo.png' or name = 'escudo.png' and trashed = false",
+            q="(name contains 'logo' or name contains 'escudo' or name contains 'lcm') and trashed = false",
             pageSize=3, fields="files(id, name)"
         ).execute()
         files = r.get("files") or []
@@ -372,7 +394,7 @@ def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[d
                 nom = str(f.get("name") or "").strip()
                 mime = str(f.get("mimeType") or "").lower()
                 ext = os.path.splitext(nom.lower())[1]
-                if "image" in mime or ext in (".jpg", ".jpeg", ".png", ".webp"):
+                if "image" in mime or ext in (".jpg", ".jpeg", ".png", ".webp", ".jfif"):
                     if fid not in ids_usados and nom.lower() not in ids_usados:
                         out.append({"id": fid, "nombre": nom, "mime": mime})
             pt = r.get("nextPageToken")
@@ -467,20 +489,20 @@ def construir_story_fotografia_inedita_mp4(
 
     draw.rectangle([(32, 32), (W - 32, H - 32)], outline=(212, 175, 55, 130), width=2)
 
-    # Texto superior más alto para no solaparse con la imagen
-    draw.text((W // 2, 125), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 245), font=f_top, anchor="mm")
-    draw.line([(310, 152), (770, 152)], fill=(212, 175, 55, 160), width=2)
+    # Texto superior bien elevado para no solapar la imagen
+    draw.text((W // 2, 115), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 245), font=f_top, anchor="mm")
+    draw.line([(310, 142), (770, 142)], fill=(212, 175, 55, 160), width=2)
 
     tit_texto = "Imágenes de nuestro pasado"
-    draw.text((W // 2 + 3, 213), tit_texto, fill=(0, 0, 0, 220), font=f_titulo, anchor="mm")
-    draw.text((W // 2, 210), tit_texto, fill=(245, 240, 230, 255), font=f_titulo, anchor="mm")
+    draw.text((W // 2 + 3, 203), tit_texto, fill=(0, 0, 0, 220), font=f_titulo, anchor="mm")
+    draw.text((W // 2, 200), tit_texto, fill=(245, 240, 230, 255), font=f_titulo, anchor="mm")
 
     if subtitulo_contexto:
         sub_t = subtitulo_contexto[:45]
-        draw.text((W // 2 + 1, 266), sub_t, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
-        draw.text((W // 2, 265), sub_t, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
+        draw.text((W // 2 + 1, 256), sub_t, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
+        draw.text((W // 2, 255), sub_t, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
 
-    # Caja del logo en la parte inferior
+    # Logo corporativo real en la parte inferior
     logo_img = _obtener_logo_corporativo_pil()
     box_w, box_h = 520, 115
     bx1 = (W - box_w) // 2
