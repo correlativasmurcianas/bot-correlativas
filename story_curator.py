@@ -19,7 +19,6 @@ import requests
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
 
@@ -297,9 +296,24 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
 
 
 def _obtener_logo_corporativo_pil() -> Image.Image:
+    # 1. Buscar explícitamente en la carpeta de Fototeca o raíz del Drive
     try:
         r = drive_svc.files().list(
-            q="name = 'logo_corporativo_fijo.png' or name = 'extra_logo.png' or name = 'logo.png' and trashed = false",
+            q=f"'{FOTOTECA_FOLDER_ID}' in parents and (name contains 'logo' or name contains 'escudo' or name contains 'lcm') and trashed = false",
+            pageSize=3, fields="files(id, name)"
+        ).execute()
+        files = r.get("files") or []
+        if files:
+            b = descargar_drive_por_id(files[0]["id"])
+            if b:
+                return Image.open(io.BytesIO(b)).convert("RGBA")
+    except Exception:
+        pass
+
+    # 2. Respaldo general en todo Drive por nombre exacto
+    try:
+        r = drive_svc.files().list(
+            q="name = 'logo_corporativo_fijo.png' or name = 'extra_logo.png' or name = 'logo.png' or name = 'escudo.png' and trashed = false",
             pageSize=3, fields="files(id, name)"
         ).execute()
         files = r.get("files") or []
@@ -315,7 +329,6 @@ def _obtener_logo_corporativo_pil() -> Image.Image:
 def descargar_drive_por_id(file_id: str) -> bytes:
     if not file_id:
         return b""
-    # 1. Intentar con API autenticada de Service Account
     try:
         fh = io.BytesIO()
         req = drive_svc.files().get_media(fileId=file_id, supportsAllDrives=True)
@@ -329,7 +342,6 @@ def descargar_drive_por_id(file_id: str) -> bytes:
     except Exception as e_sa:
         print(f"   [Aviso descarga SA Drive {file_id}] {e_sa}")
 
-    # 2. Respaldo por enlaces web públicos (si el archivo tiene enlace compartido)
     s = cffi_requests.Session(impersonate="chrome")
     for url in (
         f"https://drive.google.com/uc?export=download&id={file_id}",
@@ -455,6 +467,7 @@ def construir_story_fotografia_inedita_mp4(
 
     draw.rectangle([(32, 32), (W - 32, H - 32)], outline=(212, 175, 55, 130), width=2)
 
+    # Texto superior más alto para no solaparse con la imagen
     draw.text((W // 2, 125), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 245), font=f_top, anchor="mm")
     draw.line([(310, 152), (770, 152)], fill=(212, 175, 55, 160), width=2)
 
@@ -467,6 +480,7 @@ def construir_story_fotografia_inedita_mp4(
         draw.text((W // 2 + 1, 266), sub_t, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
         draw.text((W // 2, 265), sub_t, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
 
+    # Caja del logo en la parte inferior
     logo_img = _obtener_logo_corporativo_pil()
     box_w, box_h = 520, 115
     bx1 = (W - box_w) // 2
