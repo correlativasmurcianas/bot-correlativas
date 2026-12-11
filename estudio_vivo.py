@@ -1120,3 +1120,75 @@ def generar_sonido_escritura_epoca(path_wav: str, dur_total: float, modo_sonido:
         wf.writeframes(pcm.tobytes())
 
     return pulsos
+
+
+def preparar_estudios_epoca(
+    sheets_svc,
+    sheet_id: str,
+    pestana_estudios: str,
+    generar_imagen_ia_gratis,
+    llamar_hf_space_wan_i2v,
+    descargar_drive_por_id,
+    subir_archivo_generico_a_drive,
+    subir_video_a_drive,
+):
+    ahora = time.strftime("%Y-%m-%d %H:%M")
+    rows = sheets_svc.spreadsheets().values().get(
+        spreadsheetId=sheet_id, range=f"'{pestana_estudios}'!A2:L"
+    ).execute().get("values", [])
+    existentes = {}
+    for idx, r in enumerate(rows, start=2):
+        if r and (r[0] or "").strip():
+            existentes[r[0].strip()] = {
+                "fila": idx,
+                "imagen_id": r[2].strip() if len(r) > 2 else "",
+                "video_id": r[3].strip() if len(r) > 3 else "",
+                "aprobado": (r[10] if len(r) > 10 else "").strip().upper(),
+            }
+
+    for anio in ANIOS_CATALOGO_EPOCAS:
+        epoca = obtener_perfil_epoca(anio)
+        ep_id = epoca["id"]
+        cur = existentes.get(ep_id)
+        if cur and cur["imagen_id"] and cur["aprobado"] != "RECHAZAR":
+            continue
+        if ep_id in EPOCAS_BLINDADAS and cur and cur["imagen_id"]:
+            continue
+
+        img_pil = None
+        for _ in range(2):
+            cand = generar_imagen_ia_gratis(epoca["prompt_room"], 576, 1024)
+            if cand is None:
+                continue
+            cand_hd = cand.resize((1080, 1920), Image.Resampling.LANCZOS)
+            ok_m, _, _ = detectar_y_validar_manos_21pts(np.array(cand_hd), epoca["modo_texto"])
+            img_pil = cand_hd
+            if ok_m:
+                break
+        if img_pil is None:
+            continue
+
+        buf = io.BytesIO()
+        img_pil.save(buf, format="JPEG", quality=92)
+        up_i = subir_archivo_generico_a_drive(buf.getvalue(), "", f"estudio_{ep_id}.jpg", "image/jpeg")
+        img_id = up_i.get("id", "")
+        if not img_id:
+            continue
+        ver_img = f"https://drive.google.com/file/d/{img_id}/view"
+        vid_id = (cur or {}).get("video_id", "")
+        vals = [[
+            ep_id, epoca["nombre"], img_id, vid_id,
+            "", json.dumps(epoca["default_zona"]), 1140, epoca["modo_texto"],
+            ahora, ver_img, "SI",
+            f"https://drive.google.com/file/d/{vid_id}/view" if vid_id else "",
+        ]]
+        if cur:
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=sheet_id, range=f"'{pestana_estudios}'!A{cur['fila']}:L{cur['fila']}",
+                valueInputOption="USER_ENTERED", body={"values": vals},
+            ).execute()
+        else:
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=sheet_id, range=f"'{pestana_estudios}'!A:L",
+                valueInputOption="USER_ENTERED", body={"values": vals},
+            ).execute()
