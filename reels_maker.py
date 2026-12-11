@@ -79,7 +79,11 @@ POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 ACCION_REELS = os.environ.get("ACCION_REELS", "generar_reels").strip().lower()
 
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+try:
+    import ia_comite
+    MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
+except Exception:
+    MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 PESTANA_REELS = "Cola_Reels"
 PESTANA_ESTUDIOS = "Estudios_Epocas"
