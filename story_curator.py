@@ -39,7 +39,11 @@ GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
-MODELOS_GEMINI = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+try:
+    import ia_comite
+    MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
+except Exception:
+    MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
 
