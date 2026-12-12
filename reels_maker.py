@@ -1532,7 +1532,10 @@ def procesar_trabajo(fila: int, row: list):
         out_mp4 = os.path.join(tmp_dir, nombre_mp4)
 
         if modo == "PERIODICO":
-            construir_reel_periodico(tmp_dir, orig_img or lamina_imgs[-1], logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
+            doc_periodico = orig_img or (lamina_imgs[-1] if lamina_imgs else None)
+            if doc_periodico is None:
+                raise RuntimeError("Falta imagen original y láminas para modo PERIODICO.")
+            construir_reel_periodico(tmp_dir, doc_periodico, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
         elif modo == "CRONICA_HUERTA":
             construir_reel_cronica_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_ass, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom)
         elif modo == "DOCUMENTAL_TV":
