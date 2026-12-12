@@ -1,16 +1,17 @@
-import io
 import json
 import os
 import re
 import sys
 import time
-import zipfile
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import requests
+from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from google import genai
+from google.genai import types
 
 import ia_comite
 
@@ -25,6 +26,7 @@ GITHUB_TOKEN = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GITHUB_PAT") o
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
 
 TAB_AUDITOR = "Auditor_Sistema"
+TAB_PROPUESTAS = "Propuestas_Mejora"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 try:
@@ -46,7 +48,7 @@ def _gh_headers() -> dict:
     return h
 
 
-def asegurar_hoja_auditor():
+def asegurar_hojas_auditor():
     meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
     existentes = {s["properties"]["title"] for s in meta.get("sheets", [])}
     if TAB_AUDITOR not in existentes:
@@ -59,6 +61,22 @@ def asegurar_hoja_auditor():
             range=f"'{TAB_AUDITOR}'!A1:G1",
             valueInputOption="RAW",
             body={"values": [["Fecha_ES", "Estado_Global", "Workflows_Fallo", "Alertas_Colas", "Salud_IAs", "Backup_7D", "Diagnostico_y_Propuesta"]]},
+        ).execute()
+    if TAB_PROPUESTAS not in existentes:
+        sheets_svc.spreadsheets().batchUpdate(
+            spreadsheetId=SHEET_ID,
+            body={"requests": [{"addSheet": {"properties": {"title": TAB_PROPUESTAS}}}]},
+        ).execute()
+        sheets_svc.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_PROPUESTAS}'!A1:P1",
+            valueInputOption="RAW",
+            body={"values": [[
+                "ID_Propuesta", "Fecha_ES", "Origen", "Tipo", "Titulo",
+                "Que_Falla_O_Mejora", "Causa_Raiz", "Que_Hara_Solucion",
+                "Riesgo_Nivel", "Garantias_No_Rompe", "Archivos_Afectados",
+                "Estado", "PR_Number", "PR_Url", "Merge_SHA", "Video_Demo_Url",
+            ]]},
         ).execute()
 
 
@@ -135,6 +153,7 @@ def auditar_workflows_github(ahora_utc: datetime) -> dict:
                 ext = _descargar_extracto_error_run(run["id"])
                 fallos.append({
                     "nombre": wf_nom,
+                    "path": str(run.get("path") or ""),
                     "conclusion": conc,
                     "fecha_utc": run["created_at"],
                     "url": run.get("html_url", ""),
@@ -148,9 +167,8 @@ def auditar_workflows_github(ahora_utc: datetime) -> dict:
 def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
     alertas = []
 
-    # 1. Programadas_IG: atascos, errores y reglas de Stories
     rows_p = _leer_rango("'Programadas_IG'!A2:M")
-    en_proc, err_p, stories_por_dia, muro_por_dia = 0, 0, {}, {}
+    en_proc, err_p, stories_por_dia = 0, 0, {}
     for r in rows_p:
         est = str(r[8] if len(r) > 8 else "").strip().upper()
         if est == "EN_PROCESO":
@@ -160,8 +178,8 @@ def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
         if est in ("PROGRAMADO", "PUBLICADO", "PUBLICADO_DIRECTO", "EN_PROCESO"):
             f_txt = str(r[2] if len(r) > 2 else "").strip()
             es_st = ("STORY" in str(r[1] if len(r) > 1 else "").upper() or '"STORY"' in str(r[6] if len(r) > 6 else "").upper())
-            if f_txt:
-                (stories_por_dia if es_st else muro_por_dia)[f_txt] = (stories_por_dia if es_st else muro_por_dia).get(f_txt, 0) + 1
+            if f_txt and es_st:
+                stories_por_dia[f_txt] = stories_por_dia.get(f_txt, 0) + 1
     if en_proc:
         alertas.append(f"Programadas_IG: {en_proc} fila(s) atascadas en EN_PROCESO")
     if err_p:
@@ -170,13 +188,11 @@ def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
     if stories_por_dia.get(hoy_es_str, 0) > 1:
         alertas.append(f"Programadas_IG: {stories_por_dia[hoy_es_str]} Stories el mismo día ({hoy_es_str})")
 
-    # 2. Cola_Reels
     rows_r = _leer_rango("'Cola_Reels'!A2:M")
     err_r = sum(1 for r in rows_r if len(r) > 12 and "ERROR" in str(r[12]).upper())
     if err_r:
         alertas.append(f"Cola_Reels: {err_r} reel(s) con ERROR")
 
-    # 3. Historial_Historias_IG: comprobar fotos repetidas
     rows_h = _leer_rango("'Historial_Historias_IG'!A2:D")
     fotos_vistas, reps = set(), []
     for r in rows_h:
@@ -189,13 +205,11 @@ def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
     if reps:
         alertas.append(f"Historial_Historias_IG: fotos repetidas detectadas ({len(reps)}: {', '.join(reps[:2])})")
 
-    # 4. Salzillo_Indice
     rows_si = _leer_rango("'Salzillo_Indice'!H2:H")
     err_sz = sum(1 for r in rows_si if r and "ERROR_IA" in str(r[0]).upper())
     if err_sz >= 5:
         alertas.append(f"Salzillo_Indice: {err_sz} documentos pendientes en ERROR_IA_REINTENTAR")
 
-    # 5. Frescura Auditoria_IG
     rows_au = _leer_rango("'Auditoria_IG'!A1:D2")
     act_str = str(rows_au[0][3] if rows_au and len(rows_au[0]) > 3 else "").strip()
     if act_str:
@@ -249,12 +263,78 @@ def ejecutar_backup_sheet_7d() -> str:
         return f"Error: {str(e)[:90]}"
 
 
+def _extraer_json_txt(texto: str) -> dict | None:
+    texto = (texto or "").strip()
+    try:
+        d = json.loads(texto)
+    except Exception:
+        m = re.search(r"\{[\s\S]*\}", texto)
+        if not m:
+            return None
+        try:
+            d = json.loads(m.group())
+        except Exception:
+            return None
+    return d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
+
+
+def _llamar_ia_json_texto(prompt: str) -> dict | None:
+    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
+    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False):
+        for k in gem_keys:
+            try:
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=24_000))
+                resp = client.models.generate_content(
+                    model=mod, contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0),
+                )
+                d = _extraer_json_txt(resp.text)
+                if d:
+                    return d
+            except Exception:
+                pass
+    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
+    if groq_k:
+        for mod_g in ia_comite.descubrir_modelos_groq(es_vision=False):
+            try:
+                r = cffi_requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
+                    json={"model": mod_g, "temperature": 0.0, "max_tokens": 2200, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
+                    timeout=24,
+                )
+                if r.status_code == 200:
+                    d = _extraer_json_txt((r.json()["choices"][0]["message"].get("content") or ""))
+                    if d:
+                        return d
+            except Exception:
+                pass
+    or_k = os.environ.get("OPENROUTER_API_KEY", "").split(",")[0].strip()
+    if or_k:
+        for mod_o in ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False):
+            try:
+                r = cffi_requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {or_k}", "Content-Type": "application/json"},
+                    json={"model": mod_o, "temperature": 0.0, "max_tokens": 2200, "messages": [{"role": "user", "content": prompt}]},
+                    timeout=24,
+                )
+                if r.status_code == 200:
+                    d = _extraer_json_txt((r.json()["choices"][0]["message"].get("content") or ""))
+                    if d:
+                        return d
+            except Exception:
+                pass
+    return None
+
+
 def generar_diagnostico_ia(wf_fallos: list, alertas_colas: list, salud_ias: str) -> dict:
     if not wf_fallos and not alertas_colas:
         return {
             "estado": "OK",
             "resumen": "Todo el ecosistema opera con normalidad. Cero fallos en workflows y colas limpias.",
             "detalle_issue": "",
+            "propuestas": [],
         }
 
     reglas_txt = ""
@@ -272,38 +352,95 @@ HALLAZGOS REALES DE HOY:
 - Alertas en Google Sheets / Colas: {json.dumps(alertas_colas, ensure_ascii=False)}
 - Salud motores IA: {salud_ias}
 
-TAREA: Explica con rigor y cero invención:
-1. Qué ha fallado exactamente y cuál es su causa raíz real.
-2. Qué mejora o corrección concreta recomiendas (solo si es segura y mejora el sistema sin romper nada).
-3. Qué regla de REGLAS_SISTEMA.md protege este cambio.
-
+TAREA: Explica con rigor y cero invención qué falla, su causa raíz, riesgo real y cómo solucionarlo sin romper nada.
 DEVUELVE SOLO JSON:
 {{
   "estado": "ALERTA" | "CRITICO",
   "titulo_corto": "Máx 70 caracteres",
   "resumen_1_linea": "Máx 220 caracteres para la hoja Auditor_Sistema",
-  "explicacion_detallada_markdown": "### 1. Fallo detectado\\n...\\n### 2. Causa raíz\\n...\\n### 3. Mejora propuesta (segura)\\n...\\n### 4. Impacto y garantías\\n..."
+  "explicacion_detallada_markdown": "### 1. Fallo detectado\\n...\\n### 2. Causa raíz\\n...\\n### 3. Mejora propuesta (segura)\\n...\\n### 4. Impacto y garantías\\n...",
+  "propuestas_estructuradas": [
+    {{
+      "tipo": "CORRECCION_BUG",
+      "titulo": "Título breve claro (máx 75 car.)",
+      "que_falla": "Qué fallo o cuello de botella se detectó",
+      "causa_raiz": "Causa raíz técnica real",
+      "que_hara": "Qué cambio concreto hará la solución",
+      "riesgo": "BAJO" | "MEDIO" | "ALTO",
+      "garantias": "Qué módulos NO toca y qué tests pasa (REGLAS_SISTEMA.md)",
+      "archivos": ["archivo.py"]
+    }}
+  ]
 }}"""
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("diagnostico.txt", prompt)
-    # Llamada directa en texto usando los clientes de ia_comite
-    res = ia_comite.analizar_documento_multimotor(prompt.encode("utf-8"), "text/plain", prompt_custom=prompt)
+    res = _llamar_ia_json_texto(prompt)
     if res and res.get("resumen_1_linea"):
         return {
             "estado": str(res.get("estado") or "ALERTA").upper(),
             "resumen": str(res.get("resumen_1_linea") or "")[:320],
             "detalle_issue": f"## {res.get('titulo_corto', 'Incidencia detectada')}\n\n{res.get('explicacion_detallada_markdown', '')}",
+            "propuestas": res.get("propuestas_estructuradas") if isinstance(res.get("propuestas_estructuradas"), list) else [],
         }
 
-    # Respaldo determinista sin IA si todos los motores fallaran
     partes = [f"Workflow {f['nombre']} ({f['conclusion']}): {f['extracto'][:220]}" for f in wf_fallos] + alertas_colas
+    props_def = []
+    for f in wf_fallos:
+        props_def.append({
+            "tipo": "CORRECCION_BUG",
+            "titulo": f"Reparar fallo en {f['nombre']}"[:75],
+            "que_falla": f"{f['nombre']} terminó en {f['conclusion']}: {f['extracto'][:160]}",
+            "causa_raiz": f['extracto'][:220],
+            "que_hara": "Analizar log en rama lab/*, corregir error y validar con tests_sistema.py antes de fusionar.",
+            "riesgo": "BAJO",
+            "garantias": "Se prueba en rama aparte y pasa tests_sistema.py; main intacto hasta tu aprobación.",
+            "archivos": [os.path.basename(f.get("path", "") or "workflow")],
+        })
     return {
         "estado": "CRITICO" if wf_fallos else "ALERTA",
         "resumen": " | ".join(partes)[:320],
         "detalle_issue": "### Fallos detectados automáticamente\n\n" + "\n\n".join(f"- {p}" for p in partes),
+        "propuestas": props_def,
     }
+
+
+def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datetime):
+    if not propuestas:
+        return
+    rows = _leer_rango(f"'{TAB_PROPUESTAS}'!A2:L")
+    activos_tit = {
+        str(r[4]).strip().lower()
+        for r in rows
+        if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO")
+    }
+    nuevas = []
+    fecha_str = ahora_es.strftime("%d/%m/%Y %H:%M")
+    for idx, p in enumerate(propuestas):
+        tit = str(p.get("titulo") or "").strip()[:95]
+        if not tit or tit.lower() in activos_tit:
+            continue
+        activos_tit.add(tit.lower())
+        pid = f"PROP_{int(time.time())}_{idx}"
+        archs = ", ".join(str(x) for x in (p.get("archivos") or [])) if isinstance(p.get("archivos"), list) else str(p.get("archivos") or "")
+        nuevas.append([
+            pid, fecha_str, origen,
+            str(p.get("tipo") or "CORRECCION_BUG").upper(),
+            tit,
+            str(p.get("que_falla") or "")[:650],
+            str(p.get("causa_raiz") or "")[:450],
+            str(p.get("que_hara") or "")[:650],
+            str(p.get("riesgo") or "BAJO").upper(),
+            str(p.get("garantias") or "Validado en rama lab/* con tests_sistema.py")[:400],
+            archs[:220],
+            "PROPUESTA", "", "", "", "",
+        ])
+    if nuevas:
+        sheets_svc.spreadsheets().values().append(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_PROPUESTAS}'!A:P",
+            valueInputOption="RAW",
+            body={"values": nuevas},
+        ).execute()
+        print(f"   ✓ Registradas {len(nuevas)} propuesta(s) en '{TAB_PROPUESTAS}'.")
 
 
 def gestionar_issue_github(estado: str, resumen: str, cuerpo_md: str):
@@ -336,10 +473,10 @@ def main():
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v1.0 (SOLO LECTURA + BACKUP)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.0 (PROPUESTAS + BACKUP)")
     print("==========================================================")
 
-    asegurar_hoja_auditor()
+    asegurar_hojas_auditor()
     wf_res = auditar_workflows_github(ahora_utc)
     alertas_colas = auditar_hojas_y_colas(ahora_es)
     salud_ias = auditar_proveedores_ia()
@@ -363,6 +500,9 @@ def main():
             diag["resumen"],
         ]]},
     ).execute()
+
+    if diag.get("propuestas"):
+        registrar_propuestas_en_sheet(diag["propuestas"], "AUDITOR_SISTEMA", ahora_es)
 
     if diag["estado"] != "OK":
         gestionar_issue_github(diag["estado"], diag["resumen"], diag["detalle_issue"])
