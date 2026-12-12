@@ -31,6 +31,7 @@ from google.genai import types
 
 import estudio_vivo as ev
 import cine_huerta as ch
+import modos_lab
 
 try:
     from faster_whisper import WhisperModel
@@ -1522,7 +1523,7 @@ def procesar_trabajo(fila: int, row: list):
             texto_loc = validar_lexico_nazareno_murciano(re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", locucion_manual)).strip())
         else:
             datos_verif = _verificar_datos_correccion_ia(cofradia_eff, correcciones)
-            pal_obj, max_p = ("90 a 108 palabras exactas", 116) if modo in ("CRONICA_HUERTA", "DOCUMENTAL_TV", "CINE_HUERTA") else ("55 y 68 palabras exactas", 74)
+            pal_obj, max_p = ("90 a 108 palabras exactas", 116) if (modo in ("CRONICA_HUERTA", "DOCUMENTAL_TV", "CINE_HUERTA") or modos_lab.soporta_modo(modo)) else ("55 y 68 palabras exactas", 74)
             texto_loc = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption, palabras_objetivo=pal_obj, max_palabras_tope=max_p, foco=foco, correcciones=correcciones, datos_verificados=datos_verif)
 
         path_mp3, path_srt, path_ass = os.path.join(tmp_dir, "voz.mp3"), os.path.join(tmp_dir, "subs.srt"), os.path.join(tmp_dir, "subs.ass")
@@ -1544,6 +1545,15 @@ def procesar_trabajo(fila: int, row: list):
                 folder_id=folder_id, foco=foco, correcciones=correcciones,
                 datos_verificados=datos_verif, escenas_custom=escenas_custom,
                 rm_ctx=_ctx_cine_completo()
+            )
+            elif modos_lab.soporta_modo(modo):
+            modos_lab.ejecutar_modo_lab(
+                modo, tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
+                cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto,
+                path_mp3, path_srt, path_ass, dur_audio, audio_marcha, start_sec,
+                out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones,
+                datos_verificados=datos_verif, escenas_custom=escenas_custom,
+                rm_ctx=_ctx_cine_completo(),
             )
         else:
             construir_reel_carrusel(tmp_dir, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
