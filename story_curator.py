@@ -1014,7 +1014,9 @@ def main():
             tit = str(r[2]).strip()
             fotos_ya_usadas.add(tit.lower())
             if ":" in tit:
-                fotos_ya_usadas.add(tit.split(":", 1)[-1].strip().lower())
+                nom_tit = tit.split(":", 1)[-1].strip().lower()
+                fotos_ya_usadas.add(nom_tit)
+                fotos_ya_usadas.add(os.path.splitext(nom_tit)[0])
 
     ahora_es = datetime.now(TZ_ES)
     decision_aud = elegir_post_y_hora_con_agentes()
