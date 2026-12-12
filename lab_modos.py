@@ -312,7 +312,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
 
     rc_b, _ = _run(["git", "rev-parse", "--verify", f"origin/{rama}"], check=False)
     if solo_demo and rc_b == 0 and not NOTAS_EDITOR:
-        _run(["git", "checkout", "-B", rama, f"origin/{rama}"])
+        _run(["git", "checkout", "-f", "-B", rama, base_ref])
         modo_creado = ""
         resumen = "Re-render de prueba sobre rama existente."
     else:
@@ -322,7 +322,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
         if not ok:
             _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {resumen[:160]}")
             raise RuntimeError(resumen)
-        _run(["git", "add", "-A"])
+        _run(["git", "add", "-A", "--", ".", ":!remotion_tv/node_modules", ":!**/node_modules", ":!remotion_tv/public/job", ":!remotion_tv/props.json"])
         rc_diff, _ = _run(["git", "diff", "--cached", "--quiet"], check=False)
         if rc_diff != 0:
             _run(["git", "commit", "-m", f"lab({ID_PROPUESTA}): {str(row[4] if len(row) > 4 else 'mejora')[:65]}"])
