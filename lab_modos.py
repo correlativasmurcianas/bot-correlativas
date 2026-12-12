@@ -168,13 +168,15 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
 
     prohibidos = [a for a in archivos_raw if a in ARCHIVOS_PROHIBIDOS_AUTO]
     if prohibidos:
-        raise RuntimeError(f"Archivos protegidos ({', '.join(prohibidos)}): hay que editarlos manualmente, no con Lab.")
+        return False, f"Archivos protegidos ({', '.join(prohibidos)}): editar manualmente.", ""
+
     archivos_obj = [a for a in archivos_raw if os.path.exists(os.path.join(ROOT, a))]
     if not archivos_obj:
         if tipo in ("NUEVO_MODO", "MEJORA_MODO"):
             archivos_obj = ["modos_lab.py"]
         else:
-            raise RuntimeError(f"No hay archivos de código válidos para editar ({', '.join(archivos_raw)}).")
+            return False, f"No hay archivos de código válidos para editar ({', '.join(archivos_raw)}).", ""
+
     contexto_archivos = {}
     for a in archivos_obj[:2]:
         with open(os.path.join(ROOT, a), "r", encoding="utf-8") as fh:
@@ -316,7 +318,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     _run(["git", "fetch", "origin", "--prune"])
 
     rc_b, _ = _run(["git", "rev-parse", "--verify", f"origin/{rama}"], check=False)
-   if solo_demo and rc_b == 0 and not NOTAS_EDITOR:
+    if solo_demo and rc_b == 0 and not NOTAS_EDITOR:
         _run(["git", "checkout", "-f", "-B", rama, f"origin/{rama}"])
         modo_creado = ""
         resumen = "Re-render de prueba sobre rama existente."
@@ -328,7 +330,11 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
             _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {resumen[:160]}")
             raise RuntimeError(resumen)
         _run(["git", "rm", "-rf", "--cached", "--ignore-unmatch", "remotion_tv/node_modules"], check=False)
-        _run(["git", "add", "-A", "--", ".", ":!remotion_tv/node_modules", ":!**/node_modules", ":!remotion_tv/public/job", ":!remotion_tv/props.json"])
+        _run([
+            "git", "add", "-A", "--", ".",
+            ":!remotion_tv/node_modules", ":!**/node_modules",
+            ":!remotion_tv/public/job", ":!remotion_tv/props.json",
+        ])
         rc_diff, _ = _run(["git", "diff", "--cached", "--quiet"], check=False)
         if rc_diff != 0:
             _run(["git", "commit", "-m", f"lab({ID_PROPUESTA}): {str(row[4] if len(row) > 4 else 'mejora')[:65]}"])
