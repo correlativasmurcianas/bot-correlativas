@@ -316,17 +316,18 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     _run(["git", "fetch", "origin", "--prune"])
 
     rc_b, _ = _run(["git", "rev-parse", "--verify", f"origin/{rama}"], check=False)
-    if solo_demo and rc_b == 0 and not NOTAS_EDITOR:
-        _run(["git", "checkout", "-f", "-B", rama, base_ref])
+   if solo_demo and rc_b == 0 and not NOTAS_EDITOR:
+        _run(["git", "checkout", "-f", "-B", rama, f"origin/{rama}"])
         modo_creado = ""
         resumen = "Re-render de prueba sobre rama existente."
     else:
         base_ref = f"origin/{rama}" if (rc_b == 0 and NOTAS_EDITOR) else "origin/main"
-        _run(["git", "checkout", "-B", rama, base_ref])
+        _run(["git", "checkout", "-f", "-B", rama, base_ref])
         ok, resumen, modo_creado = _generar_cambios_en_rama(row, rama, NOTAS_EDITOR)
         if not ok:
             _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {resumen[:160]}")
             raise RuntimeError(resumen)
+        _run(["git", "rm", "-rf", "--cached", "--ignore-unmatch", "remotion_tv/node_modules"], check=False)
         _run(["git", "add", "-A", "--", ".", ":!remotion_tv/node_modules", ":!**/node_modules", ":!remotion_tv/public/job", ":!remotion_tv/props.json"])
         rc_diff, _ = _run(["git", "diff", "--cached", "--quiet"], check=False)
         if rc_diff != 0:
