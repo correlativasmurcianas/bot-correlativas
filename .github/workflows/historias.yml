@@ -6,25 +6,27 @@ on:
       modo_story:
         description: "Tipo de Story a generar"
         required: false
-        default: "foto"
+        default: "auto"
         type: choice
         options:
+          - auto
           - foto
           - normal
-          - auto
       forzar_story:
         description: "Forzar ejecución inmediata (ignorar si los auditores la pausaron)"
         required: false
-        default: "true"
+        default: "false"
         type: choice
         options:
-          - "true"
           - "false"
-  schedule:
-    - cron: "0 8 * * *"
+          - "true"
 
 permissions:
   contents: write
+
+concurrency:
+  group: curador-historias-ig
+  cancel-in-progress: false
 
 jobs:
   crear_story:
