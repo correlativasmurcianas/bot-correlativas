@@ -181,6 +181,8 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
     modo_creado = ""
 
     for intento in range(3):
+        bloque_notas = f"INSTRUCCIONES ADICIONALES DEL EDITOR: {notas}\n" if notas else ""
+        bloque_error = f"ERROR DE COMPILACIÓN/TEST ANTERIOR QUE DEBES CORREGIR:\n{ultimo_error}\n" if ultimo_error else ""
         prompt = f"""Eres el Ingeniero Senior Python/FFmpeg/Remotion implementando en una RAMA DE PRUEBAS ({rama}) una propuesta aprobada para pruebas.
 REGLAS INQUEBRANTABLES (PROHIBIDO TOCAR story_curator.py, salzillo_*, ia_comite.py, tests_sistema.py):
 {reglas_txt}
@@ -188,9 +190,7 @@ REGLAS INQUEBRANTABLES (PROHIBIDO TOCAR story_curator.py, salzillo_*, ia_comite.
 PROPUESTA [{tipo}]: {tit}
 Qué falla / oportunidad: {que_falla}
 Qué debe hacer la solución: {que_hara}
-{f"INSTRUCCIONES ADICIONALES DEL EDITOR: {notas}" if notas else ""}
-{f"ERROR DE COMPILACIÓN/TEST ANTERIOR QUE DEBES CORREGIR:\n{ultimo_error}" if ultimo_error else ""}
-
+{bloque_notas}{bloque_error}
 ARCHIVOS ACTUALES DISPONIBLES PARA EDITAR:
 {json.dumps(contexto_archivos, ensure_ascii=False)}
 
