@@ -425,18 +425,22 @@ def main():
     fila, row = _buscar_fila_propuesta(ID_PROPUESTA)
     if not fila:
         raise RuntimeError(f"No se encontró {ID_PROPUESTA} en '{TAB_PROPUESTAS}'.")
-    if ACCION_LAB == "crear_pr_mejora":
-        accion_crear_o_probar(fila, row, solo_demo=False)
-    elif ACCION_LAB == "probar_video_lab":
-        accion_crear_o_probar(fila, row, solo_demo=True)
-    elif ACCION_LAB == "aprobar_merge":
-        accion_aprobar_merge(fila, row)
-    elif ACCION_LAB == "revertir_commit":
-        accion_revertir_commit(fila, row)
-    elif ACCION_LAB == "descartar_pr":
-        accion_descartar_pr(fila, row)
-    else:
-        raise RuntimeError(f"Acción desconocida: {ACCION_LAB}")
+    try:
+        if ACCION_LAB == "crear_pr_mejora":
+            accion_crear_o_probar(fila, row, solo_demo=False)
+        elif ACCION_LAB == "probar_video_lab":
+            accion_crear_o_probar(fila, row, solo_demo=True)
+        elif ACCION_LAB == "aprobar_merge":
+            accion_aprobar_merge(fila, row)
+        elif ACCION_LAB == "revertir_commit":
+            accion_revertir_commit(fila, row)
+        elif ACCION_LAB == "descartar_pr":
+            accion_descartar_pr(fila, row)
+        else:
+            raise RuntimeError(f"Acción desconocida: {ACCION_LAB}")
+    except Exception as e:
+        _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {str(e)[:160]}")
+        raise
 
 
 if __name__ == "__main__":
