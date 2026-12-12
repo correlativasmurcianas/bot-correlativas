@@ -64,5 +64,5 @@ jobs:
           ACCION_LAB: ${{ github.event.inputs.accion }}
           ID_PROPUESTA: ${{ github.event.inputs.id_propuesta }}
           NOTAS_EDITOR: ${{ github.event.inputs.notas_editor }}
-          ID_REEL_BASE: ${{ github.event.inputs.id_propuesta }}
+          ID_REEL_BASE: ${{ github.event.inputs.id_reel_base }}
           MERGE_SHA: ${{ github.event.inputs.merge_sha }}
