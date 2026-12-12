@@ -170,9 +170,11 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
     if prohibidos:
         return False, f"Archivos protegidos ({', '.join(prohibidos)}): editar manualmente.", ""
 
-    archivos_obj = [a for a in archivos_raw if os.path.exists(os.path.join(ROOT, a))]
+    archivos_obj = [a for a in archivos_raw if os.path.isfile(os.path.join(ROOT, a))]
     if not archivos_obj:
-        if tipo in ("NUEVO_MODO", "MEJORA_MODO"):
+        if "remotion_tv" in archivos_raw and os.path.isfile(os.path.join(ROOT, "remotion_tv", "src", "Root.tsx")):
+            archivos_obj = ["modos_lab.py", "remotion_tv/src/Root.tsx"]
+        elif tipo in ("NUEVO_MODO", "MEJORA_MODO"):
             archivos_obj = ["modos_lab.py"]
         else:
             return False, f"No hay archivos de código válidos para editar ({', '.join(archivos_raw)}).", ""
