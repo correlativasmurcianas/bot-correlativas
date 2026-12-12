@@ -331,12 +331,9 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
         if not ok:
             _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {resumen[:160]}")
             raise RuntimeError(resumen)
+        _run(["git", "add", "-A"])
         _run(["git", "rm", "-rf", "--cached", "--ignore-unmatch", "remotion_tv/node_modules"], check=False)
-        _run([
-            "git", "add", "-A", "--", ".",
-            ":!remotion_tv/node_modules", ":!**/node_modules",
-            ":!remotion_tv/public/job", ":!remotion_tv/props.json",
-        ])
+        _run(["git", "reset", "-q", "HEAD", "--", "remotion_tv/node_modules", "remotion_tv/public/job", "remotion_tv/props.json"], check=False)
         rc_diff, _ = _run(["git", "diff", "--cached", "--quiet"], check=False)
         if rc_diff != 0:
             _run(["git", "commit", "-m", f"lab({ID_PROPUESTA}): {str(row[4] if len(row) > 4 else 'mejora')[:65]}"])
