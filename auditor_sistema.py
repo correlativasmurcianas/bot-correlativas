@@ -242,7 +242,7 @@ def auditar_proveedores_ia() -> str:
                 timeout=8,
             )
             if rm.status_code == 402:
-    partes.append("Mistral=inactivo(sin_saldo)")
+                partes.append("Mistral=inactivo(sin_saldo)")
         except Exception:
             pass
     return " | ".join(partes)
