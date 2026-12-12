@@ -133,4 +133,3 @@ def ejecutar_modo_lab(modo: str, *args, **kwargs):
     if m == "HEMEROTECA_LUPA_VIVA":
         return construir_hemeroteca_lupa_viva(*args, **kwargs)
     raise RuntimeError(f"Modo Lab no registrado: {modo}")
-```
