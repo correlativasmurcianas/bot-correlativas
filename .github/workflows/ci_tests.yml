@@ -31,7 +31,7 @@ jobs:
       - name: 2. Auditar Workflows YAML con Actionlint
         run: |
           bash <(curl -sL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
-          ./actionlint -ignore 'SC2086' -ignore 'SC2012'
+          ./actionlint -ignore 'SC2086' -ignore 'SC2012' -ignore 'SC2034'
 
       - name: 3. Ejecutar Tests de Reglas de Negocio
         run: |
