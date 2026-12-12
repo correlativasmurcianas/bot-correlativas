@@ -13,7 +13,7 @@ import subprocess
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageDraw, ImageFont
 import edge_tts
 import requests
 from curl_cffi import requests as cffi_requests
@@ -227,9 +227,9 @@ def _sanear_palabros_murcia(texto: str) -> str:
 
 
 def _normalizar_fecha_dmy(fecha_txt: str) -> str:
-    partes = str(fecha_txt or "").strip().split("/")
-    if len(partes) == 3 and all(p.isdigit() for p in partes):
-        return f"{int(partes[0])}/{int(partes[1])}/{int(partes[2])}"
+    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", str(fecha_txt or "").strip())
+    if m:
+        return f"{int(m.group(1))}/{int(m.group(2))}/{int(m.group(3))}"
     return str(fecha_txt or "").strip()
 
 
@@ -237,34 +237,47 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
     if os.environ.get("FORZAR_STORY", "").strip().lower() in ("true", "1", "si"):
         return True, "Forzado manualmente por el editor."
 
-    hoy_str = ahora_es.strftime("%d/%m/%Y")
+    ayer_es = ahora_es - timedelta(days=1)
     hoy_norm = f"{ahora_es.day}/{ahora_es.month}/{ahora_es.year}"
+    ayer_norm = f"{ayer_es.day}/{ayer_es.month}/{ayer_es.year}"
     mapa = _leer_mapa_auditoria()
 
+    # BLOQUEO DURO 1 Y 2 EN PROGRAMADAS_IG:
+    # - Si HOY ya hay Reel/Carrusel/Mixto programado o publicado -> NO Story hoy.
+    # - Si HOY o AYER ya se programó/publicó una Story -> NO Story hoy (mínimo 1 día de descanso entre Stories).
     prog_rows = leer_hoja("Programadas_IG")
-    posts_hoy = []
     for r in prog_rows[1:]:
         if len(r) < 9:
             continue
         est = str(r[8]).strip().upper()
-        fec_r = str(r[2]).strip()
-        if (_normalizar_fecha_dmy(fec_r) == hoy_norm or fec_r == hoy_str) and est in ("PROGRAMADO", "PUBLICADO", "PUBLICADO_DIRECTO", "EN_PROCESO"):
-            if "STORY" in str(r[1]).upper() or "STORY" in str(r[6]).upper():
-                return False, f"Ya existe una Story registrada hoy ({hoy_str})."
-            posts_hoy.append(f"{r[1]} ({r[3]} - {est})")
+        if est not in ("PROGRAMADO", "PUBLICADO", "PUBLICADO_DIRECTO", "EN_PROCESO", "REINTENTO_1", "REINTENTO_2"):
+            continue
+        f_norm = _normalizar_fecha_dmy(r[2])
+        es_story = ("STORY" in str(r[1]).upper() or '"STORY"' in str(r[6]).upper())
+        if es_story and f_norm in (hoy_norm, ayer_norm):
+            return False, f"Bloqueo anti-saturación: ya hubo Story el {r[2]} ({r[1]})."
+        if not es_story and f_norm == hoy_norm:
+            return False, f"Hoy ({hoy_norm}) ya hay publicación principal en el muro ({r[1]})."
+
+    # BLOQUEO DURO 3 EN HISTORIAL_HISTORIAS_IG:
+    hist_rows = leer_hoja("Historial_Historias_IG")
+    for r in hist_rows[1:]:
+        if len(r) >= 2 and str(r[0]).strip() != "STORY_IG":
+            f_h = _normalizar_fecha_dmy(r[1])
+            if f_h in (hoy_norm, ayer_norm):
+                return False, f"Ya se registró una Story reciente el {r[1]}."
 
     fec_dec = mapa.get("Fecha decisión Story", "")
-    if (_normalizar_fecha_dmy(fec_dec) == hoy_norm or fec_dec == hoy_str) and mapa.get("Publicar Story hoy (SI/NO)") in ("SI", "NO"):
+    if _normalizar_fecha_dmy(fec_dec) == hoy_norm and mapa.get("Publicar Story hoy (SI/NO)") in ("SI", "NO"):
         ok = mapa["Publicar Story hoy (SI/NO)"] == "SI"
         return ok, mapa.get("Motivo decisión Story hoy", "Decisión directa de Auditoria_IG de hoy.")
 
-    hist_rows = leer_hoja("Historial_Historias_IG")
     ult_stories = [f"{r[1] if len(r) > 1 else ''}: {r[2] if len(r) > 2 else ''}" for r in hist_rows[1:][-5:]]
     prompt = (
         f"Eres el Director de Estrategia de @lascorrelativasmurcianas. Hoy es {ahora_es.strftime('%A %d/%m/%Y %H:%M')}.\n"
         f"- Resumen Auditoría reciente: {mapa.get('Resumen ejecutivo', 'Sin auditoría reciente')}\n"
         f"- Frecuencia recomendada: {mapa.get('Frecuencia Stories recomendada', '3-4 por semana evitando saturar')}\n"
-        f"- Publicaciones principales hoy en el muro: {json.dumps(posts_hoy, ensure_ascii=False)}\n"
+        f"- Publicaciones principales hoy en el muro: NINGUNA.\n"
         f"- Últimas Stories publicadas: {json.dumps(ult_stories, ensure_ascii=False)}\n"
         "Decide si HOY conviene crear y programar una Story (true/false).\n"
         'SOLO JSON: {"publicar_hoy": true/false, "motivo": "explicación breve"}'
@@ -272,7 +285,7 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
     dec = llamar_ia_json(prompt, preferir_groq=False)
     if dec and "publicar_hoy" in dec:
         return bool(dec["publicar_hoy"]), str(dec.get("motivo") or "Evaluación estratégica al vuelo.")
-    return (len(posts_hoy) == 0), "Respaldo: publicar solo si hoy no hay post principal en el muro."
+    return True, "Día libre sin publicación en el muro ni Story ayer."
 
 
 def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
@@ -296,12 +309,20 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
     raise RuntimeError("No se pudo descargar ninguna marcha libre de derechos.")
 
 
-def _obtener_logo_corporativo_pil() -> Image.Image:
-    # Búsqueda estricta del logo exacto proporcionado
+def _recortar_logo_circular(img_pil: Image.Image, size: int = 92) -> Image.Image:
+    im = img_pil.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.paste(im, (0, 0), mask)
+    return out
+
+
+def _obtener_logo_corporativo_pil() -> Image.Image | None:
     try:
         r = drive_svc.files().list(
-            q="name = 'logo_corporativo_fijo.jpeg' or name = 'logo_corporativo_fijo.png' or name = 'logo.png' and trashed = false",
-            pageSize=3, fields="files(id, name)"
+            q="(name = 'logo_corporativo_fijo.jpeg' or name = 'logo_corporativo_fijo.png' or name = 'logo.png') and trashed = false",
+            pageSize=3, fields="files(id, name)", includeItemsFromAllDrives=True, supportsAllDrives=True
         ).execute()
         files = r.get("files") or []
         if files:
@@ -312,13 +333,30 @@ def _obtener_logo_corporativo_pil() -> Image.Image:
         pass
 
     try:
-        r_img = drive_svc.files().list(
-            q=f"'{FOTOTECA_FOLDER_ID}' in parents and (name contains 'logo' or name contains 'escudo' or name contains 'lcm') and trashed = false",
-            pageSize=2, fields="files(id, name)"
+        r_fold = drive_svc.files().list(
+            q="name = 'IMAGENES STORYS' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+            pageSize=1, fields="files(id)", includeItemsFromAllDrives=True, supportsAllDrives=True
         ).execute()
-        files = r_img.get("files") or []
-        if files:
-            b = descargar_drive_por_id(files[0]["id"])
+        folders = r_fold.get("files") or []
+        target_f = folders[0]["id"] if folders else FOTOTECA_FOLDER_ID
+        r_img = drive_svc.files().list(
+            q=f"'{target_f}' in parents and (name contains 'logo' or name contains 'escudo' or name contains 'lcm') and trashed = false",
+            pageSize=3, fields="files(id, name)", includeItemsFromAllDrives=True, supportsAllDrives=True
+        ).execute()
+        for f_img in (r_img.get("files") or []):
+            b = descargar_drive_por_id(f_img["id"])
+            if b:
+                return Image.open(io.BytesIO(b)).convert("RGBA")
+    except Exception:
+        pass
+
+    try:
+        r = drive_svc.files().list(
+            q="(name contains 'logo_corporativo' or name contains 'extra_logo') and trashed = false",
+            pageSize=3, fields="files(id, name)", includeItemsFromAllDrives=True, supportsAllDrives=True
+        ).execute()
+        for f_img in (r.get("files") or []):
+            b = descargar_drive_por_id(f_img["id"])
             if b:
                 return Image.open(io.BytesIO(b)).convert("RGBA")
     except Exception:
@@ -359,7 +397,7 @@ def descargar_drive_por_id(file_id: str) -> bytes:
 
 def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[dict]:
     out = []
-    palabras_prohibidas_logo = ("logo", "escudo", "marca", "watermark", "lcm", "cover", "portada")
+    palabras_excluidas = ("logo", "escudo", "marca", "watermark", "lcm", "cover", "portada")
     try:
         pt = None
         while True:
@@ -371,21 +409,21 @@ def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[d
             for f in r.get("files", []):
                 fid = str(f.get("id") or "").strip()
                 nom = str(f.get("name") or "").strip()
+                nom_l = nom.lower()
                 mime = str(f.get("mimeType") or "").lower()
-                ext = os.path.splitext(nom.lower())[1]
+                ext = os.path.splitext(nom_l)[1]
 
-                # Filtrar estrictamente para que NUNCA coja el logo como fotografía principal
-                if any(p in nom.lower() for p in palabras_prohibidas_logo):
+                if any(p in nom_l for p in palabras_excluidas):
                     continue
-
                 if "image" in mime or ext in (".jpg", ".jpeg", ".png", ".webp", ".jfif"):
-                    if fid not in ids_usados and nom.lower() not in ids_usados:
+                    if fid.lower() not in ids_usados and nom_l not in ids_usados:
                         out.append({"id": fid, "nombre": nom, "mime": mime})
             pt = r.get("nextPageToken")
-            if not pt or len(out) >= 50:
+            if not pt or len(out) >= 100:
                 break
     except Exception as e:
         print(f"   [Aviso listar fototeca Drive] {e}")
+    out.sort(key=lambda x: x["nombre"].lower())
     return out
 
 
@@ -438,7 +476,7 @@ def construir_story_fotografia_inedita_mp4(
     full_bleed = hi_res.crop((cx, cy, cx + int(W * 1.45), cy + int(H * 1.45)))
 
     arr = np.array(full_bleed, dtype=np.float32)
-    h_arr, w_arr = arr.shape[:2]
+    h_arr = arr.shape[0]
     ys = np.arange(h_arr, dtype=np.float32)[:, None]
     top_dark = np.clip((450.0 - ys) / 450.0, 0.0, 1.0) ** 1.3 * 0.88
     bot_dark = np.clip((ys - (h_arr - 620.0)) / 620.0, 0.0, 1.0) ** 1.2 * 0.90
@@ -460,7 +498,6 @@ def construir_story_fotografia_inedita_mp4(
 
     draw.rectangle([(32, 32), (W - 32, H - 32)], outline=(212, 175, 55, 130), width=2)
 
-    # Texto superior bien elevado para no solapar la imagen
     draw.text((W // 2, 115), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 245), font=f_top, anchor="mm")
     draw.line([(310, 142), (770, 142)], fill=(212, 175, 55, 160), width=2)
 
@@ -473,23 +510,21 @@ def construir_story_fotografia_inedita_mp4(
         draw.text((W // 2 + 1, 256), sub_t, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
         draw.text((W // 2, 255), sub_t, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
 
-    # Caja del logo en la parte inferior con tu escudo real
     logo_img = _obtener_logo_corporativo_pil()
-    box_w, box_h = 520, 115
+    box_w, box_h = 540, 120
     bx1 = (W - box_w) // 2
-    by1 = 1720
-    draw.rounded_rectangle([(bx1, by1), (bx1 + box_w, by1 + box_h)], radius=20, fill=(18, 9, 9, 230), outline=(212, 175, 55, 230), width=2)
+    by1 = 1715
+    draw.rounded_rectangle([(bx1, by1), (bx1 + box_w, by1 + box_h)], radius=22, fill=(18, 9, 9, 230), outline=(212, 175, 55, 230), width=2)
 
     if logo_img is not None:
-        logo_size = 90
-        logo_res = logo_img.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
-        overlay.paste(logo_res, (bx1 + 16, by1 + 12), logo_res)
-        text_start_x = bx1 + 122
+        logo_circ = _recortar_logo_circular(logo_img, 94)
+        overlay.paste(logo_circ, (bx1 + 16, by1 + 13), logo_circ)
+        text_start_x = bx1 + 128
     else:
-        text_start_x = bx1 + 24
+        text_start_x = bx1 + 26
 
-    draw.text((text_start_x, by1 + 44), "@lascorrelativasmurcianas", fill=(212, 175, 55, 255), font=f_pie, anchor="lm")
-    draw.text((text_start_x, by1 + 75), "Fototeca Histórica de Murcia", fill=(244, 239, 230, 230), font=f_pie_sub, anchor="lm")
+    draw.text((text_start_x, by1 + 45), "@lascorrelativasmurcianas", fill=(212, 175, 55, 255), font=f_pie, anchor="lm")
+    draw.text((text_start_x, by1 + 78), "Fototeca Histórica de Murcia", fill=(244, 239, 230, 230), font=f_pie_sub, anchor="lm")
 
     ov_path = os.path.join(tmp_dir, "foto_overlay.png")
     overlay.save(ov_path)
@@ -937,16 +972,15 @@ def determinar_turno_story() -> str:
     hist_rows = leer_hoja("Historial_Historias_IG")
     if len(hist_rows) <= 1:
         return "FOTOTECA"
-    ultimo_est = ""
     for r in reversed(hist_rows[1:]):
-        if len(r) >= 4 and r[3]:
-            ultimo_est = str(r[3]).strip().upper()
-            break
-        elif len(r) >= 1 and str(r[0]).startswith("FOTO_"):
-            ultimo_est = "FOTOTECA_HISTORICA"
-            break
-    if "FOTOTECA" in ultimo_est:
-        return "NORMAL"
+        c0 = str(r[0] if len(r) > 0 else "").strip()
+        c3 = str(r[3] if len(r) > 3 else "").strip().upper()
+        # Ignorar filas de métricas automáticas añadidas por auditor_ig.py
+        if c0 == "STORY_IG" or "CAPTURA" in c3:
+            continue
+        if c0.startswith("FOTO_") or "FOTOTECA" in c3:
+            return "NORMAL"
+        return "FOTOTECA"
     return "FOTOTECA"
 
 
@@ -971,10 +1005,15 @@ def main():
     fotos_ya_usadas = set()
     for r in hist_rows[1:]:
         if len(r) >= 1 and r[0]:
-            fotos_ya_usadas.add(str(r[0]).replace("FOTO_", "").strip().lower())
-            fotos_ya_usadas.add(str(r[0]).strip().lower())
+            c0 = str(r[0]).strip()
+            fotos_ya_usadas.add(c0.lower())
+            if c0.upper().startswith("FOTO_"):
+                fotos_ya_usadas.add(c0[5:].strip().lower())
         if len(r) >= 3 and r[2]:
-            fotos_ya_usadas.add(str(r[2]).strip().lower())
+            tit = str(r[2]).strip()
+            fotos_ya_usadas.add(tit.lower())
+            if ":" in tit:
+                fotos_ya_usadas.add(tit.split(":", 1)[-1].strip().lower())
 
     ahora_es = datetime.now(TZ_ES)
     decision_aud = elegir_post_y_hora_con_agentes()
