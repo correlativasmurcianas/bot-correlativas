@@ -416,7 +416,8 @@ def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[d
                 if any(p in nom_l for p in palabras_excluidas):
                     continue
                 if "image" in mime or ext in (".jpg", ".jpeg", ".png", ".webp", ".jfif"):
-                    if fid.lower() not in ids_usados and nom_l not in ids_usados:
+                    nom_base = os.path.splitext(nom_l)[0]
+                    if fid.lower() not in ids_usados and nom_l not in ids_usados and nom_base not in ids_usados:
                         out.append({"id": fid, "nombre": nom, "mime": mime})
             pt = r.get("nextPageToken")
             if not pt or len(out) >= 100:
