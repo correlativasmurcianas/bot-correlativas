@@ -166,10 +166,15 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
     que_hara = str(prop_row[7] if len(prop_row) > 7 else "")
     archivos_raw = [x.strip() for x in str(prop_row[10] if len(prop_row) > 10 else "modos_lab.py").split(",") if x.strip()]
 
-    archivos_obj = [a for a in archivos_raw if a not in ARCHIVOS_PROHIBIDOS_AUTO and os.path.exists(os.path.join(ROOT, a))]
+    prohibidos = [a for a in archivos_raw if a in ARCHIVOS_PROHIBIDOS_AUTO]
+    if prohibidos:
+        raise RuntimeError(f"Archivos protegidos ({', '.join(prohibidos)}): hay que editarlos manualmente, no con Lab.")
+    archivos_obj = [a for a in archivos_raw if os.path.exists(os.path.join(ROOT, a))]
     if not archivos_obj:
-        archivos_obj = ["modos_lab.py"]
-
+        if tipo in ("NUEVO_MODO", "MEJORA_MODO"):
+            archivos_obj = ["modos_lab.py"]
+        else:
+            raise RuntimeError(f"No hay archivos de código válidos para editar ({', '.join(archivos_raw)}).")
     contexto_archivos = {}
     for a in archivos_obj[:2]:
         with open(os.path.join(ROOT, a), "r", encoding="utf-8") as fh:
