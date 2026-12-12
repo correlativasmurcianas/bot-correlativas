@@ -112,31 +112,65 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
     for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False):
         for k in gem_keys:
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=60_000))
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=75_000))
                 resp = client.models.generate_content(
                     model=mod, contents=prompt,
-                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.05),
+                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
                 )
                 d = _extraer_json(resp.text)
                 if d and isinstance(d.get("archivos"), dict):
                     return d
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [Aviso Gemini {mod} en Lab] {str(e)[:120]}")
+
     groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
     if groq_k:
-        try:
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
-                json={"model": "openai/gpt-oss-120b", "temperature": 0.05, "max_tokens": 7000, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
-                timeout=45,
-            )
-            if r.status_code == 200:
-                d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
-                if d and isinstance(d.get("archivos"), dict):
-                    return d
-        except Exception:
-            pass
+        modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or ["llama-3.3-70b-versatile", "qwen-2.5-coder-32b"]
+        for mod_g in modelos_groq:
+            try:
+                r = cffi_requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
+                    json={
+                        "model": mod_g,
+                        "temperature": 0.1,
+                        "max_tokens": 7500,
+                        "response_format": {"type": "json_object"},
+                        "messages": [{"role": "user", "content": prompt}],
+                    },
+                    timeout=60,
+                )
+                if r.status_code == 200:
+                    d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
+                    if d and isinstance(d.get("archivos"), dict):
+                        return d
+                else:
+                    print(f"   [Aviso Groq {mod_g} HTTP {r.status_code}] {r.text[:120]}")
+            except Exception as e:
+                print(f"   [Error Groq {mod_g}] {str(e)[:120]}")
+
+    or_k = os.environ.get("OPENROUTER_API_KEY", "").split(",")[0].strip()
+    if or_k:
+        for mod_o in ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False):
+            try:
+                r = cffi_requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {or_k}", "Content-Type": "application/json"},
+                    json={
+                        "model": mod_o,
+                        "temperature": 0.1,
+                        "max_tokens": 7500,
+                        "messages": [{"role": "user", "content": prompt}],
+                    },
+                    timeout=60,
+                )
+                if r.status_code == 200:
+                    d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
+                    if d and isinstance(d.get("archivos"), dict):
+                        return d
+            except Exception:
+                pass
+
     return None
 
 
