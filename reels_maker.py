@@ -1546,7 +1546,7 @@ def procesar_trabajo(fila: int, row: list):
                 datos_verificados=datos_verif, escenas_custom=escenas_custom,
                 rm_ctx=_ctx_cine_completo()
             )
-            elif modos_lab.soporta_modo(modo):
+        elif modos_lab.soporta_modo(modo):
             modos_lab.ejecutar_modo_lab(
                 modo, tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img,
                 cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto,
@@ -1557,7 +1557,6 @@ def procesar_trabajo(fila: int, row: list):
             )
         else:
             construir_reel_carrusel(tmp_dir, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
-
         try:
             cov_jpg = os.path.join(tmp_dir, "portada_reel_cover.jpg")
             gancho_cov = _extraer_gancho_portada(caption, laminas_texto, cofradia_eff)
