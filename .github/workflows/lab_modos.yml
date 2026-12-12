@@ -24,7 +24,7 @@ on:
         default: ""
 
 concurrency:
-  group: lab-modos-reels
+  group: lab-modos-${{ github.event.inputs.id_propuesta }}
   cancel-in-progress: false
 
 permissions:
