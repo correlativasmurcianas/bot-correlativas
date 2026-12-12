@@ -1,0 +1,6 @@
+node_modules/
+remotion_tv/node_modules/
+remotion_tv/public/job/
+remotion_tv/props.json
+__pycache__/
+*.mp4
