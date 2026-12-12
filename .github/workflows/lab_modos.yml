@@ -1,0 +1,65 @@
+name: Laboratorio Modos Reels
+
+on:
+  workflow_dispatch:
+    inputs:
+      accion:
+        description: "crear_pr_mejora | probar_video_lab | aprobar_merge | revertir_commit | descartar_pr"
+        required: true
+        default: "crear_pr_mejora"
+      id_propuesta:
+        description: "ID_Propuesta en Propuestas_Mejora"
+        required: true
+      notas_editor:
+        description: "Indicaciones del editor (opcional)"
+        required: false
+        default: ""
+      id_reel_base:
+        description: "ID_Reel de prueba (opcional)"
+        required: false
+        default: ""
+      merge_sha:
+        description: "SHA a revertir (si accion=revertir_commit)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  lab_modos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Instalar dependencias Python y Remotion
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-liberation fonts-dejavu-core
+          pip install -r requirements.txt pyyaml
+          if [ -f remotion_tv/package.json ]; then cd remotion_tv && npm install && cd ..; fi
+      - name: Ejecutar Laboratorio Seguro
+        env:
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACCION_LAB: ${{ github.event.inputs.accion }}
+          ID_PROPUESTA: ${{ github.event.inputs.id_propuesta }}
+          NOTAS_EDITOR: ${{ github.event.inputs.notas_editor }}
+          ID_REEL_BASE: ${{ github.event.inputs.id_reel_base }}
+          MERGE_SHA: ${{ github.event.inputs.merge_sha }}
+        run: python lab_modos.py
