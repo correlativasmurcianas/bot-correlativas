@@ -33,10 +33,7 @@ DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
 
-FOTOTECA_FOLDER_ID = (
-    os.environ.get("FOTOTECA_FOLDER_ID", "").strip()
-    or "1iBxk5BPYGZdSQ9ne_HTAxX7lKKS4y-1E"
-)
+FOTOTECA_FOLDER_ID = os.environ.get("FOTOTECA_FOLDER_ID", "").strip() or "1iBxk5BPYGZdSQ9ne_HTAxX7lKKS4y-1E"
 MODO_STORY = os.environ.get("MODO_STORY", "auto").strip().lower()
 
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
@@ -55,7 +52,6 @@ except Exception:
     MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
-
 FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
 FONT_SERIF_ITALIC = "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"
 FONT_FALLBACK = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
@@ -110,7 +106,7 @@ def contexto_temporal_y_liturgico(caption: str, post_fecha_es: str, ahora_es: da
     lineas = [
         f"FECHA REAL DE HOY EN ESPAÑA: {hoy_str}. La Semana Santa de {ahora_es.year} {estado_actual}.",
         f"La publicación del muro que estás promocionando se publicó el {post_fecha_es or 'pasado'}." if post_fecha_es else "",
-        "PROHIBIDO hablar en presente o futuro como si la procesión estuviera por venir. Presenta SIEMPRE la historia como un hallazgo documental de archivo."
+        "PROHIBIDO hablar en presente o futuro como si la procesión estuviera por venir. Presenta SIEMPRE la historia como un hallazgo documental de archivo.",
     ]
     m = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](18\d{2}|19\d{2}|20\d{2})", caption or "")
     if m:
@@ -143,7 +139,7 @@ def asegurar_pestana(nombre: str, cabecera: list[str]):
             spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre}}}]}
         ).execute()
         sheets_svc.spreadsheets().values().update(
-            spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="USER_ENTERED", body={"values": [cabecera]}
+            spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="RAW", body={"values": [cabecera]}
         ).execute()
 
 
@@ -242,10 +238,9 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
     ayer_norm = f"{ayer_es.day}/{ayer_es.month}/{ayer_es.year}"
     mapa = _leer_mapa_auditoria()
 
-    # BLOQUEO DURO 1 Y 2 EN PROGRAMADAS_IG:
-    # - Si HOY ya hay Reel/Carrusel/Mixto programado o publicado -> NO Story hoy.
-    # - Si HOY o AYER ya se programó/publicó una Story -> NO Story hoy (mínimo 1 día de descanso entre Stories).
+    # Solo bloquea si HOY o AYER ya hubo otra Story; NO bloquea por haber Reel/Carrusel hoy
     prog_rows = leer_hoja("Programadas_IG")
+    posts_hoy = []
     for r in prog_rows[1:]:
         if len(r) < 9:
             continue
@@ -257,9 +252,8 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
         if es_story and f_norm in (hoy_norm, ayer_norm):
             return False, f"Bloqueo anti-saturación: ya hubo Story el {r[2]} ({r[1]})."
         if not es_story and f_norm == hoy_norm:
-            return False, f"Hoy ({hoy_norm}) ya hay publicación principal en el muro ({r[1]})."
+            posts_hoy.append(f"{r[1]} ({r[3]} - {est})")
 
-    # BLOQUEO DURO 3 EN HISTORIAL_HISTORIAS_IG:
     hist_rows = leer_hoja("Historial_Historias_IG")
     for r in hist_rows[1:]:
         if len(r) >= 2 and str(r[0]).strip() != "STORY_IG":
@@ -277,7 +271,7 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
         f"Eres el Director de Estrategia de @lascorrelativasmurcianas. Hoy es {ahora_es.strftime('%A %d/%m/%Y %H:%M')}.\n"
         f"- Resumen Auditoría reciente: {mapa.get('Resumen ejecutivo', 'Sin auditoría reciente')}\n"
         f"- Frecuencia recomendada: {mapa.get('Frecuencia Stories recomendada', '3-4 por semana evitando saturar')}\n"
-        f"- Publicaciones principales hoy en el muro: NINGUNA.\n"
+        f"- Publicaciones principales hoy en el muro: {json.dumps(posts_hoy, ensure_ascii=False)}\n"
         f"- Últimas Stories publicadas: {json.dumps(ult_stories, ensure_ascii=False)}\n"
         "Decide si HOY conviene crear y programar una Story (true/false).\n"
         'SOLO JSON: {"publicar_hoy": true/false, "motivo": "explicación breve"}'
@@ -285,7 +279,7 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
     dec = llamar_ia_json(prompt, preferir_groq=False)
     if dec and "publicar_hoy" in dec:
         return bool(dec["publicar_hoy"]), str(dec.get("motivo") or "Evaluación estratégica al vuelo.")
-    return True, "Día libre sin publicación en el muro ni Story ayer."
+    return True, "Autorizada: sin Story ayer ni hoy."
 
 
 def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
@@ -416,8 +410,7 @@ def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[d
                 if any(p in nom_l for p in palabras_excluidas):
                     continue
                 if "image" in mime or ext in (".jpg", ".jpeg", ".png", ".webp", ".jfif"):
-                    nom_base = os.path.splitext(nom_l)[0]
-                    if fid.lower() not in ids_usados and nom_l not in ids_usados and nom_base not in ids_usados:
+                    if fid.lower() not in ids_usados and nom_l not in ids_usados:
                         out.append({"id": fid, "nombre": nom, "mime": mime})
             pt = r.get("nextPageToken")
             if not pt or len(out) >= 100:
@@ -498,7 +491,6 @@ def construir_story_fotografia_inedita_mp4(
     f_pie_sub = cargar_fuente(FONT_SERIF_ITALIC, 18)
 
     draw.rectangle([(32, 32), (W - 32, H - 32)], outline=(212, 175, 55, 130), width=2)
-
     draw.text((W // 2, 115), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 245), font=f_top, anchor="mm")
     draw.line([(310, 142), (770, 142)], fill=(212, 175, 55, 160), width=2)
 
@@ -536,12 +528,7 @@ def construir_story_fotografia_inedita_mp4(
     fade_out_st = max(0.5, duracion - 2.5)
     af = f"[2:a]aresample=48000,atrim=0:{duracion:.2f},afade=t=in:st=0:d=1.2,afade=t=out:st={fade_out_st:.2f}:d=2.5,volume=0.32[aout]"
 
-    inputs = [
-        "-loop", "1", "-i", bg_path,
-        "-i", ov_path,
-        "-ss", str(marcha_start), "-i", audio_marcha,
-    ]
-
+    inputs = ["-loop", "1", "-i", bg_path, "-i", ov_path, "-ss", str(marcha_start), "-i", audio_marcha]
     cmd = [
         "ffmpeg", "-y", *inputs,
         "-filter_complex", f"{vf};{af}",
@@ -976,7 +963,6 @@ def determinar_turno_story() -> str:
     for r in reversed(hist_rows[1:]):
         c0 = str(r[0] if len(r) > 0 else "").strip()
         c3 = str(r[3] if len(r) > 3 else "").strip().upper()
-        # Ignorar filas de métricas automáticas añadidas por auditor_ig.py
         if c0 == "STORY_IG" or "CAPTURA" in c3:
             continue
         if c0.startswith("FOTO_") or "FOTOTECA" in c3:
@@ -1014,9 +1000,7 @@ def main():
             tit = str(r[2]).strip()
             fotos_ya_usadas.add(tit.lower())
             if ":" in tit:
-                nom_tit = tit.split(":", 1)[-1].strip().lower()
-                fotos_ya_usadas.add(nom_tit)
-                fotos_ya_usadas.add(os.path.splitext(nom_tit)[0])
+                fotos_ya_usadas.add(tit.split(":", 1)[-1].strip().lower())
 
     ahora_es = datetime.now(TZ_ES)
     decision_aud = elegir_post_y_hora_con_agentes()
@@ -1029,9 +1013,6 @@ def main():
         dt_prog = ahora_es + timedelta(minutes=20)
     iso_utc = dt_prog.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
-    # ========================================================
-    # MODO 1: FOTOGRAFÍA HISTÓRICA INÉDITA (OPCIÓN B)
-    # ========================================================
     if modo_turno == "FOTOTECA":
         print(f"-> Buscando fotografías inéditas en Drive (Carpeta {FOTOTECA_FOLDER_ID})...")
         candidatas = listar_fotos_disponibles_fototeca(FOTOTECA_FOLDER_ID, fotos_ya_usadas)
@@ -1055,8 +1036,7 @@ def main():
                 out_mp4 = os.path.join(tmp_dir, nombre_mp4)
 
                 construir_story_fotografia_inedita_mp4(
-                    tmp_dir, img_pil, audio_marcha, start_sec, out_mp4,
-                    subtitulo_contexto=subtitulo
+                    tmp_dir, img_pil, audio_marcha, start_sec, out_mp4, subtitulo_contexto=subtitulo
                 )
 
                 with open(out_mp4, "rb") as f_vid:
@@ -1072,7 +1052,7 @@ def main():
             sheets_svc.spreadsheets().values().append(
                 spreadsheetId=SHEET_ID,
                 range="'Programadas_IG'!A:N",
-                valueInputOption="USER_ENTERED",
+                valueInputOption="RAW",
                 body={"values": [[
                     id_prog, titulo_cola, dt_prog.strftime("%d/%m/%Y"), dt_prog.strftime("%H:%M:%S"), iso_utc,
                     DRIVE_FOLDER_ID or "", json.dumps({"tipo": "STORY", "videoFileId": file_id}),
@@ -1082,7 +1062,7 @@ def main():
 
             sheets_svc.spreadsheets().values().append(
                 spreadsheetId=SHEET_ID, range="'Historial_Historias_IG'!A:D",
-                valueInputOption="USER_ENTERED",
+                valueInputOption="RAW",
                 body={"values": [[
                     f"FOTO_{foto_sel['id']}",
                     dt_prog.strftime("%d/%m/%Y %H:%M"),
@@ -1093,9 +1073,6 @@ def main():
             print(f"-> [PROGRAMADO FOTOTECA] Story agendada para {dt_prog.strftime('%d/%m/%Y %H:%M')} (ES) con la foto {foto_sel['nombre']}.")
             return
 
-    # ========================================================
-    # MODO 2: STORY NORMAL DE RESCATE CON LOCUCIÓN Y SUBTÍTULOS
-    # ========================================================
     post_id = decision_aud["post_id"]
     with tempfile.TemporaryDirectory() as tmp_dir:
         imagenes, caption_post, post_fecha_es = descargar_post_y_caption(post_id)
@@ -1126,7 +1103,7 @@ def main():
     sheets_svc.spreadsheets().values().append(
         spreadsheetId=SHEET_ID,
         range="'Programadas_IG'!A:N",
-        valueInputOption="USER_ENTERED",
+        valueInputOption="RAW",
         body={"values": [[
             id_prog, titulo_cola, dt_prog.strftime("%d/%m/%Y"), dt_prog.strftime("%H:%M:%S"), iso_utc,
             DRIVE_FOLDER_ID or "", json.dumps({"tipo": "STORY", "videoFileId": file_id}),
@@ -1136,7 +1113,7 @@ def main():
 
     sheets_svc.spreadsheets().values().append(
         spreadsheetId=SHEET_ID, range="'Historial_Historias_IG'!A:D",
-        valueInputOption="USER_ENTERED",
+        valueInputOption="RAW",
         body={"values": [[post_id, dt_prog.strftime("%d/%m/%Y %H:%M"), guion["titular_historia"], decision_aud.get("estrategia", "")]]},
     ).execute()
     print(f"-> [PROGRAMADO RESCATE] Story {guion['profundidad']} agendada para {dt_prog.strftime('%d/%m/%Y %H:%M')} (ES).")
