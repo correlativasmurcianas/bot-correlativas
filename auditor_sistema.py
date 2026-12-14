@@ -283,10 +283,13 @@ def _llamar_ia_json_texto(prompt: str) -> dict | None:
     for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False):
         for k in gem_keys:
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=24_000))
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=28_000))
+                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.0}
+                if "3.8" in mod or "4-" in mod:
+                    cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 resp = client.models.generate_content(
                     model=mod, contents=prompt,
-                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0),
+                    config=types.GenerateContentConfig(**cfg_kw),
                 )
                 d = _extraer_json_txt(resp.text)
                 if d:
@@ -337,22 +340,45 @@ def generar_diagnostico_ia(wf_fallos: list, alertas_colas: list, salud_ias: str)
             "propuestas": [],
         }
 
+    wf_dir = os.path.join(ROOT, ".github", "workflows")
+    archivos_reales = sorted(
+        [f for f in os.listdir(ROOT) if f.endswith((".py", ".md", ".txt"))]
+        + ([f".github/workflows/{f}" for f in os.listdir(wf_dir) if f.endswith((".yml", ".yaml"))] if os.path.isdir(wf_dir) else [])
+    )
+
+    wf_contexto = []
+    for f in wf_fallos:
+        f_copia = dict(f)
+        rel_path = str(f.get("path") or "").lstrip("/")
+        abs_path = os.path.join(ROOT, rel_path) if rel_path else ""
+        if abs_path and os.path.isfile(abs_path):
+            with open(abs_path, "r", encoding="utf-8") as fh:
+                f_copia["yml_cabecera_real"] = "\n".join(fh.read().splitlines()[:45])
+        wf_contexto.append(f_copia)
+
     reglas_txt = ""
     reglas_path = os.path.join(ROOT, "REGLAS_SISTEMA.md")
     if os.path.exists(reglas_path):
         with open(reglas_path, "r", encoding="utf-8") as fh:
             reglas_txt = fh.read()[:3000]
 
-    prompt = f"""Eres el Arquitecto Jefe de Sistemas auditando nuestro ecosistema de bots (GitHub + Google Sheets + Apps Script).
-REGLAS INQUEBRANTABLES QUE JAMÁS SE PUEDEN EMPEORAR NI ROMPER:
+    prompt = f"""Eres el Arquitecto Jefe de Sistemas auditando nuestro ecosistema.
+ARCHIVOS REALES DEL REPOSITORIO (PROHIBIDO citar o inventar nombres de archivo que no estén aquí o sean Code.gs/Index.html):
+{json.dumps(archivos_reales, ensure_ascii=False)}
+
+REGLAS DEL REPOSITORIO (cada regla aplica EXCLUSIVAMENTE al archivo nombrado en ella; NUNCA pidas añadir defaults de historias.yml ni pines de torch de salzillo.yml a otros workflows):
 {reglas_txt}
 
 HALLAZGOS REALES DE HOY:
-- Workflows fallidos en GitHub (últimas 36h): {json.dumps(wf_fallos, ensure_ascii=False)[:4500]}
-- Alertas en Google Sheets / Colas: {json.dumps(alertas_colas, ensure_ascii=False)}
+- Workflows fallidos o cancelados (36h): {json.dumps(wf_contexto, ensure_ascii=False)[:5500]}
+- Alertas reales en Google Sheets / Colas: {json.dumps(alertas_colas, ensure_ascii=False)}
 - Salud motores IA: {salud_ias}
 
-TAREA: Explica con rigor y cero invención qué falla, su causa raíz, riesgo real y cómo solucionarlo sin romper nada.
+REGLAS DE RIGOR ANTI-ALUCINACIÓN:
+1. En GitHub Actions, un workflow en estado 'cancelled' suele deberse a `concurrency: cancel-in-progress: true` (dos ejecuciones solapadas) o a alcanzar `timeout-minutes`. Revisa `yml_cabecera_real` antes de opinar.
+2. Si un workflow lleva un archivo que NO está fallando (ej. salzillo.yml o story_curator.py), NO inventes fallos en él.
+3. Si una alerta es de datos en Sheets (ej. fila EN_PROCESO en Programadas_IG), di claramente si se arregla revisando/desatascando la fila en Sheets y no inventando cambios de código innecesarios.
+
 DEVUELVE SOLO JSON:
 {{
   "estado": "ALERTA" | "CRITICO",
@@ -364,22 +390,29 @@ DEVUELVE SOLO JSON:
       "tipo": "CORRECCION_BUG",
       "titulo": "Título breve claro (máx 75 car.)",
       "que_falla": "Qué fallo o cuello de botella se detectó",
-      "causa_raiz": "Causa raíz técnica real",
+      "causa_raiz": "Causa raíz técnica real verificada en el log/yml",
       "que_hara": "Qué cambio concreto hará la solución",
       "riesgo": "BAJO" | "MEDIO" | "ALTO",
-      "garantias": "Qué módulos NO toca y qué tests pasa (REGLAS_SISTEMA.md)",
-      "archivos": ["archivo.py"]
+      "garantias": "Qué módulos NO toca y qué tests pasa",
+      "archivos": [".github/workflows/ejemplo.yml"]
     }}
   ]
 }}"""
 
     res = _llamar_ia_json_texto(prompt)
     if res and res.get("resumen_1_linea"):
+        permitidos = set(archivos_reales) | {"Code.gs", "Index.html"}
+        props_limpias = []
+        for p in (res.get("propuestas_estructuradas") if isinstance(res.get("propuestas_estructuradas"), list) else []):
+            archs = p.get("archivos") or []
+            if isinstance(archs, list):
+                p["archivos"] = [a for a in archs if a in permitidos or os.path.basename(str(a)) in permitidos]
+            props_limpias.append(p)
         return {
             "estado": str(res.get("estado") or "ALERTA").upper(),
             "resumen": str(res.get("resumen_1_linea") or "")[:320],
             "detalle_issue": f"## {res.get('titulo_corto', 'Incidencia detectada')}\n\n{res.get('explicacion_detallada_markdown', '')}",
-            "propuestas": res.get("propuestas_estructuradas") if isinstance(res.get("propuestas_estructuradas"), list) else [],
+            "propuestas": props_limpias,
         }
 
     partes = [f"Workflow {f['nombre']} ({f['conclusion']}): {f['extracto'][:220]}" for f in wf_fallos] + alertas_colas
@@ -387,13 +420,13 @@ DEVUELVE SOLO JSON:
     for f in wf_fallos:
         props_def.append({
             "tipo": "CORRECCION_BUG",
-            "titulo": f"Reparar fallo en {f['nombre']}"[:75],
+            "titulo": f"Revisar {f['nombre']} ({f['conclusion']})"[:75],
             "que_falla": f"{f['nombre']} terminó en {f['conclusion']}: {f['extracto'][:160]}",
             "causa_raiz": f['extracto'][:220],
-            "que_hara": "Analizar log en rama lab/*, corregir error y validar con tests_sistema.py antes de fusionar.",
+            "que_hara": "Revisar concurrencia, timeout o log exacto antes de tocar código.",
             "riesgo": "BAJO",
             "garantias": "Se prueba en rama aparte y pasa tests_sistema.py; main intacto hasta tu aprobación.",
-            "archivos": [os.path.basename(f.get("path", "") or "workflow")],
+            "archivos": [str(f.get("path") or "").lstrip("/") or "workflow"],
         })
     return {
         "estado": "CRITICO" if wf_fallos else "ALERTA",
@@ -473,7 +506,7 @@ def main():
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.0 (PROPUESTAS + BACKUP)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.1 (PROPUESTAS + BACKUP)")
     print("==========================================================")
 
     asegurar_hojas_auditor()
