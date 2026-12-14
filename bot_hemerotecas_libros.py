@@ -314,20 +314,25 @@ def es_falso_positivo_obvio(pista: str) -> bool:
 
 def construir_tareas_cofradia_objetivo(cola_base, objetivo: str):
     clave = _clave_cofradia(objetivo)
-    consultas (consultas.insert(0, f"{ASUNTO_OBJETIVO} {objetivo}".strip()))
+    consultas = list(TERMINOS_POR_COFRADIA.get(clave, [objetivo]))
+    if ASUNTO_OBJETIVO:
+        q_asunto = f"{ASUNTO_OBJETIVO} {objetivo}".strip()
+        if q_asunto not in consultas:
+            consultas.insert(0, q_asunto)
     if objetivo.strip() and objetivo.strip() not in consultas:
         consultas.append(objetivo.strip())
     coinciden, vistas = [], set()
     for item in cola_base:
         t_low = _limpiar_str(item["termino"])
         if clave in t_low or (clave == "fe" and re.search(r"\bfe\b", t_low)):
-            coinciden.append(item); vistas.add(t_low)
+            coinciden.append(item)
+            vistas.add(t_low)
     for q in consultas:
         q_low = _limpiar_str(q)
         if q_low not in vistas:
-            coinciden.append({"fila": None, "termino": q, "pagina": 1, "fecha": ""}); vistas.add(q_low)
+            coinciden.append({"fila": None, "termino": q, "pagina": 1, "fecha": ""})
+            vistas.add(q_low)
     return coinciden
-
 
 def asegurar_pestana_sheet(nombre_pestana: str, cabeceras: list):
     try:
