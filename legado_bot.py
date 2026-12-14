@@ -3,7 +3,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -16,6 +15,7 @@ from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image
 
 import ia_comite
+import publicador_legado
 import reels_maker as rm
 import renderizador_laminas as rl
 
@@ -243,8 +243,11 @@ def evaluar_switch_legado(ahora_es: datetime) -> tuple[bool, str, datetime | Non
     if ult_estado in ("PAUSADO", "DESACTIVADO") and not FORZAR_LEGADO:
         return False, "Pausado manualmente en Control_Legado", ultima_dt, ultima_cof_idx
 
+    if ult_estado == "LEGADO_ACTIVO":
+        publicador_legado.publicar_vencidas_si_fallo_apps_script(sheets_svc, SHEET_ID, ahora_es, TZ_ES)
+
     if cola_pend > 0 and not FORZAR_LEGADO:
-        if ult_estado != "STANDBY":
+        if ult_estado != "STANDBY" and ult_estado != "LEGADO_ACTIVO":
             registrar_estado_control(ahora_es, "STANDBY", dias_inact, cola_pend, ultimo_str, "Cola con publicaciones humanas/pendientes.")
         return False, f"Cola activa ({cola_pend} pendientes)", ultima_dt, ultima_cof_idx
 
@@ -267,7 +270,6 @@ def evaluar_switch_legado(ahora_es: datetime) -> tuple[bool, str, datetime | Non
 
 
 def decidir_plan_segun_auditoria_ig(mapa_aud: dict, ahora_es: datetime, ultima_dt: datetime | None) -> tuple[bool, datetime, str, str]:
-    """Lee Auditoria_IG para decidir día, hora, frecuencia y formato (CARRUSEL o REEL)."""
     map_dias = {"lunes": 0, "martes": 1, "miercoles": 2, "miércoles": 2, "jueves": 3, "viernes": 4, "sabado": 5, "sábado": 5, "domingo": 6}
     dias_str = mapa_aud.get("Mejores días reales (ES)", "Viernes, Domingo, Jueves")
     dias_prio = [map_dias[d.strip().lower()] for d in dias_str.split(",") if d.strip().lower() in map_dias]
@@ -525,8 +527,7 @@ DEVUELVE SOLO JSON VÁLIDO:
     cap = rm.validar_lexico_nazareno_murciano(str(res.get("caption") or "").strip())
     if "ARCHIVO" not in cap.upper():
         cap = f"{cap}\n\n{LLAMADA_ARCHIVO_TXT}"
-    tags = " ".join(t for t in str(res.get("hashtags") or "#SemanaSantaMurcia #Murcia").split() if t.startswith("#")[:1] == "#")
-    tags_list = [t for t in tags.split() if t.startswith("#")][:5]
+    tags_list = [t for t in str(res.get("hashtags") or "#SemanaSantaMurcia #Murcia").split() if t.startswith("#")][:5]
     cap_final = f"{cap}\n\n{' '.join(tags_list)}".strip()
     alt_txt = rm.validar_lexico_nazareno_murciano(str(res.get("alt_text") or "").strip())[:140]
     return laminas_ok, cap_final, alt_txt, fuente_txt
@@ -571,7 +572,7 @@ def main():
     debe_pub, fecha_slot, tipo_pub, modo_obj = decidir_plan_segun_auditoria_ig(mapa_aud, ahora_es, ultima_dt)
     print(f"-> Plan Auditoria_IG: publicar={debe_pub} | tipo={tipo_pub}/{modo_obj} | slot={fecha_slot.strftime('%d/%m/%Y %H:%M')}")
     if not debe_pub:
-        registrar_estado_control(ahora_es, "LEGADO_ACTIVO", 14.0, 0, ultima_dt.strftime("%d/%m/%Y %H:%M") if ultima_dt else "-", motivo := f"En espera de cadencia/día óptimo: {modo_obj}")
+        registrar_estado_control(ahora_es, "LEGADO_ACTIVO", 14.0, 0, ultima_dt.strftime("%d/%m/%Y %H:%M") if ultima_dt else "-", f"En espera de cadencia/día óptimo: {modo_obj}")
         return
 
     ficha = seleccionar_siguiente_ficha(ultima_cof_idx)
