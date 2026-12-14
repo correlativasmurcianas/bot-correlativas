@@ -1,0 +1,63 @@
+name: Modo Legado (Dead Man's Switch)
+
+on:
+  schedule:
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+    inputs:
+      forzar_legado:
+        description: "Forzar ejecución saltando inactividad/gracia (true/false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: legado-correlativas
+  cancel-in-progress: false
+
+jobs:
+  legado:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Instalar dependencias sistema y Python
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core
+          pip install --upgrade pip
+          pip install pillow opencv-python-headless numpy requests curl_cffi google-genai google-api-python-client google-auth pymupdf pypdfium2 edge-tts onnxruntime mediapipe faster-whisper
+
+      - name: Instalar Remotion si existe
+        if: hashFiles('remotion_tv/package.json') != ''
+        run: |
+          cd remotion_tv && npm ci || npm install
+
+      - name: Ejecutar Modo Legado
+        env:
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORZAR_LEGADO: ${{ github.event.inputs.forzar_legado || 'false' }}
+        run: python legado_bot.py
