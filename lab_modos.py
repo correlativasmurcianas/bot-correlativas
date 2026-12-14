@@ -24,6 +24,8 @@ SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID e
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
+CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "").strip()
+CF_ACCOUNT_ID = os.environ.get("CF_ACCOUNT_ID", "").strip() or "efd1615872b59df3c81add2512c09392"
 
 ACCION_LAB = os.environ.get("ACCION_LAB", "crear_pr_mejora").strip()
 ID_PROPUESTA = os.environ.get("ID_PROPUESTA", "").strip()
@@ -44,6 +46,7 @@ ARCHIVOS_PROHIBIDOS_AUTO = {
 
 _GEMINI_LAB_AGOTADOS = set()
 _GEMINI_LAB_COOLDOWN = {}
+_GROQ_LAB_COOLDOWN = {}
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -117,7 +120,8 @@ def _actualizar_propuesta(fila: int, estado: str, pr_num: str = None, pr_url: st
 
 
 def _extraer_json(txt: str) -> dict | None:
-    txt = (txt or "").strip()
+    txt = re.sub(r"<think>[\s\S]*?</think>", "", str(txt or "")).strip()
+    txt = re.sub(r"^```json\s*|^```\s*|```\s*$", "", txt, flags=re.I | re.M).strip()
     try:
         d = json.loads(txt)
     except Exception:
@@ -134,7 +138,7 @@ def _extraer_json(txt: str) -> dict | None:
 def _llamar_coder_ia(prompt: str) -> dict | None:
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     ahora = time.time()
-    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:2]:
+    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:3]:
         if ahora < _GEMINI_LAB_COOLDOWN.get(mod, 0):
             continue
         for k in gem_keys:
@@ -151,6 +155,7 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                 )
                 d = _extraer_json(resp.text)
                 if d and isinstance(d.get("archivos"), dict):
+                    print(f"   ✓ Código generado con Gemini ({mod})")
                     return d
             except Exception as e:
                 err = str(e)
@@ -161,55 +166,93 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                     _GEMINI_LAB_COOLDOWN[mod] = time.time() + 180
                     break
 
-    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
-    if groq_k:
+    groq_keys = [k.strip() for k in os.environ.get("GROQ_API_KEY", "").split(",") if k.strip()]
+    if groq_keys:
         modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
-        for mod_g in modelos_groq[:2]:
-            try:
-                r = cffi_requests.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
-                    json={
+        for mod_g in modelos_groq[:4]:
+            for gk in groq_keys:
+                if time.time() < _GROQ_LAB_COOLDOWN.get((gk, mod_g), 0):
+                    continue
+                try:
+                    pay = {
                         "model": mod_g,
                         "temperature": 0.1,
                         "max_tokens": 7500,
                         "response_format": {"type": "json_object"},
                         "messages": [{"role": "user", "content": prompt}],
-                    },
-                    timeout=45,
-                )
-                if r.status_code == 200:
-                    d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
-                    if d and isinstance(d.get("archivos"), dict):
-                        print(f"   ✓ Código generado con Groq ({mod_g})")
-                        return d
-                else:
-                    print(f"   [Aviso Groq {mod_g} HTTP {r.status_code}] {r.text[:120]}")
-            except Exception as e:
-                print(f"   [Error Groq {mod_g}] {str(e)[:120]}")
+                    }
+                    if "qwen" in mod_g.lower():
+                        pay["reasoning_effort"] = "none"
+                    r = cffi_requests.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {gk}", "Content-Type": "application/json"},
+                        json=pay,
+                        timeout=45,
+                    )
+                    if r.status_code == 200:
+                        d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
+                        if d and isinstance(d.get("archivos"), dict):
+                            print(f"   ✓ Código generado con Groq ({mod_g})")
+                            return d
+                    elif r.status_code == 429:
+                        ra = float(r.headers.get("retry-after") or 25)
+                        _GROQ_LAB_COOLDOWN[(gk, mod_g)] = time.time() + min(90.0, max(15.0, ra))
+                        print(f"   [Aviso Groq {mod_g} HTTP 429] {r.text[:120]}")
+                    else:
+                        print(f"   [Aviso Groq {mod_g} HTTP {r.status_code}] {r.text[:120]}")
+                except Exception as e:
+                    print(f"   [Error Groq {mod_g}] {str(e)[:120]}")
 
-    or_k = os.environ.get("OPENROUTER_API_KEY", "").split(",")[0].strip()
-    if or_k:
-        for mod_o in ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:2]:
+    or_keys = [k.strip() for k in os.environ.get("OPENROUTER_API_KEY", "").split(",") if k.strip()]
+    if or_keys:
+        for mod_o in ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:3]:
+            for ok_tok in or_keys:
+                try:
+                    r = cffi_requests.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {ok_tok}", "Content-Type": "application/json"},
+                        json={
+                            "model": mod_o,
+                            "temperature": 0.1,
+                            "max_tokens": 7500,
+                            "messages": [{"role": "user", "content": prompt}],
+                        },
+                        timeout=50,
+                    )
+                    if r.status_code == 200:
+                        d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
+                        if d and isinstance(d.get("archivos"), dict):
+                            print(f"   ✓ Código generado con OpenRouter ({mod_o})")
+                            return d
+                        print(f"   [Aviso OpenRouter {mod_o}] Respuesta sin JSON válido.")
+                    else:
+                        print(f"   [Aviso OpenRouter {mod_o} HTTP {r.status_code}] {r.text[:120]}")
+                except Exception as e_or:
+                    print(f"   [Error OpenRouter {mod_o}] {str(e_or)[:120]}")
+
+    if CF_API_TOKEN and CF_ACCOUNT_ID:
+        for mod_cf in ("@cf/openai/gpt-oss-120b", "@cf/qwen/qwen2.5-coder-32b-instruct"):
             try:
                 r = cffi_requests.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {or_k}", "Content-Type": "application/json"},
+                    f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {CF_API_TOKEN}", "Content-Type": "application/json"},
                     json={
-                        "model": mod_o,
+                        "model": mod_cf,
                         "temperature": 0.1,
                         "max_tokens": 7500,
                         "messages": [{"role": "user", "content": prompt}],
                     },
-                    timeout=45,
+                    timeout=55,
                 )
                 if r.status_code == 200:
                     d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
                     if d and isinstance(d.get("archivos"), dict):
-                        print(f"   ✓ Código generado con OpenRouter ({mod_o})")
+                        print(f"   ✓ Código generado con Cloudflare ({mod_cf})")
                         return d
-            except Exception:
-                pass
+                else:
+                    print(f"   [Aviso Cloudflare {mod_cf} HTTP {r.status_code}] {r.text[:120]}")
+            except Exception as e_cf:
+                print(f"   [Error Cloudflare {mod_cf}] {str(e_cf)[:120]}")
 
     return None
 
@@ -400,7 +443,9 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
     ultimo_error = ""
     resumen_final = ""
 
-    for _ in range(3):
+    for intento_cod in range(3):
+        if intento_cod > 0 and ultimo_error and "La IA no devolvió" in ultimo_error:
+            time.sleep(18)
         bloque_notas = f"INSTRUCCIONES / CRÍTICAS A CORREGIR DEL EDITOR O AUDITOR:\n{notas}\n" if notas else ""
         bloque_error = f"ERROR DE COMPILACIÓN/TEST ANTERIOR QUE DEBES CORREGIR:\n{ultimo_error}\n" if ultimo_error else ""
         bloque_plantilla = f"\nPLANTILLA DE PLUGIN DE REFERENCIA ({PLUGINS_DIR}/hemeroteca_lupa_viva.py):\n{plantilla_ref}\n" if plantilla_ref else ""
@@ -444,6 +489,7 @@ DEVUELVE SOLO JSON:
         res = _llamar_coder_ia(prompt)
         if not res or not res.get("archivos"):
             ultimo_error = "La IA no devolvió JSON con archivos."
+            print(f"   [Intento {intento_cod + 1}/3] {ultimo_error}")
             continue
 
         rutas_escritas = []
@@ -468,6 +514,7 @@ DEVUELVE SOLO JSON:
 
         if not rutas_escritas:
             ultimo_error = "No hubo archivos permitidos para modificar."
+            print(f"   [Intento {intento_cod + 1}/3] {ultimo_error}")
             continue
 
         modo_creado = str(res.get("modo_lab_id") or "").strip().upper()
@@ -490,6 +537,7 @@ DEVUELVE SOLO JSON:
             return True, resumen_final, modo_creado
 
         ultimo_error = err_val
+        print(f"   [Validación fallida intento {intento_cod + 1}/3] {err_val[:350]}")
         for rel, old_txt in backups.items():
             with open(os.path.join(ROOT, rel), "w", encoding="utf-8") as fw:
                 fw.write(old_txt)
