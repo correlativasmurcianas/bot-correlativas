@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -16,6 +17,7 @@ import requests
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
 
@@ -40,7 +42,6 @@ ID_REEL_OBJETIVO = os.environ.get("ID_REEL_OBJETIVO", "").strip()
 
 TAB_CREATIVO = "Auditoria_Creativa_Reels"
 TAB_PROPUESTAS = "Propuestas_Mejora"
-ROOT = os.path.dirname(os.path.abspath(__file__))
 
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
@@ -49,9 +50,11 @@ except Exception:
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
-    SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets"]
+    SA_KEY_JSON,
+    scopes=["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive.readonly"],
 )
 sheets_svc = build("sheets", "v4", credentials=creds)
+drive_svc = build("drive", "v3", credentials=creds)
 
 
 def _asegurar_pestanas():
@@ -103,6 +106,19 @@ def _descargar_drive(file_id: str) -> bytes:
     fid = (file_id or "").strip()
     if not fid:
         return b""
+    try:
+        fh = io.BytesIO()
+        req = drive_svc.files().get_media(fileId=fid, supportsAllDrives=True)
+        downloader = MediaIoBaseDownload(fh, req)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+        data = fh.getvalue()
+        if data and len(data) > 15_000:
+            return data
+    except Exception as e:
+        print(f"   [Aviso SA Drive {fid}] {e}")
+
     s = cffi_requests.Session(impersonate="chrome")
     for u in (
         f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t",
@@ -139,10 +155,7 @@ def _flujo_optico_par(prev_bgr: np.ndarray, next_bgr: np.ndarray) -> tuple[float
     g2 = cv2.resize(cv2.cvtColor(next_bgr, cv2.COLOR_BGR2GRAY), (270, 480))
     flow = cv2.calcOpticalFlowFarneback(g1, g2, None, 0.5, 3, 15, 3, 5, 1.2, 0)
     mag, _ = cv2.cartToPolar(flow[..., 0], flow[..., 1])
-    mov_global = float(np.mean(mag))
-    # Zona inferior-media donde suelen estar las manos / teclado / pluma (y: 52%..92%)
-    mov_manos = float(np.mean(mag[250:440, 40:230]))
-    return round(mov_global, 3), round(mov_manos, 3)
+    return round(float(np.mean(mag)), 3), round(float(np.mean(mag[250:440, 40:230])), 3)
 
 
 def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
@@ -150,6 +163,21 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
         tf.write(mp4_bytes)
         mp4_path = tf.name
     try:
+        vol_mean_db, vol_max_db = None, None
+        try:
+            pv = subprocess.run(
+                ["ffmpeg", "-i", mp4_path, "-af", "volumedetect", "-f", "null", "-"],
+                capture_output=True, text=True, timeout=25,
+            )
+            mm = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", pv.stderr)
+            mx = re.search(r"max_volume:\s*([-\d.]+)\s*dB", pv.stderr)
+            if mm:
+                vol_mean_db = float(mm.group(1))
+            if mx:
+                vol_max_db = float(mx.group(1))
+        except Exception:
+            pass
+
         cap = cv2.VideoCapture(mp4_path)
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
@@ -166,15 +194,12 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
             return fr if ok else None
 
         pts = [0.4, 2.5, max(3.5, dur * 0.52), max(4.0, dur - 1.2)]
-        frames_tira = []
-        manos_hits = 0
-        movs_glob, movs_manos = [], []
+        frames_tira, manos_hits, movs_glob, movs_manos = [], 0, [], []
 
         for t_s in pts:
             idx_a = int(t_s * fps)
             idx_b = min(n_frames - 1, idx_a + int(0.45 * fps))
-            fa = _leer_idx(idx_a)
-            fb = _leer_idx(idx_b)
+            fa, fb = _leer_idx(idx_a), _leer_idx(idx_b)
             if fa is not None:
                 frames_tira.append((t_s, fa))
                 try:
@@ -185,19 +210,17 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
                 except Exception:
                     pass
                 if fb is not None:
-                    mg, mm = _flujo_optico_par(fa, fb)
+                    mg, mm_f = _flujo_optico_par(fa, fb)
                     movs_glob.append(mg)
-                    movs_manos.append(mm)
+                    movs_manos.append(mm_f)
 
         hook_delta = 0.0
         if len(frames_tira) >= 2:
             g0 = cv2.resize(cv2.cvtColor(frames_tira[0][1], cv2.COLOR_BGR2GRAY), (180, 320))
             g1 = cv2.resize(cv2.cvtColor(frames_tira[1][1], cv2.COLOR_BGR2GRAY), (180, 320))
             hook_delta = round(float(np.mean(np.abs(g1.astype(np.float32) - g0.astype(np.float32)))), 2)
-
         cap.release()
 
-        # Tira visual 2x2 de los 4 momentos clave
         tira = Image.new("RGB", (720, 1280), (20, 20, 20))
         draw = ImageDraw.Draw(tira)
         pos = [(0, 0), (360, 0), (0, 640), (360, 640)]
@@ -213,11 +236,14 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
             "ok": True,
             "duracion_s": dur,
             "resolucion": f"{w}x{h}",
+            "vol_medio_db": vol_mean_db,
+            "vol_max_db": vol_max_db,
             "mov_global": round(sum(movs_glob) / max(1, len(movs_glob)), 3),
             "mov_manos": round(sum(movs_manos) / max(1, len(movs_manos)), 3),
             "hook_3s_delta": hook_delta,
             "manos_detectadas_frames": f"{manos_hits}/{len(frames_tira)}",
             "tira_jpg": buf.getvalue(),
+            "mp4_bytes": mp4_bytes,
         }
     finally:
         try:
@@ -306,7 +332,7 @@ def buscar_tendencias_reels_historia() -> str:
         "archival newspaper documentary video style social media engagement",
     ):
         try:
-            for it in list(DDGS(timeout=10).text(q, max_results=3)):
+            for it in list(DDGS().text(q, max_results=3)):
                 snippets.append(f"- {it.get('title','')}: {it.get('body','')[:180]}")
         except Exception:
             pass
@@ -328,113 +354,126 @@ def _extraer_json_txt(txt: str) -> dict | None:
     return d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
 
 
-def consultar_comite_creativo(inspecciones: list[dict], metricas_ig: dict, tendencias: str) -> dict | None:
+def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> dict | None:
+    """Hace que gemini-4-hydrogen VEA Y ESCUCHE el MP4 completo de este modo concreto."""
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-    aud_rows = _leer_rango("'Auditoria_IG'!A1:D42")
-    aud_txt = "\n".join(" | ".join(r[:4]) for r in aud_rows if r)[:2500]
-    resumen_tecnico = [
-        {
-            "modo": it["modo"],
-            "cofradia_muestra": it["cofradia"],
-            "duracion_s": it["duracion_s"],
-            "resolucion": it["resolucion"],
-            "mov_global_flow": it["mov_global"],
-            "mov_zona_manos_flow": it["mov_manos"],
-            "hook_3s_delta_px": it["hook_3s_delta"],
-            "manos_detectadas_mediapipe": it["manos_detectadas_frames"],
-        }
-        for it in inspecciones
-    ]
+    mp4_bytes = it.get("mp4_bytes") or b""
+    if not gem_keys or not mp4_bytes:
+        return None
 
-    prompt = f"""Eres el Comité Mundial de Dirección Creativa, Retención de Instagram y Producción Documental auditando '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia capital, con hemeroteca real 1850-2000).
-PROHIBIDO ser complaciente o hacer peloteo. Si un formato es aburrido, estático o parece barato, dilo claro ("es pobre/aburrido/redundante") y explica exactamente cómo arreglarlo o sustituirlo.
+    met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
+    prompt = f"""Eres el Comité Mundial de Montaje Cinematográfico, Retención 3s y Audio de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).
+MIRA Y ESCUCHA ESTE VÍDEO MP4 REAL DEL MODO [{it['modo']}] ({it['cofradia']}).
+Telemetría medida: dur={it['duracion_s']}s | res={it['resolucion']} | mov_global={it['mov_global']} | mov_manos={it['mov_manos']} | manos_mediapipe={it['manos_detectadas_frames']} | hook_3s={it['hook_3s_delta']} | vol_medio={it.get('vol_medio_db')}dB.
+Métricas IG reales de este modo: {json.dumps(met_modo, ensure_ascii=False)}
+Audiencia IG: {aud_txt[:700]}
 
-DATOS TÉCNICOS REALES MEDIDOS SOBRE LOS MP4 RENDERIZADOS:
-{json.dumps(resumen_tecnico, ensure_ascii=False, indent=2)}
-
-MÉTRICAS REALES EN NUESTRO INSTAGRAM POR SUBFORMATO:
-{json.dumps(metricas_ig, ensure_ascii=False, indent=2)}
-
-CONTEXTO DE AUDIENCIA REAL (Auditoria_IG):
-{aud_txt}
-
-TENDENCIAS ACTUALES DE REELS DOCUMENTALES / ARCHIVO EN IG:
-{tendencias or "(sin búsqueda externa)"}
-
-ARQUITECTURA ACTUAL DEL CREADOR DE REELS:
-- PERIODICO: solo zoompan plano de 1 JPG sobre fondo crema sin manos ni escenas ni subrayados.
-- CRONICA_HUERTA: foto fija de escritorio con manos estáticas deformadas 2D (cv2.remap ~14px) + recuadro de texto en pantalla y 3 grabados. Si mov_zona_manos_flow < 0.8 o manos_detectadas=0, las manos NO se mueven o no existen.
-- DOCUMENTAL_TV: Remotion, prólogo Torre Catedral -> 3 fotos + láminas con marco barroco -> prueba final.
-- CINE_HUERTA: Remotion + fondo Casa Huerta + humo 2.5D en B&N + 3 fotos -> prueba final.
-- CARRUSEL / MIXTO: animación de láminas cuadradas.
-
-TAREA:
-1. Evalúa CADA modo inspeccionado (nota 1-10), di si tiene manos congeladas, arranque lento en los primeros 3s, o si es redundante con otro modo.
-2. Detecta qué modos son redundantes entre sí y qué oportunidades reales hay mirando nuestro perfil y lo que funciona en divulgación histórica de Instagram.
-3. Propón entre 2 y 4 acciones concretas (`MEJORA_MODO` o `NUEVO_MODO`) con riesgo y especificación técnica real implementable en `modos_lab.py` (Python + OpenCV + Pillow + FFmpeg) o `remotion_tv`.
-
-DEVUELVE SOLO JSON VÁLIDO:
+SÉ BRUTALMENTE HONESTO (cero peloteo). Señala cada fallo visual o de audio con MINUTO:SEGUNDO exacto (ej: "00:04 - las manos parecen estiramiento 2D / congeladas", "00:09 - subtítulos tapan texto", "00:12 - música tapa la voz").
+DEVUELVE SOLO JSON:
 {{
-  "resumen_redundancias": "...",
-  "diagnosticos_por_modo": [
-    {{
-      "modo": "PERIODICO",
-      "nota_1_10": 4,
-      "redundante_con": "ninguno | DOCUMENTAL_TV",
-      "diagnostico_duro": "Crítica directa basada en fotogramas, flujo óptico y métricas..."
-    }}
-  ],
+  "modo": "{it['modo']}",
+  "nota_1_10": 6,
+  "redundante_con": "ninguno | OTRO_MODO",
+  "diagnostico_duro": "Crítica directa con minutos:segundos exactos tras ver y oír el vídeo..."
+}}"""
+
+    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False):
+        for k in gem_keys:
+            try:
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=90_000))
+                if len(mp4_bytes) < 18_000_000:
+                    part_v = types.Part.from_bytes(data=mp4_bytes, mime_type="video/mp4")
+                else:
+                    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+                        tf.write(mp4_bytes)
+                        tmp_p = tf.name
+                    try:
+                        up = client.files.upload(file=tmp_p)
+                        while getattr(up.state, "name", "") == "PROCESSING":
+                            time.sleep(2)
+                            up = client.files.get(name=up.name)
+                        part_v = up
+                    finally:
+                        os.remove(tmp_p)
+                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.1}
+                if "3.8" in mod or "4-" in mod:
+                    cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+                resp = client.models.generate_content(
+                    model=mod, contents=[part_v, prompt],
+                    config=types.GenerateContentConfig(**cfg_kw),
+                )
+                d = _extraer_json_txt(resp.text)
+                if d and "nota_1_10" in d:
+                    return d
+            except Exception as e:
+                print(f"   [Gemini Video {mod}] {str(e)[:110]}")
+    return None
+
+
+def generar_propuestas_globales(diagnosticos: list[dict], inspecciones: list[dict], metricas_ig: dict, tendencias: str) -> list[dict]:
+    prompt = f"""Eres el Director Creativo Jefe de '@lascorrelativasmurcianas'.
+Tras haber visto y escuchado los MP4 reales de cada modo, este es el diagnóstico individual de los modos:
+{json.dumps(diagnosticos, ensure_ascii=False, indent=2)}
+
+Métricas IG por subformato: {json.dumps(metricas_ig, ensure_ascii=False)}
+Tendencias IG Reels 2026: {tendencias[:900]}
+
+Propón entre 2 y 4 acciones concretas (`MEJORA_MODO` o `NUEVO_MODO`) implementables en `modos_lab.py` (Python + OpenCV + Pillow + FFmpeg) o `remotion_tv` para elevar retención 3s, realismo visual (eliminando o sustituyendo efectos artificiales como manos 2D rígidas) y lucimiento de nuestro archivo histórico.
+
+DEVUELVE SOLO JSON:
+{{
   "propuestas": [
     {{
       "tipo": "MEJORA_MODO" | "NUEVO_MODO",
       "titulo": "Máx 75 caracteres",
       "que_falla": "Qué falla hoy en el vídeo o qué hueco cubre",
       "causa_raiz": "Causa técnica o de ritmo en 0-3s",
-      "que_hara": "Qué hará visualmente el modo mejorado/nuevo para enganchar y lucir nuestro archivo",
+      "que_hara": "Qué hará visualmente el modo mejorado/nuevo",
       "riesgo": "BAJO" | "MEDIO",
-      "garantias": "Se desarrolla aislado en modos_lab.py / rama lab/* sin tocar modos actuales ni Story/Salzillo",
+      "garantias": "Aislado en modos_lab.py / rama lab/* sin tocar modos actuales ni Story/Salzillo",
       "archivos": ["modos_lab.py"],
       "especificacion_tecnica": "Pasos concretos de composición visual, tiempos, zoom/lupa, subrayados, ritmo 0-3s y audio."
     }}
   ]
 }}"""
 
+    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     parts = [types.Part.from_bytes(data=it["tira_jpg"], mime_type="image/jpeg") for it in inspecciones if it.get("tira_jpg")] + [prompt]
     for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False):
         for k in gem_keys:
             try:
                 client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=45_000))
-                resp = client.models.generate_content(
-                    model=mod, contents=parts,
-                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
-                )
+                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.1}
+                if "3.8" in mod or "4-" in mod:
+                    cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+                resp = client.models.generate_content(model=mod, contents=parts, config=types.GenerateContentConfig(**cfg_kw))
                 d = _extraer_json_txt(resp.text)
-                if d and d.get("diagnosticos_por_modo"):
-                    return d
+                if d and isinstance(d.get("propuestas"), list):
+                    return d["propuestas"]
             except Exception:
                 pass
-
     groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
     if groq_k:
-        try:
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
-                json={"model": "openai/gpt-oss-120b", "temperature": 0.1, "max_tokens": 3200, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
-                timeout=30,
-            )
-            if r.status_code == 200:
-                d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
-                if d:
-                    return d
-        except Exception:
-            pass
-    return None
+        for mod_g in ia_comite.descubrir_modelos_groq(es_vision=False):
+            try:
+                r = cffi_requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
+                    json={"model": mod_g, "temperature": 0.1, "max_tokens": 2800, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
+                    timeout=30,
+                )
+                if r.status_code == 200:
+                    d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
+                    if d and isinstance(d.get("propuestas"), list):
+                        return d["propuestas"]
+            except Exception:
+                pass
+    return []
 
 
 def main():
     print("==========================================================")
-    print("  AUDITOR CREATIVO DE REELS Y FORMATOS (OPENCV + VISIÓN IA)")
+    print("  AUDITOR CREATIVO DE REELS v2.0 (VIDEO MP4 + AUDIO + IG)")
     print("==========================================================")
     _asegurar_pestanas()
     ahora_es = datetime.now(TZ_ES)
@@ -445,9 +484,13 @@ def main():
         print("⚠️ No hay vídeos en Cola_Reels con estado LISTO/PROGRAMADO_APP para auditar.")
         return
 
-    inspecciones = []
+    metricas_ig = recopilar_metricas_ig_por_formato()
+    aud_rows = _leer_rango("'Auditoria_IG'!A1:D42")
+    aud_txt = "\n".join(" | ".join(r[:4]) for r in aud_rows if r)
+
+    inspecciones, diag_list = [], []
     for m in muestras:
-        print(f"-> Descargando e inspeccionando MP4 [{m['modo']}] ({m['id_reel']})...")
+        print(f"-> Descargando y viendo MP4 [{m['modo']}] ({m['id_reel']})...")
         b_mp4 = _descargar_drive(m["vid_id"])
         if not b_mp4:
             print(f"   ⚠️ No se pudo descargar {m['vid_id']} de Drive.")
@@ -456,30 +499,32 @@ def main():
         if not met.get("ok"):
             continue
         tira_url = _subir_tira_drive(met["tira_jpg"], f"audit_frames_{m['modo'].lower()}_{int(time.time())}.jpg")
-        inspecciones.append(dict(m, **met, tira_url=tira_url))
-        print(f"   ✓ {m['modo']}: {met['duracion_s']}s | mov_global={met['mov_global']} | mov_manos={met['mov_manos']} | manos={met['manos_detectadas_frames']} | hook_3s={met['hook_3s_delta']}")
+        it = dict(m, **met, tira_url=tira_url)
+        inspecciones.append(it)
+        print(f"   Telemetría: {met['duracion_s']}s | mov={met['mov_global']} | manos={met['mov_manos']} ({met['manos_detectadas_frames']}) | vol={met.get('vol_medio_db')}dB")
+
+        dg = auditar_video_nativo_gemini(it, metricas_ig, aud_txt)
+        if dg:
+            diag_list.append(dg)
+            print(f"   ✓ Gemini Video [{m['modo']}]: {dg.get('nota_1_10')}/10 | Redundante: {dg.get('redundante_con')}")
 
     if not inspecciones:
         print("⚠️ No se pudo inspeccionar ningún vídeo MP4.")
         return
 
-    metricas_ig = recopilar_metricas_ig_por_formato()
-    tendencias = buscar_tendencias_reels_historia()
-    dictamen = consultar_comite_creativo(inspecciones, metricas_ig, tendencias)
-
-    diag_map = {str(d.get("modo") or "").upper(): d for d in ((dictamen or {}).get("diagnosticos_por_modo") or [])}
+    diag_map = {str(d.get("modo") or "").upper(): d for d in diag_list}
     filas_crea = []
     for it in inspecciones:
         dg = diag_map.get(it["modo"], {})
         met_ig_str = json.dumps(metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {})), ensure_ascii=False)
         diag_txt = dg.get("diagnostico_duro") or (
-            f"Mov. global={it['mov_global']}, mov. manos={it['mov_manos']}, manos={it['manos_detectadas_frames']}. "
+            f"Mov={it['mov_global']}, manos={it['mov_manos']} ({it['manos_detectadas_frames']}), vol={it.get('vol_medio_db')}dB. "
             + ("⚠️ Manos estáticas o ausentes." if it["mov_manos"] < 0.7 else "Movimiento presente.")
         )
         filas_crea.append([
             fecha_str, it["modo"], it["id_reel"], dg.get("nota_1_10", "-"),
             it["mov_global"], it["mov_manos"], it["manos_detectadas_frames"],
-            met_ig_str, dg.get("redundante_con", "-"), diag_txt[:900], it.get("tira_url", ""),
+            met_ig_str, dg.get("redundante_con", "-"), diag_txt[:950], it.get("tira_url", ""),
         ])
 
     if filas_crea:
@@ -490,7 +535,8 @@ def main():
             body={"values": filas_crea},
         ).execute()
 
-    propuestas = (dictamen or {}).get("propuestas") or []
+    tendencias = buscar_tendencias_reels_historia()
+    propuestas = generar_propuestas_globales(diag_list, inspecciones, metricas_ig, tendencias)
     rows_prop = _leer_rango(f"'{TAB_PROPUESTAS}'!A2:L")
     activos_tit = {str(r[4]).strip().lower() for r in rows_prop if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO")}
     nuevas_props = []
@@ -525,7 +571,7 @@ def main():
             body={"values": nuevas_props},
         ).execute()
 
-    print(f"-> Auditoría Creativa completada: {len(filas_crea)} modos auditados | {len(nuevas_props)} propuestas nuevas registradas.")
+    print(f"-> Auditoría Creativa completada: {len(filas_crea)} modos auditados con vídeo real | {len(nuevas_props)} propuestas nuevas.")
 
 
 if __name__ == "__main__":
