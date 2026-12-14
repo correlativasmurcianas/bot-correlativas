@@ -289,7 +289,7 @@ def subir_imagen_marcada_drive(img_bytes: bytes, nombre_archivo: str) -> str:
     if not DRIVE_UPLOAD_URL or not img_bytes: return ""
     payload = {"folderId": DRIVE_FOLDER_ID or "HEMEROTECA_MARCADOS", "fileName": nombre_archivo, "mimeType": "image/jpeg", "fileBase64": base64.b64encode(img_bytes).decode("utf-8")}
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(8, 22))
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(8, 22))**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
             for intento in range(2):
                 time.sleep(0.5 + intento * 0.8)
