@@ -978,12 +978,13 @@ def _llamar_hf_space_wan_i2v(room_pil: Image.Image, prompt_mov: str, tmp_dir: st
     for sp in ("r3gm/wan2-2-fp8da-aoti-preview", "prithivMLmods/Wan2.2-Fast"):
         try:
             sig = inspect.signature(GradioClient.__init__)
-            kw = {"httpx_kwargs": {"timeout": 240}} if "httpx_kwargs" in sig.parameters else {}
+            kw = {"httpx_kwargs": {"timeout": 75}} if "httpx_kwargs" in sig.parameters else {}
             if HF_TOKEN and "token" in sig.parameters:
                 kw["token"] = HF_TOKEN
             client = GradioClient(sp, **kw)
             for ep, info in (client.view_api(return_format="dict").get("named_endpoints") or {}).items():
-                kwargs = {}
+                if "load_example" in ep.lower() or "extract_frame" in ep.lower():
+                    continue
                 for p in (info.get("parameters") or []):
                     pn = p.get("parameter_name") or ""
                     if "image" in pn.lower() or "start" in pn.lower():
