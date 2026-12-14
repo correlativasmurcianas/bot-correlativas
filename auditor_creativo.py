@@ -39,6 +39,7 @@ DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
 ID_REEL_OBJETIVO = os.environ.get("ID_REEL_OBJETIVO", "").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 TAB_CREATIVO = "Auditoria_Creativa_Reels"
 TAB_PROPUESTAS = "Propuestas_Mejora"
@@ -141,7 +142,7 @@ def _subir_tira_drive(jpg_bytes: bytes, nombre: str) -> str:
             DRIVE_UPLOAD_URL,
             json={"folderId": DRIVE_FOLDER_ID or "HISTORIAS_IG", "fileName": nombre, "mimeType": "image/jpeg", "fileBase64": base64.b64encode(jpg_bytes).decode("utf-8")},
             allow_redirects=True, timeout=35,
-        )
+        )**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
             return str(d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else ""))
