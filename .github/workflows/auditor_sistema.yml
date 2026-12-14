@@ -2,12 +2,18 @@ name: Auditor Global del Ecosistema
 
 on:
   workflow_dispatch:
+    inputs:
+      forzar_radar:
+        description: "Forzar ejecución del Radar Tecnológico sin esperar 7 días (true/false)"
+        required: false
+        default: "false"
   schedule:
     - cron: "30 22 * * *" # 23:30h invierno / 00:30h verano (España)
 
 permissions:
   contents: write
   issues: write
+  actions: write
 
 concurrency:
   group: auditor-global-sistema
@@ -49,7 +55,7 @@ jobs:
       - name: Instalar dependencias
         run: |
           pip install -q uv
-          uv pip install --system requests curl_cffi pillow pymupdf google-auth google-api-python-client google-genai
+          uv pip install --system requests curl_cffi pillow pymupdf google-auth google-api-python-client google-genai ddgs
 
       - name: Ejecutar Auditor Global del Sistema
         env:
@@ -60,6 +66,10 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          META_ACCOUNT_ID: ${{ secrets.META_ACCOUNT_ID }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_PAT: ${{ secrets.GITHUB_PAT }}
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+          FORZAR_RADAR: ${{ github.event.inputs.forzar_radar || 'false' }}
         run: python auditor_sistema.py
