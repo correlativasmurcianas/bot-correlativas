@@ -118,6 +118,7 @@ _PROVS_BLOQUEADOS = set()
 _PROVS_COOLDOWN = {}
 _GEMINI_CLIENTES = {}
 _APPS_SCRIPT_NO_HALLADOS = set()
+_CACHE_MEM_HUMANA = None
 
 
 def _sheets_exec(req):
@@ -240,10 +241,13 @@ def buscar_archivo_drive_completo(campo_archivo: str, drive_url_fila: str, indic
                 return f_id, f"https://drive.google.com/file/d/{f_id}/view"
         if DRIVE_UPLOAD_URL and nl not in _APPS_SCRIPT_NO_HALLADOS:
             try:
-                r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "buscar_archivo_drive_personal", "nombre": nom}, allow_redirects=False, timeout=16)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+                payload_b = {"accion": "buscar_archivo_drive_personal", "nombre": nom}
+                if WEBAPP_SECRET:
+                    payload_b["secret"] = WEBAPP_SECRET
+                r = requests.post(DRIVE_UPLOAD_URL, json=payload_b, allow_redirects=False, timeout=16)
                 data = None
                 if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
-                    recho = requests.get(r.headers["Location"], timeout=16)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+                    recho = requests.get(r.headers["Location"], timeout=16)
                     if recho.status_code == 200 and recho.text.strip().startswith("{"): data = recho.json()
                 elif r.status_code == 200 and r.text.strip().startswith("{"):
                     data = r.json()
@@ -287,9 +291,16 @@ def descargar_de_drive(fid: str) -> tuple[bytes, str]:
 
 def subir_imagen_marcada_drive(img_bytes: bytes, nombre_archivo: str) -> str:
     if not DRIVE_UPLOAD_URL or not img_bytes: return ""
-    payload = {"folderId": DRIVE_FOLDER_ID or "HEMEROTECA_MARCADOS", "fileName": nombre_archivo, "mimeType": "image/jpeg", "fileBase64": base64.b64encode(img_bytes).decode("utf-8")}
+    payload = {
+        "folderId": DRIVE_FOLDER_ID or "HEMEROTECA_MARCADOS",
+        "fileName": nombre_archivo,
+        "mimeType": "image/jpeg",
+        "fileBase64": base64.b64encode(img_bytes).decode("utf-8"),
+    }
+    if WEBAPP_SECRET:
+        payload["secret"] = WEBAPP_SECRET
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(8, 22))**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(8, 22))
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
             for intento in range(2):
                 time.sleep(0.5 + intento * 0.8)
@@ -300,7 +311,10 @@ def subir_imagen_marcada_drive(img_bytes: bytes, nombre_archivo: str) -> str:
         elif r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
             if d.get("url") or d.get("id"): return d.get("url") or f"https://drive.google.com/file/d/{d['id']}/view"
-        rf = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}, timeout=12)
+        params_f = {"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}
+        if WEBAPP_SECRET:
+            params_f["secret"] = WEBAPP_SECRET
+        rf = requests.get(DRIVE_UPLOAD_URL, params=params_f, timeout=12)
         if rf.status_code == 200 and rf.text.strip().startswith("{") and rf.json().get("id"):
             return rf.json().get("url") or f"https://drive.google.com/file/d/{rf.json()['id']}/view"
     except Exception:
@@ -398,6 +412,27 @@ def inspeccionar_plana_local(contenido: bytes, mime: str, cofradia: str) -> dict
         return {"modo": "VISION", "pag": 1, "bloques": [], "texto_bloques": "", "img_jpg": _render_pagina_jpg(contenido, mime, 1), "imgs_extra": []}
 
 
+def leer_lecciones_humanas_hemeroteca() -> str:
+    global _CACHE_MEM_HUMANA
+    if _CACHE_MEM_HUMANA is not None:
+        return _CACHE_MEM_HUMANA
+    lecciones = []
+    try:
+        rows = _sheets_exec(
+            sheets_svc.spreadsheets().values().get(
+                spreadsheetId=SHEET_ID, range="'Memoria_Editorial_Humana'!C2:K"
+            )
+        ).get("values", [])
+        for r in rows[-60:]:
+            if len(r) >= 9 and str(r[8]).strip().upper() == "ACTIVA" and str(r[0]).upper() in ("RECORTE_MANUAL", "RECLASIFICACION_COFRADIA", "DESCARTE_FICHA", "EDICION_LAMINA"):
+                if str(r[7]).strip():
+                    lecciones.append(f"- [{r[0]}] {r[7].strip()}")
+    except Exception:
+        pass
+    _CACHE_MEM_HUMANA = "\n".join(lecciones[-10:])
+    return _CACHE_MEM_HUMANA
+
+
 def _construir_prompt(archivo: str, cofradia: str, pag: int, texto_bloques: str = "") -> str:
     if texto_bloques:
         fuente = f"BLOQUES EXTRAÍDOS DE LA PLANA (PÁGINA {pag}):\n\"\"\"\n{texto_bloques}\n\"\"\""
@@ -405,6 +440,9 @@ def _construir_prompt(archivo: str, cofradia: str, pag: int, texto_bloques: str 
     else:
         fuente = f"PLANA HISTÓRICA ADJUNTA EN IMAGEN (PÁGINA {pag})"
         instruccion_loc = '"caja_recorte": [ymin, xmin, ymax, xmax] en escala 0-1000 rodeando el artículo completo,\n      "cajas_parrafos": [[ymin, xmin, ymax, xmax], ...] coordenadas de cada párrafo destacado,'
+
+    mem_txt = leer_lecciones_humanas_hemeroteca()
+    bloque_mem = f"\nCRITERIO APRENDIDO DEL EDITOR HUMANO:\n{mem_txt}\n" if mem_txt else ""
 
     return f"""Eres el Archivero Mayor e Historiador de la Semana Santa de MURCIA CAPITAL ('Correlativas Murcianas').
 Archivo: "{archivo}" | Cofradía orientativa: "{cofradia}"
@@ -417,7 +455,7 @@ NORMAS ESTRICTAS DE RIGOR, MARCAJE Y MULTI-COFRADÍA:
 3. DESGLOSE MULTI-COFRADÍA: Si la plana contiene noticias, párrafos o crónicas reales sobre MÁS DE UNA cofradía de Murcia capital, devuelve UN objeto separado dentro de "cofradias_encontradas" por cada cofradía con datos reales suyos.
 4. BAREMO VALORACIÓN (0-10) Y MARCAJE DE PÁRRAFOS:
    - 0-3 trámite vacío; 4-6 crónica ordinaria; 7-8 imagineros, estrenos, patrimonio; 9-10 accidentes de tronos, incidentes insólitos, pleitos, precios exactos o revelaciones inéditas.
-
+{bloque_mem}
 Devuelve SOLO JSON:
 {{
   "es_murcia_capital": true,
@@ -499,7 +537,6 @@ def _llamar_gemini_lote(prompt: str, imgs: list[bytes], es_texto: bool, turno: i
 
 
 def _llamar_ia(prompt: str, imgs: list[bytes], es_texto: bool, turno: int) -> dict | None:
-    # CARRIL RÁPIDO EN TEXTO: alterna SOLO Groq <-> Gemini (2-5s/fila), dejando lentos para respaldo final
     if es_texto:
         groq_first = (turno % 2 == 0)
         if groq_first:
@@ -522,7 +559,6 @@ def _llamar_ia(prompt: str, imgs: list[bytes], es_texto: bool, turno: int) -> di
             if d: return d
         return None
 
-    # CARRIL RÁPIDO EN VISIÓN: Gemini -> Groq Visión -> Cloudflare Visión
     d = _llamar_gemini_lote(prompt, imgs, False, turno)
     if d: return d
     d = _llamar_openai_rapido("Groq_Vis", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["qwen/qwen3.8-27b"], prompt, imgs=imgs, timeout_s=25, extra={"reasoning_effort": "none"})
