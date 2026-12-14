@@ -56,7 +56,7 @@ jobs:
             onnxruntime \
             mediapipe \
             ddgs \
-            gradio_client
+            gradio_client \
             pymupdf
 
       - name: Configurar Node.js para Remotion (Documental TV)
