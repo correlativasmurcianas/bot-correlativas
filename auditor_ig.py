@@ -49,8 +49,14 @@ COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
 try:
     import ia_comite
     MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
+    MODELOS_GROQ = ia_comite.descubrir_modelos_groq(es_vision=False)
+    MODELOS_OPENROUTER = ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)
 except Exception:
+    ia_comite = None
     MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    MODELOS_GROQ = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+    MODELOS_OPENROUTER = ["openrouter/free", "google/gemma-4-31b-it:free"]
+
 PESTANA_METRICAS = "Metricas_Posts_IG"
 PESTANA_AUDITORIA = "Auditoria_IG"
 PESTANA_HIST_AUD = "Historial_Auditoria_IG"
@@ -58,6 +64,7 @@ PESTANA_HIST_STORIES = "Historial_Historias_IG"
 DIAS_ES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 
 _GEMINI_AGOTADOS = set()
+_GEMINI_COOLDOWN = {}
 _PROVS_AGOTADOS = set()
 _GEMINI_CLIENTES = {}
 
@@ -157,13 +164,19 @@ def _llamar_openai_auditor(prov: str, url: str, token: str, modelos: list[str], 
 
 
 def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str = "Agente"):
+    ahora = time.time()
     for mod in MODELOS_GEMINI:
         for idx_k, k in enumerate(GEMINI_KEYS):
-            if (idx_k, mod) in _GEMINI_AGOTADOS:
+            if (idx_k, mod) in _GEMINI_AGOTADOS or ahora < _GEMINI_COOLDOWN.get((idx_k, mod), 0):
                 continue
             try:
                 client = _obtener_cliente_gemini(k)
-                cfg = types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0) if esperar_json else types.GenerateContentConfig(temperature=0.0)
+                cfg_kw = {"temperature": 0.0}
+                if esperar_json:
+                    cfg_kw["response_mime_type"] = "application/json"
+                if "3.8" in mod or "4-" in mod:
+                    cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+                cfg = types.GenerateContentConfig(**cfg_kw)
                 try:
                     resp = client.models.generate_content(model=mod, contents=prompt, config=cfg)
                 except RuntimeError as e_rt:
@@ -184,13 +197,15 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str
                 print(f"   [Gemini {mod} clave {idx_k+1}] {err[:105]}")
                 if any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
                     _GEMINI_AGOTADOS.add((idx_k, mod))
+                elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED")):
+                    _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 35
                 elif any(c in err for c in ("403", "API_KEY_INVALID")):
                     for m_all in MODELOS_GEMINI:
                         _GEMINI_AGOTADOS.add((idx_k, m_all))
 
     cascada = []
     if GROQ_API_KEY:
-        cascada.append(("Groq", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]))
+        cascada.append(("Groq", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, MODELOS_GROQ))
     if SAMBANOVA_API_KEY:
         cascada.append(("SambaNova", "https://api.sambanova.ai/v1/chat/completions", SAMBANOVA_API_KEY, ["gpt-oss-120b", "gemma-4-31B-it"]))
     if MISTRAL_API_KEY:
@@ -202,7 +217,7 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str
     if CF_ACCOUNT_ID and CF_API_TOKEN:
         cascada.append(("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"]))
     if OPENROUTER_API_KEY:
-        cascada.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ["openrouter/free", "google/gemma-4-31b-it:free"]))
+        cascada.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, MODELOS_OPENROUTER))
 
     for prov, url, tok, mods in cascada:
         res, motor = _llamar_openai_auditor(prov, url, tok, mods, prompt, esperar_json)
@@ -280,7 +295,6 @@ def extraer_metricas_cuenta_28d():
         except Exception:
             pass
 
-    # CORREGIDO: En Meta API follows_and_unfollows, FOLLOWER = nuevas altas (followed) y NON_FOLLOWER = bajas (unfollowed)
     try:
         r_fu = meta_get(f"{META_IG_ID}/insights", {"metric": "follows_and_unfollows", "metric_type": "total_value", "breakdown": "follow_type", "period": "day", "since": hace_28d, "until": ahora})
         for item in r_fu.get("data", []):
@@ -413,7 +427,6 @@ def construir_cruce_sheets_y_dms() -> tuple[dict, dict, dict]:
 
 
 def registrar_y_leer_tendencia_7d(hoy_solo_fecha: str, seguidores: int, cuenta_28d: dict, prom_tasa_guard: float, prom_tasa_vir: float) -> str:
-    """Guarda snapshot diario en Historial_Auditoria_IG y calcula la tendencia real frente a hace 7 días."""
     asegurar_pestana(PESTANA_HIST_AUD)
     try:
         rows = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_HIST_AUD}'!A1:K").execute().get("values", [])
@@ -560,7 +573,7 @@ def _sanear_hora_es_razonable(hora_raw: str, mejores_horas_seg: list, ranking_ho
 
 def main():
     print("==================================================")
-    print("  AUDITORÍA PROFUNDA IG (4 AGENTES + 8 IAs + CRUCE SHEETS)")
+    print("  AUDITORÍA PROFUNDA IG (4 AGENTES + AUTO-MODELOS)")
     print("==================================================")
 
     perfil = meta_get(META_IG_ID, {"fields": "id,username,name,biography,followers_count,follows_count,media_count"})
@@ -703,7 +716,7 @@ def main():
         "ranking_dias_bayesiano_es": ranking_dias, "ranking_horas_diurnas_es": ranking_horas,
         "ranking_subformatos_reales": ranking_subformatos, "ranking_cofradias": ranking_cofradias,
         "top_5_posts": top_5, "bottom_posts": bottom_5,
-        "comparativa_exacta_tipos_reel": comparativa_tipos_reel
+        "comparativa_exacta_tipos_reel": comparativa_tipos_reel,
     }
     resumen_json = json.dumps(resumen_datos, ensure_ascii=False)
 
@@ -729,16 +742,19 @@ SOLO JSON: {{"por_que_funcionan_los_top":"...","por_que_fallan_los_peores":"..."
     ) or {"por_que_funcionan_los_top": "Año exacto, cofradía de Murcia y llamada a ARCHIVO.", "por_que_fallan_los_peores": "Ganchos iniciales lentos.", "palabras_clave_seo": ["Semana Santa de Murcia", "Salzillo Murcia", "hemeroteca histórica de Murcia", "cofradías Murcia capital", "archivo histórico Murcia"], "5_ganchos_recomendados": [p["gancho"][:95] for p in top_5 if p.get("gancho")][:5]}
 
     agenda_ctx = leer_agenda_y_stories_recientes(ahora_es_dt)
+    ayer_es_str = (ahora_es_dt - timedelta(days=1)).strftime("%d/%m/%Y")
+    hubo_story_ayer = any(ayer_es_str in str(s) for s in agenda_ctx["ultimas_stories"])
 
     print("-> Consultando Agente 3 (Estratega, Tendencia 7d y Stories)...")
     inf_estratega = llamar_ia_texto(
         f"""Eres Estratega Jefe de Crecimiento Orgánico para @lascorrelativasmurcianas.
 Tendencia 7d: {tendencia_7d}. Efecto Colaboradores: {efecto_collab}.
+REGLA DE STORIES: Si en 'ultimas_stories' ya hubo una Story AYER ({ayer_es_str}), marca "publicar_story_hoy": false para no publicar Stories dos días seguidos. Si ayer NO hubo Story, sí puedes marcar true incluso aunque hoy haya publicación en 'publicaciones_hoy_muro' si conviene reforzar el alcance.
 Decide Story HOY ({agenda_ctx['hoy_es']}) y qué mejoras quedan auto-implantadas:
 {json.dumps({"algoritmo": inf_algoritmo, "copy": inf_copy, "stories_vivas": stories_vivas, "agenda": agenda_ctx, "trial_lab": trial_lab}, ensure_ascii=False)}
 SOLO JSON: {{"resumen_ejecutivo":"...","que_potenciar":["..."],"que_corregir":["..."],"plan_semanal":"...","publicar_story_hoy":true,"motivo_story_hoy":"...","frecuencia_stories_recomendada":"...","aprendizajes_trial_reels":"...","mejoras_auto_implantadas":"...","cambios_sugeridos_editor":"..."}}""",
         esperar_json=True, etiqueta_agente="Agente 3",
-    ) or {"resumen_ejecutivo": f"Priorizar {subformato_lider} en {', '.join(dias_finales[:3])} a las {hora_final_es}.", "que_potenciar": ["Colaboraciones con cofradías", "Ganchos <100 car."], "que_corregir": ["Reducir textos largos en L1"], "plan_semanal": f"Alternar {subformato_lider} y MIXTO.", "publicar_story_hoy": (len(agenda_ctx["publicaciones_hoy_muro"]) == 0), "motivo_story_hoy": "Story en días sin publicación principal.", "frecuencia_stories_recomendada": "3-4 Stories/semana", "aprendizajes_trial_reels": "Pendiente de Trial Lab.", "mejoras_auto_implantadas": f"Horario {hora_final_es} y días {', '.join(dias_finales[:3])}.", "cambios_sugeridos_editor": "Seguir usando portadas de Reel."}
+    ) or {"resumen_ejecutivo": f"Priorizar {subformato_lider} en {', '.join(dias_finales[:3])} a las {hora_final_es}.", "que_potenciar": ["Colaboraciones con cofradías", "Ganchos <100 car."], "que_corregir": ["Reducir textos largos en L1"], "plan_semanal": f"Alternar {subformato_lider} y MIXTO.", "publicar_story_hoy": (not hubo_story_ayer), "motivo_story_hoy": "No hubo Story ayer." if not hubo_story_ayer else "Descanso tras Story de ayer.", "frecuencia_stories_recomendada": "3-4 Stories/semana", "aprendizajes_trial_reels": "Pendiente de Trial Lab.", "mejoras_auto_implantadas": f"Horario {hora_final_es} y días {', '.join(dias_finales[:3])}.", "cambios_sugeridos_editor": "Seguir usando portadas de Reel."}
 
     print("-> Consultando Agente 4 (Comisario de Conversión, Bio y Colaboraciones)...")
     inf_conversion = llamar_ia_texto(
