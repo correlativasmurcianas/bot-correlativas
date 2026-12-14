@@ -128,7 +128,7 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
 
     groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
     if groq_k:
-        modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or ["openai/gpt-oss-120b", "llama-3.3-70b-versatile"]
+        modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
         for mod_g in modelos_groq:
             try:
                 r = cffi_requests.post(
@@ -176,6 +176,37 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
 
     return None
 
+def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
+    """Bloquea cualquier código generado por IA que intente leer secretos, usar eval/exec o abrir red/shell."""
+    if not rel.endswith(".py"):
+        return True, "OK"
+    try:
+        tree = ast.parse(src, filename=rel)
+    except SyntaxError as se:
+        return False, f"SyntaxError en {rel} línea {se.lineno}: {se.msg}"
+
+    modulos_prohibidos = {"os", "sys", "subprocess", "socket", "shutil", "pathlib", "requests", "urllib", "http", "curl_cffi", "ctypes", "importlib", "pickle"}
+    # Solo permitimos subprocess para ffmpeg/ffprobe y os.path/os.makedirs/os.remove en modos_lab.py
+    llamadas_prohibidas = {"eval", "exec", "compile", "__import__", "system", "popen", "getenv"}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for al in node.names:
+                root_m = al.name.split(".")[0]
+                if root_m in modulos_prohibidos and root_m not in ("os", "subprocess"):
+                    return False, f"Seguridad Lab: import prohibido '{al.name}' en {rel}"
+        elif isinstance(node, ast.ImportFrom):
+            root_m = (node.module or "").split(".")[0]
+            if root_m in modulos_prohibidos and root_m not in ("os", "subprocess"):
+                return False, f"Seguridad Lab: import from prohibido '{node.module}' en {rel}"
+        elif isinstance(node, ast.Attribute):
+            if node.attr in ("environ", "getenv", "system", "popen", "execv", "spawnl"):
+                return False, f"Seguridad Lab: atributo prohibido '.{node.attr}' en {rel}"
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in llamadas_prohibidas:
+                return False, f"Seguridad Lab: llamada prohibida '{node.func.id}()' en {rel}"
+    return True, "OK"
+
 
 def _validar_codigo_local(rutas_modificadas: list[str]) -> tuple[bool, str]:
     py_mods = []
@@ -186,6 +217,9 @@ def _validar_codigo_local(rutas_modificadas: list[str]) -> tuple[bool, str]:
             try:
                 with open(p, "r", encoding="utf-8") as fh:
                     ast.parse(fh.read(), filename=rel)
+                    ok_seg, err_seg = _auditar_seguridad_ast_lab(rel, open(p, "r", encoding="utf-8").read())
+            if not ok_seg:
+                return False, err_seg
             except SyntaxError as se:
                 return False, f"SyntaxError en {rel} línea {se.lineno}: {se.msg}"
 
