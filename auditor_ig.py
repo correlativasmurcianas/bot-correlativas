@@ -212,11 +212,11 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str
     if MISTRAL_API_KEY:
         cascada.append(("Mistral", "https://api.mistral.ai/v1/chat/completions", MISTRAL_API_KEY, ["mistral-small-latest", "mistral-medium-latest"]))
     if NVIDIA_API_KEY:
-        cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, ["meta/llama-3.3-70b-instruct", "mistralai/mistral-large-2-instruct"]))
+        cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, ["mistralai/mistral-large-2-instruct", "google/gemma-4-31b-it"]))
     if COHERE_API_KEY:
         cascada.append(("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-03-2025"]))
     if CF_ACCOUNT_ID and CF_API_TOKEN:
-        cascada.append(("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"]))
+        cascada.append(("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/openai/gpt-oss-120b", "@cf/google/gemma-4-26b-a4b-it"]))
     if OPENROUTER_API_KEY:
         cascada.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, MODELOS_OPENROUTER))
 
@@ -228,6 +228,16 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str
 
     print(f"   ⚠️ [{etiqueta_agente}] Ningún proveedor IA respondió; activando respaldo determinista.")
     return None
+
+def obtener_colaboradores_reales_meta(media_id: str) -> list[dict]:
+    res = meta_get(f"{media_id}/collaborators")
+    if "error" in res:
+        return []
+    return [
+        {"username": str(c.get("username") or "").strip(), "status": str(c.get("invite_status") or "").strip()}
+        for c in (res.get("data") or [])
+        if c.get("username")
+    ]
 
 
 def extraer_insights_post(media_id: str, media_product_type: str, aviso_error_insights: list):
@@ -625,7 +635,8 @@ def main():
         seo_diag = _auditar_seo_caption((p.get("caption") or "").strip())
         info_sh = meta_por_post.get(p["id"]) or meta_por_cap.get(_norm_cap_cruce(p.get("caption", ""))) or {}
         collabs_meta = obtener_colaboradores_reales_meta(p["id"]) if m_prod != "STORY" else []
-        tiene_collab_real = bool(collabs_meta)
+        # Solo cuenta como "Con Collab" en las métricas si al menos 1 colaborador ACEPTÓ la invitación
+        tiene_collab_aceptado = any(c["status"].lower() == "accepted" for c in collabs_meta)
         posts_procesados.append({
             "id": p["id"], "fecha_es": dt_es.strftime("%d/%m/%Y"), "dia": DIAS_ES[dt_es.weekday()],
             "hora_es": dt_es.strftime("%H:%M"), "hora_int": dt_es.hour, "edad_horas": round(edad_horas, 1),
@@ -641,7 +652,7 @@ def main():
             "gancho": seo_diag["gancho"], "hook_l1_chars": seo_diag["hook_l1_chars"],
             "hashtags_count": seo_diag["hashtags_count"], "tiene_cta": "SI" if seo_diag["tiene_cta"] else "NO",
             "caption_len": len((p.get("caption") or "").strip()), "url": p.get("permalink", ""),
-            "tiene_collab": tiene_collab_real,
+            "tiene_collab": tiene_collab_aceptado,
             "collabs_meta": ", ".join(f"@{c['username']}({c['status']})" for c in collabs_meta),
         })
 
