@@ -28,9 +28,9 @@ jobs:
 
       - name: Configurar Python 3.11
         uses: actions/setup-python@v5
-       cache: 'pip'
         with:
           python-version: '3.11'
+          cache: 'pip'
 
       - name: Instalar dependencias
         run: |
@@ -47,6 +47,7 @@ jobs:
           SHEET_ID: ${{ secrets.SHEET_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
@@ -55,5 +56,4 @@ jobs:
           SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
-          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
         run: python bot_laverdad_carm.py
