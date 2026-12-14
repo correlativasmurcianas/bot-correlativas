@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       accion:
-        description: "crear_pr_mejora | probar_video_lab | aprobar_merge | revertir_commit | descartar_pr"
+        description: "crear_pr_mejora | probar_video_lab | aprobar_merge | auto_reparar_legado | revertir_commit | descartar_pr"
         required: true
         default: "crear_pr_mejora"
       id_propuesta:
@@ -39,18 +39,29 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GITHUB_PAT || secrets.GITHUB_TOKEN }}
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Instalar dependencias Python y Remotion
+
+      - name: Instalar dependencias sistema y Python
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-liberation fonts-dejavu-core
-          pip install -r requirements.txt pyyaml
-          if [ -f remotion_tv/package.json ]; then cd remotion_tv && npm install --no-package-lock && cd ..; fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core
+          pip install --upgrade pip
+          pip install -r requirements.txt pyyaml ruff
+
+      - name: Instalar Remotion si existe
+        if: hashFiles('remotion_tv/package.json') != ''
+        working-directory: remotion_tv
+        run: |
+          npm install --no-package-lock
+
       - name: Ejecutar Laboratorio Seguro
         env:
           SHEET_ID: ${{ secrets.SHEET_ID }}
@@ -60,7 +71,13 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_PAT: ${{ secrets.GITHUB_PAT }}
           ACCION_LAB: ${{ github.event.inputs.accion }}
           ID_PROPUESTA: ${{ github.event.inputs.id_propuesta }}
           NOTAS_EDITOR: ${{ github.event.inputs.notas_editor }}
