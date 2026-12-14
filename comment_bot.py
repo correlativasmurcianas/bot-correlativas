@@ -21,6 +21,8 @@ DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
+META_GRAPH_VERSION = os.environ.get("META_GRAPH_VERSION", "v27.0").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 META_PAGE_ID = os.environ.get("META_PAGE_ID", "").strip() or "1398033763392280"
 MI_USERNAME = "lascorrelativasmurcianas"
 
@@ -49,7 +51,7 @@ def obtener_page_access_token() -> tuple[str, str]:
     """Obtiene el Page Access Token exigido por Meta para enviar DMs a comentarios de IG."""
     try:
         r = cffi_requests.get(
-            f"https://graph.facebook.com/v21.0/{META_PAGE_ID}",
+            f"https://graph.facebook.com/{META_GRAPH_VERSION}/{META_PAGE_ID}",
             params={"fields": "access_token", "access_token": META_TOKEN},
             timeout=15,
         ).json()
@@ -59,7 +61,7 @@ def obtener_page_access_token() -> tuple[str, str]:
         pass
     try:
         acc = cffi_requests.get(
-            "https://graph.facebook.com/v21.0/me/accounts",
+            "https://graph.facebook.com/{META_GRAPH_VERSION}/me/accounts",
             params={"access_token": META_TOKEN},
             timeout=15,
         ).json()
@@ -148,7 +150,7 @@ def buscar_url_archivo_post(post_id: str, caption: str, prog_rows: list, hem_row
         try:
             resp_raw = requests.get(
                 DRIVE_UPLOAD_URL,
-                params={"cron": "buscar_original", "folderId": folder_id},
+                params={"cron": "buscar_original", "folderId": folder_id, **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})},
                 timeout=20,
             )
             if resp_raw.status_code == 200 and resp_raw.text.strip().startswith("{"):
@@ -177,7 +179,7 @@ def buscar_url_archivo_post(post_id: str, caption: str, prog_rows: list, hem_row
         try:
             resp_raw = requests.get(
                 DRIVE_UPLOAD_URL,
-                params={"cron": "buscar_original", "nombre": mejor_arch},
+                params={"cron": "buscar_original", "nombre": mejor_arch, **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})},
                 timeout=20,
             )
             if resp_raw.status_code == 200 and resp_raw.text.strip().startswith("{"):
@@ -191,7 +193,7 @@ def buscar_url_archivo_post(post_id: str, caption: str, prog_rows: list, hem_row
 
 
 def enviar_dm_privado(comment_id: str, texto_dm: str, page_id: str, page_token: str) -> tuple[bool, str]:
-    for endpoint, tok in ((f"https://graph.facebook.com/v21.0/{page_id}/messages", page_token), (f"https://graph.facebook.com/v21.0/{META_IG_ID}/messages", META_TOKEN)):
+    for endpoint, tok in ((f"https://graph.facebook.com/{META_GRAPH_VERSION}/{page_id}/messages", page_token), (f"https://graph.facebook.com/{META_GRAPH_VERSION}/{META_IG_ID}/messages", META_TOKEN)):
         try:
             r = requests.post(
                 endpoint,
@@ -209,7 +211,7 @@ def enviar_dm_privado(comment_id: str, texto_dm: str, page_id: str, page_token: 
 
 def responder_comentario_publico(comment_id: str, texto: str) -> tuple[bool, str]:
     r = requests.post(
-        f"https://graph.facebook.com/v21.0/{comment_id}/replies",
+        f"https://graph.facebook.com/{META_GRAPH_VERSION}/{comment_id}/replies",
         data={"message": texto, "access_token": META_TOKEN},
         timeout=15,
     )
@@ -226,12 +228,13 @@ def main():
     page_id, page_token = obtener_page_access_token()
 
     ya_rows = leer_hoja("Comentarios_Respondidos")
-    ya_ids = {r[0] for r in ya_rows[1:] if r}
+    dm_rows = leer_hoja("Historial_DM_Archivo")
+    ya_ids = {r[0] for r in ya_rows[1:] if r} | {r[0] for r in dm_rows[1:] if r}
     prog_rows = leer_hoja("Programadas_IG")
     hem_rows = leer_hoja("Hemeroteca")
 
     media_resp = cffi_requests.get(
-        f"https://graph.facebook.com/v21.0/{META_IG_ID}/media",
+        f"https://graph.facebook.com/{META_GRAPH_VERSION}/{META_IG_ID}/media",
         params={"fields": "id,caption,comments_count,permalink", "limit": 20, "access_token": META_TOKEN},
         timeout=15,
     ).json()
@@ -249,7 +252,7 @@ def main():
             continue
 
         c_resp = cffi_requests.get(
-            f"https://graph.facebook.com/v21.0/{post_id}/comments",
+            f"https://graph.facebook.com/{META_GRAPH_VERSION}/{post_id}/comments",
             params={"fields": "id,text,username,from{id,username},timestamp,replies{username}", "limit": 25, "access_token": META_TOKEN},
             timeout=15,
         ).json()
@@ -292,6 +295,14 @@ def main():
                 else:
                     print(f"   [Aviso] No se localizó URL original en Drive para post {post_id}; omitido sin molestar al usuario.")
                     continue
+                    
+                    if tipo in ("DM+PUBLICO_OK", "PUBLICO_CON_ENLACE"):
+                    sheets_svc.spreadsheets().values().append(
+                        spreadsheetId=SHEET_ID,
+                        range="'Historial_DM_Archivo'!A:F",
+                        valueInputOption="USER_ENTERED",
+                        body={"values": [[cid, post_id, user, datetime.now().strftime("%d/%m/%Y %H:%M:%S"), url_drive or "", "BOT_30M_" + tipo]]},
+                    ).execute()
             else:
                 if len(re.findall(r"[A-Za-záéíóúñÁÉÍÓÚÑ]", txt)) < 3:
                     continue
