@@ -15,6 +15,11 @@ from google.genai import types
 
 import ia_comite
 
+try:
+    from ddgs import DDGS
+except Exception:
+    DDGS = None
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -25,9 +30,11 @@ DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 GITHUB_TOKEN = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GITHUB_PAT") or "").strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
+FORZAR_RADAR = os.environ.get("FORZAR_RADAR", "false").strip().lower() == "true"
 
 TAB_AUDITOR = "Auditor_Sistema"
 TAB_PROPUESTAS = "Propuestas_Mejora"
+TAB_RADAR = "Radar_Tecnologico"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 try:
@@ -78,6 +85,17 @@ def asegurar_hojas_auditor():
                 "Riesgo_Nivel", "Garantias_No_Rompe", "Archivos_Afectados",
                 "Estado", "PR_Number", "PR_Url", "Merge_SHA", "Video_Demo_Url",
             ]]},
+        ).execute()
+    if TAB_RADAR not in existentes:
+        sheets_svc.spreadsheets().batchUpdate(
+            spreadsheetId=SHEET_ID,
+            body={"requests": [{"addSheet": {"properties": {"title": TAB_RADAR}}}]},
+        ).execute()
+        sheets_svc.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_RADAR}'!A1:F1",
+            valueInputOption="RAW",
+            body={"values": [["Fecha_ES", "Meta_API", "PyPI_Versiones", "Modelos_IA", "Remotion", "Novedades_y_Recomendaciones"]]},
         ).execute()
 
 
@@ -241,7 +259,7 @@ def auditar_proveedores_ia() -> str:
                 headers={"Authorization": f"Bearer {mistral_k}"},
                 json={"model": "mistral-small-latest", "messages": [{"role": "user", "content": "ok"}], "max_tokens": 2},
                 timeout=8,
-            )**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+            )
             if rm.status_code == 402:
                 partes.append("Mistral=inactivo(sin_saldo)")
         except Exception:
@@ -253,7 +271,10 @@ def ejecutar_backup_sheet_7d() -> str:
     if not DRIVE_UPLOAD_URL:
         return "Sin DRIVE_UPLOAD_URL"
     try:
-        r = requests.get(DRIVE_UPLOAD_URL, params={"cron": "backup7d"}, timeout=45)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        params = {"cron": "backup7d"}
+        if WEBAPP_SECRET:
+            params["secret"] = WEBAPP_SECRET
+        r = requests.get(DRIVE_UPLOAD_URL, params=params, timeout=45)
         if r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
             if d.get("ok"):
@@ -332,6 +353,167 @@ def _llamar_ia_json_texto(prompt: str) -> dict | None:
     return None
 
 
+def _radar_esta_en_cadencia_semanal(ahora_es: datetime) -> bool:
+    if FORZAR_RADAR:
+        return True
+    rows = _leer_rango(f"'{TAB_RADAR}'!A2:A")
+    if not rows:
+        return True
+    ultima = str(rows[-1][0] if rows[-1] else "").strip()
+    if not ultima:
+        return True
+    try:
+        dt_ult = datetime.strptime(ultima[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES)
+        return (ahora_es - dt_ult) >= timedelta(days=7)
+    except Exception:
+        return True
+
+
+def _sondear_meta_graph_api() -> dict:
+    versiones_repo = set()
+    for fn in ("auditor_ig.py", "comment_bot.py", "story_curator.py"):
+        fp = os.path.join(ROOT, fn)
+        if os.path.isfile(fp):
+            with open(fp, "r", encoding="utf-8") as fh:
+                for m in re.findall(r"graph\.facebook\.com/(v\d+\.\d+)", fh.read()):
+                    versiones_repo.add(m)
+    snippets = []
+    if DDGS is not None:
+        try:
+            for it in list(DDGS().text("Meta Graph API Instagram Graph API latest version changelog deprecations 2026", max_results=3)):
+                snippets.append(f"{it.get('title','')}: {it.get('body','')[:150]}")
+        except Exception:
+            pass
+    return {
+        "versiones_detectadas_py": sorted(versiones_repo),
+        "changelog_web": snippets,
+    }
+
+
+def _sondear_pypi_clave() -> dict:
+    paquetes = ["google-genai", "groq", "opencv-python-headless", "mediapipe", "onnxruntime", "pymupdf", "curl-cffi", "edge-tts"]
+    versiones_pypi = {}
+    for pkg in paquetes:
+        try:
+            r = requests.get(f"https://pypi.org/pypi/{pkg}/json", timeout=6)
+            if r.status_code == 200:
+                versiones_pypi[pkg] = str(r.json().get("info", {}).get("version") or "")
+        except Exception:
+            pass
+    versiones_pypi["torch"] = "PINNED_MAX_2.14 (regla salzillo.yml/Kraken - NO subir)"
+    return versiones_pypi
+
+
+def _sondear_remotion() -> dict:
+    local_ver = ""
+    pkg_p = os.path.join(ROOT, "remotion_tv", "package.json")
+    if os.path.isfile(pkg_p):
+        try:
+            with open(pkg_p, "r", encoding="utf-8") as fp:
+                deps = json.load(fp).get("dependencies") or {}
+                local_ver = str(deps.get("remotion") or deps.get("@remotion/renderer") or "")
+        except Exception:
+            pass
+    npm_latest = ""
+    try:
+        r = requests.get("https://registry.npmjs.org/remotion/latest", timeout=6)
+        if r.status_code == 200:
+            npm_latest = str(r.json().get("version") or "")
+    except Exception:
+        pass
+    return {"local": local_ver or "desconocida", "npm_latest": npm_latest or "desconocida"}
+
+
+def _sondear_modelos_ia_novedades() -> dict:
+    info = {
+        "gemini_activos": ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:6],
+        "groq_activos": ia_comite.descubrir_modelos_groq(es_vision=False)[:4],
+        "openrouter_activos": ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:4],
+    }
+    gem_k = os.environ.get("GEMINI_API_KEY", "").split(",")[0].strip()
+    if gem_k:
+        try:
+            r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={gem_k}", timeout=8)
+            if r.status_code == 200:
+                avanzados = []
+                for m in r.json().get("models", []):
+                    mid = str(m.get("name") or "").replace("models/", "")
+                    if any(t in mid.lower() for t in ("veo", "imagen", "gemini-4", "gemini-3.8", "tts", "live")):
+                        avanzados.append(mid)
+                info["gemini_avanzados_live"] = sorted(set(avanzados))[:12]
+        except Exception:
+            pass
+    return info
+
+
+def ejecutar_radar_tecnologico_semanal(ahora_es: datetime) -> str:
+    if not _radar_esta_en_cadencia_semanal(ahora_es):
+        return "Radar semanal en cooldown (<7d)"
+
+    print("-> Ejecutando Radar Tecnológico Semanal (Meta API, PyPI, IA, Remotion)...")
+    meta_info = _sondear_meta_graph_api()
+    pypi_info = _sondear_pypi_clave()
+    rem_info = _sondear_remotion()
+    ia_info = _sondear_modelos_ia_novedades()
+
+    prompt = f"""Eres el Arquitecto de I+D de '@lascorrelativasmurcianas' evaluando el RADAR TECNOLÓGICO SEMANAL.
+REGLAS INQUEBRANTABLES DEL REPOSITORIO:
+1. NUNCA propongas subir `torch` por encima de `2.14` en `salzillo.yml` (Kraken es incompatible).
+2. NUNCA propongas tocar los defaults de `historias.yml` (`auto`, `false`).
+3. Solo sugiere propuestas REALES y de alto impacto (máximo 2) si detectas un cambio útil o riesgo real de deprecación. Si todo está al día, devuelve `propuestas: []`.
+
+DATOS REALES RECOGIDOS HOY:
+- Meta Graph API: {json.dumps(meta_info, ensure_ascii=False)}
+- PyPI últimas versiones: {json.dumps(pypi_info, ensure_ascii=False)}
+- Modelos IA descubiertos en vivo: {json.dumps(ia_info, ensure_ascii=False)}
+- Remotion: {json.dumps(rem_info, ensure_ascii=False)}
+
+DEVUELVE SOLO JSON:
+{{
+  "resumen_radar": "Resumen breve (máx 260 car.) de qué hay nuevo o vigente hoy",
+  "propuestas": [
+    {{
+      "tipo": "RADAR_TECH",
+      "titulo": "Máx 75 caracteres",
+      "que_falla": "Oportunidad o versión nueva detectada",
+      "causa_raiz": "Versión actual vs versión nueva / modelo detectado",
+      "que_hara": "Cambio seguro sugerido (y dónde)",
+      "riesgo": "BAJO" | "MEDIO",
+      "garantias": "Validado en rama aparte sin afectar salzillo.yml ni historias.yml",
+      "archivos": ["remotion_tv/package.json"]
+    }}
+  ]
+}}"""
+
+    res = _llamar_ia_json_texto(prompt) or {}
+    resumen_radar = str(res.get("resumen_radar") or "Radar ejecutado; stack vigente sin alertas críticas.").strip()[:320]
+
+    sheets_svc.spreadsheets().values().append(
+        spreadsheetId=SHEET_ID,
+        range=f"'{TAB_RADAR}'!A:F",
+        valueInputOption="RAW",
+        body={"values": [[
+            ahora_es.strftime("%d/%m/%Y %H:%M"),
+            ", ".join(meta_info.get("versiones_detectadas_py") or ["-"]),
+            json.dumps(pypi_info, ensure_ascii=False)[:350],
+            json.dumps(ia_info.get("gemini_activos", [])[:3] + ia_info.get("groq_activos", [])[:2], ensure_ascii=False)[:350],
+            f"local={rem_info['local']} | latest={rem_info['npm_latest']}",
+            resumen_radar,
+        ]]},
+    ).execute()
+
+    props = []
+    for p in (res.get("propuestas") if isinstance(res.get("propuestas"), list) else [])[:2]:
+        txt_chk = json.dumps(p, ensure_ascii=False).lower()
+        if "salzillo" in txt_chk and "torch" in txt_chk:
+            continue
+        props.append(p)
+    if props:
+        registrar_propuestas_en_sheet(props, "RADAR_TECNOLOGICO", ahora_es)
+
+    return f"Ejecutado ({resumen_radar[:90]})"
+
+
 def generar_diagnostico_ia(wf_fallos: list, alertas_colas: list, salud_ias: str) -> dict:
     if not wf_fallos and not alertas_colas:
         return {
@@ -344,6 +526,7 @@ def generar_diagnostico_ia(wf_fallos: list, alertas_colas: list, salud_ias: str)
     wf_dir = os.path.join(ROOT, ".github", "workflows")
     archivos_reales = sorted(
         [f for f in os.listdir(ROOT) if f.endswith((".py", ".md", ".txt"))]
+        + ([f"modos_lab_plugins/{f}" for f in os.listdir(os.path.join(ROOT, "modos_lab_plugins")) if f.endswith(".py")] if os.path.isdir(os.path.join(ROOT, "modos_lab_plugins")) else [])
         + ([f".github/workflows/{f}" for f in os.listdir(wf_dir) if f.endswith((".yml", ".yaml"))] if os.path.isdir(wf_dir) else [])
     )
 
@@ -507,7 +690,7 @@ def main():
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.1 (PROPUESTAS + BACKUP)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.2 (RADAR + BACKUP)")
     print("==========================================================")
 
     asegurar_hojas_auditor()
@@ -515,6 +698,7 @@ def main():
     alertas_colas = auditar_hojas_y_colas(ahora_es)
     salud_ias = auditar_proveedores_ia()
     backup_res = ejecutar_backup_sheet_7d()
+    radar_res = ejecutar_radar_tecnologico_semanal(ahora_es)
 
     diag = generar_diagnostico_ia(wf_res["fallos"], alertas_colas, salud_ias)
     wf_txt = ", ".join(f"{f['nombre']} ({f['conclusion']})" for f in wf_res["fallos"]) or "Ninguno (Todos OK)"
@@ -531,7 +715,7 @@ def main():
             colas_txt,
             salud_ias,
             backup_res,
-            diag["resumen"],
+            f"{diag['resumen']} | Radar: {radar_res}",
         ]]},
     ).execute()
 
@@ -545,6 +729,7 @@ def main():
     print(f"-> Alertas Colas: {colas_txt}")
     print(f"-> Salud IAs: {salud_ias}")
     print(f"-> Backup 7D Sheets: {backup_res}")
+    print(f"-> Radar Semanal: {radar_res}")
     print(f"[FIN AUDITOR GLOBAL] Tiempo: {int(time.time() - t0)}s")
 
 
