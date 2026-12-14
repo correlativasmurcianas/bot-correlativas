@@ -61,4 +61,5 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
         run: python auditor_sistema.py
