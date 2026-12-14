@@ -38,6 +38,8 @@ MODO_STORY = os.environ.get("MODO_STORY", "auto").strip().lower()
 
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
+META_GRAPH_VERSION = os.environ.get("META_GRAPH_VERSION", "v27.0").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
@@ -574,7 +576,7 @@ def elegir_post_y_hora_con_agentes():
 
 def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str, str]:
     r = cffi_requests.get(
-        f"https://graph.facebook.com/v21.0/{post_id}",
+        f"https://graph.facebook.com/{META_GRAPH_VERSION}/{post_id}",
         params={"fields": "id,caption,timestamp,media_type,media_url,thumbnail_url,children{media_type,media_url,thumbnail_url}", "access_token": META_TOKEN},
         timeout=20,
     ).json()
@@ -932,6 +934,7 @@ def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
         "fileName": filename,
         "mimeType": "video/mp4",
         "fileBase64": base64.b64encode(mp4_bytes).decode("utf-8"),
+        **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {}),
     }
     r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 90))
     if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
@@ -944,7 +947,11 @@ def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
         return r.json()
 
     time.sleep(2.0)
-    r_find = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": filename, "folderId": DRIVE_FOLDER_ID or ""}, timeout=20)
+    r_find = requests.get(
+        DRIVE_UPLOAD_URL,
+        params={"buscarArchivo": filename, "folderId": DRIVE_FOLDER_ID or "", **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})},
+        timeout=20,
+    )
     if r_find.status_code == 200 and r_find.text.strip().startswith("{"):
         data_find = r_find.json()
         if data_find.get("id"):
