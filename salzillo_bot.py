@@ -67,6 +67,7 @@ MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "").strip()
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 SAMBANOVA_API_KEY = os.environ.get("SAMBANOVA_API_KEY", "").strip()
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
@@ -90,7 +91,7 @@ def _descubrir_modelos_gemini_gratis() -> list[str]:
     if not GEMINI_KEYS:
         return base
     try:
-        r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEYS[0]}", timeout=6)
+        r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEYS[0]}", timeout=6)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code == 200:
             cands = []
             for m in r.json().get("models", []):
@@ -473,11 +474,11 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
             contenido_bytes = _unir_imagenes_a_pdf_sin_perdida(imgs_tmp, calidad_fallback=70)
     payload = {"folderId": DRIVE_FOLDER_ID or "INVESTIGACION_SALZILLO", "fileName": nombre_archivo, "mimeType": mime_type, "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8")}
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 110))
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 110))**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
             for intento in range(3):
                 time.sleep(1.2 + intento)
-                recho = requests.get(r.headers["Location"], timeout=20)
+                recho = requests.get(r.headers["Location"], timeout=20)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
                 url_ok = _parsear_respuesta_drive(recho)
                 if url_ok:
                     return url_ok
@@ -486,7 +487,7 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
             if url_ok:
                 return url_ok
         time.sleep(1.5)
-        rfind = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}, timeout=20)
+        rfind = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}, timeout=20)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         return _parsear_respuesta_drive(rfind)
     except Exception as e:
         print(f"   ⚠️ Error subiendo a Drive ({nombre_archivo}): {e}")
@@ -501,7 +502,7 @@ def eliminar_archivo_drive(url_o_id: str) -> bool:
     if not fid:
         return False
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "eliminar_archivo", "fileId": fid}, allow_redirects=True, timeout=20)
+        r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "eliminar_archivo", "fileId": fid}, allow_redirects=True, timeout=20)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code == 200 and r.text.strip().startswith("{"):
             return bool(r.json().get("ok"))
     except Exception:
@@ -546,7 +547,7 @@ def _geocodificar_cartociudad_ign(consulta: str) -> tuple[str, str]:
     if not c_clean or c_clean in ("murcia", "ciudad de murcia", "poblacion de esta ciudad de murcia"):
         return "", ""
     try:
-        r = requests.get("https://www.cartociudad.es/geocoder/api/geocoder/candidates", params={"q": f"{consulta}, Murcia", "poblacion_filter": "Murcia", "limit": 5}, timeout=10)
+        r = requests.get("https://www.cartociudad.es/geocoder/api/geocoder/candidates", params={"q": f"{consulta}, Murcia", "poblacion_filter": "Murcia", "limit": 5}, timeout=10)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code == 200 and isinstance(r.json(), list):
             for c in r.json():
                 muni = _limpiar(c.get("muni") or c.get("municipality") or c.get("address") or "")
@@ -565,7 +566,7 @@ def _geocodificar_osm(consulta: str) -> tuple[str, str]:
     if not c_clean or c_clean in ("murcia", "ciudad de murcia", "poblacion de esta ciudad de murcia"):
         return "", ""
     try:
-        r = requests.get("https://nominatim.openstreetmap.org/search", params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1}, headers={"User-Agent": "CorrelativasSalzilloBot/2.8"}, timeout=10)
+        r = requests.get("https://nominatim.openstreetmap.org/search", params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1}, headers={"User-Agent": "CorrelativasSalzilloBot/2.8"}, timeout=10)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code == 200 and r.json():
             lat, lon = str(r.json()[0].get("lat", "")), str(r.json()[0].get("lon", ""))
             if _coord_valida_murcia(lat, lon):
@@ -593,7 +594,7 @@ def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
         return ""
     try:
         lat, lon, d = salzillo_agentes.parse_coord(lat_s), salzillo_agentes.parse_coord(lon_s), 0.00018
-        r = requests.get("https://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx", params={"service": "WFS", "version": "2.0.0", "request": "GetFeature", "TYPENAMES": "CP.CadastralParcel", "SRSNAME": "EPSG:4326", "BBOX": f"{lat - d},{lon - d},{lat + d},{lon + d},EPSG:4326", "COUNT": "1"}, timeout=10)
+        r = requests.get("https://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx", params={"service": "WFS", "version": "2.0.0", "request": "GetFeature", "TYPENAMES": "CP.CadastralParcel", "SRSNAME": "EPSG:4326", "BBOX": f"{lat - d},{lon - d},{lat + d},{lon + d},EPSG:4326", "COUNT": "1"}, timeout=10)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code != 200 or "<" not in r.text:
             return ""
         for elem in ET.fromstring(r.text).iter():
@@ -1208,7 +1209,7 @@ def _llamar_openai_compat(prov: str, url: str, token: str, modelos: list[str], p
             payload = {"model": mod, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 4200}
             if extra_params: payload.update(extra_params)
             if json_mode and any(x in prov for x in ("Groq", "SambaNova", "Mistral")): payload["response_format"] = {"type": "json_object"}
-            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json=payload, timeout=40)
+            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json=payload, timeout=40)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
             if r.status_code == 200:
                 data = r.json() if r.text.strip().startswith("{") else {}
                 choices = data.get("choices") or []
