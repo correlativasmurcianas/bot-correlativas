@@ -1131,6 +1131,7 @@ def preparar_estudios_epoca(
     descargar_drive_por_id,
     subir_archivo_generico_a_drive,
     subir_video_a_drive,
+    solo_epoca: str = "",
 ):
     ahora = time.strftime("%Y-%m-%d %H:%M")
     rows = sheets_svc.spreadsheets().values().get(
@@ -1149,6 +1150,14 @@ def preparar_estudios_epoca(
     for anio in ANIOS_CATALOGO_EPOCAS:
         epoca = obtener_perfil_epoca(anio)
         ep_id = epoca["id"]
+        if solo_epoca and ep_id != solo_epoca:
+            continue
+        cur = existentes.get(ep_id)
+        if not solo_epoca:
+            if cur and cur["imagen_id"] and cur["aprobado"] != "RECHAZAR":
+                continue
+            if ep_id in EPOCAS_BLINDADAS and cur and cur["imagen_id"]:
+                continue
         cur = existentes.get(ep_id)
         if cur and cur["imagen_id"] and cur["aprobado"] != "RECHAZAR":
             continue
