@@ -18,12 +18,12 @@ RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
-META_GRAPH_VERSION = os.environ.get("META_GRAPH_VERSION", "v27.0").strip()
-WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 META_PAGE_ID = os.environ.get("META_PAGE_ID", "").strip() or "1398033763392280"
+META_GRAPH_VERSION = os.environ.get("META_GRAPH_VERSION", "v27.0").strip()
 MI_USERNAME = "lascorrelativasmurcianas"
 
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -61,7 +61,7 @@ def obtener_page_access_token() -> tuple[str, str]:
         pass
     try:
         acc = cffi_requests.get(
-            "https://graph.facebook.com/{META_GRAPH_VERSION}/me/accounts",
+            f"https://graph.facebook.com/{META_GRAPH_VERSION}/me/accounts",
             params={"access_token": META_TOKEN},
             timeout=15,
         ).json()
@@ -193,7 +193,11 @@ def buscar_url_archivo_post(post_id: str, caption: str, prog_rows: list, hem_row
 
 
 def enviar_dm_privado(comment_id: str, texto_dm: str, page_id: str, page_token: str) -> tuple[bool, str]:
-    for endpoint, tok in ((f"https://graph.facebook.com/{META_GRAPH_VERSION}/{page_id}/messages", page_token), (f"https://graph.facebook.com/{META_GRAPH_VERSION}/{META_IG_ID}/messages", META_TOKEN)):
+    err = ""
+    for endpoint, tok in (
+        (f"https://graph.facebook.com/{META_GRAPH_VERSION}/{page_id}/messages", page_token),
+        (f"https://graph.facebook.com/{META_GRAPH_VERSION}/{META_IG_ID}/messages", META_TOKEN),
+    ):
         try:
             r = requests.post(
                 endpoint,
@@ -295,15 +299,8 @@ def main():
                 else:
                     print(f"   [Aviso] No se localizó URL original en Drive para post {post_id}; omitido sin molestar al usuario.")
                     continue
-                    
-                    if tipo in ("DM+PUBLICO_OK", "PUBLICO_CON_ENLACE"):
-                    sheets_svc.spreadsheets().values().append(
-                        spreadsheetId=SHEET_ID,
-                        range="'Historial_DM_Archivo'!A:F",
-                        valueInputOption="USER_ENTERED",
-                        body={"values": [[cid, post_id, user, datetime.now().strftime("%d/%m/%Y %H:%M:%S"), url_drive or "", "BOT_30M_" + tipo]]},
-                    ).execute()
             else:
+                url_drive = ""
                 if len(re.findall(r"[A-Za-záéíóúñÁÉÍÓÚÑ]", txt)) < 3:
                     continue
                 pub_txt = llamar_ia_respuesta(txt, caption, user)
@@ -319,6 +316,13 @@ def main():
                     valueInputOption="USER_ENTERED",
                     body={"values": [[cid, post_id, user, txt[:150], tipo, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
                 ).execute()
+                if tipo in ("DM+PUBLICO_OK", "PUBLICO_CON_ENLACE"):
+                    sheets_svc.spreadsheets().values().append(
+                        spreadsheetId=SHEET_ID,
+                        range="'Historial_DM_Archivo'!A:F",
+                        valueInputOption="USER_ENTERED",
+                        body={"values": [[cid, post_id, user, datetime.now().strftime("%d/%m/%Y %H:%M:%S"), url_drive or "", "BOT_30M_" + tipo]]},
+                    ).execute()
                 time.sleep(1.5)
             if atendidos >= 8:
                 break
