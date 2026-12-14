@@ -35,14 +35,20 @@ jobs:
 
       - name: Instalar dependencias sistema y Python
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core
           pip install --upgrade pip
           pip install pillow opencv-python-headless numpy requests curl_cffi google-genai google-api-python-client google-auth pymupdf pypdfium2 edge-tts onnxruntime mediapipe faster-whisper
 
       - name: Instalar Remotion si existe
         if: hashFiles('remotion_tv/package.json') != ''
+        working-directory: remotion_tv
         run: |
-          cd remotion_tv && npm ci || npm install
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
 
       - name: Ejecutar Modo Legado
         env:
