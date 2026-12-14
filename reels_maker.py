@@ -79,6 +79,8 @@ CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
 POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 ACCION_REELS = os.environ.get("ACCION_REELS", "generar_reels").strip().lower()
+SOLO_EPOCA = os.environ.get("SOLO_EPOCA", "").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 try:
     import ia_comite
@@ -276,7 +278,13 @@ def _descargar_pil_seguro(file_id: str) -> Image.Image | None:
 def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: str, mime_type: str) -> dict:
     if not DRIVE_UPLOAD_URL:
         raise RuntimeError("Falta DRIVE_UPLOAD_URL en GitHub Secrets.")
-    payload = {"folderId": folder_id or "HISTORIAS_IG", "fileName": filename, "mimeType": mime_type, "fileBase64": base64.b64encode(data_bytes).decode("utf-8")}
+    payload = {
+        "folderId": folder_id or "HISTORIAS_IG",
+        "fileName": filename,
+        "mimeType": mime_type,
+        "fileBase64": base64.b64encode(data_bytes).decode("utf-8"),
+        **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {}),
+    }
     r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 90))
     if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
         for intento in range(3):
