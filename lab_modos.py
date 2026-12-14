@@ -42,6 +42,9 @@ ARCHIVOS_PROHIBIDOS_AUTO = {
     ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
 }
 
+_GEMINI_LAB_AGOTADOS = set()
+_GEMINI_LAB_COOLDOWN = {}
+
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
     SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets"]
@@ -130,10 +133,15 @@ def _extraer_json(txt: str) -> dict | None:
 
 def _llamar_coder_ia(prompt: str) -> dict | None:
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False):
+    ahora = time.time()
+    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:2]:
+        if ahora < _GEMINI_LAB_COOLDOWN.get(mod, 0):
+            continue
         for k in gem_keys:
+            if (k, mod) in _GEMINI_LAB_AGOTADOS:
+                continue
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=75_000))
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=35_000))
                 cfg_kw = {"response_mime_type": "application/json", "temperature": 0.1}
                 if "3.8" in mod or "4-" in mod:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
@@ -145,12 +153,18 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                 if d and isinstance(d.get("archivos"), dict):
                     return d
             except Exception as e:
-                print(f"   [Aviso Gemini {mod} en Lab] {str(e)[:120]}")
+                err = str(e)
+                print(f"   [Aviso Gemini {mod} en Lab] {err[:120]}")
+                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "API_KEY_INVALID")):
+                    _GEMINI_LAB_AGOTADOS.add((k, mod))
+                elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out")):
+                    _GEMINI_LAB_COOLDOWN[mod] = time.time() + 180
+                    break
 
     groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
     if groq_k:
         modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
-        for mod_g in modelos_groq:
+        for mod_g in modelos_groq[:2]:
             try:
                 r = cffi_requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
@@ -162,11 +176,12 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                         "response_format": {"type": "json_object"},
                         "messages": [{"role": "user", "content": prompt}],
                     },
-                    timeout=60,
+                    timeout=45,
                 )
                 if r.status_code == 200:
                     d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
                     if d and isinstance(d.get("archivos"), dict):
+                        print(f"   ✓ Código generado con Groq ({mod_g})")
                         return d
                 else:
                     print(f"   [Aviso Groq {mod_g} HTTP {r.status_code}] {r.text[:120]}")
@@ -175,7 +190,7 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
 
     or_k = os.environ.get("OPENROUTER_API_KEY", "").split(",")[0].strip()
     if or_k:
-        for mod_o in ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False):
+        for mod_o in ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:2]:
             try:
                 r = cffi_requests.post(
                     "https://openrouter.ai/api/v1/chat/completions",
@@ -186,11 +201,12 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                         "max_tokens": 7500,
                         "messages": [{"role": "user", "content": prompt}],
                     },
-                    timeout=60,
+                    timeout=45,
                 )
                 if r.status_code == 200:
                     d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
                     if d and isinstance(d.get("archivos"), dict):
+                        print(f"   ✓ Código generado con OpenRouter ({mod_o})")
                         return d
             except Exception:
                 pass
@@ -392,7 +408,8 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
         reglas_plugin = (
             f"1. Cada modo vive en su propio plugin `{PLUGINS_DIR}/<slug>.py` (NO edites `modos_lab.py`).\n"
             f"2. El plugin DEBE exportar: `MODO_ID`, `MODO_META` y `def construir(...)` con la misma firma de `hemeroteca_lupa_viva.construir(...)`.\n"
-            f"3. PROHIBIDO importar `requests`, `sys`, `importlib`, `socket`, `urllib` o leer `os.environ` dentro del plugin."
+            f"3. PROHIBIDO importar `requests`, `sys`, `importlib`, `socket`, `urllib` o leer `os.environ` dentro del plugin.\n"
+            f"4. Audio limpio y audible en IG: aplica `volume=2.2` o `dynaudnorm` sobre la mezcla de voz para evitar pistas por debajo de -20 dB."
             if es_modo_video
             else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82) y pasar `tests_sistema.py`."
         )
@@ -561,6 +578,7 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
 
 
 def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
+    t_inicio = time.time()
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
     rama = f"lab/{slug}"
     pr_num_actual = str(row[12] if len(row) > 12 else "").strip()
@@ -581,6 +599,8 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
 
     max_intentos_visuales = 1 if ((solo_demo and rc_b == 0 and not NOTAS_EDITOR) or not es_modo_video) else 2
     for intento in range(max_intentos_visuales):
+        if (time.time() - t_inicio) > 840:
+            raise RuntimeError("Tiempo límite de seguridad alcanzado antes de finalizar reintentos.")
         if solo_demo and rc_b == 0 and not notas_act and intento == 0:
             _run(["git", "checkout", "-f", "-B", rama, f"origin/{rama}"])
         else:
