@@ -985,6 +985,7 @@ def _llamar_hf_space_wan_i2v(room_pil: Image.Image, prompt_mov: str, tmp_dir: st
             for ep, info in (client.view_api(return_format="dict").get("named_endpoints") or {}).items():
                 if "load_example" in ep.lower() or "extract_frame" in ep.lower():
                     continue
+                kwargs = {}
                 for p in (info.get("parameters") or []):
                     pn = p.get("parameter_name") or ""
                     if "image" in pn.lower() or "start" in pn.lower():
