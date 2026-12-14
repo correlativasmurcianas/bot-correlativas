@@ -73,11 +73,22 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
             funcs_ml = {n.name for n in ast.parse(_leer_txt(p_ml)).body if isinstance(n, ast.FunctionDef)}
             for req in ("listar_modos_lab", "soporta_modo", "ejecutar_modo_lab"):
                 self.assertIn(req, funcs_ml, f"Falta {req} en modos_lab.py")
-        for fn in ("auditor_sistema.py", "auditor_creativo_reels.py", "lab_modos.py"):
+        for fn in ("auditor_sistema.py", "auditor_creativo.py", "lab_modos.py"):
             fp = os.path.join(ROOT, fn)
             if os.path.exists(fp):
                 funcs = {n.name for n in ast.parse(_leer_txt(fp)).body if isinstance(n, ast.FunctionDef)}
                 self.assertIn("main", funcs, f"Falta main() en {fn}")
+
+def test_meta_api_no_usa_v21_obsoleta(self):
+        for fn in ("auditor_ig.py", "comment_bot.py", "story_curator.py"):
+            fp = os.path.join(ROOT, fn)
+            if os.path.exists(fp):
+                self.assertNotIn("graph.facebook.com/v21.0", _leer_txt(fp), f"{fn} sigue usando v21.0 (muere 21/01/2027)")
+
+    def test_guardia_ast_lab_bloquea_exfiltracion_secretos(self):
+        import lab_modos
+        ok, _ = lab_modos._auditar_seguridad_ast_lab("modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')")
+        self.assertFalse(ok)
 
 
 class TestReglasStoryCurator(unittest.TestCase):
