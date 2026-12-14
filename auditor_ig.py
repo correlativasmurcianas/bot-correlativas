@@ -36,6 +36,7 @@ SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
+META_GRAPH_VERSION = os.environ.get("META_GRAPH_VERSION", "v27.0").strip()
 
 GEMINI_KEYS = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
@@ -82,7 +83,7 @@ sheets_svc = build("sheets", "v4", credentials=creds)
 
 
 def meta_get(endpoint: str, params: dict = None):
-    url = f"https://graph.facebook.com/v21.0/{endpoint.lstrip('/')}"
+    url = f"https://graph.facebook.com/{META_GRAPH_VERSION}/{endpoint.lstrip('/')}"
     q = dict(params or {})
     q["access_token"] = META_TOKEN
     r = cffi_requests.get(url, params=q, timeout=15)
@@ -260,6 +261,18 @@ def extraer_insights_post(media_id: str, media_product_type: str, aviso_error_in
                 datos[name] = vals[0].get("value", 0)
     return datos
 
+def obtener_colaboradores_reales_meta(media_id: str) -> list[dict]:
+    res = meta_get(f"{media_id}/collaborators")
+    if "error" in res:
+        return []
+    return [
+        {
+            "username": str(c.get("username") or "").strip(),
+            "status": str(c.get("invite_status") or "").strip(),
+        }
+        for c in (res.get("data") or [])
+        if c.get("username")
+    ]
 
 def extraer_metricas_cuenta_28d():
     ahora = int(time.time())
@@ -611,6 +624,8 @@ def main():
         total_int = ins.get("total_interactions", likes + comments + saved + shares + reposts) or 0
         seo_diag = _auditar_seo_caption((p.get("caption") or "").strip())
         info_sh = meta_por_post.get(p["id"]) or meta_por_cap.get(_norm_cap_cruce(p.get("caption", ""))) or {}
+        collabs_meta = obtener_colaboradores_reales_meta(p["id"]) if m_prod != "STORY" else []
+        tiene_collab_real = bool(collabs_meta)
         posts_procesados.append({
             "id": p["id"], "fecha_es": dt_es.strftime("%d/%m/%Y"), "dia": DIAS_ES[dt_es.weekday()],
             "hora_es": dt_es.strftime("%H:%M"), "hora_int": dt_es.hour, "edad_horas": round(edad_horas, 1),
@@ -626,6 +641,8 @@ def main():
             "gancho": seo_diag["gancho"], "hook_l1_chars": seo_diag["hook_l1_chars"],
             "hashtags_count": seo_diag["hashtags_count"], "tiene_cta": "SI" if seo_diag["tiene_cta"] else "NO",
             "caption_len": len((p.get("caption") or "").strip()), "url": p.get("permalink", ""),
+            "tiene_collab": tiene_collab_real,
+            "collabs_meta": ", ".join(f"@{c['username']}({c['status']})" for c in collabs_meta),
         })
 
     cab_metricas = ["ID_Post", "Fecha_ES", "Dia", "Hora_ES", "Formato", "Views", "Reach", "Saved", "Shares", "Likes", "Comments", "Total_Interacciones", "Tasa_Guardado_%", "Tasa_Compartidos_%", "Engagement_Alcance_%", "Reel_AvgWatch_ms", "Reel_Skip_Rate", "Gancho_Inicio", "Permalink", "Hook_L1_Chars", "Hashtags_Count", "Tiene_CTA_Envio", "Reposts", "Subformato_Real", "DMs_Archivo", "Tiene_Collab"]
