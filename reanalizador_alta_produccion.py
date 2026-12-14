@@ -42,6 +42,7 @@ OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "").strip()
 CF_ACCOUNT_ID = os.environ.get("CF_ACCOUNT_ID", "").strip() or "efd1615872b59df3c81add2512c09392"
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 REINICIAR_CURSOR = os.environ.get("REINICIAR_CURSOR", "false").strip().lower() == "true"
 FORZAR_TODO = os.environ.get("FORZAR_TODO", "false").strip().lower() == "true"
@@ -239,10 +240,10 @@ def buscar_archivo_drive_completo(campo_archivo: str, drive_url_fila: str, indic
                 return f_id, f"https://drive.google.com/file/d/{f_id}/view"
         if DRIVE_UPLOAD_URL and nl not in _APPS_SCRIPT_NO_HALLADOS:
             try:
-                r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "buscar_archivo_drive_personal", "nombre": nom}, allow_redirects=False, timeout=16)
+                r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "buscar_archivo_drive_personal", "nombre": nom}, allow_redirects=False, timeout=16)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
                 data = None
                 if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
-                    recho = requests.get(r.headers["Location"], timeout=16)
+                    recho = requests.get(r.headers["Location"], timeout=16)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
                     if recho.status_code == 200 and recho.text.strip().startswith("{"): data = recho.json()
                 elif r.status_code == 200 and r.text.strip().startswith("{"):
                     data = r.json()
