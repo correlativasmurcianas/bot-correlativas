@@ -51,6 +51,7 @@ SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 COFRADIA_OBJETIVO = os.environ.get("COFRADIA_OBJETIVO", "").strip()
 ASUNTO_OBJETIVO = os.environ.get("ASUNTO_OBJETIVO", "").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
@@ -385,7 +386,7 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
     if not DRIVE_UPLOAD_URL:
         return {}
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json={"folderId": DRIVE_FOLDER_ID, "fileName": nombre_archivo, "mimeType": mime_type, "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8")}, timeout=(8, 22))
+        r = requests.post(DRIVE_UPLOAD_URL, json={"folderId": DRIVE_FOLDER_ID, "fileName": nombre_archivo, "mimeType": mime_type, "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8")}, timeout=(8, 22))**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code == 200:
             return r.json()
     except Exception:
