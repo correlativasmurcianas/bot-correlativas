@@ -12,8 +12,13 @@ jobs:
 
     steps:
       - name: Despertar activador de Apps Script
-        env:
-          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
-        run: |
-          curl -sS -L --max-time 150 "${DRIVE_UPLOAD_URL}?cron=publicar"
-          echo ""
+      env:
+        DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+        WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+      run: |
+        if [ -n "${WEBAPP_SECRET}" ]; then
+          curl -fsS -L --max-time 150 --get "${DRIVE_UPLOAD_URL}" --data-urlencode "cron=publicar" --data-urlencode "secret=${WEBAPP_SECRET}"
+        else
+          curl -fsS -L --max-time 150 "${DRIVE_UPLOAD_URL}?cron=publicar"
+        fi
+        echo ""
