@@ -1209,7 +1209,7 @@ def _llamar_openai_compat(prov: str, url: str, token: str, modelos: list[str], p
             payload = {"model": mod, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 4200}
             if extra_params: payload.update(extra_params)
             if json_mode and any(x in prov for x in ("Groq", "SambaNova", "Mistral")): payload["response_format"] = {"type": "json_object"}
-            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json=payload, timeout=40)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json=payload, timeout=40)
             if r.status_code == 200:
                 data = r.json() if r.text.strip().startswith("{") else {}
                 choices = data.get("choices") or []
