@@ -301,7 +301,11 @@ def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: 
             raise RuntimeError("Error Apps Script: " + data["error"])
         return data
     time.sleep(2.0)
-    rf = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": filename, "folderId": folder_id or ""}, timeout=20)
+    rf = requests.get(
+        DRIVE_UPLOAD_URL,
+        params={"buscarArchivo": filename, "folderId": folder_id or "", **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})},
+        timeout=20,
+    )
     if rf.status_code == 200 and rf.text.strip().startswith("{") and rf.json().get("id"):
         return rf.json()
     raise RuntimeError(f"Error subiendo archivo a Drive (HTTP {r.status_code}): {r.text[:250]}")
@@ -1585,9 +1589,14 @@ def procesar_trabajo(fila: int, row: list):
 
 def main():
     asegurar_pestana_reels()
-    if ACCION_REELS == "preparar_estudio_epoca":
+    if ACCION_REELS in ("preparar_estudios", "preparar_estudio_epoca", "regenerar_epoca"):
         if hasattr(ev, "preparar_estudios_epoca"):
-            ev.preparar_estudios_epoca(sheets_svc, SHEET_ID, PESTANA_ESTUDIOS, generar_imagen_ia_gratis, _llamar_hf_space_wan_i2v, descargar_drive_por_id, subir_archivo_generico_a_drive, subir_video_a_drive)
+            ev.preparar_estudios_epoca(
+                sheets_svc, SHEET_ID, PESTANA_ESTUDIOS,
+                generar_imagen_ia_gratis, _llamar_hf_space_wan_i2v,
+                descargar_drive_por_id, subir_archivo_generico_a_drive, subir_video_a_drive,
+                solo_epoca=SOLO_EPOCA if ACCION_REELS == "regenerar_epoca" else "",
+            )
         else:
             print("⚠️ 'preparar_estudios_epoca' no está implementada en estudio_vivo.py.")
         return
