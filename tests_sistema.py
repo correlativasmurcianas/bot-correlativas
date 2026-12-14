@@ -39,6 +39,13 @@ class _MockFaltantesFinder:
 class TestIntegridadCodigoYWorkflows(unittest.TestCase):
     def test_todos_los_py_compilan_sin_errores_sintaxis(self):
         py_files = [f for f in os.listdir(ROOT) if f.endswith(".py")]
+        plugins_dir = os.path.join(ROOT, "modos_lab_plugins")
+        if os.path.isdir(plugins_dir):
+            py_files.extend(
+                os.path.join("modos_lab_plugins", f)
+                for f in os.listdir(plugins_dir)
+                if f.endswith(".py")
+            )
         self.assertGreater(len(py_files), 5)
         for fn in py_files:
             ast.parse(_leer_txt(os.path.join(ROOT, fn)), filename=fn)
