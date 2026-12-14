@@ -455,14 +455,23 @@ def _extraer_json_txt(txt: str) -> dict | None:
     return d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
 
 
+_GEMINI_VID_AGOTADOS = set()
+_GEMINI_VID_COOLDOWN = {}
+
+
 def _analizar_mp4_gemini(mp4_bytes: bytes, prompt: str) -> dict | None:
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     if not gem_keys or not mp4_bytes:
         return None
-    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False):
+    ahora = time.time()
+    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:2]:
+        if ahora < _GEMINI_VID_COOLDOWN.get(mod, 0):
+            continue
         for k in gem_keys:
+            if (k, mod) in _GEMINI_VID_AGOTADOS:
+                continue
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=90_000))
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=50_000))
                 if len(mp4_bytes) < 18_000_000:
                     part_v = types.Part.from_bytes(data=mp4_bytes, mime_type="video/mp4")
                 else:
@@ -488,7 +497,13 @@ def _analizar_mp4_gemini(mp4_bytes: bytes, prompt: str) -> dict | None:
                 if d and "nota_1_10" in d:
                     return d
             except Exception as e:
-                print(f"   [Gemini Video {mod}] {str(e)[:110]}")
+                err = str(e)
+                print(f"   [Gemini Video {mod}] {err[:110]}")
+                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "API_KEY_INVALID")):
+                    _GEMINI_VID_AGOTADOS.add((k, mod))
+                elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out")):
+                    _GEMINI_VID_COOLDOWN[mod] = time.time() + 180
+                    break
     return None
 
 
