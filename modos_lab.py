@@ -2,6 +2,7 @@ import math
 import os
 import re
 import subprocess
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 import estudio_vivo as ev
@@ -9,7 +10,7 @@ import estudio_vivo as ev
 MODOS_DISPONIBLES_LAB = {
     "HEMEROTECA_LUPA_VIVA": {
         "nombre": "🔍 Hemeroteca Lupa Viva (Lab)",
-        "descripcion": "Apertura rápida 0.3s con recorte ampliado y barrido de subrayado rojo sobre el documento real + subtítulos de alto contraste.",
+        "descripcion": "Apertura rápida 0.3s con recorte ampliado, barrido de subrayado rojo sobre líneas reales de tinta, logo corporativo y subtítulos sin solape.",
     }
 }
 
@@ -23,6 +24,35 @@ def listar_modos_lab() -> list[dict]:
 
 def soporta_modo(modo: str) -> bool:
     return (modo or "").strip().upper() in MODOS_DISPONIBLES_LAB
+
+
+def _detectar_bandas_tinta_y(img_rgb: np.ndarray, h_dest: int = 1140) -> list[int]:
+    """Detecta las 3 coordenadas Y con mayor densidad real de texto impreso en el recorte."""
+    try:
+        gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
+        tinta = (gray < 135).astype(np.float32)
+        perfil = np.mean(tinta, axis=1)
+        margen = max(40, int(h_dest * 0.12))
+        cands = []
+        for y in range(margen, h_dest - margen, 95):
+            sc = float(np.mean(perfil[max(0, y - 16):min(h_dest, y + 16)]))
+            cands.append((sc, y))
+        cands.sort(reverse=True)
+        ys = sorted(y for _, y in cands[:3])
+        return ys if len(ys) == 3 else [int(h_dest * 0.28), int(h_dest * 0.48), int(h_dest * 0.68)]
+    except Exception:
+        return [int(h_dest * 0.28), int(h_dest * 0.48), int(h_dest * 0.68)]
+
+
+def _preparar_logo_circular(logo_img: Image.Image | None, size: int = 86) -> Image.Image | None:
+    if logo_img is None:
+        return None
+    im = logo_img.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.paste(im, (0, 0), mask)
+    return out
 
 
 def construir_hemeroteca_lupa_viva(
@@ -45,14 +75,18 @@ def construir_hemeroteca_lupa_viva(
     out_mp4: str,
     **kwargs,
 ):
-    """Modo de alto ritmo: gancho visual inmediato sobre el periódico real con barrido de lupa y subrayado rojo."""
+    """Modo de alto ritmo: gancho visual inmediato sobre el periódico real con subrayado sobre líneas reales y logo."""
     W, H = 1080, 1920
     fps = 30
     dur_total = min(88.0, max(dur_audio + 2.0, 18.0))
     total_frames = int(math.ceil(dur_total * fps))
 
     base_doc = (orig_img or (lamina_imgs[-1] if lamina_imgs else Image.new("RGB", (W, H), "#EAE4D8"))).convert("RGB")
-    escena_doc = ev.Escena25D(np.array(base_doc.resize((1200, 1600), Image.Resampling.LANCZOS)), ev.estimar_profundidad_25d(np.array(base_doc.resize((1200, 1600), Image.Resampling.LANCZOS))), 980, 1140, base_zoom=1.06)
+    arr_doc = np.array(base_doc.resize((1200, 1600), Image.Resampling.LANCZOS))
+    escena_doc = ev.Escena25D(arr_doc, ev.estimar_profundidad_25d(arr_doc), 980, 1140, base_zoom=1.06)
+
+    fr_ini = escena_doc.frame(0.0, amp_x=0.0, amp_y=0.0, zoom_extra=0.0)
+    bandas_y = [270 + y for y in _detectar_bandas_tinta_y(fr_ini, 1140)]
 
     titular = str((laminas_texto[0] if laminas_texto else {}).get("titulo") or cofradia).strip()[:48]
     citas = []
@@ -66,7 +100,8 @@ def construir_hemeroteca_lupa_viva(
     f_kicker = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 22)
     f_tit = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 40)
     f_cita = ev.cargar_fuente(ev.FONT_SERIF_ITALIC, 26)
-    f_cta = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 24)
+    f_cta = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 23)
+    logo_circ = _preparar_logo_circular(logo_img or escudo_img, 82)
 
     fondo_base = np.full((H, W, 3), (24, 14, 12), dtype=np.uint8)
     ass_esc = path_ass.replace("\\", "/").replace(":", "\\:")
@@ -85,7 +120,7 @@ def construir_hemeroteca_lupa_viva(
     vf = f"[0:v]ass='{ass_esc}'[vout]" if use_ass else "[0:v]copy[vout]"
     proc = subprocess.Popen(
         ["ffmpeg", "-y", *inputs, "-filter_complex", f"{vf};{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out_mp4],
-        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
     )
 
     try:
@@ -95,14 +130,13 @@ def construir_hemeroteca_lupa_viva(
             fr_doc = escena_doc.frame(prog, amp_x=28.0, amp_y=18.0, zoom_extra=0.32)
             canvas[270:1410, 50:1030] = fr_doc
 
-            # Barrido de subrayado rojo sobre el documento en los primeros 6 segundos
             if f_idx < int(8.5 * fps):
                 p_sub = min(1.0, (f_idx % int(2.8 * fps)) / float(int(2.2 * fps)))
                 rw = max(20, int(680 * p_sub))
-                y_line = 580 + ((f_idx // int(2.8 * fps)) % 3) * 140
-                roi = canvas[y_line:y_line + 34, 180:180 + rw].astype(np.float32)
+                y_line = bandas_y[(f_idx // int(2.8 * fps)) % len(bandas_y)]
+                roi = canvas[y_line:y_line + 30, 180:180 + rw].astype(np.float32)
                 red = np.array([210.0, 45.0, 35.0], dtype=np.float32)
-                canvas[y_line:y_line + 34, 180:180 + rw] = np.clip(roi * 0.65 + red * 0.35, 0, 255).astype(np.uint8)
+                canvas[y_line:y_line + 30, 180:180 + rw] = np.clip(roi * 0.65 + red * 0.35, 0, 255).astype(np.uint8)
 
             pil = Image.fromarray(canvas)
             draw = ImageDraw.Draw(pil)
@@ -113,16 +147,22 @@ def construir_hemeroteca_lupa_viva(
             draw.text((84, 198), (cofradia or "Murcia")[:42], fill="#5A4A42", font=f_cita)
 
             idx_cita = min(len(citas) - 1, int(prog * len(citas)))
-            draw.rectangle([(50, 1430), (1030, 1525)], fill="#160B0A", outline="#D4AF37", width=2)
-            draw.text((540, 1478), citas[idx_cita][:64], fill="#F5F0E6", font=f_cita, anchor="mm")
+            draw.rectangle([(50, 1425), (1030, 1515)], fill="#160B0A", outline="#D4AF37", width=2)
+            draw.text((540, 1470), citas[idx_cita][:64], fill="#F5F0E6", font=f_cita, anchor="mm")
+
+            if logo_circ is not None:
+                pil.paste(logo_circ, (62, 1774), logo_circ)
 
             if prog > 0.78:
-                draw.rounded_rectangle([(190, 1745), (890, 1815)], radius=24, fill="#6A1B1A", outline="#D4AF37", width=2)
-                draw.text((540, 1780), "📂 Comenta «ARCHIVO» para el original", fill="#F5F0E6", font=f_cta, anchor="mm")
+                draw.rounded_rectangle([(200, 1785), (960, 1848)], radius=22, fill="#6A1B1A", outline="#D4AF37", width=2)
+                draw.text((580, 1816), "📂 Comenta «ARCHIVO» para el original", fill="#F5F0E6", font=f_cta, anchor="mm")
 
             proc.stdin.write(np.array(pil).tobytes())
         proc.stdin.close()
-        proc.wait()
+        ret = proc.wait()
+        if ret != 0:
+            err_ff = (proc.stderr.read() or b"").decode("utf-8", errors="ignore")[-400:]
+            raise RuntimeError(f"FFmpeg falló ({ret}): {err_ff}")
     finally:
         if proc.stdin and not proc.stdin.closed:
             proc.stdin.close()
