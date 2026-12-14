@@ -57,6 +57,7 @@ jobs:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           MAX_FILAS_LOTE: ${{ github.event.inputs.max_filas_lote || '45' }}
           FORZAR_TODO: ${{ github.event.inputs.forzar_todo || 'false' }}
           REINICIAR_CURSOR: ${{ github.event.inputs.reiniciar_cursor || 'false' }}
