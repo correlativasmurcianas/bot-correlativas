@@ -57,6 +57,7 @@ jobs:
             mediapipe \
             ddgs \
             gradio_client
+            pymupdf
 
       - name: Configurar Node.js para Remotion (Documental TV)
         uses: actions/setup-node@v4
@@ -98,4 +99,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           ACCION_REELS: ${{ inputs.accion || 'generar_reels' }}
           SOLO_EPOCA: ${{ inputs.solo_epoca || '' }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
         run: python reels_maker.py
