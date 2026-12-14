@@ -22,7 +22,7 @@ if hasattr(sys.stdout, "reconfigure"):
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
-GITHUB_TOKEN = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GITHUB_PAT") or "").strip()
+GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
 
 ACCION_LAB = os.environ.get("ACCION_LAB", "crear_pr_mejora").strip()
@@ -32,13 +32,14 @@ ID_REEL_BASE = os.environ.get("ID_REEL_BASE", "").strip()
 MERGE_SHA = os.environ.get("MERGE_SHA", "").strip()
 
 TAB_PROPUESTAS = "Propuestas_Mejora"
+TAB_CONTROL_LEGADO = "Control_Legado"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PLUGINS_DIR = "modos_lab_plugins"
 
 ARCHIVOS_PROHIBIDOS_AUTO = {
     "story_curator.py", "salzillo_bot.py", "salzillo_agentes.py", "ia_comite.py",
-    "tests_sistema.py", "REGLAS_SISTEMA.md", ".github/workflows/historias.yml",
-    ".github/workflows/salzillo.yml",
+    "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
+    ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
 }
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
@@ -64,6 +65,18 @@ def _slug_modo(texto: str) -> str:
     norm = "".join(c for c in unicodedata.normalize("NFD", str(texto or "")) if unicodedata.category(c) != "Mn")
     slug = re.sub(r"[^a-z0-9]+", "_", norm.lower()).strip("_")
     return (slug[:36].strip("_") or "modo_lab_custom")
+
+
+def _es_modo_legado_activo() -> bool:
+    try:
+        rows = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{TAB_CONTROL_LEGADO}'!A2:G"
+        ).execute().get("values", [])
+        if not rows:
+            return False
+        return str(rows[-1][2] if len(rows[-1]) > 2 else "").strip().upper() == "LEGADO_ACTIVO"
+    except Exception:
+        return False
 
 
 def _buscar_fila_propuesta(id_prop: str) -> tuple[int | None, list | None]:
@@ -216,7 +229,7 @@ def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
     return True, "OK"
 
 
-def _validar_codigo_local(rutas_modificadas: list[str]) -> tuple[bool, str]:
+def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema: bool = False) -> tuple[bool, str]:
     py_mods = []
     for rel in rutas_modificadas:
         p = os.path.join(ROOT, rel)
@@ -228,9 +241,10 @@ def _validar_codigo_local(rutas_modificadas: list[str]) -> tuple[bool, str]:
                 ast.parse(src, filename=rel)
             except SyntaxError as se:
                 return False, f"SyntaxError en {rel} línea {se.lineno}: {se.msg}"
-            ok_seg, err_seg = _auditar_seguridad_ast_lab(rel, src)
-            if not ok_seg:
-                return False, err_seg
+            if not permitir_red_en_sistema or rel.startswith(f"{PLUGINS_DIR}/") or rel == "modos_lab.py":
+                ok_seg, err_seg = _auditar_seguridad_ast_lab(rel, src)
+                if not ok_seg:
+                    return False, err_seg
 
     if py_mods:
         try:
@@ -252,7 +266,6 @@ def _validar_codigo_local(rutas_modificadas: list[str]) -> tuple[bool, str]:
 
 
 def _registrar_plugin_en_modos_lab(plugin_slug: str, modo_id: str, nombre_ui: str, descripcion: str) -> bool:
-    """Registra determinísticamente un plugin en modos_lab.py sin riesgo de truncamiento IA."""
     ruta_ml = os.path.join(ROOT, "modos_lab.py")
     if not os.path.exists(ruta_ml):
         return False
@@ -296,7 +309,6 @@ def _registrar_plugin_en_modos_lab(plugin_slug: str, modo_id: str, nombre_ui: st
 
 
 def _resolver_objetivos_edicion(tipo: str, tit: str, archivos_raw: list[str]) -> tuple[list[str], str]:
-    """Enruta NUEVO_MODO y MEJORA_MODO hacia plugins individuales en modos_lab_plugins/."""
     plugins_existentes = []
     p_dir = os.path.join(ROOT, PLUGINS_DIR)
     if os.path.isdir(p_dir):
@@ -368,43 +380,48 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
     with open(os.path.join(ROOT, "REGLAS_SISTEMA.md"), "r", encoding="utf-8") as fh_r:
         reglas_txt = fh_r.read()[:2500]
 
+    es_modo_video = tipo in ("NUEVO_MODO", "MEJORA_MODO") or bool(plugin_slug_obj)
     ultimo_error = ""
     resumen_final = ""
-    modo_creado = ""
 
     for _ in range(3):
         bloque_notas = f"INSTRUCCIONES / CRÍTICAS A CORREGIR DEL EDITOR O AUDITOR:\n{notas}\n" if notas else ""
         bloque_error = f"ERROR DE COMPILACIÓN/TEST ANTERIOR QUE DEBES CORREGIR:\n{ultimo_error}\n" if ultimo_error else ""
         bloque_plantilla = f"\nPLANTILLA DE PLUGIN DE REFERENCIA ({PLUGINS_DIR}/hemeroteca_lupa_viva.py):\n{plantilla_ref}\n" if plantilla_ref else ""
 
+        reglas_plugin = (
+            f"1. Cada modo vive en su propio plugin `{PLUGINS_DIR}/<slug>.py` (NO edites `modos_lab.py`).\n"
+            f"2. El plugin DEBE exportar: `MODO_ID`, `MODO_META` y `def construir(...)` con la misma firma de `hemeroteca_lupa_viva.construir(...)`.\n"
+            f"3. PROHIBIDO importar `requests`, `sys`, `importlib`, `socket`, `urllib` o leer `os.environ` dentro del plugin."
+            if es_modo_video
+            else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82) y pasar `tests_sistema.py`."
+        )
+
         prompt = f"""Eres el Ingeniero Senior Python/FFmpeg/Remotion implementando en una RAMA DE PRUEBAS ({rama}) una propuesta aprobada para pruebas.
-REGLAS INQUEBRANTABLES (PROHIBIDO TOCAR story_curator.py, salzillo_*, ia_comite.py, tests_sistema.py, modos_lab.py):
+REGLAS INQUEBRANTABLES (PROHIBIDO TOCAR story_curator.py, salzillo_*, ia_comite.py, tests_sistema.py, modos_lab.py, Code.gs, Index.html):
 {reglas_txt}
 
 PROPUESTA [{tipo}]: {tit}
 Qué falla / oportunidad: {que_falla}
 Qué debe hacer la solución: {que_hara}
 {bloque_notas}{bloque_error}
-ARCHIVO(S) OBJETIVO (escribe aquí el plugin aislado):
+ARCHIVO(S) OBJETIVO:
 {json.dumps(archivos_obj, ensure_ascii=False)}
 
-CONTENIDO ACTUAL DEL ARCHIVO OBJETIVO (si ya existe):
+CONTENIDO ACTUAL DEL ARCHIVO OBJETIVO:
 {json.dumps(contexto_archivos, ensure_ascii=False)}
 {bloque_plantilla}
 REQUISITOS ESTRICTOS:
-1. Cada modo vive en su propio plugin `{PLUGINS_DIR}/<slug>.py` (NO edites `modos_lab.py`; el registro automático en `modos_lab.py` lo hace el sistema).
-2. El plugin DEBE exportar: `MODO_ID` (en MAYÚSCULAS_CON_GUIONES), `MODO_META = {{"nombre": "...", "descripcion": "..."}}` y `def construir(...)` con la misma firma exacta de `hemeroteca_lupa_viva.construir(...)`.
-3. PROHIBIDO importar `requests`, `sys`, `importlib`, `socket`, `urllib` o leer `os.environ` dentro del plugin (solo `os.path`, `subprocess` para FFmpeg, `cv2`, `numpy`, `PIL`, `estudio_vivo`, `cine_huerta`, `math`, `re`).
-4. Todo código Python debe compilar limpio, pasar Ruff (E9,F63,F7,F82) y pasar `tests_sistema.py`.
+{reglas_plugin}
 
 DEVUELVE SOLO JSON:
 {{
-  "modo_lab_id": "NOMBRE_EN_MAYUSCULAS",
+  "modo_lab_id": "NOMBRE_EN_MAYUSCULAS_SI_APLICA",
   "nombre_ui": "🎬 Nombre corto para botón",
   "descripcion": "Descripción breve del modo",
   "resumen_cambio": "Explicación clara de qué se creó o corrigió",
   "archivos": {{
-    "{archivos_obj[0]}": "contenido completo del plugin..."
+    "{archivos_obj[0]}": "contenido completo del archivo..."
   }}
 }}"""
         res = _llamar_coder_ia(prompt)
@@ -450,7 +467,7 @@ DEVUELVE SOLO JSON:
             ):
                 rutas_escritas.append("modos_lab.py")
 
-        ok, err_val = _validar_codigo_local(rutas_escritas)
+        ok, err_val = _validar_codigo_local(rutas_escritas, permitir_red_en_sistema=not es_modo_video)
         if ok:
             resumen_final = str(res.get("resumen_cambio") or tit)
             return True, resumen_final, modo_creado
@@ -470,7 +487,6 @@ DEVUELVE SOLO JSON:
 
 
 def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: list) -> tuple[str, dict | None]:
-    """Renderiza el MP4 demo y lo somete a re-auditoría automática antes de abrir el PR."""
     try:
         import importlib
         import reels_maker as rm
@@ -549,6 +565,8 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     rama = f"lab/{slug}"
     pr_num_actual = str(row[12] if len(row) > 12 else "").strip()
     pr_url_actual = str(row[13] if len(row) > 13 else "").strip()
+    tipo = str(row[3] if len(row) > 3 else "").upper()
+    es_modo_video = tipo in ("NUEVO_MODO", "MEJORA_MODO")
 
     _run(["git", "config", "user.name", "Correlativas Lab Bot"])
     _run(["git", "config", "user.email", "lab@correlativas.local"])
@@ -561,7 +579,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     demo_url = ""
     audit_res = None
 
-    max_intentos_visuales = 1 if (solo_demo and rc_b == 0 and not NOTAS_EDITOR) else 2
+    max_intentos_visuales = 1 if ((solo_demo and rc_b == 0 and not NOTAS_EDITOR) or not es_modo_video) else 2
     for intento in range(max_intentos_visuales):
         if solo_demo and rc_b == 0 and not notas_act and intento == 0:
             _run(["git", "checkout", "-f", "-B", rama, f"origin/{rama}"])
@@ -573,16 +591,15 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
                 _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {resumen[:160]}")
                 raise RuntimeError(resumen)
 
-        demo_url, audit_res = _renderizar_demo_y_reauditar(modo_creado, ID_PROPUESTA, row)
-        if audit_res is None or audit_res.get("aprobado", True):
-            break
-
-        critica = str(audit_res.get("diagnostico_duro") or "El vídeo demo no superó la re-auditoría visual/audio.")
-        print(f"   ⚠️ Demo rechazado por re-auditoría (intento {intento + 1}/{max_intentos_visuales}): {critica[:180]}")
-        if intento + 1 >= max_intentos_visuales:
-            _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Rechazado re-auditoría ({audit_res.get('nota_1_10', '-')}/10): {critica[:120]}")
-            raise RuntimeError(f"Demo no superó la re-auditoría automática: {critica}")
-        notas_act = (f"{NOTAS_EDITOR}\n" if NOTAS_EDITOR else "") + f"CORREGIR TRAS RE-AUDITORÍA DEL VÍDEO DEMO ({audit_res.get('nota_1_10', '-')}/10): {critica}"
+        if es_modo_video:
+            demo_url, audit_res = _renderizar_demo_y_reauditar(modo_creado, ID_PROPUESTA, row)
+            if audit_res is None or audit_res.get("aprobado", True):
+                break
+            critica = str(audit_res.get("diagnostico_duro") or "El vídeo demo no superó la re-auditoría visual/audio.")
+            if intento + 1 >= max_intentos_visuales:
+                _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Rechazado re-auditoría ({audit_res.get('nota_1_10', '-')}/10): {critica[:120]}")
+                raise RuntimeError(f"Demo no superó la re-auditoría automática: {critica}")
+            notas_act = (f"{NOTAS_EDITOR}\n" if NOTAS_EDITOR else "") + f"CORREGIR TRAS RE-AUDITORÍA DEL VÍDEO DEMO ({audit_res.get('nota_1_10', '-')}/10): {critica}"
 
     _run(["git", "add", "-A"])
     _run(["git", "rm", "-rf", "--cached", "--ignore-unmatch", "remotion_tv/node_modules"], check=False)
@@ -629,14 +646,14 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     print(f"✓ PR listo ({pr_url_actual}) | Demo MP4: {demo_url or 'sin demo'}")
 
 
-def accion_aprobar_merge(fila: int, row: list):
+def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO"):
     pr_num = str(row[12] if len(row) > 12 else "").strip()
     if not pr_num:
         raise RuntimeError("No hay PR_Number en esta fila.")
     r_m = requests.put(
         f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{pr_num}/merge",
         headers=_gh_headers(),
-        json={"merge_method": "squash", "commit_title": f"Aceptado desde App: {row[4] if len(row) > 4 else ID_PROPUESTA}"},
+        json={"merge_method": "squash", "commit_title": f"Aceptado ({estado_final}): {row[4] if len(row) > 4 else ID_PROPUESTA}"},
         timeout=25,
     )
     if r_m.status_code not in (200, 201):
@@ -651,8 +668,22 @@ def accion_aprobar_merge(fila: int, row: list):
         )
     except Exception:
         pass
-    _actualizar_propuesta(fila, "APLICADO", merge_sha=sha)
-    print(f"✓ PR #{pr_num} fusionado en main (SHA: {sha}) y rama lab/{slug} limpiada.")
+    _actualizar_propuesta(fila, estado_final, merge_sha=sha)
+    print(f"✓ PR #{pr_num} fusionado en main (SHA: {sha}, estado: {estado_final}).")
+
+
+def accion_auto_reparar_legado(fila: int, row: list):
+    if not _es_modo_legado_activo():
+        raise RuntimeError("Seguridad: auto_reparar_legado rechazado porque Control_Legado NO está en LEGADO_ACTIVO.")
+    riesgo = str(row[8] if len(row) > 8 else "").strip().upper()
+    if riesgo != "BAJO":
+        raise RuntimeError(f"Seguridad: auto_reparar_legado solo admite Riesgo BAJO (recibido: {riesgo}).")
+
+    accion_crear_o_probar(fila, row, solo_demo=False)
+    _, row_act = _buscar_fila_propuesta(ID_PROPUESTA)
+    if not row_act or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO":
+        raise RuntimeError("El PR no alcanzó estado PR_ABIERTO tras las validaciones.")
+    accion_aprobar_merge(fila, row_act, estado_final="APLICADO_AUTO_LEGADO")
 
 
 def accion_revertir_commit(fila: int, row: list):
@@ -667,7 +698,7 @@ def accion_revertir_commit(fila: int, row: list):
     if rc != 0:
         _run(["git", "revert", "--abort"], check=False)
         _run(["git", "revert", "-m", "1", "--no-edit", sha])
-    ok, err = _validar_codigo_local([])
+    ok, err = _validar_codigo_local([], permitir_red_en_sistema=True)
     if not ok:
         raise RuntimeError(f"Revert falló tests: {err}")
     _run(["git", "push", "origin", "main"])
@@ -706,6 +737,8 @@ def main():
             accion_crear_o_probar(fila, row, solo_demo=True)
         elif ACCION_LAB == "aprobar_merge":
             accion_aprobar_merge(fila, row)
+        elif ACCION_LAB == "auto_reparar_legado":
+            accion_auto_reparar_legado(fila, row)
         elif ACCION_LAB == "revertir_commit":
             accion_revertir_commit(fila, row)
         elif ACCION_LAB == "descartar_pr":
