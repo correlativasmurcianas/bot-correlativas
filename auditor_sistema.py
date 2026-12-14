@@ -24,6 +24,7 @@ SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 GITHUB_TOKEN = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GITHUB_PAT") or "").strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 TAB_AUDITOR = "Auditor_Sistema"
 TAB_PROPUESTAS = "Propuestas_Mejora"
@@ -240,7 +241,7 @@ def auditar_proveedores_ia() -> str:
                 headers={"Authorization": f"Bearer {mistral_k}"},
                 json={"model": "mistral-small-latest", "messages": [{"role": "user", "content": "ok"}], "max_tokens": 2},
                 timeout=8,
-            )
+            )**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
             if rm.status_code == 402:
                 partes.append("Mistral=inactivo(sin_saldo)")
         except Exception:
@@ -252,7 +253,7 @@ def ejecutar_backup_sheet_7d() -> str:
     if not DRIVE_UPLOAD_URL:
         return "Sin DRIVE_UPLOAD_URL"
     try:
-        r = requests.get(DRIVE_UPLOAD_URL, params={"cron": "backup7d"}, timeout=45)
+        r = requests.get(DRIVE_UPLOAD_URL, params={"cron": "backup7d"}, timeout=45)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
             if d.get("ok"):
