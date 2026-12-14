@@ -27,6 +27,8 @@ RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 COFRADIA_OBJETIVO = os.environ.get("COFRADIA_OBJETIVO", "").strip()
+ASUNTO_OBJETIVO = os.environ.get("ASUNTO_OBJETIVO", "").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
@@ -312,7 +314,7 @@ def es_falso_positivo_obvio(pista: str) -> bool:
 
 def construir_tareas_cofradia_objetivo(cola_base, objetivo: str):
     clave = _clave_cofradia(objetivo)
-    consultas = list(TERMINOS_POR_COFRADIA.get(clave, [objetivo]))
+    consultas (consultas.insert(0, f"{ASUNTO_OBJETIVO} {objetivo}".strip()))
     if objetivo.strip() and objetivo.strip() not in consultas:
         consultas.append(objetivo.strip())
     coinciden, vistas = [], set()
@@ -426,7 +428,7 @@ def calcular_nombre(fecha_str, ext, existentes, pista=""):
 def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
     if not DRIVE_UPLOAD_URL: return {}
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json={"folderId": DRIVE_FOLDER_ID, "fileName": nombre_archivo, "mimeType": mime_type, "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8")}, timeout=(10, 28))
+        r = requests.post(DRIVE_UPLOAD_URL, json={"folderId": DRIVE_FOLDER_ID, "fileName": nombre_archivo, "mimeType": mime_type, "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8")}, timeout=(10, 28))**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
         if r.status_code == 200: return r.json()
     except Exception as e:
         print(f"   [ERROR DRIVE] {e}")
