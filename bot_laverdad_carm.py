@@ -579,7 +579,7 @@ def _llamar_respaldo_vision(prompt, contenido_bytes, mime_type):
     if OPENROUTER_API_KEY: provs.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "google/gemma-4-31b-it:free"))
     for _, url, token, modelo in provs:
         try:
-            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json={"model": modelo, "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64}"}}]}], "temperature": 0.1, "max_tokens": 1000}, timeout=25)
+            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json={"model": modelo, "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64}"}}]}], "temperature": 0.1, "max_tokens": 1000}, timeout=25)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
             if r.status_code == 200:
                 datos = _extraer_json_texto(r.json()["choices"][0]["message"].get("content") or "")
                 if datos: return datos
