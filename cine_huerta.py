@@ -284,7 +284,7 @@ def _generar_bucle_humo_seamless(n_frames: int = 120, w: int = 270, h: int = 480
     xs_n = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
     # La columna nace estrecha abajo (incensario) y se abre hacia el centro/arriba
     width_env = 0.22 + 0.58 * (1.0 - ys_n)
-    vert_fade = np.sin(np.clip(ys_n, 0.0, 1.0) * math.pi) ** 0.75
+    vert_fade = np.maximum(0.0, np.sin(np.clip(ys_n, 0.0, 1.0) * math.pi)) ** 0.75
     smoke_loop = np.zeros((n_frames, h, w), dtype=np.float32)
 
     for f_i in range(n_frames):
@@ -393,6 +393,8 @@ def _renderizar_cine_base_con_humo(
 ) -> bool:
     """Compone toda la película base 1080x1920: Casa Huerta viva + humo ascendente + fotos B&N 2.5D dibujadas en el humo."""
     W, H = 1080, 1920
+    # Procesamos la mezcla NumPy a mitad de resolución (540x960) y FFmpeg escala a 1080x1920: 4x más rápido en CPU
+    RW, RH = 540, 960
     fps = 30
     room_u8 = np.array(room_pil.convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
     room_depth = ev.estimar_profundidad_25d(room_u8)
@@ -401,43 +403,54 @@ def _renderizar_cine_base_con_humo(
 
     print("   -> Generando simulación de humo de incienso volumétrico...")
     smoke_small = _generar_bucle_humo_seamless(n_frames=120, w=270, h=480)
+    smoke_rw = np.array([cv2.resize(s, (RW, RH), interpolation=cv2.INTER_LINEAR) for s in smoke_small], dtype=np.float32)
 
     body_frames = max(60, total_frames - intro_frames - outro_frames)
     n_esc = max(1, len(fotos_data))
     dur_por_esc = body_frames // n_esc
 
-    # Zona central donde flota la imagen dibujada en el humo (920x1020)
-    bx, by, bw, bh = 80, 230, 920, 1020
+    # Zona central escalada a RWxRH (equivale a 80, 230, 920, 1020 en 1080x1920)
+    bx, by, bw, bh = 40, 115, 460, 510
+
+    # Precalculamos máscaras escaladas a bw x bh para no hacer GaussianBlur en cada frame
+    for d in fotos_data + ([orig_data] if orig_data is not None else []):
+        d["edge_mask_half"] = cv2.resize(d["edge_mask"], (bw, bh), interpolation=cv2.INTER_LINEAR)
+        if d.get("rect_inner") is not None:
+            ox_r, oy_r, nw_r, nh_r = d["rect_inner"]
+            rm = np.zeros((1020, 920), dtype=np.float32)
+            cv2.rectangle(rm, (ox_r + 6, oy_r + 6), (ox_r + nw_r - 6, oy_r + nh_r - 6), 1.0, -1)
+            rm = cv2.GaussianBlur(rm, (21, 21), 0)
+            d["rect_mask_half"] = cv2.resize(rm, (bw, bh), interpolation=cv2.INTER_LINEAR)
 
     cmd = [
         "ffmpeg", "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
-        "-s", f"{W}x{H}", "-r", str(fps), "-i", "-",
+        "-s", f"{RW}x{RH}", "-r", str(fps), "-i", "-",
+        "-vf", f"scale={W}:{H}:flags=bilinear",
         "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0",
         "-pix_fmt", "yuv420p", "-crf", "22", "-an", out_mp4
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    sm_col = np.array([235.0, 226.0, 212.0], dtype=np.float32)
+    stroke_col = np.array([245.0, 236.0, 220.0], dtype=np.float32)
 
     try:
         for f_idx in range(total_frames):
+            if f_idx % 150 == 0 or f_idx == total_frames - 1:
+                print(f"   -> [CineHuerta] Renderizando frame {f_idx}/{total_frames}...")
             t_glob = f_idx / max(1, total_frames - 1)
-            # 1. Fondo Casa de Huerta vivo (Wan 2.2 si disponible, o 2.5D)
+
             if wan_frames:
-                bg = wan_frames[f_idx % len(wan_frames)].astype(np.float32)
+                bg_full = wan_frames[f_idx % len(wan_frames)]
             else:
-                bg = escena_room.frame(math.sin(t_glob * math.pi), amp_x=11.0, amp_y=5.0, zoom_extra=0.05).astype(np.float32)
+                bg_full = escena_room.frame(math.sin(t_glob * math.pi), amp_x=11.0, amp_y=5.0, zoom_extra=0.05)
 
-            # Parpadeo sutil de cirios + viñeta solemne
+            bg = cv2.resize(bg_full, (RW, RH), interpolation=cv2.INTER_LINEAR).astype(np.float32)
             flicker = 0.94 + 0.05 * math.sin(f_idx * 0.27) + 0.02 * math.cos(f_idx * 0.43)
-            bg = bg * flicker
+            bg *= flicker
+            bg[85:680, :] *= 0.62
 
-            # Oscurecimiento atmosférico suave en el tercio central para que resalte el humo blanco/plata
-            bg[170:1360, :] *= 0.62
+            sm_f = smoke_rw[f_idx % len(smoke_rw)]
 
-            # 2. Humo de incienso real subiendo continuamente desde el incensario
-            sm_f = cv2.resize(smoke_small[f_idx % len(smoke_small)], (W, H), interpolation=cv2.INTER_LINEAR)
-            sm_col = np.array([235.0, 226.0, 212.0], dtype=np.float32)
-
-            # 3. Dibujado en el humo + 2.5D de la escena activa o documento final
             esc_actual = None
             p_local = 0.0
             es_outro = False
@@ -456,7 +469,6 @@ def _renderizar_cine_base_con_humo(
                 esc_actual = orig_data
 
             if esc_actual is not None:
-                # Aparición y disolución en el humo
                 if p_local < 0.24:
                     fade_env = p_local / 0.24
                 elif p_local > 0.84 and not es_outro:
@@ -464,39 +476,35 @@ def _renderizar_cine_base_con_humo(
                 else:
                     fade_env = 1.0
 
-                # Paralaje 2.5D continuo
-                fr_bw = esc_actual["escena_bw"].frame(p_local, amp_x=20.0, amp_y=10.0, zoom_extra=0.11).astype(np.float32)
+                fr_bw_full = esc_actual["escena_bw"].frame(p_local, amp_x=20.0, amp_y=10.0, zoom_extra=0.11)
+                fr_bw = cv2.resize(fr_bw_full, (bw, bh), interpolation=cv2.INTER_LINEAR).astype(np.float32)
 
-                # Trazos luminosos que "dibujan" la escena dentro del humo en el primer 36%
-                stroke_canvas = np.zeros((bh, bw), dtype=np.uint8)
+                stroke_fade = 1.0 if p_local < 0.26 else max(0.0, 1.0 - (p_local - 0.26) / 0.18)
+                stroke_glow = None
                 cnts = esc_actual["contours"]
-                if p_local < 0.42 and cnts:
+                if p_local < 0.42 and cnts and stroke_fade > 0.01:
+                    stroke_canvas = np.zeros((1020, 920), dtype=np.uint8)
                     n_cnt = max(1, int(len(cnts) * min(1.0, p_local / 0.34)))
                     cv2.drawContours(stroke_canvas, cnts[:n_cnt], -1, 255, 2)
-                stroke_glow = cv2.GaussianBlur(stroke_canvas.astype(np.float32) / 255.0, (5, 5), 0)
-                stroke_fade = 1.0 if p_local < 0.26 else max(0.0, 1.0 - (p_local - 0.26) / 0.18)
+                    sg_small = cv2.resize(stroke_canvas, (bw, bh), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+                    stroke_glow = cv2.GaussianBlur(sg_small, (3, 3), 0)
 
-                # La imagen B&N nace modulada por la propia densidad del humo ascendente
                 sm_roi = sm_f[by:by + bh, bx:bx + bw]
                 sm_reveal = np.clip(0.30 + 1.35 * sm_roi, 0.0, 1.0)
                 lum_bw = np.mean(fr_bw, axis=2) / 255.0
+                edge_m = esc_actual["edge_mask_half"]
 
-                # En blanco y negro de humo: las zonas oscuras quedan transparentes dejando ver la Casa de la Huerta
                 if es_outro and p_local > 0.28 and esc_actual["escena_col"] is not None:
-                    # En la prueba documental final, se aclara del B&N en humo hacia su color original legible
                     p_color = min(1.0, (p_local - 0.28) / 0.24)
-                    fr_col = esc_actual["escena_col"].frame(p_local, amp_x=14.0, amp_y=8.0, zoom_extra=0.09).astype(np.float32)
+                    fr_col_full = esc_actual["escena_col"].frame(p_local, amp_x=14.0, amp_y=8.0, zoom_extra=0.09)
+                    fr_col = cv2.resize(fr_col_full, (bw, bh), interpolation=cv2.INTER_LINEAR).astype(np.float32)
                     fr_mix = fr_bw * (1.0 - p_color) + fr_col * p_color
-                    ox_r, oy_r, nw_r, nh_r = esc_actual["rect_inner"]
-                    rect_m = np.zeros((bh, bw), dtype=np.float32)
-                    cv2.rectangle(rect_m, (ox_r + 6, oy_r + 6), (ox_r + nw_r - 6, oy_r + nh_r - 6), 1.0, -1)
-                    rect_m = cv2.GaussianBlur(rect_m, (21, 21), 0)
-                    alpha_img = esc_actual["edge_mask"] * (1.0 - p_color) + rect_m * p_color
+                    rect_m = esc_actual["rect_mask_half"]
+                    alpha_img = edge_m * (1.0 - p_color) + rect_m * p_color
                     alpha_img = np.clip(alpha_img * fade_env * (0.45 + 0.55 * np.maximum(lum_bw, p_color)), 0.0, 0.96)
                 else:
                     fr_mix = fr_bw
-                    # Fusión pura sin marco: contorno de humo + luminancia B&N + trazos dibujados
-                    alpha_img = esc_actual["edge_mask"] * fade_env * np.clip(
+                    alpha_img = edge_m * fade_env * np.clip(
                         (lum_bw * 0.92 + 0.14) * (0.35 + 0.65 * sm_reveal) * min(1.0, p_local / 0.28 + 0.15),
                         0.0, 0.92
                     )
@@ -505,12 +513,10 @@ def _renderizar_cine_base_con_humo(
                 roi_bg = bg[by:by + bh, bx:bx + bw]
                 bg[by:by + bh, bx:bx + bw] = roi_bg * (1.0 - alp3) + fr_mix * alp3
 
-                # Añadir brillo de trazos dibujándose en el humo
-                if stroke_fade > 0.01:
-                    sg3 = (stroke_glow * esc_actual["edge_mask"] * stroke_fade * 0.85)[:, :, None]
-                    bg[by:by + bh, bx:bx + bw] = np.clip(bg[by:by + bh, bx:bx + bw] + sg3 * np.array([245.0, 236.0, 220.0]), 0, 255)
+                if stroke_glow is not None:
+                    sg3 = (stroke_glow * edge_m * stroke_fade * 0.85)[:, :, None]
+                    bg[by:by + bh, bx:bx + bw] = np.clip(bg[by:by + bh, bx:bx + bw] + sg3 * stroke_col, 0, 255)
 
-            # 4. Capa frontal sutil de volutas de humo pasando por delante de la escena
             front_sm = np.clip(sm_f * 0.34, 0.0, 0.34)[:, :, None]
             bg = bg * (1.0 - front_sm) + sm_col * front_sm
 
