@@ -67,6 +67,18 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         for req in ("_extraer_texto_pdf_si_existe", "analizar_documento_multimotor", "descubrir_modelos_gemini_gratis"):
             self.assertIn(req, funcs, f"Falta {req} en ia_comite.py")
 
+    def test_modos_lab_y_auditores_intactos(self):
+        p_ml = os.path.join(ROOT, "modos_lab.py")
+        if os.path.exists(p_ml):
+            funcs_ml = {n.name for n in ast.parse(_leer_txt(p_ml)).body if isinstance(n, ast.FunctionDef)}
+            for req in ("listar_modos_lab", "soporta_modo", "ejecutar_modo_lab"):
+                self.assertIn(req, funcs_ml, f"Falta {req} en modos_lab.py")
+        for fn in ("auditor_sistema.py", "auditor_creativo_reels.py", "lab_modos.py"):
+            fp = os.path.join(ROOT, fn)
+            if os.path.exists(fp):
+                funcs = {n.name for n in ast.parse(_leer_txt(fp)).body if isinstance(n, ast.FunctionDef)}
+                self.assertIn("main", funcs, f"Falta main() en {fn}")
+
 
 class TestReglasStoryCurator(unittest.TestCase):
     @classmethod
@@ -126,17 +138,18 @@ class TestReglasStoryCurator(unittest.TestCase):
         cands = self.sc.listar_fotos_disponibles_fototeca("folder_test", usados)
         self.assertEqual([c["nombre"] for c in cands], ["FOT_NEG-047_045.jpg"])
 
-    def test_bloqueo_si_hay_reel_hoy_o_story_ayer(self):
+    def test_permite_story_si_auditores_autorizan_con_reel_hoy_y_bloquea_story_ayer(self):
         ahora = datetime(2026, 12, 12, 8, 5, tzinfo=self.sc.TZ_ES)
         prog_con_reel_hoy = [
             ["ID", "Cof", "Fecha", "Hora", "ISO", "Fid", "JSON", "Cap", "Estado"],
             ["REEL_1", "🎬 REEL: Jesús", "12/12/2026", "20:30", "", "", '{"tipo":"REEL"}', "", "PROGRAMADO"],
         ]
+        mapa_si = {"Fecha decisión Story": "12/12/2026", "Publicar Story hoy (SI/NO)": "SI", "Motivo decisión Story hoy": "Refuerzo recomendado"}
         with patch.dict(os.environ, {"FORZAR_STORY": "false"}), \
              patch.object(self.sc, "leer_hoja", side_effect=[prog_con_reel_hoy, []]), \
-             patch.object(self.sc, "_leer_mapa_auditoria", return_value={}):
+             patch.object(self.sc, "_leer_mapa_auditoria", return_value=mapa_si):
             ok, _ = self.sc.comprobar_autorizacion_especialistas_ig(ahora)
-            self.assertFalse(ok)
+            self.assertTrue(ok)
 
         prog_con_story_ayer = [
             ["ID", "Cof", "Fecha", "Hora", "ISO", "Fid", "JSON", "Cap", "Estado"],
@@ -144,7 +157,7 @@ class TestReglasStoryCurator(unittest.TestCase):
         ]
         with patch.dict(os.environ, {"FORZAR_STORY": "false"}), \
              patch.object(self.sc, "leer_hoja", side_effect=[prog_con_story_ayer, []]), \
-             patch.object(self.sc, "_leer_mapa_auditoria", return_value={}):
+             patch.object(self.sc, "_leer_mapa_auditoria", return_value=mapa_si):
             ok, _ = self.sc.comprobar_autorizacion_especialistas_ig(ahora)
             self.assertFalse(ok)
 
