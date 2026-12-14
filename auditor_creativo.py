@@ -138,11 +138,20 @@ def _subir_tira_drive(jpg_bytes: bytes, nombre: str) -> str:
     if not DRIVE_UPLOAD_URL or not jpg_bytes:
         return ""
     try:
+        payload = {
+            "folderId": DRIVE_FOLDER_ID or "HISTORIAS_IG",
+            "fileName": nombre,
+            "mimeType": "image/jpeg",
+            "fileBase64": base64.b64encode(jpg_bytes).decode("utf-8"),
+        }
+        if WEBAPP_SECRET:
+            payload["secret"] = WEBAPP_SECRET
         r = requests.post(
             DRIVE_UPLOAD_URL,
-            json={"folderId": DRIVE_FOLDER_ID or "HISTORIAS_IG", "fileName": nombre, "mimeType": "image/jpeg", "fileBase64": base64.b64encode(jpg_bytes).decode("utf-8")},
-            allow_redirects=True, timeout=35,
-        )**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+            json=payload,
+            allow_redirects=True,
+            timeout=35,
+        )
         if r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
             return str(d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else ""))
@@ -411,10 +420,25 @@ DEVUELVE SOLO JSON:
     return None
 
 
+def leer_feedback_humano_para_creativo() -> str:
+    lineas = []
+    for r in _leer_rango(f"'{TAB_PROPUESTAS}'!D2:L"):
+        if len(r) >= 9 and str(r[8]).strip().upper() == "DESCARTADO":
+            lineas.append(f"- [PROPUESTA RECHAZADA POR EDITOR] {r[1]}: {r[2][:120]}")
+    for r in _leer_rango("'Memoria_Editorial_Humana'!C2:K"):
+        if len(r) >= 9 and str(r[0]).upper() in ("FEEDBACK_LAB", "DESCARTE_REEL", "EDICION_LOCUCION") and str(r[7] or "").strip():
+            lineas.append(f"- [{r[0]}] {r[7]}")
+    return "\n".join(lineas[-12:])
+
+
 def generar_propuestas_globales(diagnosticos: list[dict], inspecciones: list[dict], metricas_ig: dict, tendencias: str) -> list[dict]:
+    feedback_h = leer_feedback_humano_para_creativo()
     prompt = f"""Eres el Director Creativo Jefe de '@lascorrelativasmurcianas'.
 Tras haber visto y escuchado los MP4 reales de cada modo, este es el diagnóstico individual de los modos:
 {json.dumps(diagnosticos, ensure_ascii=False, indent=2)}
+
+CRITERIO Y RECHAZOS REALES DEL EDITOR HUMANO (APRENDE DE ESTO Y NO REPITAS ERRORES):
+{feedback_h or "(Sin rechazos recientes)"}
 
 Métricas IG por subformato: {json.dumps(metricas_ig, ensure_ascii=False)}
 Tendencias IG Reels 2026: {tendencias[:900]}
