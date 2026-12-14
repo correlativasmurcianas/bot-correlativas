@@ -1,4 +1,5 @@
 import ast
+import importlib.machinery
 import os
 import sys
 import unittest
@@ -12,6 +13,27 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 def _leer_txt(path: str) -> str:
     with open(path, "r", encoding="utf-8") as fh:
         return fh.read()
+
+
+class _MockFaltantesFinder:
+    """Stub ligero para dependencias externas no instaladas en el runner de CI."""
+
+    def __init__(self):
+        self.mocked = set()
+
+    def find_spec(self, fullname, path=None, target=None):
+        self.mocked.add(fullname)
+        return importlib.machinery.ModuleSpec(fullname, self)
+
+    def create_module(self, spec):
+        mod = MagicMock()
+        mod.__name__ = spec.name
+        mod.__package__ = spec.name.rpartition(".")[0] or spec.name
+        mod.__path__ = []
+        return mod
+
+    def exec_module(self, module):
+        pass
 
 
 class TestIntegridadCodigoYWorkflows(unittest.TestCase):
@@ -86,9 +108,28 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
                 self.assertNotIn("graph.facebook.com/v21.0", _leer_txt(fp), f"{fn} sigue usando v21.0 (muere 21/01/2027)")
 
     def test_guardia_ast_lab_bloquea_exfiltracion_secretos(self):
-        import lab_modos
-        ok, _ = lab_modos._auditar_seguridad_ast_lab("modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')")
-        self.assertFalse(ok)
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        finder = _MockFaltantesFinder()
+        prev_lab = sys.modules.pop("lab_modos", None)
+        env_test = {
+            "GCP_SA_KEY": os.environ.get("GCP_SA_KEY", '{"type":"service_account","project_id":"test","private_key_id":"1","private_key":"k","client_email":"t@t.iam.gserviceaccount.com","client_id":"1"}'),
+            "SHEET_ID": os.environ.get("SHEET_ID", "test_sheet"),
+        }
+        sys.meta_path.append(finder)
+        try:
+            with patch.dict(os.environ, env_test):
+                import lab_modos
+                ok, _ = lab_modos._auditar_seguridad_ast_lab("modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')")
+                self.assertFalse(ok)
+        finally:
+            if finder in sys.meta_path:
+                sys.meta_path.remove(finder)
+            sys.modules.pop("lab_modos", None)
+            for mod_name in finder.mocked:
+                sys.modules.pop(mod_name, None)
+            if prev_lab is not None:
+                sys.modules["lab_modos"] = prev_lab
 
 
 class TestReglasStoryCurator(unittest.TestCase):
