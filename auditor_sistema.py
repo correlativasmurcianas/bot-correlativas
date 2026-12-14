@@ -14,6 +14,7 @@ from google import genai
 from google.genai import types
 
 import ia_comite
+import meta_api
 
 try:
     from ddgs import DDGS
@@ -27,7 +28,7 @@ RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
-GITHUB_TOKEN = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GITHUB_PAT") or "").strip()
+GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 FORZAR_RADAR = os.environ.get("FORZAR_RADAR", "false").strip().lower() == "true"
@@ -35,7 +36,14 @@ FORZAR_RADAR = os.environ.get("FORZAR_RADAR", "false").strip().lower() == "true"
 TAB_AUDITOR = "Auditor_Sistema"
 TAB_PROPUESTAS = "Propuestas_Mejora"
 TAB_RADAR = "Radar_Tecnologico"
+TAB_CONTROL_LEGADO = "Control_Legado"
 ROOT = os.path.dirname(os.path.abspath(__file__))
+
+ARCHIVOS_PROHIBIDOS_LEGADO = {
+    "story_curator.py", "salzillo_bot.py", "salzillo_agentes.py", "ia_comite.py",
+    "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
+    ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
+}
 
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
@@ -370,6 +378,7 @@ def _radar_esta_en_cadencia_semanal(ahora_es: datetime) -> bool:
 
 
 def _sondear_meta_graph_api() -> dict:
+    ver_negociada = meta_api.resolver_version_meta(sheets_svc=sheets_svc, sheet_id=SHEET_ID, forzar_probe=True)
     versiones_repo = set()
     for fn in ("auditor_ig.py", "comment_bot.py", "story_curator.py"):
         fp = os.path.join(ROOT, fn)
@@ -385,6 +394,7 @@ def _sondear_meta_graph_api() -> dict:
         except Exception:
             pass
     return {
+        "version_config_sistema": ver_negociada,
         "versiones_detectadas_py": sorted(versiones_repo),
         "changelog_web": snippets,
     }
@@ -494,7 +504,7 @@ DEVUELVE SOLO JSON:
         valueInputOption="RAW",
         body={"values": [[
             ahora_es.strftime("%d/%m/%Y %H:%M"),
-            ", ".join(meta_info.get("versiones_detectadas_py") or ["-"]),
+            f"Config={meta_info['version_config_sistema']} | Py={','.join(meta_info.get('versiones_detectadas_py') or ['-'])}",
             json.dumps(pypi_info, ensure_ascii=False)[:350],
             json.dumps(ia_info.get("gemini_activos", [])[:3] + ia_info.get("groq_activos", [])[:2], ensure_ascii=False)[:350],
             f"local={rem_info['local']} | latest={rem_info['npm_latest']}",
@@ -660,6 +670,58 @@ def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datet
         print(f"   ✓ Registradas {len(nuevas)} propuesta(s) en '{TAB_PROPUESTAS}'.")
 
 
+def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> str:
+    """Solo si el sistema está en LEGADO_ACTIVO, intenta auto-reparar errores BAJO riesgo vía lab_modos.yml."""
+    rows_c = _leer_rango(f"'{TAB_CONTROL_LEGADO}'!A2:G")
+    estado_legado = str(rows_c[-1][2] if rows_c and len(rows_c[-1]) > 2 else "").strip().upper()
+    if estado_legado != "LEGADO_ACTIVO":
+        return "Inactivo (editor humano al mando)"
+
+    if not GITHUB_TOKEN:
+        return "Sin GITHUB_TOKEN para auto-reparación"
+
+    if any("deprecated" in str(f.get("extracto") or "").lower() or "2635" in str(f.get("extracto") or "") for f in wf_fallos):
+        meta_api.resolver_version_meta(sheets_svc=sheets_svc, sheet_id=SHEET_ID, forzar_probe=True)
+
+    rows_p = _leer_rango(f"'{TAB_PROPUESTAS}'!A2:P")
+    hace_24h = ahora_es - timedelta(hours=24)
+    for r in reversed(rows_p):
+        est_p = str(r[11] if len(r) > 11 else "").strip().upper()
+        f_p = str(r[1] if len(r) > 1 else "").strip()
+        if est_p in ("APLICADO_AUTO_LEGADO", "CREANDO_PR", "ERROR_PR") and f_p:
+            try:
+                if datetime.strptime(f_p[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES) > hace_24h:
+                    return "Cooldown 24h auto-reparación"
+            except Exception:
+                pass
+
+    candidata = None
+    for r in reversed(rows_p):
+        est = str(r[11] if len(r) > 11 else "").strip().upper()
+        riesgo = str(r[8] if len(r) > 8 else "").strip().upper()
+        origen = str(r[2] if len(r) > 2 else "").strip().upper()
+        archs = [a.strip() for a in str(r[10] if len(r) > 10 else "").split(",") if a.strip()]
+        if est != "PROPUESTA" or riesgo != "BAJO" or origen not in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO"):
+            continue
+        if not archs or any(a in ARCHIVOS_PROHIBIDOS_LEGADO for a in archs):
+            continue
+        candidata = str(r[0]).strip()
+        break
+
+    if not candidata:
+        return "Sin parches BAJO riesgo elegibles"
+
+    r_disp = requests.post(
+        f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/lab_modos.yml/dispatches",
+        headers=_gh_headers(),
+        json={"ref": "main", "inputs": {"accion": "auto_reparar_legado", "id_propuesta": candidata}},
+        timeout=15,
+    )
+    if r_disp.status_code in (200, 204):
+        return f"Disparada auto-reparación para {candidata}"
+    return f"Aviso dispatch HTTP {r_disp.status_code}"
+
+
 def gestionar_issue_github(estado: str, resumen: str, cuerpo_md: str):
     if not GITHUB_TOKEN or estado == "OK" or not cuerpo_md:
         return
@@ -690,7 +752,7 @@ def main():
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.2 (RADAR + BACKUP)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.3 (AUTO-RESILIENCIA)")
     print("==========================================================")
 
     asegurar_hojas_auditor()
@@ -704,6 +766,11 @@ def main():
     wf_txt = ", ".join(f"{f['nombre']} ({f['conclusion']})" for f in wf_res["fallos"]) or "Ninguno (Todos OK)"
     colas_txt = " | ".join(alertas_colas) or "Sin incidencias"
 
+    if diag.get("propuestas"):
+        registrar_propuestas_en_sheet(diag["propuestas"], "AUDITOR_SISTEMA", ahora_es)
+
+    auto_rep_res = intentar_auto_reparacion_en_legado(ahora_es, wf_res["fallos"])
+
     sheets_svc.spreadsheets().values().append(
         spreadsheetId=SHEET_ID,
         range=f"'{TAB_AUDITOR}'!A:G",
@@ -715,12 +782,9 @@ def main():
             colas_txt,
             salud_ias,
             backup_res,
-            f"{diag['resumen']} | Radar: {radar_res}",
+            f"{diag['resumen']} | Radar: {radar_res} | AutoRep: {auto_rep_res}",
         ]]},
     ).execute()
-
-    if diag.get("propuestas"):
-        registrar_propuestas_en_sheet(diag["propuestas"], "AUDITOR_SISTEMA", ahora_es)
 
     if diag["estado"] != "OK":
         gestionar_issue_github(diag["estado"], diag["resumen"], diag["detalle_issue"])
@@ -730,6 +794,7 @@ def main():
     print(f"-> Salud IAs: {salud_ias}")
     print(f"-> Backup 7D Sheets: {backup_res}")
     print(f"-> Radar Semanal: {radar_res}")
+    print(f"-> Auto-reparación Legado: {auto_rep_res}")
     print(f"[FIN AUDITOR GLOBAL] Tiempo: {int(time.time() - t0)}s")
 
 
