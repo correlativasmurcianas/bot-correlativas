@@ -79,7 +79,7 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
                 funcs = {n.name for n in ast.parse(_leer_txt(fp)).body if isinstance(n, ast.FunctionDef)}
                 self.assertIn("main", funcs, f"Falta main() en {fn}")
 
-def test_meta_api_no_usa_v21_obsoleta(self):
+    def test_meta_api_no_usa_v21_obsoleta(self):
         for fn in ("auditor_ig.py", "comment_bot.py", "story_curator.py"):
             fp = os.path.join(ROOT, fn)
             if os.path.exists(fp):
