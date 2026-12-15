@@ -2,9 +2,9 @@ name: Reanalizador Forense Alta Producción
 
 on:
   schedule:
-    - cron: "0 2 * * *"     # 03:00/04:00 ES (vacía histórico de madrugada)
-    - cron: "30 9 * * *"    # 10:30/11:30 ES (justo tras los bots de las 08:00h)
-    - cron: "0 16 * * *"    # 17:00/18:00 ES (acelera el backlog; cuando termina gasta 0 tokens)
+    - cron: "0 2 * * *"
+    - cron: "30 9 * * *"
+    - cron: "0 16 * * *"
   workflow_dispatch:
     inputs:
       max_filas_lote:
@@ -20,29 +20,27 @@ on:
         required: false
         default: "false"
 
+permissions:
+  contents: read
+  packages: read
+
 concurrency:
   group: reanalizador-alta-produccion
   cancel-in-progress: false
 
 jobs:
   reanalizar:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 12
 
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
-
-      - name: Configurar Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Instalar dependencias
-        run: |
-          pip install --upgrade pip
-          pip install pymupdf pillow requests curl_cffi google-auth google-api-python-client google-genai
 
       - name: Ejecutar Reanalizador Unificado v6.1 (Carril Rápido)
         env:
