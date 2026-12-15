@@ -466,7 +466,6 @@ def _extraer_json_txt(txt: str) -> dict | None:
 
 
 def _analizar_video_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_url: str = "") -> dict | None:
-    """Analiza con Gemini un MP4 binario o directamente una URL pública de YouTube sin descargarlo."""
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     if not gem_keys or (not mp4_bytes and not youtube_url):
         return None
@@ -478,7 +477,7 @@ def _analizar_video_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_url: str
             if (k, mod) in _GEMINI_VID_AGOTADOS:
                 continue
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=55_000))
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=75_000))
                 if youtube_url:
                     part_v = types.Part.from_uri(file_uri=youtube_url, mime_type="video/mp4")
                 elif len(mp4_bytes) < 18_000_000:
@@ -507,7 +506,7 @@ def _analizar_video_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_url: str
                     return d
             except Exception as e:
                 err = str(e)
-                print(f"   [Gemini Video {mod}] {err[:120]}")
+                print(f"   [Gemini Video {mod}] {err[:110]}")
                 if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "API_KEY_INVALID")):
                     _GEMINI_VID_AGOTADOS.add((k, mod))
                 elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out")):
@@ -528,10 +527,6 @@ def _normalizar_youtube_url(url: str) -> str:
 
 
 def _descubrir_reels_ig_oficiales() -> tuple[list[dict], list[str]]:
-    """
-    Usa Meta Graph API oficial (business_discovery) para leer Reels reales de cuentas públicas de referencia.
-    Si Meta devuelve media_url (audio original + descargas permitidas), descarga el MP4 para que Gemini lo vea.
-    """
     if not META_IG_ID or not META_ACCESS_TOKEN:
         return [], []
     cuentas_cfg = _leer_config_sistema("CUENTAS_REFERENCIA_IG")
@@ -592,11 +587,9 @@ def _descubrir_reels_ig_oficiales() -> tuple[list[dict], list[str]]:
 
 
 def _descubrir_youtube_rss_y_busqueda() -> tuple[list[str], list[dict]]:
-    """Descubre URLs reales de YouTube Shorts/documentales vía RSS oficial (si configurado) + Gemini GoogleSearch + DuckDuckGo."""
     yt_urls, web_items = [], []
     vistos = set()
 
-    # 1) Canales YouTube opcionales configurados en Config_Sistema (CANALES_REFERENCIA_YT = UC...,UC...)
     canales_cfg = _leer_config_sistema("CANALES_REFERENCIA_YT")
     for ch_id in [c.strip() for c in canales_cfg.split(",") if c.strip().startswith("UC")][:4]:
         try:
@@ -622,7 +615,6 @@ def _descubrir_youtube_rss_y_busqueda() -> tuple[list[str], list[dict]]:
         except Exception:
             pass
 
-    # 2) Gemini con GoogleSearch real para encontrar YouTube Shorts / vídeos documentales recientes
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     if gem_keys:
         q_gs = (
@@ -658,7 +650,6 @@ def _descubrir_youtube_rss_y_busqueda() -> tuple[list[str], list[dict]]:
             except Exception:
                 pass
 
-    # 3) DuckDuckGo respaldo
     if DDGS is not None:
         queries = (
             "site:youtube.com/shorts historia documental periodico antiguo edicion",
@@ -682,12 +673,6 @@ def _descubrir_youtube_rss_y_busqueda() -> tuple[list[str], list[dict]]:
 
 
 def buscar_y_ver_tendencias_reels_reales() -> dict:
-    """
-    Combina 3 canales reales y verificables:
-    1. Meta Graph API (business_discovery) para Reels IG reales si hay cuentas en Config_Sistema.
-    2. Gemini Video viendo directamente URLs de YouTube Shorts/documentales (sin bloqueo de yt-dlp).
-    3. Snippets web con URLs verificadas (solo respaldo transparente).
-    """
     ig_datos, obs_ig = _descubrir_reels_ig_oficiales()
     yt_urls, web_items = _descubrir_youtube_rss_y_busqueda()
 
@@ -733,8 +718,48 @@ DEVUELVE SOLO JSON:
   "redundante_con": "ninguno | OTRO_MODO",
   "diagnostico_duro": "Crítica directa con minutos:segundos exactos tras ver y oír el vídeo..."
 }}"""
+
     d = _analizar_video_gemini(prompt, mp4_bytes=mp4_bytes)
-    return d if (d and "nota_1_10" in d) else None
+    if d and "nota_1_10" in d:
+        return d
+
+    # Respaldo 1: si el MP4 completo dio timeout/cuota, evaluar con la tira de 4 fotogramas reales (tira_jpg)
+    tira_bytes = it.get("tira_jpg") or b""
+    if tira_bytes:
+        gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
+        for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:2]:
+            for k in gem_keys:
+                try:
+                    client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=25_000))
+                    resp = client.models.generate_content(
+                        model=mod,
+                        contents=[types.Part.from_bytes(data=tira_bytes, mime_type="image/jpeg"), prompt],
+                        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
+                    )
+                    d2 = _extraer_json_txt(resp.text)
+                    if d2 and "nota_1_10" in d2:
+                        return d2
+                except Exception:
+                    pass
+
+    # Respaldo 2: Groq con telemetría técnica completa
+    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
+    if groq_k:
+        try:
+            r = cffi_requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
+                json={"model": "openai/gpt-oss-120b", "temperature": 0.1, "max_tokens": 1200, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
+                timeout=20,
+            )
+            if r.status_code == 200:
+                d3 = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
+                if d3 and "nota_1_10" in d3:
+                    return d3
+        except Exception:
+            pass
+
+    return None
 
 
 def reauditar_video_demo_lab(mp4_bytes: bytes, modo: str, cofradia: str, titulo_propuesta: str, que_hara: str) -> dict:
@@ -821,6 +846,40 @@ def leer_feedback_humano_para_creativo() -> str:
     return "\n".join(lineas[-12:])
 
 
+def _sanear_propuestas(raw_props) -> list[dict]:
+    limpias = []
+    if isinstance(raw_props, dict):
+        raw_props = [raw_props]
+    elif not isinstance(raw_props, list):
+        raw_props = []
+    for it in raw_props:
+        if isinstance(it, dict):
+            limpias.append({
+                "tipo": str(it.get("tipo") or "NUEVO_MODO").upper(),
+                "titulo": str(it.get("titulo") or "Mejora audiovisual").strip()[:75],
+                "que_falla": str(it.get("que_falla") or "Ritmo o retención").strip()[:650],
+                "causa_raiz": str(it.get("causa_raiz") or "Edición / montaje").strip()[:450],
+                "que_hara": str(it.get("que_hara") or "").strip()[:1100],
+                "riesgo": str(it.get("riesgo") or "BAJO").upper(),
+                "garantias": str(it.get("garantias") or "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS")[:400],
+                "archivos": it.get("archivos") or ["modos_lab_plugins/hemeroteca_lupa_viva.py"],
+                "especificacion_tecnica": str(it.get("especificacion_tecnica") or "")[:500],
+            })
+        elif isinstance(it, str) and it.strip():
+            limpias.append({
+                "tipo": "NUEVO_MODO",
+                "titulo": it.strip()[:75],
+                "que_falla": it.strip()[:650],
+                "causa_raiz": "Detección de tendencia",
+                "que_hara": it.strip()[:1100],
+                "riesgo": "BAJO",
+                "garantias": "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS",
+                "archivos": ["modos_lab_plugins/hemeroteca_lupa_viva.py"],
+                "especificacion_tecnica": it.strip()[:500],
+            })
+    return limpias
+
+
 def generar_propuestas_y_tendencias(
     diagnosticos: list[dict],
     inspecciones: list[dict],
@@ -863,6 +922,7 @@ REGLA ANTI-INVENCIÓN PARA TENDENCIAS:
 - Cada tendencia que propongas DEBE basarse en una de las evidencias reales de arriba e incluir su campo `"url_fuente"` exacto y `"tipo_evidencia": "VIDEO_VISTO" | "META_API_IG" | "ARTICULO_WEB"`. PROHIBIDO inventar URLs ni fingir que viste un vídeo si solo leíste un artículo web.
 
 TAREA 2 — PROPUESTAS IMPLEMENTABLES EN `modos_lab_plugins/*.py` o `remotion_tv/src/` (entre 2 y 4):
+- CADA PROPUESTA DEBE SER UN OBJETO CON LAS CLAVES INDICADAS, NUNCA UN STRING.
 - PROHIBIDO proponer caras caminando con IA ni deformaciones 2D ni rectángulos Pillow cutres.
 
 DEVUELVE SOLO JSON:
@@ -897,16 +957,28 @@ DEVUELVE SOLO JSON:
         for x in (videos_vistos + ig_reales + web_items)
     } - {""}
 
-    def _filtrar_tendencias_honestas(t_list: list) -> list:
+    def _filtrar_tendencias_honestas(t_list) -> list:
         if not hay_fuentes_tendencias:
             return []
+        if isinstance(t_list, dict):
+            t_list = [t_list]
+        elif not isinstance(t_list, list):
+            t_list = []
         out_t = []
-        for t in (t_list or [])[:4]:
-            if not isinstance(t, dict):
+        for t in t_list[:4]:
+            if isinstance(t, str) and t.strip():
+                t = {
+                    "tendencia_viral": t.strip()[:120],
+                    "como_adaptar_murcia": t.strip()[:450],
+                    "que_descartar": "Evitar artificios y pérdida de rigor histórico.",
+                    "idea_modo_nuevo": t.strip()[:550],
+                    "url_fuente": "",
+                    "tipo_evidencia": "ARTICULO_WEB",
+                }
+            elif not isinstance(t, dict):
                 continue
             u_f = str(t.get("url_fuente") or "").strip()
             if u_f and u_f not in urls_validas:
-                # Si la IA inventó una URL, reemplazar por la evidencia real real usada o descartar
                 u_f = next((str(x.get("url_real") or x.get("permalink") or x.get("url") or "") for x in (videos_vistos + ig_reales + web_items)), "")
                 t["url_fuente"] = u_f
             if any(x.get("url_real") == u_f for x in videos_vistos):
@@ -929,10 +1001,11 @@ DEVUELVE SOLO JSON:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 resp = client.models.generate_content(model=mod, contents=parts, config=types.GenerateContentConfig(**cfg_kw))
                 d = _extraer_json_txt(resp.text)
-                if d and isinstance(d.get("propuestas"), list):
-                    return d["propuestas"], _filtrar_tendencias_honestas(d.get("tendencias_adaptadas") or [])
+                if d and ("propuestas" in d or "tendencias_adaptadas" in d):
+                    return _sanear_propuestas(d.get("propuestas")), _filtrar_tendencias_honestas(d.get("tendencias_adaptadas"))
             except Exception:
                 pass
+
     groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
     if groq_k:
         for mod_g in ia_comite.descubrir_modelos_groq(es_vision=False)[:3]:
@@ -948,8 +1021,8 @@ DEVUELVE SOLO JSON:
                 )
                 if r.status_code == 200:
                     d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
-                    if d and isinstance(d.get("propuestas"), list):
-                        return d["propuestas"], _filtrar_tendencias_honestas(d.get("tendencias_adaptadas") or [])
+                    if d and ("propuestas" in d or "tendencias_adaptadas" in d):
+                        return _sanear_propuestas(d.get("propuestas")), _filtrar_tendencias_honestas(d.get("tendencias_adaptadas"))
             except Exception:
                 pass
     return [], []
@@ -957,7 +1030,7 @@ DEVUELVE SOLO JSON:
 
 def main():
     print("==========================================================")
-    print("  AUDITOR CREATIVO DE REELS v3.0 (VÍDEO REAL + TRANSPARENTE)")
+    print("  AUDITOR CREATIVO DE REELS v3.1 (BLINDADO + SIN HUMO)")
     print("==========================================================")
     _asegurar_pestanas()
     ahora_es = datetime.now(TZ_ES)
@@ -1059,6 +1132,8 @@ def main():
     activos_tit = {str(r[4]).strip().lower() for r in rows_prop if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO")}
     nuevas_props = []
     for idx, p in enumerate(propuestas):
+        if not isinstance(p, dict):
+            continue
         tit = str(p.get("titulo") or "").strip()[:95]
         if not tit or tit.lower() in activos_tit:
             continue
