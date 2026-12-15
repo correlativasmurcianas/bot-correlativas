@@ -38,14 +38,16 @@ RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
-RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
-DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
 ID_REEL_OBJETIVO = os.environ.get("ID_REEL_OBJETIVO", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 TAB_CREATIVO = "Auditoria_Creativa_Reels"
 TAB_PROPUESTAS = "Propuestas_Mejora"
+TAB_TENDENCIAS = "Tendencias_Reels"
 ROOT = os.path.dirname(os.path.abspath(__file__))
+
+_GEMINI_VID_AGOTADOS = set()
+_GEMINI_VID_COOLDOWN = {}
 
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
@@ -103,6 +105,21 @@ def _asegurar_pestanas():
                 "Estado", "PR_Number", "PR_Url", "Merge_SHA", "Video_Demo_Url",
             ]]},
         ).execute()
+    if TAB_TENDENCIAS not in existentes:
+        sheets_svc.spreadsheets().batchUpdate(
+            spreadsheetId=SHEET_ID,
+            body={"requests": [{"addSheet": {"properties": {"title": TAB_TENDENCIAS}}}]},
+        ).execute()
+        sheets_svc.spreadsheets().values().update(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_TENDENCIAS}'!A1:G1",
+            valueInputOption="RAW",
+            body={"values": [[
+                "ID_Tendencia", "Fecha_ES", "Tendencia_IG_Viral",
+                "Como_Adaptar_A_Murcia", "Que_Descartar_Estilo",
+                "Idea_Modo_Nuevo", "Estado",
+            ]]},
+        ).execute()
 
 
 def _leer_rango(rango: str) -> list[list]:
@@ -153,7 +170,7 @@ def _subir_tira_drive(jpg_bytes: bytes, nombre: str) -> str:
         return ""
     try:
         payload = {
-            "folderId": DRIVE_FOLDER_ID or "HISTORIAS_IG",
+            "folderId": "LAB_SANDBOX_PRUEBAS",
             "fileName": nombre,
             "mimeType": "image/jpeg",
             "fileBase64": base64.b64encode(jpg_bytes).decode("utf-8"),
@@ -277,7 +294,6 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
 
 
 def _inspeccionar_api_modulo_py(rel_path: str) -> dict:
-    """Extrae firmas reales de clases y funciones públicas de un módulo local mediante AST."""
     full_p = os.path.join(ROOT, rel_path)
     if not os.path.isfile(full_p):
         return {"presente": False}
@@ -302,8 +318,9 @@ def _inspeccionar_api_modulo_py(rel_path: str) -> dict:
 
 
 def construir_inventario_herramientas_reales() -> str:
-    """Construye el inventario real de herramientas disponibles en disco sin inventar nada."""
+    """Inventario en vivo de herramientas reales disponibles en el repositorio."""
     inv = {
+        "herramientas_lab.py": _inspeccionar_api_modulo_py("herramientas_lab.py"),
         "estudio_vivo.py": _inspeccionar_api_modulo_py("estudio_vivo.py"),
         "cine_huerta.py": _inspeccionar_api_modulo_py("cine_huerta.py"),
         "modos_lab.py": _inspeccionar_api_modulo_py("modos_lab.py"),
@@ -350,7 +367,7 @@ def construir_inventario_herramientas_reales() -> str:
         except Exception:
             pass
     inv["entorno_binarios"] = bins
-    return json.dumps(inv, ensure_ascii=False, indent=2)[:4800]
+    return json.dumps(inv, ensure_ascii=False, indent=2)[:5500]
 
 
 def recopilar_muestras_por_modo() -> list[dict]:
@@ -428,16 +445,19 @@ def buscar_tendencias_reels_historia() -> str:
     if DDGS is None:
         return ""
     snippets = []
-    for q in (
-        "instagram reels history documentary retention hook 3 seconds editing 2026",
-        "archival newspaper documentary video style social media engagement",
-    ):
+    queries = (
+        "instagram reels history documentary editing style retention hook 3 seconds 2026",
+        "viral archival newspaper zoom documentary reels transition sound design",
+        "johnny harris vox style document zoom highlight effect editing",
+        "tendencias reels instagram historia cultura documental retencion 2026",
+    )
+    for q in queries:
         try:
             for it in list(DDGS().text(q, max_results=3)):
-                snippets.append(f"- {it.get('title','')}: {it.get('body','')[:180]}")
+                snippets.append(f"- {it.get('title','')}: {it.get('body','')[:190]}")
         except Exception:
             pass
-    return "\n".join(snippets)[:1400]
+    return "\n".join(snippets)[:2400]
 
 
 def _extraer_json_txt(txt: str) -> dict | None:
@@ -453,10 +473,6 @@ def _extraer_json_txt(txt: str) -> dict | None:
         except Exception:
             return None
     return d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
-
-
-_GEMINI_VID_AGOTADOS = set()
-_GEMINI_VID_COOLDOWN = {}
 
 
 def _analizar_mp4_gemini(mp4_bytes: bytes, prompt: str) -> dict | None:
@@ -508,7 +524,6 @@ def _analizar_mp4_gemini(mp4_bytes: bytes, prompt: str) -> dict | None:
 
 
 def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> dict | None:
-    """Hace que gemini-4-hydrogen VEA Y ESCUCHE el MP4 completo de este modo concreto."""
     mp4_bytes = it.get("mp4_bytes") or b""
     met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
     prompt = f"""Eres el Comité Mundial de Montaje Cinematográfico, Retención 3s y Audio de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).
@@ -529,7 +544,6 @@ DEVUELVE SOLO JSON:
 
 
 def reauditar_video_demo_lab(mp4_bytes: bytes, modo: str, cofradia: str, titulo_propuesta: str, que_hara: str) -> dict:
-    """Re-audita un MP4 de prueba renderizado en una rama lab/* antes de publicar el PR al editor."""
     met = inspeccionar_mp4_real(mp4_bytes, modo)
     if not met.get("ok"):
         return {"aprobado": False, "nota_1_10": 1, "diagnostico_duro": met.get("error") or "El MP4 demo no contiene fotogramas válidos."}
@@ -609,82 +623,95 @@ def leer_feedback_humano_para_creativo() -> str:
     return "\n".join(lineas[-12:])
 
 
-def generar_propuestas_globales(diagnosticos: list[dict], inspecciones: list[dict], metricas_ig: dict, tendencias: str) -> list[dict]:
+def generar_propuestas_y_tendencias(diagnosticos: list[dict], inspecciones: list[dict], metricas_ig: dict, tendencias_web: str) -> tuple[list[dict], list[dict]]:
     feedback_h = leer_feedback_humano_para_creativo()
     inventario_real = construir_inventario_herramientas_reales()
-    prompt = f"""Eres el Director Creativo Jefe de '@lascorrelativasmurcianas'.
-Tras haber visto y escuchado los MP4 reales de cada modo, este es el diagnóstico individual de los modos:
+    prompt = f"""Eres el Director Creativo Jefe de '@lascorrelativasmurcianas' (historia documental y Semana Santa de Murcia capital, tono culto, solemne y sobrio).
+Diagnóstico real tras ver y escuchar los MP4 actuales:
 {json.dumps(diagnosticos, ensure_ascii=False, indent=2)}
 
-INVENTARIO REAL DE HERRAMIENTAS Y MÓDULOS EN EL REPOSITORIO (PROHIBIDO proponer o citar librerías, funciones o composiciones que NO existan aquí):
+INVENTARIO REAL DE HERRAMIENTAS EN EL REPOSITORIO (usa en especial `herramientas_lab.py`: lupa óptica con refracción, rack focus 2.5D bokeh, subrayado tinta multiply, tipografía cinética, split screen comparativo, SFX boom/whoosh y mezcla broadcast -14 LUFS):
 {inventario_real}
 
-CRITERIO Y RECHAZOS REALES DEL EDITOR HUMANO (APRENDE DE ESTO Y NO REPITAS ERRORES):
+CRITERIO Y RECHAZOS DEL EDITOR HUMANO:
 {feedback_h or "(Sin rechazos recientes)"}
 
 Métricas IG por subformato: {json.dumps(metricas_ig, ensure_ascii=False)}
-Tendencias IG Reels 2026: {tendencias[:900]}
+Tendencias reales detectadas en IG Reels 2026:
+{tendencias_web[:1800]}
 
-Propón entre 2 y 4 acciones concretas (`MEJORA_MODO` o `NUEVO_MODO`) implementables en plugins aislados dentro de `modos_lab_plugins/<slug>.py` (usando `estudio_vivo.py`, `cine_huerta.py`, OpenCV, Pillow y FFmpeg) o en `remotion_tv` para elevar retención 3s, realismo visual y lucimiento de nuestro archivo histórico.
+TAREA 1 — TENDENCIAS IG ADAPTADAS A NUESTRO ESTILO:
+Extrae 3 tendencias concretas de los mejores Reels documentales/históricos del momento y especifica QUÉ coger (encuadre, ritmo 0-3s, lupa, SFX, tipografía) y QUÉ descartar por ser vulgar/ajeno a la Semana Santa murciana.
 
-REGLAS DE ARCHIVOS:
-- Para `NUEVO_MODO`: pon en `"archivos"` `["modos_lab_plugins/<nombre_snake_case>.py"]`.
-- Para `MEJORA_MODO`: pon en `"archivos"` el plugin concreto existente dentro de `modos_lab_plugins/` (o `remotion_tv/src/...` si es Remotion).
+TAREA 2 — PROPUESTAS IMPLEMENTABLES EN `modos_lab_plugins/*.py` (entre 2 y 4):
+- Para `NUEVO_MODO`: pon en `"archivos"` `["modos_lab_plugins/<nombre_snake_case>.py"]` e indica explícitamente qué funciones de `herramientas_lab.py` y `estudio_vivo.py` debe usar.
+- Para `MEJORA_MODO`: pon en `"archivos"` el plugin concreto existente dentro de `modos_lab_plugins/`.
 
 DEVUELVE SOLO JSON:
 {{
+  "tendencias_adaptadas": [
+    {{
+      "tendencia_viral": "Nombre breve del recurso o estilo viral en IG",
+      "como_adaptar_murcia": "Cómo integrarlo con elegancia en documentos históricos murcianos",
+      "que_descartar": "Qué evitar para no perder rigor ni sobriedad",
+      "idea_modo_nuevo": "Descripción práctica lista para crear un modo nuevo usando herramientas_lab.py"
+    }}
+  ],
   "propuestas": [
     {{
       "tipo": "MEJORA_MODO" | "NUEVO_MODO",
       "titulo": "Máx 75 caracteres",
-      "que_falla": "Qué falla hoy en el vídeo o qué hueco cubre",
+      "que_falla": "Qué falla hoy en el vídeo o qué tendencia de IG aprovecha",
       "causa_raiz": "Causa técnica o de ritmo en 0-3s",
-      "que_hara": "Qué hará visualmente el modo mejorado/nuevo apoyándose en nuestras herramientas reales",
+      "que_hara": "Qué hará visualmente usando herramientas_lab.py / estudio_vivo.py / remotion_tv",
       "riesgo": "BAJO" | "MEDIO",
-      "garantias": "Aislado en modos_lab_plugins/*.py + rama lab/* sin tocar modos actuales ni Story/Salzillo",
+      "garantias": "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS sin tocar modos estables",
       "archivos": ["modos_lab_plugins/ejemplo_modo.py"],
-      "especificacion_tecnica": "Pasos concretos de composición visual, tiempos, zoom/lupa, subrayados, ritmo 0-3s y audio."
+      "especificacion_tecnica": "Tiempos exactos, llamadas a herramientas_lab (ej. efecto_lupa_optica, rack_focus_25d, subrayado_tinta_organica, construir_filtro_audio_broadcast) y audio."
     }}
   ]
 }}"""
 
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     parts = [types.Part.from_bytes(data=it["tira_jpg"], mime_type="image/jpeg") for it in inspecciones if it.get("tira_jpg")] + [prompt]
-    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False):
+    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:3]:
         for k in gem_keys:
             try:
                 client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=45_000))
-                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.1}
+                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.15}
                 if "3.8" in mod or "4-" in mod:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 resp = client.models.generate_content(model=mod, contents=parts, config=types.GenerateContentConfig(**cfg_kw))
                 d = _extraer_json_txt(resp.text)
                 if d and isinstance(d.get("propuestas"), list):
-                    return d["propuestas"]
+                    return d["propuestas"], (d.get("tendencias_adaptadas") or [])
             except Exception:
                 pass
     groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
     if groq_k:
-        for mod_g in ia_comite.descubrir_modelos_groq(es_vision=False):
+        for mod_g in ia_comite.descubrir_modelos_groq(es_vision=False)[:3]:
             try:
+                pay = {"model": mod_g, "temperature": 0.15, "max_tokens": 3500, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]}
+                if "qwen" in mod_g.lower():
+                    pay["reasoning_effort"] = "none"
                 r = cffi_requests.post(
                     "https://api.groq.com/openai/v1/chat/completions",
                     headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
-                    json={"model": mod_g, "temperature": 0.1, "max_tokens": 2800, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
-                    timeout=30,
+                    json=pay,
+                    timeout=35,
                 )
                 if r.status_code == 200:
                     d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
                     if d and isinstance(d.get("propuestas"), list):
-                        return d["propuestas"]
+                        return d["propuestas"], (d.get("tendencias_adaptadas") or [])
             except Exception:
                 pass
-    return []
+    return [], []
 
 
 def main():
     print("==========================================================")
-    print("  AUDITOR CREATIVO DE REELS v2.1 (VIDEO MP4 + INVENTARIO)")
+    print("  AUDITOR CREATIVO DE REELS v2.2 (SANDBOX + TENDENCIAS IG)")
     print("==========================================================")
     _asegurar_pestanas()
     ahora_es = datetime.now(TZ_ES)
@@ -746,8 +773,35 @@ def main():
             body={"values": filas_crea},
         ).execute()
 
-    tendencias = buscar_tendencias_reels_historia()
-    propuestas = generar_propuestas_globales(diag_list, inspecciones, metricas_ig, tendencias)
+    tendencias_web = buscar_tendencias_reels_historia()
+    propuestas, tendencias_adaptadas = generar_propuestas_y_tendencias(diag_list, inspecciones, metricas_ig, tendencias_web)
+
+    if tendencias_adaptadas and sheets_svc:
+        rows_t = _leer_rango(f"'{TAB_TENDENCIAS}'!A2:C")
+        t_vistas = {str(r[2]).strip().lower() for r in rows_t if len(r) >= 3}
+        nuevas_t = []
+        for idx_t, t_it in enumerate(tendencias_adaptadas[:4]):
+            nom_t = str(t_it.get("tendencia_viral") or "").strip()[:120]
+            if not nom_t or nom_t.lower() in t_vistas:
+                continue
+            t_vistas.add(nom_t.lower())
+            nuevas_t.append([
+                f"TEND_{int(time.time())}_{idx_t}",
+                fecha_str,
+                nom_t,
+                str(t_it.get("como_adaptar_murcia") or "")[:450],
+                str(t_it.get("que_descartar") or "")[:300],
+                str(t_it.get("idea_modo_nuevo") or "")[:550],
+                "NUEVA",
+            ])
+        if nuevas_t:
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_TENDENCIAS}'!A:G",
+                valueInputOption="RAW",
+                body={"values": nuevas_t},
+            ).execute()
+
     rows_prop = _leer_rango(f"'{TAB_PROPUESTAS}'!A2:L")
     activos_tit = {str(r[4]).strip().lower() for r in rows_prop if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO")}
     nuevas_props = []
@@ -770,7 +824,7 @@ def main():
             str(p.get("causa_raiz") or "")[:450],
             que_hara[:1100],
             str(p.get("riesgo") or "BAJO").upper(),
-            str(p.get("garantias") or "Aislado en modos_lab_plugins/*.py + rama lab/*")[:400],
+            str(p.get("garantias") or "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS")[:400],
             archs[:220],
             "PROPUESTA", "", "", "", "",
         ])
@@ -782,7 +836,7 @@ def main():
             body={"values": nuevas_props},
         ).execute()
 
-    print(f"-> Auditoría Creativa completada: {len(filas_crea)} modos auditados con vídeo real | {len(nuevas_props)} propuestas nuevas.")
+    print(f"-> Auditoría Creativa completada: {len(filas_crea)} modos auditados | {len(tendencias_adaptadas)} tendencias IG | {len(nuevas_props)} propuestas nuevas.")
 
 
 if __name__ == "__main__":
