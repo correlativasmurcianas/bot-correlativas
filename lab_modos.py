@@ -1,4 +1,6 @@
 import ast
+import importlib
+import io
 import json
 import os
 import re
@@ -11,10 +13,17 @@ import requests
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
+from PIL import Image
 
 import ia_comite
+
+try:
+    import pymupdf
+except Exception:
+    pymupdf = None
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
@@ -24,6 +33,8 @@ SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID e
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
+DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "").strip()
 CF_ACCOUNT_ID = os.environ.get("CF_ACCOUNT_ID", "").strip() or "efd1615872b59df3c81add2512c09392"
 
@@ -37,6 +48,7 @@ TAB_PROPUESTAS = "Propuestas_Mejora"
 TAB_CONTROL_LEGADO = "Control_Legado"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PLUGINS_DIR = "modos_lab_plugins"
+CARPETA_SANDBOX = "LAB_SANDBOX_PRUEBAS"
 
 ARCHIVOS_PROHIBIDOS_AUTO = {
     "story_curator.py", "salzillo_bot.py", "salzillo_agentes.py", "ia_comite.py",
@@ -50,9 +62,11 @@ _GROQ_LAB_COOLDOWN = {}
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
-    SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets"]
+    SA_KEY_JSON,
+    scopes=["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive.readonly"],
 )
 sheets_svc = build("sheets", "v4", credentials=creds)
+drive_svc = build("drive", "v3", credentials=creds)
 
 
 def _gh_headers() -> dict:
@@ -117,6 +131,21 @@ def _actualizar_propuesta(fila: int, estado: str, pr_num: str = None, pr_url: st
             spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!P{fila}",
             valueInputOption="RAW", body={"values": [[str(video_url)]]},
         ).execute()
+
+
+def _eliminar_demo_drive(url_o_id: str):
+    """Manda a la papelera de Drive un vídeo demo viejo o descartado para cuidar el almacenamiento."""
+    val = str(url_o_id or "").strip()
+    if not val or not DRIVE_UPLOAD_URL or "http" not in val:
+        return
+    try:
+        pay = {"accion": "eliminar_archivo", "url": val}
+        if WEBAPP_SECRET:
+            pay["secret"] = WEBAPP_SECRET
+        requests.post(DRIVE_UPLOAD_URL, json=pay, allow_redirects=True, timeout=20)
+        print(f"   🗑️ Autolimpieza Drive: borrado demo anterior ({val[:60]})")
+    except Exception:
+        pass
 
 
 def _extraer_json(txt: str) -> dict | None:
@@ -211,12 +240,7 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                     r = cffi_requests.post(
                         "https://openrouter.ai/api/v1/chat/completions",
                         headers={"Authorization": f"Bearer {ok_tok}", "Content-Type": "application/json"},
-                        json={
-                            "model": mod_o,
-                            "temperature": 0.1,
-                            "max_tokens": 7500,
-                            "messages": [{"role": "user", "content": prompt}],
-                        },
+                        json={"model": mod_o, "temperature": 0.1, "max_tokens": 7500, "messages": [{"role": "user", "content": prompt}]},
                         timeout=50,
                     )
                     if r.status_code == 200:
@@ -224,7 +248,6 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                         if d and isinstance(d.get("archivos"), dict):
                             print(f"   ✓ Código generado con OpenRouter ({mod_o})")
                             return d
-                        print(f"   [Aviso OpenRouter {mod_o}] Respuesta sin JSON válido.")
                     else:
                         print(f"   [Aviso OpenRouter {mod_o} HTTP {r.status_code}] {r.text[:120]}")
                 except Exception as e_or:
@@ -236,12 +259,7 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                 r = cffi_requests.post(
                     f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions",
                     headers={"Authorization": f"Bearer {CF_API_TOKEN}", "Content-Type": "application/json"},
-                    json={
-                        "model": mod_cf,
-                        "temperature": 0.1,
-                        "max_tokens": 7500,
-                        "messages": [{"role": "user", "content": prompt}],
-                    },
+                    json={"model": mod_cf, "temperature": 0.1, "max_tokens": 7500, "messages": [{"role": "user", "content": prompt}]},
                     timeout=55,
                 )
                 if r.status_code == 200:
@@ -249,8 +267,6 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                     if d and isinstance(d.get("archivos"), dict):
                         print(f"   ✓ Código generado con Cloudflare ({mod_cf})")
                         return d
-                else:
-                    print(f"   [Aviso Cloudflare {mod_cf} HTTP {r.status_code}] {r.text[:120]}")
             except Exception as e_cf:
                 print(f"   [Error Cloudflare {mod_cf}] {str(e_cf)[:120]}")
 
@@ -349,18 +365,8 @@ def _registrar_plugin_en_modos_lab(plugin_slug: str, modo_id: str, nombre_ui: st
             f'        "plugin": "{plugin_slug}",\n'
             f'    }},\n'
         )
-        src = re.sub(
-            r"(MODOS_DISPONIBLES_LAB\s*=\s*\{\n)",
-            r"\1" + entrada_dict.replace("\\", "\\\\"),
-            src,
-            count=1,
-        )
-        src = re.sub(
-            r"(_PLUGINS_LAB\s*=\s*\{\n)",
-            r"\1" + f'    "{modo_id}": {plugin_slug}.construir,\n',
-            src,
-            count=1,
-        )
+        src = re.sub(r"(MODOS_DISPONIBLES_LAB\s*=\s*\{\n)", r"\1" + entrada_dict.replace("\\", "\\\\"), src, count=1)
+        src = re.sub(r"(_PLUGINS_LAB\s*=\s*\{\n)", r"\1" + f'    "{modo_id}": {plugin_slug}.construir,\n', src, count=1)
 
     with open(ruta_ml, "w", encoding="utf-8") as fw:
         fw.write(src)
@@ -385,8 +391,8 @@ def _resolver_objetivos_edicion(tipo: str, tit: str, archivos_raw: list[str]) ->
         if objs:
             return objs, ""
 
-    if "remotion_tv" in archivos_raw and os.path.isfile(os.path.join(ROOT, "remotion_tv", "src", "Root.tsx")):
-        return ["remotion_tv/src/Root.tsx"], ""
+    if "remotion_tv" in archivos_raw and os.path.isfile(os.path.join(ROOT, "remotion_tv", "src", "LabEditorial.tsx")):
+        return ["remotion_tv/src/LabEditorial.tsx"], ""
 
     explicitos_plugin = [a for a in archivos_raw if a.startswith(f"{PLUGINS_DIR}/") and a.endswith(".py")]
     if explicitos_plugin:
@@ -434,14 +440,13 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
     ruta_plantilla = os.path.join(ROOT, PLUGINS_DIR, "hemeroteca_lupa_viva.py")
     if tipo == "NUEVO_MODO" and os.path.isfile(ruta_plantilla):
         with open(ruta_plantilla, "r", encoding="utf-8") as fp:
-            plantilla_ref = fp.read()[:12000]
+            plantilla_ref = fp.read()[:6000]
 
     with open(os.path.join(ROOT, "REGLAS_SISTEMA.md"), "r", encoding="utf-8") as fh_r:
         reglas_txt = fh_r.read()[:2500]
 
     es_modo_video = tipo in ("NUEVO_MODO", "MEJORA_MODO") or bool(plugin_slug_obj)
     ultimo_error = ""
-    resumen_final = ""
 
     for intento_cod in range(3):
         if intento_cod > 0 and ultimo_error and "La IA no devolvió" in ultimo_error:
@@ -453,8 +458,8 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
         reglas_plugin = (
             f"1. Cada modo vive en su propio plugin `{PLUGINS_DIR}/<slug>.py` (NO edites `modos_lab.py`).\n"
             f"2. El plugin DEBE exportar: `MODO_ID`, `MODO_META` y `def construir(...)` con la misma firma de `hemeroteca_lupa_viva.construir(...)`.\n"
-            f"3. PROHIBIDO importar `requests`, `sys`, `importlib`, `socket`, `urllib` o leer `os.environ` dentro del plugin.\n"
-            f"4. Audio limpio y audible en IG: aplica `volume=2.2` o `dynaudnorm` sobre la mezcla de voz para evitar pistas por debajo de -20 dB."
+            f"3. USA `import herramientas_lab as hl` (`hl.renderizar_con_remotion_lab(...)`, `hl.localizar_cajas_palabras_ocr(...)`, `hl.localizar_y_extraer_fotos_periodico(...)`, `hl.mejorar_calidad_foto_superres(...)`, `hl.renderizar_clip_foto_25d(...)`, `hl.construir_filtro_audio_sidechain_broadcast(...)`). PROHIBIDO cajas planas cutres en Pillow o deformar caras en 2D.\n"
+            f"4. PROHIBIDO importar `requests`, `sys`, `importlib`, `socket`, `urllib` o leer `os.environ` dentro del plugin."
             if es_modo_video
             else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82) y pasar `tests_sistema.py`."
         )
@@ -533,8 +538,7 @@ DEVUELVE SOLO JSON:
 
         ok, err_val = _validar_codigo_local(rutas_escritas, permitir_red_en_sistema=not es_modo_video)
         if ok:
-            resumen_final = str(res.get("resumen_cambio") or tit)
-            return True, resumen_final, modo_creado
+            return True, str(res.get("resumen_cambio") or tit), modo_creado
 
         ultimo_error = err_val
         print(f"   [Validación fallida intento {intento_cod + 1}/3] {err_val[:350]}")
@@ -551,55 +555,179 @@ DEVUELVE SOLO JSON:
     return False, ultimo_error or "No se pudo generar una solución válida tras 3 intentos.", ""
 
 
+def _recargar_modulos_lab():
+    """Recarga en memoria TODOS los plugins de modos_lab_plugins y herramientas_lab (evita usar caché vieja)."""
+    if "herramientas_lab" in sys.modules:
+        importlib.reload(sys.modules["herramientas_lab"])
+    for mod_name in sorted(list(sys.modules.keys())):
+        if mod_name.startswith(f"{PLUGINS_DIR}."):
+            importlib.reload(sys.modules[mod_name])
+    import modos_lab
+    importlib.reload(modos_lab)
+    return modos_lab
+
+
+def _cargar_muestra_sandbox(rm) -> dict | None:
+    """
+    Carga material para probar en el Sandbox sin tocar jamás Hemeroteca ni Programadas_IG.
+    Prioriza HEM_FILA:<fila> o cualquier fila SIN USAR de Hemeroteca; si no, usa Cola_Reels.
+    """
+    fila_hem = 0
+    if ID_REEL_BASE.startswith("HEM_FILA:"):
+        try:
+            fila_hem = int(ID_REEL_BASE.split(":", 1)[1])
+        except Exception:
+            fila_hem = 0
+
+    rows_h = sheets_svc.spreadsheets().values().get(
+        spreadsheetId=SHEET_ID, range="'Hemeroteca'!A2:M"
+    ).execute().get("values", [])
+
+    fila_elegida = None
+    if fila_hem >= 2 and (fila_hem - 2) < len(rows_h):
+        fila_elegida = rows_h[fila_hem - 2]
+    elif not ID_REEL_BASE:
+        cands_h = []
+        for r in rows_h:
+            est = str(r[7] if len(r) > 7 else "").strip().lower()
+            durl = str(r[9] if len(r) > 9 else "").strip()
+            if est in ("", "sin usar", "no usado", "disponible") and durl:
+                try:
+                    nota = float(str(r[6] if len(r) > 6 else "0").replace(",", "."))
+                except Exception:
+                    nota = 0.0
+                cands_h.append((1 if len(r) > 11 and r[11] else 0, nota, r))
+        if cands_h:
+            cands_h.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            fila_elegida = cands_h[0][2]
+
+    if fila_elegida:
+        cofradia = str(fila_elegida[3] if len(fila_elegida) > 3 else "Semana Santa de Murcia").strip()
+        periodico = str(fila_elegida[2] if len(fila_elegida) > 2 else "Hemeroteca de Murcia").strip()
+        fecha_doc = str(fila_elegida[1] if len(fila_elegida) > 1 else "1940").strip()
+        orig_id = rm.extraer_drive_id(fila_elegida[9] if len(fila_elegida) > 9 else "")
+        resumen = str(fila_elegida[4] if len(fila_elegida) > 4 else "").strip()
+        anecdota = str(fila_elegida[5] if len(fila_elegida) > 5 else "").strip()
+        trans = str(fila_elegida[11] if len(fila_elegida) > 11 else "").strip()
+        ubic = str(fila_elegida[10] if len(fila_elegida) > 10 else "").strip()
+        jm = {}
+        try:
+            jm = json.loads(fila_elegida[12] if len(fila_elegida) > 12 else "{}")
+        except Exception:
+            pass
+
+        b_orig = rm.descargar_drive_por_id(orig_id)
+        if not b_orig and drive_svc and orig_id:
+            try:
+                fh = io.BytesIO()
+                req = drive_svc.files().get_media(fileId=orig_id, supportsAllDrives=True)
+                dl = MediaIoBaseDownload(fh, req)
+                done = False
+                while not done:
+                    _, done = dl.next_chunk()
+                b_orig = fh.getvalue()
+            except Exception:
+                pass
+        if b_orig:
+            pag = 1
+            mp = re.search(r"P[aá]g\.?\s*(\d+)", ubic, re.I)
+            if mp:
+                pag = max(1, int(mp.group(1)))
+            if b_orig.startswith(b"%PDF-") and pymupdf is not None:
+                doc = pymupdf.open(stream=b_orig, filetype="pdf")
+                pix = doc[max(0, min(len(doc) - 1, pag - 1))].get_pixmap(dpi=190, alpha=False)
+                orig_img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                doc.close()
+            else:
+                orig_img = rm.bytes_a_imagen_pil(b_orig).convert("RGB")
+
+            caja = jm.get("caja_recorte_norm")
+            if isinstance(caja, list) and len(caja) == 4:
+                esc = 1000.0 if max(float(v) for v in caja) <= 1.0 else 1.0
+                y1, x1, y2, x2 = [max(0, min(1000, int(round(float(v) * esc)))) for v in caja]
+                if y2 > y1 + 30 and x2 > x1 + 30:
+                    w_o, h_o = orig_img.size
+                    orig_img = orig_img.crop((int(x1 * w_o / 1000), int(y1 * h_o / 1000), int(x2 * w_o / 1000), int(y2 * h_o / 1000)))
+
+            laminas_txt = [
+                {"numero": 1, "titulo": cofradia, "cuerpo": f"{resumen} {anecdota}".strip()[:350]},
+                {"numero": 2, "titulo": f"{periodico} ({fecha_doc})", "cuerpo": trans[:350] or resumen[:300]},
+            ]
+            logo_img = None
+            rows_r = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!K2:K").execute().get("values", [])
+            for rr in reversed(rows_r):
+                if rr and rr[0]:
+                    logo_img = rm._descargar_pil_seguro(rm.extraer_drive_id(rr[0]))
+                    if logo_img is not None:
+                        break
+            loc = rm.generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_txt, resumen)
+            return {
+                "cofradia": cofradia,
+                "periodico": periodico,
+                "fecha_doc": fecha_doc,
+                "laminas_txt": laminas_txt,
+                "lam_imgs": [orig_img],
+                "orig_img": orig_img,
+                "logo_img": logo_img,
+                "escudo_img": None,
+                "loc": loc,
+                "origen_sandbox": f"Hemeroteca SIN USAR ({fila_elegida[0]})",
+            }
+
+    rows_c = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!A2:R").execute().get("values", [])
+    cand = None
+    for r in reversed(rows_c):
+        if len(r) < 10:
+            continue
+        if ID_REEL_BASE and str(r[0]).strip() == ID_REEL_BASE:
+            cand = r
+            break
+        if str(r[8] if len(r) > 8 else "").strip().startswith("[") and str(r[1] if len(r) > 1 else "") != "MIXTO":
+            cand = r
+            break
+    if not cand:
+        return None
+    cofradia = str(cand[2] or "Semana Santa de Murcia")
+    periodico = str(cand[3] or "La Verdad")
+    fecha_doc = str(cand[4] or "1946")
+    laminas_txt = json.loads(cand[7] or "[]")
+    file_ids = json.loads(cand[8] or "[]")
+    loc = str(cand[17] if len(cand) > 17 else "").strip() or rm.generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_txt, cand[6] if len(cand) > 6 else "")
+    return {
+        "cofradia": cofradia,
+        "periodico": periodico,
+        "fecha_doc": fecha_doc,
+        "laminas_txt": laminas_txt,
+        "lam_imgs": [im for fid in file_ids[:4] if (im := rm._descargar_pil_seguro(str(fid))) is not None],
+        "orig_img": rm._descargar_pil_seguro(rm.extraer_drive_id(cand[9] if len(cand) > 9 else "")),
+        "logo_img": rm._descargar_pil_seguro(rm.extraer_drive_id(cand[10] if len(cand) > 10 else "")),
+        "escudo_img": rm._descargar_pil_seguro(rm.extraer_drive_id(cand[11] if len(cand) > 11 else "")),
+        "loc": loc,
+        "origen_sandbox": f"Cola_Reels ({cand[0]})",
+    }
+
+
 def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: list) -> tuple[str, dict | None]:
     try:
-        import importlib
         import reels_maker as rm
-        rows = sheets_svc.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID, range="'Cola_Reels'!A2:R"
-        ).execute().get("values", [])
-        cand = None
-        for r in reversed(rows):
-            if len(r) < 10:
-                continue
-            if ID_REEL_BASE and str(r[0]).strip() == ID_REEL_BASE:
-                cand = r
-                break
-            if str(r[8] if len(r) > 8 else "").strip().startswith("[") and str(r[1] if len(r) > 1 else "") != "MIXTO":
-                cand = r
-                break
-        if not cand:
+        muestra = _cargar_muestra_sandbox(rm)
+        if not muestra:
             return "", None
 
-        cofradia = str(cand[2] or "Semana Santa de Murcia")
-        periodico = str(cand[3] or "La Verdad")
-        fecha_doc = str(cand[4] or "1946")
-        folder_id = rm.extraer_drive_id(cand[5] if len(cand) > 5 else "")
-        laminas_txt = json.loads(cand[7] or "[]")
-        file_ids = json.loads(cand[8] or "[]")
-        orig_id = rm.extraer_drive_id(cand[9] if len(cand) > 9 else "")
-        logo_id = rm.extraer_drive_id(cand[10] if len(cand) > 10 else "")
-        esc_id = rm.extraer_drive_id(cand[11] if len(cand) > 11 else "")
-        loc = str(cand[17] if len(cand) > 17 else "").strip() or rm.generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_txt, cand[6] if len(cand) > 6 else "")
-
+        print(f"   -> Sandbox renderizando sobre: {muestra['origen_sandbox']}")
         with tempfile.TemporaryDirectory() as tmp_d:
-            lam_imgs = [im for fid in file_ids[:4] if (im := rm._descargar_pil_seguro(str(fid))) is not None]
-            orig_img = rm._descargar_pil_seguro(orig_id)
-            logo_img = rm._descargar_pil_seguro(logo_id)
-            esc_img = rm._descargar_pil_seguro(esc_id)
             p_mp3 = os.path.join(tmp_d, "voz.mp3")
             p_srt = os.path.join(tmp_d, "subs.srt")
             p_ass = os.path.join(tmp_d, "subs.ass")
-            dur = rm.generar_audio_y_srt(loc, p_mp3, p_srt, p_ass)
+            dur = rm.generar_audio_y_srt(muestra["loc"], p_mp3, p_srt, p_ass)
             marcha, m_start = rm.obtener_audio_marcha(tmp_d)
             out_mp4 = os.path.join(tmp_d, f"demo_{id_prop}.mp4")
 
-            import modos_lab
-            importlib.reload(modos_lab)
+            modos_lab = _recargar_modulos_lab()
             modo_run = modo_objetivo if modos_lab.soporta_modo(modo_objetivo) else next(iter(modos_lab.MODOS_DISPONIBLES_LAB.keys()))
             modos_lab.ejecutar_modo_lab(
-                modo_run, tmp_d, orig_img, lam_imgs, logo_img, esc_img,
-                cofradia, periodico, fecha_doc, loc, laminas_txt,
+                modo_run, tmp_d, muestra["orig_img"], muestra["lam_imgs"], muestra["logo_img"], muestra["escudo_img"],
+                muestra["cofradia"], muestra["periodico"], muestra["fecha_doc"], muestra["loc"], muestra["laminas_txt"],
                 p_mp3, p_srt, p_ass, dur, marcha, m_start, out_mp4,
             )
             with open(out_mp4, "rb") as fm:
@@ -610,7 +738,7 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
                 import auditor_creativo as ac
                 tit = str(prop_row[4] if len(prop_row) > 4 else "")
                 que_hara = str(prop_row[7] if len(prop_row) > 7 else "")
-                audit_res = ac.reauditar_video_demo_lab(mp4_bytes, modo_run, cofradia, tit, que_hara)
+                audit_res = ac.reauditar_video_demo_lab(mp4_bytes, modo_run, muestra["cofradia"], tit, que_hara)
                 print(f"   [Re-auditoría Demo {modo_run}] aprobado={audit_res.get('aprobado')} | nota={audit_res.get('nota_1_10')}/10 | {audit_res.get('diagnostico_duro', '')[:140]}")
             except Exception as e_aud:
                 print(f"   [Aviso re-auditoría demo] {e_aud}")
@@ -618,7 +746,11 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
             if audit_res is not None and not audit_res.get("aprobado", True):
                 return "", audit_res
 
-            up = rm.subir_video_a_drive(mp4_bytes, folder_id, f"DEMO_LAB_{id_prop}_{int(time.time())}.mp4")
+            old_demo_url = str(prop_row[15] if len(prop_row) > 15 else "").strip()
+            if old_demo_url:
+                _eliminar_demo_drive(old_demo_url)
+
+            up = rm.subir_video_a_drive(mp4_bytes, CARPETA_SANDBOX, f"DEMO_LAB_{id_prop}_{int(time.time())}.mp4")
             return str(up.get("url") or ""), audit_res
     except Exception as e:
         print(f"   [Aviso render demo Lab] {e}")
@@ -671,7 +803,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
 
     _run(["git", "add", "-A"])
     _run(["git", "rm", "-rf", "--cached", "--ignore-unmatch", "remotion_tv/node_modules"], check=False)
-    _run(["git", "reset", "-q", "HEAD", "--", "remotion_tv/node_modules", "remotion_tv/public/job", "remotion_tv/props.json"], check=False)
+    _run(["git", "reset", "-q", "HEAD", "--", "remotion_tv/node_modules", "remotion_tv/public/job", "remotion_tv/public/job_lab", "remotion_tv/props.json", "remotion_tv/props_lab.json"], check=False)
     rc_diff, _ = _run(["git", "diff", "--cached", "--quiet"], check=False)
     if rc_diff != 0:
         _run(["git", "commit", "-m", f"lab({ID_PROPUESTA}): {str(row[4] if len(row) > 4 else 'mejora')[:65]}"])
@@ -729,14 +861,11 @@ def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO"):
     sha = str(r_m.json().get("sha") or "")
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
     try:
-        requests.delete(
-            f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}",
-            headers=_gh_headers(),
-            timeout=15,
-        )
+        requests.delete(f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}", headers=_gh_headers(), timeout=15)
     except Exception:
         pass
-    _actualizar_propuesta(fila, estado_final, merge_sha=sha)
+    _eliminar_demo_drive(row[15] if len(row) > 15 else "")
+    _actualizar_propuesta(fila, estado_final, merge_sha=sha, video_url="")
     print(f"✓ PR #{pr_num} fusionado en main (SHA: {sha}, estado: {estado_final}).")
 
 
@@ -784,13 +913,10 @@ def accion_descartar_pr(fila: int, row: list):
             timeout=15,
         )
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
-    requests.delete(
-        f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}",
-        headers=_gh_headers(),
-        timeout=15,
-    )
-    _actualizar_propuesta(fila, "DESCARTADO")
-    print(f"✓ Propuesta {ID_PROPUESTA} descartada.")
+    requests.delete(f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}", headers=_gh_headers(), timeout=15)
+    _eliminar_demo_drive(row[15] if len(row) > 15 else "")
+    _actualizar_propuesta(fila, "DESCARTADO", video_url="")
+    print(f"✓ Propuesta {ID_PROPUESTA} descartada y demo eliminada de Drive.")
 
 
 def main():
