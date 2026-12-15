@@ -56,6 +56,11 @@ ARCHIVOS_PROHIBIDOS_AUTO = {
     "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
     ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
     "watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml",
+    "main.py", "bot_laverdad_carm.py", "bot_hemerotecas_libros.py",
+    "reels_maker.py", "legado_bot.py", "comment_bot.py",
+    "auditor_ig.py", "auditor_sistema.py", "auditor_creativo.py",
+    "estudio_vivo.py", "herramientas_lab.py", "meta_api.py",
+    "publicador_legado.py", "renderizador_laminas.py", "lab_modos.py",
 }
 
 _GEMINI_LAB_AGOTADOS = set()
@@ -401,7 +406,7 @@ def _resolver_objetivos_edicion(tipo: str, tit: str, archivos_raw: list[str]) ->
 
     prohibidos = [a for a in archivos_raw if a in ARCHIVOS_PROHIBIDOS_AUTO]
     if prohibidos:
-        return [], f"Archivos protegidos ({', '.join(prohibidos)}): editar manualmente."
+        return [], f"Archivos protegidos ({', '.join(prohibidos)}): editar manualmente o revisar PR."
 
     if any(a.startswith("remotion_tv/") for a in archivos_raw):
         objs = [a for a in archivos_raw if os.path.isfile(os.path.join(ROOT, a))]
@@ -584,9 +589,6 @@ def _recargar_modulos_lab():
 
 
 def _cargar_muestra_sandbox(rm) -> dict | None:
-    """
-    Carga material para el Sandbox protegiendo Hemeroteca y rotando documentos para variedad.
-    """
     fila_hem = 0
     if ID_REEL_BASE.startswith("HEM_FILA:"):
         try:
@@ -614,7 +616,6 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
                 cands_h.append((1 if len(r) > 11 and r[11] else 0, nota, r))
         if cands_h:
             cands_h.sort(key=lambda x: (x[0], x[1]), reverse=True)
-            # Rota aleatoriamente entre los mejores 8 documentos SIN USAR para no repetir siempre el mismo
             top_cands = [c[2] for c in cands_h[:min(8, len(cands_h))]]
             fila_elegida = random.choice(top_cands)
 
@@ -783,7 +784,6 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     tipo = str(row[3] if len(row) > 3 else "").upper()
     es_modo_video = tipo in ("NUEVO_MODO", "MEJORA_MODO")
 
-    # Limpiar inmediatamente el enlace de vídeo viejo en Sheets para no volver a mostrar el vídeo anterior si algo falla
     _actualizar_propuesta(fila, "PROBANDO", video_url="")
 
     _run(["git", "config", "user.name", "Correlativas Lab Bot"])
@@ -803,7 +803,6 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
             raise RuntimeError("Tiempo límite de seguridad alcanzado antes de finalizar reintentos.")
         if solo_demo and rc_b == 0 and not notas_act and intento == 0:
             _run(["git", "checkout", "-f", "-B", rama, f"origin/{rama}"])
-            # Trae las últimas mejoras de main a la rama para que no se quede con código antiguo
             _run(["git", "merge", "origin/main", "-m", "sync con main"], check=False)
         else:
             base_ref = f"origin/{rama}" if (rc_b == 0 and (notas_act or intento > 0)) else "origin/main"
@@ -908,7 +907,7 @@ def accion_auto_reparar_seguro(fila: int, row: list):
     _, row_act = _buscar_fila_propuesta(ID_PROPUESTA)
     if not row_act or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO":
         raise RuntimeError("El PR no alcanzó estado PR_ABIERTO tras las validaciones.")
-    accion_aprobar_merge(fila, row_act, estado_final="APLICADO")
+    print(f"✓ PR #{row_act[12]} validado y dejado en PR_ABIERTO para tu revisión con 1 clic (sin auto-merge en main).")
 
 
 def accion_auto_reparar_legado(fila: int, row: list):
