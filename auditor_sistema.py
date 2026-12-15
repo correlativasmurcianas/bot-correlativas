@@ -43,6 +43,7 @@ ARCHIVOS_PROHIBIDOS_LEGADO = {
     "story_curator.py", "salzillo_bot.py", "salzillo_agentes.py", "ia_comite.py",
     "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
     ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
+    "watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml",
 }
 
 try:
@@ -671,12 +672,7 @@ def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datet
 
 
 def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> str:
-    """Solo si el sistema está en LEGADO_ACTIVO, intenta auto-reparar errores BAJO riesgo vía lab_modos.yml."""
-    rows_c = _leer_rango(f"'{TAB_CONTROL_LEGADO}'!A2:G")
-    estado_legado = str(rows_c[-1][2] if rows_c and len(rows_c[-1]) > 2 else "").strip().upper()
-    if estado_legado != "LEGADO_ACTIVO":
-        return "Inactivo (editor humano al mando)"
-
+    """Autocuidado y automejora segura (bugs y versiones de riesgo BAJO), siempre activa sin requerir Modo Legado."""
     if not GITHUB_TOKEN:
         return "Sin GITHUB_TOKEN para auto-reparación"
 
@@ -687,21 +683,30 @@ def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> s
     hace_24h = ahora_es - timedelta(hours=24)
     for r in reversed(rows_p):
         est_p = str(r[11] if len(r) > 11 else "").strip().upper()
+        tipo_p = str(r[3] if len(r) > 3 else "").strip().upper()
+        origen_p = str(r[2] if len(r) > 2 else "").strip().upper()
         f_p = str(r[1] if len(r) > 1 else "").strip()
-        if est_p in ("APLICADO_AUTO_LEGADO", "CREANDO_PR", "ERROR_PR") and f_p:
+        es_auto_parche = (
+            est_p == "APLICADO_AUTO_LEGADO"
+            or (est_p in ("APLICADO", "CREANDO_PR", "ERROR_PR") and tipo_p in ("CORRECCION_BUG", "RADAR_TECH") and origen_p in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO", "WATCHDOG_AUTO"))
+        )
+        if es_auto_parche and f_p:
             try:
                 if datetime.strptime(f_p[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES) > hace_24h:
-                    return "Cooldown 24h auto-reparación"
+                    return "Cooldown 24h auto-reparación segura"
             except Exception:
                 pass
 
     candidata = None
     for r in reversed(rows_p):
         est = str(r[11] if len(r) > 11 else "").strip().upper()
+        tipo = str(r[3] if len(r) > 3 else "").strip().upper()
         riesgo = str(r[8] if len(r) > 8 else "").strip().upper()
         origen = str(r[2] if len(r) > 2 else "").strip().upper()
         archs = [a.strip() for a in str(r[10] if len(r) > 10 else "").split(",") if a.strip()]
-        if est != "PROPUESTA" or riesgo != "BAJO" or origen not in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO"):
+        if est != "PROPUESTA" or riesgo != "BAJO" or tipo not in ("CORRECCION_BUG", "RADAR_TECH"):
+            continue
+        if origen not in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO", "WATCHDOG_AUTO"):
             continue
         if not archs or any(a in ARCHIVOS_PROHIBIDOS_LEGADO for a in archs):
             continue
@@ -714,11 +719,11 @@ def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> s
     r_disp = requests.post(
         f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/lab_modos.yml/dispatches",
         headers=_gh_headers(),
-        json={"ref": "main", "inputs": {"accion": "auto_reparar_legado", "id_propuesta": candidata}},
+        json={"ref": "main", "inputs": {"accion": "auto_reparar_seguro", "id_propuesta": candidata}},
         timeout=15,
     )
     if r_disp.status_code in (200, 204):
-        return f"Disparada auto-reparación para {candidata}"
+        return f"Disparada auto-reparación segura para {candidata}"
     return f"Aviso dispatch HTTP {r_disp.status_code}"
 
 
@@ -739,7 +744,7 @@ def gestionar_issue_github(estado: str, resumen: str, cuerpo_md: str):
         requests.post(
             f"https://api.github.com/repos/{GITHUB_REPO}/issues",
             headers=_gh_headers(),
-            json={"title": tit, "body": cuerpo_md + "\n\n---\n*Generado por `auditor_sistema.py` sin modificar `main`.*"},
+            json={"title": tit, "body": cuerpo_md + "\n\n---\n*Generado por `auditor_sistema.py`.*"},
             timeout=15,
         )
         print(f"   ✓ Issue de diagnóstico creado en GitHub: {tit}")
@@ -752,7 +757,7 @@ def main():
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.3 (AUTO-RESILIENCIA)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.4 (AUTOCUIDADO ACTIVO)")
     print("==========================================================")
 
     asegurar_hojas_auditor()
@@ -794,7 +799,7 @@ def main():
     print(f"-> Salud IAs: {salud_ias}")
     print(f"-> Backup 7D Sheets: {backup_res}")
     print(f"-> Radar Semanal: {radar_res}")
-    print(f"-> Auto-reparación Legado: {auto_rep_res}")
+    print(f"-> Autocuidado / Auto-reparación: {auto_rep_res}")
     print(f"[FIN AUDITOR GLOBAL] Tiempo: {int(time.time() - t0)}s")
 
 
