@@ -1,22 +1,43 @@
+import base64
+import io
 import json
 import math
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unicodedata
 import wave
 
 import cv2
 import numpy as np
+import requests
 from PIL import Image
 
 import estudio_vivo as ev
 
 try:
+    import onnxruntime as ort
+except Exception:
+    ort = None
+
+try:
     import pytesseract
 except Exception:
     pytesseract = None
+
+try:
+    from google import genai
+    from google.genai import types
+except Exception:
+    genai = None
+    types = None
+
+REALESRGAN_X2_ONNX_URL = "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/main/real_esrgan_x2.onnx"
+FSRCNN_X2_PB_URL = "https://github.com/Saafke/FSRCNN_Tensorflow/raw/master/models/FSRCNN_x2.pb"
+
+_SR_ONNX_SESSION = None
 
 
 def _norm_ocr(txt: str) -> str:
@@ -73,10 +94,7 @@ def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict:
 
 
 def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str] | None = None) -> list[dict]:
-    """
-    Localiza coordenadas exactas (escala 0..1000) de las palabras de las citas en el documento
-    mediante Tesseract OCR, con respaldo OpenCV por bloques reales de texto.
-    """
+    """Localiza coordenadas exactas (0..1000) de palabras clave mediante Tesseract OCR o bloques OpenCV."""
     rgb = np.array(img_pil.convert("RGB"))
     h, w = rgb.shape[:2]
     tokens_obj = set()
@@ -89,8 +107,7 @@ def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str]
             gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
             lang = "spa"
             try:
-                langs = pytesseract.get_languages(config="")
-                if "spa" not in langs:
+                if "spa" not in pytesseract.get_languages(config=""):
                     lang = "eng"
             except Exception:
                 lang = "eng"
@@ -147,6 +164,276 @@ def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str]
             "texto": "",
         })
     return out
+
+
+# ========================================================
+# EXTRACCIÓN Y RESTAURACIÓN DE FOTOGRAFÍAS DE PERIÓDICO
+# ========================================================
+def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
+    """Detecta regiones rectangulares compatibles con fotografías impresas dentro de una plana."""
+    h, w = rgb.shape[:2]
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
+    mag = cv2.magnitude(gx, gy)
+    med = cv2.GaussianBlur(mag, (21, 21), 0)
+    mask = ((med > np.percentile(med, 62)) & (gray < 238)).astype(np.uint8) * 255
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(14, w // 40), max(14, h // 40)))
+    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    cnts, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    cands = []
+    for c in cnts:
+        x, y, bw, bh = cv2.boundingRect(c)
+        if bw < w * 0.14 or bh < h * 0.08:
+            continue
+        if bw > w * 0.94 and bh > h * 0.90:
+            continue
+        roi = gray[y:y + bh, x:x + bw]
+        # Las fotos de periódico tienen distribución tonal continua (menos blanco puro de fondo que el texto)
+        pct_blanco = float(np.mean(roi > 215))
+        pct_medio = float(np.mean((roi >= 45) & (roi <= 195)))
+        if pct_blanco < 0.45 and pct_medio > 0.35:
+            cands.append([
+                max(0, int((y / h) * 1000)),
+                max(0, int((x / w) * 1000)),
+                min(1000, int(((y + bh) / h) * 1000)),
+                min(1000, int(((x + bw) / w) * 1000)),
+            ])
+    cands.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
+    return cands[:4]
+
+
+def localizar_y_extraer_fotos_periodico(orig_pil: Image.Image, cofradia: str = "", titular: str = "") -> list[Image.Image]:
+    """
+    Localiza fotografías reales impresas dentro del documento vinculadas al tema/cofradía.
+    Devuelve [] si el documento es solo texto o no hay foto vinculada.
+    """
+    rgb = np.array(orig_pil.convert("RGB"))
+    h, w = rgb.shape[:2]
+    cajas_norm = []
+
+    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
+    if genai is not None and types is not None and gem_keys:
+        thumb = orig_pil.convert("RGB").copy()
+        thumb.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        thumb.save(buf, format="JPEG", quality=84)
+        prompt_f = (
+            f"Analiza esta página de periódico/documento histórico.\n"
+            f"¿Contiene alguna FOTOGRAFÍA o GRABADO IMPRESO real vinculado a '{cofradia}' / '{titular}'?\n"
+            "REGLAS: NO incluyas bloques de texto, anuncios comerciales ni fotografías ajenas de otra noticia.\n"
+            "Si NO hay fotografía vinculada, responde exactamente: {\"fotos\": []}.\n"
+            "Si SÍ hay, devuelve coordenadas 0-1000 recortando limpio sin márgenes blancos ni pie de foto:\n"
+            "{\"fotos\": [{\"caja\": [ymin, xmin, ymax, xmax]}]}"
+        )
+        for mod in ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-hydrogen"):
+            exito_v = False
+            for k in gem_keys[:2]:
+                try:
+                    client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=22_000))
+                    resp = client.models.generate_content(
+                        model=mod,
+                        contents=[types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"), prompt_f],
+                        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0),
+                    )
+                    d = json.loads((resp.text or "{}").strip())
+                    if isinstance(d, dict) and isinstance(d.get("fotos"), list):
+                        for it in d["fotos"][:2]:
+                            c = it.get("caja") if isinstance(it, dict) else None
+                            if isinstance(c, list) and len(c) == 4:
+                                y1, x1, y2, x2 = [max(0, min(1000, int(v))) for v in c]
+                                if y2 > y1 + 60 and x2 > x1 + 60:
+                                    cajas_norm.append([y1, x1, y2, x2])
+                        exito_v = True
+                        break
+                except Exception:
+                    pass
+            if exito_v:
+                break
+
+    if not cajas_norm:
+        cajas_norm = _candidatos_fotos_opencv(rgb)[:1]
+
+    fotos_out = []
+    for y1, x1, y2, x2 in cajas_norm:
+        py1, px1 = int((y1 / 1000.0) * h), int((x1 / 1000.0) * w)
+        py2, px2 = int((y2 / 1000.0) * h), int((x2 / 1000.0) * w)
+        if (px2 - px1) >= 80 and (py2 - py1) >= 80:
+            fotos_out.append(orig_pil.convert("RGB").crop((px1, py1, px2, py2)))
+    return fotos_out
+
+
+def destramar_halftone_fft(img_pil: Image.Image) -> Image.Image:
+    """Elimina la trama de puntos de imprenta (halftone/moiré) en el dominio de frecuencia FFT 2D."""
+    rgb = np.array(img_pil.convert("RGB"))
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+
+    h, w = l_ch.shape
+    f = np.fft.fft2(l_ch.astype(np.float32))
+    fshift = np.fft.fftshift(f)
+    mag = np.log1p(np.abs(fshift))
+
+    cy, cx = h // 2, w // 2
+    yy, xx = np.ogrid[:h, :w]
+    dist = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
+    r_preservar = max(12.0, min(h, w) * 0.10)
+
+    zona_alta = mag.copy()
+    zona_alta[dist <= r_preservar] = 0.0
+    if float(np.max(zona_alta)) > 0:
+        umbral = float(np.mean(zona_alta[dist > r_preservar]) + 2.3 * np.std(zona_alta[dist > r_preservar]))
+        picos = ((zona_alta > umbral) & (dist > r_preservar)).astype(np.uint8)
+        picos = cv2.dilate(picos, np.ones((7, 7), np.uint8), iterations=1)
+        fshift[picos > 0] *= 0.08
+
+    l_clean = np.real(np.fft.ifft2(np.fft.ifftshift(fshift)))
+    l_clean = np.clip(l_clean, 0, 255).astype(np.uint8)
+    l_clean = cv2.bilateralFilter(l_clean, d=5, sigmaColor=24, sigmaSpace=24)
+
+    clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
+    l_eq = clahe.apply(l_clean)
+    l_final = cv2.addWeighted(l_clean, 0.55, l_eq, 0.45, 0)
+
+    merged = cv2.cvtColor(cv2.merge([l_final, a_ch, b_ch]), cv2.COLOR_LAB2RGB)
+    return Image.fromarray(merged)
+
+
+def _obtener_sesion_esrgan_x2():
+    global _SR_ONNX_SESSION
+    if _SR_ONNX_SESSION is not None:
+        return _SR_ONNX_SESSION
+    if ort is None:
+        return None
+    cache_p = os.path.join(tempfile.gettempdir(), "real_esrgan_x2.onnx")
+    if not os.path.exists(cache_p) or os.path.getsize(cache_p) < 10_000_000:
+        try:
+            r = requests.get(REALESRGAN_X2_ONNX_URL, timeout=90, allow_redirects=True)
+            if r.status_code == 200 and len(r.content) > 10_000_000:
+                with open(cache_p, "wb") as fw:
+                    fw.write(r.content)
+        except Exception:
+            pass
+    if not os.path.exists(cache_p) or os.path.getsize(cache_p) < 10_000_000:
+        return None
+    try:
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, os.cpu_count() or 2)
+        _SR_ONNX_SESSION = ort.InferenceSession(cache_p, sess_options=opts, providers=["CPUExecutionProvider"])
+        return _SR_ONNX_SESSION
+    except Exception:
+        return None
+
+
+def _esrgan_tiled_x2(rgb: np.ndarray, sess) -> np.ndarray:
+    h, w = rgb.shape[:2]
+    in_name = sess.get_inputs()[0].name
+    tile = 256
+    pad = 16
+    out = np.zeros((h * 2, w * 2, 3), dtype=np.uint8)
+    for y0 in range(0, h, tile):
+        for x0 in range(0, w, tile):
+            y1, x1 = min(h, y0 + tile), min(w, x0 + tile)
+            py0, px0 = max(0, y0 - pad), max(0, x0 - pad)
+            py1, px1 = min(h, y1 + pad), min(w, x1 + pad)
+            patch = rgb[py0:py1, px0:px1].astype(np.float32) / 255.0
+            inp = np.transpose(patch, (2, 0, 1))[None, ...].astype(np.float32)
+            pred = sess.run(None, {in_name: inp})[0][0]
+            pred_rgb = np.clip(np.transpose(pred, (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
+            oy0, ox0 = (y0 - py0) * 2, (x0 - px0) * 2
+            out[y0 * 2:y1 * 2, x0 * 2:x1 * 2] = pred_rgb[oy0:oy0 + (y1 - y0) * 2, ox0:ox0 + (x1 - x0) * 2]
+    return out
+
+
+def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
+    """Destrama y mejora la resolución real de una fotografía histórica sin inventar elementos."""
+    limpia = destramar_halftone_fft(img_pil)
+    rgb = np.array(limpia)
+    if max(rgb.shape[:2]) > 900:
+        scale_down = 900.0 / max(rgb.shape[:2])
+        rgb = cv2.resize(rgb, (int(rgb.shape[1] * scale_down), int(rgb.shape[0] * scale_down)), interpolation=cv2.INTER_AREA)
+
+    sess = _obtener_sesion_esrgan_x2()
+    if sess is not None:
+        try:
+            up = _esrgan_tiled_x2(rgb, sess)
+            return Image.fromarray(up)
+        except Exception:
+            pass
+
+    # Respaldo ligero con OpenCV dnn_superres FSRCNN_x2
+    if hasattr(cv2, "dnn_superres"):
+        pb_path = os.path.join(tempfile.gettempdir(), "FSRCNN_x2.pb")
+        if not os.path.exists(pb_path) or os.path.getsize(pb_path) < 10_000:
+            try:
+                r = requests.get(FSRCNN_X2_PB_URL, timeout=25, allow_redirects=True)
+                if r.status_code == 200 and len(r.content) > 10_000:
+                    with open(pb_path, "wb") as fb:
+                        fb.write(r.content)
+            except Exception:
+                pass
+        if os.path.exists(pb_path) and os.path.getsize(pb_path) > 10_000:
+            try:
+                sr = cv2.dnn_superres.DnnSuperResImpl_create()
+                sr.readModel(pb_path)
+                sr.setModel("fsrcnn", 2)
+                up = sr.upsample(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+                return Image.fromarray(cv2.cvtColor(up, cv2.COLOR_BGR2RGB))
+            except Exception:
+                pass
+
+    up_l = cv2.resize(rgb, (rgb.shape[1] * 2, rgb.shape[0] * 2), interpolation=cv2.INTER_LANCZOS4)
+    gauss = cv2.GaussianBlur(up_l, (0, 0), 1.4)
+    nit = cv2.addWeighted(up_l, 1.35, gauss, -0.35, 0)
+    return Image.fromarray(np.clip(nit, 0, 255).astype(np.uint8))
+
+
+def renderizar_clip_foto_25d(foto_pil: Image.Image, out_mp4: str, dur_seg: float = 5.5, out_w: int = 920, out_h: int = 860) -> str:
+    """Anima una fotografía histórica restaurada con paralaje 2.5D sutil (sin deformar personas)."""
+    fps = 30
+    total_frames = max(60, int(round(dur_seg * fps)))
+    src = foto_pil.convert("RGB")
+    r_img = src.width / max(1, src.height)
+    tw = max(out_w, int(round(out_h * r_img)))
+    th = int(round(tw / max(0.1, r_img)))
+    if th < out_h:
+        th = out_h
+        tw = int(round(th * r_img))
+
+    arr_base = np.array(src.resize((tw, th), Image.Resampling.LANCZOS))
+    cx0, cy0 = (tw - out_w) // 2, (th - out_h) // 2
+    crop_arr = arr_base[cy0:cy0 + out_h, cx0:cx0 + out_w]
+    depth = ev.estimar_profundidad_25d(crop_arr)
+    escena = ev.Escena25D(crop_arr, depth, out_w, out_h, base_zoom=1.02)
+
+    proc = subprocess.Popen(
+        [
+            "ffmpeg", "-y",
+            "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "-",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-pix_fmt", "yuv420p", out_mp4,
+        ],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        for f_idx in range(total_frames):
+            prog = f_idx / max(1, total_frames - 1)
+            fr = escena.frame(prog, amp_x=10.0, amp_y=6.0, zoom_extra=0.055)
+            if f_idx < 18:
+                k = max(3, (11 - (f_idx // 2)) | 1)
+                fr_b = cv2.GaussianBlur(fr, (k, k), 0)
+                a_f = f_idx / 18.0
+                fr = np.clip(fr_b.astype(np.float32) * (1.0 - a_f) + fr.astype(np.float32) * a_f, 0, 255).astype(np.uint8)
+            proc.stdin.write(fr.tobytes())
+        proc.stdin.close()
+        proc.wait()
+    finally:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+    return out_mp4
 
 
 def rack_focus_25d(img_rgb: np.ndarray, depth_map: np.ndarray, foco_profundidad: float = 0.75, blur_max: int = 19) -> np.ndarray:
@@ -213,13 +500,7 @@ def generar_sfx_cinematograficos_wav(path_wav: str, dur_total: float, marcas_who
         wf.writeframes(pcm.tobytes())
 
 
-def construir_filtro_audio_sidechain_broadcast(
-    idx_voz: int,
-    idx_marcha: int | None,
-    idx_sfx: int | None,
-    dur_total: float,
-) -> str:
-    """Mezcla profesional con sidechain compression (la música baja sola al hablar) + loudnorm -14 LUFS."""
+def construir_filtro_audio_sidechain_broadcast(idx_voz: int, idx_marcha: int | None, idx_sfx: int | None, dur_total: float) -> str:
     cadenas = [
         f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
         f"adelay=200|200,apad,atrim=0:{dur_total:.2f},volume=1.35,asplit=2[voz_mix][voz_sc]"
@@ -268,8 +549,9 @@ def renderizar_con_remotion_lab(
     marcha_start: int,
     out_mp4: str,
     citas_resaltar: list[str] | None = None,
+    extraer_foto_periodico: bool = True,
 ):
-    """Renderiza el vídeo en Remotion (LabEditorial: 3D + Rough.js + OCR real) y mezcla audio sidechain."""
+    """Pipeline completo: OCR palabras + extracción/restauración FFT+ESRGAN de fotos del periódico + 2.5D + Remotion + Sidechain."""
     remotion_dir = os.path.abspath("remotion_tv")
     if not os.path.isfile(os.path.join(remotion_dir, "package.json")):
         raise RuntimeError("Falta remotion_tv/package.json en el repositorio.")
@@ -285,6 +567,10 @@ def renderizar_con_remotion_lab(
         doc_base = orig_img or (lamina_imgs[-1] if lamina_imgs else None)
         orig_src = ""
         cajas_ocr = []
+        foto_rest_img_src = ""
+        foto_rest_vid_src = ""
+        titular = str((laminas_texto[0] if laminas_texto else {}).get("titulo") or cofradia).strip()[:72]
+
         if doc_base is not None:
             doc_base.convert("RGB").save(os.path.join(job_dir, "orig.jpg"), quality=92)
             orig_src = "job_lab/orig.jpg"
@@ -294,6 +580,20 @@ def renderizar_con_remotion_lab(
                 if m:
                     citas_auto.append(m.group(1))
             cajas_ocr = localizar_cajas_palabras_ocr(doc_base, citas_auto)
+
+            if extraer_foto_periodico:
+                fotos_ext = localizar_y_extraer_fotos_periodico(doc_base, cofradia=cofradia, titular=titular)
+                if fotos_ext:
+                    foto_hd = mejorar_calidad_foto_superres(fotos_ext[0])
+                    foto_hd.save(os.path.join(job_dir, "foto_restaurada.jpg"), quality=94)
+                    foto_rest_img_src = "job_lab/foto_restaurada.jpg"
+                    try:
+                        clip_p = os.path.join(job_dir, "foto_25d.mp4")
+                        renderizar_clip_foto_25d(foto_hd, clip_p, dur_seg=6.0)
+                        if os.path.exists(clip_p) and os.path.getsize(clip_p) > 10_000:
+                            foto_rest_vid_src = "job_lab/foto_25d.mp4"
+                    except Exception:
+                        pass
 
         logo_src = ""
         if logo_img is not None:
@@ -318,7 +618,6 @@ def renderizar_con_remotion_lab(
                 "cita": f"«{mc.group(1)}»" if mc else "",
             })
 
-        titular = str((laminas_texto[0] if laminas_texto else {}).get("titulo") or cofradia).strip()[:72]
         anio = ev.extraer_anio_documento(fecha_doc, cofradia, laminas_texto)
         props = {
             "durationInFrames": total_frames,
@@ -331,6 +630,8 @@ def renderizar_con_remotion_lab(
             "logoSrc": logo_src,
             "escudoSrc": escudo_src,
             "origSrc": orig_src,
+            "fotoRestauradaImgSrc": foto_rest_img_src,
+            "fotoRestauradaVideoSrc": foto_rest_vid_src,
             "cajasResaltado": cajas_ocr,
             "escenas": escenas,
             "subtitulos": leer_bloques_srt(path_srt),
@@ -347,7 +648,7 @@ def renderizar_con_remotion_lab(
         )
 
         path_sfx = os.path.join(tmp_dir, "sfx_lab.wav")
-        marcas_w = [round(dur_total * 0.44, 2)] if escenas else []
+        marcas_w = [round(dur_total * 0.40, 2)] if (escenas or foto_rest_img_src) else []
         generar_sfx_cinematograficos_wav(path_sfx, dur_total, marcas_whoosh=marcas_w, golpe_inicio=True)
 
         inputs = ["-i", raw_mp4, "-i", path_mp3]
