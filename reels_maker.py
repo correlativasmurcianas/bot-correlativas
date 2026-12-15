@@ -19,7 +19,7 @@ import urllib.parse
 from datetime import date, datetime, timedelta
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 import edge_tts
 import pypdfium2 as pdfium
 import requests
@@ -1597,7 +1597,7 @@ def procesar_trabajo(fila: int, row: list):
         print(f"-> [LISTO {modo}] {id_reel} | Portada cover_url subida.")
 
 
-def main():
+def :
     asegurar_pestana_reels()
     if ACCION_REELS in ("preparar_estudios", "preparar_estudio_epoca", "regenerar_epoca"):
         if hasattr(ev, "preparar_estudios_epoca"):
