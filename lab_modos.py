@@ -54,6 +54,7 @@ ARCHIVOS_PROHIBIDOS_AUTO = {
     "story_curator.py", "salzillo_bot.py", "salzillo_agentes.py", "ia_comite.py",
     "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
     ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
+    "watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml",
 }
 
 _GEMINI_LAB_AGOTADOS = set()
@@ -337,6 +338,23 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
         rc_ts, out_ts = _run(["npx", "tsc", "--noEmit"], cwd=os.path.join(ROOT, "remotion_tv"), check=False)
         if rc_ts != 0:
             return False, f"TypeScript falló en remotion_tv:\n{out_ts[-1200:]}"
+
+    yml_mods = [r for r in rutas_modificadas if r.endswith((".yml", ".yaml")) and os.path.exists(os.path.join(ROOT, r))]
+    if yml_mods:
+        try:
+            import yaml
+            for yr in yml_mods:
+                with open(os.path.join(ROOT, yr), "r", encoding="utf-8") as fy:
+                    yaml.safe_load(fy)
+        except Exception as ey:
+            return False, f"YAML inválido en {yml_mods}: {ey}"
+        try:
+            rc_al, out_al = _run(["actionlint", "-ignore", "SC2086", "-ignore", "SC2012", "-ignore", "SC2034", *yml_mods], check=False)
+            if rc_al == 1:
+                return False, f"Actionlint falló:\n{out_al[-1000:]}"
+        except FileNotFoundError:
+            pass
+
     return True, "OK"
 
 
@@ -461,11 +479,11 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
             f"3. USA `import herramientas_lab as hl` (`hl.renderizar_con_remotion_lab(...)`, `hl.localizar_cajas_palabras_ocr(...)`, `hl.localizar_y_extraer_fotos_periodico(...)`, `hl.mejorar_calidad_foto_superres(...)`, `hl.renderizar_clip_foto_25d(...)`, `hl.construir_filtro_audio_sidechain_broadcast(...)`). PROHIBIDO cajas planas cutres en Pillow o deformar caras en 2D.\n"
             f"4. PROHIBIDO importar `requests`, `sys`, `importlib`, `socket`, `urllib` o leer `os.environ` dentro del plugin."
             if es_modo_video
-            else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82) y pasar `tests_sistema.py`."
+            else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML) y pasar `tests_sistema.py`."
         )
 
         prompt = f"""Eres el Ingeniero Senior Python/FFmpeg/Remotion implementando en una RAMA DE PRUEBAS ({rama}) una propuesta aprobada para pruebas.
-REGLAS INQUEBRANTABLES (PROHIBIDO TOCAR story_curator.py, salzillo_*, ia_comite.py, tests_sistema.py, modos_lab.py, Code.gs, Index.html):
+REGLAS INQUEBRANTABLES (PROHIBIDO TOCAR story_curator.py, salzillo_*, ia_comite.py, tests_sistema.py, modos_lab.py, watchdog_autofix.py, Code.gs, Index.html):
 {reglas_txt}
 
 PROPUESTA [{tipo}]: {tit}
@@ -869,6 +887,25 @@ def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO"):
     print(f"✓ PR #{pr_num} fusionado en main (SHA: {sha}, estado: {estado_final}).")
 
 
+def accion_auto_reparar_seguro(fila: int, row: list):
+    """Auto-repara bugs y actualizaciones de riesgo BAJO siempre, sin exigir Modo Legado."""
+    tipo = str(row[3] if len(row) > 3 else "").strip().upper()
+    riesgo = str(row[8] if len(row) > 8 else "").strip().upper()
+    archs = [a.strip() for a in str(row[10] if len(row) > 10 else "").split(",") if a.strip()]
+    if tipo not in ("CORRECCION_BUG", "RADAR_TECH"):
+        raise RuntimeError(f"Seguridad: auto_reparar_seguro no toca propuestas '{tipo}' (espera tu aprobación).")
+    if riesgo != "BAJO":
+        raise RuntimeError(f"Seguridad: auto_reparar_seguro solo admite Riesgo BAJO (recibido: {riesgo}).")
+    if not archs or any(a in ARCHIVOS_PROHIBIDOS_AUTO for a in archs):
+        raise RuntimeError(f"Seguridad: archivos protegidos en {archs}.")
+
+    accion_crear_o_probar(fila, row, solo_demo=False)
+    _, row_act = _buscar_fila_propuesta(ID_PROPUESTA)
+    if not row_act or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO":
+        raise RuntimeError("El PR no alcanzó estado PR_ABIERTO tras las validaciones.")
+    accion_aprobar_merge(fila, row_act, estado_final="APLICADO")
+
+
 def accion_auto_reparar_legado(fila: int, row: list):
     if not _es_modo_legado_activo():
         raise RuntimeError("Seguridad: auto_reparar_legado rechazado porque Control_Legado NO está en LEGADO_ACTIVO.")
@@ -931,6 +968,8 @@ def main():
             accion_crear_o_probar(fila, row, solo_demo=True)
         elif ACCION_LAB == "aprobar_merge":
             accion_aprobar_merge(fila, row)
+        elif ACCION_LAB == "auto_reparar_seguro":
+            accion_auto_reparar_seguro(fila, row)
         elif ACCION_LAB == "auto_reparar_legado":
             accion_auto_reparar_legado(fila, row)
         elif ACCION_LAB == "revertir_commit":
