@@ -31,10 +31,21 @@ def normalizar_fecha(f_str: str) -> str:
     return str(f_str or "").strip()
 
 
+def obtener_info_archivo_drive(file_id: str) -> dict:
+    if not file_id:
+        return {}
+    try:
+        return drive_svc.files().get(
+            fileId=file_id, fields="id, name, md5Checksum, size, trashed", supportsAllDrives=True
+        ).execute()
+    except Exception:
+        return {}
+
+
 def main():
-    print("==================================================")
-    print("  PURGA PROFUNDA DE DUPLICADOS EN HEMEROTECA")
-    print("==================================================")
+    print("==================================================================")
+    print("  PURGA CRIPTOGRÁFICA Y DE ESTADO EN HEMEROTECA (MD5 + FECHA/COF)")
+    print("==================================================================")
 
     meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
     sheet_id_hemeroteca = None
@@ -48,8 +59,11 @@ def main():
         print("Hemeroteca vacía.")
         return
 
-    # Agrupar por: (Periodico_Limpio, Fecha_Normalizada, Cofradia_Limpia)
-    grupos = {}
+    items_por_md5 = {}
+    items_por_clave_canonica = {}
+
+    print(f"-> Analizando {len(data) - 1} filas en Hemeroteca...")
+
     for idx, r in enumerate(data[1:], start=2):
         if len(r) < 2 or not r[0]:
             continue
@@ -61,65 +75,95 @@ def main():
         drive_url = str(r[9] if len(r) > 9 else "").strip()
         fid = _extraer_drive_id(drive_url)
 
-        # Clave canónica del ejemplar (ej: 'laverdad_20/03/1989_sangre')
-        clave = f"{per_n}_{fecha_n}_{cof_n}"
-        grupos.setdefault(clave, []).append({
+        # Nombre base sin el prefijo incremental: '7-20-3-1989.pdf' -> '20-3-1989.pdf'
+        base_sin_prefijo = re.sub(r"^\d+-", "", archivo)
+
+        info_dr = obtener_info_archivo_drive(fid) if fid else {}
+        md5 = info_dr.get("md5Checksum") or ""
+        tam = int(info_dr.get("size") or 0)
+
+        item = {
             "fila": idx,
             "archivo": archivo,
+            "base_archivo": base_sin_prefijo,
             "fecha": fecha_n,
             "periodico": r[2] if len(r) > 2 else "",
             "cofradia": r[3] if len(r) > 3 else "",
             "estado": estado,
-            "es_utilizado": ("UTILIZADO" in estado or "USADO" in estado or "PUBLICADO" in estado),
+            "es_utilizado": any(x in estado for x in ("UTILIZADO", "USADO", "PUBLICADO")),
             "file_id": fid,
+            "md5": md5,
+            "bytes": tam,
             "nota": float(str(r[6]).replace(",", ".")) if len(r) > 6 and str(r[6]).replace(".", "", 1).isdigit() else 0.0,
-        })
+        }
 
-    filas_a_eliminar = []
-    files_drive_a_borrar = []
-    purgados_con_utilizado = 0
-    purgados_sin_usar = 0
+        # Agrupación 1: Por huella MD5 idéntica (archivo 100% duplicado en Drive)
+        if md5:
+            items_por_md5.setdefault(md5, []).append(item)
 
-    for clave, items in grupos.items():
-        if len(items) <= 1:
+        # Agrupación 2: Por ejemplar canónico (mismo periódico, misma fecha y misma cofradía)
+        clave_canonica = f"{per_n}_{fecha_n}_{cof_n}"
+        items_por_clave_canonica.setdefault(clave_canonica, []).append(item)
+
+    filas_a_eliminar = set()
+    files_drive_a_borrar = set()
+
+    # --- PASO 1: PURGA POR MD5 (Archivos idénticos bit a bit en Drive) ---
+    for md5, clones in items_por_md5.items():
+        if len(clones) <= 1:
+            continue
+        print(f"\n🔐 DUPLICADO EXACTO EN DRIVE (MD5: {md5[:10]}... | {len(clones)} copias):")
+        hay_usado = any(c["es_utilizado"] for c in clones)
+        if hay_usado:
+            conservado = [c for c in clones if c["es_utilizado"]][0]
+        else:
+            clones.sort(key=lambda x: (x["nota"], -x["fila"]), reverse=True)
+            conservado = clones[0]
+
+        print(f"   ✓ CONSERVAR: Fila {conservado['fila']} ({conservado['archivo']} - {conservado['estado']})")
+        for c in clones:
+            if c["fila"] != conservado["fila"]:
+                print(f"   🗑️ PURGAR CLON: Fila {c['fila']} ({c['archivo']} - {c['estado']})")
+                filas_a_eliminar.add(c["fila"])
+                if c["file_id"] and c["file_id"] != conservado["file_id"]:
+                    files_drive_a_borrar.add(c["file_id"])
+
+    # --- PASO 2: PURGA POR CLAVE CANÓNICA (Mismo periódico, fecha y cofradía) ---
+    for clave, lista in items_por_clave_canonica.items():
+        vivos = [it for it in lista if it["fila"] not in filas_a_eliminar]
+        if len(vivos) <= 1:
             continue
 
-        print(f"\n🔍 Duplicados detectados en [{clave}] ({len(items)} copias):")
-        for it in items:
-            print(f"   - Fila {it['fila']}: {it['archivo']} | Estado: {it['estado']} | Drive: {it['file_id']}")
-
-        # Si hay alguno UTILIZADO, conservamos el UTILIZADO y borramos los SIN USAR
-        hay_utilizado = any(it["es_utilizado"] for it in items)
-        if hay_utilizado:
-            conservado = [it for it in items if it["es_utilizado"]][0]
-            para_borrar = [it for it in items if it["fila"] != conservado["fila"]]
-            print(f"   👉 CONSERVANDO fila {conservado['fila']} ({conservado['archivo']} - {conservado['estado']})")
-            for b in para_borrar:
-                print(f"   🗑️ Marcado para ELIMINAR duplicado sin usar: Fila {b['fila']} ({b['archivo']})")
-                filas_a_eliminar.append(b["fila"])
-                if b["file_id"] and b["file_id"] != conservado["file_id"]:
-                    files_drive_a_borrar.append(b["file_id"])
-                purgados_con_utilizado += 1
+        # Si comparten base de nombre o fecha exacta
+        print(f"\n📰 DUPLICADO DE EJEMPLAR [{clave}] ({len(vivos)} filas activas):")
+        hay_usado = any(v["es_utilizado"] for v in vivos)
+        if hay_usado:
+            conservado = [v for v in vivos if v["es_utilizado"]][0]
+            for v in vivos:
+                if v["fila"] != conservado["fila"] and not v["es_utilizado"]:
+                    print(f"   🗑️ PURGAR (Ya fue utilizado en fila {conservado['fila']}): Fila {v['fila']} ({v['archivo']})")
+                    filas_a_eliminar.add(v["fila"])
+                    if v["file_id"] and v["file_id"] != conservado["file_id"]:
+                        files_drive_a_borrar.add(v["file_id"])
         else:
-            # Todos están SIN USAR: conservamos el de mejor nota
-            items.sort(key=lambda x: x["nota"], reverse=True)
-            conservado = items[0]
-            para_borrar = items[1:]
-            print(f"   👉 CONSERVANDO mejor ficha: Fila {conservado['fila']} ({conservado['archivo']} - Nota: {conservado['nota']})")
-            for b in para_borrar:
-                print(f"   🗑️ Marcado para ELIMINAR clon sobrante: Fila {b['fila']} ({b['archivo']})")
-                filas_a_eliminar.append(b["fila"])
-                if b["file_id"] and b["file_id"] != conservado["file_id"]:
-                    files_drive_a_borrar.append(b["file_id"])
-                purgados_sin_usar += 1
+            # Todos están SIN USAR: nos quedamos con el que tenga mayor tamaño en bytes o mejor nota
+            vivos.sort(key=lambda x: (x["bytes"], x["nota"]), reverse=True)
+            conservado = vivos[0]
+            for v in vivos[1:]:
+                # Si el nombre difiere solo por el prefijo 1-, 7-, 9-
+                if v["base_archivo"] == conservado["base_archivo"]:
+                    print(f"   🗑️ PURGAR CLON SIN USAR ({v['archivo']}): Conservando fila {conservado['fila']} ({conservado['archivo']})")
+                    filas_a_eliminar.add(v["fila"])
+                    if v["file_id"] and v["file_id"] != conservado["file_id"]:
+                        files_drive_a_borrar.add(v["file_id"])
 
     # 1. Enviar a papelera de Drive los archivos clonados
     if files_drive_a_borrar:
-        print(f"\n📦 Enviando a papelera de Google Drive {len(set(files_drive_a_borrar))} archivos clonados...")
-        for fid in set(files_drive_a_borrar):
+        print(f"\n📦 Enviando {len(files_drive_a_borrar)} archivos duplicados a la papelera de Drive...")
+        for fid in files_drive_a_borrar:
             try:
                 drive_svc.files().update(fileId=fid, body={"trashed": True}, supportsAllDrives=True).execute()
-                print(f"   ✓ Archivo Drive {fid} movido a la papelera.")
+                print(f"   ✓ File {fid} movido a papelera.")
             except Exception as e:
                 if DRIVE_UPLOAD_URL:
                     try:
@@ -127,10 +171,10 @@ def main():
                     except Exception:
                         pass
 
-    # 2. Borrar filas de abajo hacia arriba en Sheets
+    # 2. Eliminar filas en Google Sheets de abajo hacia arriba
     if filas_a_eliminar and sheet_id_hemeroteca is not None:
-        filas_ordenadas = sorted(set(filas_a_eliminar), reverse=True)
-        print(f"\n📑 Eliminando {len(filas_ordenadas)} filas duplicadas en la pestaña Hemeroteca...")
+        filas_ord = sorted(filas_a_eliminar, reverse=True)
+        print(f"\n📑 Eliminando {len(filas_ord)} filas clonadas en Hemeroteca...")
         reqs = [{
             "deleteDimension": {
                 "range": {
@@ -140,16 +184,15 @@ def main():
                     "endIndex": f,
                 }
             }
-        } for f in filas_ordenadas]
+        } for f in filas_ord]
 
         for i in range(0, len(reqs), 50):
             sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": reqs[i:i + 50]}).execute()
-        print("✓ Pestaña Hemeroteca saneada por completo.")
+        print("✓ Hemeroteca desduplicada y limpia.")
 
-    print(f"\n=== RESUMEN DE PURGA ===")
-    print(f"- Filas clonadas eliminadas (de documentos ya utilizados): {purgados_con_utilizado}")
-    print(f"- Filas clonadas eliminadas (de documentos sin usar): {purgados_sin_usar}")
-    print(f"- Archivos duplicados retirados de Drive: {len(set(files_drive_a_borrar))}")
+    print(f"\n=== FIN DE LA PURGA ===")
+    print(f"- Filas duplicadas eliminadas en Sheets: {len(filas_a_eliminar)}")
+    print(f"- Archivos duplicados enviados a papelera en Drive: {len(files_drive_a_borrar)}")
 
 
 if __name__ == "__main__":
