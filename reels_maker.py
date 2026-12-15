@@ -1597,7 +1597,7 @@ def procesar_trabajo(fila: int, row: list):
         print(f"-> [LISTO {modo}] {id_reel} | Portada cover_url subida.")
 
 
-def :
+def main():
     asegurar_pestana_reels()
     if ACCION_REELS in ("preparar_estudios", "preparar_estudio_epoca", "regenerar_epoca"):
         if hasattr(ev, "preparar_estudios_epoca"):
