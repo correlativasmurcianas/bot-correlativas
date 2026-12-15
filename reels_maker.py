@@ -19,7 +19,7 @@ import urllib.parse
 from datetime import date, datetime, timedelta
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageEnhance
+from PIL import Image, ImageDraw
 import edge_tts
 import pypdfium2 as pdfium
 import requests
@@ -319,7 +319,6 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
                 tf_in.write(mp4_bytes)
                 p_in = tf_in.name
             p_out = p_in + ".small.mp4"
-            # Preserva el audio broadcast limpio original (-c:a copy) sin degradarlo a 64k
             subprocess.run([
                 "ffmpeg", "-y", "-i", p_in,
                 "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0",
@@ -1127,8 +1126,7 @@ def construir_reel_cronica_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escu
     doc_fit = Image.new("RGB", (740, 440), (237, 225, 200))
     rd = doc_src.width / max(1, doc_src.height)
     dw = min(740, int(440 * rd))
-    dh = int(dw / max(0.1, rd))
-    doc_fit.paste(doc_src.convert("RGB").resize((dw, dh), Image.Resampling.LANCZOS), ((740 - dw) // 2, (440 - dh) // 2))
+    doc_fit.paste(doc_src.convert("RGB").resize((dw, int(dw / max(0.1, rd))), Image.Resampling.LANCZOS), ((740 - dw) // 2, (440 - int(dw / max(0.1, rd))) // 2))
     escena_doc_25d = ev.Escena25D(np.array(doc_fit), ev.estimar_profundidad_25d(np.array(doc_fit)), 740, 440, base_zoom=1.0)
     logo_rgb, logo_alpha, _ = ev.preparar_emblema_pergamino(logo_img, 180)
     escudo_rgb, escudo_alpha, _ = ev.preparar_emblema_pergamino(escudo_img, 180)
@@ -1414,7 +1412,10 @@ def generar_portadas_reels_programados():
         m_meta = meta_por_vid.get(vid_id, {})
 
         try:
-            rl = requests.post(DRIVE_UPLOAD_URL, json={"accion": "listar_carpeta", "folderId": folder_id}, allow_redirects=True, timeout=25)
+            pay_list = {"accion": "listar_carpeta", "folderId": folder_id}
+            if WEBAPP_SECRET:
+                pay_list["secret"] = WEBAPP_SECRET
+            rl = requests.post(DRIVE_UPLOAD_URL, json=pay_list, allow_redirects=True, timeout=25)
             files = (rl.json().get("files") or []) if (rl.status_code == 200 and rl.text.strip().startswith("{")) else []
         except Exception:
             continue
