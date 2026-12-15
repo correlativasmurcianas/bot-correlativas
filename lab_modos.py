@@ -3,6 +3,7 @@ import importlib
 import io
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -135,7 +136,6 @@ def _actualizar_propuesta(fila: int, estado: str, pr_num: str = None, pr_url: st
 
 
 def _eliminar_demo_drive(url_o_id: str):
-    """Manda a la papelera de Drive un vídeo demo viejo o descartado para cuidar el almacenamiento."""
     val = str(url_o_id or "").strip()
     if not val or not DRIVE_UPLOAD_URL or "http" not in val:
         return
@@ -275,7 +275,6 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
 
 
 def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
-    """Bloquea cualquier código generado por IA que intente leer secretos, usar eval/exec o abrir red/shell."""
     if not rel.endswith(".py"):
         return True, "OK"
     try:
@@ -574,7 +573,6 @@ DEVUELVE SOLO JSON:
 
 
 def _recargar_modulos_lab():
-    """Recarga en memoria TODOS los plugins de modos_lab_plugins y herramientas_lab (evita usar caché vieja)."""
     if "herramientas_lab" in sys.modules:
         importlib.reload(sys.modules["herramientas_lab"])
     for mod_name in sorted(list(sys.modules.keys())):
@@ -587,8 +585,7 @@ def _recargar_modulos_lab():
 
 def _cargar_muestra_sandbox(rm) -> dict | None:
     """
-    Carga material para probar en el Sandbox sin tocar jamás Hemeroteca ni Programadas_IG.
-    Prioriza HEM_FILA:<fila> o cualquier fila SIN USAR de Hemeroteca; si no, usa Cola_Reels.
+    Carga material para el Sandbox protegiendo Hemeroteca y rotando documentos para variedad.
     """
     fila_hem = 0
     if ID_REEL_BASE.startswith("HEM_FILA:"):
@@ -617,7 +614,9 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
                 cands_h.append((1 if len(r) > 11 and r[11] else 0, nota, r))
         if cands_h:
             cands_h.sort(key=lambda x: (x[0], x[1]), reverse=True)
-            fila_elegida = cands_h[0][2]
+            # Rota aleatoriamente entre los mejores 8 documentos SIN USAR para no repetir siempre el mismo
+            top_cands = [c[2] for c in cands_h[:min(8, len(cands_h))]]
+            fila_elegida = random.choice(top_cands)
 
     if fila_elegida:
         cofradia = str(fila_elegida[3] if len(fila_elegida) > 3 else "Semana Santa de Murcia").strip()
@@ -784,6 +783,9 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     tipo = str(row[3] if len(row) > 3 else "").upper()
     es_modo_video = tipo in ("NUEVO_MODO", "MEJORA_MODO")
 
+    # Limpiar inmediatamente el enlace de vídeo viejo en Sheets para no volver a mostrar el vídeo anterior si algo falla
+    _actualizar_propuesta(fila, "PROBANDO", video_url="")
+
     _run(["git", "config", "user.name", "Correlativas Lab Bot"])
     _run(["git", "config", "user.email", "lab@correlativas.local"])
     _run(["git", "fetch", "origin", "--prune"])
@@ -801,9 +803,13 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
             raise RuntimeError("Tiempo límite de seguridad alcanzado antes de finalizar reintentos.")
         if solo_demo and rc_b == 0 and not notas_act and intento == 0:
             _run(["git", "checkout", "-f", "-B", rama, f"origin/{rama}"])
+            # Trae las últimas mejoras de main a la rama para que no se quede con código antiguo
+            _run(["git", "merge", "origin/main", "-m", "sync con main"], check=False)
         else:
             base_ref = f"origin/{rama}" if (rc_b == 0 and (notas_act or intento > 0)) else "origin/main"
             _run(["git", "checkout", "-f", "-B", rama, base_ref])
+            if rc_b == 0:
+                _run(["git", "merge", "origin/main", "-m", "sync con main"], check=False)
             ok, resumen, modo_creado = _generar_cambios_en_rama(row, rama, notas_act)
             if not ok:
                 _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {resumen[:160]}")
@@ -860,7 +866,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
             pr_num_actual = str(d_pr.get("number") or "")
             pr_url_actual = str(d_pr.get("html_url") or "")
 
-    _actualizar_propuesta(fila, "PR_ABIERTO", pr_num=pr_num_actual, pr_url=pr_url_actual, video_url=demo_url or (row[15] if len(row) > 15 else ""))
+    _actualizar_propuesta(fila, "PR_ABIERTO", pr_num=pr_num_actual, pr_url=pr_url_actual, video_url=demo_url or "")
     print(f"✓ PR listo ({pr_url_actual}) | Demo MP4: {demo_url or 'sin demo'}")
 
 
@@ -888,7 +894,6 @@ def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO"):
 
 
 def accion_auto_reparar_seguro(fila: int, row: list):
-    """Auto-repara bugs y actualizaciones de riesgo BAJO siempre, sin exigir Modo Legado."""
     tipo = str(row[3] if len(row) > 3 else "").strip().upper()
     riesgo = str(row[8] if len(row) > 8 else "").strip().upper()
     archs = [a.strip() for a in str(row[10] if len(row) > 10 else "").split(",") if a.strip()]
