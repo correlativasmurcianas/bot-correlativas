@@ -319,7 +319,14 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
                 tf_in.write(mp4_bytes)
                 p_in = tf_in.name
             p_out = p_in + ".small.mp4"
-            subprocess.run(["ffmpeg", "-y", "-i", p_in, "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "28", "-maxrate", "460k", "-bufsize", "920k", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", p_out], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # Preserva el audio broadcast limpio original (-c:a copy) sin degradarlo a 64k
+            subprocess.run([
+                "ffmpeg", "-y", "-i", p_in,
+                "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0",
+                "-pix_fmt", "yuv420p", "-crf", "26", "-maxrate", "800k", "-bufsize", "1600k",
+                "-c:a", "copy",
+                "-movflags", "+faststart", p_out
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             with open(p_out, "rb") as fs:
                 mp4_bytes = fs.read()
         finally:
