@@ -10,20 +10,34 @@ on:
   schedule:
     - cron: "30 6 * * 1"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: auditor-creativo-reels
+  cancel-in-progress: false
+
 jobs:
   auditor_creativo:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Instalar dependencias
+          cache: "pip"
+
+      - name: Instalar dependencias sistema y Python
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
+          grep -rl "azure.archive.ubuntu.com" /etc/apt | xargs -r sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libegl1 libgles2 libgl1 libglib2.0-0
+          pip install --upgrade pip
           pip install -r requirements.txt
-          pip install mediapipe || true
+          pip install ddgs yt-dlp mediapipe onnxruntime
+
       - name: Ejecutar Auditor Creativo Multimodal
         env:
           SHEET_ID: ${{ secrets.SHEET_ID }}
