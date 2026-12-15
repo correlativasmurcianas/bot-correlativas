@@ -8,12 +8,13 @@ on:
         required: false
         default: "false"
   schedule:
-    - cron: "30 22 * * *" # 23:30h invierno / 00:30h verano (España)
+    - cron: "30 22 * * *"
 
 permissions:
   contents: write
   issues: write
   actions: write
+  packages: read
 
 concurrency:
   group: auditor-global-sistema
@@ -21,7 +22,12 @@ concurrency:
 
 jobs:
   auditar_sistema:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 10
     steps:
       - name: Checkout repositorio con historial
@@ -31,6 +37,7 @@ jobs:
 
       - name: Backup automático de código (retención 7 días)
         run: |
+          git config --global --add safe.directory '*'
           git config user.name "Auditor Sistema"
           git config user.email "bot@users.noreply.github.com"
           TAG_HOY="backup-$(date -u +%Y-%m-%d)"
@@ -46,16 +53,6 @@ jobs:
               git tag -d "$t" || true
             fi
           done
-
-      - name: Configurar Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Instalar dependencias
-        run: |
-          pip install -q uv
-          uv pip install --system requests curl_cffi pillow pymupdf google-auth google-api-python-client google-genai ddgs
 
       - name: Ejecutar Auditor Global del Sistema
         env:
