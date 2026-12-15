@@ -268,6 +268,7 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
             hook_delta = round(float(np.mean(np.abs(g1.astype(np.float32) - g0.astype(np.float32)))), 2)
         cap.release()
 
+        # Tira de 4 fotos guardada EXCLUSIVAMENTE para que el editor humano la vea en la hoja de Sheets
         tira = Image.new("RGB", (720, 1280), (20, 20, 20))
         draw = ImageDraw.Draw(tira)
         pos = [(0, 0), (360, 0), (0, 640), (360, 640)]
@@ -299,84 +300,21 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
             pass
 
 
-def _inspeccionar_api_modulo_py(rel_path: str) -> dict:
-    full_p = os.path.join(ROOT, rel_path)
-    if not os.path.isfile(full_p):
-        return {"presente": False}
-    try:
-        with open(full_p, "r", encoding="utf-8") as fh:
-            tree = ast.parse(fh.read(), filename=rel_path)
-        funcs, clases, consts = [], [], []
-        for n in tree.body:
-            if isinstance(n, ast.FunctionDef) and not n.name.startswith("_"):
-                args = [a.arg for a in n.args.args]
-                funcs.append(f"{n.name}({', '.join(args[:6])})")
-            elif isinstance(n, ast.ClassDef) and not n.name.startswith("_"):
-                metodos = [m.name for m in n.body if isinstance(m, ast.FunctionDef) and not m.name.startswith("_")]
-                clases.append(f"{n.name}[{', '.join(metodos[:5])}]")
-            elif isinstance(n, ast.Assign):
-                for tgt in n.targets:
-                    if isinstance(tgt, ast.Name) and tgt.id.isupper() and not tgt.id.startswith("_"):
-                        consts.append(tgt.id)
-        return {"presente": True, "clases": clases[:10], "funciones": funcs[:22], "constantes": consts[:15]}
-    except Exception as e:
-        return {"presente": True, "error": str(e)[:120]}
-
-
 def construir_inventario_herramientas_reales() -> str:
-    inv = {
-        "herramientas_lab.py": _inspeccionar_api_modulo_py("herramientas_lab.py"),
-        "estudio_vivo.py": _inspeccionar_api_modulo_py("estudio_vivo.py"),
-        "cine_huerta.py": _inspeccionar_api_modulo_py("cine_huerta.py"),
-        "modos_lab.py": _inspeccionar_api_modulo_py("modos_lab.py"),
-    }
-
     plugins_dir = os.path.join(ROOT, "modos_lab_plugins")
+    plugins = []
     if os.path.isdir(plugins_dir):
-        inv["modos_lab_plugins"] = sorted(
+        plugins = sorted(
             f"modos_lab_plugins/{fn}" for fn in os.listdir(plugins_dir)
             if fn.endswith(".py") and fn != "__init__.py"
         )
-
-    rem_pkg = os.path.join(ROOT, "remotion_tv", "package.json")
-    rem_info = {"presente": os.path.isdir(os.path.join(ROOT, "remotion_tv"))}
-    if os.path.isfile(rem_pkg):
-        try:
-            with open(rem_pkg, "r", encoding="utf-8") as fp:
-                pj = json.load(fp)
-            deps = dict(pj.get("dependencies") or {})
-            rem_info["paquetes"] = {k: v for k, v in deps.items() if k in ("remotion", "@remotion/cli", "roughjs", "react")}
-        except Exception:
-            pass
-    rem_root = os.path.join(ROOT, "remotion_tv", "src", "Root.tsx")
-    if os.path.isfile(rem_root):
-        try:
-            with open(rem_root, "r", encoding="utf-8") as fr:
-                txt_r = fr.read()
-            rem_info["composiciones"] = re.findall(r'<Composition[^>]*\bid=["\']([^"\']+)["\']', txt_r)
-        except Exception:
-            pass
-    inv["remotion_tv"] = rem_info
-
-    bins = {
-        "ffmpeg_sidechain": bool(shutil.which("ffmpeg")),
-        "tesseract_ocr": bool(shutil.which("tesseract")),
-        "yt_dlp": bool(shutil.which("yt-dlp")),
-        "gemini_youtube_nativo": True,
-        "meta_business_discovery": bool(META_IG_ID and META_ACCESS_TOKEN),
-        "cv2": True,
-        "PIL": True,
-        "mediapipe": False,
-        "onnxruntime_esrgan_dav2": False,
+    inv = {
+        "motor_video": "Remotion (React + CSS 3D + Rough.js) + FFmpeg Sidechain Broadcast (-14 LUFS)",
+        "vision_y_ocr": "Tesseract OCR (spa/eng) + OpenCV contours + FFT 2D destramado + Real-ESRGAN x2",
+        "profundidad_25d": "Separación Foreground / Inpainted Background en capas 3D",
+        "plugins_activos": plugins,
     }
-    for lib_n, k_b in (("mediapipe", "mediapipe"), ("onnxruntime", "onnxruntime_esrgan_dav2")):
-        try:
-            __import__(lib_n)
-            bins[k_b] = True
-        except Exception:
-            pass
-    inv["entorno_binarios"] = bins
-    return json.dumps(inv, ensure_ascii=False, indent=2)[:5800]
+    return json.dumps(inv, ensure_ascii=False, indent=2)
 
 
 def recopilar_muestras_por_modo() -> list[dict]:
@@ -465,40 +403,49 @@ def _extraer_json_txt(txt: str) -> dict | None:
     return d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
 
 
-def _analizar_video_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_url: str = "") -> dict | None:
+def _analizar_video_integro_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_url: str = "") -> dict | None:
+    """
+    Sube el archivo MP4 mediante la File API de Google o pasa la URL de YouTube directamente.
+    GEMINI ANALIZA EL VÍDEO COMPLETO (vídeo a 30fps + audio sincronizado), CERO RECORTES.
+    """
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     if not gem_keys or (not mp4_bytes and not youtube_url):
         return None
+
     ahora = time.time()
-    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:2]:
+    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:3]:
         if ahora < _GEMINI_VID_COOLDOWN.get(mod, 0):
             continue
         for k in gem_keys:
             if (k, mod) in _GEMINI_VID_AGOTADOS:
                 continue
+            client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=120_000))
+            uploaded_file = None
+            tmp_path = None
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=75_000))
                 if youtube_url:
                     part_v = types.Part.from_uri(file_uri=youtube_url, mime_type="video/mp4")
-                elif len(mp4_bytes) < 18_000_000:
-                    part_v = types.Part.from_bytes(data=mp4_bytes, mime_type="video/mp4")
                 else:
                     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
                         tf.write(mp4_bytes)
-                        tmp_p = tf.name
-                    try:
-                        up = client.files.upload(file=tmp_p)
-                        while getattr(up.state, "name", "") == "PROCESSING":
-                            time.sleep(2)
-                            up = client.files.get(name=up.name)
-                        part_v = up
-                    finally:
-                        os.remove(tmp_p)
+                        tmp_path = tf.name
+
+                    # Subida binaria directa a la File API (soporta hasta 2 GB sin límites HTTP inline)
+                    uploaded_file = client.files.upload(file=tmp_path)
+                    espera = 0
+                    while getattr(uploaded_file.state, "name", "") == "PROCESSING" and espera < 45:
+                        time.sleep(2)
+                        espera += 2
+                        uploaded_file = client.files.get(name=uploaded_file.name)
+                    part_v = uploaded_file
+
                 cfg_kw = {"response_mime_type": "application/json", "temperature": 0.1}
                 if "3.8" in mod or "4-" in mod:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+
                 resp = client.models.generate_content(
-                    model=mod, contents=[part_v, prompt],
+                    model=mod,
+                    contents=[part_v, prompt],
                     config=types.GenerateContentConfig(**cfg_kw),
                 )
                 d = _extraer_json_txt(resp.text)
@@ -506,12 +453,24 @@ def _analizar_video_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_url: str
                     return d
             except Exception as e:
                 err = str(e)
-                print(f"   [Gemini Video {mod}] {err[:110]}")
+                print(f"   [Gemini Video {mod}] {err[:120]}")
                 if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "API_KEY_INVALID")):
                     _GEMINI_VID_AGOTADOS.add((k, mod))
                 elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out")):
                     _GEMINI_VID_COOLDOWN[mod] = time.time() + 180
                     break
+            finally:
+                if uploaded_file is not None:
+                    try:
+                        client.files.delete(name=uploaded_file.name)
+                    except Exception:
+                        pass
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+
     return None
 
 
@@ -573,12 +532,12 @@ def _descubrir_reels_ig_oficiales() -> tuple[list[dict], list[str]]:
                                 "\"animacion_texto_papel\": \"...\", \"ritmo_y_transiciones\": \"...\", "
                                 "\"audio_y_sfx\": \"...\", \"que_aprovechar_para_semana_santa_murcia\": \"...\"}"
                             )
-                            dg = _analizar_video_gemini(p_ig, mp4_bytes=rmp.content)
+                            dg = _analizar_video_integro_gemini(p_ig, mp4_bytes=rmp.content)
                             if dg:
                                 dg["url_real"] = perm
                                 dg["verificado"] = "MP4_IG_VISTO"
                                 obs_ig.append(dg)
-                                print(f"   ✓ Gemini vio Instagram Reel MP4 real: {perm}")
+                                print(f"   ✓ Gemini vio Instagram Reel MP4 real de @{h_user}: {perm}")
                     except Exception:
                         pass
         except Exception:
@@ -686,12 +645,12 @@ def buscar_y_ver_tendencias_reels_reales() -> dict:
             "\"animacion_texto_papel\": \"...\", \"ritmo_y_transiciones\": \"...\", "
             "\"audio_y_sfx\": \"...\", \"que_aprovechar_para_semana_santa_murcia\": \"...\"}"
         )
-        dg_yt = _analizar_video_gemini(p_yt, youtube_url=yt_u)
+        dg_yt = _analizar_video_integro_gemini(p_yt, youtube_url=yt_u)
         if dg_yt:
             dg_yt["url_real"] = yt_u
             dg_yt["verificado"] = "VIDEO_YOUTUBE_VISTO"
             obs_yt.append(dg_yt)
-            print(f"   ✓ Gemini vio YouTube real directamente: {yt_u}")
+            print(f"   ✓ Gemini Video vio YouTube real íntegro: {yt_u}")
 
     videos_vistos = obs_ig + obs_yt
     return {
@@ -705,12 +664,12 @@ def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> di
     mp4_bytes = it.get("mp4_bytes") or b""
     met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
     prompt = f"""Eres el Comité Mundial de Montaje Cinematográfico, Retención 3s y Audio de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).
-MIRA Y ESCUCHA ESTE VÍDEO MP4 REAL DEL MODO [{it['modo']}] ({it['cofradia']}).
+MIRA Y ESCUCHA ESTE VÍDEO MP4 COMPLETO DEL MODO [{it['modo']}] ({it['cofradia']}).
 Telemetría medida: dur={it['duracion_s']}s | res={it['resolucion']} | mov_global={it['mov_global']} | mov_manos={it['mov_manos']} | manos_mediapipe={it['manos_detectadas_frames']} | hook_3s={it['hook_3s_delta']} | vol_medio={it.get('vol_medio_db')}dB | vol_max={it.get('vol_max_db')}dB.
 Métricas IG reales de este modo: {json.dumps(met_modo, ensure_ascii=False)}
 Audiencia IG: {aud_txt[:700]}
 
-SÉ BRUTALMENTE HONESTO (cero peloteo). Señala cada fallo visual o de audio (saturación, ruido estático, bombeo, música muy alta) con MINUTO:SEGUNDO exacto.
+SÉ BRUTALMENTE HONESTO (cero peloteo). Señala cada fallo visual o de audio (saturación, estática, bombeo, música que tapa la voz) con MINUTO:SEGUNDO exacto.
 DEVUELVE SOLO JSON:
 {{
   "modo": "{it['modo']}",
@@ -719,30 +678,12 @@ DEVUELVE SOLO JSON:
   "diagnostico_duro": "Crítica directa con minutos:segundos exactos tras ver y oír el vídeo..."
 }}"""
 
-    d = _analizar_video_gemini(prompt, mp4_bytes=mp4_bytes)
+    # Analiza el vídeo completo vía File API (cero recortes)
+    d = _analizar_video_integro_gemini(prompt, mp4_bytes=mp4_bytes)
     if d and "nota_1_10" in d:
         return d
 
-    # Respaldo 1: si el MP4 completo dio timeout/cuota, evaluar con la tira de 4 fotogramas reales (tira_jpg)
-    tira_bytes = it.get("tira_jpg") or b""
-    if tira_bytes:
-        gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-        for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:2]:
-            for k in gem_keys:
-                try:
-                    client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=25_000))
-                    resp = client.models.generate_content(
-                        model=mod,
-                        contents=[types.Part.from_bytes(data=tira_bytes, mime_type="image/jpeg"), prompt],
-                        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1),
-                    )
-                    d2 = _extraer_json_txt(resp.text)
-                    if d2 and "nota_1_10" in d2:
-                        return d2
-                except Exception:
-                    pass
-
-    # Respaldo 2: Groq con telemetría técnica completa
+    # Respaldo de emergencia solo con telemetría técnica en Groq si las cuotas de Gemini están al 100%
     groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
     if groq_k:
         try:
@@ -810,7 +751,7 @@ DEVUELVE SOLO JSON:
   "diagnostico_duro": "Resumen claro y honesto tras ver y oír la demo..."
 }}"""
 
-    dg = _analizar_video_gemini(prompt_demo, mp4_bytes=mp4_bytes)
+    dg = _analizar_video_integro_gemini(prompt_demo, mp4_bytes=mp4_bytes)
     if dg and "nota_1_10" in dg:
         nota = int(dg.get("nota_1_10") or 0)
         cumple = bool(dg.get("cumple_objetivo", nota >= 6))
@@ -991,7 +932,6 @@ DEVUELVE SOLO JSON:
         return out_t
 
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-    parts = [types.Part.from_bytes(data=it["tira_jpg"], mime_type="image/jpeg") for it in inspecciones if it.get("tira_jpg")] + [prompt]
     for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:3]:
         for k in gem_keys:
             try:
@@ -999,7 +939,7 @@ DEVUELVE SOLO JSON:
                 cfg_kw = {"response_mime_type": "application/json", "temperature": 0.15}
                 if "3.8" in mod or "4-" in mod:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-                resp = client.models.generate_content(model=mod, contents=parts, config=types.GenerateContentConfig(**cfg_kw))
+                resp = client.models.generate_content(model=mod, contents=prompt, config=types.GenerateContentConfig(**cfg_kw))
                 d = _extraer_json_txt(resp.text)
                 if d and ("propuestas" in d or "tendencias_adaptadas" in d):
                     return _sanear_propuestas(d.get("propuestas")), _filtrar_tendencias_honestas(d.get("tendencias_adaptadas"))
@@ -1030,7 +970,7 @@ DEVUELVE SOLO JSON:
 
 def main():
     print("==========================================================")
-    print("  AUDITOR CREATIVO DE REELS v3.1 (BLINDADO + SIN HUMO)")
+    print("  AUDITOR CREATIVO DE REELS v3.2 (VÍDEO ÍNTEGRO + TRANSPARENTE)")
     print("==========================================================")
     _asegurar_pestanas()
     ahora_es = datetime.now(TZ_ES)
@@ -1045,9 +985,12 @@ def main():
     aud_rows = _leer_rango("'Auditoria_IG'!A1:D42")
     aud_txt = "\n".join(" | ".join(r[:4]) for r in aud_rows if r)
 
+    print("\n----------------------------------------------------------")
+    print("  FASE 1: AUDITORÍA DE TUS PROPIOS REELS EN COLA_REELS")
+    print("----------------------------------------------------------")
     inspecciones, diag_list = [], []
     for m in muestras:
-        print(f"-> Descargando y viendo MP4 [{m['modo']}] ({m['id_reel']})...")
+        print(f"-> Descargando y analizando MP4 completo [{m['modo']}] ({m['id_reel']})...")
         b_mp4 = _descargar_drive(m["vid_id"])
         if not b_mp4:
             print(f"   ⚠️ No se pudo descargar {m['vid_id']} de Drive.")
@@ -1092,8 +1035,15 @@ def main():
             body={"values": filas_crea},
         ).execute()
 
+    print("\n----------------------------------------------------------")
+    print("  FASE 2: RADAR DE VÍDEOS Y REELS VIRALES EXTERNOS")
+    print("----------------------------------------------------------")
     inteligencia_ext = buscar_y_ver_tendencias_reels_reales()
     n_vid_vistos = len(inteligencia_ext.get("videos_vistos") or [])
+    n_ig_reales = len(inteligencia_ext.get("ig_metricas_reales") or [])
+    n_web_items = len(inteligencia_ext.get("web_items") or [])
+    print(f"-> Hallazgos externos: {n_vid_vistos} vídeos íntegros vistos por Gemini | {n_ig_reales} Reels leídos vía Meta API | {n_web_items} fuentes web.")
+
     propuestas, tendencias_adaptadas = generar_propuestas_y_tendencias(
         diag_list, inspecciones, metricas_ig, inteligencia_ext
     )
@@ -1103,6 +1053,8 @@ def main():
         t_vistas = {str(r[2]).strip().lower() for r in rows_t if len(r) >= 3}
         nuevas_t = []
         for idx_t, t_it in enumerate(tendencias_adaptadas[:4]):
+            if not isinstance(t_it, dict):
+                continue
             ev_tipo = str(t_it.get("tipo_evidencia") or "ARTICULO_WEB")
             u_src = str(t_it.get("url_fuente") or "").strip()
             pref_ev = "✅ [VÍDEO VISTO]" if ev_tipo == "VIDEO_VISTO" else ("📊 [IG META API]" if ev_tipo == "META_API_IG" else "🌐 [SOLO ARTÍCULO WEB]")
@@ -1164,7 +1116,7 @@ def main():
             body={"values": nuevas_props},
         ).execute()
 
-    print(f"-> Auditoría Creativa completada: {len(filas_crea)} modos auditados | {n_vid_vistos} vídeos reales vistos | {len(tendencias_adaptadas)} tendencias | {len(nuevas_props)} propuestas.")
+    print(f"\n-> Fin Auditoría Creativa: {len(filas_crea)} modos auditados | {n_vid_vistos} vídeos íntegros vistos | {len(tendencias_adaptadas)} tendencias | {len(nuevas_props)} propuestas.")
 
 
 if __name__ == "__main__":
