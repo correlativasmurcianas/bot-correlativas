@@ -1,6 +1,5 @@
 import os
 import re
-import sys
 import json
 import requests
 from google.oauth2 import service_account
@@ -10,6 +9,7 @@ RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
+WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -75,7 +75,6 @@ def main():
         drive_url = str(r[9] if len(r) > 9 else "").strip()
         fid = _extraer_drive_id(drive_url)
 
-        # Nombre base sin el prefijo incremental: '7-20-3-1989.pdf' -> '20-3-1989.pdf'
         base_sin_prefijo = re.sub(r"^\d+-", "", archivo)
 
         info_dr = obtener_info_archivo_drive(fid) if fid else {}
@@ -97,18 +96,15 @@ def main():
             "nota": float(str(r[6]).replace(",", ".")) if len(r) > 6 and str(r[6]).replace(".", "", 1).isdigit() else 0.0,
         }
 
-        # Agrupación 1: Por huella MD5 idéntica (archivo 100% duplicado en Drive)
         if md5:
             items_por_md5.setdefault(md5, []).append(item)
 
-        # Agrupación 2: Por ejemplar canónico (mismo periódico, misma fecha y misma cofradía)
         clave_canonica = f"{per_n}_{fecha_n}_{cof_n}"
         items_por_clave_canonica.setdefault(clave_canonica, []).append(item)
 
     filas_a_eliminar = set()
     files_drive_a_borrar = set()
 
-    # --- PASO 1: PURGA POR MD5 (Archivos idénticos bit a bit en Drive) ---
     for md5, clones in items_por_md5.items():
         if len(clones) <= 1:
             continue
@@ -128,13 +124,11 @@ def main():
                 if c["file_id"] and c["file_id"] != conservado["file_id"]:
                     files_drive_a_borrar.add(c["file_id"])
 
-    # --- PASO 2: PURGA POR CLAVE CANÓNICA (Mismo periódico, fecha y cofradía) ---
     for clave, lista in items_por_clave_canonica.items():
         vivos = [it for it in lista if it["fila"] not in filas_a_eliminar]
         if len(vivos) <= 1:
             continue
 
-        # Si comparten base de nombre o fecha exacta
         print(f"\n📰 DUPLICADO DE EJEMPLAR [{clave}] ({len(vivos)} filas activas):")
         hay_usado = any(v["es_utilizado"] for v in vivos)
         if hay_usado:
@@ -146,32 +140,31 @@ def main():
                     if v["file_id"] and v["file_id"] != conservado["file_id"]:
                         files_drive_a_borrar.add(v["file_id"])
         else:
-            # Todos están SIN USAR: nos quedamos con el que tenga mayor tamaño en bytes o mejor nota
             vivos.sort(key=lambda x: (x["bytes"], x["nota"]), reverse=True)
             conservado = vivos[0]
             for v in vivos[1:]:
-                # Si el nombre difiere solo por el prefijo 1-, 7-, 9-
                 if v["base_archivo"] == conservado["base_archivo"]:
                     print(f"   🗑️ PURGAR CLON SIN USAR ({v['archivo']}): Conservando fila {conservado['fila']} ({conservado['archivo']})")
                     filas_a_eliminar.add(v["fila"])
                     if v["file_id"] and v["file_id"] != conservado["file_id"]:
                         files_drive_a_borrar.add(v["file_id"])
 
-    # 1. Enviar a papelera de Drive los archivos clonados
     if files_drive_a_borrar:
         print(f"\n📦 Enviando {len(files_drive_a_borrar)} archivos duplicados a la papelera de Drive...")
         for fid in files_drive_a_borrar:
             try:
                 drive_svc.files().update(fileId=fid, body={"trashed": True}, supportsAllDrives=True).execute()
                 print(f"   ✓ File {fid} movido a papelera.")
-            except Exception as e:
+            except Exception:
                 if DRIVE_UPLOAD_URL:
                     try:
-                        requests.post(DRIVE_UPLOAD_URL, json={"accion": "eliminar_archivo", "fileId": fid}, timeout=10)
+                        pay_del = {"accion": "eliminar_archivo", "fileId": fid}
+                        if WEBAPP_SECRET:
+                            pay_del["secret"] = WEBAPP_SECRET
+                        requests.post(DRIVE_UPLOAD_URL, json=pay_del, timeout=10)
                     except Exception:
                         pass
 
-    # 2. Eliminar filas en Google Sheets de abajo hacia arriba
     if filas_a_eliminar and sheet_id_hemeroteca is not None:
         filas_ord = sorted(filas_a_eliminar, reverse=True)
         print(f"\n📑 Eliminando {len(filas_ord)} filas clonadas en Hemeroteca...")
