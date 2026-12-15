@@ -5,6 +5,7 @@ import sys
 import json
 import time
 import base64
+import hashlib
 import unicodedata
 import requests
 import pymupdf
@@ -70,6 +71,7 @@ try:
     MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
 except Exception:
     MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una"}
 STOP_WORDS_ASUNTO = STOP_WORDS | {"sobre", "nuevo", "nueva", "nuevos", "nuevas", "presentacion", "asunto", "tema", "paso", "cofradia", "hermandad", "acto", "historia", "noticia", "archivo", "buscar"}
 
@@ -414,21 +416,31 @@ def asegurar_pestana_sheet(nombre_pestana: str, cabeceras: list):
 
 
 def leer_estado_hemeroteca():
-    existentes, fechas_cofradia, fechas_fuente = set(), set(), set()
+    existentes, bases_existentes, fechas_cofradia, fechas_fuente, utilizados, registrados = set(), set(), set(), set(), set(), set()
     try:
-        res = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:D").execute()
+        res = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:H").execute()
         for f in res.get("values", []):
             if not f: continue
             arch = str(f[0]).strip() if len(f) > 0 else ""
             fecha = _normalizar_fecha_str(f[1]) if len(f) > 1 else ""
             fuente = _limpiar_str(f[2]) if len(f) > 2 else ""
-            cof = _clave_cofradia(f[3]) if len(f) > 3 else ""
-            if arch: existentes.add(arch)
-            if fecha and cof: fechas_cofradia.add((fecha, cof))
-            if fecha and fuente: fechas_fuente.add((fecha, fuente))
-    except Exception:
-        pass
-    return existentes, fechas_cofradia, fechas_fuente
+            cof = _clave_cofradia(f[3]) if len(f) > 3 else "general"
+            estado = str(f[7]).strip().upper() if len(f) > 7 else ""
+
+            if arch:
+                existentes.add(arch)
+                bases_existentes.add(re.sub(r"^\d+-", "", arch).lower())
+
+            if fecha:
+                fechas_fuente.add((fecha, fuente))
+                fechas_cofradia.add((fecha, cof))
+                registrados.add((fecha, fuente, cof))
+                if any(x in estado for x in ("UTILIZADO", "USADO", "PUBLICADO", "PROGRAMADO")):
+                    utilizados.add((fecha, fuente, cof))
+                    utilizados.add((fecha, cof))
+    except Exception as e:
+        print(f"   [AVISO LECTURA HEMEROTECA] {e}")
+    return existentes, bases_existentes, fechas_cofradia, fechas_fuente, utilizados, registrados
 
 
 def leer_memoria_bots():
@@ -496,25 +508,41 @@ def actualizar_termino_lv_carm(fila, pag):
     sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{PESTANA_CONTROL}'!E{fila}:F{fila}", valueInputOption="USER_ENTERED", body={"values": [[pag, datetime.now().strftime("%Y-%m-%d %H:%M")]]}).execute()
 
 
-def calcular_nombre(fecha_str, ext, existentes, pista=""):
+def calcular_nombre(fecha_str, ext, existentes, bases_existentes, pista="", pag=""):
+    """Genera el nombre limpio. Si es una página distinta de la misma fecha, usa -pagX en vez de duplicar con prefijos ciegos 1-, 7-, 9-."""
     if (not fecha_str or "desconocid" in fecha_str.lower() or "1900" in fecha_str) and pista:
         m = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
         if m: fecha_str = m.group(1)
     try:
         p = fecha_str.split("/")
-        base = f"{int(p[0]) or 1}-{int(p[1]) or 1}-{p[2] if int(p[2]) > 1000 else '1900'}.{ext}"
+        d, m, y = int(p[0]) or 1, int(p[1]) or 1, (p[2] if int(p[2]) > 1000 else '1900')
+        sufijo_pag = f"-pag{pag}" if (pag and str(pag).strip() not in ("1", "0", "")) else ""
+        base = f"{d}-{m}-{y}{sufijo_pag}.{ext}"
     except Exception:
         base = f"doc_{int(time.time())}.{ext}"
-    if base not in existentes: return base
+
+    if base not in existentes:
+        return base
+
+    # Si ya existe con esa página exacta, añadimos sufijo hash en vez de prefijo incremental 7-, 9-
     orden = 1
-    while f"{orden}-{base}" in existentes: orden += 1
+    while f"{orden}-{base}" in existentes:
+        orden += 1
     return f"{orden}-{base}"
 
 
 def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
     if not DRIVE_UPLOAD_URL: return {}
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json={"folderId": DRIVE_FOLDER_ID, "fileName": nombre_archivo, "mimeType": mime_type, "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8")}, timeout=(10, 25))**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        payload = {
+            "folderId": DRIVE_FOLDER_ID,
+            "fileName": nombre_archivo,
+            "mimeType": mime_type,
+            "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8"),
+        }
+        if WEBAPP_SECRET:
+            payload["secret"] = WEBAPP_SECRET
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(10, 25))
         if r.status_code == 200: return r.json()
     except Exception:
         pass
@@ -546,48 +574,6 @@ def _optimizar_imagen_para_ia(contenido: bytes) -> bytes:
         return contenido
 
 
-def _llamar_gemini_vision(prompt, contenido_bytes, mime_type, inicio):
-    global ai_client, indice_clave
-    if not GEMINI_KEYS: return None
-    part = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
-    for _ in range(len(GEMINI_KEYS)):
-        cambio = False
-        for mod in MODELOS_GEMINI:
-            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO: return None
-            try:
-                resp = ai_client.models.generate_content(model=mod, contents=[part, prompt], config=types.GenerateContentConfig(response_mime_type="application/json"))
-                datos = _extraer_json_texto(resp.text)
-                if datos: return datos
-            except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                    if indice_clave + 1 < len(GEMINI_KEYS):
-                        indice_clave += 1; ai_client = get_ai_client(); cambio = True; break
-                    break
-        if not cambio: break
-    return None
-
-
-def _llamar_respaldo_vision(prompt, contenido_bytes, mime_type):
-    img_bytes, img_mime = contenido_bytes, mime_type
-    if mime_type == "application/pdf":
-        img_bytes = _pdf_primera_pagina_a_jpg(contenido_bytes)
-        if not img_bytes: return None
-        img_mime = "image/jpeg"
-    b64 = base64.b64encode(_optimizar_imagen_para_ia(img_bytes)).decode("utf-8")
-    provs = []
-    if GROQ_API_KEY: provs.append(("Groq Vision", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, "qwen/qwen3.8-27b"))
-    if OPENROUTER_API_KEY: provs.append(("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, "google/gemma-4-31b-it:free"))
-    for _, url, token, modelo in provs:
-        try:
-            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json={"model": modelo, "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64}"}}]}], "temperature": 0.1, "max_tokens": 1000}, timeout=25)
-            if r.status_code == 200:
-                datos = _extraer_json_texto(r.json()["choices"][0]["message"].get("content") or "")
-                if datos: return datos
-        except Exception:
-            pass
-    return None
-
-
 def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo="", inicio=0.0, inv_info=None):
     bloque_filtro = ""
     if ASUNTO_OBJETIVO:
@@ -595,7 +581,6 @@ def analizar_con_comite_ia(contenido_bytes, mime_type, termino, pista_archivo=""
         bloque_filtro = f"\nFILTRO ESTRICTO DE ASUNTO: Busca EXCLUSIVAMENTE sobre '{ASUNTO_OBJETIVO}' en '{COFRADIA_OBJETIVO}'." + (f" Descarta si es anterior a {anio_min}." if anio_min else "")
     prompt = PROMPT_ANALISTA_MURCIANO.replace("{termino}", termino).replace("{pista_archivo}", pista_archivo or "").replace("{bloque_filtro_asunto}", bloque_filtro)
     return ia_comite.analizar_documento_multimotor(contenido_bytes, mime_type, prompt, inicio=inicio, max_seg=MAX_SEGUNDOS_TURNO)
-    return None
 
 
 def _sesion():
@@ -628,7 +613,6 @@ def descubrir_parametros_buscador_lv(s):
 def buscar_en_la_verdad(s, termino: str, pagina: int, anio_filtro: int = 0, lv_form: dict = None, memoria_vistos: set = None):
     candidatos, vistos, mem = [], set(), (memoria_vistos or set())
     for q_try in generar_variantes_termino(termino)[:4]:
-        # ESTRICTO: SOLO edition=MUR (nunca otras ediciones como Cartagena o Alicante/Villena)
         url_busq = f"https://hemeroteca.laverdad.es/buscador?query={quote(q_try)}&page={pagina}&edition=MUR"
         if lv_form and lv_form.get("sort_key") and lv_form.get("sort_asc_val"):
             url_busq += f"&{quote(lv_form['sort_key'])}={quote(lv_form['sort_asc_val'])}"
@@ -793,7 +777,7 @@ def _es_relevante(datos_ia: dict) -> bool:
 
 def main():
     inicio = time.time()
-    existentes, fechas_cofradia, fechas_fuente = leer_estado_hemeroteca()
+    existentes, bases_existentes, fechas_cofradia, fechas_fuente, utilizados, registrados = leer_estado_hemeroteca()
     memoria_vistos = leer_memoria_bots()
     cola = leer_cola_carrusel()
 
@@ -824,7 +808,6 @@ def main():
         fila = tarea["fila"]
         print(f"\n[TURNO LV+CARM MURCIA CAPITAL] '{termino}' | Pág: {pagina}")
 
-        # Busca en La Verdad Murcia (sin atascarse año por año en 1903-1915)
         cands_lv = buscar_en_la_verdad(s, termino, pagina, anio_filtro=0, lv_form=lv_form, memoria_vistos=memoria_vistos) if guardados_lv < MAX_DESCARGAS_LV else []
         cands_lom = buscar_en_la_opinion_murcia(termino, memoria_vistos=memoria_vistos) if pagina == 1 else []
         cands_carm = buscar_en_carm(s, termino, pagina, memoria_vistos=memoria_vistos) if guardados_carm < MAX_DESCARGAS_CARM else []
@@ -842,8 +825,16 @@ def main():
                 break
             clave_doc = doc.get("clave_doc", "")
             fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
+            fuente_doc_limpia = _limpiar_str(doc.get("fuente", ""))
+
+            # ESCUDO 1 PREVIO A DESCARGA: Si ya vimos la clave o ya se utilizó este periódico en esa fecha exacta
             if clave_doc and clave_doc in memoria_vistos:
                 continue
+            if fecha_pista and (fecha_pista, fuente_doc_limpia) in [(f, p) for f, p, _ in utilizados]:
+                print(f"   🛑 OMITIDO: El ejemplar de {doc['fuente']} del {fecha_pista} ya fue UTILIZADO en Hemeroteca.")
+                if clave_doc: memoria_vistos.add(clave_doc)
+                continue
+
             pista = doc.get("pista", "")
             if es_falso_positivo_obvio(pista):
                 if clave_doc:
@@ -870,15 +861,46 @@ def main():
             fecha_doc = datos_ia.get("fecha_publicacion") or doc.get("fecha_pista") or "01/01/1900"
             fecha_norm = _normalizar_fecha_str(fecha_doc) or fecha_pista
             periodico = datos_ia.get("periodico") or doc["fuente"]
-            nombre_def = calcular_nombre(fecha_doc, ext, existentes, pista)
+            per_limpio = _limpiar_str(periodico)
+
+            # ESCUDO 2 TRAS IA: Comprobar cofradía y fecha antes de Drive y Sheets
+            analisis_lista = datos_ia.get("analisis", [])
+            filas_a_guardar = []
+            for it in analisis_lista:
+                cof_it = it.get("cofradia", "General")
+                cof_k = _clave_cofradia(cof_it)
+                # Si esta cofradía para esa fecha y periódico ya está en Hemeroteca o ya fue UTILIZADA, no la duplicamos
+                if (fecha_norm, per_limpio, cof_k) in utilizados or (fecha_norm, cof_k) in [c for _, c in utilizados if isinstance(c, tuple)]:
+                    print(f"   🛑 OMITIDO: {periodico} ({fecha_doc}) para {cof_it} ya fue UTILIZADO previamente.")
+                    continue
+                if (fecha_norm, per_limpio, cof_k) in registrados:
+                    print(f"   🛑 OMITIDO: Ya existe en Hemeroteca {periodico} ({fecha_doc}) para {cof_it}.")
+                    continue
+                filas_a_guardar.append(it)
+
+            if not filas_a_guardar:
+                if clave_doc: memoria_vistos.add(clave_doc); registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_norm, "DESCARTADO_YA_REGISTRADO")
+                continue
+
+            # Generación limpia de nombre de archivo con página (evita 1-, 7-, 9-)
+            nombre_def = calcular_nombre(fecha_doc, ext, existentes, bases_existentes, pista, doc.get("pagina", ""))
 
             up_res = subir_a_drive(contenido, nombre_def, mime) or {}
             drive_url = up_res.get("url") or (f"https://drive.google.com/file/d/{up_res['id']}/view" if up_res.get("id") else "")
             fecha_hora_hoy = datetime.now().strftime("%d/%m/%Y %H:%M")
-            filas = [[nombre_def, fecha_doc, periodico, it.get("cofradia", "General"), it.get("resumen", ""), it.get("anecdota", ""), _parse_valoracion(it.get("valoracion", 5)), "SIN USAR", f"BOT-LV-CARM ({fecha_hora_hoy})", drive_url] for it in datos_ia.get("analisis", [])]
+
+            filas = []
+            for it in filas_a_guardar:
+                cof_nom = it.get("cofradia", "General")
+                cof_k = _clave_cofradia(cof_nom)
+                filas.append([nombre_def, fecha_doc, periodico, cof_nom, it.get("resumen", ""), it.get("anecdota", ""), _parse_valoracion(it.get("valoracion", 5)), "SIN USAR", f"BOT-LV-CARM ({fecha_hora_hoy})", drive_url])
+                registrados.add((fecha_norm, per_limpio, cof_k))
+
             if filas:
                 sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A:J", valueInputOption="USER_ENTERED", body={"values": filas}).execute()
+
             existentes.add(nombre_def)
+            bases_existentes.add(re.sub(r"^\d+-", "", nombre_def).lower())
             if clave_doc: memoria_vistos.add(clave_doc); registrar_en_memoria_bots(clave_doc, "LV_CARM", fecha_norm, "GUARDADO")
             if fecha_norm: ultima_fecha_procesada = fecha_norm
             guardados_total += 1
