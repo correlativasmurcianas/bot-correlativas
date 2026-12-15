@@ -98,6 +98,7 @@ TERMINOS_POR_COFRADIA = {
     "nuevo trono": '("trono" OR "andas") AND cofradia AND Murcia',
 }
 
+
 def afinar_termino_para_repositorios(termino_raw: str) -> str:
     t = _limpiar_str(termino_raw)
     if "lunes santo" in t:
@@ -127,6 +128,7 @@ def afinar_termino_para_repositorios(termino_raw: str) -> str:
     pals = [w for w in t.split() if w not in STOP_WORDS and len(w) > 2]
     base = " ".join(pals[:3]) if pals else "Semana Santa"
     return f'("{base}") AND Murcia' if "murcia" not in base else base
+
 
 CONTEXTO_COFRADE_ESTRICTO = {
     "semana santa", "cofradia", "cofradía", "archicofradia", "archicofradía",
@@ -334,6 +336,7 @@ def construir_tareas_cofradia_objetivo(cola_base, objetivo: str):
             vistas.add(q_low)
     return coinciden
 
+
 def asegurar_pestana_sheet(nombre_pestana: str, cabeceras: list):
     try:
         meta = _sheets_exec_seguro(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
@@ -345,20 +348,31 @@ def asegurar_pestana_sheet(nombre_pestana: str, cabeceras: list):
 
 
 def leer_estado_hemeroteca():
-    existentes, fechas_cofradia, fechas_fuente = set(), set(), set()
+    existentes, bases_existentes, fechas_cofradia, fechas_fuente, utilizados, registrados = set(), set(), set(), set(), set(), set()
     try:
-        for f in _sheets_exec_seguro(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:D")).get("values", []):
+        res = _sheets_exec_seguro(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:J"))
+        for f in res.get("values", []):
             if not f: continue
             arch = str(f[0]).strip() if len(f) > 0 else ""
             fecha = _normalizar_fecha_str(f[1]) if len(f) > 1 else ""
             fuente = _limpiar_str(f[2]) if len(f) > 2 else ""
-            cof = _clave_cofradia(f[3]) if len(f) > 3 else ""
-            if arch: existentes.add(arch)
-            if fecha and cof: fechas_cofradia.add((fecha, cof))
-            if fecha and fuente: fechas_fuente.add((fecha, fuente))
-    except Exception:
-        pass
-    return existentes, fechas_cofradia, fechas_fuente
+            cof = _clave_cofradia(f[3]) if len(f) > 3 else "general"
+            estado = str(f[7]).strip().upper() if len(f) > 7 else ""
+
+            if arch:
+                existentes.add(arch)
+                bases_existentes.add(re.sub(r"^\d+-", "", arch).lower())
+
+            if fecha:
+                fechas_fuente.add((fecha, fuente))
+                fechas_cofradia.add((fecha, cof))
+                registrados.add((fecha, fuente, cof))
+                if any(x in estado for x in ("UTILIZADO", "USADO", "PUBLICADO", "PROGRAMADO")):
+                    utilizados.add((fecha, fuente, cof))
+                    utilizados.add((fecha, cof))
+    except Exception as e:
+        print(f"   [AVISO LECTURA HEMEROTECA] {e}")
+    return existentes, bases_existentes, fechas_cofradia, fechas_fuente, utilizados, registrados
 
 
 def leer_memoria_bots():
@@ -415,25 +429,40 @@ def leer_cola_carrusel():
     return cola
 
 
-def calcular_nombre(fecha_str, ext, existentes, pista=""):
+def calcular_nombre(fecha_str, ext, existentes, bases_existentes, pista="", pag=""):
+    """Nombre limpio canónico. Evita inventar prefijos 1-, 7-, 9- si ya existe."""
     if (not fecha_str or "desconocid" in fecha_str.lower() or "1900" in fecha_str) and pista:
         m = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
         if m: fecha_str = m.group(1)
     try:
         p = fecha_str.split("/")
-        base = f"{max(1, int(p[0]))}-{max(1, int(p[1]))}-{p[2] if int(p[2]) > 1000 else '1900'}.{ext}"
+        d, m_val, y = int(p[0]) or 1, int(p[1]) or 1, (p[2] if int(p[2]) > 1000 else '1900')
+        sufijo_pag = f"-pag{pag}" if (pag and str(pag).strip() not in ("1", "0", "")) else ""
+        base = f"{d}-{m_val}-{y}{sufijo_pag}.{ext}"
     except Exception:
         base = f"doc_{int(time.time())}.{ext}"
-    if base not in existentes: return base
+
+    if base not in existentes:
+        return base
+
     orden = 1
-    while f"{orden}-{base}" in existentes: orden += 1
+    while f"{orden}-{base}" in existentes:
+        orden += 1
     return f"{orden}-{base}"
 
 
 def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
     if not DRIVE_UPLOAD_URL: return {}
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json={"folderId": DRIVE_FOLDER_ID, "fileName": nombre_archivo, "mimeType": mime_type, "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8")}, timeout=(10, 28))**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        payload = {
+            "folderId": DRIVE_FOLDER_ID,
+            "fileName": nombre_archivo,
+            "mimeType": mime_type,
+            "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8"),
+        }
+        if WEBAPP_SECRET:
+            payload["secret"] = WEBAPP_SECRET
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(10, 28))
         if r.status_code == 200: return r.json()
     except Exception as e:
         print(f"   [ERROR DRIVE] {e}")
@@ -447,7 +476,6 @@ def _recortar_pdf_por_termino(pdf_bytes: bytes, termino: str, max_pags: int = 3,
         if total_pags == 0: return None, 0, "VACIO"
         muestra_txt = " ".join((doc[i].get_text("text") or "") for i in range(min(total_pags, 12))).strip()
         if total_pags > 4 and len(muestra_txt) < 120:
-            # Si es PDF escaneado sin OCR pero su título de catálogo es claramente cofrade de Murcia, extraer pág 1-3 para Visión IA
             if tiene_contexto_cofrade_estricto(pista) and "murcia" in _limpiar_str(pista):
                 nuevo = pymupdf.open()
                 for p in range(min(total_pags, max_pags)): nuevo.insert_pdf(doc, from_page=p, to_page=p)
@@ -471,8 +499,6 @@ def _recortar_pdf_por_termino(pdf_bytes: bytes, termino: str, max_pags: int = 3,
             hits = sum(1 for w in palabras if w in txt_p)
             if hits > 0 and tiene_contexto_cofrade_estricto(txt_p) and not es_de_otro_municipio(txt_p):
                 puntuadas.append((hits, idx))
-                if not es_de_otro_municipio(txt_p):
-                    puntuadas.append((hits, idx))
         if not puntuadas:
             doc.close(); return None, 0, "SIN_COINCIDENCIA_TEXTO"
 
@@ -725,7 +751,6 @@ def buscar_en_openalex_pdf(s, termino: str, pagina: int):
 
 
 def buscar_en_hemerotecas_web_pdf(s, termino: str, pagina: int):
-    """Herramienta nueva: buscador directo de PDFs en Dialnet, BNE, Prensa Histórica MCU, Carmesí/Regmurcia y Cervantes Virtual."""
     candidatos, vistos = [], set()
     pals = [w for w in _limpiar_str(re.sub(r"[()\[\]]", " ", termino)).split() if w not in STOP_WORDS and len(w) > 2]
     q_web = " ".join(pals[:4]) if pals else termino
@@ -759,7 +784,6 @@ def buscar_en_hemerotecas_web_pdf(s, termino: str, pagina: int):
         except Exception:
             pass
 
-    # Respaldo Wikimedia Commons PDFs sobre Murcia / Semana Santa / Salzillo
     try:
         rw = s.get("https://commons.wikimedia.org/w/api.php", params={"action": "query", "list": "search", "srnamespace": "6", "srsearch": f"{q_web} filetype:pdf", "srlimit": "5", "format": "json"}, timeout=10)
         if rw.status_code == 200:
@@ -816,7 +840,7 @@ def main():
     print(f"  Objetivo forzado: {COFRADIA_OBJETIVO or 'Modo Carrusel Auto'}")
     print("==========================================================")
 
-    existentes, fechas_cofradia, fechas_fuente = leer_estado_hemeroteca()
+    existentes, bases_existentes, fechas_cofradia, fechas_fuente, utilizados, registrados = leer_estado_hemeroteca()
     memoria_vistos = leer_memoria_bots()
     cursores_cache = leer_todos_cursores()
     cola = leer_cola_carrusel()
@@ -880,7 +904,6 @@ def main():
                 for doc in lista:
                     clave_doc = doc.get("clave_doc", "")
                     fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
-                    pista_corta = doc.get("pista", "")[:80]
                     if clave_doc and clave_doc in memoria_vistos:
                         saltados_memoria += 1
                         continue
@@ -904,7 +927,16 @@ def main():
                 if guardados_por_origen.get(orig, 0) >= MAX_DESCARGAS_FUENTE:
                     continue
                 clave_doc, fecha_pista, pista = doc.get("clave_doc", ""), _normalizar_fecha_str(doc.get("fecha_pista", "")), doc.get("pista", "")
+                fuente_doc_limpia = _limpiar_str(doc.get("fuente", ""))
                 print(f"\n   📄 Procesando: {pista[:100]}")
+
+                # ESCUDO 1 PREVIO: si ya fue utilizado este ejemplar o fecha
+                if clave_doc and clave_doc in memoria_vistos:
+                    continue
+                if fecha_pista and any((fecha_pista, fuente_doc_limpia) == (f, p) for f, p, *_ in utilizados):
+                    print(f"   🛑 OMITIDO: Ejemplar de {doc['fuente']} del {fecha_pista} ya fue UTILIZADO.")
+                    if clave_doc: memoria_vistos.add(clave_doc)
+                    continue
 
                 if es_falso_positivo_obvio(pista):
                     if clave_doc: memoria_vistos.add(clave_doc); _cola_memoria(clave_doc, fecha_pista, "DESCARTADO_PISTA")
@@ -934,7 +966,27 @@ def main():
                 fecha_doc = datos_ia.get("fecha_publicacion") or doc.get("fecha_pista") or "01/01/1900"
                 fecha_norm = _normalizar_fecha_str(fecha_doc) or fecha_pista
                 periodico = datos_ia.get("periodico") or doc["fuente"]
-                nombre_def = calcular_nombre(fecha_doc, ext, existentes, pista)
+                per_limpio = _limpiar_str(periodico)
+
+                # ESCUDO 2 TRAS IA: Comprobar cofradía y fecha antes de Drive y Sheets
+                analisis_lista = datos_ia.get("analisis", [])
+                filas_a_guardar = []
+                for it in analisis_lista:
+                    cof_res = it.get("cofradia", "General")
+                    cof_k = _clave_cofradia(cof_res)
+                    if (fecha_norm, per_limpio, cof_k) in utilizados or (fecha_norm, cof_k) in utilizados:
+                        print(f"   🛑 OMITIDO: {periodico} ({fecha_doc}) para {cof_res} ya fue UTILIZADO previamente.")
+                        continue
+                    if (fecha_norm, per_limpio, cof_k) in registrados:
+                        print(f"   🛑 OMITIDO: Ya existe en Hemeroteca {periodico} ({fecha_doc}) para {cof_res}.")
+                        continue
+                    filas_a_guardar.append(it)
+
+                if not filas_a_guardar:
+                    if clave_doc: memoria_vistos.add(clave_doc); _cola_memoria(clave_doc, fecha_norm, "DESCARTADO_YA_REGISTRADO")
+                    continue
+
+                nombre_def = calcular_nombre(fecha_doc, ext, existentes, bases_existentes, pista, doc.get("pagina", ""))
 
                 print(f"   -> [RELEVANTE] Subiendo a Drive: {nombre_def} ({periodico} - {fecha_doc})")
                 up_res = subir_a_drive(contenido, nombre_def, mime) or {}
@@ -942,14 +994,17 @@ def main():
 
                 fecha_hoy = datetime.now().strftime("%d/%m/%Y")
                 filas = []
-                for it in datos_ia.get("analisis", []):
+                for it in filas_a_guardar:
                     cof_res = it.get("cofradia", "General")
+                    cof_k = _clave_cofradia(cof_res)
                     filas.append([nombre_def, fecha_doc, periodico, cof_res, it.get("resumen", ""), it.get("anecdota", ""), _parse_valoracion(it.get("valoracion", 5)), "SIN USAR", f"BOT-HEMLIB ({fecha_hoy})", drive_url])
-                    if fecha_norm: fechas_cofradia.add((fecha_norm, _clave_cofradia(cof_res)))
+                    registrados.add((fecha_norm, per_limpio, cof_k))
+
                 if filas:
                     _sheets_exec_seguro(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A:J", valueInputOption="USER_ENTERED", body={"values": filas}))
 
                 existentes.add(nombre_def)
+                bases_existentes.add(re.sub(r"^\d+-", "", nombre_def).lower())
                 if clave_doc: memoria_vistos.add(clave_doc); _cola_memoria(clave_doc, fecha_norm, "GUARDADO")
                 if fecha_norm:
                     ultima_fecha_procesada = fecha_norm
