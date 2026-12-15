@@ -1,0 +1,66 @@
+name: Watchdog Auto-Reparación
+
+on:
+  workflow_run:
+    workflows:
+      - "Fábrica de Reels y Estudios"
+      - "Auditor Creativo Reels"
+      - "Laboratorio Modos Reels"
+      - "Curador de Historias Instagram"
+      - "Auditor Global del Ecosistema"
+      - "Reanalizador Forense Alta Producción"
+      - "Bot Correlativas Murcianas"
+      - "Bot La Verdad y Archivo CARM"
+      - "Bot Hemerotecas Nacionales, Libros y Revistas"
+      - "Bot Investigador Salzillo"
+      - "Auditoría Diaria Instagram"
+      - "Bot Comentarios y Envío Archivo DM"
+      - "Modo Legado (Dead Man's Switch)"
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ID del workflow run fallido (vacío = último fallo)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: watchdog-${{ github.event.workflow_run.workflow_id || 'manual' }}
+  cancel-in-progress: false
+
+jobs:
+  vigilar_fallos:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar librerías mínimas (sin apt)
+        run: pip install -q requests google-auth google-api-python-client google-genai
+
+      - name: Diagnosticar, reintentar o abrir PR
+        env:
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_PAT: ${{ secrets.GITHUB_PAT }}
+          FAILED_RUN_ID: ${{ github.event.inputs.run_id || github.event.workflow_run.id || '' }}
+          FAILED_WF_NAME: ${{ github.event.workflow_run.name || '' }}
+          FAILED_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch || 'main' }}
+          FAILED_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt || '1' }}
+        run: python watchdog_autofix.py
