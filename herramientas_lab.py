@@ -1,16 +1,33 @@
+import json
 import math
 import os
+import re
+import shutil
+import subprocess
+import unicodedata
 import wave
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
 import estudio_vivo as ev
 
+try:
+    import pytesseract
+except Exception:
+    pytesseract = None
+
+
+def _norm_ocr(txt: str) -> str:
+    return "".join(
+        c for c in unicodedata.normalize("NFD", str(txt or ""))
+        if unicodedata.category(c) != "Mn"
+    ).lower().strip()
+
 
 def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict:
-    """Localiza el titular superior y hasta 3 bloques reales de texto impreso en un documento."""
+    """Detecta el titular superior y bloques de texto impreso en un documento histórico."""
     h, w = img_rgb.shape[:2]
     try:
         gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
@@ -55,13 +72,84 @@ def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict:
         }
 
 
-def rack_focus_25d(
-    img_rgb: np.ndarray,
-    depth_map: np.ndarray,
-    foco_profundidad: float = 0.75,
-    blur_max: int = 19,
-) -> np.ndarray:
-    """Simula enfoque selectivo de lente real (bokeh) usando el mapa de profundidad 2.5D."""
+def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str] | None = None) -> list[dict]:
+    """
+    Localiza coordenadas exactas (escala 0..1000) de las palabras de las citas en el documento
+    mediante Tesseract OCR, con respaldo OpenCV por bloques reales de texto.
+    """
+    rgb = np.array(img_pil.convert("RGB"))
+    h, w = rgb.shape[:2]
+    tokens_obj = set()
+    for c in (citas_objetivo or []):
+        for tok in re.findall(r"[a-z0-9]{4,}", _norm_ocr(c)):
+            tokens_obj.add(tok)
+
+    if pytesseract is not None and shutil.which("tesseract"):
+        try:
+            gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+            lang = "spa"
+            try:
+                langs = pytesseract.get_languages(config="")
+                if "spa" not in langs:
+                    lang = "eng"
+            except Exception:
+                lang = "eng"
+            data = pytesseract.image_to_data(gray, lang=lang, output_type=pytesseract.Output.DICT)
+            lineas_hits = {}
+            n_items = len(data.get("text") or [])
+            for i in range(n_items):
+                txt = str(data["text"][i] or "").strip()
+                if len(txt) < 3:
+                    continue
+                conf = int(float(data["conf"][i])) if str(data["conf"][i]).lstrip("-").isdigit() else 0
+                if conf < 25:
+                    continue
+                norm_t = re.sub(r"[^a-z0-9]", "", _norm_ocr(txt))
+                es_hit = bool(tokens_obj and any(tok in norm_t or norm_t in tok for tok in tokens_obj if len(norm_t) >= 4))
+                if not es_hit and tokens_obj:
+                    continue
+                key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+                x, y, bw, bh = int(data["left"][i]), int(data["top"][i]), int(data["width"][i]), int(data["height"][i])
+                ent = lineas_hits.setdefault(key, {"xmin": x, "ymin": y, "xmax": x + bw, "ymax": y + bh, "palabras": [], "hits": 0})
+                ent["xmin"] = min(ent["xmin"], x)
+                ent["ymin"] = min(ent["ymin"], y)
+                ent["xmax"] = max(ent["xmax"], x + bw)
+                ent["ymax"] = max(ent["ymax"], y + bh)
+                ent["palabras"].append(txt)
+                if es_hit:
+                    ent["hits"] += 1
+
+            cands = [v for v in lineas_hits.values() if (v["xmax"] - v["xmin"]) > 28 and (v["ymax"] - v["ymin"]) > 10]
+            cands.sort(key=lambda v: (-v["hits"], v["ymin"]))
+            if cands:
+                return [
+                    {
+                        "ymin": max(0, min(1000, int((c["ymin"] / h) * 1000))),
+                        "xmin": max(0, min(1000, int((c["xmin"] / w) * 1000))),
+                        "ymax": max(0, min(1000, int((c["ymax"] / h) * 1000))),
+                        "xmax": max(0, min(1000, int((c["xmax"] / w) * 1000))),
+                        "texto": " ".join(c["palabras"])[:80],
+                    }
+                    for c in cands[:4]
+                ]
+        except Exception:
+            pass
+
+    zonas = detector_zonas_texto_y_titular(rgb)
+    out = []
+    for b in ([zonas["titular"]] + zonas["parrafos"])[:4]:
+        y1, x1, y2, x2 = b
+        out.append({
+            "ymin": max(0, min(1000, int((y1 / max(1, h)) * 1000))),
+            "xmin": max(0, min(1000, int((x1 / max(1, w)) * 1000))),
+            "ymax": max(0, min(1000, int((min(y2, y1 + max(24, h // 18)) / max(1, h)) * 1000))),
+            "xmax": max(0, min(1000, int((x2 / max(1, w)) * 1000))),
+            "texto": "",
+        })
+    return out
+
+
+def rack_focus_25d(img_rgb: np.ndarray, depth_map: np.ndarray, foco_profundidad: float = 0.75, blur_max: int = 19) -> np.ndarray:
     k = max(3, blur_max | 1)
     blurred = cv2.GaussianBlur(img_rgb, (k, k), 0)
     dist = np.abs(depth_map.astype(np.float32) - float(np.clip(foco_profundidad, 0.0, 1.0)))
@@ -70,200 +158,28 @@ def rack_focus_25d(
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
-def efecto_lupa_optica(
-    canvas_rgb: np.ndarray,
-    img_hd_rgb: np.ndarray,
-    cx: int,
-    cy: int,
-    radio: int,
-    src_cx: int | None = None,
-    src_cy: int | None = None,
-    zoom: float = 2.3,
-    borde_rgb: tuple[int, int, int] = (212, 175, 55),
-) -> np.ndarray:
-    """Dibuja una lupa óptica con distorsión convexa real, sombra proyectada y aro metálico."""
-    H, W = canvas_rgb.shape[:2]
-    sh, sw = img_hd_rgb.shape[:2]
-    r = max(40, int(radio))
-    sx_c = int(src_cx if src_cx is not None else (cx * sw / max(1, W)))
-    sy_c = int(src_cy if src_cy is not None else (cy * sh / max(1, H)))
-
-    x1, y1 = max(0, cx - r - 18), max(0, cy - r - 18)
-    x2, y2 = min(W, cx + r + 24), min(H, cy + r + 24)
-    if x2 <= x1 + 10 or y2 <= y1 + 10:
-        return canvas_rgb
-
-    out = canvas_rgb.copy()
-    roi = out[y1:y2, x1:x2]
-    rh, rw = roi.shape[:2]
-    gy, gx = np.mgrid[y1:y2, x1:x2].astype(np.float32)
-
-    # Sombra proyectada debajo de la lente
-    dist_sh = np.sqrt((gx - (cx + 8)) ** 2 + (gy - (cy + 10)) ** 2)
-    sh_alpha = np.clip((r + 14 - dist_sh) / 18.0, 0.0, 1.0) * 0.42
-    roi = (roi.astype(np.float32) * (1.0 - sh_alpha[:, :, None])).astype(np.uint8)
-
-    dx = (gx - cx) / float(r)
-    dy = (gy - cy) / float(r)
-    rad2 = dx * dx + dy * dy
-    in_lens = rad2 <= 1.0
-
-    # Distorsión óptica de barril suave en los bordes de la lente
-    factor = (1.0 - 0.16 * (1.0 - rad2)) / max(1.1, float(zoom))
-    map_x = (sx_c + dx * float(r) * factor).astype(np.float32)
-    map_y = (sy_c + dy * float(r) * factor).astype(np.float32)
-    lens_patch = cv2.remap(img_hd_rgb, map_x, map_y, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-
-    # Brillo especular suave arriba-izquierda
-    glare = np.exp(-(((dx + 0.38) ** 2 + (dy + 0.38) ** 2) / 0.12)) * 0.22
-    lens_f = np.clip(lens_patch.astype(np.float32) + glare[:, :, None] * 255.0, 0, 255)
-
-    mask_lens = np.clip((1.0 - np.sqrt(np.maximum(0.0, rad2))) * 14.0, 0.0, 1.0) * in_lens.astype(np.float32)
-    blended = roi.astype(np.float32) * (1.0 - mask_lens[:, :, None]) + lens_f * mask_lens[:, :, None]
-    out[y1:y2, x1:x2] = np.clip(blended, 0, 255).astype(np.uint8)
-
-    cv2.circle(out, (cx, cy), r, borde_rgb, max(4, r // 24), lineType=cv2.LINE_AA)
-    cv2.circle(out, (cx, cy), max(2, r - 6), (55, 25, 22), 2, lineType=cv2.LINE_AA)
-    return out
+def leer_bloques_srt(path_srt: str) -> list[dict]:
+    bloques = []
+    if not path_srt or not os.path.exists(path_srt):
+        return bloques
+    with open(path_srt, "r", encoding="utf-8") as f_srt:
+        raw_srt = f_srt.read().strip()
+    for blk in re.split(r"\n\s*\n", raw_srt):
+        ls = [l.strip() for l in blk.splitlines() if l.strip()]
+        if len(ls) < 3:
+            continue
+        m = re.match(r"(\d+):(\d+):(\d+),(\d+)\s*-->\s*(\d+):(\d+):(\d+),(\d+)", ls[1])
+        if m:
+            h1, m1, s1, ms1, h2, m2, s2, ms2 = [int(x) for x in m.groups()]
+            bloques.append({
+                "start": round(h1 * 3600 + m1 * 60 + s1 + ms1 / 1000.0, 3),
+                "end": round(h2 * 3600 + m2 * 60 + s2 + ms2 / 1000.0, 3),
+                "text": " ".join(ls[2:]),
+            })
+    return bloques
 
 
-def subrayado_tinta_organica(
-    canvas_rgb: np.ndarray,
-    x1: int,
-    x2: int,
-    y: int,
-    grosor: int = 28,
-    progreso: float = 1.0,
-    color_rgb: tuple[int, int, int] = (198, 46, 38),
-) -> np.ndarray:
-    """Resaltado tipo marcador/tinta orgánico (multiply) que deja nítidas las letras negras."""
-    p = float(np.clip(progreso, 0.0, 1.0))
-    if p <= 0.01 or x2 <= x1:
-        return canvas_rgb
-    H, W = canvas_rgb.shape[:2]
-    xa = max(0, int(x1))
-    xb = min(W, int(x1 + (x2 - x1) * p))
-    ya = max(0, int(y - grosor // 2))
-    yb = min(H, int(y + grosor // 2))
-    if xb <= xa + 4 or yb <= ya + 4:
-        return canvas_rgb
-
-    out = canvas_rgb.copy()
-    roi = out[ya:yb, xa:xb].astype(np.float32)
-    rh, rw = roi.shape[:2]
-    xs = np.linspace(0.0, 1.0, rw, dtype=np.float32)[None, :]
-    ys = np.linspace(-1.0, 1.0, rh, dtype=np.float32)[:, None]
-    onda = 0.14 * np.sin(xs * 22.0)
-    band = np.clip((0.92 - np.abs(ys + onda)) * 4.5, 0.0, 1.0)
-    alpha = (band * 0.44)[:, :, None]
-
-    tinta = np.array(color_rgb, dtype=np.float32)
-    mult = np.minimum(roi, roi * (tinta / 215.0) + tinta * 0.18)
-    out[ya:yb, xa:xb] = np.clip(roi * (1.0 - alpha) + mult * alpha, 0, 255).astype(np.uint8)
-    return out
-
-
-def tipografia_cinetica_tarjeta(
-    canvas_rgb: np.ndarray,
-    titulo: str,
-    subtitulo: str,
-    y_centro: int,
-    progreso_entrada: float,
-    ancho_caja: int = 920,
-) -> np.ndarray:
-    """Superpone tarjeta editorial translúcida con entrada ease-out cúbica sin cortar texto."""
-    p = float(np.clip(progreso_entrada, 0.0, 1.0))
-    ease = 1.0 - (1.0 - p) ** 3
-    if ease <= 0.02:
-        return canvas_rgb
-
-    H, W = canvas_rgb.shape[:2]
-    offset_y = int(round((1.0 - ease) * 44))
-    yc = int(np.clip(y_centro + offset_y, 120, H - 140))
-    bx1 = (W - ancho_caja) // 2
-    bx2 = bx1 + ancho_caja
-    by1, by2 = yc - 68, yc + 68
-
-    pil = Image.fromarray(canvas_rgb).convert("RGBA")
-    capa = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(capa)
-
-    alp_bg = int(215 * ease)
-    alp_fg = int(250 * ease)
-    draw.rounded_rectangle(
-        [(bx1, by1), (bx2, by2)],
-        radius=16,
-        fill=(22, 12, 11, alp_bg),
-        outline=(212, 175, 55, alp_bg),
-        width=2,
-    )
-    f_tit = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 34)
-    f_sub = ev.cargar_fuente(ev.FONT_SERIF_ITALIC, 23)
-    draw.text((W // 2, yc - 22), str(titulo or "")[:44], fill=(245, 240, 230, alp_fg), font=f_tit, anchor="mm")
-    if subtitulo:
-        draw.text((W // 2, yc + 24), str(subtitulo or "")[:58], fill=(224, 169, 109, alp_fg), font=f_sub, anchor="mm")
-
-    comp = Image.alpha_composite(pil, capa)
-    return np.array(comp.convert("RGB"))
-
-
-def split_screen_comparativo(
-    img_a_rgb: np.ndarray,
-    img_b_rgb: np.ndarray,
-    progreso: float,
-    etiqueta_a: str = "DOCUMENTO ORIGINAL",
-    etiqueta_b: str = "HISTORIA EN MURCIA",
-) -> np.ndarray:
-    """Pantalla partida vertical u horizontal animada con barra dorada divisoria."""
-    H, W = img_a_rgb.shape[:2]
-    b_res = cv2.resize(img_b_rgb, (W, H), interpolation=cv2.INTER_LINEAR)
-    ease = 0.5 - 0.5 * math.cos(float(np.clip(progreso, 0.0, 1.0)) * math.pi)
-    split_x = int(np.clip(W * (0.12 + 0.76 * ease), 60, W - 60))
-
-    out = b_res.copy()
-    out[:, :split_x] = img_a_rgb[:, :split_x]
-    cv2.line(out, (split_x, 0), (split_x, H), (212, 175, 55), 5)
-
-    pil = Image.fromarray(out)
-    draw = ImageDraw.Draw(pil)
-    f_lbl = ev.cargar_fuente(ev.FONT_SERIF_BOLD, 20)
-    if split_x > 260 and etiqueta_a:
-        draw.rectangle([(24, 34), (24 + 230, 72)], fill="#160B0A", outline="#D4AF37", width=2)
-        draw.text((139, 53), etiqueta_a[:22], fill="#F5F0E6", font=f_lbl, anchor="mm")
-    if (W - split_x) > 260 and etiqueta_b:
-        draw.rectangle([(W - 254, 34), (W - 24, 72)], fill="#6A1B1A", outline="#D4AF37", width=2)
-        draw.text((W - 139, 53), etiqueta_b[:22], fill="#F5F0E6", font=f_lbl, anchor="mm")
-    return np.array(pil)
-
-
-def grano_y_vineta_cine(
-    frame_rgb: np.ndarray,
-    f_idx: int,
-    intensidad_grano: float = 5.0,
-    intensidad_vineta: float = 0.28,
-) -> np.ndarray:
-    """Aplica grano de película 35mm y viñeta cinematográfica ligera."""
-    H, W = frame_rgb.shape[:2]
-    rng = np.random.default_rng(1920 + f_idx)
-    gh, gw = max(1, H // 4), max(1, W // 4)
-    grano = rng.normal(0.0, intensidad_grano, (gh, gw, 1)).astype(np.float32)
-    grano_up = cv2.resize(grano, (W, H), interpolation=cv2.INTER_NEAREST)[:, :, None]
-
-    ys = np.linspace(-1.0, 1.0, H, dtype=np.float32)[:, None]
-    xs = np.linspace(-1.0, 1.0, W, dtype=np.float32)[None, :]
-    vig = np.clip(1.0 - (xs * xs + ys * ys) * float(intensidad_vineta), 0.55, 1.0)[:, :, None]
-
-    out = frame_rgb.astype(np.float32) * vig + grano_up
-    return np.clip(out, 0, 255).astype(np.uint8)
-
-
-def generar_sfx_cinematograficos_wav(
-    path_wav: str,
-    dur_total: float,
-    marcas_whoosh: list[float] | None = None,
-    golpe_inicio: bool = True,
-):
-    """Sintetiza WAV con golpe grave sutil en 0.0s (hook) y whooshes en los cambios de escena."""
+def generar_sfx_cinematograficos_wav(path_wav: str, dur_total: float, marcas_whoosh: list[float] | None = None, golpe_inicio: bool = True):
     sr = 44100
     n_samples = max(sr, int(round(dur_total * sr)))
     buf = np.zeros(n_samples, dtype=np.float32)
@@ -285,7 +201,7 @@ def generar_sfx_cinematograficos_wav(
             env = np.sin(np.linspace(0.0, math.pi, L, dtype=np.float32)) ** 2
             noise = rng.normal(0.0, 1.0, L).astype(np.float32)
             suave = np.convolve(noise, np.ones(18, dtype=np.float32) / 18.0, mode="same")
-            buf[i0:i1] += suave * env * 0.30
+            buf[i0:i1] += suave * env * 0.28
 
     os.makedirs(os.path.dirname(path_wav) or ".", exist_ok=True)
     peak = float(np.max(np.abs(buf))) or 1.0
@@ -297,38 +213,165 @@ def generar_sfx_cinematograficos_wav(
         wf.writeframes(pcm.tobytes())
 
 
-def construir_filtro_audio_broadcast(
+def construir_filtro_audio_sidechain_broadcast(
     idx_voz: int,
     idx_marcha: int | None,
     idx_sfx: int | None,
     dur_total: float,
 ) -> str:
-    """Mezcla voz + música + SFX con normalización real a -14 LUFS para Instagram Reels."""
+    """Mezcla profesional con sidechain compression (la música baja sola al hablar) + loudnorm -14 LUFS."""
     cadenas = [
         f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-        f"adelay=200|200,apad,atrim=0:{dur_total:.2f},volume=1.35[voz]"
+        f"adelay=200|200,apad,atrim=0:{dur_total:.2f},volume=1.35,asplit=2[voz_mix][voz_sc]"
     ]
-    entradas_mix = ["[voz]"]
+    entradas = ["[voz_mix]"]
 
     if idx_marcha is not None:
         fade_out = max(0.5, dur_total - 1.8)
         cadenas.append(
             f"[{idx_marcha}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            f"atrim=0:{dur_total:.2f},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.2f}:d=1.8,volume=0.16[mar]"
+            f"atrim=0:{dur_total:.2f},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.2f}:d=1.8,volume=0.30[mar_raw];"
+            f"[mar_raw][voz_sc]sidechaincompress=threshold=0.03:ratio=4:attack=25:release=350[mar_duck]"
         )
-        entradas_mix.append("[mar]")
+        entradas.append("[mar_duck]")
 
     if idx_sfx is not None:
         cadenas.append(
             f"[{idx_sfx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            f"apad,atrim=0:{dur_total:.2f},volume=0.22[sfx]"
+            f"apad,atrim=0:{dur_total:.2f},volume=0.20[sfx]"
         )
-        entradas_mix.append("[sfx]")
+        entradas.append("[sfx]")
 
-    n_in = len(entradas_mix)
-    mix_str = "".join(entradas_mix)
-    if n_in == 1:
-        cadenas.append(f"{mix_str}loudnorm=I=-14:TP=-1.5:LRA=9[aout]")
+    mix_in = "".join(entradas)
+    if len(entradas) == 1:
+        cadenas.append(f"{mix_in}loudnorm=I=-14:TP=-1.5:LRA=9[aout]")
     else:
-        cadenas.append(f"{mix_str}amix=inputs={n_in}:duration=longest:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=9[aout]")
+        cadenas.append(f"{mix_in}amix=inputs={len(entradas)}:duration=longest:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=9[aout]")
     return ";".join(cadenas)
+
+
+def renderizar_con_remotion_lab(
+    tmp_dir: str,
+    estilo: str,
+    orig_img: Image.Image | None,
+    lamina_imgs: list,
+    logo_img: Image.Image | None,
+    escudo_img: Image.Image | None,
+    cofradia: str,
+    periodico: str,
+    fecha_doc: str,
+    laminas_texto: list,
+    path_mp3: str,
+    path_srt: str,
+    dur_audio: float,
+    audio_marcha: str,
+    marcha_start: int,
+    out_mp4: str,
+    citas_resaltar: list[str] | None = None,
+):
+    """Renderiza el vídeo en Remotion (LabEditorial: 3D + Rough.js + OCR real) y mezcla audio sidechain."""
+    remotion_dir = os.path.abspath("remotion_tv")
+    if not os.path.isfile(os.path.join(remotion_dir, "package.json")):
+        raise RuntimeError("Falta remotion_tv/package.json en el repositorio.")
+
+    dur_total = min(88.0, max(dur_audio + 2.2, 18.0))
+    total_frames = int(math.ceil(dur_total * 30))
+    job_dir = os.path.join(remotion_dir, "public", "job_lab")
+    if os.path.exists(job_dir):
+        shutil.rmtree(job_dir, ignore_errors=True)
+    os.makedirs(job_dir, exist_ok=True)
+
+    try:
+        doc_base = orig_img or (lamina_imgs[-1] if lamina_imgs else None)
+        orig_src = ""
+        cajas_ocr = []
+        if doc_base is not None:
+            doc_base.convert("RGB").save(os.path.join(job_dir, "orig.jpg"), quality=92)
+            orig_src = "job_lab/orig.jpg"
+            citas_auto = list(citas_resaltar or [])
+            for lt in (laminas_texto or []):
+                m = re.search(r"«([^»]{12,120})»", str((lt or {}).get("cuerpo") or ""))
+                if m:
+                    citas_auto.append(m.group(1))
+            cajas_ocr = localizar_cajas_palabras_ocr(doc_base, citas_auto)
+
+        logo_src = ""
+        if logo_img is not None:
+            logo_img.save(os.path.join(job_dir, "logo.png"))
+            logo_src = "job_lab/logo.png"
+
+        escudo_src = ""
+        if escudo_img is not None:
+            escudo_img.save(os.path.join(job_dir, "escudo.png"))
+            escudo_src = "job_lab/escudo.png"
+
+        escenas = []
+        fuentes_lam = lamina_imgs[:-1] if len(lamina_imgs) > 1 else lamina_imgs
+        for idx, im in enumerate((fuentes_lam or [])[:4]):
+            fn = f"esc_{idx}.jpg"
+            im.convert("RGB").save(os.path.join(job_dir, fn), quality=92)
+            lt = laminas_texto[idx] if (idx < len(laminas_texto) and isinstance(laminas_texto[idx], dict)) else {}
+            mc = re.search(r"«([^»]{12,130})»", str(lt.get("cuerpo") or ""))
+            escenas.append({
+                "imgSrc": f"job_lab/{fn}",
+                "titulo": str(lt.get("titulo") or cofradia).strip()[:72],
+                "cita": f"«{mc.group(1)}»" if mc else "",
+            })
+
+        titular = str((laminas_texto[0] if laminas_texto else {}).get("titulo") or cofradia).strip()[:72]
+        anio = ev.extraer_anio_documento(fecha_doc, cofradia, laminas_texto)
+        props = {
+            "durationInFrames": total_frames,
+            "estilo": estilo or "prensa_macro",
+            "cofradia": cofradia,
+            "periodico": periodico,
+            "fechaDoc": fecha_doc,
+            "anio": anio,
+            "titular": titular,
+            "logoSrc": logo_src,
+            "escudoSrc": escudo_src,
+            "origSrc": orig_src,
+            "cajasResaltado": cajas_ocr,
+            "escenas": escenas,
+            "subtitulos": leer_bloques_srt(path_srt),
+        }
+        props_path = os.path.join(remotion_dir, "props_lab.json")
+        with open(props_path, "w", encoding="utf-8") as fp:
+            json.dump(props, fp, ensure_ascii=False)
+
+        raw_mp4 = os.path.join(tmp_dir, "remotion_lab_raw.mp4")
+        subprocess.run(
+            ["npx", "remotion", "render", "src/index.ts", "LabEditorial", raw_mp4, "--props=./props_lab.json"],
+            cwd=remotion_dir,
+            check=True,
+        )
+
+        path_sfx = os.path.join(tmp_dir, "sfx_lab.wav")
+        marcas_w = [round(dur_total * 0.44, 2)] if escenas else []
+        generar_sfx_cinematograficos_wav(path_sfx, dur_total, marcas_whoosh=marcas_w, golpe_inicio=True)
+
+        inputs = ["-i", raw_mp4, "-i", path_mp3]
+        idx_m = None
+        if audio_marcha:
+            idx_m = 2
+            inputs.extend(["-ss", str(marcha_start), "-i", audio_marcha])
+        idx_s = len(inputs) // 2
+        inputs.extend(["-i", path_sfx])
+
+        af = construir_filtro_audio_sidechain_broadcast(1, idx_m, idx_s, dur_total)
+        subprocess.run(
+            [
+                "ffmpeg", "-y", *inputs,
+                "-filter_complex", af,
+                "-map", "0:v", "-map", "[aout]",
+                "-t", f"{dur_total:.2f}", "-r", "30",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "96k",
+                "-movflags", "+faststart", out_mp4,
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        p_json = os.path.join(remotion_dir, "props_lab.json")
+        if os.path.exists(p_json):
+            os.remove(p_json)
