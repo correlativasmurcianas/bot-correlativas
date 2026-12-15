@@ -5,23 +5,23 @@ on:
     - cron: '*/30 * * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   responder-comentarios:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 4
 
     steps:
       - name: Descargar código
         uses: actions/checkout@v4
-
-      - name: Configurar Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Instalar dependencias
-        run: |
-          pip install --no-cache-dir requests curl_cffi google-auth google-api-python-client google-genai
 
       - name: Revisar comentarios y enviar archivos
         env:
