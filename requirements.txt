@@ -1,16 +1,29 @@
+# Red y clientes HTTP
 requests
 curl_cffi
 beautifulsoup4
 lxml
+trafilatura
+ddgs
+yt-dlp
+
+# Procesamiento de documentos e imágenes
 pymupdf
+pypdfium2
 img2pdf
 pillow
 numpy
 opencv-python-headless
-trafilatura
-ddgs
-google-auth
-google-api-python-client
+pytesseract
+
+# SDKs de Inteligencia Artificial
 google-genai
+google-api-python-client
+google-auth
+
+# Audio y síntesis de voz
 edge-tts
-pypdfium2
+
+# Guardián CI y análisis de código
+pyyaml
+ruff
