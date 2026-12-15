@@ -2,7 +2,6 @@ import json
 import os
 import re
 import sys
-import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -33,6 +32,7 @@ ARCHIVOS_PROHIBIDOS = {
     "story_curator.py", "salzillo_bot.py", "salzillo_agentes.py", "ia_comite.py",
     "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
     ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
+    "watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml",
 }
 
 PATRONES_TRANSITORIOS = re.compile(
@@ -115,35 +115,90 @@ def _descargar_log_fallido(run_id: int) -> tuple[str, str, str]:
     return job.get("name", ""), paso_txt, extracto[-3500:]
 
 
-def _llamar_ia_diagnostico(prompt: str) -> dict | None:
-    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-    for mod in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
-        for k in gem_keys:
+def _descubrir_gemini_live(gem_k: str) -> list[str]:
+    base = ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-2.5-flash"]
+    try:
+        r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={gem_k}", timeout=8)
+        if r.status_code == 200:
+            cands = []
+            for m in r.json().get("models", []):
+                mid = str(m.get("name") or "").replace("models/", "")
+                if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+                    continue
+                if any(x in mid.lower() for x in ("tts", "image", "veo", "embed", "live", "pro", "ultra")):
+                    continue
+                if "flash" in mid.lower() or "hydrogen" in mid.lower():
+                    cands.append(mid)
+            if cands:
+                return sorted(set(cands), reverse=True)[:4]
+    except Exception:
+        pass
+    return base
+
+
+def _descubrir_groq_live(groq_k: str) -> list[str]:
+    base = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "llama-3.3-70b-versatile"]
+    try:
+        r = requests.get("https://api.groq.com/openai/v1/models", headers={"Authorization": f"Bearer {groq_k}"}, timeout=8)
+        if r.status_code == 200:
+            activos = [str(m.get("id") or "") for m in r.json().get("data", []) if m.get("active", True)]
+            filt = [m for m in activos if any(t in m.lower() for t in ("gpt-oss", "qwen3", "llama-3.3"))]
+            if filt:
+                return sorted(filt, reverse=True)[:3]
+    except Exception:
+        pass
+    return base
+
+
+def _extraer_json_seguro(txt: str) -> dict | None:
+    txt = re.sub(r"<think>[\s\S]*?</think>", "", str(txt or "")).strip()
+    try:
+        d = json.loads(txt)
+        return d if isinstance(d, dict) else None
+    except Exception:
+        m = re.search(r"\{[\s\S]*\}", txt)
+        if m:
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=25_000))
-                resp = client.models.generate_content(
-                    model=mod, contents=prompt,
-                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0),
-                )
-                d = json.loads(resp.text)
-                if isinstance(d, dict):
-                    return d
+                d = json.loads(m.group())
+                return d if isinstance(d, dict) else None
             except Exception:
                 pass
+    return None
+
+
+def _llamar_ia_diagnostico(prompt: str) -> dict | None:
+    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
+    if gem_keys:
+        for mod in _descubrir_gemini_live(gem_keys[0]):
+            for k in gem_keys:
+                try:
+                    client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=25_000))
+                    resp = client.models.generate_content(
+                        model=mod, contents=prompt,
+                        config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0),
+                    )
+                    d = _extraer_json_seguro(resp.text)
+                    if d:
+                        return d
+                except Exception:
+                    pass
 
     groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
     if groq_k:
-        try:
-            r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
-                json={"model": "llama-3.3-70b-versatile", "temperature": 0.0, "max_tokens": 1800, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
-                timeout=22,
-            )
-            if r.status_code == 200:
-                return json.loads(r.json()["choices"][0]["message"]["content"])
-        except Exception:
-            pass
+        for mod_g in _descubrir_groq_live(groq_k):
+            try:
+                r = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
+                    json={"model": mod_g, "temperature": 0.0, "max_tokens": 1800, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
+                    timeout=22,
+                )
+                if r.status_code == 200:
+                    d = _extraer_json_seguro(r.json()["choices"][0]["message"]["content"])
+                    if d:
+                        return d
+            except Exception:
+                pass
 
     or_k = os.environ.get("OPENROUTER_API_KEY", "").split(",")[0].strip()
     if or_k:
@@ -155,10 +210,9 @@ def _llamar_ia_diagnostico(prompt: str) -> dict | None:
                 timeout=25,
             )
             if r.status_code == 200:
-                txt = r.json()["choices"][0]["message"]["content"]
-                m = re.search(r"\{[\s\S]*\}", txt)
-                if m:
-                    return json.loads(m.group())
+                d = _extraer_json_seguro(r.json()["choices"][0]["message"]["content"])
+                if d:
+                    return d
         except Exception:
             pass
     return None
@@ -194,7 +248,7 @@ def main():
         print(f"-> Fallo transitorio detectado. Reintento lanzado (HTTP {r_re.status_code}).")
         return
 
-    # 2) Fallo real de código o YAML -> diagnóstico IA + registro en Propuestas_Mejora + disparo seguro a lab_modos
+    # 2) Fallo real de código o YAML -> diagnóstico IA + registro en Propuestas_Mejora + auto-reparación segura
     archivos_repo = sorted(
         [f for f in os.listdir(ROOT) if f.endswith(".py")]
         + [f".github/workflows/{f}" for f in os.listdir(os.path.join(ROOT, ".github", "workflows")) if f.endswith((".yml", ".yaml"))]
@@ -272,16 +326,15 @@ DEVUELVE SOLO JSON:
     ).execute()
     print(f"✓ Propuesta '{pid}' registrada en '{TAB_PROPUESTAS}'.")
 
-    # Si el riesgo es BAJO y no toca archivos protegidos ni el propio watchdog/lab_modos, crea el PR automáticamente
-    protegidos_wd = ARCHIVOS_PROHIBIDOS | {"watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml"}
-    if riesgo == "BAJO" and archs and not any(a in protegidos_wd for a in archs) and GITHUB_TOKEN:
+    # Si el riesgo es BAJO y no toca archivos protegidos, auto-repara pasando tests y guarda Merge_SHA para poder revertir
+    if riesgo == "BAJO" and archs and not any(a in ARCHIVOS_PROHIBIDOS for a in archs) and GITHUB_TOKEN:
         r_d = requests.post(
             f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/lab_modos.yml/dispatches",
             headers=_gh_headers(),
-            json={"ref": "main", "inputs": {"accion": "crear_pr_mejora", "id_propuesta": pid}},
+            json={"ref": "main", "inputs": {"accion": "auto_reparar_seguro", "id_propuesta": pid}},
             timeout=15,
         )
-        print(f"-> Lab Modos disparado para abrir PR automático (HTTP {r_d.status_code}).")
+        print(f"-> Auto-reparación segura disparada en lab_modos.yml (HTTP {r_d.status_code}).")
 
 
 if __name__ == "__main__":
