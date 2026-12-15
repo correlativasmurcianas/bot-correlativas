@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: auditor-creativo-reels
@@ -19,25 +20,15 @@ concurrency:
 
 jobs:
   auditor_creativo:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Instalar dependencias sistema y Python
-        run: |
-          grep -rl "azure.archive.ubuntu.com" /etc/apt | xargs -r sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g'
-          grep -rl "packages.microsoft.com" /etc/apt/sources.list.d | xargs -r sudo rm -f
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg libegl1 libgles2 libgl1 libglib2.0-0
-          pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install ddgs yt-dlp mediapipe onnxruntime
 
       - name: Ejecutar Auditor Creativo Multimodal
         env:
