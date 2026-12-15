@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import {
   AbsoluteFill,
   Img,
+  Loop,
   OffthreadVideo,
   Sequence,
   interpolate,
@@ -43,8 +44,10 @@ export interface LabEditorialProps {
   logoSrc: string;
   escudoSrc: string;
   origSrc: string;
+  origAspect?: number;
   fotoRestauradaImgSrc?: string;
   fotoRestauradaVideoSrc?: string;
+  fotoCajaNorm?: CajaResaltadoOCR | null;
   cajasResaltado: CajaResaltadoOCR[];
   escenas: EscenaLabEditorial[];
   subtitulos: SubtituloLab[];
@@ -132,16 +135,24 @@ const TrazosRoughOCR: React.FC<{
 
 const EscenaPrensa3D: React.FC<{
   origSrc: string;
+  origAspect: number;
+  fotoVideoSrc?: string;
+  fotoImgSrc?: string;
+  fotoCaja?: CajaResaltadoOCR | null;
   cajas: CajaResaltadoOCR[];
   durFrames: number;
   periodico: string;
   fechaDoc: string;
   titular: string;
-}> = ({ origSrc, cajas, durFrames, periodico, fechaDoc, titular }) => {
+}> = ({ origSrc, origAspect, fotoVideoSrc, fotoImgSrc, fotoCaja, cajas, durFrames, periodico, fechaDoc, titular }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const docW = 920;
-  const docH = 1220;
+
+  const innerW = 876;
+  const aspectSafe = Math.max(0.5, Math.min(1.5, origAspect || 0.74));
+  const innerH = Math.min(1180, Math.round(innerW / aspectSafe));
+  const docW = innerW + 44;
+  const docH = innerH + 44;
 
   const blurPx = interpolate(frame, [0, Math.round(fps * 0.85)], [8, 0], {
     extrapolateLeft: 'clamp',
@@ -150,16 +161,16 @@ const EscenaPrensa3D: React.FC<{
 
   const targetBox = cajas && cajas.length > 0
     ? cajas[Math.min(cajas.length - 1, Math.floor(frame / Math.max(1, Math.floor(durFrames / Math.max(1, cajas.length)))))]
-    : { ymin: 180, xmin: 200, ymax: 420, xmax: 800 };
+    : (fotoCaja || { ymin: 180, xmin: 200, ymax: 420, xmax: 800 });
 
   const targetCxNorm = ((targetBox.xmin + targetBox.xmax) / 2) / 1000;
   const targetCyNorm = ((targetBox.ymin + targetBox.ymax) / 2) / 1000;
 
-  const zoom = interpolate(frame, [0, Math.round(fps * 1.1), durFrames], [1.04, 1.30, 1.45], {
+  const zoom = interpolate(frame, [0, Math.round(fps * 1.1), durFrames], [1.04, 1.30, 1.44], {
     extrapolateRight: 'clamp',
   });
-  const panX = interpolate(frame, [0, durFrames], [0, (0.5 - targetCxNorm) * 270]);
-  const panY = interpolate(frame, [0, durFrames], [28, (0.45 - targetCyNorm) * 310]);
+  const panX = interpolate(frame, [0, durFrames], [0, (0.5 - targetCxNorm) * 260]);
+  const panY = interpolate(frame, [0, durFrames], [26, (0.45 - targetCyNorm) * 300]);
   const tiltX = interpolate(frame, [0, durFrames], [7, 2]);
   const tiltY = interpolate(frame, [0, durFrames], [-5, 4]);
 
@@ -187,15 +198,47 @@ const EscenaPrensa3D: React.FC<{
         }}
       >
         {origSrc ? (
-          <div style={{ position: 'relative', width: '100%', height: '100%', backgroundColor: '#EAE0CC' }}>
+          <div style={{ position: 'relative', width: innerW, height: innerH, backgroundColor: '#EAE0CC' }}>
             <Img
               src={staticFile(origSrc)}
-              style={{ width: '100%', height: '100%', objectFit: 'contain', filter: 'contrast(1.06) sepia(0.14)' }}
+              style={{ width: '100%', height: '100%', objectFit: 'fill', filter: 'contrast(1.06) sepia(0.14)' }}
             />
+
+            {/* Foto histórica viva en 2.5D dentro de su propio recuadro en el periódico (efecto Profeta documental) */}
+            {fotoCaja && (fotoVideoSrc || fotoImgSrc) ? (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: `${(fotoCaja.ymin / 10).toFixed(2)}%`,
+                  left: `${(fotoCaja.xmin / 10).toFixed(2)}%`,
+                  width: `${((fotoCaja.xmax - fotoCaja.xmin) / 10).toFixed(2)}%`,
+                  height: `${((fotoCaja.ymax - fotoCaja.ymin) / 10).toFixed(2)}%`,
+                  overflow: 'hidden',
+                  border: '1px solid rgba(58,44,34,0.65)',
+                  filter: 'contrast(1.05) sepia(0.18)',
+                }}
+              >
+                {fotoVideoSrc ? (
+                  <Loop durationInFrames={180}>
+                    <OffthreadVideo
+                      src={staticFile(fotoVideoSrc)}
+                      muted
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  </Loop>
+                ) : (
+                  <Img
+                    src={staticFile(fotoImgSrc || '')}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                )}
+              </div>
+            ) : null}
+
             <TrazosRoughOCR
               cajas={cajas}
-              docWidth={docW - 44}
-              docHeight={docH - 44}
+              docWidth={innerW}
+              docHeight={innerH}
               frameLocal={frame}
               fps={fps}
             />
@@ -245,26 +288,13 @@ const EscenaFotoPeriodicoRestaurada: React.FC<{
           position: 'relative',
         }}
       >
-        <div
-          style={{
-            width: '100%',
-            height: 820,
-            overflow: 'hidden',
-            backgroundColor: '#191310',
-            border: '1px solid #8C7369',
-          }}
-        >
+        <div style={{ width: '100%', height: 820, overflow: 'hidden', backgroundColor: '#191310', border: '1px solid #8C7369' }}>
           {videoSrc ? (
-            <OffthreadVideo
-              src={staticFile(videoSrc)}
-              muted
-              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-            />
+            <Loop durationInFrames={180}>
+              <OffthreadVideo src={staticFile(videoSrc)} muted style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+            </Loop>
           ) : (
-            <Img
-              src={staticFile(imgSrc)}
-              style={{ width: '100%', height: '100%', objectFit: 'cover', transform: `scale(${zoom})` }}
-            />
+            <Img src={staticFile(imgSrc)} style={{ width: '100%', height: '100%', objectFit: 'cover', transform: `scale(${zoom})` }} />
           )}
         </div>
         <div style={{ marginTop: 18, borderTop: '1px solid #B8A78F', paddingTop: 12 }}>
@@ -314,21 +344,9 @@ const EscenaFotografiaArchivo: React.FC<{
           position: 'relative',
         }}
       >
-        <div
-          style={{
-            width: '100%',
-            height: 780,
-            overflow: 'hidden',
-            backgroundColor: '#1E1613',
-            border: '1px solid #8C7369',
-          }}
-        >
-          <Img
-            src={staticFile(escena.imgSrc)}
-            style={{ width: '100%', height: '100%', objectFit: 'contain', transform: `scale(${zoomImg})` }}
-          />
+        <div style={{ width: '100%', height: 780, overflow: 'hidden', backgroundColor: '#1E1613', border: '1px solid #8C7369' }}>
+          <Img src={staticFile(escena.imgSrc)} style={{ width: '100%', height: '100%', objectFit: 'contain', transform: `scale(${zoomImg})` }} />
         </div>
-
         <div style={{ marginTop: 20, borderTop: '1px solid #B8A78F', paddingTop: 14 }}>
           <div style={{ fontFamily: 'Georgia, serif', fontSize: 16, letterSpacing: 1.8, color: '#6A1B1A', fontWeight: 700 }}>
             {periodico.toUpperCase()} {fechaDoc ? `• ${fechaDoc}` : ''}
@@ -370,12 +388,14 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
   const esCierre = frame >= durationInFrames - Math.round(fps * 3.8);
 
   return (
-    <AbsoluteFill
-      style={{ background: 'radial-gradient(circle at 50% 35%, #2D201A 0%, #19120E 65%, #110B09 100%)' }}
-    >
+    <AbsoluteFill style={{ background: 'radial-gradient(circle at 50% 35%, #2D201A 0%, #19120E 65%, #110B09 100%)' }}>
       <Sequence from={0} durationInFrames={prensaFrames}>
         <EscenaPrensa3D
           origSrc={props.origSrc || (props.escenas[0]?.imgSrc ?? '')}
+          origAspect={props.origAspect || 0.74}
+          fotoVideoSrc={props.fotoRestauradaVideoSrc}
+          fotoImgSrc={props.fotoRestauradaImgSrc}
+          fotoCaja={props.fotoCajaNorm}
           cajas={props.cajasResaltado || []}
           durFrames={prensaFrames}
           periodico={props.periodico}
