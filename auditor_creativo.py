@@ -312,13 +312,12 @@ def _inspeccionar_api_modulo_py(rel_path: str) -> dict:
                 for tgt in n.targets:
                     if isinstance(tgt, ast.Name) and tgt.id.isupper() and not tgt.id.startswith("_"):
                         consts.append(tgt.id)
-        return {"presente": True, "clases": clases[:10], "funciones": funcs[:20], "constantes": consts[:15]}
+        return {"presente": True, "clases": clases[:10], "funciones": funcs[:22], "constantes": consts[:15]}
     except Exception as e:
         return {"presente": True, "error": str(e)[:120]}
 
 
 def construir_inventario_herramientas_reales() -> str:
-    """Inventario en vivo de herramientas reales disponibles en el repositorio."""
     inv = {
         "herramientas_lab.py": _inspeccionar_api_modulo_py("herramientas_lab.py"),
         "estudio_vivo.py": _inspeccionar_api_modulo_py("estudio_vivo.py"),
@@ -340,7 +339,7 @@ def construir_inventario_herramientas_reales() -> str:
             with open(rem_pkg, "r", encoding="utf-8") as fp:
                 pj = json.load(fp)
             deps = dict(pj.get("dependencies") or {})
-            rem_info["paquetes"] = {k: v for k, v in deps.items() if "remotion" in k or k in ("react", "three")}
+            rem_info["paquetes"] = {k: v for k, v in deps.items() if k in ("remotion", "@remotion/cli", "roughjs", "react")}
         except Exception:
             pass
     rem_root = os.path.join(ROOT, "remotion_tv", "src", "Root.tsx")
@@ -354,20 +353,22 @@ def construir_inventario_herramientas_reales() -> str:
     inv["remotion_tv"] = rem_info
 
     bins = {
-        "ffmpeg": bool(shutil.which("ffmpeg")),
+        "ffmpeg_sidechain_loudnorm": bool(shutil.which("ffmpeg")),
+        "tesseract_ocr": bool(shutil.which("tesseract")),
+        "yt_dlp": bool(shutil.which("yt-dlp")),
         "cv2": True,
         "PIL": True,
         "mediapipe": False,
-        "onnxruntime": False,
+        "onnxruntime_esrgan_dav2": False,
     }
-    for lib_n in ("mediapipe", "onnxruntime"):
+    for lib_n, k_b in (("mediapipe", "mediapipe"), ("onnxruntime", "onnxruntime_esrgan_dav2")):
         try:
             __import__(lib_n)
-            bins[lib_n] = True
+            bins[k_b] = True
         except Exception:
             pass
     inv["entorno_binarios"] = bins
-    return json.dumps(inv, ensure_ascii=False, indent=2)[:5500]
+    return json.dumps(inv, ensure_ascii=False, indent=2)[:5800]
 
 
 def recopilar_muestras_por_modo() -> list[dict]:
@@ -441,25 +442,6 @@ def recopilar_metricas_ig_por_formato() -> dict:
     return out
 
 
-def buscar_tendencias_reels_historia() -> str:
-    if DDGS is None:
-        return ""
-    snippets = []
-    queries = (
-        "instagram reels history documentary editing style retention hook 3 seconds 2026",
-        "viral archival newspaper zoom documentary reels transition sound design",
-        "johnny harris vox style document zoom highlight effect editing",
-        "tendencias reels instagram historia cultura documental retencion 2026",
-    )
-    for q in queries:
-        try:
-            for it in list(DDGS().text(q, max_results=3)):
-                snippets.append(f"- {it.get('title','')}: {it.get('body','')[:190]}")
-        except Exception:
-            pass
-    return "\n".join(snippets)[:2400]
-
-
 def _extraer_json_txt(txt: str) -> dict | None:
     txt = (txt or "").strip()
     try:
@@ -510,7 +492,7 @@ def _analizar_mp4_gemini(mp4_bytes: bytes, prompt: str) -> dict | None:
                     config=types.GenerateContentConfig(**cfg_kw),
                 )
                 d = _extraer_json_txt(resp.text)
-                if d and "nota_1_10" in d:
+                if d:
                     return d
             except Exception as e:
                 err = str(e)
@@ -523,6 +505,66 @@ def _analizar_mp4_gemini(mp4_bytes: bytes, prompt: str) -> dict | None:
     return None
 
 
+def buscar_y_ver_tendencias_reels_reales() -> tuple[str, list[str]]:
+    """
+    Busca ejemplos reales de Reels/Shorts documentales en tendencia, intenta descargar
+    hasta 2 muestras cortas con yt-dlp para que Gemini Video las VEA y extraiga técnicas,
+    y combina con análisis web (GoogleSearch + DuckDuckGo) sin fallar si cloud IP bloquea descarga.
+    """
+    snippets = []
+    video_urls = []
+    if DDGS is not None:
+        queries = (
+            "instagram reels history documentary editing style retention hook 3 seconds 2026",
+            "johnny harris vox style newspaper article highlight pop out animation",
+            "site:youtube.com/shorts historia documental periodico antiguo",
+            "site:tiktok.com/@ history newspaper documentary editing",
+        )
+        for q in queries:
+            try:
+                for it in list(DDGS().text(q, max_results=3)):
+                    u = str(it.get("href") or it.get("url") or "").strip()
+                    snippets.append(f"- {it.get('title','')}: {it.get('body','')[:190]}")
+                    if any(dom in u for dom in ("youtube.com/shorts/", "youtu.be/", "tiktok.com/", "instagram.com/reel/")):
+                        if u not in video_urls:
+                            video_urls.append(u)
+            except Exception:
+                pass
+
+    observaciones_video = []
+    yt_bin = shutil.which("yt-dlp")
+    if yt_bin and video_urls:
+        with tempfile.TemporaryDirectory() as tmp_v:
+            for idx_u, v_url in enumerate(video_urls[:3]):
+                if len(observaciones_video) >= 2:
+                    break
+                out_tpl = os.path.join(tmp_v, f"ref_{idx_u}.mp4")
+                try:
+                    rc = subprocess.run(
+                        [
+                            yt_bin, "-f", "mp4[height<=1080][filesize<16M]/best[filesize<16M]",
+                            "--no-playlist", "--socket-timeout", "12", "--max-downloads", "1",
+                            "-o", out_tpl, v_url,
+                        ],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    if rc.returncode == 0 and os.path.exists(out_tpl) and os.path.getsize(out_tpl) > 25_000:
+                        with open(out_tpl, "rb") as fmp:
+                            b_ref = fmp.read()
+                        p_ref = (
+                            "Analiza este vídeo documental/histórico viral real. "
+                            "Describe en JSON SOLO: {\"hook_0_3s\": \"...\", \"animacion_texto_papel\": \"...\", "
+                            "\"ritmo_y_transiciones\": \"...\", \"audio_y_sfx\": \"...\", \"que_aprovechar_para_semana_santa_murcia\": \"...\"}"
+                        )
+                        dg_v = _analizar_mp4_gemini(b_ref, p_ref)
+                        if dg_v:
+                            observaciones_video.append(f"[VÍDEO REAL {v_url}]: {json.dumps(dg_v, ensure_ascii=False)}")
+                except Exception:
+                    pass
+
+    return "\n".join(snippets)[:2200], observaciones_video
+
+
 def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> dict | None:
     mp4_bytes = it.get("mp4_bytes") or b""
     met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
@@ -532,7 +574,7 @@ Telemetría medida: dur={it['duracion_s']}s | res={it['resolucion']} | mov_globa
 Métricas IG reales de este modo: {json.dumps(met_modo, ensure_ascii=False)}
 Audiencia IG: {aud_txt[:700]}
 
-SÉ BRUTALMENTE HONESTO (cero peloteo). Señala cada fallo visual o de audio con MINUTO:SEGUNDO exacto (ej: "00:04 - las manos parecen estiramiento 2D / congeladas", "00:09 - subtítulos tapan texto", "00:12 - música tapa la voz").
+SÉ BRUTALMENTE HONESTO (cero peloteo). Señala cada fallo visual o de audio con MINUTO:SEGUNDO exacto.
 DEVUELVE SOLO JSON:
 {{
   "modo": "{it['modo']}",
@@ -540,7 +582,8 @@ DEVUELVE SOLO JSON:
   "redundante_con": "ninguno | OTRO_MODO",
   "diagnostico_duro": "Crítica directa con minutos:segundos exactos tras ver y oír el vídeo..."
 }}"""
-    return _analizar_mp4_gemini(mp4_bytes, prompt)
+    d = _analizar_mp4_gemini(mp4_bytes, prompt)
+    return d if (d and "nota_1_10" in d) else None
 
 
 def reauditar_video_demo_lab(mp4_bytes: bytes, modo: str, cofradia: str, titulo_propuesta: str, que_hara: str) -> dict:
@@ -576,9 +619,9 @@ Re-audita este VÍDEO DEMO recién renderizado para la propuesta:
 Telemetría real medida: dur={met['duracion_s']}s | res={met['resolucion']} | mov_global={met['mov_global']} | mov_manos={met['mov_manos']} | hook_3s={met['hook_3s_delta']} | vol_medio={met.get('vol_medio_db')}dB.
 
 Mira y escucha el vídeo completo:
-1. ¿Se ve y oye limpio sin textos cortados, subtítulos tapando el titular, frames negros ni desincronización?
+1. ¿Tiene aspecto documental realista y sobrio (sin caras deformadas, sin neones/cajas baratas, sin texto tapado)?
 2. ¿Cumple visualmente lo prometido en la propuesta?
-3. Si hay un fallo real, indícalo con minuto:segundo exacto para que el ingeniero lo corrija antes de enseñarle el PR al editor.
+3. Si hay un fallo real, indícalo con minuto:segundo exacto para corregirlo antes de enseñárselo al editor.
 
 DEVUELVE SOLO JSON:
 {{
@@ -588,7 +631,7 @@ DEVUELVE SOLO JSON:
 }}"""
 
     dg = _analizar_mp4_gemini(mp4_bytes, prompt_demo)
-    if dg:
+    if dg and "nota_1_10" in dg:
         nota = int(dg.get("nota_1_10") or 0)
         cumple = bool(dg.get("cumple_objetivo", nota >= 6))
         return {
@@ -623,51 +666,63 @@ def leer_feedback_humano_para_creativo() -> str:
     return "\n".join(lineas[-12:])
 
 
-def generar_propuestas_y_tendencias(diagnosticos: list[dict], inspecciones: list[dict], metricas_ig: dict, tendencias_web: str) -> tuple[list[dict], list[dict]]:
+def generar_propuestas_y_tendencias(
+    diagnosticos: list[dict],
+    inspecciones: list[dict],
+    metricas_ig: dict,
+    tendencias_web: str,
+    obs_videos_ref: list[str],
+) -> tuple[list[dict], list[dict]]:
     feedback_h = leer_feedback_humano_para_creativo()
     inventario_real = construir_inventario_herramientas_reales()
-    prompt = f"""Eres el Director Creativo Jefe de '@lascorrelativasmurcianas' (historia documental y Semana Santa de Murcia capital, tono culto, solemne y sobrio).
+    bloque_vid_ref = "\n".join(obs_videos_ref) if obs_videos_ref else "(Sin descarga directa de MP4 externo en este turno; usar búsqueda web)"
+
+    prompt = f"""Eres el Director Creativo Jefe de '@lascorrelativasmurcianas' (Semana Santa e historia documental de Murcia capital; estética sobria, elegante, museográfica — CERO aspectos artificiales, CERO neones ni caras de muñeco).
 Diagnóstico real tras ver y escuchar los MP4 actuales:
 {json.dumps(diagnosticos, ensure_ascii=False, indent=2)}
 
-INVENTARIO REAL DE HERRAMIENTAS EN EL REPOSITORIO (usa en especial `herramientas_lab.py`: lupa óptica con refracción, rack focus 2.5D bokeh, subrayado tinta multiply, tipografía cinética, split screen comparativo, SFX boom/whoosh y mezcla broadcast -14 LUFS):
+INVENTARIO REAL DEL MOTOR PRO EN EL REPOSITORIO:
 {inventario_real}
+(Destacado: `herramientas_lab.renderizar_con_remotion_lab` ejecuta Remotion `LabEditorial` con párrafo pop-out estilo El Profeta, subrayado `Rough.js` sobre OCR exacto `Tesseract`, extracción/destramado FFT + `Real-ESRGAN x2` de fotos de periódico y animación 2.5D multicapa sin deformar caras, más audio sidechain `-14 LUFS`).
 
 CRITERIO Y RECHAZOS DEL EDITOR HUMANO:
 {feedback_h or "(Sin rechazos recientes)"}
 
 Métricas IG por subformato: {json.dumps(metricas_ig, ensure_ascii=False)}
-Tendencias reales detectadas en IG Reels 2026:
-{tendencias_web[:1800]}
+ANÁLISIS DE VÍDEOS VIRALES DE REFERENCIA VISTOS POR GEMINI VIDEO:
+{bloque_vid_ref[:1800]}
+
+TENDENCIAS WEB RECIENTES DE REELS DOCUMENTALES:
+{tendencias_web[:1600]}
 
 TAREA 1 — TENDENCIAS IG ADAPTADAS A NUESTRO ESTILO:
-Extrae 3 tendencias concretas de los mejores Reels documentales/históricos del momento y especifica QUÉ coger (encuadre, ritmo 0-3s, lupa, SFX, tipografía) y QUÉ descartar por ser vulgar/ajeno a la Semana Santa murciana.
+Extrae 3 tendencias reales concretas y explica QUÉ coger para nuestra estética de archivo histórico murciano y QUÉ descartar por cutre/ajeno.
 
-TAREA 2 — PROPUESTAS IMPLEMENTABLES EN `modos_lab_plugins/*.py` (entre 2 y 4):
-- Para `NUEVO_MODO`: pon en `"archivos"` `["modos_lab_plugins/<nombre_snake_case>.py"]` e indica explícitamente qué funciones de `herramientas_lab.py` y `estudio_vivo.py` debe usar.
-- Para `MEJORA_MODO`: pon en `"archivos"` el plugin concreto existente dentro de `modos_lab_plugins/`.
+TAREA 2 — PROPUESTAS IMPLEMENTABLES EN `modos_lab_plugins/*.py` o `remotion_tv/src/` (entre 2 y 4):
+- PROHIBIDO proponer caras caminando con IA ni deformaciones 2D de personas ni rectángulos Pillow cutres.
+- Apóyate en `herramientas_lab.py` (extracción + destramado + ESRGAN + 2.5D multicapa + OCR palabras + sidechain) y `LabEditorial.tsx` (efecto Profeta pop-out).
 
 DEVUELVE SOLO JSON:
 {{
   "tendencias_adaptadas": [
     {{
-      "tendencia_viral": "Nombre breve del recurso o estilo viral en IG",
-      "como_adaptar_murcia": "Cómo integrarlo con elegancia en documentos históricos murcianos",
-      "que_descartar": "Qué evitar para no perder rigor ni sobriedad",
-      "idea_modo_nuevo": "Descripción práctica lista para crear un modo nuevo usando herramientas_lab.py"
+      "tendencia_viral": "Nombre breve del recurso o estilo viral",
+      "como_adaptar_murcia": "Cómo integrarlo con elegancia en documentos murcianos",
+      "que_descartar": "Qué evitar para no parecer artificial ni perder rigor",
+      "idea_modo_nuevo": "Especificación práctica lista para crear un modo nuevo"
     }}
   ],
   "propuestas": [
     {{
       "tipo": "MEJORA_MODO" | "NUEVO_MODO",
       "titulo": "Máx 75 caracteres",
-      "que_falla": "Qué falla hoy en el vídeo o qué tendencia de IG aprovecha",
-      "causa_raiz": "Causa técnica o de ritmo en 0-3s",
-      "que_hara": "Qué hará visualmente usando herramientas_lab.py / estudio_vivo.py / remotion_tv",
+      "que_falla": "Qué falla hoy o qué tendencia real aprovecha",
+      "causa_raiz": "Causa técnica o de ritmo 0-3s",
+      "que_hara": "Qué hará visualmente con herramientas_lab.py / remotion_tv",
       "riesgo": "BAJO" | "MEDIO",
-      "garantias": "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS sin tocar modos estables",
+      "garantias": "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS",
       "archivos": ["modos_lab_plugins/ejemplo_modo.py"],
-      "especificacion_tecnica": "Tiempos exactos, llamadas a herramientas_lab (ej. efecto_lupa_optica, rack_focus_25d, subrayado_tinta_organica, construir_filtro_audio_broadcast) y audio."
+      "especificacion_tecnica": "Detalles de tiempos, párrafo pop-out, foto extraída 2.5D multicapa, subrayado OCR y audio sidechain."
     }}
   ]
 }}"""
@@ -711,7 +766,7 @@ DEVUELVE SOLO JSON:
 
 def main():
     print("==========================================================")
-    print("  AUDITOR CREATIVO DE REELS v2.2 (SANDBOX + TENDENCIAS IG)")
+    print("  AUDITOR CREATIVO DE REELS v2.3 (PROFETA 2.5D + TENDENCIAS)")
     print("==========================================================")
     _asegurar_pestanas()
     ahora_es = datetime.now(TZ_ES)
@@ -773,8 +828,10 @@ def main():
             body={"values": filas_crea},
         ).execute()
 
-    tendencias_web = buscar_tendencias_reels_historia()
-    propuestas, tendencias_adaptadas = generar_propuestas_y_tendencias(diag_list, inspecciones, metricas_ig, tendencias_web)
+    tendencias_web, obs_vid_ref = buscar_y_ver_tendencias_reels_reales()
+    propuestas, tendencias_adaptadas = generar_propuestas_y_tendencias(
+        diag_list, inspecciones, metricas_ig, tendencias_web, obs_vid_ref
+    )
 
     if tendencias_adaptadas and sheets_svc:
         rows_t = _leer_rango(f"'{TAB_TENDENCIAS}'!A2:C")
@@ -836,7 +893,7 @@ def main():
             body={"values": nuevas_props},
         ).execute()
 
-    print(f"-> Auditoría Creativa completada: {len(filas_crea)} modos auditados | {len(tendencias_adaptadas)} tendencias IG | {len(nuevas_props)} propuestas nuevas.")
+    print(f"-> Auditoría Creativa completada: {len(filas_crea)} modos auditados | {len(obs_vid_ref)} vídeos virales vistos | {len(tendencias_adaptadas)} tendencias IG | {len(nuevas_props)} propuestas.")
 
 
 if __name__ == "__main__":
