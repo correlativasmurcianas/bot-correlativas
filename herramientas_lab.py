@@ -1,4 +1,3 @@
-import base64
 import io
 import json
 import math
@@ -170,7 +169,6 @@ def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str]
 # EXTRACCIÓN Y RESTAURACIÓN DE FOTOGRAFÍAS DE PERIÓDICO
 # ========================================================
 def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
-    """Detecta regiones rectangulares compatibles con fotografías impresas dentro de una plana."""
     h, w = rgb.shape[:2]
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     blur = cv2.GaussianBlur(gray, (5, 5), 0)
@@ -191,7 +189,6 @@ def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
         if bw > w * 0.94 and bh > h * 0.90:
             continue
         roi = gray[y:y + bh, x:x + bw]
-        # Las fotos de periódico tienen distribución tonal continua (menos blanco puro de fondo que el texto)
         pct_blanco = float(np.mean(roi > 215))
         pct_medio = float(np.mean((roi >= 45) & (roi <= 195)))
         if pct_blanco < 0.45 and pct_medio > 0.35:
@@ -205,10 +202,10 @@ def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
     return cands[:4]
 
 
-def localizar_y_extraer_fotos_periodico(orig_pil: Image.Image, cofradia: str = "", titular: str = "") -> list[Image.Image]:
+def localizar_y_extraer_fotos_periodico(orig_pil: Image.Image, cofradia: str = "", titular: str = "") -> list[dict]:
     """
     Localiza fotografías reales impresas dentro del documento vinculadas al tema/cofradía.
-    Devuelve [] si el documento es solo texto o no hay foto vinculada.
+    Devuelve lista de dicts {"pil": Image, "caja": {"ymin":..,"xmin":..,"ymax":..,"xmax":..}}.
     """
     rgb = np.array(orig_pil.convert("RGB"))
     h, w = rgb.shape[:2]
@@ -261,7 +258,10 @@ def localizar_y_extraer_fotos_periodico(orig_pil: Image.Image, cofradia: str = "
         py1, px1 = int((y1 / 1000.0) * h), int((x1 / 1000.0) * w)
         py2, px2 = int((y2 / 1000.0) * h), int((x2 / 1000.0) * w)
         if (px2 - px1) >= 80 and (py2 - py1) >= 80:
-            fotos_out.append(orig_pil.convert("RGB").crop((px1, py1, px2, py2)))
+            fotos_out.append({
+                "pil": orig_pil.convert("RGB").crop((px1, py1, px2, py2)),
+                "caja": {"ymin": y1, "xmin": x1, "ymax": y2, "xmax": x2},
+            })
     return fotos_out
 
 
@@ -358,12 +358,10 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
     sess = _obtener_sesion_esrgan_x2()
     if sess is not None:
         try:
-            up = _esrgan_tiled_x2(rgb, sess)
-            return Image.fromarray(up)
+            return Image.fromarray(_esrgan_tiled_x2(rgb, sess))
         except Exception:
             pass
 
-    # Respaldo ligero con OpenCV dnn_superres FSRCNN_x2
     if hasattr(cv2, "dnn_superres"):
         pb_path = os.path.join(tempfile.gettempdir(), "FSRCNN_x2.pb")
         if not os.path.exists(pb_path) or os.path.getsize(pb_path) < 10_000:
@@ -390,8 +388,17 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
     return Image.fromarray(np.clip(nit, 0, 255).astype(np.uint8))
 
 
-def renderizar_clip_foto_25d(foto_pil: Image.Image, out_mp4: str, dur_seg: float = 5.5, out_w: int = 920, out_h: int = 860) -> str:
-    """Anima una fotografía histórica restaurada con paralaje 2.5D sutil (sin deformar personas)."""
+def _transformar_plano_rigido(img_rgb: np.ndarray, zoom: float, dx: float, dy: float) -> np.ndarray:
+    h, w = img_rgb.shape[:2]
+    M = np.array([[zoom, 0.0, (1.0 - zoom) * (w * 0.5) + dx], [0.0, zoom, (1.0 - zoom) * (h * 0.5) + dy]], dtype=np.float32)
+    return cv2.warpAffine(img_rgb, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+
+def renderizar_clip_foto_25d(foto_pil: Image.Image, out_mp4: str, dur_seg: float = 6.0, out_w: int = 920, out_h: int = 860) -> str:
+    """
+    2.5D multicapa real de cine documental (Foreground + Background Inpainted por separado).
+    Logra separación real de planos en 3D sin doblar ni estirar caras ni líneas rectas.
+    """
     fps = 30
     total_frames = max(60, int(round(dur_seg * fps)))
     src = foto_pil.convert("RGB")
@@ -405,8 +412,17 @@ def renderizar_clip_foto_25d(foto_pil: Image.Image, out_mp4: str, dur_seg: float
     arr_base = np.array(src.resize((tw, th), Image.Resampling.LANCZOS))
     cx0, cy0 = (tw - out_w) // 2, (th - out_h) // 2
     crop_arr = arr_base[cy0:cy0 + out_h, cx0:cx0 + out_w]
+
     depth = ev.estimar_profundidad_25d(crop_arr)
-    escena = ev.Escena25D(crop_arr, depth, out_w, out_h, base_zoom=1.02)
+    umbral_fg = float(np.percentile(depth, 58))
+    fg_bin = (depth >= umbral_fg).astype(np.uint8) * 255
+    fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    fg_alpha = (cv2.GaussianBlur(fg_bin.astype(np.float32) / 255.0, (25, 25), 0))[:, :, None]
+
+    # Rellenar el borde del primer plano en el fondo para evitar halos dobles al mover los planos
+    inpaint_mask = cv2.dilate((fg_bin > 128).astype(np.uint8), np.ones((23, 23), np.uint8), iterations=1)
+    bg_clean = cv2.inpaint(crop_arr, inpaint_mask, 7, cv2.INPAINT_TELEA)
+    bg_bokeh = cv2.GaussianBlur(bg_clean, (5, 5), 0)
 
     proc = subprocess.Popen(
         [
@@ -421,28 +437,25 @@ def renderizar_clip_foto_25d(foto_pil: Image.Image, out_mp4: str, dur_seg: float
     try:
         for f_idx in range(total_frames):
             prog = f_idx / max(1, total_frames - 1)
-            fr = escena.frame(prog, amp_x=10.0, amp_y=6.0, zoom_extra=0.055)
-            if f_idx < 18:
-                k = max(3, (11 - (f_idx // 2)) | 1)
-                fr_b = cv2.GaussianBlur(fr, (k, k), 0)
-                a_f = f_idx / 18.0
-                fr = np.clip(fr_b.astype(np.float32) * (1.0 - a_f) + fr.astype(np.float32) * a_f, 0, 255).astype(np.uint8)
-            proc.stdin.write(fr.tobytes())
+            ease = 0.5 - 0.5 * math.cos(prog * math.pi)
+            bg_fr = _transformar_plano_rigido(bg_bokeh, 1.01 + 0.04 * prog, dx=-10.0 * (ease - 0.5), dy=4.0 * (ease - 0.5))
+            fg_fr = _transformar_plano_rigido(crop_arr, 1.03 + 0.08 * prog, dx=16.0 * (ease - 0.5), dy=-6.0 * (ease - 0.5))
+            alpha_fr = _transformar_plano_rigido(np.repeat(fg_alpha, 3, axis=2), 1.03 + 0.08 * prog, dx=16.0 * (ease - 0.5), dy=-6.0 * (ease - 0.5))[:, :, 0:1]
+
+            comp = bg_fr.astype(np.float32) * (1.0 - alpha_fr) + fg_fr.astype(np.float32) * alpha_fr
+            if f_idx < 16:
+                k = max(3, (9 - (f_idx // 2)) | 1)
+                comp_b = cv2.GaussianBlur(comp, (k, k), 0)
+                a_f = f_idx / 16.0
+                comp = comp_b * (1.0 - a_f) + comp * a_f
+
+            proc.stdin.write(np.clip(comp, 0, 255).astype(np.uint8).tobytes())
         proc.stdin.close()
         proc.wait()
     finally:
         if proc.stdin and not proc.stdin.closed:
             proc.stdin.close()
     return out_mp4
-
-
-def rack_focus_25d(img_rgb: np.ndarray, depth_map: np.ndarray, foco_profundidad: float = 0.75, blur_max: int = 19) -> np.ndarray:
-    k = max(3, blur_max | 1)
-    blurred = cv2.GaussianBlur(img_rgb, (k, k), 0)
-    dist = np.abs(depth_map.astype(np.float32) - float(np.clip(foco_profundidad, 0.0, 1.0)))
-    alpha_blur = np.clip((dist - 0.12) * 2.2, 0.0, 1.0)[:, :, None]
-    out = img_rgb.astype(np.float32) * (1.0 - alpha_blur) + blurred.astype(np.float32) * alpha_blur
-    return np.clip(out, 0, 255).astype(np.uint8)
 
 
 def leer_bloques_srt(path_srt: str) -> list[dict]:
@@ -551,7 +564,7 @@ def renderizar_con_remotion_lab(
     citas_resaltar: list[str] | None = None,
     extraer_foto_periodico: bool = True,
 ):
-    """Pipeline completo: OCR palabras + extracción/restauración FFT+ESRGAN de fotos del periódico + 2.5D + Remotion + Sidechain."""
+    """Pipeline completo: OCR palabras + extracción/restauración FFT+ESRGAN + 2.5D multicapa estilo Profeta + Remotion + Sidechain."""
     remotion_dir = os.path.abspath("remotion_tv")
     if not os.path.isfile(os.path.join(remotion_dir, "package.json")):
         raise RuntimeError("Falta remotion_tv/package.json en el repositorio.")
@@ -566,25 +579,32 @@ def renderizar_con_remotion_lab(
     try:
         doc_base = orig_img or (lamina_imgs[-1] if lamina_imgs else None)
         orig_src = ""
+        orig_aspect = 0.75
         cajas_ocr = []
         foto_rest_img_src = ""
         foto_rest_vid_src = ""
+        foto_caja_norm = None
         titular = str((laminas_texto[0] if laminas_texto else {}).get("titulo") or cofradia).strip()[:72]
 
         if doc_base is not None:
-            doc_base.convert("RGB").save(os.path.join(job_dir, "orig.jpg"), quality=92)
+            doc_rgb = doc_base.convert("RGB")
+            orig_aspect = round(doc_rgb.width / max(1, doc_rgb.height), 4)
+            doc_rgb.save(os.path.join(job_dir, "orig.jpg"), quality=92)
             orig_src = "job_lab/orig.jpg"
+
             citas_auto = list(citas_resaltar or [])
             for lt in (laminas_texto or []):
                 m = re.search(r"«([^»]{12,120})»", str((lt or {}).get("cuerpo") or ""))
                 if m:
                     citas_auto.append(m.group(1))
-            cajas_ocr = localizar_cajas_palabras_ocr(doc_base, citas_auto)
+            cajas_ocr = localizar_cajas_palabras_ocr(doc_rgb, citas_auto)
 
             if extraer_foto_periodico:
-                fotos_ext = localizar_y_extraer_fotos_periodico(doc_base, cofradia=cofradia, titular=titular)
+                fotos_ext = localizar_y_extraer_fotos_periodico(doc_rgb, cofradia=cofradia, titular=titular)
                 if fotos_ext:
-                    foto_hd = mejorar_calidad_foto_superres(fotos_ext[0])
+                    f_item = fotos_ext[0]
+                    foto_caja_norm = f_item["caja"]
+                    foto_hd = mejorar_calidad_foto_superres(f_item["pil"])
                     foto_hd.save(os.path.join(job_dir, "foto_restaurada.jpg"), quality=94)
                     foto_rest_img_src = "job_lab/foto_restaurada.jpg"
                     try:
@@ -630,8 +650,10 @@ def renderizar_con_remotion_lab(
             "logoSrc": logo_src,
             "escudoSrc": escudo_src,
             "origSrc": orig_src,
+            "origAspect": orig_aspect,
             "fotoRestauradaImgSrc": foto_rest_img_src,
             "fotoRestauradaVideoSrc": foto_rest_vid_src,
+            "fotoCajaNorm": foto_caja_norm,
             "cajasResaltado": cajas_ocr,
             "escenas": escenas,
             "subtitulos": leer_bloques_srt(path_srt),
