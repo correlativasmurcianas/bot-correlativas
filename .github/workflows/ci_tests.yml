@@ -7,32 +7,28 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   verificar_ecosistema:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 5
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Instalar herramientas de análisis (Ruff + PyYAML)
-        run: |
-          pip install -q ruff pyyaml
-
       - name: 1. Auditar Python con Ruff (sintaxis, imports y nombres no definidos)
-        run: |
-          ruff check . --select E9,F63,F7,F82
+        run: ruff check . --select E9,F63,F7,F82
 
       - name: 2. Auditar Workflows YAML con Actionlint
-        run: |
-          bash <(curl -sL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
-          ./actionlint -ignore 'SC2086' -ignore 'SC2012' -ignore 'SC2034'
+        run: actionlint -ignore 'SC2086' -ignore 'SC2012' -ignore 'SC2034'
 
       - name: 3. Ejecutar Tests de Reglas de Negocio
-        run: |
-          python tests_sistema.py
+        run: python tests_sistema.py
