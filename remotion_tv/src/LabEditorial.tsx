@@ -1,0 +1,517 @@
+import React, { useMemo } from 'react';
+import {
+  AbsoluteFill,
+  Img,
+  Sequence,
+  interpolate,
+  spring,
+  staticFile,
+  useCurrentFrame,
+  useVideoConfig,
+} from 'remotion';
+import rough from 'roughjs';
+
+export interface CajaResaltadoOCR {
+  ymin: number; // 0..1000
+  xmin: number; // 0..1000
+  ymax: number; // 0..1000
+  xmax: number; // 0..1000
+  texto?: string;
+}
+
+export interface EscenaLabEditorial {
+  imgSrc: string;
+  titulo: string;
+  cita: string;
+}
+
+export interface SubtituloLab {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface LabEditorialProps {
+  durationInFrames: number;
+  estilo: 'prensa_macro' | 'cronica_3d' | 'comparativa_archivo' | 'dossier_citas';
+  cofradia: string;
+  periodico: string;
+  fechaDoc: string;
+  anio: number;
+  titular: string;
+  logoSrc: string;
+  escudoSrc: string;
+  origSrc: string;
+  cajasResaltado: CajaResaltadoOCR[];
+  escenas: EscenaLabEditorial[];
+  subtitulos: SubtituloLab[];
+}
+
+const TexturaPapelArchivo: React.FC = () => (
+  <svg
+    style={{
+      position: 'absolute',
+      inset: 0,
+      width: '100%',
+      height: '100%',
+      opacity: 0.085,
+      pointerEvents: 'none',
+      mixBlendMode: 'multiply',
+    }}
+  >
+    <filter id="archival-grain">
+      <feTurbulence type="fractalNoise" baseFrequency="0.78" numOctaves="3" stitchTiles="stitch" />
+      <feColorMatrix type="saturate" values="0" />
+    </filter>
+    <rect width="100%" height="100%" filter="url(#archival-grain)" />
+  </svg>
+);
+
+const TrazosRoughOCR: React.FC<{
+  cajas: CajaResaltadoOCR[];
+  docWidth: number;
+  docHeight: number;
+  frameLocal: number;
+  fps: number;
+}> = ({ cajas, docWidth, docHeight, frameLocal, fps }) => {
+  const pathsPorCaja = useMemo(() => {
+    const gen = rough.generator();
+    return (cajas || []).slice(0, 4).map((c) => {
+      const x = (Math.max(0, Math.min(1000, c.xmin)) / 1000) * docWidth;
+      const y = (Math.max(0, Math.min(1000, c.ymin)) / 1000) * docHeight;
+      const w = Math.max(24, ((c.xmax - c.xmin) / 1000) * docWidth);
+      const h = Math.max(16, ((c.ymax - c.ymin) / 1000) * docHeight);
+
+      const drawable = gen.line(x, y + h * 0.56, x + w, y + h * 0.56, {
+        stroke: '#B92B27',
+        strokeWidth: Math.max(14, Math.min(34, h * 0.85)),
+        roughness: 1.6,
+        bowing: 0.9,
+        seed: Math.round(x + y) || 19,
+      });
+      return {
+        paths: gen.toPaths(drawable),
+        len: w + 40,
+      };
+    });
+  }, [cajas, docWidth, docHeight]);
+
+  if (!pathsPorCaja.length) return null;
+
+  return (
+    <svg
+      width={docWidth}
+      height={docHeight}
+      viewBox={`0 0 ${docWidth} ${docHeight}`}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        pointerEvents: 'none',
+        mixBlendMode: 'multiply',
+      }}
+    >
+      {pathsPorCaja.map((item, idx) => {
+        const startF = Math.round(fps * (0.9 + idx * 1.4));
+        const prog = interpolate(frameLocal, [startF, startF + Math.round(fps * 0.65)], [0, 1], {
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+        });
+        if (prog <= 0.01) return null;
+        return item.paths.map((p, pIdx) => (
+          <path
+            key={`${idx}-${pIdx}`}
+            d={p.d}
+            stroke={p.stroke}
+            strokeWidth={p.strokeWidth}
+            fill="none"
+            strokeLinecap="round"
+            opacity={0.42}
+            strokeDasharray={item.len}
+            strokeDashoffset={item.len * (1 - prog)}
+          />
+        ));
+      })}
+    </svg>
+  );
+};
+
+const EscenaPrensa3D: React.FC<{
+  origSrc: string;
+  cajas: CajaResaltadoOCR[];
+  durFrames: number;
+  periodico: string;
+  fechaDoc: string;
+  titular: string;
+}> = ({ origSrc, cajas, durFrames, periodico, fechaDoc, titular }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+
+  const docW = 920;
+  const docH = 1220;
+
+  // Rack-focus inicial (desenfoque -> foco cristalino en 0.85s)
+  const blurPx = interpolate(frame, [0, Math.round(fps * 0.85)], [8, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+
+  // Cámara continua viajando hacia las coordenadas reales de las cajas OCR
+  const targetBox = cajas && cajas.length > 0
+    ? cajas[Math.min(cajas.length - 1, Math.floor(frame / Math.max(1, Math.floor(durFrames / Math.max(1, cajas.length)))))]
+    : { ymin: 180, xmin: 200, ymax: 420, xmax: 800 };
+
+  const targetCxNorm = ((targetBox.xmin + targetBox.xmax) / 2) / 1000;
+  const targetCyNorm = ((targetBox.ymin + targetBox.ymax) / 2) / 1000;
+
+  const zoom = interpolate(frame, [0, Math.round(fps * 1.1), durFrames], [1.04, 1.32, 1.46], {
+    extrapolateRight: 'clamp',
+  });
+  const panX = interpolate(frame, [0, durFrames], [0, (0.5 - targetCxNorm) * 280]);
+  const panY = interpolate(frame, [0, durFrames], [30, (0.45 - targetCyNorm) * 320]);
+  const tiltX = interpolate(frame, [0, durFrames], [7, 2]);
+  const tiltY = interpolate(frame, [0, durFrames], [-5, 4]);
+
+  const fadeOut = interpolate(frame, [Math.max(0, durFrames - 12), durFrames], [1, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+
+  return (
+    <AbsoluteFill style={{ opacity: fadeOut, justifyContent: 'center', alignItems: 'center' }}>
+      <div
+        style={{
+          marginTop: 70,
+          width: docW,
+          height: docH,
+          backgroundColor: '#EFE6D5',
+          border: '1px solid #C8B89E',
+          borderRadius: 6,
+          padding: 22,
+          boxShadow: '0 34px 70px rgba(0,0,0,0.68), 0 8px 20px rgba(0,0,0,0.45)',
+          transform: `perspective(1400px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${zoom}) translate3d(${panX}px, ${panY}px, 0)`,
+          filter: blurPx > 0.1 ? `blur(${blurPx.toFixed(2)}px)` : undefined,
+          overflow: 'hidden',
+          position: 'relative',
+        }}
+      >
+        {origSrc ? (
+          <div style={{ position: 'relative', width: '100%', height: '100%', backgroundColor: '#EAE0CC' }}>
+            <Img
+              src={staticFile(origSrc)}
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'contain',
+                filter: 'contrast(1.06) sepia(0.14)',
+              }}
+            />
+            <TrazosRoughOCR
+              cajas={cajas}
+              docWidth={docW - 44}
+              docHeight={docH - 44}
+              frameLocal={frame}
+              fps={fps}
+            />
+          </div>
+        ) : (
+          <div style={{ padding: 48, fontFamily: 'Georgia, serif', color: '#2A2421' }}>
+            <div style={{ fontSize: 22, color: '#6A1B1A', fontWeight: 700 }}>
+              {periodico} • {fechaDoc}
+            </div>
+            <div style={{ fontSize: 42, fontWeight: 700, marginTop: 18 }}>{titular}</div>
+          </div>
+        )}
+        <TexturaPapelArchivo />
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+const EscenaFotografiaArchivo: React.FC<{
+  escena: EscenaLabEditorial;
+  idx: number;
+  durFrames: number;
+  periodico: string;
+  fechaDoc: string;
+}> = ({ escena, idx, durFrames, periodico, fechaDoc }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+
+  const op = interpolate(frame, [0, 12, Math.max(13, durFrames - 12), durFrames], [0, 1, 1, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const sCard = spring({ frame, fps, config: { damping: 18, stiffness: 95 } });
+  const zoomImg = interpolate(frame, [0, durFrames], [1.02, 1.13], { extrapolateRight: 'clamp' });
+  const tilt = interpolate(frame, [0, durFrames], [idx % 2 === 0 ? -3.5 : 3.5, idx % 2 === 0 ? 3 : -3]);
+
+  return (
+    <AbsoluteFill style={{ opacity: op, justifyContent: 'center', alignItems: 'center', padding: '0 64px' }}>
+      <div
+        style={{
+          marginTop: 40,
+          width: '100%',
+          backgroundColor: '#F4EFE6',
+          border: '1px solid #B7A58C',
+          borderRadius: 6,
+          padding: 24,
+          boxShadow: '0 30px 64px rgba(0,0,0,0.72)',
+          transform: `perspective(1300px) rotateY(${tilt}deg) scale(${0.94 + 0.06 * sCard})`,
+          position: 'relative',
+        }}
+      >
+        <div
+          style={{
+            width: '100%',
+            height: 780,
+            overflow: 'hidden',
+            backgroundColor: '#1E1613',
+            border: '1px solid #8C7369',
+          }}
+        >
+          <Img
+            src={staticFile(escena.imgSrc)}
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'contain',
+              transform: `scale(${zoomImg})`,
+            }}
+          />
+        </div>
+
+        <div style={{ marginTop: 20, borderTop: '1px solid #B8A78F', paddingTop: 14 }}>
+          <div style={{ fontFamily: 'Georgia, serif', fontSize: 16, letterSpacing: 1.8, color: '#6A1B1A', fontWeight: 700 }}>
+            {periodico.toUpperCase()} {fechaDoc ? `• ${fechaDoc}` : ''}
+          </div>
+          <div style={{ fontFamily: 'Georgia, serif', fontSize: 30, fontWeight: 700, color: '#241B17', marginTop: 4, lineHeight: 1.22 }}>
+            {escena.titulo}
+          </div>
+          {escena.cita ? (
+            <div style={{ fontFamily: 'Georgia, serif', fontSize: 22, fontStyle: 'italic', color: '#4A3D37', marginTop: 8, lineHeight: 1.32 }}>
+              {escena.cita}
+            </div>
+          ) : null}
+        </div>
+        <TexturaPapelArchivo />
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
+  const frame = useCurrentFrame();
+  const { fps, durationInFrames } = useVideoConfig();
+  const tSec = frame / fps;
+
+  const tieneEscenas = Boolean(props.escenas && props.escenas.length > 0);
+  const prensaFrames = tieneEscenas
+    ? Math.max(150, Math.floor(durationInFrames * 0.44))
+    : durationInFrames;
+  const restoFrames = Math.max(0, durationInFrames - prensaFrames);
+  const nEsc = tieneEscenas ? props.escenas.length : 0;
+  const framesPorEsc = nEsc > 0 ? Math.floor(restoFrames / nEsc) : 0;
+
+  const subActual = (props.subtitulos || []).find((s) => tSec >= s.start && tSec <= s.end);
+  const esCierre = frame >= durationInFrames - Math.round(fps * 3.8);
+
+  return (
+    <AbsoluteFill
+      style={{
+        background: 'radial-gradient(circle at 50% 35%, #2D201A 0%, #19120E 65%, #110B09 100%)',
+      }}
+    >
+      {/* Escena 1: Prensa histórica 3D con rack-focus + subrayado Rough.js sobre OCR real */}
+      <Sequence from={0} durationInFrames={prensaFrames}>
+        <EscenaPrensa3D
+          origSrc={props.origSrc || (props.escenas[0]?.imgSrc ?? '')}
+          cajas={props.cajasResaltado || []}
+          durFrames={prensaFrames}
+          periodico={props.periodico}
+          fechaDoc={props.fechaDoc}
+          titular={props.titular}
+        />
+      </Sequence>
+
+      {/* Escenas 2..N: Láminas o fotografías históricas en montaje museográfico */}
+      {tieneEscenas && restoFrames >= 60
+        ? props.escenas.map((esc, idx) => {
+            const startF = prensaFrames + idx * framesPorEsc;
+            const dF = idx === nEsc - 1 ? restoFrames - idx * framesPorEsc : framesPorEsc;
+            return (
+              <Sequence key={idx} from={startF} durationInFrames={Math.max(30, dF)}>
+                <EscenaFotografiaArchivo
+                  escena={esc}
+                  idx={idx}
+                  durFrames={Math.max(30, dF)}
+                  periodico={props.periodico}
+                  fechaDoc={props.fechaDoc}
+                />
+              </Sequence>
+            );
+          })
+        : null}
+
+      {/* Degradados suaves superior/inferior para legibilidad editorial sin plásticos */}
+      <div
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 220,
+          background: 'linear-gradient(180deg, rgba(16,11,9,0.92) 0%, rgba(16,11,9,0.55) 60%, transparent 100%)',
+          pointerEvents: 'none',
+        }}
+      />
+      <div
+        style={{
+          position: 'absolute',
+          bottom: 0,
+          left: 0,
+          right: 0,
+          height: 360,
+          background: 'linear-gradient(0deg, rgba(16,11,9,0.94) 0%, rgba(16,11,9,0.62) 55%, transparent 100%)',
+          pointerEvents: 'none',
+        }}
+      />
+
+      {/* Cabecera editorial sobria */}
+      <div style={{ position: 'absolute', top: 48, left: 54, right: 175, pointerEvents: 'none' }}>
+        <div
+          style={{
+            fontFamily: 'Georgia, "Times New Roman", serif',
+            fontSize: 15,
+            letterSpacing: 2.8,
+            color: '#D4AF37',
+            fontWeight: 700,
+          }}
+        >
+          LAS CORRELATIVAS MURCIANAS • {props.periodico.toUpperCase()} {props.fechaDoc ? `(${props.fechaDoc})` : ''}
+        </div>
+        <div
+          style={{
+            fontFamily: 'Georgia, "Times New Roman", serif',
+            fontSize: 28,
+            fontWeight: 700,
+            color: '#F5F0E6',
+            marginTop: 5,
+            lineHeight: 1.18,
+          }}
+        >
+          {props.cofradia}
+        </div>
+      </div>
+
+      {props.logoSrc ? (
+        <div
+          style={{
+            position: 'absolute',
+            top: 44,
+            right: 52,
+            width: 88,
+            height: 88,
+            backgroundColor: '#F4EFE6',
+            borderRadius: 6,
+            padding: 6,
+            border: '1px solid #8C7369',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Img src={staticFile(props.logoSrc)} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+        </div>
+      ) : null}
+
+      {props.escudoSrc ? (
+        <div
+          style={{
+            position: 'absolute',
+            bottom: 48,
+            left: 52,
+            width: 74,
+            height: 74,
+            backgroundColor: '#F4EFE6',
+            borderRadius: 6,
+            padding: 5,
+            border: '1px solid #8C7369',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Img src={staticFile(props.escudoSrc)} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+        </div>
+      ) : null}
+
+      {/* Subtítulos editoriales limpios */}
+      {subActual ? (
+        <div
+          style={{
+            position: 'absolute',
+            left: 78,
+            right: 78,
+            bottom: 185,
+            display: 'flex',
+            justifyContent: 'center',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: 'rgba(20, 14, 11, 0.88)',
+              borderLeft: '4px solid #D4AF37',
+              padding: '12px 22px',
+              fontFamily: 'Georgia, "Times New Roman", serif',
+              fontSize: 33,
+              fontWeight: 700,
+              color: '#F5F0E6',
+              textAlign: 'center',
+              lineHeight: 1.28,
+              boxShadow: '0 10px 26px rgba(0,0,0,0.65)',
+            }}
+          >
+            {subActual.text}
+          </div>
+        </div>
+      ) : null}
+
+      {esCierre ? (
+        <div
+          style={{
+            position: 'absolute',
+            left: 150,
+            right: 72,
+            bottom: 62,
+            textAlign: 'right',
+            fontFamily: 'Georgia, "Times New Roman", serif',
+            fontSize: 21,
+            fontWeight: 700,
+            color: '#E5D8BF',
+          }}
+        >
+          📂 Comenta «ARCHIVO» para el documento completo
+        </div>
+      ) : null}
+
+      <div
+        style={{
+          position: 'absolute',
+          left: 146,
+          right: 52,
+          bottom: 40,
+          height: 3,
+          backgroundColor: 'rgba(244,239,230,0.22)',
+        }}
+      >
+        <div
+          style={{
+            width: `${Math.min(100, (frame / Math.max(1, durationInFrames - 1)) * 100)}%`,
+            height: '100%',
+            backgroundColor: '#D4AF37',
+          }}
+        />
+      </div>
+    </AbsoluteFill>
+  );
+};
