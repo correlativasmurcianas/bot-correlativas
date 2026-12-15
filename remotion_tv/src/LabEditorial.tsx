@@ -77,14 +77,16 @@ const TrazosRoughOCR: React.FC<{
   cajas: CajaResaltadoOCR[];
   docWidth: number;
   docHeight: number;
+  offsetX?: number;
+  offsetY?: number;
   frameLocal: number;
   fps: number;
-}> = ({ cajas, docWidth, docHeight, frameLocal, fps }) => {
+}> = ({ cajas, docWidth, docHeight, offsetX = 0, offsetY = 0, frameLocal, fps }) => {
   const pathsPorCaja = useMemo(() => {
     const gen = rough.generator();
     return (cajas || []).slice(0, 4).map((c) => {
-      const x = (Math.max(0, Math.min(1000, c.xmin)) / 1000) * docWidth;
-      const y = (Math.max(0, Math.min(1000, c.ymin)) / 1000) * docHeight;
+      const x = (Math.max(0, Math.min(1000, c.xmin)) / 1000) * docWidth - offsetX;
+      const y = (Math.max(0, Math.min(1000, c.ymin)) / 1000) * docHeight - offsetY;
       const w = Math.max(24, ((c.xmax - c.xmin) / 1000) * docWidth);
       const h = Math.max(16, ((c.ymax - c.ymin) / 1000) * docHeight);
 
@@ -97,7 +99,7 @@ const TrazosRoughOCR: React.FC<{
       });
       return { paths: gen.toPaths(drawable), len: w + 40 };
     });
-  }, [cajas, docWidth, docHeight]);
+  }, [cajas, docWidth, docHeight, offsetX, offsetY]);
 
   if (!pathsPorCaja.length) return null;
 
@@ -109,8 +111,8 @@ const TrazosRoughOCR: React.FC<{
       style={{ position: 'absolute', inset: 0, pointerEvents: 'none', mixBlendMode: 'multiply' }}
     >
       {pathsPorCaja.map((item, idx) => {
-        const startF = Math.round(fps * (0.9 + idx * 1.4));
-        const prog = interpolate(frameLocal, [startF, startF + Math.round(fps * 0.65)], [0, 1], {
+        const startF = Math.round(fps * (1.2 + idx * 1.1));
+        const prog = interpolate(frameLocal, [startF, startF + Math.round(fps * 0.6)], [0, 1], {
           extrapolateLeft: 'clamp',
           extrapolateRight: 'clamp',
         });
@@ -123,7 +125,7 @@ const TrazosRoughOCR: React.FC<{
             strokeWidth={p.strokeWidth}
             fill="none"
             strokeLinecap="round"
-            opacity={0.42}
+            opacity={0.44}
             strokeDasharray={item.len}
             strokeDashoffset={item.len * (1 - prog)}
           />
@@ -154,30 +156,53 @@ const EscenaPrensa3D: React.FC<{
   const docW = innerW + 44;
   const docH = innerH + 44;
 
-  const blurPx = interpolate(frame, [0, Math.round(fps * 0.85)], [8, 0], {
+  // Rack-focus inicial de la plana completa (0.0s -> 0.7s)
+  const blurInicial = interpolate(frame, [0, Math.round(fps * 0.7)], [7, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
-  const targetBox = cajas && cajas.length > 0
-    ? cajas[Math.min(cajas.length - 1, Math.floor(frame / Math.max(1, Math.floor(durFrames / Math.max(1, cajas.length)))))]
-    : (fotoCaja || { ymin: 180, xmin: 200, ymax: 420, xmax: 800 });
+  // Caja del párrafo que se despega del periódico y viene al frente (estilo El Profeta)
+  const popBox = useMemo<CajaResaltadoOCR | null>(() => {
+    if (!cajas || cajas.length === 0) return null;
+    const c0 = cajas[0];
+    const cLast = cajas[Math.min(cajas.length - 1, 2)];
+    return {
+      ymin: Math.max(0, Math.min(c0.ymin, cLast.ymin) - 42),
+      xmin: Math.max(0, Math.min(c0.xmin, cLast.xmin) - 36),
+      ymax: Math.min(1000, Math.max(c0.ymax, cLast.ymax) + 65),
+      xmax: Math.min(1000, Math.max(c0.xmax, cLast.xmax) + 36),
+    };
+  }, [cajas]);
 
-  const targetCxNorm = ((targetBox.xmin + targetBox.xmax) / 2) / 1000;
-  const targetCyNorm = ((targetBox.ymin + targetBox.ymax) / 2) / 1000;
+  // Física de elevación del párrafo hacia el espectador (a partir de 0.9s)
+  const popProgress = popBox
+    ? spring({ frame: Math.max(0, frame - Math.round(fps * 0.9)), fps, config: { damping: 16, stiffness: 85 } })
+    : 0;
 
-  const zoom = interpolate(frame, [0, Math.round(fps * 1.1), durFrames], [1.04, 1.30, 1.44], {
-    extrapolateRight: 'clamp',
-  });
-  const panX = interpolate(frame, [0, durFrames], [0, (0.5 - targetCxNorm) * 260]);
-  const panY = interpolate(frame, [0, durFrames], [26, (0.45 - targetCyNorm) * 300]);
-  const tiltX = interpolate(frame, [0, durFrames], [7, 2]);
-  const tiltY = interpolate(frame, [0, durFrames], [-5, 4]);
+  const blurFondoPop = popBox ? popProgress * 4.5 : 0;
+  const blurTotalFondo = blurInicial + blurFondoPop;
+  const brilloFondo = popBox ? interpolate(popProgress, [0, 1], [1.0, 0.72]) : 1.0;
+
+  const zoom = interpolate(frame, [0, durFrames], [1.02, 1.15], { extrapolateRight: 'clamp' });
+  const tiltX = interpolate(frame, [0, durFrames], [8, 2]);
+  const tiltY = interpolate(frame, [0, durFrames], [-5, 3]);
 
   const fadeOut = interpolate(frame, [Math.max(0, durFrames - 12), durFrames], [1, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
+
+  // Geometría del párrafo flotante en coordenadas de la página
+  const pX = popBox ? (popBox.xmin / 1000) * innerW : 0;
+  const pY = popBox ? (popBox.ymin / 1000) * innerH : 0;
+  const pW = popBox ? Math.max(180, ((popBox.xmax - popBox.xmin) / 1000) * innerW) : 0;
+  const pH = popBox ? Math.max(90, ((popBox.ymax - popBox.ymin) / 1000) * innerH) : 0;
+
+  const targetScalePop = popBox ? Math.min(1.92, Math.max(1.22, 860 / pW)) : 1;
+  const curScalePop = interpolate(popProgress, [0, 1], [1, targetScalePop]);
+  const moveCenterX = popBox ? (innerW * 0.5 - (pX + pW * 0.5)) * popProgress : 0;
+  const moveCenterY = popBox ? (innerH * 0.44 - (pY + pH * 0.5)) * popProgress : 0;
 
   return (
     <AbsoluteFill style={{ opacity: fadeOut, justifyContent: 'center', alignItems: 'center' }}>
@@ -186,70 +211,106 @@ const EscenaPrensa3D: React.FC<{
           marginTop: 70,
           width: docW,
           height: docH,
-          backgroundColor: '#EFE6D5',
-          border: '1px solid #C8B89E',
-          borderRadius: 6,
-          padding: 22,
-          boxShadow: '0 34px 70px rgba(0,0,0,0.68), 0 8px 20px rgba(0,0,0,0.45)',
-          transform: `perspective(1400px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${zoom}) translate3d(${panX}px, ${panY}px, 0)`,
-          filter: blurPx > 0.1 ? `blur(${blurPx.toFixed(2)}px)` : undefined,
-          overflow: 'hidden',
           position: 'relative',
+          transform: `perspective(1400px) rotateX(${tiltX * (1 - popProgress * 0.65)}deg) rotateY(${tiltY * (1 - popProgress * 0.65)}deg) scale(${zoom})`,
         }}
       >
-        {origSrc ? (
-          <div style={{ position: 'relative', width: innerW, height: innerH, backgroundColor: '#EAE0CC' }}>
+        {/* Capa 1: Plana completa del periódico sobre la mesa */}
+        <div
+          style={{
+            width: docW,
+            height: docH,
+            backgroundColor: '#EFE6D5',
+            border: '1px solid #C8B89E',
+            borderRadius: 6,
+            padding: 22,
+            boxShadow: '0 34px 70px rgba(0,0,0,0.68), 0 8px 20px rgba(0,0,0,0.45)',
+            filter: `${blurTotalFondo > 0.1 ? `blur(${blurTotalFondo.toFixed(2)}px) ` : ''}brightness(${brilloFondo.toFixed(2)})`,
+            overflow: 'hidden',
+            position: 'relative',
+          }}
+        >
+          {origSrc ? (
+            <div style={{ position: 'relative', width: innerW, height: innerH, backgroundColor: '#EAE0CC' }}>
+              <Img
+                src={staticFile(origSrc)}
+                style={{ width: '100%', height: '100%', objectFit: 'fill', filter: 'contrast(1.06) sepia(0.14)' }}
+              />
+
+              {fotoCaja && (fotoVideoSrc || fotoImgSrc) ? (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: `${(fotoCaja.ymin / 10).toFixed(2)}%`,
+                    left: `${(fotoCaja.xmin / 10).toFixed(2)}%`,
+                    width: `${((fotoCaja.xmax - fotoCaja.xmin) / 10).toFixed(2)}%`,
+                    height: `${((fotoCaja.ymax - fotoCaja.ymin) / 10).toFixed(2)}%`,
+                    overflow: 'hidden',
+                    border: '1px solid rgba(58,44,34,0.65)',
+                    filter: 'contrast(1.05) sepia(0.18)',
+                  }}
+                >
+                  {fotoVideoSrc ? (
+                    <Loop durationInFrames={180}>
+                      <OffthreadVideo src={staticFile(fotoVideoSrc)} muted style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    </Loop>
+                  ) : (
+                    <Img src={staticFile(fotoImgSrc || '')} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div style={{ padding: 48, fontFamily: 'Georgia, serif', color: '#2A2421' }}>
+              <div style={{ fontSize: 22, color: '#6A1B1A', fontWeight: 700 }}>{periodico} • {fechaDoc}</div>
+              <div style={{ fontSize: 42, fontWeight: 700, marginTop: 18 }}>{titular}</div>
+            </div>
+          )}
+          <TexturaPapelArchivo />
+        </div>
+
+        {/* Capa 2: Párrafo impreso que se desprende de la plana y viene al frente (estilo El Profeta) */}
+        {origSrc && popBox ? (
+          <div
+            style={{
+              position: 'absolute',
+              top: 22 + pY,
+              left: 22 + pX,
+              width: pW,
+              height: pH,
+              overflow: 'hidden',
+              backgroundColor: '#F4ECE0',
+              borderRadius: 4,
+              border: `${Math.max(1, popProgress * 2)}px solid rgba(110, 38, 37, ${(0.1 + 0.55 * popProgress).toFixed(2)})`,
+              boxShadow: `0 ${Math.round(28 * popProgress)}px ${Math.round(62 * popProgress)}px rgba(0,0,0,${(0.82 * popProgress).toFixed(2)})`,
+              transform: `translate3d(${moveCenterX}px, ${moveCenterY}px, 0) scale(${curScalePop})`,
+              transformOrigin: 'center center',
+            }}
+          >
             <Img
               src={staticFile(origSrc)}
-              style={{ width: '100%', height: '100%', objectFit: 'fill', filter: 'contrast(1.06) sepia(0.14)' }}
+              style={{
+                position: 'absolute',
+                top: -pY,
+                left: -pX,
+                width: innerW,
+                height: innerH,
+                objectFit: 'fill',
+                filter: 'contrast(1.08) sepia(0.10)',
+              }}
             />
-
-            {/* Foto histórica viva en 2.5D dentro de su propio recuadro en el periódico (efecto Profeta documental) */}
-            {fotoCaja && (fotoVideoSrc || fotoImgSrc) ? (
-              <div
-                style={{
-                  position: 'absolute',
-                  top: `${(fotoCaja.ymin / 10).toFixed(2)}%`,
-                  left: `${(fotoCaja.xmin / 10).toFixed(2)}%`,
-                  width: `${((fotoCaja.xmax - fotoCaja.xmin) / 10).toFixed(2)}%`,
-                  height: `${((fotoCaja.ymax - fotoCaja.ymin) / 10).toFixed(2)}%`,
-                  overflow: 'hidden',
-                  border: '1px solid rgba(58,44,34,0.65)',
-                  filter: 'contrast(1.05) sepia(0.18)',
-                }}
-              >
-                {fotoVideoSrc ? (
-                  <Loop durationInFrames={180}>
-                    <OffthreadVideo
-                      src={staticFile(fotoVideoSrc)}
-                      muted
-                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                    />
-                  </Loop>
-                ) : (
-                  <Img
-                    src={staticFile(fotoImgSrc || '')}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                  />
-                )}
-              </div>
-            ) : null}
-
             <TrazosRoughOCR
               cajas={cajas}
               docWidth={innerW}
               docHeight={innerH}
+              offsetX={pX}
+              offsetY={pY}
               frameLocal={frame}
               fps={fps}
             />
+            <TexturaPapelArchivo />
           </div>
-        ) : (
-          <div style={{ padding: 48, fontFamily: 'Georgia, serif', color: '#2A2421' }}>
-            <div style={{ fontSize: 22, color: '#6A1B1A', fontWeight: 700 }}>{periodico} • {fechaDoc}</div>
-            <div style={{ fontSize: 42, fontWeight: 700, marginTop: 18 }}>{titular}</div>
-          </div>
-        )}
-        <TexturaPapelArchivo />
+        ) : null}
       </div>
     </AbsoluteFill>
   );
@@ -375,7 +436,7 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
   const tieneEscenas = Boolean(props.escenas && props.escenas.length > 0);
 
   const prensaFrames = (tieneFotoPeriodico || tieneEscenas)
-    ? Math.max(140, Math.floor(durationInFrames * 0.36))
+    ? Math.max(155, Math.floor(durationInFrames * 0.38))
     : durationInFrames;
   const fotoFrames = tieneFotoPeriodico
     ? Math.min(195, Math.max(120, Math.floor(durationInFrames * 0.28)))
