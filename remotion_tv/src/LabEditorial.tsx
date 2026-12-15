@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import {
   AbsoluteFill,
   Img,
+  OffthreadVideo,
   Sequence,
   interpolate,
   spring,
@@ -12,10 +13,10 @@ import {
 import rough from 'roughjs';
 
 export interface CajaResaltadoOCR {
-  ymin: number; // 0..1000
-  xmin: number; // 0..1000
-  ymax: number; // 0..1000
-  xmax: number; // 0..1000
+  ymin: number;
+  xmin: number;
+  ymax: number;
+  xmax: number;
   texto?: string;
 }
 
@@ -42,6 +43,8 @@ export interface LabEditorialProps {
   logoSrc: string;
   escudoSrc: string;
   origSrc: string;
+  fotoRestauradaImgSrc?: string;
+  fotoRestauradaVideoSrc?: string;
   cajasResaltado: CajaResaltadoOCR[];
   escenas: EscenaLabEditorial[];
   subtitulos: SubtituloLab[];
@@ -89,10 +92,7 @@ const TrazosRoughOCR: React.FC<{
         bowing: 0.9,
         seed: Math.round(x + y) || 19,
       });
-      return {
-        paths: gen.toPaths(drawable),
-        len: w + 40,
-      };
+      return { paths: gen.toPaths(drawable), len: w + 40 };
     });
   }, [cajas, docWidth, docHeight]);
 
@@ -103,12 +103,7 @@ const TrazosRoughOCR: React.FC<{
       width={docWidth}
       height={docHeight}
       viewBox={`0 0 ${docWidth} ${docHeight}`}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        pointerEvents: 'none',
-        mixBlendMode: 'multiply',
-      }}
+      style={{ position: 'absolute', inset: 0, pointerEvents: 'none', mixBlendMode: 'multiply' }}
     >
       {pathsPorCaja.map((item, idx) => {
         const startF = Math.round(fps * (0.9 + idx * 1.4));
@@ -145,17 +140,14 @@ const EscenaPrensa3D: React.FC<{
 }> = ({ origSrc, cajas, durFrames, periodico, fechaDoc, titular }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-
   const docW = 920;
   const docH = 1220;
 
-  // Rack-focus inicial (desenfoque -> foco cristalino en 0.85s)
   const blurPx = interpolate(frame, [0, Math.round(fps * 0.85)], [8, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
-  // Cámara continua viajando hacia las coordenadas reales de las cajas OCR
   const targetBox = cajas && cajas.length > 0
     ? cajas[Math.min(cajas.length - 1, Math.floor(frame / Math.max(1, Math.floor(durFrames / Math.max(1, cajas.length)))))]
     : { ymin: 180, xmin: 200, ymax: 420, xmax: 800 };
@@ -163,11 +155,11 @@ const EscenaPrensa3D: React.FC<{
   const targetCxNorm = ((targetBox.xmin + targetBox.xmax) / 2) / 1000;
   const targetCyNorm = ((targetBox.ymin + targetBox.ymax) / 2) / 1000;
 
-  const zoom = interpolate(frame, [0, Math.round(fps * 1.1), durFrames], [1.04, 1.32, 1.46], {
+  const zoom = interpolate(frame, [0, Math.round(fps * 1.1), durFrames], [1.04, 1.30, 1.45], {
     extrapolateRight: 'clamp',
   });
-  const panX = interpolate(frame, [0, durFrames], [0, (0.5 - targetCxNorm) * 280]);
-  const panY = interpolate(frame, [0, durFrames], [30, (0.45 - targetCyNorm) * 320]);
+  const panX = interpolate(frame, [0, durFrames], [0, (0.5 - targetCxNorm) * 270]);
+  const panY = interpolate(frame, [0, durFrames], [28, (0.45 - targetCyNorm) * 310]);
   const tiltX = interpolate(frame, [0, durFrames], [7, 2]);
   const tiltY = interpolate(frame, [0, durFrames], [-5, 4]);
 
@@ -198,12 +190,7 @@ const EscenaPrensa3D: React.FC<{
           <div style={{ position: 'relative', width: '100%', height: '100%', backgroundColor: '#EAE0CC' }}>
             <Img
               src={staticFile(origSrc)}
-              style={{
-                width: '100%',
-                height: '100%',
-                objectFit: 'contain',
-                filter: 'contrast(1.06) sepia(0.14)',
-              }}
+              style={{ width: '100%', height: '100%', objectFit: 'contain', filter: 'contrast(1.06) sepia(0.14)' }}
             />
             <TrazosRoughOCR
               cajas={cajas}
@@ -215,12 +202,79 @@ const EscenaPrensa3D: React.FC<{
           </div>
         ) : (
           <div style={{ padding: 48, fontFamily: 'Georgia, serif', color: '#2A2421' }}>
-            <div style={{ fontSize: 22, color: '#6A1B1A', fontWeight: 700 }}>
-              {periodico} • {fechaDoc}
-            </div>
+            <div style={{ fontSize: 22, color: '#6A1B1A', fontWeight: 700 }}>{periodico} • {fechaDoc}</div>
             <div style={{ fontSize: 42, fontWeight: 700, marginTop: 18 }}>{titular}</div>
           </div>
         )}
+        <TexturaPapelArchivo />
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+const EscenaFotoPeriodicoRestaurada: React.FC<{
+  imgSrc: string;
+  videoSrc?: string;
+  durFrames: number;
+  periodico: string;
+  fechaDoc: string;
+  titular: string;
+}> = ({ imgSrc, videoSrc, durFrames, periodico, fechaDoc, titular }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+
+  const op = interpolate(frame, [0, 14, Math.max(15, durFrames - 12), durFrames], [0, 1, 1, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const sCard = spring({ frame, fps, config: { damping: 18, stiffness: 90 } });
+  const zoom = interpolate(frame, [0, durFrames], [1.02, 1.12], { extrapolateRight: 'clamp' });
+
+  return (
+    <AbsoluteFill style={{ opacity: op, justifyContent: 'center', alignItems: 'center', padding: '0 62px' }}>
+      <div
+        style={{
+          marginTop: 45,
+          width: '100%',
+          backgroundColor: '#F4EFE6',
+          border: '1px solid #B7A58C',
+          borderRadius: 6,
+          padding: 24,
+          boxShadow: '0 32px 68px rgba(0,0,0,0.75)',
+          transform: `perspective(1350px) rotateX(2deg) scale(${0.94 + 0.06 * sCard})`,
+          position: 'relative',
+        }}
+      >
+        <div
+          style={{
+            width: '100%',
+            height: 820,
+            overflow: 'hidden',
+            backgroundColor: '#191310',
+            border: '1px solid #8C7369',
+          }}
+        >
+          {videoSrc ? (
+            <OffthreadVideo
+              src={staticFile(videoSrc)}
+              muted
+              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+            />
+          ) : (
+            <Img
+              src={staticFile(imgSrc)}
+              style={{ width: '100%', height: '100%', objectFit: 'cover', transform: `scale(${zoom})` }}
+            />
+          )}
+        </div>
+        <div style={{ marginTop: 18, borderTop: '1px solid #B8A78F', paddingTop: 12 }}>
+          <div style={{ fontFamily: 'Georgia, serif', fontSize: 15, letterSpacing: 1.8, color: '#6A1B1A', fontWeight: 700 }}>
+            FOTOGRAFÍA DE HEMEROTECA RESTAURADA • {periodico.toUpperCase()} {fechaDoc ? `(${fechaDoc})` : ''}
+          </div>
+          <div style={{ fontFamily: 'Georgia, serif', fontSize: 28, fontWeight: 700, color: '#241B17', marginTop: 4, lineHeight: 1.22 }}>
+            {titular}
+          </div>
+        </div>
         <TexturaPapelArchivo />
       </div>
     </AbsoluteFill>
@@ -271,12 +325,7 @@ const EscenaFotografiaArchivo: React.FC<{
         >
           <Img
             src={staticFile(escena.imgSrc)}
-            style={{
-              width: '100%',
-              height: '100%',
-              objectFit: 'contain',
-              transform: `scale(${zoomImg})`,
-            }}
+            style={{ width: '100%', height: '100%', objectFit: 'contain', transform: `scale(${zoomImg})` }}
           />
         </div>
 
@@ -288,7 +337,7 @@ const EscenaFotografiaArchivo: React.FC<{
             {escena.titulo}
           </div>
           {escena.cita ? (
-            <div style={{ fontFamily: 'Georgia, serif', fontSize: 22, fontStyle: 'italic', color: '#4A3D37', marginTop: 8, lineHeight: 1.32 }}>
+            <div style={{ fontFamily: 'Georgia, serif', fontSize: 21, fontStyle: 'italic', color: '#4A3D37', marginTop: 8, lineHeight: 1.32 }}>
               {escena.cita}
             </div>
           ) : null}
@@ -304,11 +353,16 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
   const { fps, durationInFrames } = useVideoConfig();
   const tSec = frame / fps;
 
+  const tieneFotoPeriodico = Boolean(props.fotoRestauradaImgSrc);
   const tieneEscenas = Boolean(props.escenas && props.escenas.length > 0);
-  const prensaFrames = tieneEscenas
-    ? Math.max(150, Math.floor(durationInFrames * 0.44))
+
+  const prensaFrames = (tieneFotoPeriodico || tieneEscenas)
+    ? Math.max(140, Math.floor(durationInFrames * 0.36))
     : durationInFrames;
-  const restoFrames = Math.max(0, durationInFrames - prensaFrames);
+  const fotoFrames = tieneFotoPeriodico
+    ? Math.min(195, Math.max(120, Math.floor(durationInFrames * 0.28)))
+    : 0;
+  const restoFrames = Math.max(0, durationInFrames - prensaFrames - fotoFrames);
   const nEsc = tieneEscenas ? props.escenas.length : 0;
   const framesPorEsc = nEsc > 0 ? Math.floor(restoFrames / nEsc) : 0;
 
@@ -317,11 +371,8 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
 
   return (
     <AbsoluteFill
-      style={{
-        background: 'radial-gradient(circle at 50% 35%, #2D201A 0%, #19120E 65%, #110B09 100%)',
-      }}
+      style={{ background: 'radial-gradient(circle at 50% 35%, #2D201A 0%, #19120E 65%, #110B09 100%)' }}
     >
-      {/* Escena 1: Prensa histórica 3D con rack-focus + subrayado Rough.js sobre OCR real */}
       <Sequence from={0} durationInFrames={prensaFrames}>
         <EscenaPrensa3D
           origSrc={props.origSrc || (props.escenas[0]?.imgSrc ?? '')}
@@ -333,10 +384,22 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
         />
       </Sequence>
 
-      {/* Escenas 2..N: Láminas o fotografías históricas en montaje museográfico */}
+      {tieneFotoPeriodico && fotoFrames >= 60 ? (
+        <Sequence from={prensaFrames} durationInFrames={fotoFrames}>
+          <EscenaFotoPeriodicoRestaurada
+            imgSrc={props.fotoRestauradaImgSrc || ''}
+            videoSrc={props.fotoRestauradaVideoSrc}
+            durFrames={fotoFrames}
+            periodico={props.periodico}
+            fechaDoc={props.fechaDoc}
+            titular={props.titular}
+          />
+        </Sequence>
+      ) : null}
+
       {tieneEscenas && restoFrames >= 60
         ? props.escenas.map((esc, idx) => {
-            const startF = prensaFrames + idx * framesPorEsc;
+            const startF = prensaFrames + fotoFrames + idx * framesPorEsc;
             const dF = idx === nEsc - 1 ? restoFrames - idx * framesPorEsc : framesPorEsc;
             return (
               <Sequence key={idx} from={startF} durationInFrames={Math.max(30, dF)}>
@@ -352,7 +415,6 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
           })
         : null}
 
-      {/* Degradados suaves superior/inferior para legibilidad editorial sin plásticos */}
       <div
         style={{
           position: 'absolute',
@@ -376,29 +438,11 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
         }}
       />
 
-      {/* Cabecera editorial sobria */}
       <div style={{ position: 'absolute', top: 48, left: 54, right: 175, pointerEvents: 'none' }}>
-        <div
-          style={{
-            fontFamily: 'Georgia, "Times New Roman", serif',
-            fontSize: 15,
-            letterSpacing: 2.8,
-            color: '#D4AF37',
-            fontWeight: 700,
-          }}
-        >
+        <div style={{ fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 15, letterSpacing: 2.8, color: '#D4AF37', fontWeight: 700 }}>
           LAS CORRELATIVAS MURCIANAS • {props.periodico.toUpperCase()} {props.fechaDoc ? `(${props.fechaDoc})` : ''}
         </div>
-        <div
-          style={{
-            fontFamily: 'Georgia, "Times New Roman", serif',
-            fontSize: 28,
-            fontWeight: 700,
-            color: '#F5F0E6',
-            marginTop: 5,
-            lineHeight: 1.18,
-          }}
-        >
+        <div style={{ fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 28, fontWeight: 700, color: '#F5F0E6', marginTop: 5, lineHeight: 1.18 }}>
           {props.cofradia}
         </div>
       </div>
@@ -445,18 +489,8 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
         </div>
       ) : null}
 
-      {/* Subtítulos editoriales limpios */}
       {subActual ? (
-        <div
-          style={{
-            position: 'absolute',
-            left: 78,
-            right: 78,
-            bottom: 185,
-            display: 'flex',
-            justifyContent: 'center',
-          }}
-        >
+        <div style={{ position: 'absolute', left: 78, right: 78, bottom: 185, display: 'flex', justifyContent: 'center' }}>
           <div
             style={{
               backgroundColor: 'rgba(20, 14, 11, 0.88)',
@@ -494,23 +528,8 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
         </div>
       ) : null}
 
-      <div
-        style={{
-          position: 'absolute',
-          left: 146,
-          right: 52,
-          bottom: 40,
-          height: 3,
-          backgroundColor: 'rgba(244,239,230,0.22)',
-        }}
-      >
-        <div
-          style={{
-            width: `${Math.min(100, (frame / Math.max(1, durationInFrames - 1)) * 100)}%`,
-            height: '100%',
-            backgroundColor: '#D4AF37',
-          }}
-        />
+      <div style={{ position: 'absolute', left: 146, right: 52, bottom: 40, height: 3, backgroundColor: 'rgba(244,239,230,0.22)' }}>
+        <div style={{ width: `${Math.min(100, (frame / Math.max(1, durationInFrames - 1)) * 100)}%`, height: '100%', backgroundColor: '#D4AF37' }} />
       </div>
     </AbsoluteFill>
   );
