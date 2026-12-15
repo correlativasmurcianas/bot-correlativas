@@ -419,7 +419,6 @@ def renderizar_clip_foto_25d(foto_pil: Image.Image, out_mp4: str, dur_seg: float
     fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
     fg_alpha = (cv2.GaussianBlur(fg_bin.astype(np.float32) / 255.0, (25, 25), 0))[:, :, None]
 
-    # Rellenar el borde del primer plano en el fondo para evitar halos dobles al mover los planos
     inpaint_mask = cv2.dilate((fg_bin > 128).astype(np.uint8), np.ones((23, 23), np.uint8), iterations=1)
     bg_clean = cv2.inpaint(crop_arr, inpaint_mask, 7, cv2.INPAINT_TELEA)
     bg_bokeh = cv2.GaussianBlur(bg_clean, (5, 5), 0)
@@ -480,32 +479,20 @@ def leer_bloques_srt(path_srt: str) -> list[dict]:
 
 
 def generar_sfx_cinematograficos_wav(path_wav: str, dur_total: float, marcas_whoosh: list[float] | None = None, golpe_inicio: bool = True):
-    sr = 44100
+    """Genera un pulso grave limpio y sutil (sin ruido blanco estático)."""
+    sr = 48000
     n_samples = max(sr, int(round(dur_total * sr)))
     buf = np.zeros(n_samples, dtype=np.float32)
-    rng = np.random.default_rng(1946)
 
     if golpe_inicio:
         dur_b = int(0.45 * sr)
         ts = np.arange(min(n_samples, dur_b), dtype=np.float32) / sr
-        freq = 92.0 * np.exp(-ts * 4.5) + 36.0
-        boom = np.sin(2.0 * math.pi * np.cumsum(freq) / sr) * np.exp(-ts * 6.5) * 0.55
-        buf[:len(boom)] += boom
-
-    for t_w in (marcas_whoosh or []):
-        i0 = int(max(0.0, float(t_w) - 0.15) * sr)
-        dur_w = int(0.36 * sr)
-        i1 = min(n_samples, i0 + dur_w)
-        if i1 > i0 + 100:
-            L = i1 - i0
-            env = np.sin(np.linspace(0.0, math.pi, L, dtype=np.float32)) ** 2
-            noise = rng.normal(0.0, 1.0, L).astype(np.float32)
-            suave = np.convolve(noise, np.ones(18, dtype=np.float32) / 18.0, mode="same")
-            buf[i0:i1] += suave * env * 0.28
+        freq = 78.0 * np.exp(-ts * 5.0) + 42.0
+        env = np.sin(np.linspace(0.0, math.pi, len(ts), dtype=np.float32)) * np.exp(-ts * 5.5)
+        buf[:len(ts)] += np.sin(2.0 * math.pi * np.cumsum(freq) / sr) * env * 0.28
 
     os.makedirs(os.path.dirname(path_wav) or ".", exist_ok=True)
-    peak = float(np.max(np.abs(buf))) or 1.0
-    pcm = np.clip((buf / max(1.0, peak)) * 24000.0, -32767, 32767).astype(np.int16)
+    pcm = np.clip(buf * 20000.0, -32767, 32767).astype(np.int16)
     with wave.open(path_wav, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
@@ -514,9 +501,10 @@ def generar_sfx_cinematograficos_wav(path_wav: str, dur_total: float, marcas_who
 
 
 def construir_filtro_audio_sidechain_broadcast(idx_voz: int, idx_marcha: int | None, idx_sfx: int | None, dur_total: float) -> str:
+    """Mezcla limpia sin loudnorm de 1 pasada ni clipping (idéntica al motor estable de reels_maker.py)."""
     cadenas = [
         f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-        f"adelay=200|200,apad,atrim=0:{dur_total:.2f},volume=1.35,asplit=2[voz_mix][voz_sc]"
+        f"adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=1.12,asplit=2[voz_mix][voz_sc]"
     ]
     entradas = ["[voz_mix]"]
 
@@ -524,23 +512,27 @@ def construir_filtro_audio_sidechain_broadcast(idx_voz: int, idx_marcha: int | N
         fade_out = max(0.5, dur_total - 1.8)
         cadenas.append(
             f"[{idx_marcha}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            f"atrim=0:{dur_total:.2f},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.2f}:d=1.8,volume=0.30[mar_raw];"
-            f"[mar_raw][voz_sc]sidechaincompress=threshold=0.03:ratio=4:attack=25:release=350[mar_duck]"
+            f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,"
+            f"afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out:.2f}:d=1.8,volume=0.22[mar_raw];"
+            f"[mar_raw][voz_sc]sidechaincompress=threshold=0.04:ratio=3:attack=30:release=400[mar_duck]"
         )
         entradas.append("[mar_duck]")
 
     if idx_sfx is not None:
         cadenas.append(
             f"[{idx_sfx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            f"apad,atrim=0:{dur_total:.2f},volume=0.20[sfx]"
+            f"apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.12[sfx]"
         )
         entradas.append("[sfx]")
 
     mix_in = "".join(entradas)
     if len(entradas) == 1:
-        cadenas.append(f"{mix_in}loudnorm=I=-14:TP=-1.5:LRA=9[aout]")
+        cadenas.append(f"{mix_in}alimiter=limit=0.95[aout]")
     else:
-        cadenas.append(f"{mix_in}amix=inputs={len(entradas)}:duration=longest:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=9[aout]")
+        cadenas.append(
+            f"{mix_in}amix=inputs={len(entradas)}:duration=longest:dropout_transition=0:normalize=0,"
+            f"alimiter=limit=0.95[aout]"
+        )
     return ";".join(cadenas)
 
 
@@ -564,7 +556,7 @@ def renderizar_con_remotion_lab(
     citas_resaltar: list[str] | None = None,
     extraer_foto_periodico: bool = True,
 ):
-    """Pipeline completo: OCR palabras + extracción/restauración FFT+ESRGAN + 2.5D multicapa estilo Profeta + Remotion + Sidechain."""
+    """Pipeline completo: OCR palabras + extracción/restauración FFT+ESRGAN + 2.5D multicapa + Remotion + mezcla limpia."""
     remotion_dir = os.path.abspath("remotion_tv")
     if not os.path.isfile(os.path.join(remotion_dir, "package.json")):
         raise RuntimeError("Falta remotion_tv/package.json en el repositorio.")
@@ -669,26 +661,20 @@ def renderizar_con_remotion_lab(
             check=True,
         )
 
-        path_sfx = os.path.join(tmp_dir, "sfx_lab.wav")
-        marcas_w = [round(dur_total * 0.40, 2)] if (escenas or foto_rest_img_src) else []
-        generar_sfx_cinematograficos_wav(path_sfx, dur_total, marcas_whoosh=marcas_w, golpe_inicio=True)
-
         inputs = ["-i", raw_mp4, "-i", path_mp3]
         idx_m = None
         if audio_marcha:
-            idx_m = 2
+            idx_m = inputs.count("-i")
             inputs.extend(["-ss", str(marcha_start), "-i", audio_marcha])
-        idx_s = inputs.count("-i")
-        inputs.extend(["-i", path_sfx])
 
-        af = construir_filtro_audio_sidechain_broadcast(1, idx_m, idx_s, dur_total)
+        af = construir_filtro_audio_sidechain_broadcast(1, idx_m, None, dur_total)
         subprocess.run(
             [
                 "ffmpeg", "-y", *inputs,
                 "-filter_complex", af,
                 "-map", "0:v", "-map", "[aout]",
                 "-t", f"{dur_total:.2f}", "-r", "30",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "96k",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
                 "-movflags", "+faststart", out_mp4,
             ],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
