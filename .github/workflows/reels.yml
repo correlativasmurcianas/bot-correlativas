@@ -36,6 +36,7 @@ jobs:
       - name: Instalar dependencias del sistema (MediaPipe EGL, FFmpeg, OCR y fuentes)
         run: |
           grep -rl "azure.archive.ubuntu.com" /etc/apt | xargs -r sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g'
+          grep -rl "packages.microsoft.com" /etc/apt/sources.list.d | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg libegl1 libgles2 libgl1 libglib2.0-0 fonts-liberation fonts-dejavu-core tesseract-ocr tesseract-ocr-spa
 
