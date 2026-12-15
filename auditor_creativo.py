@@ -268,6 +268,7 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
             hook_delta = round(float(np.mean(np.abs(g1.astype(np.float32) - g0.astype(np.float32)))), 2)
         cap.release()
 
+        # Tira de 4 fotos guardada EXCLUSIVAMENTE para que el editor humano la vea en la hoja de Sheets
         tira = Image.new("RGB", (720, 1280), (20, 20, 20))
         draw = ImageDraw.Draw(tira)
         pos = [(0, 0), (360, 0), (0, 640), (360, 640)]
@@ -681,6 +682,48 @@ def buscar_y_ver_tendencias_reels_reales() -> dict:
         "ig_metricas_reales": ig_datos,
         "web_items": web_items,
     }
+
+
+def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> dict | None:
+    """Audita el vídeo local completo mediante File API oficial de Gemini (sin recortes)."""
+    mp4_bytes = it.get("mp4_bytes") or b""
+    met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
+    prompt = f"""Eres el Comité Mundial de Montaje Cinematográfico, Retención 3s y Audio de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).
+MIRA Y ESCUCHA ESTE VÍDEO MP4 COMPLETO DEL MODO [{it['modo']}] ({it['cofradia']}).
+Telemetría medida: dur={it['duracion_s']}s | res={it['resolucion']} | mov_global={it['mov_global']} | mov_manos={it['mov_manos']} | manos_mediapipe={it['manos_detectadas_frames']} | hook_3s={it['hook_3s_delta']} | vol_medio={it.get('vol_medio_db')}dB | vol_max={it.get('vol_max_db')}dB.
+Métricas IG reales de este modo: {json.dumps(met_modo, ensure_ascii=False)}
+Audiencia IG: {aud_txt[:700]}
+
+SÉ BRUTALMENTE HONESTO (cero peloteo). Señala cada fallo visual o de audio (saturación, estática, bombeo, música que tapa la voz) con MINUTO:SEGUNDO exacto.
+DEVUELVE SOLO JSON:
+{{
+  "modo": "{it['modo']}",
+  "nota_1_10": 6,
+  "redundante_con": "ninguno | OTRO_MODO",
+  "diagnostico_duro": "Crítica directa con minutos:segundos exactos tras ver y oír el vídeo..."
+}}"""
+
+    d = _analizar_video_integro_gemini(prompt, mp4_bytes=mp4_bytes)
+    if d and "nota_1_10" in d:
+        return d
+
+    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
+    if groq_k:
+        try:
+            r = cffi_requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
+                json={"model": "openai/gpt-oss-120b", "temperature": 0.1, "max_tokens": 1200, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
+                timeout=20,
+            )
+            if r.status_code == 200:
+                d3 = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
+                if d3 and "nota_1_10" in d3:
+                    return d3
+        except Exception:
+            pass
+
+    return None
 
 
 def reauditar_video_demo_lab(mp4_bytes: bytes, modo: str, cofradia: str, titulo_propuesta: str, que_hara: str) -> dict:
