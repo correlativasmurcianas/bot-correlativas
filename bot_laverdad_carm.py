@@ -524,7 +524,6 @@ def calcular_nombre(fecha_str, ext, existentes, bases_existentes, pista="", pag=
     if base not in existentes:
         return base
 
-    # Si ya existe con esa página exacta, añadimos sufijo hash en vez de prefijo incremental 7-, 9-
     orden = 1
     while f"{orden}-{base}" in existentes:
         orden += 1
@@ -778,6 +777,7 @@ def _es_relevante(datos_ia: dict) -> bool:
 def main():
     inicio = time.time()
     existentes, bases_existentes, fechas_cofradia, fechas_fuente, utilizados, registrados = leer_estado_hemeroteca()
+    utilizados_ejemplares = {(u[0], u[1]) for u in utilizados if isinstance(u, tuple) and len(u) == 3}
     memoria_vistos = leer_memoria_bots()
     cola = leer_cola_carrusel()
 
@@ -830,9 +830,10 @@ def main():
             # ESCUDO 1 PREVIO A DESCARGA: Si ya vimos la clave o ya se utilizó este periódico en esa fecha exacta
             if clave_doc and clave_doc in memoria_vistos:
                 continue
-            if fecha_pista and (fecha_pista, fuente_doc_limpia) in [(f, p) for f, p, _ in utilizados]:
+            if fecha_pista and (fecha_pista, fuente_doc_limpia) in utilizados_ejemplares:
                 print(f"   🛑 OMITIDO: El ejemplar de {doc['fuente']} del {fecha_pista} ya fue UTILIZADO en Hemeroteca.")
-                if clave_doc: memoria_vistos.add(clave_doc)
+                if clave_doc:
+                    memoria_vistos.add(clave_doc)
                 continue
 
             pista = doc.get("pista", "")
@@ -870,7 +871,7 @@ def main():
                 cof_it = it.get("cofradia", "General")
                 cof_k = _clave_cofradia(cof_it)
                 # Si esta cofradía para esa fecha y periódico ya está en Hemeroteca o ya fue UTILIZADA, no la duplicamos
-                if (fecha_norm, per_limpio, cof_k) in utilizados or (fecha_norm, cof_k) in [c for _, c in utilizados if isinstance(c, tuple)]:
+                if (fecha_norm, per_limpio, cof_k) in utilizados or (fecha_norm, cof_k) in utilizados:
                     print(f"   🛑 OMITIDO: {periodico} ({fecha_doc}) para {cof_it} ya fue UTILIZADO previamente.")
                     continue
                 if (fecha_norm, per_limpio, cof_k) in registrados:
