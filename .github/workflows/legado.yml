@@ -13,6 +13,7 @@ on:
 permissions:
   contents: read
   issues: write
+  packages: read
 
 concurrency:
   group: legado-correlativas
@@ -20,35 +21,22 @@ concurrency:
 
 jobs:
   legado:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: Instalar dependencias sistema y Python
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core
-          pip install --upgrade pip
-          pip install pillow opencv-python-headless numpy requests curl_cffi google-genai google-api-python-client google-auth pymupdf pypdfium2 edge-tts onnxruntime mediapipe faster-whisper
-
-      - name: Instalar Remotion si existe
+      - name: Enlazar Remotion preinstalado
         if: hashFiles('remotion_tv/package.json') != ''
-        working-directory: remotion_tv
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+          ln -sfn /opt/remotion_tv/node_modules remotion_tv/node_modules
+          mkdir -p .git/info
+          grep -qxF 'remotion_tv/node_modules' .git/info/exclude || echo 'remotion_tv/node_modules' >> .git/info/exclude
 
       - name: Ejecutar Modo Legado
         env:
