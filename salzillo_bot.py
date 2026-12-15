@@ -86,12 +86,14 @@ ANIO_MAX_SALZILLO = 1835
 MAX_DOCS_TURNO = int(os.environ.get("MAX_DOCS_TURNO", "3") or 3)
 MAX_FOLIOS_PDF = int(os.environ.get("MAX_FOLIOS_PDF", "24") or 24)
 MAX_SEGUNDOS_TURNO = int(os.environ.get("MAX_SEGUNDOS_TURNO", "560") or 560)
+
+
 def _descubrir_modelos_gemini_gratis() -> list[str]:
     base = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
     if not GEMINI_KEYS:
         return base
     try:
-        r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEYS[0]}", timeout=6)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEYS[0]}", timeout=6)
         if r.status_code == 200:
             cands = []
             for m in r.json().get("models", []):
@@ -472,13 +474,20 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
         imgs_tmp = _renderizar_pdf_a_imagenes(contenido_bytes, max_pags=MAX_FOLIOS_PDF)
         if imgs_tmp:
             contenido_bytes = _unir_imagenes_a_pdf_sin_perdida(imgs_tmp, calidad_fallback=70)
-    payload = {"folderId": DRIVE_FOLDER_ID or "INVESTIGACION_SALZILLO", "fileName": nombre_archivo, "mimeType": mime_type, "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8")}
+    payload = {
+        "folderId": DRIVE_FOLDER_ID or "INVESTIGACION_SALZILLO",
+        "fileName": nombre_archivo,
+        "mimeType": mime_type,
+        "fileBase64": base64.b64encode(contenido_bytes).decode("utf-8"),
+    }
+    if WEBAPP_SECRET:
+        payload["secret"] = WEBAPP_SECRET
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 110))**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 110))
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
             for intento in range(3):
                 time.sleep(1.2 + intento)
-                recho = requests.get(r.headers["Location"], timeout=20)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+                recho = requests.get(r.headers["Location"], timeout=20)
                 url_ok = _parsear_respuesta_drive(recho)
                 if url_ok:
                     return url_ok
@@ -487,7 +496,10 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
             if url_ok:
                 return url_ok
         time.sleep(1.5)
-        rfind = requests.get(DRIVE_UPLOAD_URL, params={"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}, timeout=20)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        params_f = {"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}
+        if WEBAPP_SECRET:
+            params_f["secret"] = WEBAPP_SECRET
+        rfind = requests.get(DRIVE_UPLOAD_URL, params=params_f, timeout=20)
         return _parsear_respuesta_drive(rfind)
     except Exception as e:
         print(f"   ⚠️ Error subiendo a Drive ({nombre_archivo}): {e}")
@@ -502,7 +514,10 @@ def eliminar_archivo_drive(url_o_id: str) -> bool:
     if not fid:
         return False
     try:
-        r = requests.post(DRIVE_UPLOAD_URL, json={"accion": "eliminar_archivo", "fileId": fid}, allow_redirects=True, timeout=20)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        pay_del = {"accion": "eliminar_archivo", "fileId": fid}
+        if WEBAPP_SECRET:
+            pay_del["secret"] = WEBAPP_SECRET
+        r = requests.post(DRIVE_UPLOAD_URL, json=pay_del, allow_redirects=True, timeout=20)
         if r.status_code == 200 and r.text.strip().startswith("{"):
             return bool(r.json().get("ok"))
     except Exception:
@@ -547,7 +562,7 @@ def _geocodificar_cartociudad_ign(consulta: str) -> tuple[str, str]:
     if not c_clean or c_clean in ("murcia", "ciudad de murcia", "poblacion de esta ciudad de murcia"):
         return "", ""
     try:
-        r = requests.get("https://www.cartociudad.es/geocoder/api/geocoder/candidates", params={"q": f"{consulta}, Murcia", "poblacion_filter": "Murcia", "limit": 5}, timeout=10)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        r = requests.get("https://www.cartociudad.es/geocoder/api/geocoder/candidates", params={"q": f"{consulta}, Murcia", "poblacion_filter": "Murcia", "limit": 5}, timeout=10)
         if r.status_code == 200 and isinstance(r.json(), list):
             for c in r.json():
                 muni = _limpiar(c.get("muni") or c.get("municipality") or c.get("address") or "")
@@ -566,7 +581,7 @@ def _geocodificar_osm(consulta: str) -> tuple[str, str]:
     if not c_clean or c_clean in ("murcia", "ciudad de murcia", "poblacion de esta ciudad de murcia"):
         return "", ""
     try:
-        r = requests.get("https://nominatim.openstreetmap.org/search", params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1}, headers={"User-Agent": "CorrelativasSalzilloBot/2.8"}, timeout=10)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        r = requests.get("https://nominatim.openstreetmap.org/search", params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1}, headers={"User-Agent": "CorrelativasSalzilloBot/2.8"}, timeout=10)
         if r.status_code == 200 and r.json():
             lat, lon = str(r.json()[0].get("lat", "")), str(r.json()[0].get("lon", ""))
             if _coord_valida_murcia(lat, lon):
@@ -594,7 +609,7 @@ def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
         return ""
     try:
         lat, lon, d = salzillo_agentes.parse_coord(lat_s), salzillo_agentes.parse_coord(lon_s), 0.00018
-        r = requests.get("https://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx", params={"service": "WFS", "version": "2.0.0", "request": "GetFeature", "TYPENAMES": "CP.CadastralParcel", "SRSNAME": "EPSG:4326", "BBOX": f"{lat - d},{lon - d},{lat + d},{lon + d},EPSG:4326", "COUNT": "1"}, timeout=10)**({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})
+        r = requests.get("https://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx", params={"service": "WFS", "version": "2.0.0", "request": "GetFeature", "TYPENAMES": "CP.CadastralParcel", "SRSNAME": "EPSG:4326", "BBOX": f"{lat - d},{lon - d},{lat + d},{lon + d},EPSG:4326", "COUNT": "1"}, timeout=10)
         if r.status_code != 200 or "<" not in r.text:
             return ""
         for elem in ET.fromstring(r.text).iter():
@@ -639,7 +654,9 @@ def emparejar_con_callejero(ubicacion_txt: str, parroquia_txt: str, callejero: l
                 return ubicacion_txt[:90], lat_g, lon_g, ("EXACTA" if m_portal else "CALLEJERO_VERIFICADO"), (obtener_parcela_catastro_wfs(lat_g, lon_g) if m_portal else "")
 
     return "", "", "", "SIN_UBICAR", ""
-    # --- DESCARGA CARM + DIGITUM UM ---
+
+
+# --- DESCARGA CARM + DIGITUM UM ---
 def descubrir_buscador_carm(s) -> dict:
     info = {"url": "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo", "desde_key": "", "hasta_key": "", "docs_key": "num_docs_pagina", "radio_key": "filtro_radio", "radio_img_val": "con_imagenes"}
     try:
