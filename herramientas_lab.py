@@ -678,7 +678,7 @@ def renderizar_con_remotion_lab(
         if audio_marcha:
             idx_m = 2
             inputs.extend(["-ss", str(marcha_start), "-i", audio_marcha])
-        idx_s = len(inputs) // 2
+        idx_s = inputs.count("-i")
         inputs.extend(["-i", path_sfx])
 
         af = construir_filtro_audio_sidechain_broadcast(1, idx_m, idx_s, dur_total)
