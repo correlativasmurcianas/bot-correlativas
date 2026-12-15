@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -25,6 +26,7 @@ from google.genai import types
 
 import estudio_vivo as ev
 import ia_comite
+import meta_api
 
 try:
     from ddgs import DDGS
@@ -40,6 +42,8 @@ SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 ID_REEL_OBJETIVO = os.environ.get("ID_REEL_OBJETIVO", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
+META_IG_ID = os.environ.get("META_IG_ID", "").strip()
+META_ACCESS_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
 
 TAB_CREATIVO = "Auditoria_Creativa_Reels"
 TAB_PROPUESTAS = "Propuestas_Mejora"
@@ -133,6 +137,13 @@ def _leer_rango(rango: str) -> list[list]:
         return []
 
 
+def _leer_config_sistema(clave: str) -> str:
+    for r in _leer_rango("'Config_Sistema'!A2:B50"):
+        if len(r) >= 2 and str(r[0]).strip() == clave:
+            return str(r[1]).strip()
+    return ""
+
+
 def _descargar_drive(file_id: str) -> bytes:
     fid = (file_id or "").strip()
     if not fid:
@@ -177,12 +188,7 @@ def _subir_tira_drive(jpg_bytes: bytes, nombre: str) -> str:
         }
         if WEBAPP_SECRET:
             payload["secret"] = WEBAPP_SECRET
-        r = requests.post(
-            DRIVE_UPLOAD_URL,
-            json=payload,
-            allow_redirects=True,
-            timeout=35,
-        )
+        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=True, timeout=35)
         if r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
             return str(d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else ""))
@@ -353,9 +359,11 @@ def construir_inventario_herramientas_reales() -> str:
     inv["remotion_tv"] = rem_info
 
     bins = {
-        "ffmpeg_sidechain_loudnorm": bool(shutil.which("ffmpeg")),
+        "ffmpeg_sidechain": bool(shutil.which("ffmpeg")),
         "tesseract_ocr": bool(shutil.which("tesseract")),
         "yt_dlp": bool(shutil.which("yt-dlp")),
+        "gemini_youtube_nativo": True,
+        "meta_business_discovery": bool(META_IG_ID and META_ACCESS_TOKEN),
         "cv2": True,
         "PIL": True,
         "mediapipe": False,
@@ -457,9 +465,10 @@ def _extraer_json_txt(txt: str) -> dict | None:
     return d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
 
 
-def _analizar_mp4_gemini(mp4_bytes: bytes, prompt: str) -> dict | None:
+def _analizar_video_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_url: str = "") -> dict | None:
+    """Analiza con Gemini un MP4 binario o directamente una URL pública de YouTube sin descargarlo."""
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-    if not gem_keys or not mp4_bytes:
+    if not gem_keys or (not mp4_bytes and not youtube_url):
         return None
     ahora = time.time()
     for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:2]:
@@ -469,8 +478,10 @@ def _analizar_mp4_gemini(mp4_bytes: bytes, prompt: str) -> dict | None:
             if (k, mod) in _GEMINI_VID_AGOTADOS:
                 continue
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=50_000))
-                if len(mp4_bytes) < 18_000_000:
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=55_000))
+                if youtube_url:
+                    part_v = types.Part.from_uri(file_uri=youtube_url, mime_type="video/mp4")
+                elif len(mp4_bytes) < 18_000_000:
                     part_v = types.Part.from_bytes(data=mp4_bytes, mime_type="video/mp4")
                 else:
                     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
@@ -496,7 +507,7 @@ def _analizar_mp4_gemini(mp4_bytes: bytes, prompt: str) -> dict | None:
                     return d
             except Exception as e:
                 err = str(e)
-                print(f"   [Gemini Video {mod}] {err[:110]}")
+                print(f"   [Gemini Video {mod}] {err[:120]}")
                 if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "API_KEY_INVALID")):
                     _GEMINI_VID_AGOTADOS.add((k, mod))
                 elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out")):
@@ -505,64 +516,204 @@ def _analizar_mp4_gemini(mp4_bytes: bytes, prompt: str) -> dict | None:
     return None
 
 
-def buscar_y_ver_tendencias_reels_reales() -> tuple[str, list[str]]:
+def _normalizar_youtube_url(url: str) -> str:
+    m_sh = re.search(r"youtube\.com/shorts/([A-Za-z0-9_-]{8,15})", url)
+    if m_sh:
+        return f"https://www.youtube.com/watch?v={m_sh.group(1)}"
+    m_be = re.search(r"youtu\.be/([A-Za-z0-9_-]{8,15})", url)
+    if m_be:
+        return f"https://www.youtube.com/watch?v={m_be.group(1)}"
+    m_w = re.search(r"youtube\.com/watch\?v=([A-Za-z0-9_-]{8,15})", url)
+    return f"https://www.youtube.com/watch?v={m_w.group(1)}" if m_w else ""
+
+
+def _descubrir_reels_ig_oficiales() -> tuple[list[dict], list[str]]:
     """
-    Busca ejemplos reales de Reels/Shorts documentales en tendencia, intenta descargar
-    hasta 2 muestras cortas con yt-dlp para que Gemini Video las VEA y extraiga técnicas,
-    y combina con análisis web (GoogleSearch + DuckDuckGo) sin fallar si cloud IP bloquea descarga.
+    Usa Meta Graph API oficial (business_discovery) para leer Reels reales de cuentas públicas de referencia.
+    Si Meta devuelve media_url (audio original + descargas permitidas), descarga el MP4 para que Gemini lo vea.
     """
-    snippets = []
-    video_urls = []
+    if not META_IG_ID or not META_ACCESS_TOKEN:
+        return [], []
+    cuentas_cfg = _leer_config_sistema("CUENTAS_REFERENCIA_IG")
+    handles = [c.strip().lstrip("@") for c in cuentas_cfg.split(",") if c.strip()]
+    if not handles:
+        return [], []
+
+    ver = meta_api.resolver_version_meta(sheets_svc=sheets_svc, sheet_id=SHEET_ID)
+    ig_datos, obs_ig = [], []
+    for h_user in handles[:4]:
+        try:
+            fields = f"business_discovery.username({h_user}){{username,followers_count,media.limit(6){{id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,like_count,comments_count,view_count,timestamp}}}}"
+            r = requests.get(
+                f"https://graph.facebook.com/{ver}/{META_IG_ID}",
+                params={"fields": fields, "access_token": META_ACCESS_TOKEN},
+                timeout=18,
+            )
+            if r.status_code != 200:
+                print(f"   [IG business_discovery @{h_user}] HTTP {r.status_code}")
+                continue
+            bd = (r.json().get("business_discovery") or {})
+            medias = (bd.get("media") or {}).get("data") or []
+            reels = [m for m in medias if m.get("media_product_type") == "REELS" or m.get("media_type") == "VIDEO"]
+            reels.sort(key=lambda x: int(x.get("view_count") or x.get("like_count") or 0), reverse=True)
+            for m in reels[:2]:
+                perm = str(m.get("permalink") or "")
+                m_url = str(m.get("media_url") or "")
+                info_m = {
+                    "cuenta": f"@{h_user}",
+                    "permalink": perm,
+                    "views": m.get("view_count"),
+                    "likes": m.get("like_count"),
+                    "comments": m.get("comments_count"),
+                    "caption": str(m.get("caption") or "")[:160],
+                }
+                ig_datos.append(info_m)
+                if m_url and len(obs_ig) < 2:
+                    try:
+                        rmp = requests.get(m_url, timeout=30)
+                        if rmp.status_code == 200 and len(rmp.content) > 30_000:
+                            p_ig = (
+                                "Analiza este Instagram Reel REAL descargado vía Meta API oficial. "
+                                "Devuelve SOLO JSON: {\"fuente\": \"IG_REEL_MP4\", \"hook_0_3s\": \"...\", "
+                                "\"animacion_texto_papel\": \"...\", \"ritmo_y_transiciones\": \"...\", "
+                                "\"audio_y_sfx\": \"...\", \"que_aprovechar_para_semana_santa_murcia\": \"...\"}"
+                            )
+                            dg = _analizar_video_gemini(p_ig, mp4_bytes=rmp.content)
+                            if dg:
+                                dg["url_real"] = perm
+                                dg["verificado"] = "MP4_IG_VISTO"
+                                obs_ig.append(dg)
+                                print(f"   ✓ Gemini vio Instagram Reel MP4 real: {perm}")
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    return ig_datos, obs_ig
+
+
+def _descubrir_youtube_rss_y_busqueda() -> tuple[list[str], list[dict]]:
+    """Descubre URLs reales de YouTube Shorts/documentales vía RSS oficial (si configurado) + Gemini GoogleSearch + DuckDuckGo."""
+    yt_urls, web_items = [], []
+    vistos = set()
+
+    # 1) Canales YouTube opcionales configurados en Config_Sistema (CANALES_REFERENCIA_YT = UC...,UC...)
+    canales_cfg = _leer_config_sistema("CANALES_REFERENCIA_YT")
+    for ch_id in [c.strip() for c in canales_cfg.split(",") if c.strip().startswith("UC")][:4]:
+        try:
+            rf = requests.get(f"https://www.youtube.com/feeds/videos.xml?channel_id={ch_id}", timeout=12)
+            if rf.status_code == 200:
+                root = ET.fromstring(rf.text)
+                ns = {"atom": "http://www.w3.org/2005/Atom", "media": "http://search.yahoo.com/mrss/"}
+                entradas = []
+                for ent in root.findall("atom:entry", ns):
+                    lk = ent.find("atom:link", ns)
+                    tit = ent.findtext("atom:title", default="", namespaces=ns)
+                    st = ent.find(".//media:statistics", ns)
+                    views = int(st.attrib.get("views", "0")) if st is not None else 0
+                    u = _normalizar_youtube_url(lk.attrib.get("href", "") if lk is not None else "")
+                    if u:
+                        entradas.append((views, u, tit))
+                entradas.sort(reverse=True)
+                for _, u, tit in entradas[:2]:
+                    if u not in vistos:
+                        vistos.add(u)
+                        yt_urls.append(u)
+                        web_items.append({"url": u, "titulo": tit, "fuente": "YouTube_RSS"})
+        except Exception:
+            pass
+
+    # 2) Gemini con GoogleSearch real para encontrar YouTube Shorts / vídeos documentales recientes
+    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
+    if gem_keys:
+        q_gs = (
+            "Busca 4 vídeos reales en YouTube (youtube.com/shorts o youtube.com/watch) de historia documental "
+            "con edición moderna de periódicos antiguos, mapas o archivos históricos (estilo Johnny Harris, Vox o El Profeta). "
+            "Lista sus títulos y URLs exactas."
+        )
+        for mod in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"):
+            try:
+                client = genai.Client(api_key=gem_keys[0], http_options=types.HttpOptions(timeout=20_000))
+                resp = client.models.generate_content(
+                    model=mod, contents=q_gs,
+                    config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0),
+                )
+                for cw in (getattr(getattr((getattr(resp, "candidates", None) or [None])[0], "grounding_metadata", None), "grounding_chunks", None) or []):
+                    wo = getattr(cw, "web", None)
+                    u_raw = getattr(wo, "uri", "") if wo else ""
+                    tit = getattr(wo, "title", "") if wo else ""
+                    u_yt = _normalizar_youtube_url(u_raw)
+                    if u_yt and u_yt not in vistos:
+                        vistos.add(u_yt)
+                        yt_urls.append(u_yt)
+                        web_items.append({"url": u_yt, "titulo": tit, "fuente": "GoogleSearch"})
+                    elif u_raw.startswith("http") and tit:
+                        web_items.append({"url": u_raw, "titulo": tit, "fuente": "GoogleSearch"})
+                for m_u in re.findall(r"https?://(?:www\.)?(?:youtube\.com/(?:shorts|watch\?v=)|youtu\.be/)[A-Za-z0-9_?=&-]+", resp.text or ""):
+                    u_yt = _normalizar_youtube_url(m_u)
+                    if u_yt and u_yt not in vistos:
+                        vistos.add(u_yt)
+                        yt_urls.append(u_yt)
+                if yt_urls:
+                    break
+            except Exception:
+                pass
+
+    # 3) DuckDuckGo respaldo
     if DDGS is not None:
         queries = (
-            "instagram reels history documentary editing style retention hook 3 seconds 2026",
-            "johnny harris vox style newspaper article highlight pop out animation",
-            "site:youtube.com/shorts historia documental periodico antiguo",
-            "site:tiktok.com/@ history newspaper documentary editing",
+            "site:youtube.com/shorts historia documental periodico antiguo edicion",
+            "site:youtube.com/shorts johnny harris vox newspaper editing",
+            "instagram reels history documentary editing retention hook 3 seconds 2026",
         )
         for q in queries:
             try:
                 for it in list(DDGS().text(q, max_results=3)):
                     u = str(it.get("href") or it.get("url") or "").strip()
-                    snippets.append(f"- {it.get('title','')}: {it.get('body','')[:190]}")
-                    if any(dom in u for dom in ("youtube.com/shorts/", "youtu.be/", "tiktok.com/", "instagram.com/reel/")):
-                        if u not in video_urls:
-                            video_urls.append(u)
+                    u_yt = _normalizar_youtube_url(u)
+                    if u_yt and u_yt not in vistos:
+                        vistos.add(u_yt)
+                        yt_urls.append(u_yt)
+                    if u.startswith("http"):
+                        web_items.append({"url": u, "titulo": it.get("title", ""), "resumen": it.get("body", "")[:180], "fuente": "DDG"})
             except Exception:
                 pass
 
-    observaciones_video = []
-    yt_bin = shutil.which("yt-dlp")
-    if yt_bin and video_urls:
-        with tempfile.TemporaryDirectory() as tmp_v:
-            for idx_u, v_url in enumerate(video_urls[:3]):
-                if len(observaciones_video) >= 2:
-                    break
-                out_tpl = os.path.join(tmp_v, f"ref_{idx_u}.mp4")
-                try:
-                    rc = subprocess.run(
-                        [
-                            yt_bin, "-f", "mp4[height<=1080][filesize<16M]/best[filesize<16M]",
-                            "--no-playlist", "--socket-timeout", "12", "--max-downloads", "1",
-                            "-o", out_tpl, v_url,
-                        ],
-                        capture_output=True, text=True, timeout=30,
-                    )
-                    if rc.returncode == 0 and os.path.exists(out_tpl) and os.path.getsize(out_tpl) > 25_000:
-                        with open(out_tpl, "rb") as fmp:
-                            b_ref = fmp.read()
-                        p_ref = (
-                            "Analiza este vídeo documental/histórico viral real. "
-                            "Describe en JSON SOLO: {\"hook_0_3s\": \"...\", \"animacion_texto_papel\": \"...\", "
-                            "\"ritmo_y_transiciones\": \"...\", \"audio_y_sfx\": \"...\", \"que_aprovechar_para_semana_santa_murcia\": \"...\"}"
-                        )
-                        dg_v = _analizar_mp4_gemini(b_ref, p_ref)
-                        if dg_v:
-                            observaciones_video.append(f"[VÍDEO REAL {v_url}]: {json.dumps(dg_v, ensure_ascii=False)}")
-                except Exception:
-                    pass
+    return yt_urls[:5], web_items[:12]
 
-    return "\n".join(snippets)[:2200], observaciones_video
+
+def buscar_y_ver_tendencias_reels_reales() -> dict:
+    """
+    Combina 3 canales reales y verificables:
+    1. Meta Graph API (business_discovery) para Reels IG reales si hay cuentas en Config_Sistema.
+    2. Gemini Video viendo directamente URLs de YouTube Shorts/documentales (sin bloqueo de yt-dlp).
+    3. Snippets web con URLs verificadas (solo respaldo transparente).
+    """
+    ig_datos, obs_ig = _descubrir_reels_ig_oficiales()
+    yt_urls, web_items = _descubrir_youtube_rss_y_busqueda()
+
+    obs_yt = []
+    for yt_u in yt_urls:
+        if len(obs_ig) + len(obs_yt) >= 3:
+            break
+        p_yt = (
+            "Mira y escucha este vídeo real de YouTube. Analiza EXCLUSIVAMENTE técnicas visuales y de sonido que hayas visto en él. "
+            "Devuelve SOLO JSON: {\"fuente\": \"YOUTUBE_VISTO\", \"hook_0_3s\": \"...\", "
+            "\"animacion_texto_papel\": \"...\", \"ritmo_y_transiciones\": \"...\", "
+            "\"audio_y_sfx\": \"...\", \"que_aprovechar_para_semana_santa_murcia\": \"...\"}"
+        )
+        dg_yt = _analizar_video_gemini(p_yt, youtube_url=yt_u)
+        if dg_yt:
+            dg_yt["url_real"] = yt_u
+            dg_yt["verificado"] = "VIDEO_YOUTUBE_VISTO"
+            obs_yt.append(dg_yt)
+            print(f"   ✓ Gemini vio YouTube real directamente: {yt_u}")
+
+    videos_vistos = obs_ig + obs_yt
+    return {
+        "videos_vistos": videos_vistos,
+        "ig_metricas_reales": ig_datos,
+        "web_items": web_items,
+    }
 
 
 def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> dict | None:
@@ -570,11 +721,11 @@ def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> di
     met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
     prompt = f"""Eres el Comité Mundial de Montaje Cinematográfico, Retención 3s y Audio de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).
 MIRA Y ESCUCHA ESTE VÍDEO MP4 REAL DEL MODO [{it['modo']}] ({it['cofradia']}).
-Telemetría medida: dur={it['duracion_s']}s | res={it['resolucion']} | mov_global={it['mov_global']} | mov_manos={it['mov_manos']} | manos_mediapipe={it['manos_detectadas_frames']} | hook_3s={it['hook_3s_delta']} | vol_medio={it.get('vol_medio_db')}dB.
+Telemetría medida: dur={it['duracion_s']}s | res={it['resolucion']} | mov_global={it['mov_global']} | mov_manos={it['mov_manos']} | manos_mediapipe={it['manos_detectadas_frames']} | hook_3s={it['hook_3s_delta']} | vol_medio={it.get('vol_medio_db')}dB | vol_max={it.get('vol_max_db')}dB.
 Métricas IG reales de este modo: {json.dumps(met_modo, ensure_ascii=False)}
 Audiencia IG: {aud_txt[:700]}
 
-SÉ BRUTALMENTE HONESTO (cero peloteo). Señala cada fallo visual o de audio con MINUTO:SEGUNDO exacto.
+SÉ BRUTALMENTE HONESTO (cero peloteo). Señala cada fallo visual o de audio (saturación, ruido estático, bombeo, música muy alta) con MINUTO:SEGUNDO exacto.
 DEVUELVE SOLO JSON:
 {{
   "modo": "{it['modo']}",
@@ -582,7 +733,7 @@ DEVUELVE SOLO JSON:
   "redundante_con": "ninguno | OTRO_MODO",
   "diagnostico_duro": "Crítica directa con minutos:segundos exactos tras ver y oír el vídeo..."
 }}"""
-    d = _analizar_mp4_gemini(mp4_bytes, prompt)
+    d = _analizar_video_gemini(prompt, mp4_bytes=mp4_bytes)
     return d if (d and "nota_1_10" in d) else None
 
 
@@ -598,6 +749,10 @@ def reauditar_video_demo_lab(mp4_bytes: bytes, modo: str, cofradia: str, titulo_
         fallos_duros.append(f"imagen congelada sin movimiento (mov_global={met['mov_global']})")
     if met.get("vol_max_db") is not None and met["vol_max_db"] < -55.0:
         fallos_duros.append(f"audio casi inaudible/mudo (vol_max={met['vol_max_db']}dB)")
+    if met.get("vol_max_db") is not None and met["vol_max_db"] >= -0.15:
+        fallos_duros.append(f"audio saturado/clipping (vol_max={met['vol_max_db']}dB >= -0.15dB)")
+    if met.get("vol_medio_db") is not None and met["vol_medio_db"] > -10.5:
+        fallos_duros.append(f"audio excesivamente comprimido/estridente (vol_medio={met['vol_medio_db']}dB)")
 
     if fallos_duros:
         return {
@@ -610,18 +765,18 @@ def reauditar_video_demo_lab(mp4_bytes: bytes, modo: str, cofradia: str, titulo_
             "diagnostico_duro": "Fallo técnico duro detectado en MP4 demo: " + "; ".join(fallos_duros),
         }
 
-    prompt_demo = f"""Eres el Inspector de Calidad del Laboratorio de '@lascorrelativasmurcianas'.
+    prompt_demo = f"""Eres el Inspector de Calidad de Imagen y Sonido de '@lascorrelativasmurcianas'.
 Re-audita este VÍDEO DEMO recién renderizado para la propuesta:
 - Modo: {modo} | Cofradía muestra: {cofradia}
 - Título propuesta: {titulo_propuesta}
 - Lo que debía lograr: {que_hara[:800]}
 
-Telemetría real medida: dur={met['duracion_s']}s | res={met['resolucion']} | mov_global={met['mov_global']} | mov_manos={met['mov_manos']} | hook_3s={met['hook_3s_delta']} | vol_medio={met.get('vol_medio_db')}dB.
+Telemetría real: dur={met['duracion_s']}s | res={met['resolucion']} | mov_global={met['mov_global']} | mov_manos={met['mov_manos']} | hook_3s={met['hook_3s_delta']} | vol_medio={met.get('vol_medio_db')}dB | vol_max={met.get('vol_max_db')}dB.
 
-Mira y escucha el vídeo completo:
-1. ¿Tiene aspecto documental realista y sobrio (sin caras deformadas, sin neones/cajas baratas, sin texto tapado)?
-2. ¿Cumple visualmente lo prometido en la propuesta?
-3. Si hay un fallo real, indícalo con minuto:segundo exacto para corregirlo antes de enseñárselo al editor.
+Mira Y ESCUCHA el vídeo completo con rigor:
+1. AUDIO: ¿Se oye la voz nítida, cálida y sin distorsión, sin ruidos de estática/fritura, sin bombeo robótico y con la música suave debajo? Si el audio suena sucio o distorsionado, pon `cumple_objetivo: false` y `nota_1_10 <= 4`.
+2. IMAGEN: ¿Tiene aspecto documental realista y sobrio (sin caras deformadas, sin neones/cajas baratas, sin texto tapado)?
+3. ¿Cumple visualmente lo prometido en la propuesta?
 
 DEVUELVE SOLO JSON:
 {{
@@ -630,7 +785,7 @@ DEVUELVE SOLO JSON:
   "diagnostico_duro": "Resumen claro y honesto tras ver y oír la demo..."
 }}"""
 
-    dg = _analizar_mp4_gemini(mp4_bytes, prompt_demo)
+    dg = _analizar_video_gemini(prompt_demo, mp4_bytes=mp4_bytes)
     if dg and "nota_1_10" in dg:
         nota = int(dg.get("nota_1_10") or 0)
         cumple = bool(dg.get("cumple_objetivo", nota >= 6))
@@ -651,7 +806,7 @@ DEVUELVE SOLO JSON:
         "mov_global": met["mov_global"],
         "mov_manos": met["mov_manos"],
         "vol_medio_db": met.get("vol_medio_db"),
-        "diagnostico_duro": f"Telemetría técnica OK (dur={met['duracion_s']}s, mov={met['mov_global']}, vol={met.get('vol_medio_db')}dB; sin análisis Gemini Video disponible).",
+        "diagnostico_duro": f"Telemetría técnica OK (dur={met['duracion_s']}s, mov={met['mov_global']}, vol={met.get('vol_medio_db')}dB / max={met.get('vol_max_db')}dB; sin Gemini Video disponible).",
     }
 
 
@@ -670,43 +825,53 @@ def generar_propuestas_y_tendencias(
     diagnosticos: list[dict],
     inspecciones: list[dict],
     metricas_ig: dict,
-    tendencias_web: str,
-    obs_videos_ref: list[str],
+    inteligencia_externa: dict,
 ) -> tuple[list[dict], list[dict]]:
     feedback_h = leer_feedback_humano_para_creativo()
     inventario_real = construir_inventario_herramientas_reales()
-    bloque_vid_ref = "\n".join(obs_videos_ref) if obs_videos_ref else "(Sin descarga directa de MP4 externo en este turno; usar búsqueda web)"
+
+    videos_vistos = inteligencia_externa.get("videos_vistos") or []
+    ig_reales = inteligencia_externa.get("ig_metricas_reales") or []
+    web_items = inteligencia_externa.get("web_items") or []
+
+    hay_fuentes_tendencias = bool(videos_vistos or ig_reales or web_items)
 
     prompt = f"""Eres el Director Creativo Jefe de '@lascorrelativasmurcianas' (Semana Santa e historia documental de Murcia capital; estética sobria, elegante, museográfica — CERO aspectos artificiales, CERO neones ni caras de muñeco).
-Diagnóstico real tras ver y escuchar los MP4 actuales:
+Diagnóstico real tras ver y escuchar NUESTROS MP4 actuales:
 {json.dumps(diagnosticos, ensure_ascii=False, indent=2)}
 
 INVENTARIO REAL DEL MOTOR PRO EN EL REPOSITORIO:
 {inventario_real}
-(Destacado: `herramientas_lab.renderizar_con_remotion_lab` ejecuta Remotion `LabEditorial` con párrafo pop-out estilo El Profeta, subrayado `Rough.js` sobre OCR exacto `Tesseract`, extracción/destramado FFT + `Real-ESRGAN x2` de fotos de periódico y animación 2.5D multicapa sin deformar caras, más audio sidechain `-14 LUFS`).
 
 CRITERIO Y RECHAZOS DEL EDITOR HUMANO:
 {feedback_h or "(Sin rechazos recientes)"}
 
-Métricas IG por subformato: {json.dumps(metricas_ig, ensure_ascii=False)}
-ANÁLISIS DE VÍDEOS VIRALES DE REFERENCIA VISTOS POR GEMINI VIDEO:
-{bloque_vid_ref[:1800]}
+Métricas IG propias por subformato: {json.dumps(metricas_ig, ensure_ascii=False)}
 
-TENDENCIAS WEB RECIENTES DE REELS DOCUMENTALES:
-{tendencias_web[:1600]}
+=== EVIDENCIAS EXTERNAS REALES RECOGIDAS HOY ===
+1. VÍDEOS EXTERNOS REALMENTE VISTOS Y ESCUCHADOS POR GEMINI VIDEO ({len(videos_vistos)}):
+{json.dumps(videos_vistos, ensure_ascii=False)[:2600] if videos_vistos else "NINGUNO"}
 
-TAREA 1 — TENDENCIAS IG ADAPTADAS A NUESTRO ESTILO:
-Extrae 3 tendencias reales concretas y explica QUÉ coger para nuestra estética de archivo histórico murciano y QUÉ descartar por cutre/ajeno.
+2. REELS DE INSTAGRAM LEÍDOS VÍA META GRAPH API OFICIAL ({len(ig_reales)}):
+{json.dumps(ig_reales, ensure_ascii=False)[:1400] if ig_reales else "NINGUNO (añade CUENTAS_REFERENCIA_IG en Config_Sistema si quieres vigilar cuentas IG públicas)"}
+
+3. ARTÍCULOS/ENLACES WEB REALES ({len(web_items)}):
+{json.dumps(web_items, ensure_ascii=False)[:1600] if web_items else "NINGUNO"}
+
+REGLA ANTI-INVENCIÓN PARA TENDENCIAS:
+- Si `videos_vistos` y `ig_reales` y `web_items` están vacíos, devuelve `"tendencias_adaptadas": []`.
+- Cada tendencia que propongas DEBE basarse en una de las evidencias reales de arriba e incluir su campo `"url_fuente"` exacto y `"tipo_evidencia": "VIDEO_VISTO" | "META_API_IG" | "ARTICULO_WEB"`. PROHIBIDO inventar URLs ni fingir que viste un vídeo si solo leíste un artículo web.
 
 TAREA 2 — PROPUESTAS IMPLEMENTABLES EN `modos_lab_plugins/*.py` o `remotion_tv/src/` (entre 2 y 4):
-- PROHIBIDO proponer caras caminando con IA ni deformaciones 2D de personas ni rectángulos Pillow cutres.
-- Apóyate en `herramientas_lab.py` (extracción + destramado + ESRGAN + 2.5D multicapa + OCR palabras + sidechain) y `LabEditorial.tsx` (efecto Profeta pop-out).
+- PROHIBIDO proponer caras caminando con IA ni deformaciones 2D ni rectángulos Pillow cutres.
 
 DEVUELVE SOLO JSON:
 {{
   "tendencias_adaptadas": [
     {{
-      "tendencia_viral": "Nombre breve del recurso o estilo viral",
+      "tendencia_viral": "Nombre breve del recurso visto",
+      "tipo_evidencia": "VIDEO_VISTO" | "META_API_IG" | "ARTICULO_WEB",
+      "url_fuente": "https://...",
       "como_adaptar_murcia": "Cómo integrarlo con elegancia en documentos murcianos",
       "que_descartar": "Qué evitar para no parecer artificial ni perder rigor",
       "idea_modo_nuevo": "Especificación práctica lista para crear un modo nuevo"
@@ -722,10 +887,36 @@ DEVUELVE SOLO JSON:
       "riesgo": "BAJO" | "MEDIO",
       "garantias": "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS",
       "archivos": ["modos_lab_plugins/ejemplo_modo.py"],
-      "especificacion_tecnica": "Detalles de tiempos, párrafo pop-out, foto extraída 2.5D multicapa, subrayado OCR y audio sidechain."
+      "especificacion_tecnica": "Detalles de tiempos, párrafo pop-out, foto extraída 2.5D multicapa, subrayado OCR y audio limpio."
     }}
   ]
 }}"""
+
+    urls_validas = {
+        str(x.get("url_real") or x.get("permalink") or x.get("url") or "").strip()
+        for x in (videos_vistos + ig_reales + web_items)
+    } - {""}
+
+    def _filtrar_tendencias_honestas(t_list: list) -> list:
+        if not hay_fuentes_tendencias:
+            return []
+        out_t = []
+        for t in (t_list or [])[:4]:
+            if not isinstance(t, dict):
+                continue
+            u_f = str(t.get("url_fuente") or "").strip()
+            if u_f and u_f not in urls_validas:
+                # Si la IA inventó una URL, reemplazar por la evidencia real real usada o descartar
+                u_f = next((str(x.get("url_real") or x.get("permalink") or x.get("url") or "") for x in (videos_vistos + ig_reales + web_items)), "")
+                t["url_fuente"] = u_f
+            if any(x.get("url_real") == u_f for x in videos_vistos):
+                t["tipo_evidencia"] = "VIDEO_VISTO"
+            elif any(x.get("permalink") == u_f for x in ig_reales):
+                t["tipo_evidencia"] = "META_API_IG"
+            else:
+                t["tipo_evidencia"] = "ARTICULO_WEB"
+            out_t.append(t)
+        return out_t
 
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     parts = [types.Part.from_bytes(data=it["tira_jpg"], mime_type="image/jpeg") for it in inspecciones if it.get("tira_jpg")] + [prompt]
@@ -739,7 +930,7 @@ DEVUELVE SOLO JSON:
                 resp = client.models.generate_content(model=mod, contents=parts, config=types.GenerateContentConfig(**cfg_kw))
                 d = _extraer_json_txt(resp.text)
                 if d and isinstance(d.get("propuestas"), list):
-                    return d["propuestas"], (d.get("tendencias_adaptadas") or [])
+                    return d["propuestas"], _filtrar_tendencias_honestas(d.get("tendencias_adaptadas") or [])
             except Exception:
                 pass
     groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
@@ -758,7 +949,7 @@ DEVUELVE SOLO JSON:
                 if r.status_code == 200:
                     d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
                     if d and isinstance(d.get("propuestas"), list):
-                        return d["propuestas"], (d.get("tendencias_adaptadas") or [])
+                        return d["propuestas"], _filtrar_tendencias_honestas(d.get("tendencias_adaptadas") or [])
             except Exception:
                 pass
     return [], []
@@ -766,7 +957,7 @@ DEVUELVE SOLO JSON:
 
 def main():
     print("==========================================================")
-    print("  AUDITOR CREATIVO DE REELS v2.3 (PROFETA 2.5D + TENDENCIAS)")
+    print("  AUDITOR CREATIVO DE REELS v3.0 (VÍDEO REAL + TRANSPARENTE)")
     print("==========================================================")
     _asegurar_pestanas()
     ahora_es = datetime.now(TZ_ES)
@@ -794,7 +985,7 @@ def main():
         tira_url = _subir_tira_drive(met["tira_jpg"], f"audit_frames_{m['modo'].lower()}_{int(time.time())}.jpg")
         it = dict(m, **met, tira_url=tira_url)
         inspecciones.append(it)
-        print(f"   Telemetría: {met['duracion_s']}s | mov={met['mov_global']} | manos={met['mov_manos']} ({met['manos_detectadas_frames']}) | vol={met.get('vol_medio_db')}dB")
+        print(f"   Telemetría: {met['duracion_s']}s | mov={met['mov_global']} | manos={met['mov_manos']} ({met['manos_detectadas_frames']}) | vol={met.get('vol_medio_db')}dB / max={met.get('vol_max_db')}dB")
 
         dg = auditar_video_nativo_gemini(it, metricas_ig, aud_txt)
         if dg:
@@ -828,9 +1019,10 @@ def main():
             body={"values": filas_crea},
         ).execute()
 
-    tendencias_web, obs_vid_ref = buscar_y_ver_tendencias_reels_reales()
+    inteligencia_ext = buscar_y_ver_tendencias_reels_reales()
+    n_vid_vistos = len(inteligencia_ext.get("videos_vistos") or [])
     propuestas, tendencias_adaptadas = generar_propuestas_y_tendencias(
-        diag_list, inspecciones, metricas_ig, tendencias_web, obs_vid_ref
+        diag_list, inspecciones, metricas_ig, inteligencia_ext
     )
 
     if tendencias_adaptadas and sheets_svc:
@@ -838,15 +1030,19 @@ def main():
         t_vistas = {str(r[2]).strip().lower() for r in rows_t if len(r) >= 3}
         nuevas_t = []
         for idx_t, t_it in enumerate(tendencias_adaptadas[:4]):
+            ev_tipo = str(t_it.get("tipo_evidencia") or "ARTICULO_WEB")
+            u_src = str(t_it.get("url_fuente") or "").strip()
+            pref_ev = "✅ [VÍDEO VISTO]" if ev_tipo == "VIDEO_VISTO" else ("📊 [IG META API]" if ev_tipo == "META_API_IG" else "🌐 [SOLO ARTÍCULO WEB]")
             nom_t = str(t_it.get("tendencia_viral") or "").strip()[:120]
             if not nom_t or nom_t.lower() in t_vistas:
                 continue
             t_vistas.add(nom_t.lower())
+            como_ad = f"{pref_ev} {u_src} — {str(t_it.get('como_adaptar_murcia') or '')}".strip(" —")
             nuevas_t.append([
                 f"TEND_{int(time.time())}_{idx_t}",
                 fecha_str,
                 nom_t,
-                str(t_it.get("como_adaptar_murcia") or "")[:450],
+                como_ad[:500],
                 str(t_it.get("que_descartar") or "")[:300],
                 str(t_it.get("idea_modo_nuevo") or "")[:550],
                 "NUEVA",
@@ -893,7 +1089,7 @@ def main():
             body={"values": nuevas_props},
         ).execute()
 
-    print(f"-> Auditoría Creativa completada: {len(filas_crea)} modos auditados | {len(obs_vid_ref)} vídeos virales vistos | {len(tendencias_adaptadas)} tendencias IG | {len(nuevas_props)} propuestas.")
+    print(f"-> Auditoría Creativa completada: {len(filas_crea)} modos auditados | {n_vid_vistos} vídeos reales vistos | {len(tendencias_adaptadas)} tendencias | {len(nuevas_props)} propuestas.")
 
 
 if __name__ == "__main__":
