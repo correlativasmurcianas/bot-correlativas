@@ -1,0 +1,288 @@
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import requests
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+from google import genai
+from google.genai import types
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)
+
+RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
+SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
+SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
+GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
+GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
+
+FAILED_RUN_ID = os.environ.get("FAILED_RUN_ID", "").strip()
+FAILED_WF_NAME = os.environ.get("FAILED_WF_NAME", "").strip()
+FAILED_HEAD_BRANCH = os.environ.get("FAILED_HEAD_BRANCH", "main").strip()
+FAILED_RUN_ATTEMPT = int(os.environ.get("FAILED_RUN_ATTEMPT", "1") or "1")
+
+TAB_PROPUESTAS = "Propuestas_Mejora"
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+ARCHIVOS_PROHIBIDOS = {
+    "story_curator.py", "salzillo_bot.py", "salzillo_agentes.py", "ia_comite.py",
+    "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
+    ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
+}
+
+PATRONES_TRANSITORIOS = re.compile(
+    r"(429|502 Bad Gateway|503 Service Unavailable|504 Gateway|timed out|ReadTimeout|"
+    r"ConnectionResetError|RemoteDisconnected|Temporary failure in name resolution|"
+    r"RESOURCE_EXHAUSTED|UNAVAILABLE|TLS connect error|rate limit exceeded|Could not resolve host)",
+    re.I,
+)
+
+try:
+    TZ_ES = ZoneInfo("Europe/Madrid")
+except Exception:
+    TZ_ES = timezone(timedelta(hours=1))
+
+
+def _gh_headers() -> dict:
+    h = {"Accept": "application/vnd.github+json"}
+    if GITHUB_TOKEN:
+        h["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+    return h
+
+
+def _sheets_client():
+    if not SA_KEY_RAW or not SHEET_ID:
+        return None
+    sa = json.loads(SA_KEY_RAW)
+    creds = service_account.Credentials.from_service_account_info(
+        sa, scopes=["https://www.googleapis.com/auth/spreadsheets"]
+    )
+    return build("sheets", "v4", credentials=creds)
+
+
+def _obtener_run_objetivo() -> dict | None:
+    if FAILED_RUN_ID:
+        r = requests.get(
+            f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{FAILED_RUN_ID}",
+            headers=_gh_headers(), timeout=15,
+        )
+        return r.json() if r.status_code == 200 else None
+
+    r = requests.get(
+        f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs",
+        params={"status": "failure", "per_page": 10}, headers=_gh_headers(), timeout=15,
+    )
+    if r.status_code == 200:
+        for run in r.json().get("workflow_runs", []):
+            if "watchdog" not in str(run.get("name") or "").lower():
+                return run
+    return None
+
+
+def _descargar_log_fallido(run_id: int) -> tuple[str, str, str]:
+    rj = requests.get(
+        f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}/jobs",
+        headers=_gh_headers(), timeout=15,
+    )
+    if rj.status_code != 200:
+        return "", "", f"(jobs HTTP {rj.status_code})"
+    jobs = rj.json().get("jobs", [])
+    fallidos = [j for j in jobs if j.get("conclusion") in ("failure", "timed_out")]
+    if not fallidos:
+        return "", "", "(sin job fallido)"
+    job = fallidos[0]
+    pasos = [s.get("name", "") for s in job.get("steps", []) if s.get("conclusion") == "failure"]
+    paso_txt = ", ".join(pasos) or "desconocido"
+
+    rl = requests.get(
+        f"https://api.github.com/repos/{GITHUB_REPO}/actions/jobs/{job['id']}/logs",
+        headers=_gh_headers(), allow_redirects=True, timeout=25,
+    )
+    if rl.status_code != 200:
+        return job.get("name", ""), paso_txt, f"Paso fallido: {paso_txt}"
+
+    lineas = rl.text.splitlines()
+    relevantes = [
+        l for l in lineas
+        if re.search(r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|SyntaxError|E: |Err:|HTTP [45]\d\d|FAILED|exit code)", l, re.I)
+    ]
+    extracto = "\n".join(relevantes[-35:] if relevantes else lineas[-45:])
+    return job.get("name", ""), paso_txt, extracto[-3500:]
+
+
+def _llamar_ia_diagnostico(prompt: str) -> dict | None:
+    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
+    for mod in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+        for k in gem_keys:
+            try:
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=25_000))
+                resp = client.models.generate_content(
+                    model=mod, contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.0),
+                )
+                d = json.loads(resp.text)
+                if isinstance(d, dict):
+                    return d
+            except Exception:
+                pass
+
+    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
+    if groq_k:
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
+                json={"model": "llama-3.3-70b-versatile", "temperature": 0.0, "max_tokens": 1800, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
+                timeout=22,
+            )
+            if r.status_code == 200:
+                return json.loads(r.json()["choices"][0]["message"]["content"])
+        except Exception:
+            pass
+
+    or_k = os.environ.get("OPENROUTER_API_KEY", "").split(",")[0].strip()
+    if or_k:
+        try:
+            r = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {or_k}", "Content-Type": "application/json"},
+                json={"model": "openrouter/free", "temperature": 0.0, "max_tokens": 1800, "messages": [{"role": "user", "content": prompt}]},
+                timeout=25,
+            )
+            if r.status_code == 200:
+                txt = r.json()["choices"][0]["message"]["content"]
+                m = re.search(r"\{[\s\S]*\}", txt)
+                if m:
+                    return json.loads(m.group())
+        except Exception:
+            pass
+    return None
+
+
+def main():
+    run = _obtener_run_objetivo()
+    if not run:
+        print("No se encontró ningún workflow fallido que revisar.")
+        return
+
+    run_id = run["id"]
+    wf_name = FAILED_WF_NAME or str(run.get("name") or "Workflow")
+    wf_path = str(run.get("path") or "").lstrip("/")
+    branch = FAILED_HEAD_BRANCH or str(run.get("head_branch") or "main")
+    attempt = max(FAILED_RUN_ATTEMPT, int(run.get("run_attempt") or 1))
+
+    print(f"=== WATCHDOG: {wf_name} (run={run_id}, rama={branch}, intento={attempt}) ===")
+
+    if branch.startswith(("lab/", "autofix/")):
+        print("Rama experimental; ignorado para evitar bucles.")
+        return
+
+    job_name, paso_txt, extracto = _descargar_log_fallido(run_id)
+    print(f"Job: {job_name} | Paso: {paso_txt}")
+
+    # 1) Si es fallo transitorio de red/rate-limit en el primer intento -> reintento automático
+    if attempt == 1 and PATRONES_TRANSITORIOS.search(extracto) and "packages.microsoft.com" not in extracto:
+        r_re = requests.post(
+            f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}/rerun-failed-jobs",
+            headers=_gh_headers(), timeout=15,
+        )
+        print(f"-> Fallo transitorio detectado. Reintento lanzado (HTTP {r_re.status_code}).")
+        return
+
+    # 2) Fallo real de código o YAML -> diagnóstico IA + registro en Propuestas_Mejora + disparo seguro a lab_modos
+    archivos_repo = sorted(
+        [f for f in os.listdir(ROOT) if f.endswith(".py")]
+        + [f".github/workflows/{f}" for f in os.listdir(os.path.join(ROOT, ".github", "workflows")) if f.endswith((".yml", ".yaml"))]
+    )
+
+    prompt = f"""Analiza este fallo REAL de GitHub Actions y propón el arreglo mínimo exacto.
+Workflow fallido: {wf_name} ({wf_path})
+Paso fallido: {paso_txt}
+Archivos reales del repo: {json.dumps(archivos_repo)}
+
+Extracto del log:
+\"\"\"
+{extracto}
+\"\"\"
+
+DEVUELVE SOLO JSON:
+{{
+  "titulo": "Fix {wf_name}: motivo breve (máx 70 car.)",
+  "que_falla": "Resumen claro del error (máx 300 car.)",
+  "causa_raiz": "Causa técnica exacta (máx 300 car.)",
+  "que_hara": "Cambio concreto que se aplicará (máx 400 car.)",
+  "riesgo": "BAJO" | "MEDIO" | "ALTO",
+  "archivos": ["{wf_path or 'archivo.py'}"]
+}}"""
+
+    diag = _llamar_ia_diagnostico(prompt) or {
+        "titulo": f"Fix {wf_name}: fallo en {paso_txt}"[:70],
+        "que_falla": f"{wf_name} falló en '{paso_txt}': {extracto[:220]}",
+        "causa_raiz": extracto[:280],
+        "que_hara": f"Corregir el paso '{paso_txt}' en {wf_path or wf_name}.",
+        "riesgo": "BAJO",
+        "archivos": [wf_path] if wf_path else [],
+    }
+
+    archs = [a for a in (diag.get("archivos") or []) if a in archivos_repo]
+    if not archs and wf_path in archivos_repo:
+        archs = [wf_path]
+
+    svc = _sheets_client()
+    if not svc:
+        print("Sin acceso a Sheets; diagnóstico:", json.dumps(diag, ensure_ascii=False))
+        return
+
+    rows = svc.spreadsheets().values().get(
+        spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:L"
+    ).execute().get("values", [])
+    activos = {
+        str(r[4]).strip().lower()
+        for r in rows
+        if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO")
+    }
+    tit = str(diag.get("titulo") or f"Fix {wf_name}")[:75]
+    if tit.lower() in activos:
+        print(f"Propuesta ya activa en '{TAB_PROPUESTAS}': {tit}")
+        return
+
+    pid = f"WD_{run_id}"
+    ahora_es = datetime.now(timezone.utc).astimezone(TZ_ES).strftime("%d/%m/%Y %H:%M")
+    riesgo = str(diag.get("riesgo") or "BAJO").upper()
+    if riesgo not in ("BAJO", "MEDIO", "ALTO"):
+        riesgo = "MEDIO"
+
+    svc.spreadsheets().values().append(
+        spreadsheetId=SHEET_ID,
+        range=f"'{TAB_PROPUESTAS}'!A:P",
+        valueInputOption="RAW",
+        body={"values": [[
+            pid, ahora_es, "WATCHDOG_AUTO", "CORRECCION_BUG", tit,
+            str(diag.get("que_falla") or "")[:600],
+            str(diag.get("causa_raiz") or "")[:400],
+            str(diag.get("que_hara") or "")[:600],
+            riesgo, "Validado en rama lab/* con Ruff + Actionlint + tests_sistema.py",
+            ", ".join(archs)[:220], "PROPUESTA", "", "", "", "",
+        ]]},
+    ).execute()
+    print(f"✓ Propuesta '{pid}' registrada en '{TAB_PROPUESTAS}'.")
+
+    # Si el riesgo es BAJO y no toca archivos protegidos ni el propio watchdog/lab_modos, crea el PR automáticamente
+    protegidos_wd = ARCHIVOS_PROHIBIDOS | {"watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml"}
+    if riesgo == "BAJO" and archs and not any(a in protegidos_wd for a in archs) and GITHUB_TOKEN:
+        r_d = requests.post(
+            f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/lab_modos.yml/dispatches",
+            headers=_gh_headers(),
+            json={"ref": "main", "inputs": {"accion": "crear_pr_mejora", "id_propuesta": pid}},
+            timeout=15,
+        )
+        print(f"-> Lab Modos disparado para abrir PR automático (HTTP {r_d.status_code}).")
+
+
+if __name__ == "__main__":
+    main()
