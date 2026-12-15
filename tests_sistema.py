@@ -28,6 +28,16 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         for fn in py_files:
             ast.parse(_leer_txt(os.path.join(ROOT, fn)), filename=fn)
 
+    def test_sin_potencia_sobre_requests_en_py(self):
+        py_files = [f for f in os.listdir(ROOT) if f.endswith(".py")]
+        for fn in py_files:
+            tree = ast.parse(_leer_txt(os.path.join(ROOT, fn)), filename=fn)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow) and isinstance(node.left, ast.Call):
+                    call_txt = ast.unparse(node.left) if hasattr(ast, "unparse") else ""
+                    if "requests." in call_txt or "cffi_requests." in call_txt:
+                        self.fail(f"Bug crítico '**' sobre llamada HTTP en {fn} línea {node.lineno}: {call_txt}")
+
     def test_todos_los_workflows_yaml_son_validos(self):
         wf_dir = os.path.join(ROOT, ".github", "workflows")
         if not os.path.isdir(wf_dir):
@@ -73,6 +83,16 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         funcs = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
         for req in ("_extraer_texto_pdf_si_existe", "analizar_documento_multimotor", "descubrir_modelos_gemini_gratis"):
             self.assertIn(req, funcs, f"Falta {req} en ia_comite.py")
+
+    def test_bots_hemeroteca_sanean_env_y_evitan_bucle_pagina_1(self):
+        for fn in ("main.py", "bot_laverdad_carm.py", "bot_hemerotecas_libros.py"):
+            fp = os.path.join(ROOT, fn)
+            if not os.path.exists(fp):
+                continue
+            txt = _leer_txt(fp)
+            self.assertIn("def _sanear_env_input", txt, f"Falta _sanear_env_input en {fn}")
+            self.assertIn("semana santa de murcia", txt, f"Falta bypass carrusel en {fn}")
+            self.assertIn("AVANZANDO_VISTOS", txt, f"Falta avance de página con vistos en {fn}")
 
     def test_modos_lab_y_auditores_intactos(self):
         p_ml = os.path.join(ROOT, "modos_lab.py")
