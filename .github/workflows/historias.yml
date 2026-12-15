@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: write
+  packages: read
 
 concurrency:
   group: curador-historias-ig
@@ -30,24 +31,16 @@ concurrency:
 
 jobs:
   crear_story:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 15
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
-
-      - name: Configurar Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Instalar FFmpeg y fuentes tipográficas
-        run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg fonts-liberation fonts-dejavu-core
-        
-      - name: Instalar dependencias
-        run: |
-          pip install -q uv
-          uv pip install --system requests curl_cffi pillow numpy edge-tts google-auth google-api-python-client google-genai
 
       - name: Ejecutar Curador de Stories
         env:
