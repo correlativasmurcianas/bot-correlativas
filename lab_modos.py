@@ -359,6 +359,15 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
         except FileNotFoundError:
             pass
 
+    json_mods = [r for r in rutas_modificadas if r.endswith(".json") and os.path.exists(os.path.join(ROOT, r))]
+    if json_mods:
+        for jr in json_mods:
+            try:
+                with open(os.path.join(ROOT, jr), "r", encoding="utf-8") as fj:
+                    json.load(fj)
+            except Exception as ej:
+                return False, f"JSON inválido en {jr}: {ej}"
+
     return True, "OK"
 
 
@@ -483,7 +492,7 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
             f"3. USA `import herramientas_lab as hl` (`hl.renderizar_con_remotion_lab(...)`, `hl.localizar_cajas_palabras_ocr(...)`, `hl.localizar_y_extraer_fotos_periodico(...)`, `hl.mejorar_calidad_foto_superres(...)`, `hl.renderizar_clip_foto_25d(...)`, `hl.construir_filtro_audio_sidechain_broadcast(...)`). PROHIBIDO cajas planas cutres en Pillow o deformar caras en 2D.\n"
             f"4. PROHIBIDO importar `requests`, `sys`, `importlib`, `socket`, `urllib` o leer `os.environ` dentro del plugin."
             if es_modo_video
-            else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML) y pasar `tests_sistema.py`."
+            else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML), ser JSON válido (si es JSON, sin escapar \\n ni \\\" dentro del texto real) y pasar `tests_sistema.py`."
         )
 
         prompt = f"""Eres el Ingeniero Senior Python/FFmpeg/Remotion implementando en una RAMA DE PRUEBAS ({rama}) una propuesta aprobada para pruebas.
@@ -535,8 +544,9 @@ DEVUELVE SOLO JSON:
                 with open(full_p, "r", encoding="utf-8") as fh_b:
                     backups[rel] = fh_b.read()
             os.makedirs(os.path.dirname(full_p) or ROOT, exist_ok=True)
+            texto_archivo = json.dumps(cont, indent=2, ensure_ascii=False) + "\n" if isinstance(cont, (dict, list)) else str(cont)
             with open(full_p, "w", encoding="utf-8") as fw:
-                fw.write(str(cont))
+                fw.write(texto_archivo)
             rutas_escritas.append(rel)
 
         if not rutas_escritas:
