@@ -8,7 +8,7 @@ import requests
 
 import meta_api
 
-META_ACCOUNT_ID = os.environ.get("META_ACCOUNT_ID", "").strip()
+META_ACCOUNT_ID = (os.environ.get("META_ACCOUNT_ID") or os.environ.get("META_IG_ID") or "").strip()
 META_PAGE_ID = os.environ.get("META_PAGE_ID", "").strip()
 META_ACCESS_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
 
