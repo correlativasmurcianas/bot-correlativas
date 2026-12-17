@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_PAT || secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Preparar Git y Remotion preinstalado
         run: |
@@ -71,7 +71,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_PAT: ${{ secrets.GITHUB_PAT }}
+          GITHUB_PAT: ${{ secrets.GH_PAT }}
           ACCION_LAB: ${{ github.event.inputs.accion }}
           ID_PROPUESTA: ${{ github.event.inputs.id_propuesta }}
           NOTAS_EDITOR: ${{ github.event.inputs.notas_editor }}
