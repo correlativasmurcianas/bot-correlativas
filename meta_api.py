@@ -110,7 +110,7 @@ def resolver_version_meta(
 ) -> str:
     actual = leer_version_meta_config(sheets_svc, sheet_id)
     if not account_id or not token:
-        account_id = account_id or os.environ.get("META_ACCOUNT_ID", "").strip()
+        account_id = account_id or (os.environ.get("META_ACCOUNT_ID") or os.environ.get("META_IG_ID") or "").strip()
         token = token or os.environ.get("META_ACCESS_TOKEN", "").strip()
     if not account_id or not token:
         return actual
