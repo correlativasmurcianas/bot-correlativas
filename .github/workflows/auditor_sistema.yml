@@ -63,7 +63,7 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-          META_ACCOUNT_ID: ${{ secrets.META_ACCOUNT_ID }}
+          META_ACCOUNT_ID: ${{ secrets.META_ACCOUNT_ID || secrets.META_IG_ID }}
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_PAT: ${{ secrets.GH_PAT }}
