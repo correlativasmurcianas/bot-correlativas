@@ -49,14 +49,17 @@ SAMBANOVA_API_KEY = os.environ.get("SAMBANOVA_API_KEY", "").strip()
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
 try:
     import ia_comite
-    MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
+    MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)
     MODELOS_GROQ = ia_comite.descubrir_modelos_groq(es_vision=False)
     MODELOS_OPENROUTER = ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)
 except Exception:
     ia_comite = None
-    MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
     MODELOS_GROQ = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
     MODELOS_OPENROUTER = ["openrouter/free", "google/gemma-4-31b-it:free"]
+
+if "gemini-3.5-flash-lite" not in MODELOS_GEMINI:
+    MODELOS_GEMINI.append("gemini-3.5-flash-lite")
 
 PESTANA_METRICAS = "Metricas_Posts_IG"
 PESTANA_AUDITORIA = "Auditoria_IG"
@@ -66,6 +69,8 @@ DIAS_ES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Dom
 
 _GEMINI_AGOTADOS = set()
 _GEMINI_COOLDOWN = {}
+_GEMINI_COOLDOWN_MODELO = {}
+_GEMINI_SAT_MODELO = {}
 _PROVS_AGOTADOS = set()
 _GEMINI_CLIENTES = {}
 
@@ -135,7 +140,7 @@ def _extraer_json(texto: str):
 
 def _obtener_cliente_gemini(k: str, forzar: bool = False):
     if forzar or k not in _GEMINI_CLIENTES:
-        _GEMINI_CLIENTES[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=22_000))
+        _GEMINI_CLIENTES[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=14_000))
     return _GEMINI_CLIENTES[k]
 
 
@@ -165,10 +170,17 @@ def _llamar_openai_auditor(prov: str, url: str, token: str, modelos: list[str], 
 
 
 def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str = "Agente"):
-    ahora = time.time()
+    t_inicio_gem = time.time()
     for mod in MODELOS_GEMINI:
+        if (time.time() - t_inicio_gem) > 38:
+            print(f"   ⏭️ [{etiqueta_agente}] Tope 38s en Gemini alcanzado; saltando a proveedores de respaldo.")
+            break
+        if time.time() < _GEMINI_COOLDOWN_MODELO.get(mod, 0):
+            continue
         for idx_k, k in enumerate(GEMINI_KEYS):
-            if (idx_k, mod) in _GEMINI_AGOTADOS or ahora < _GEMINI_COOLDOWN.get((idx_k, mod), 0):
+            if (time.time() - t_inicio_gem) > 38:
+                break
+            if (idx_k, mod) in _GEMINI_AGOTADOS or time.time() < _GEMINI_COOLDOWN.get((idx_k, mod), 0):
                 continue
             try:
                 client = _obtener_cliente_gemini(k)
@@ -188,18 +200,26 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str
                 if esperar_json:
                     data = _extraer_json(resp.text)
                     if data:
+                        _GEMINI_SAT_MODELO[mod] = 0
                         print(f"   ✓ [{etiqueta_agente}] Respondido por Gemini ({mod}, clave {idx_k+1})")
                         return data
                 elif resp.text and resp.text.strip():
+                    _GEMINI_SAT_MODELO[mod] = 0
                     print(f"   ✓ [{etiqueta_agente}] Respondido por Gemini ({mod}, clave {idx_k+1})")
                     return resp.text.strip()
             except Exception as e:
                 err = str(e)
+                err_low = err.lower()
                 print(f"   [Gemini {mod} clave {idx_k+1}] {err[:105]}")
                 if any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
                     _GEMINI_AGOTADOS.add((idx_k, mod))
-                elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED")):
-                    _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 35
+                elif any(c in err_low for c in ("503", "504", "unavailable", "deadline_exceeded", "timed out", "timeout")):
+                    _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 180
+                    _GEMINI_SAT_MODELO[mod] = _GEMINI_SAT_MODELO.get(mod, 0) + 1
+                    if _GEMINI_SAT_MODELO[mod] >= 2:
+                        _GEMINI_COOLDOWN_MODELO[mod] = time.time() + 300
+                        print(f"   ⏭️ Modelo {mod} saturado en Google; pausado 5 min para el resto de agentes.")
+                        break
                 elif any(c in err for c in ("403", "API_KEY_INVALID")):
                     for m_all in MODELOS_GEMINI:
                         _GEMINI_AGOTADOS.add((idx_k, m_all))
@@ -228,6 +248,7 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str
 
     print(f"   ⚠️ [{etiqueta_agente}] Ningún proveedor IA respondió; activando respaldo determinista.")
     return None
+
 
 def obtener_colaboradores_reales_meta(media_id: str) -> list[dict]:
     res = meta_get(f"{media_id}/collaborators")
@@ -271,18 +292,6 @@ def extraer_insights_post(media_id: str, media_product_type: str, aviso_error_in
                 datos[name] = vals[0].get("value", 0)
     return datos
 
-def obtener_colaboradores_reales_meta(media_id: str) -> list[dict]:
-    res = meta_get(f"{media_id}/collaborators")
-    if "error" in res:
-        return []
-    return [
-        {
-            "username": str(c.get("username") or "").strip(),
-            "status": str(c.get("invite_status") or "").strip(),
-        }
-        for c in (res.get("data") or [])
-        if c.get("username")
-    ]
 
 def extraer_metricas_cuenta_28d():
     ahora = int(time.time())
@@ -635,13 +644,12 @@ def main():
         seo_diag = _auditar_seo_caption((p.get("caption") or "").strip())
         info_sh = meta_por_post.get(p["id"]) or meta_por_cap.get(_norm_cap_cruce(p.get("caption", ""))) or {}
         collabs_meta = obtener_colaboradores_reales_meta(p["id"]) if m_prod != "STORY" else []
-        # Solo cuenta como "Con Collab" en las métricas si al menos 1 colaborador ACEPTÓ la invitación
         tiene_collab_aceptado = any(c["status"].lower() == "accepted" for c in collabs_meta)
         posts_procesados.append({
             "id": p["id"], "fecha_es": dt_es.strftime("%d/%m/%Y"), "dia": DIAS_ES[dt_es.weekday()],
             "hora_es": dt_es.strftime("%H:%M"), "hora_int": dt_es.hour, "edad_horas": round(edad_horas, 1),
             "formato": m_prod or m_type, "subformato": info_sh.get("subformato", m_prod or m_type),
-            "cofradia": info_sh.get("cofradia", ""), "tiene_collab": info_sh.get("tiene_collab", False),
+            "cofradia": info_sh.get("cofradia", ""),
             "dms_archivo": dms_por_post.get(p["id"], 0),
             "views": views, "reach": reach, "saved": saved, "shares": shares,
             "reposts": reposts, "likes": likes, "comments": comments, "total_interactions": total_int,
@@ -797,7 +805,7 @@ SOLO JSON: {{"diagnostico_conversion":"...","mejora_bio_sugerida":"..."}}""",
     pub_story_hoy = "SI" if inf_estratega.get("publicar_story_hoy") else "NO"
     kw_seo = ", ".join(inf_copy.get("palabras_clave_seo", [])) or "Semana Santa de Murcia, hemeroteca histórica Murcia, Salzillo Murcia"
     no_seg_str = f"{cuenta_28d['no_seguidores_pct']}% views ({cuenta_28d['views_no_seguidores']})" if (cuenta_28d["views_no_seguidores"] or cuenta_28d["views_seguidores"]) else "-"
-    reach_no_seg_str = f"{cuenta_28d['reach_no_seg_pct']}% cuentas ({cuenta_28d['reach_no_seguidores']})" if (cuenta_28d["reach_no_seguidores"] or cuenta_28d["reach_seguidores"]) else "-"
+    reach_no_seg_str = f"{cuenta_28d['reach_no_seg_pct']}% cuentas ({cuenta_28d['reach_no_seguidores']})" if (cuenta_28d["reach_no_seg_pct"] or cuenta_28d["reach_seguidores"]) else "-"
     fu_str = f"Altas: +{cuenta_28d['altas_seguidores_28d']} | Bajas: -{cuenta_28d['bajas_seguidores_28d']} (Neto: {cuenta_28d['neto_seguidores_28d']:+d})"
     taps_rep_str = f"{cuenta_28d['profile_links_taps_28d']} toques enlace / {cuenta_28d['reposts_28d']} reposts"
 
