@@ -22,11 +22,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repositorio
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+        uses: actions/checkout@v4    
       - name: 1. Auditar Python con Ruff (sintaxis, imports y nombres no definidos)
         run: ruff check . --select E9,F63,F7,F82
       - name: 2. Auditar Workflows YAML con Actionlint
