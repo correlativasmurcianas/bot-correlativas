@@ -19,16 +19,17 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
-
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: 1. Auditar Python con Ruff (sintaxis, imports y nombres no definidos)
         run: ruff check . --select E9,F63,F7,F82
-
       - name: 2. Auditar Workflows YAML con Actionlint
         run: actionlint -ignore 'SC2086' -ignore 'SC2012' -ignore 'SC2034'
-
       - name: 3. Ejecutar Tests de Reglas de Negocio
         run: python tests_sistema.py
