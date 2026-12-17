@@ -831,6 +831,8 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     if rc_diff != 0:
         _run(["git", "commit", "-m", f"lab({ID_PROPUESTA}): {str(row[4] if len(row) > 4 else 'mejora')[:65]}"])
         _run(["git", "push", "-u", "origin", rama, "--force-with-lease"])
+    elif rc_b != 0:
+        raise RuntimeError("La IA generó el código sin cambios respecto a main (diff vacío); no se creó rama ni PR.")
 
     bloque_audit_pr = ""
     if audit_res:
@@ -841,7 +843,9 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
             f"- **Dictamen Demo:** {audit_res.get('diagnostico_duro', '')[:300]}"
         )
 
-    if not pr_num_actual and GITHUB_TOKEN:
+    if not pr_num_actual:
+        if not GITHUB_TOKEN:
+            raise RuntimeError("Falta GITHUB_PAT/GITHUB_TOKEN para crear el PR en GitHub.")
         r_pr = requests.post(
             f"https://api.github.com/repos/{GITHUB_REPO}/pulls",
             headers=_gh_headers(),
@@ -864,9 +868,28 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
             d_pr = r_pr.json()
             pr_num_actual = str(d_pr.get("number") or "")
             pr_url_actual = str(d_pr.get("html_url") or "")
+        elif r_pr.status_code == 422:
+            owner = GITHUB_REPO.split("/")[0]
+            r_ex = requests.get(
+                f"https://api.github.com/repos/{GITHUB_REPO}/pulls",
+                headers=_gh_headers(),
+                params={"head": f"{owner}:{rama}", "base": "main", "state": "open"},
+                timeout=15,
+            )
+            prs_abiertos = r_ex.json() if r_ex.status_code == 200 else []
+            if prs_abiertos:
+                pr_num_actual = str(prs_abiertos[0].get("number") or "")
+                pr_url_actual = str(prs_abiertos[0].get("html_url") or "")
+            else:
+                raise RuntimeError(f"GitHub rechazó crear PR (HTTP 422): {r_pr.text[:250]}")
+        else:
+            raise RuntimeError(f"Error creando PR en GitHub (HTTP {r_pr.status_code}): {r_pr.text[:250]}")
+
+    if not pr_num_actual:
+        raise RuntimeError("No se obtuvo número de PR tras la creación en GitHub.")
 
     _actualizar_propuesta(fila, "PR_ABIERTO", pr_num=pr_num_actual, pr_url=pr_url_actual, video_url=demo_url or "")
-    print(f"✓ PR listo ({pr_url_actual}) | Demo MP4: {demo_url or 'sin demo'}")
+    print(f"✓ PR listo (#{pr_num_actual} - {pr_url_actual}) | Demo MP4: {demo_url or 'sin demo'}")
 
 
 def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO"):
@@ -905,9 +928,10 @@ def accion_auto_reparar_seguro(fila: int, row: list):
 
     accion_crear_o_probar(fila, row, solo_demo=False)
     _, row_act = _buscar_fila_propuesta(ID_PROPUESTA)
-    if not row_act or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO":
-        raise RuntimeError("El PR no alcanzó estado PR_ABIERTO tras las validaciones.")
-    print(f"✓ PR #{row_act[12]} validado y dejado en PR_ABIERTO para tu revisión con 1 clic (sin auto-merge en main).")
+    pr_num_act = str(row_act[12] if row_act and len(row_act) > 12 else "").strip()
+    if not row_act or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO" or not pr_num_act:
+        raise RuntimeError("El PR no alcanzó estado PR_ABIERTO con número de PR válido tras las validaciones.")
+    print(f"✓ PR #{pr_num_act} validado y dejado en PR_ABIERTO para tu revisión con 1 clic (sin auto-merge en main).")
 
 
 def accion_auto_reparar_legado(fila: int, row: list):
@@ -919,8 +943,9 @@ def accion_auto_reparar_legado(fila: int, row: list):
 
     accion_crear_o_probar(fila, row, solo_demo=False)
     _, row_act = _buscar_fila_propuesta(ID_PROPUESTA)
-    if not row_act or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO":
-        raise RuntimeError("El PR no alcanzó estado PR_ABIERTO tras las validaciones.")
+    pr_num_act = str(row_act[12] if row_act and len(row_act) > 12 else "").strip()
+    if not row_act or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO" or not pr_num_act:
+        raise RuntimeError("El PR no alcanzó estado PR_ABIERTO con número de PR válido tras las validaciones.")
     accion_aprobar_merge(fila, row_act, estado_final="APLICADO_AUTO_LEGADO")
 
 
