@@ -56,6 +56,7 @@ ARCHIVOS_PROHIBIDOS_AUTO = {
     "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
     ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
     "watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml",
+    ".github/workflows/vigilante_publicador.yml",
     "main.py", "bot_laverdad_carm.py", "bot_hemerotecas_libros.py",
     "reels_maker.py", "legado_bot.py", "comment_bot.py",
     "auditor_ig.py", "auditor_sistema.py", "auditor_creativo.py",
