@@ -83,7 +83,6 @@ TORRE_CATEDRAL_MURCIA_FILES = [
     "File:Torre_Catedral_de_Murcia.JPG",
 ]
 
-# Catálogo estricto y verificado de pasos e iglesias reales de MURCIA CAPITAL
 PASOS_EXACTOS_MURCIA = [
     (["cristo de la sangre", "preciosísima sangre", "preciosima sangre", "bussy", "sangre"],
      ["File:Cristo_de_la_Sangre,_Nicolás_de_Bussy.jpg", "File:CristoSangre.jpg", "File:Iglesia del carmen murcia.JPG", "File:Estantecolorao.jpg"]),
@@ -119,7 +118,6 @@ PASOS_EXACTOS_MURCIA = [
      ["File:Iglesia Catedral de Santa María de Murcia.JPG", "File:Torre_Campanario_Catedral_de_Murcia.jpg"]),
 ]
 
-# Regla anatómica estricta para que las manos SIEMPRE miren hacia el escritorio (nunca del revés)
 POV_MANOS_PRIMERA_PERSONA = (
     "first-person over-the-desk POV looking from behind the seated writer's shoulders: "
     "both adult male forearms enter directly from the bottom edge of the frame pointing AWAY from the camera toward the desk, "
@@ -309,9 +307,6 @@ def obtener_perfil_epoca(anio: int) -> dict:
     }
 
 
-# ========================================================
-# RELIEVE 2.5D (DEPTH ANYTHING V2 SMALL)
-# ========================================================
 _DAV2_SESSION = None
 
 
@@ -321,7 +316,8 @@ def _obtener_sesion_depth_anything():
         return _DAV2_SESSION
     if ort is None:
         return None
-    cache_path = os.path.join(tempfile.gettempdir(), "dav2_small_fp16.onnx")
+    opt_path = "/opt/models_cache/dav2_small_fp16.onnx"
+    cache_path = opt_path if (os.path.exists(opt_path) and os.path.getsize(opt_path) > 1_000_000) else os.path.join(tempfile.gettempdir(), "dav2_small_fp16.onnx")
     if not os.path.exists(cache_path) or os.path.getsize(cache_path) < 1_000_000:
         for url in DAV2_ONNX_URLS:
             try:
@@ -395,9 +391,6 @@ class Escena25D:
         return cv2.remap(self.img, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
 
 
-# ========================================================
-# MEDIAPIPE 21-POINT HAND LANDMARKER (VALIDACIÓN + ANIMACIÓN)
-# ========================================================
 _HAND_LANDMARKER = None
 
 
@@ -409,7 +402,8 @@ def _obtener_hand_landmarker():
         return None
     try:
         if hasattr(mp, "tasks") and hasattr(mp.tasks, "vision"):
-            task_path = os.path.join(tempfile.gettempdir(), "hand_landmarker.task")
+            opt_task = "/opt/models_cache/hand_landmarker.task"
+            task_path = opt_task if (os.path.exists(opt_task) and os.path.getsize(opt_task) > 500_000) else os.path.join(tempfile.gettempdir(), "hand_landmarker.task")
             if not os.path.exists(task_path) or os.path.getsize(task_path) < 500_000:
                 print("   -> Descargando modelo oficial MediaPipe HandLandmarker (21 puntos)...")
                 r = requests.get(MP_HAND_TASK_URL, timeout=45, allow_redirects=True)
@@ -451,10 +445,6 @@ def _detectar_mp_en_recorte(lm_obj, img_crop: np.ndarray, ox: int, oy: int) -> l
 
 
 def detectar_y_validar_manos_21pts(room_u8: np.ndarray, modo_texto: str) -> tuple[bool, list, str]:
-    """
-    Detecta los 21 puntos reales de cada mano (0=muñeca, 4=pulgar, 8=índice, 12=corazón, 16=anular, 20=meñique).
-    Comprueba sin gastar tokens IA que las manos apuntan hacia el escritorio (muñeca más abajo que los nudillos).
-    """
     lm_obj = _obtener_hand_landmarker()
     if lm_obj is None:
         return True, [], "sin_mediapipe"
@@ -625,9 +615,6 @@ def animar_manos_con_21_puntos(frame_src: np.ndarray, t_sec: float, pulsos: list
         frame_src[hy1:hy2, hx1:hx2] = remapped
 
 
-# ========================================================
-# DETECCIÓN DE CUADRILÁTERO EN PERSPECTIVA + ATMÓSFERA REAL
-# ========================================================
 def detectar_quad_superficie(room_u8: np.ndarray, trabajo_box: tuple[int, int, int, int], modo_texto: str) -> np.ndarray | None:
     if modo_texto not in ("pantalla_crt", "pantalla_lcd", "cuaderno"):
         return None
@@ -890,11 +877,7 @@ def animar_escritura_epoca_perspectiva(
         frame_src[:] = np.clip(out_f, 0, 255).astype(np.uint8)
 
 
-# ========================================================
-# PAPIRO, GRABADO, EMBLEMAS Y AUDIO DE ESCRITURA POR ÉPOCA
-# ========================================================
 def crear_mascara_papiro_envejecido(w: int = 860, h: int = 810) -> tuple[np.ndarray, np.ndarray]:
-    """Genera lienzo de papiro #EDE1C8 con grano sutil y máscara orgánica sin marco beige exterior."""
     rng = np.random.default_rng(1840)
     base = np.full((h, w, 3), (237.0, 225.0, 200.0), dtype=np.float32)
 
@@ -918,7 +901,6 @@ def crear_mascara_papiro_envejecido(w: int = 860, h: int = 810) -> tuple[np.ndar
 
 
 def convertir_a_grabado_pergamino(img_pil: Image.Image, size: tuple[int, int] = (600, 600)) -> Image.Image:
-    """Convierte una foto o lámina en grabado de tinta sepia/granate integrado sobre papiro #EDE1C8 sin marco exterior."""
     tw, th = size
     src = img_pil.convert("RGB")
     ratio = src.width / max(1, src.height)
@@ -969,7 +951,6 @@ def convertir_a_grabado_pergamino(img_pil: Image.Image, size: tuple[int, int] = 
 
 
 def preparar_trazos_dibujo(img_pil: Image.Image, w: int = 600, h: int = 600, base_bg: tuple[int, int, int] = (237, 225, 200)) -> tuple[np.ndarray, list]:
-    """Extrae contornos ordenados para animar el trazo a pluma antes de fundir el grabado."""
     rgb = np.array(img_pil.convert("RGB").resize((w, h), Image.Resampling.LANCZOS))
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 45, 130)
@@ -988,7 +969,6 @@ def preparar_trazos_dibujo(img_pil: Image.Image, w: int = 600, h: int = 600, bas
 
 
 def preparar_emblema_pergamino(img_pil: Image.Image | None, size: int = 180) -> tuple[np.ndarray | None, np.ndarray | None, list]:
-    """Prepara Escudo/Logo proporcional con canal alfa y contornos para pintado final."""
     if img_pil is None:
         return None, None, []
 
@@ -1032,7 +1012,6 @@ def preparar_emblema_pergamino(img_pil: Image.Image | None, size: int = 180) -> 
 
 
 def generar_sonido_escritura_epoca(path_wav: str, dur_total: float, modo_sonido: str) -> list:
-    """Sintetiza WAV de escritura/tecleo acorde a la época y devuelve lista de pulsos (t, k_idx, carro, tipo)."""
     sr = 44100
     n_samples = max(sr, int(round(dur_total * sr)))
     buf = np.zeros(n_samples, dtype=np.float32)
