@@ -179,10 +179,6 @@ def _descargar_readme_repo(full_name: str, token: str) -> str:
 
 
 def sondear_repos_github_y_evaluar(github_token: str, repos_ya_evaluados: set[str], ahora_dt: datetime) -> dict:
-    """
-    Busca repositorios reales en GitHub según el área rotatoria semanal,
-    lee su README real y evalúa con criterio estricto si mejoran nuestro ecosistema.
-    """
     idx_area = ahora_dt.isocalendar()[1] % len(AREAS_BUSQUEDA_SEMANAL)
     bloque = AREAS_BUSQUEDA_SEMANAL[idx_area]
     limite_fecha = (ahora_dt - timedelta(days=730)).replace(tzinfo=timezone.utc)
@@ -260,7 +256,7 @@ REPOSITORIOS REALES CANDIDATOS ENCONTRADOS EN GITHUB (CON SU README REAL):
 REGLAS ANTI-HUMO (ESTRICTAS):
 1. CERO INVENCIÓN: Evalúa SOLO los repositorios de la lista de arriba usando su `url` exacta.
 2. RESTRICCIONES DE INFRAESTRUCTURA: Ejecutamos en GitHub Actions CPU-ONLY (sin tarjeta gráfica NVIDIA/CUDA), Python 3.11 Debian Bookworm, Node 20, coste 0€. Si un repo exige GPU CUDA obligatoria o API de pago, DESCÁRTALO.
-3. NO DUPLICAR: Si ya tenemos algo equivalente o mejor (ej. ya usamos PyMuPDF, Tesseract, OpenCV, ONNX, Real-ESRGAN, Depth Anything V2, Remotion, Whisper, Ruff, Actionlint), NO lo propongas salvo ventaja técnica demostrada en el README.
+3. NO DUPLICAR: Si ya tenemos algo equivalente o mejor (ej. PyMuPDF, Tesseract, OpenCV, ONNX, Real-ESRGAN, Depth Anything V2, Remotion, Whisper, Ruff, Actionlint), NO lo propongas salvo ventaja técnica demostrada en el README.
 4. Máximo 1 propuesta (solo si aporta una mejora clara y realista). Si ninguno supera claramente lo actual, devuelve `"propuestas": []`.
 5. NUNCA propongas subir `torch` > 2.14 en `salzillo.yml` ni tocar defaults de `historias.yml`.
 
