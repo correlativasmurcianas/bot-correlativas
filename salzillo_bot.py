@@ -304,7 +304,10 @@ def _limpiar(txt: str) -> str:
 
 
 def _extraer_json(txt: str):
-    txt = (txt or "").strip()
+    txt = re.sub(r"<think>[\s\S]*?</think>", "", str(txt or "")).strip()
+    txt = re.sub(r"^```json\s*|^```\s*|```\s*$", "", txt, flags=re.I | re.M).strip()
+    if not txt:
+        return None
     try:
         d = json.loads(txt)
     except Exception:
@@ -1223,30 +1226,39 @@ def _llamar_openai_compat(prov: str, url: str, token: str, modelos: list[str], p
         try:
             content = ([{"type": "text", "text": prompt}] + [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode("utf-8")}} for b in imgs_comp[:3]]) if imgs_comp else prompt
             payload = {"model": mod, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 4200}
-            if extra_params: payload.update(extra_params)
-            if json_mode and any(x in prov for x in ("Groq", "SambaNova", "Mistral")): payload["response_format"] = {"type": "json_object"}
+            if extra_params:
+                payload.update(extra_params)
+            if json_mode and "Groq" in prov:
+                payload["response_format"] = {"type": "json_object"}
             r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json=payload, timeout=40)
+            if r.status_code == 400 and ("response_format" in payload or extra_params):
+                payload.pop("response_format", None)
+                if extra_params:
+                    for ek in extra_params:
+                        payload.pop(ek, None)
+                r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json=payload, timeout=40)
             if r.status_code == 200:
-                data = r.json() if r.text.strip().startswith("{") else {}
-                choices = data.get("choices") or []
-                if choices:
+                data = r.json() if (r.text or "").strip().startswith("{") else {}
+                choices = data.get("choices") if isinstance(data, dict) else None
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     txt = ((choices[0].get("message") or {}).get("content") or "").strip()
-                    if txt: return txt
-            elif r.status_code in (404, 410): continue
-            elif r.status_code in (401, 402, 403):
-                _PROVS_AGOTADOS.add(prov); break
-            elif r.status_code in (429, 500, 502, 503):
-                _PROVS_COOLDOWN[prov] = time.time() + 50; break
-        except Exception:
+                    if txt:
+                        return txt
+                print(f"   [Aviso {prov} {mod}] HTTP 200 sin choices válidos.")
+            else:
+                print(f"   [Aviso {prov} {mod}] HTTP {r.status_code}: {str(getattr(r, 'text', ''))[:100]}")
+                if r.status_code in (404, 410):
+                    continue
+                if r.status_code in (401, 402, 403):
+                    _PROVS_AGOTADOS.add(prov)
+                    break
+                if r.status_code in (429, 500, 502, 503):
+                    _PROVS_COOLDOWN[prov] = time.time() + 50
+                    break
+        except Exception as e_oc:
+            print(f"   [Error {prov} {mod}] {str(e_oc)[:100]}")
             _PROVS_COOLDOWN[prov] = time.time() + 25
     return ""
-
-
-def _obtener_cliente_gemini(api_key: str, forzar_nuevo: bool = False):
-    global _CLIENTES_GEMINI_PERSISTENTES
-    if forzar_nuevo or api_key not in _CLIENTES_GEMINI_PERSISTENTES:
-        _CLIENTES_GEMINI_PERSISTENTES[api_key] = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=45_000))
-    return _CLIENTES_GEMINI_PERSISTENTES[api_key]
 
 
 def _llamar_gemini(prompt: str, imgs_comp: list[bytes], json_mode: bool, modelos_pref: list[str] | None = None, turno_offset: int = 0) -> str:
@@ -1277,18 +1289,21 @@ def _llamar_gemini(prompt: str, imgs_comp: list[bytes], json_mode: bool, modelos
                         r = _obtener_cliente_gemini(k, forzar_nuevo=True).models.generate_content(model=mod, contents=parts, config=types.GenerateContentConfig(**cfg_kwargs))
                     else:
                         raise
-                if r.text and r.text.strip():
-                    time.sleep(0.35)
+                if getattr(r, "text", None) and r.text.strip():
+                    time.sleep(1.8)  # evita saturar el límite por minuto en PDFs multi-folio
                     return r.text.strip()
             except Exception as e:
                 err = str(e)
+                print(f"   [Aviso Gemini {mod} k{idx_k}] {err[:120]}")
                 if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
                     for m_all in (modelos_pref or MODELOS_GEMINI):
                         _GEMINI_AGOTADOS.add((idx_k, m_all))
-                elif any(c in err for c in ("404", "410", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
+                elif any(c in err for c in ("404", "410", "NOT_FOUND")):
                     _GEMINI_AGOTADOS.add((idx_k, mod))
+                elif any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
+                    _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 65
                 elif any(c in err for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timeout")):
-                    _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 35
+                    _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 45
     return ""
 
 def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mode: bool = False, preferir_groq: bool = False, turno_offset: int = 0) -> str:
@@ -1384,7 +1399,10 @@ Devuelve SOLO JSON:
   "propiedades": [{{"comprador_vendedor":"","tipo_bien":"CASA|HUERTO_MORERALES|SEDA_GUSANOS|CENSO|HERENCIA","ubicacion_literal":"","parroquia_partido":"","linderos":"","linderos_estructurados":{{"levante":"","poniente":"","mediodia":"","norte":"","acequia_riego":"","hito_cercano":""}},"extension_tahullas":"-","importe_literal":"[ilegible]","importe_reales_num":0,"observaciones":""}}],
   "obras_escultoricas": [{{"autor":"Francisco Salzillo|Nicolás Salzillo","obra":"","comitente":"","lugar":"Murcia","importe_literal":"[ilegible]","importe_reales_num":0,"plazos_condiciones":""}}]
 }}"""
-    d1 = _llamar_ia_json(prompt_p1, imgs_muestra[:2], preferir_groq=False)
+    imgs_p1 = [] if len((transcripcion_completa or "").strip()) >= 800 else imgs_muestra[:2]
+    d1 = _llamar_ia_json(prompt_p1, imgs_p1, preferir_groq=False)
+    if not d1:
+        d1 = _llamar_ia_json(prompt_p1, [], preferir_groq=True)
     if not d1 or not d1.get("es_familia_salzillo"):
         return d1
     prompt_v2 = f"""Verificador Supremo Anti-Invención. Coteja este JSON contra la transcripción:
