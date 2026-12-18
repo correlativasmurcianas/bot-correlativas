@@ -309,7 +309,13 @@ def construir_inventario_herramientas_reales() -> str:
             if fn.endswith(".py") and fn != "__init__.py"
         )
     inv = {
-        "motor_video": "Remotion (React + CSS 3D + Rough.js) + FFmpeg Sidechain Limpio",
+        "motor_video": "Remotion (React + CSS 3D + Rough.js) + FFmpeg Sidechain Limpio (-14 LUFS)",
+        "estilos_remotion_disponibles": [
+            "prensa_macro (rack-focus inicial + párrafo 3D pop-out con subrayado Rough.js)",
+            "cronica_3d (split-screen: foto 2.5D viva arriba + tablero archivo abajo con año y cita)",
+            "comparativa_archivo (expediente abierto, estampilla año 0.4s + tarjetas deslizantes)",
+            "dossier_citas (fondo pergamino claro #F4EFE6, plana a la izquierda y citas tipográficas gigantes)",
+        ],
         "vision_y_ocr": "Tesseract OCR (spa/eng) + OpenCV + FFT 2D destramado + Real-ESRGAN x2",
         "profundidad_25d": "Separación Foreground / Inpainted Background en capas 3D",
         "plugins_activos": plugins,
@@ -403,7 +409,7 @@ def recopilar_metricas_ig_por_formato() -> dict:
             "media_saved": round(sum(v["saved"]) / n, 1),
             "media_shares": round(sum(v["shares"]) / n, 1),
             "avg_watch_seg": round(sum(v["watch_s"]) / len(v["watch_s"]), 1) if v["watch_s"] else "-",
-            "skip_3s_pct": round(sum(v["skip"]) / len(v["skip"]), 1) if v["skip"] else "-",
+            "skip_rate_3s_pct": round(sum(v["skip"]) / len(v["skip"]), 1) if v["skip"] else "-",
             "dms_archivo": v["dms"],
         }
     return out
@@ -491,7 +497,6 @@ def _analizar_video_integro_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_
 
 
 def _analizar_tira_frames_respaldo(prompt_base: str, tira_jpg: bytes) -> dict | None:
-    """Respaldo visual cuando Gemini Video da 429: inspecciona los 4 fotogramas clave con Groq/OpenRouter Vision."""
     if not tira_jpg:
         return None
     b64 = base64.b64encode(tira_jpg).decode("utf-8")
@@ -754,19 +759,25 @@ def buscar_y_ver_tendencias_reels_reales() -> dict:
 def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> dict | None:
     mp4_bytes = it.get("mp4_bytes") or b""
     met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
-    prompt = f"""Eres el Comité Mundial de Montaje Cinematográfico, Retención 3s y Audio de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).
+    prompt = f"""Eres el Comité de 4 Editores de Vídeo de Instagram de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).
 MIRA Y ESCUCHA ESTE VÍDEO MP4 COMPLETO DEL MODO [{it['modo']}] ({it['cofradia']}).
 Telemetría medida: dur={it['duracion_s']}s | res={it['resolucion']} | mov_global={it['mov_global']} | mov_manos={it['mov_manos']} | manos_mediapipe={it['manos_detectadas_frames']} | hook_3s={it['hook_3s_delta']} | vol_medio={it.get('vol_medio_db')}dB | vol_max={it.get('vol_max_db')}dB.
 Métricas IG reales de este modo: {json.dumps(met_modo, ensure_ascii=False)}
 Audiencia IG: {aud_txt[:700]}
 
-SÉ BRUTALMENTE HONESTO (cero peloteo). Señala cada fallo visual o de audio (saturación, estática, bombeo, música que tapa la voz) con MINUTO:SEGUNDO exacto.
+DELIBERACIÓN DEL COMITÉ DE 4 EXPERTOS:
+- Editor 1 (Hook 0-3s): ¿Atrapa en los primeros 0.8s o hay retardo? ¿El primer fotograma genera curiosidad real?
+- Editor 2 (Ritmo Visual y Motion Graphics): ¿Cambia de plano cada 2.5–3.5s o se siente estático? ¿El texto estorba?
+- Editor 3 (Sonido Broadcast): ¿Voz nítida y cálida sin saturación? ¿La marcha suena con ducking sin tapar la voz?
+- Editor 4 (Anti-Redundancia): ¿Se confunde con otros modos existentes o tiene identidad propia inconfundible?
+
 DEVUELVE SOLO JSON:
 {{
   "modo": "{it['modo']}",
   "nota_1_10": 6,
   "redundante_con": "ninguno | OTRO_MODO",
-  "diagnostico_duro": "Crítica directa con minutos:segundos exactos tras ver y oír el vídeo..."
+  "diagnostico_duro": "Crítica directa y constructiva con minuto:segundo exacto...",
+  "recomendacion_estilo_remotion": "prensa_macro | cronica_3d | comparativa_archivo | dossier_citas"
 }}"""
 
     d = _analizar_video_integro_gemini(prompt, mp4_bytes=mp4_bytes)
@@ -832,10 +843,10 @@ Re-audita este VÍDEO DEMO recién renderizado para la propuesta:
 
 Telemetría real: dur={met['duracion_s']}s | res={met['resolucion']} | mov_global={met['mov_global']} | mov_manos={met['mov_manos']} | hook_3s={met['hook_3s_delta']} | vol_medio={met.get('vol_medio_db')}dB | vol_max={met.get('vol_max_db')}dB.
 
-Mira Y ESCUCHA el vídeo completo con rigor:
-1. AUDIO: ¿Se oye la voz nítida, cálida y sin distorsión, sin ruidos de estática/fritura, sin bombeo robótico y con la música suave debajo? Si el audio suena sucio o distorsionado, pon `cumple_objetivo: false` y `nota_1_10 <= 4`.
-2. IMAGEN: ¿Tiene aspecto documental realista y sobrio (sin caras deformadas, sin neones/cajas baratas, sin texto tapado)?
-3. ¿Cumple visualmente lo prometido en la propuesta?
+Comité de 4 Expertos:
+1. AUDIO: ¿Voz nítida, cálida, sin distorsión ni estática, con música suave de fondo? Si satura o suena sucio: cumple_objetivo=false y nota<=4.
+2. IMAGEN: ¿Aspecto documental sobrio, sin deformaciones 2D ni rectángulos planos?
+3. RITMO: ¿Cumple visualmente lo prometido en la propuesta?
 
 DEVUELVE SOLO JSON:
 {{
@@ -932,11 +943,22 @@ def generar_propuestas_y_tendencias(
 
     hay_fuentes_tendencias = bool(videos_vistos or ig_reales or web_items)
 
-    prompt = f"""Eres el Director Creativo Jefe de '@lascorrelativasmurcianas' (Semana Santa e historia documental de Murcia capital; estética sobria, elegante, museográfica — CERO aspectos artificiales, CERO neones ni caras de muñeco).
+    prompt = f"""Eres el Comité de 4 Editores de Vídeo de Instagram de '@lascorrelativasmurcianas' (Semana Santa e historia documental de Murcia capital; estética sobria, elegante, museográfica — CERO aspectos artificiales, CERO neones ni caras de muñeco).
+
+COMITÉ DE EXPERTOS QUE DELIBERA:
+1. Editor 1 (Hook 0-3s): ¿Cómo atrapar al espectador antes del frame 15 (0.5s)? (Ej: estampilla año gigante, rack-focus sobre el titular o recorte macro).
+2. Editor 2 (Ritmo y Motion Graphics): Exige alternancia de estilos en Remotion:
+   - prensa_macro (rack-focus y párrafo 3D pop-out)
+   - cronica_3d (split-screen: foto viva arriba + tablero archivo abajo con año y cita)
+   - comparativa_archivo (expediente abierto, impacto año 0.4s + tarjetas deslizantes)
+   - dossier_citas (fondo pergamino claro #F4EFE6, plana a la izquierda y citas tipográficas gigantes)
+3. Editor 3 (Ingeniero de Sonido Broadcast): Normalización estricta a -14 LUFS, compresión sidechain limpia para que la voz respire sobre la marcha procesional.
+4. Editor 4 (Comisario Anti-Redundancia): Prohibido proponer un modo que replique visualmente lo que ya hace 'CineHuerta' o 'hemeroteca_lupa_viva'.
+
 Diagnóstico real tras ver y escuchar NUESTROS MP4 actuales:
 {json.dumps(diagnosticos, ensure_ascii=False, indent=2)}
 
-INVENTARIO REAL DEL MOTOR PRO EN EL REPOSITORIO:
+INVENTARIO REAL DEL MOTOR EN EL REPOSITORIO:
 {inventario_real}
 
 CRITERIO Y RECHAZOS DEL EDITOR HUMANO:
@@ -949,18 +971,15 @@ Métricas IG propias por subformato: {json.dumps(metricas_ig, ensure_ascii=False
 {json.dumps(videos_vistos, ensure_ascii=False)[:2600] if videos_vistos else "NINGUNO"}
 
 2. REELS DE INSTAGRAM LEÍDOS VÍA META GRAPH API OFICIAL ({len(ig_reales)}):
-{json.dumps(ig_reales, ensure_ascii=False)[:1400] if ig_reales else "NINGUNO (añade CUENTAS_REFERENCIA_IG en Config_Sistema si quieres vigilar cuentas IG públicas)"}
+{json.dumps(ig_reales, ensure_ascii=False)[:1400] if ig_reales else "NINGUNO"}
 
 3. ARTÍCULOS/ENLACES WEB REALES ({len(web_items)}):
 {json.dumps(web_items, ensure_ascii=False)[:1600] if web_items else "NINGUNO"}
 
-REGLA ANTI-INVENCIÓN PARA TENDENCIAS:
-- Si `videos_vistos` y `ig_reales` y `web_items` están vacíos, devuelve `"tendencias_adaptadas": []`.
-- Cada tendencia que propongas DEBE basarse en una de las evidencias reales de arriba e incluir su campo `"url_fuente"` exacto y `"tipo_evidencia": "VIDEO_VISTO" | "META_API_IG" | "ARTICULO_WEB"`. PROHIBIDO inventar URLs ni fingir que viste un vídeo si solo leíste un artículo web.
-
-TAREA 2 — PROPUESTAS IMPLEMENTABLES EN `modos_lab_plugins/*.py` o `remotion_tv/src/` (entre 2 y 4):
-- CADA PROPUESTA DEBE SER UN OBJETO CON LAS CLAVES INDICADAS, NUNCA UN STRING.
-- PROHIBIDO proponer caras caminando con IA ni deformaciones 2D ni rectángulos Pillow cutres.
+REGLAS ESTRICTAS:
+- Si no hay fuentes externas, devuelve "tendencias_adaptadas": [].
+- Cada tendencia debe incluir su "url_fuente" real.
+- Las propuestas deben ser objetos JSON con especificación técnica clara aprovechando los 4 estilos de Remotion.
 
 DEVUELVE SOLO JSON:
 {{
@@ -984,7 +1003,7 @@ DEVUELVE SOLO JSON:
       "riesgo": "BAJO" | "MEDIO",
       "garantias": "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS",
       "archivos": ["modos_lab_plugins/ejemplo_modo.py"],
-      "especificacion_tecnica": "Detalles de tiempos, párrafo pop-out, foto extraída 2.5D multicapa, subrayado OCR y audio limpio."
+      "especificacion_tecnica": "Indica cuál de los 4 estilos usará (prensa_macro, cronica_3d, comparativa_archivo, dossier_citas) y los tiempos exactos."
     }}
   ]
 }}"""
@@ -1066,7 +1085,7 @@ DEVUELVE SOLO JSON:
 
 def main():
     print("==========================================================")
-    print("  AUDITOR CREATIVO DE REELS v3.4 (VÍDEO + RESPALDO VISION)")
+    print("  AUDITOR CREATIVO DE REELS v3.5 (COMITÉ 4 EDITORES IG)")
     print("==========================================================")
     _asegurar_pestanas()
     ahora_es = datetime.now(TZ_ES)
@@ -1100,7 +1119,7 @@ def main():
         if dg:
             print(f"-> [{m['modo']}] Auditado recientemente ({dg.get('nota_1_10')}/10). Reutilizando análisis para reservar cuota a Fase 2.")
         else:
-            print(f"-> Analizando MP4 completo con Gemini Video [{m['modo']}] ({m['id_reel']})...")
+            print(f"-> Analizando MP4 completo con Comité de 4 Editores [{m['modo']}] ({m['id_reel']})...")
             dg = auditar_video_nativo_gemini(it, metricas_ig, aud_txt)
             time.sleep(4)
             if dg:
@@ -1214,12 +1233,82 @@ def main():
             body={"values": nuevas_props},
         ).execute()
         notificador.enviar_aviso(
-            "🎬 Nuevas propuestas creativas del Lab",
+            "🎬 Nuevas propuestas creativas del Lab (Comité 4 Editores)",
             "\n".join(f"- {np_[0]}: {np_[4]}" for np_ in nuevas_props),
         )
 
-    print(f"\n-> Fin Auditoría Creativa: {len(filas_crea)} modos auditados | {n_vid_vistos} vídeos íntegros analizados | {len(tendencias_adaptadas)} tendencias | {len(nuevas_props)} propuestas.")
+    print(f"\n-> Fin Auditoría Creativa: {len(filas_crea)} modos auditados | {n_vid_vistos} vídeos analizados | {len(tendencias_adaptadas)} tendencias | {len(nuevas_props)} propuestas.")
 
 
 if __name__ == "__main__":
     main()
+```
+
+---
+
+### 4. `modos_lab_plugins/hemeroteca_lupa_viva.py` (Completo)
+
+Sustituye todo tu archivo `modos_lab_plugins/hemeroteca_lupa_viva.py` por este código:
+
+```python
+import re
+from PIL import Image
+
+import herramientas_lab as hl
+
+MODO_ID = "HEMEROTECA_LUPA_VIVA"
+MODO_META = {
+    "nombre": "🔍 Hemeroteca Lupa Viva (Lab)",
+    "descripcion": "Cámara 3D sobre el periódico con rack-focus inicial, párrafo despegado pop-out y subrayado orgánico Rough.js sobre coordenadas OCR reales de la cita.",
+}
+
+
+def construir(
+    tmp_dir: str,
+    orig_img: Image.Image | None,
+    lamina_imgs: list,
+    logo_img: Image.Image | None,
+    escudo_img: Image.Image | None,
+    cofradia: str,
+    periodico: str,
+    fecha_doc: str,
+    texto_locucion: str,
+    laminas_texto: list,
+    path_mp3: str,
+    path_srt: str,
+    path_ass: str,
+    dur_audio: float,
+    audio_marcha: str,
+    marcha_start: int,
+    out_mp4: str,
+    **kwargs,
+):
+    citas = []
+    for lt in (laminas_texto or []):
+        m = re.search(r"«([^»]{12,110})»", str((lt or {}).get("cuerpo") or ""))
+        if m:
+            citas.append(m.group(1))
+
+    return hl.renderizar_con_remotion_lab(
+        tmp_dir=tmp_dir,
+        estilo="prensa_macro",
+        orig_img=orig_img,
+        lamina_imgs=lamina_imgs,
+        logo_img=logo_img,
+        escudo_img=escudo_img,
+        cofradia=cofradia,
+        periodico=periodico,
+        fecha_doc=fecha_doc,
+        laminas_texto=laminas_texto,
+        path_mp3=path_mp3,
+        path_srt=path_srt,
+        dur_audio=dur_audio,
+        audio_marcha=audio_marcha,
+        marcha_start=marcha_start,
+        out_mp4=out_mp4,
+        citas_resaltar=citas,
+    )
+
+
+construir_hemeroteca_lupa_viva = construir
+
