@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
   packages: read
+  
+concurrency:
+  group: comment-bot
+  cancel-in-progress: false  
 
 jobs:
   responder-comentarios:
@@ -17,7 +21,7 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 4
+    timeout-minutes: 8
 
     steps:
       - name: Descargar código
