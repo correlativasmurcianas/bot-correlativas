@@ -285,8 +285,9 @@ def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
     except SyntaxError as se:
         return False, f"SyntaxError en {rel} línea {se.lineno}: {se.msg}"
 
-    es_plugin = rel.startswith(f"{PLUGINS_DIR}/") or rel == "modos_lab.py"
-    modulos_prohibidos = {"socket", "shutil", "pathlib", "requests", "urllib", "http", "curl_cffi", "ctypes", "importlib", "pickle"}
+    plugins_dir = "modos_lab_plugins"
+    es_plugin = rel.startswith(f"{plugins_dir}/") or rel == "modos_lab.py"
+    modulos_prohibidos = {"socket", "shutil", "pathlib", "requests", "urllib", "http", "curl_cffi", "ctypes", "importlib", "pickle", "subprocess"}
     llamadas_prohibidas = {"eval", "exec", "compile", "__import__", "system", "popen", "getenv", "getattr", "setattr", "globals", "locals", "vars", "breakpoint"}
     atributos_prohibidos = {"environ", "getenv", "system", "popen", "execv", "execve", "execl", "spawnl", "spawnv", "putenv", "__subclasses__", "__builtins__"}
 
