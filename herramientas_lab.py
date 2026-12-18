@@ -136,13 +136,6 @@ def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str]
     if pytesseract is not None and shutil.which("tesseract"):
         try:
             gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-            lang = "spa"
-            try:
-                if "spa" not in pytesseract.get_languages(config=""):
-                    lang = "eng"
-            except Exception:
-                lang = "eng"
-            data = pytesseract.image_to_data(gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
             gray_ocr, M_inv = _deskew_texto_ocr(gray)
             lang = "spa"
             try:
