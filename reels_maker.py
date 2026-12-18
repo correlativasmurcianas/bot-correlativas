@@ -709,12 +709,36 @@ def _dibujar_cabecera_vertical(draw: ImageDraw.ImageDraw, cofradia: str, periodi
 
 
 def _construir_filtro_audio_mezcla(idx_voz: int, idx_marcha: int | None, dur_total: float, idx_campana: int | None = None) -> str:
+    # loudnorm ANTES de adelay/apad para medir solo la voz real (sin silencio final)
+    voz_f = (
+        f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+        f"loudnorm=I=-16:TP=-2.0:LRA=9,"
+        f"adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS[voz]"
+    )
     if idx_campana is not None and idx_marcha is not None:
-        return f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=1.25[voz];[{idx_marcha}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,afade=t=in:st=0:d=0.8,afade=t=out:st={max(0.5, dur_total-1.8):.2f}:d=1.8,volume=0.20[mar];[{idx_campana}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.22[cam];[voz][mar][cam]amix=inputs=3:duration=longest:dropout_transition=0,volume=2.0[aout]"
+        return (
+            f"{voz_f};"
+            f"[{idx_marcha}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,"
+            f"afade=t=in:st=0:d=0.8,afade=t=out:st={max(0.5, dur_total-1.8):.2f}:d=1.8,volume=0.14[mar];"
+            f"[{idx_campana}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.14[cam];"
+            f"[voz][mar][cam]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,"
+            f"alimiter=limit=0.89:attack=5:release=50:level=0[aout]"
+        )
     if idx_marcha is not None:
-        return f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=1.25[voz];[{idx_marcha}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,afade=t=in:st=0:d=0.8,afade=t=out:st={max(0.5, dur_total-1.8):.2f}:d=1.8,volume=0.20[mar];[voz][mar]amix=inputs=2:duration=longest:dropout_transition=0,volume=2.0[aout]"
-    return f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS[aout]"
-
+        return (
+            f"{voz_f};"
+            f"[{idx_marcha}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15,"
+            f"afade=t=in:st=0:d=0.8,afade=t=out:st={max(0.5, dur_total-1.8):.2f}:d=1.8,volume=0.14[mar];"
+            f"[voz][mar]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,"
+            f"alimiter=limit=0.89:attack=5:release=50:level=0[aout]"
+        )
+    return (
+        f"{voz_f};"
+        f"[voz]alimiter=limit=0.89:attack=5:release=50:level=0[aout]"
+    )
 
 def construir_clip_mixto_1x1(tmp_dir, lam_img, es_portada, audio_path, audio_start, out_mp4, path_voz_mp3="", dur_voz=0.0):
     dur = max(5.0 if es_portada else 6.5, dur_voz + 1.4) if (path_voz_mp3 and dur_voz > 0) else (5.0 if es_portada else 6.5)
@@ -726,10 +750,10 @@ def construir_clip_mixto_1x1(tmp_dir, lam_img, es_portada, audio_path, audio_sta
     if path_voz_mp3 and os.path.exists(path_voz_mp3):
         inputs = ["-loop", "1", "-i", png_path, "-i", path_voz_mp3] + (["-ss", str(audio_start), "-i", audio_path] if audio_path else [])
         af = _construir_filtro_audio_mezcla(1, 2 if audio_path else None, dur)
-        subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", f"[0:v]{vf}[vout];{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur:.2f}", "-r", "30", "-c:v", "libx264", "-crf", "24", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", f"[0:v]{vf}[vout];{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur:.2f}", "-r", "30", "-c:v", "libx264", "-crf", "24", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         inputs = ["-loop", "1", "-i", png_path] + (["-ss", str(audio_start), "-i", audio_path] if audio_path else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
-        subprocess.run(["ffmpeg", "-y"] + inputs + ["-vf", vf, "-t", f"{dur:.2f}", "-r", "30", "-c:v", "libx264", "-crf", "24", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["ffmpeg", "-y"] + inputs + ["-vf", vf, "-t", f"{dur:.2f}", "-r", "30", "-c:v", "libx264", "-crf", "24", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def construir_reel_carrusel(tmp_dir, lamina_imgs, logo_img, escudo_img, cofradia, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, marcha_start, out_mp4):
@@ -777,7 +801,7 @@ def construir_reel_carrusel(tmp_dir, lamina_imgs, logo_img, escudo_img, cofradia
         partes.append(f"[{prev}]subtitles='{srt_esc}':force_style='{estilo}'[vout]")
         filter_v = ";".join(partes)
     af = _construir_filtro_audio_mezcla(len(clips), len(clips) + 1 if audio_marcha else None, dur_total)
-    subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", f"{filter_v};{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-maxrate", "520k", "-bufsize", "1040k", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", f"{filter_v};{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-maxrate", "520k", "-bufsize", "1040k", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def construir_reel_periodico(tmp_dir, orig_img, logo_img, escudo_img, cofradia, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, marcha_start, out_mp4):
@@ -805,7 +829,7 @@ def construir_reel_periodico(tmp_dir, orig_img, logo_img, escudo_img, cofradia, 
     vf = f"[0:v]scale=2820:3300,zoompan=z='1.0+0.65*(on/{total_frames})':x='(iw-iw/zoom)*(0.5+0.12*sin(on/90))':y='(ih-ih/zoom)*(0.12+0.65*(on/{total_frames}))':d={total_frames}:s=940x1100:fps=30[paper];color=c=#F4EFE6:s=1080x1920:d={dur_total+0.2:.2f}:r=30[base];[base][paper]overlay=70:285[wp];[wp][1:v]overlay=0:0,subtitles='{srt_esc}':force_style='{estilo}'[vout]"
     inputs = ["-loop", "1", "-i", orig_p, "-i", ov_p, "-i", path_mp3] + (["-ss", str(marcha_start), "-i", audio_marcha] if audio_marcha else [])
     af = _construir_filtro_audio_mezcla(2, 3 if audio_marcha else None, dur_total)
-    subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", f"{vf};{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-maxrate", "520k", "-bufsize", "1040k", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", f"{vf};{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-maxrate", "520k", "-bufsize", "1040k", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 # --- FOTOS, JUEZ Y GENERACIÓN ---
@@ -1165,8 +1189,24 @@ def construir_reel_cronica_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escu
     ass_esc = path_ass.replace("\\", "/").replace(":", "\\:")
     inputs_ff = ["-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24", "-s", "1080x1920", "-r", str(fps), "-i", "-", "-i", path_mp3, "-i", path_keys] + (["-ss", str(marcha_start), "-i", audio_marcha] if audio_marcha else [])
     fade_st = max(0.5, dur_total - 2.2)
-    af = f"[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,adelay=250|250,apad,atrim=0:{dur_total:.2f},volume=1.30[voz];[2:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=0:{dur_total:.2f},volume=0.12[keys];" + (f"[3:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=0:{dur_total:.2f},afade=t=in:st=0:d=0.8,afade=t=out:st={fade_st:.2f}:d=2.2,volume=0.18[mar];[voz][keys][mar]amix=inputs=3:duration=longest,volume=2.0[aout]" if audio_marcha else "[voz][keys]amix=inputs=2:duration=longest,volume=1.8[aout]")
-    proc = subprocess.Popen(["ffmpeg", "-y", *inputs_ff, "-filter_complex", f"[0:v]ass='{ass_esc}'[vout];{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-maxrate", "460k", "-bufsize", "920k", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out_mp4], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    af = (
+        f"[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+        f"loudnorm=I=-16:TP=-2.0:LRA=9,"
+        f"adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS[voz];"
+        f"[2:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+        f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.09[keys];"
+        + (
+            f"[3:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,"
+            f"afade=t=in:st=0:d=0.8,afade=t=out:st={fade_st:.2f}:d=2.2,volume=0.13[mar];"
+            f"[voz][keys][mar]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,"
+            f"alimiter=limit=0.89:attack=5:release=50:level=0[aout]"
+            if audio_marcha else
+            f"[voz][keys]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,"
+            f"alimiter=limit=0.89:attack=5:release=50:level=0[aout]"
+        )
+    )
+    proc = subprocess.Popen(["ffmpeg", "-y", *inputs_ff, "-filter_complex", f"[0:v]ass='{ass_esc}'[vout];{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-maxrate", "460k", "-bufsize", "920k", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_mp4], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     f_type, f_hook, f_pie = ev.cargar_fuente(ev.FONT_MONO, 24), ev.cargar_fuente(ev.FONT_SERIF_BOLD, 34), ev.cargar_fuente(ev.FONT_SERIF_ITALIC, 20)
     f_hook_end, f_doc_start = int(4.2 * fps), max(int(4.2 * fps) + 120, total_frames - int(9.5 * fps))
     frames_por_dib, frames_respiro = max(60, (f_doc_start - f_hook_end) // max(1, len(dibujos_data))), int(0.65 * fps)
@@ -1318,7 +1358,7 @@ def construir_reel_documental_tv(tmp_dir, orig_img, lamina_imgs, logo_img, escud
     subprocess.run(["npx", "remotion", "render", "src/index.ts", "DocumentalTV", raw_mp4, "--props=./props.json"], cwd=remotion_dir, check=True)
     inputs = ["-i", raw_mp4, "-i", path_mp3] + (["-ss", str(marcha_start), "-i", audio_marcha] if audio_marcha else [])
     af = _construir_filtro_audio_mezcla(1, 2 if audio_marcha else None, dur_total)
-    subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", af, "-map", "0:v", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", af, "-map", "0:v", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     shutil.rmtree(job_dir, ignore_errors=True)
 
 
