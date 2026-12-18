@@ -888,11 +888,15 @@ def _buscar_paginas_google_y_ddg(queries: list, ent: str, ctx: str, urls_usadas:
     urls_p, vistas = [], set()
     for k in GEMINI_KEYS[:1]:
         try:
-            resp = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=15_000)).models.generate_content(model=MODELOS_GEMINI[0], ...
+            resp = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=15_000)).models.generate_content(
+                model=MODELOS_GEMINI[0],
+                contents=f"Busca páginas web con fotografías reales de: {queries[0]}.",
+                config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0),
+            )
             for cw in (getattr(getattr((getattr(resp, "candidates", None) or [None])[0], "grounding_metadata", None), "grounding_chunks", None) or []):
                 wo = getattr(cw, "web", None)
                 u, t = (getattr(wo, "uri", "") if wo else ""), (getattr(wo, "title", "") if wo else "")
-                if u and u not in vistas and not _contiene_otra_cofradia(t, ctx):
+                if u and u not in vistas and u not in urls_usadas and not _contiene_otra_cofradia(t, ctx):
                     vistas.add(u)
                     urls_p.append((u, t))
         except Exception:
@@ -901,7 +905,7 @@ def _buscar_paginas_google_y_ddg(queries: list, ent: str, ctx: str, urls_usadas:
         try:
             for it in list(ev.DDGS(timeout=12).text(queries[0], region="es-es", max_results=6)):
                 u = it.get("href") or it.get("url") or ""
-                if u.startswith("http") and u not in vistas and not _contiene_otra_cofradia(it.get("title") or "", ctx):
+                if u.startswith("http") and u not in vistas and u not in urls_usadas and not _contiene_otra_cofradia(it.get("title") or "", ctx):
                     vistas.add(u)
                     urls_p.append((u, it.get("title") or ""))
         except Exception:
