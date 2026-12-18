@@ -7,6 +7,14 @@ on:
     - cron: "0 16 * * *"
   workflow_dispatch:
     inputs:
+      auto:
+        description: "Modo automático"
+        required: false
+        default: "auto"
+      force:
+        description: "Forzar ejecución"
+        required: false
+        default: "false"
       max_filas_lote:
         description: "Máximo de filas por turno"
         required: false

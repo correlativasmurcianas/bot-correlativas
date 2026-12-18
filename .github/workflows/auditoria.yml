@@ -2,6 +2,15 @@ name: Auditoría Diaria Instagram
 
 on:
   workflow_dispatch:
+    inputs:
+      auto:
+        description: "Modo automático"
+        required: false
+        default: "auto"
+      force:
+        description: "Forzar ejecución"
+        required: false
+        default: "false"
   schedule:
     - cron: '0 5 * * *'
 
