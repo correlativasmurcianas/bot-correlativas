@@ -67,9 +67,12 @@ MARCHAS_LIBRES = [
 ]
 
 LEXICO_MURCIANO_REGLA = (
-    "LÉXICO NAZARENO AUTÉNTICO DE MURCIA CAPITAL:\n"
-    "- TÉRMINOS PROPIOS: estante / estantes, cabo de andas, mayordomo, penitente, capuz, túnica, enagüilla, senojil, esparteñas, horquilla, trono / paso, burlas, caramelos, carrera.\n"
-    "- PROHIBIDOS ABSOLUTOS (rechazar/corregir siempre): 'cabo de varas', 'capataz', 'contraguía', 'costalero/s', 'cargador/es', 'hombre de trono', 'chicotá', 'levantá', 'arriá', 'madrugá', 'misterio', 'saeta', 'hábito'."
+    "LÉXICO NAZARENO AUTÉNTICO DE MURCIA CAPITAL (USAR SOLO SI EL POST TRATA ESE ELEMENTO):\n"
+    "- estante (nazareno que carga el trono o su vara de apoyo), cabo de andas (quien manda el paso), "
+    "mayordomo, penitente, capuz, túnica, enaguas (prenda blanca almidonada bajo túnica corta), "
+    "sená (pliegue de túnica en la cintura), cíngulo, medias de repizco, ligas, esparteñas, "
+    "burlas, caramelos, trono / paso, tarima.\n"
+    "- Si el post no menciona vestimenta ni portadores, no los introduzcas."
 )
 
 try:
@@ -217,10 +220,24 @@ def _sanear_palabros_murcia(texto: str) -> str:
     if not texto:
         return texto
     for pat, rep in (
-        (r"\bcabos? de varas\b", "cabo de andas"),
+        (r"\bcabos?\s+de\s+varas?\b", "cabo de andas"),
+        (r"\bcapataces\b", "cabos de andas"),
         (r"\bcapataz\b", "cabo de andas"),
+        (r"\bcontragu[ií]as?\b", "cabo de andas"),
         (r"\bcostaleros\b", "estantes"),
         (r"\bcostalero\b", "estante"),
+        (r"\bcargadores\b", "estantes"),
+        (r"\bcargador\b", "estante"),
+        (r"\bhombres?\s+de\s+trono\b", "estantes"),
+        (r"\benag[uü]illas?\b", "enaguas"),
+        (r"\bhorquillas?\b", "estante"),
+        (r"\bsenojiles\b", "cíngulos"),
+        (r"\bsenojil\b", "cíngulo"),
+        (r"\bcapirotes\b", "capuces"),
+        (r"\bcapirote\b", "capuz"),
+        (r"\bpasos?\s+de\s+misterio\b", "trono"),
+        (r"\bmadrug[aá]\b", "noche procesional"),
+        (r"\b(?:chicot[aá]|levant[aá]|arri[aá])\b", "marcha del trono"),
     ):
         texto = re.sub(pat, rep, texto, flags=re.IGNORECASE)
     return texto
@@ -550,7 +567,7 @@ def elegir_post_y_hora_con_agentes():
     if len(metricas) <= 1:
         raise RuntimeError("No hay datos en 'Metricas_Posts_IG'.")
     auditoria = leer_hoja("Auditoria_IG")
-    aud_resumen = "\n".join([" | ".join(r[:4]) for r in auditoria[:18]])
+    aud_resumen = "\n".join([" | ".join(r[:4]) for r in auditoria[:20]])
 
     asegurar_pestana("Historial_Historias_IG", ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia", "Views_Story", "Reach_Story", "Shares_Story", "ID_Story_Meta"])
     hist_rows = leer_hoja("Historial_Historias_IG")
@@ -677,7 +694,7 @@ Borrador Story generado:
 {json.dumps(d, ensure_ascii=False)}
 
 Comprueba OBLIGATORIAMENTE:
-1) ¿Usa palabros ajenos a Murcia capital? Si es así, cámbialos a 'cabo de andas', 'estante', 'capuz', 'enagüilla', 'trono'.
+1) ¿Usa algún término impropio de Murcia capital? Cámbialo por el léxico auténtico de Murcia ('cabo de andas', 'estante', 'capuz', 'enaguas', 'sená', 'cíngulo', 'trono').
 2) ¿Habla en presente/futuro como si procesiones pasadas estuvieran por venir?
 Devuelve JSON corregido:
 {{"aprobado": true/false, "motivo": "...", "titular_corregido": "...", "datos_pantalla_corregidos": ["..."], "locucion_corregida": "..."}}"""
