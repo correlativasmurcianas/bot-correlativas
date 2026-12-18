@@ -22,13 +22,13 @@ import estudio_vivo as ev
 def color_tunica_murcia(cofradia: str) -> tuple[str, str]:
     t = (cofradia or "").lower()
     if "sangre" in t or "colora" in t:
-        return "huerta_encarnado", "deep crimson red Murcia nazarene tunic with wide short pleated skirt (enagüilla), tall pointed capuz hood, and satin senojil sash"
+        return "huerta_encarnado", "deep crimson red Murcia nazarene short tunic with white pleated enaguas underskirt, tall pointed capuz hood, and satin cingulo sash"
     if "amparo" in t or "nicol" in t:
         return "huerta_azul", "royal blue Murcia nazarene tunic, tall pointed capuz hood, and cream linen sash"
     if "esperanza" in t or "pedro" in t:
         return "huerta_verde", "emerald green Murcia nazarene tunic and tall pointed capuz hood"
     if "perd" in t or "antol" in t:
-        return "huerta_malva", "magenta-mauve Murcia nazarene tunic and tall pointed capuz hood"
+        return "huerta_malva", "magenta-mauve Murcia nazarene tunic, white pleated enaguas underskirt, and tall pointed capuz hood"
     if "sepulcro" in t or "servitas" in t or "silencio" in t or "refugio" in t or "yacente" in t or "soledad" in t:
         return "huerta_negro", "solemn black velvet Murcia nazarene tunic and tall pointed capuz hood"
     if "resucitado" in t or "blanco" in t:
@@ -37,7 +37,7 @@ def color_tunica_murcia(cofradia: str) -> tuple[str, str]:
         return "huerta_corinto", "garnet burgundy Murcia nazarene tunic and tall pointed capuz hood"
     if "fe" in t or "capuchin" in t:
         return "huerta_marron", "brown Franciscan Murcia nazarene tunic with hemp cord"
-    return "huerta_morado", "deep purple Murcia nazarene tunic with enagüilla pleat, tall capuz hood, and white esparto belt"
+    return "huerta_morado", "deep purple Murcia nazarene short tunic with white enaguas pleat, tall capuz hood, and white esparto belt"
 
 
 def _iluminacion_huerta_por_epoca(anio: int) -> tuple[str, str]:
@@ -206,7 +206,7 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
         prompt_huerta = (
             f"Photorealistic 35mm cinema still inside an authentic Murcian orchard house (Casa de la Huerta Murciana) around year {anio_doc}, vertical 9:16 composition. "
             "Whitewashed lime plaster walls, dark aged wooden ceiling beams, rustic terracotta floor, woven esparto grass mat. "
-            f"Against the lower-left carved wooden bench rests a traditional Murcian Estante bearer's wooden forked staff (horquilla de estante) and woven esparto sandals (esparteñas), "
+            f"Against the lower-left carved wooden bench rests a traditional Murcian Estante bearer's wooden forked staff (estante de madera) and woven esparto sandals (esparteñas), "
             f"beside a folded {tunica_desc}, a traditional brass incense censer centered low in the lower third emitting gentle smoke, fresh red carnations and orange blossom (azahar), and {luz_desc}. "
             "In the upper right wall, an open wooden huerta shuttered window with sheer lace curtain frames Murcia Cathedral baroque bell tower at dusk. "
             "Solemn chiaroscuro, clear space in the middle for smoke projection, NO typewriters, NO computers, NO people, NO text."
@@ -282,7 +282,6 @@ def _generar_bucle_humo_seamless(n_frames: int = 120, w: int = 270, h: int = 480
     """Genera un bucle 100% continuo de humo de incienso ascendente (0.0 .. 1.0)."""
     ys_n = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
     xs_n = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
-    # La columna nace estrecha abajo (incensario) y se abre hacia el centro/arriba
     width_env = 0.22 + 0.58 * (1.0 - ys_n)
     vert_fade = np.maximum(0.0, np.sin(np.clip(ys_n, 0.0, 1.0) * math.pi)) ** 0.75
     smoke_loop = np.zeros((n_frames, h, w), dtype=np.float32)
@@ -317,35 +316,29 @@ def _preparar_escena_para_humo_25d(img_pil: Image.Image, box_w: int = 920, box_h
         nw = max(1, int(round(nh * ratio)))
     ox, oy = (box_w - nw) // 2, (box_h - nh) // 2
 
-    # Lienzo negro para que al fundir sin bordes nunca quede un rectángulo
     canvas_col = Image.new("RGB", (box_w, box_h), (0, 0, 0))
     canvas_col.paste(src.resize((nw, nh), Image.Resampling.LANCZOS), (ox, oy))
     rgb_orig = np.array(canvas_col)
 
-    # Blanco y Negro dramático de plata antigua
     gray = cv2.cvtColor(rgb_orig, cv2.COLOR_RGB2GRAY)
     clahe = cv2.createCLAHE(clipLimit=2.4, tileGridSize=(8, 8)).apply(gray)
-    # Realce suave en tonos plateados/marfil cálido
     bw_rgb = np.stack([
         np.clip(clahe.astype(np.float32) * 1.03, 0, 255),
         np.clip(clahe.astype(np.float32) * 0.99, 0, 255),
         np.clip(clahe.astype(np.float32) * 0.93, 0, 255),
     ], axis=2).astype(np.uint8)
 
-    # Máscara orgánica suave para disolver totalmente los bordes de la foto
     edge_mask = np.zeros((box_h, box_w), dtype=np.float32)
     px = max(24, min(65, nw // 8))
     py = max(24, min(65, nh // 8))
     cv2.rectangle(edge_mask, (ox + px, oy + py), (ox + nw - px, oy + nh - py), 1.0, -1)
     edge_mask = cv2.GaussianBlur(edge_mask, (85, 85), 0)
 
-    # Trazos de contorno en blanco/plata para el efecto de "dibujarse en el humo"
     edges = cv2.Canny(cv2.GaussianBlur(clahe, (3, 3), 0), 45, 130)
     cnts, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     cnts = [c for c in cnts if len(c) >= 4 and cv2.arcLength(c, False) >= 14.0]
     cnts.sort(key=lambda c: (int(np.min(c[:, 0, 1])) // 40, int(np.min(c[:, 0, 0]))))
 
-    # Profundidad real 2.5D con Depth Anything V2
     depth = ev.estimar_profundidad_25d(rgb_orig)
     escena_bw = ev.Escena25D(bw_rgb, depth, box_w, box_h, base_zoom=1.02)
     escena_col = ev.Escena25D(rgb_orig, depth, box_w, box_h, base_zoom=1.02) if mantener_color else None
@@ -391,9 +384,8 @@ def _renderizar_cine_base_con_humo(
     intro_frames: int,
     outro_frames: int,
 ) -> bool:
-    """Compone toda la película base 1080x1920: Casa Huerta viva + humo ascendente + fotos B&N 2.5D dibujadas en el humo."""
+    """Compone la película base 1080x1920 optimizada: procesa a 540x960 en NumPy y escala por FFmpeg."""
     W, H = 1080, 1920
-    # Procesamos la mezcla NumPy a mitad de resolución (540x960) y FFmpeg escala a 1080x1920: 4x más rápido en CPU
     RW, RH = 540, 960
     fps = 30
     room_u8 = np.array(room_pil.convert("RGB").resize((W, H), Image.Resampling.LANCZOS))
@@ -409,10 +401,8 @@ def _renderizar_cine_base_con_humo(
     n_esc = max(1, len(fotos_data))
     dur_por_esc = body_frames // n_esc
 
-    # Zona central escalada a RWxRH (equivale a 80, 230, 920, 1020 en 1080x1920)
     bx, by, bw, bh = 40, 115, 460, 510
 
-    # Precalculamos máscaras escaladas a bw x bh para no hacer GaussianBlur en cada frame
     for d in fotos_data + ([orig_data] if orig_data is not None else []):
         d["edge_mask_half"] = cv2.resize(d["edge_mask"], (bw, bh), interpolation=cv2.INTER_LINEAR)
         if d.get("rect_inner") is not None:
@@ -719,7 +709,6 @@ def construir_reel_cine_huerta(
                     foto = ctx["bytes_a_imagen_pil"](b_m).convert("RGB")
                 except Exception:
                     foto = None
-        # Primero busca en catálogo verificado de Murcia (Wikimedia) y luego web con juez 1-10
         if foto is None and not c_q:
             ref = ctx["buscar_referencia_exacta_escena"](ent_ex, tipo_s, ctx_doc, urls_usadas, firmas_vistas)
             if ref is not None:
