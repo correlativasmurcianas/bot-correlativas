@@ -591,7 +591,7 @@ def buscar_foto_cine_huerta_afinado(ctx: dict, query_foto: str, entidad_exacta: 
     candidatos = []
     candidatos.extend(_buscar_fotos_carm_para_cine(queries[0], urls_usadas))
     candidatos.extend(ctx["buscar_bing_images_directo"](queries, entidad_exacta, contexto, urls_usadas))
-    for u_pag, t_pag in ctx["buscar_paginas_google_y_ddg"](queries, entidad_exacta, contexto):
+    for u_pag, t_pag in ctx["buscar_paginas_google_y_ddg"](queries, entidad_exacta, contexto, urls_usadas):
         candidatos.extend(ctx["extraer_imagenes_de_pagina"](u_pag, t_pag, entidad_exacta, queries[0], contexto, urls_usadas))
     candidatos.extend(ctx["buscar_wikipedia_es_fotos"](queries, entidad_exacta, contexto, urls_usadas))
 
