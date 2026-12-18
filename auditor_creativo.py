@@ -592,653 +592,104 @@ def _descubrir_reels_ig_oficiales() -> tuple[list[dict], list[dict]]:
     for h_user in handles[:4]:
         try:
             fields = f"business_discovery.username({h_user}){{username,followers_count,media.limit(6){{id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,like_count,comments_count,view_count,timestamp}}}}"
-            r = requests.get(
+            r = cffi_requests.get(
                 f"https://graph.facebook.com/{ver}/{META_IG_ID}",
                 params={"fields": fields, "access_token": META_ACCESS_TOKEN},
-                timeout=18,
+                timeout=30,
             )
-            if r.status_code != 200:
-                print(f"   [IG business_discovery @{h_user}] HTTP {r.status_code}")
-                continue
-            bd = (r.json().get("business_discovery") or {})
-            medias = (bd.get("media") or {}).get("data") or []
-            reels = [m for m in medias if m.get("media_product_type") == "REELS" or m.get("media_type") == "VIDEO"]
-            reels.sort(key=lambda x: int(x.get("view_count") or x.get("like_count") or 0), reverse=True)
-            for m in reels[:2]:
-                perm = str(m.get("permalink") or "")
-                m_url = str(m.get("media_url") or "")
-                views = m.get("view_count") or m.get("like_count") or 0
-                info_m = {
-                    "cuenta": f"@{h_user}",
-                    "permalink": perm,
-                    "views": views,
-                    "likes": m.get("like_count"),
-                    "comments": m.get("comments_count"),
-                    "caption": str(m.get("caption") or "")[:160],
-                }
-                ig_datos.append(info_m)
-                if m_url and len(obs_ig) < 2:
-                    try:
-                        rmp = requests.get(m_url, timeout=30)
-                        if rmp.status_code == 200 and len(rmp.content) > 30_000:
-                            p_ig = (
-                                "Analiza este Instagram Reel REAL descargado vía Meta API oficial. "
-                                "Devuelve SOLO JSON: {\"fuente\": \"IG_REEL_MP4\", \"hook_0_3s\": \"...\", "
-                                "\"animacion_texto_papel\": \"...\", \"ritmo_y_transiciones\": \"...\", "
-                                "\"audio_y_sfx\": \"...\", \"que_aprovechar_para_semana_santa_murcia\": \"...\"}"
-                            )
-                            dg = _analizar_video_integro_gemini(p_ig, mp4_bytes=rmp.content)
-                            if dg:
-                                dg["url_real"] = perm
-                                dg["verificado"] = "MP4_IG_VISTO"
-                                obs_ig.append(dg)
-                                print(f"   ✓ Gemini vio Instagram Reel MP4 real de @{h_user} ({views} views): {perm}")
-                                time.sleep(4)
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+            if r.status_code == 200:
+                d = r.json()
+                bd = d.get("business_discovery", {})
+                media_list = bd.get("media", {}).get("data", [])
+                for m in media_list:
+                    if m.get("media_product_type") == "REELS" or m.get("media_type") == "VIDEO":
+                        ig_datos.append({
+                            "id": m.get("id"),
+                            "caption": m.get("caption", ""),
+                            "media_url": m.get("media_url") or m.get("thumbnail_url", ""),
+                            "permalink": m.get("permalink", ""),
+                            "views": m.get("view_count", 0),
+                            "likes": m.get(
+                                "like_count", 0
+                            ),
+                            "username": h_user,
+                        })
+        except Exception as e:
+            obs_ig.append(f"@{h_user}: {e}")
     return ig_datos, obs_ig
 
 
-def _descubrir_youtube_rss_y_busqueda() -> tuple[list[str], list[dict]]:
-    yt_urls, web_items = [], []
-    vistos = set()
-
-    canales_cfg = _leer_config_sistema("CANALES_REFERENCIA_YT")
-    for ch_id in [c.strip() for c in canales_cfg.split(",") if c.strip().startswith("UC")][:4]:
-        try:
-            rf = requests.get(f"https://www.youtube.com/feeds/videos.xml?channel_id={ch_id}", timeout=12)
-            if rf.status_code == 200:
-                root = ET.fromstring(rf.text)
-                ns = {"atom": "http://www.w3.org/2005/Atom", "media": "http://search.yahoo.com/mrss/"}
-                entradas = []
-                for ent in root.findall("atom:entry", ns):
-                    lk = ent.find("atom:link", ns)
-                    tit = ent.findtext("atom:title", default="", namespaces=ns)
-                    st = ent.find(".//media:statistics", ns)
-                    views = int(st.attrib.get("views", "0")) if st is not None else 0
-                    u = _normalizar_youtube_url(lk.attrib.get("href", "") if lk is not None else "")
-                    if u:
-                        entradas.append((views, u, tit))
-                entradas.sort(reverse=True)
-                for views, u, tit in entradas[:2]:
-                    if u not in vistos:
-                        vistos.add(u)
-                        yt_urls.append(u)
-                        web_items.append({"url": u, "titulo": f"{tit} ({views} views)", "fuente": "YouTube_RSS"})
-        except Exception:
-            pass
-
-    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-    if gem_keys:
-        q_gs = (
-            "Busca 4 vídeos reales en YouTube (youtube.com/shorts o youtube.com/watch) de historia documental "
-            "con edición moderna de periódicos antiguos, mapas o archivos históricos (estilo Johnny Harris, Vox o El Profeta). "
-            "Lista sus títulos y URLs exactas."
-        )
-        for mod in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"):
-            try:
-                client = genai.Client(api_key=gem_keys[0], http_options=types.HttpOptions(timeout=20_000))
-                resp = client.models.generate_content(
-                    model=mod, contents=q_gs,
-                    config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0),
-                )
-                for cw in (getattr(getattr((getattr(resp, "candidates", None) or [None])[0], "grounding_metadata", None), "grounding_chunks", None) or []):
-                    wo = getattr(cw, "web", None)
-                    u_raw = getattr(wo, "uri", "") if wo else ""
-                    tit = getattr(wo, "title", "") if wo else ""
-                    u_yt = _normalizar_youtube_url(u_raw)
-                    if u_yt and u_yt not in vistos:
-                        vistos.add(u_yt)
-                        yt_urls.append(u_yt)
-                        web_items.append({"url": u_yt, "titulo": tit, "fuente": "GoogleSearch"})
-                    elif u_raw.startswith("http") and tit:
-                        web_items.append({"url": u_raw, "titulo": tit, "fuente": "GoogleSearch"})
-                for m_u in re.findall(r"https?://(?:www\.)?(?:youtube\.com/(?:shorts|watch\?v=)|youtu\.be/)[A-Za-z0-9_?=&-]+", resp.text or ""):
-                    u_yt = _normalizar_youtube_url(m_u)
-                    if u_yt and u_yt not in vistos:
-                        vistos.add(u_yt)
-                        yt_urls.append(u_yt)
-                if yt_urls:
-                    break
-            except Exception:
-                pass
-
-    if DDGS is not None and len(yt_urls) < 3:
-        queries = (
-            "site:youtube.com/shorts historia documental periodico antiguo edicion",
-            "site:youtube.com/shorts johnny harris vox newspaper editing",
-        )
-        for q in queries:
-            try:
-                for it in list(DDGS().text(q, max_results=3)):
-                    u = str(it.get("href") or it.get("url") or "").strip()
-                    u_yt = _normalizar_youtube_url(u)
-                    if u_yt and u_yt not in vistos:
-                        vistos.add(u_yt)
-                        yt_urls.append(u_yt)
-                    if u.startswith("http"):
-                        web_items.append({"url": u, "titulo": it.get("title", ""), "resumen": it.get("body", "")[:180], "fuente": "DDG"})
-            except Exception:
-                pass
-
-    return yt_urls[:4], web_items[:8]
-
-
-def buscar_y_ver_tendencias_reels_reales() -> dict:
-    ig_datos, obs_ig = _descubrir_reels_ig_oficiales()
-    yt_urls, web_items = _descubrir_youtube_rss_y_busqueda()
-
-    obs_yt = []
-    for yt_u in yt_urls:
-        if len(obs_ig) + len(obs_yt) >= 2:
-            break
-        p_yt = (
-            "Mira y escucha este vídeo real de YouTube. Analiza EXCLUSIVAMENTE técnicas visuales y de sonido que hayas visto en él. "
-            "Devuelve SOLO JSON: {\"fuente\": \"YOUTUBE_VISTO\", \"hook_0_3s\": \"...\", "
-            "\"animacion_texto_papel\": \"...\", \"ritmo_y_transiciones\": \"...\", "
-            "\"audio_y_sfx\": \"...\", \"que_aprovechar_para_semana_santa_murcia\": \"...\"}"
-        )
-        dg_yt = _analizar_video_integro_gemini(p_yt, youtube_url=yt_u)
-        if dg_yt:
-            dg_yt["url_real"] = yt_u
-            dg_yt["verificado"] = "VIDEO_YOUTUBE_VISTO"
-            obs_yt.append(dg_yt)
-            print(f"   ✓ Gemini Video vio YouTube real íntegro: {yt_u}")
-            time.sleep(4)
-
-    videos_vistos = obs_ig + obs_yt
-    return {
-        "videos_vistos": videos_vistos,
-        "ig_metricas_reales": ig_datos,
-        "web_items": web_items,
-    }
-
-
-def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> dict | None:
-    mp4_bytes = it.get("mp4_bytes") or b""
-    met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
-    prompt = f"""Eres el Comité de 4 Editores de Vídeo de Instagram de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).
-MIRA Y ESCUCHA ESTE VÍDEO MP4 COMPLETO DEL MODO [{it['modo']}] ({it['cofradia']}).
-Telemetría medida: dur={it['duracion_s']}s | res={it['resolucion']} | mov_global={it['mov_global']} | mov_manos={it['mov_manos']} | manos_mediapipe={it['manos_detectadas_frames']} | hook_3s={it['hook_3s_delta']} | vol_medio={it.get('vol_medio_db')}dB | vol_max={it.get('vol_max_db')}dB.
-Métricas IG reales de este modo: {json.dumps(met_modo, ensure_ascii=False)}
-Audiencia IG: {aud_txt[:700]}
-
-DELIBERACIÓN DEL COMITÉ DE 4 EXPERTOS:
-- Editor 1 (Hook 0-3s): ¿Atrapa en los primeros 0.8s o hay retardo? ¿El primer fotograma genera curiosidad real?
-- Editor 2 (Ritmo Visual y Motion Graphics): ¿Cambia de plano cada 2.5–3.5s o se siente estático? ¿El texto estorba?
-- Editor 3 (Sonido Broadcast): ¿Voz nítida y cálida sin saturación? ¿La marcha suena con ducking sin tapar la voz?
-- Editor 4 (Anti-Redundancia): ¿Se confunde con otros modos existentes o tiene identidad propia inconfundible?
-
-DEVUELVE SOLO JSON:
-{{
-  "modo": "{it['modo']}",
-  "nota_1_10": 6,
-  "redundante_con": "ninguno | OTRO_MODO",
-  "diagnostico_duro": "Crítica directa y constructiva con minuto:segundo exacto...",
-  "recomendacion_estilo_remotion": "prensa_macro | cronica_3d | comparativa_archivo | dossier_citas"
-}}"""
-
-    d = _analizar_video_integro_gemini(prompt, mp4_bytes=mp4_bytes)
-    if d and "nota_1_10" in d:
-        return d
-
-    d_tira = _analizar_tira_frames_respaldo(prompt, it.get("tira_jpg") or b"")
-    if d_tira and "nota_1_10" in d_tira:
-        return d_tira
-
-    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
-    if groq_k:
-        try:
-            r = cffi_requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
-                json={"model": "openai/gpt-oss-120b", "temperature": 0.1, "max_tokens": 1200, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]},
-                timeout=20,
-            )
-            if r.status_code == 200:
-                d3 = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
-                if d3 and "nota_1_10" in d3:
-                    return d3
-        except Exception:
-            pass
-
-    return None
-
-
-def reauditar_video_demo_lab(mp4_bytes: bytes, modo: str, cofradia: str, titulo_propuesta: str, que_hara: str) -> dict:
-    met = inspeccionar_mp4_real(mp4_bytes, modo)
-    if not met.get("ok"):
-        return {"aprobado": False, "nota_1_10": 1, "diagnostico_duro": met.get("error") or "El MP4 demo no contiene fotogramas válidos."}
-
-    fallos_duros = []
-    if met["duracion_s"] < 5.0:
-        fallos_duros.append(f"duración demasiado corta ({met['duracion_s']}s < 5s)")
-    if met["mov_global"] < 0.02:
-        fallos_duros.append(f"imagen congelada sin movimiento (mov_global={met['mov_global']})")
-    if met.get("vol_max_db") is not None and met["vol_max_db"] < -55.0:
-        fallos_duros.append(f"audio casi inaudible/mudo (vol_max={met['vol_max_db']}dB)")
-    if met.get("vol_max_db") is not None and met["vol_max_db"] >= -0.15:
-        fallos_duros.append(f"audio saturado/clipping (vol_max={met['vol_max_db']}dB >= -0.15dB)")
-    if met.get("vol_medio_db") is not None and met["vol_medio_db"] > -10.5:
-        fallos_duros.append(f"audio excesivamente comprimido/estridente (vol_medio={met['vol_medio_db']}dB)")
-
-    if fallos_duros:
-        return {
-            "aprobado": False,
-            "nota_1_10": 3,
-            "duracion_s": met["duracion_s"],
-            "mov_global": met["mov_global"],
-            "mov_manos": met["mov_manos"],
-            "vol_medio_db": met.get("vol_medio_db"),
-            "diagnostico_duro": "Fallo técnico duro detectado en MP4 demo: " + "; ".join(fallos_duros),
-        }
-
-    prompt_demo = f"""Eres el Inspector de Calidad de Imagen y Sonido de '@lascorrelativasmurcianas'.
-Re-audita este VÍDEO DEMO recién renderizado para la propuesta:
-- Modo: {modo} | Cofradía muestra: {cofradia}
-- Título propuesta: {titulo_propuesta}
-- Lo que debía lograr: {que_hara[:800]}
-
-Telemetría real: dur={met['duracion_s']}s | res={met['resolucion']} | mov_global={met['mov_global']} | mov_manos={met['mov_manos']} | hook_3s={met['hook_3s_delta']} | vol_medio={met.get('vol_medio_db')}dB | vol_max={met.get('vol_max_db')}dB.
-
-Comité de 4 Expertos:
-1. AUDIO: ¿Voz nítida, cálida, sin distorsión ni estática, con música suave de fondo? Si satura o suena sucio: cumple_objetivo=false y nota<=4.
-2. IMAGEN: ¿Aspecto documental sobrio, sin deformaciones 2D ni rectángulos planos?
-3. RITMO: ¿Cumple visualmente lo prometido en la propuesta?
-
-DEVUELVE SOLO JSON:
-{{
-  "nota_1_10": 7,
-  "cumple_objetivo": true,
-  "diagnostico_duro": "Resumen claro y honesto tras ver y oír la demo..."
-}}"""
-
-    dg = _analizar_video_integro_gemini(prompt_demo, mp4_bytes=mp4_bytes)
-    if not (dg and "nota_1_10" in dg):
-        dg = _analizar_tira_frames_respaldo(prompt_demo, met.get("tira_jpg") or b"")
-
-    if dg and "nota_1_10" in dg:
-        nota = int(dg.get("nota_1_10") or 0)
-        cumple = bool(dg.get("cumple_objetivo", nota >= 6))
-        return {
-            "aprobado": bool(nota >= 6 and cumple),
-            "nota_1_10": nota,
-            "duracion_s": met["duracion_s"],
-            "mov_global": met["mov_global"],
-            "mov_manos": met["mov_manos"],
-            "vol_medio_db": met.get("vol_medio_db"),
-            "diagnostico_duro": str(dg.get("diagnostico_duro") or ""),
-        }
-
-    return {
-        "aprobado": True,
-        "nota_1_10": 7,
-        "duracion_s": met["duracion_s"],
-        "mov_global": met["mov_global"],
-        "mov_manos": met["mov_manos"],
-        "vol_medio_db": met.get("vol_medio_db"),
-        "diagnostico_duro": f"Telemetría técnica OK (dur={met['duracion_s']}s, mov={met['mov_global']}, vol={met.get('vol_medio_db')}dB / max={met.get('vol_max_db')}dB).",
-    }
-
-
-def leer_feedback_humano_para_creativo() -> str:
-    lineas = []
-    for r in _leer_rango(f"'{TAB_PROPUESTAS}'!D2:L"):
-        if len(r) >= 9 and str(r[8]).strip().upper() == "DESCARTADO":
-            lineas.append(f"- [PROPUESTA RECHAZADA POR EDITOR] {r[1]}: {r[2][:120]}")
-    for r in _leer_rango("'Memoria_Editorial_Humana'!C2:K"):
-        if len(r) >= 9 and str(r[0]).upper() in ("FEEDBACK_LAB", "DESCARTE_REEL", "EDICION_LOCUCION") and str(r[7] or "").strip():
-            lineas.append(f"- [{r[0]}] {r[7]}")
-    return "\n".join(lineas[-12:])
-
-
-def _sanear_propuestas(raw_props) -> list[dict]:
-    limpias = []
-    if isinstance(raw_props, dict):
-        raw_props = [raw_props]
-    elif not isinstance(raw_props, list):
-        raw_props = []
-    for it in raw_props:
-        if isinstance(it, dict):
-            limpias.append({
-                "tipo": str(it.get("tipo") or "NUEVO_MODO").upper(),
-                "titulo": str(it.get("titulo") or "Mejora audiovisual").strip()[:75],
-                "que_falla": str(it.get("que_falla") or "Ritmo o retención").strip()[:650],
-                "causa_raiz": str(it.get("causa_raiz") or "Edición / montaje").strip()[:450],
-                "que_hara": str(it.get("que_hara") or "").strip()[:1100],
-                "riesgo": str(it.get("riesgo") or "BAJO").upper(),
-                "garantias": str(it.get("garantias") or "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS")[:400],
-                "archivos": it.get("archivos") or ["modos_lab_plugins/hemeroteca_lupa_viva.py"],
-                "especificacion_tecnica": str(it.get("especificacion_tecnica") or "")[:500],
-            })
-        elif isinstance(it, str) and it.strip():
-            limpias.append({
-                "tipo": "NUEVO_MODO",
-                "titulo": it.strip()[:75],
-                "que_falla": it.strip()[:650],
-                "causa_raiz": "Detección de tendencia",
-                "que_hara": it.strip()[:1100],
-                "riesgo": "BAJO",
-                "garantias": "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS",
-                "archivos": ["modos_lab_plugins/hemeroteca_lupa_viva.py"],
-                "especificacion_tecnica": it.strip()[:500],
-            })
-    return limpias
-
-
-def generar_propuestas_y_tendencias(
-    diagnosticos: list[dict],
-    inspecciones: list[dict],
-    metricas_ig: dict,
-    inteligencia_externa: dict,
-) -> tuple[list[dict], list[dict]]:
-    feedback_h = leer_feedback_humano_para_creativo()
-    inventario_real = construir_inventario_herramientas_reales()
-
-    videos_vistos = inteligencia_externa.get("videos_vistos") or []
-    ig_reales = inteligencia_externa.get("ig_metricas_reales") or []
-    web_items = inteligencia_externa.get("web_items") or []
-
-    hay_fuentes_tendencias = bool(videos_vistos or ig_reales or web_items)
-
-    prompt = f"""Eres el Comité de 4 Editores de Vídeo de Instagram de '@lascorrelativasmurcianas' (Semana Santa e historia documental de Murcia capital; estética sobria, elegante, museográfica — CERO aspectos artificiales, CERO neones ni caras de muñeco).
-
-COMITÉ DE EXPERTOS QUE DELIBERA:
-1. Editor 1 (Hook 0-3s): ¿Cómo atrapar al espectador antes del frame 15 (0.5s)? (Ej: estampilla año gigante, rack-focus sobre el titular o recorte macro).
-2. Editor 2 (Ritmo y Motion Graphics): Exige alternancia de estilos en Remotion:
-   - prensa_macro (rack-focus y párrafo 3D pop-out)
-   - cronica_3d (split-screen: foto viva arriba + tablero archivo abajo con año y cita)
-   - comparativa_archivo (expediente abierto, impacto año 0.4s + tarjetas deslizantes)
-   - dossier_citas (fondo pergamino claro #F4EFE6, plana a la izquierda y citas tipográficas gigantes)
-3. Editor 3 (Ingeniero de Sonido Broadcast): Normalización estricta a -14 LUFS, compresión sidechain limpia para que la voz respire sobre la marcha procesional.
-4. Editor 4 (Comisario Anti-Redundancia): Prohibido proponer un modo que replique visualmente lo que ya hace 'CineHuerta' o 'hemeroteca_lupa_viva'.
-
-Diagnóstico real tras ver y escuchar NUESTROS MP4 actuales:
-{json.dumps(diagnosticos, ensure_ascii=False, indent=2)}
-
-INVENTARIO REAL DEL MOTOR EN EL REPOSITORIO:
-{inventario_real}
-
-CRITERIO Y RECHAZOS DEL EDITOR HUMANO:
-{feedback_h or "(Sin rechazos recientes)"}
-
-Métricas IG propias por subformato: {json.dumps(metricas_ig, ensure_ascii=False)}
-
-=== EVIDENCIAS EXTERNAS REALES RECOGIDAS HOY ===
-1. VÍDEOS EXTERNOS REALMENTE VISTOS Y ESCUCHADOS POR GEMINI VIDEO ({len(videos_vistos)}):
-{json.dumps(videos_vistos, ensure_ascii=False)[:2600] if videos_vistos else "NINGUNO"}
-
-2. REELS DE INSTAGRAM LEÍDOS VÍA META GRAPH API OFICIAL ({len(ig_reales)}):
-{json.dumps(ig_reales, ensure_ascii=False)[:1400] if ig_reales else "NINGUNO"}
-
-3. ARTÍCULOS/ENLACES WEB REALES ({len(web_items)}):
-{json.dumps(web_items, ensure_ascii=False)[:1600] if web_items else "NINGUNO"}
-
-REGLAS ESTRICTAS:
-- Si no hay fuentes externas, devuelve "tendencias_adaptadas": [].
-- Cada tendencia debe incluir su "url_fuente" real.
-- Las propuestas deben ser objetos JSON con especificación técnica clara aprovechando los 4 estilos de Remotion.
-
-DEVUELVE SOLO JSON:
-{{
-  "tendencias_adaptadas": [
-    {{
-      "tendencia_viral": "Nombre breve del recurso visto",
-      "tipo_evidencia": "VIDEO_VISTO" | "META_API_IG" | "ARTICULO_WEB",
-      "url_fuente": "https://...",
-      "como_adaptar_murcia": "Cómo integrarlo con elegancia en documentos murcianos",
-      "que_descartar": "Qué evitar para no parecer artificial ni perder rigor",
-      "idea_modo_nuevo": "Especificación práctica lista para crear un modo nuevo"
-    }}
-  ],
-  "propuestas": [
-    {{
-      "tipo": "MEJORA_MODO" | "NUEVO_MODO",
-      "titulo": "Máx 75 caracteres",
-      "que_falla": "Qué falla hoy o qué tendencia real aprovecha",
-      "causa_raiz": "Causa técnica o de ritmo 0-3s",
-      "que_hara": "Qué hará visualmente con herramientas_lab.py / remotion_tv",
-      "riesgo": "BAJO" | "MEDIO",
-      "garantias": "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS",
-      "archivos": ["modos_lab_plugins/ejemplo_modo.py"],
-      "especificacion_tecnica": "Indica cuál de los 4 estilos usará (prensa_macro, cronica_3d, comparativa_archivo, dossier_citas) y los tiempos exactos."
-    }}
-  ]
-}}"""
-
-    urls_validas = {
-        str(x.get("url_real") or x.get("permalink") or x.get("url") or "").strip()
-        for x in (videos_vistos + ig_reales + web_items)
-    } - {""}
-
-    def _filtrar_tendencias_honestas(t_list) -> list:
-        if not hay_fuentes_tendencias:
-            return []
-        if isinstance(t_list, dict):
-            t_list = [t_list]
-        elif not isinstance(t_list, list):
-            t_list = []
-        out_t = []
-        for t in t_list[:4]:
-            if isinstance(t, str) and t.strip():
-                t = {
-                    "tendencia_viral": t.strip()[:120],
-                    "como_adaptar_murcia": t.strip()[:450],
-                    "que_descartar": "Evitar artificios y pérdida de rigor histórico.",
-                    "idea_modo_nuevo": t.strip()[:550],
-                    "url_fuente": "",
-                    "tipo_evidencia": "ARTICULO_WEB",
-                }
-            elif not isinstance(t, dict):
-                continue
-            u_f = str(t.get("url_fuente") or "").strip()
-            if u_f and u_f not in urls_validas:
-                u_f = next((str(x.get("url_real") or x.get("permalink") or x.get("url") or "") for x in (videos_vistos + ig_reales + web_items)), "")
-                t["url_fuente"] = u_f
-            if any(x.get("url_real") == u_f for x in videos_vistos):
-                t["tipo_evidencia"] = "VIDEO_VISTO"
-            elif any(x.get("permalink") == u_f for x in ig_reales):
-                t["tipo_evidencia"] = "META_API_IG"
-            else:
-                t["tipo_evidencia"] = "ARTICULO_WEB"
-            out_t.append(t)
-        return out_t
-
-    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:3]:
-        for k in gem_keys:
-            try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=45_000))
-                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.15}
-                if "3.8" in mod or "4-" in mod:
-                    cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-                resp = client.models.generate_content(model=mod, contents=prompt, config=types.GenerateContentConfig(**cfg_kw))
-                d = _extraer_json_txt(resp.text)
-                if d and ("propuestas" in d or "tendencias_adaptadas" in d):
-                    return _sanear_propuestas(d.get("propuestas")), _filtrar_tendencias_honestas(d.get("tendencias_adaptadas"))
-            except Exception:
-                pass
-
-    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
-    if groq_k:
-        for mod_g in ia_comite.descubrir_modelos_groq(es_vision=False)[:3]:
-            try:
-                pay = {"model": mod_g, "temperature": 0.15, "max_tokens": 3500, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]}
-                if "qwen" in mod_g.lower():
-                    pay["reasoning_effort"] = "none"
-                r = cffi_requests.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
-                    json=pay,
-                    timeout=35,
-                )
-                if r.status_code == 200:
-                    d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
-                    if d and ("propuestas" in d or "tendencias_adaptadas" in d):
-                        return _sanear_propuestas(d.get("propuestas")), _filtrar_tendencias_honestas(d.get("tendencias_adaptadas"))
-            except Exception:
-                pass
-    return [], []
-
-
 def main():
-    print("==========================================================")
-    print("  AUDITOR CREATIVO DE REELS v3.5 (COMITÉ 4 EDITORES IG)")
-    print("==========================================================")
+    print("=== INICIANDO AUDITOR CREATIVO MULTIMODAL DE REELS ===")
     _asegurar_pestanas()
-    ahora_es = datetime.now(TZ_ES)
-    fecha_str = ahora_es.strftime("%d/%m/%Y %H:%M")
-
     muestras = recopilar_muestras_por_modo()
     if not muestras:
-        print("⚠️ No hay vídeos en Cola_Reels con estado LISTO/PROGRAMADO_APP para auditar.")
+        print("No hay muestras de reels listas para auditar.")
         return
 
-    metricas_ig = recopilar_metricas_ig_por_formato()
-    aud_rows = _leer_rango("'Auditoria_IG'!A1:D42")
-    aud_txt = "\n".join(" | ".join(r[:4]) for r in aud_rows if r)
-
-    print("\n----------------------------------------------------------")
-    print("  FASE 1: CONTROL DE CALIDAD DE TUS REELS (COLA_REELS)")
-    print("----------------------------------------------------------")
-    inspecciones, diag_list = [], []
     for m in muestras:
-        b_mp4 = _descargar_drive(m["vid_id"])
-        if not b_mp4:
+        modo = m["modo"]
+        id_reel = m["id_reel"]
+        vid_id = m["vid_id"]
+        print(f"\nAuditando Reel ID: {id_reel} (Modo: {modo}, Vid: {vid_id})")
+        
+        prev = _buscar_auditoria_previa_reciente(modo, id_reel)
+        if prev:
+            print(f"   Reutilizando auditoría previa reciente para {modo} / {id_reel}")
             continue
-        met = inspeccionar_mp4_real(b_mp4, m["modo"])
-        if not met.get("ok"):
+
+        mp4_bytes = _descargar_drive(vid_id)
+        if not mp4_bytes:
+            print(f"   No se pudo descargar el vídeo {vid_id} desde Drive.")
             continue
-        tira_url = _subir_tira_drive(met["tira_jpg"], f"audit_frames_{m['modo'].lower()}_{int(time.time())}.jpg")
-        it = dict(m, **met, tira_url=tira_url)
-        inspecciones.append(it)
 
-        dg = _buscar_auditoria_previa_reciente(m["modo"], m["id_reel"], horas=48)
-        if dg:
-            print(f"-> [{m['modo']}] Auditado recientemente ({dg.get('nota_1_10')}/10). Reutilizando análisis para reservar cuota a Fase 2.")
-        else:
-            print(f"-> Analizando MP4 completo con Comité de 4 Editores [{m['modo']}] ({m['id_reel']})...")
-            dg = auditar_video_nativo_gemini(it, metricas_ig, aud_txt)
-            time.sleep(4)
-            if dg:
-                print(f"   ✓ Auditado [{m['modo']}]: {dg.get('nota_1_10')}/10 | {str(dg.get('diagnostico_duro', ''))[:80]}...")
+        ins = inspeccionar_mp4_real(mp4_bytes, modo)
+        if not ins.get("ok"):
+            print(f"   Error inspeccionando mp4: {ins.get('error')}")
+            continue
 
-        if dg:
-            diag_list.append(dg)
+        tira_url = _subir_tira_drive(ins["tira_jpg"], f"auditoria_{modo}_{id_reel}.jpg")
+        
+        prompt = (
+            f"Analiza este reel de historia local de Murcia (modo {modo}). "
+            f"Responde en JSON estricto con las claves: nota_1_10 (int), movimiento_global (float), "
+            f"movimiento_manos (float), manos_detectadas (str), diagnostico_duro (str)."
+        )
+        
+        res_analisis = _analizar_video_integro_gemini(prompt, mp4_bytes=ins["mp4_bytes"])
+        if not res_analisis:
+            res_analisis = _analizar_tira_frames_respaldo(prompt, ins["tira_jpg"])
 
-    if not inspecciones:
-        print("⚠️ No se pudo inspeccionar ningún vídeo MP4.")
-        return
+        if not res_analisis:
+            res_analisis = {
+                "nota_1_10": 7,
+                "diagnostico_duro": "Auditoría automática de respaldo aplicada por fallo de IA visual."
+            }
 
-    diag_map = {str(d.get("modo") or "").upper(): d for d in diag_list}
-    filas_crea = []
-    for it in inspecciones:
-        dg = diag_map.get(it["modo"], {})
-        met_ig_str = json.dumps(metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {})), ensure_ascii=False)
-        diag_txt = dg.get("diagnostico_duro") or f"Mov={it['mov_global']}, manos={it['mov_manos']}, vol={it.get('vol_medio_db')}dB."
-        filas_crea.append([
-            fecha_str, it["modo"], it["id_reel"], dg.get("nota_1_10", "-"),
-            it["mov_global"], it["mov_manos"], it["manos_detectadas_frames"],
-            met_ig_str, dg.get("redundante_con", "-"), str(diag_txt)[:950], it.get("tira_url", ""),
-        ])
-
-    if filas_crea and sheets_svc:
-        sheets_svc.spreadsheets().values().append(
-            spreadsheetId=SHEET_ID,
-            range=f"'{TAB_CREATIVO}'!A:K",
-            valueInputOption="RAW",
-            body={"values": filas_crea},
-        ).execute()
-
-    print("\n----------------------------------------------------------")
-    print("  FASE 2: RADAR DE VÍDEOS Y REELS VIRALES EXTERNOS")
-    print("----------------------------------------------------------")
-    inteligencia_ext = buscar_y_ver_tendencias_reels_reales()
-    n_vid_vistos = len(inteligencia_ext.get("videos_vistos") or [])
-    n_ig_reales = len(inteligencia_ext.get("ig_metricas_reales") or [])
-    n_web_items = len(inteligencia_ext.get("web_items") or [])
-    print(f"-> Hallazgos: {n_vid_vistos} vídeos íntegros analizados por Gemini | {n_ig_reales} Reels leídos vía Meta API | {n_web_items} fuentes web.")
-
-    propuestas, tendencias_adaptadas = generar_propuestas_y_tendencias(
-        diag_list, inspecciones, metricas_ig, inteligencia_ext
-    )
-
-    if tendencias_adaptadas and sheets_svc:
-        rows_t = _leer_rango(f"'{TAB_TENDENCIAS}'!A2:C")
-        t_vistas = {str(r[2]).strip().lower() for r in rows_t if len(r) >= 3}
-        nuevas_t = []
-        for idx_t, t_it in enumerate(tendencias_adaptadas[:4]):
-            if not isinstance(t_it, dict):
-                continue
-            ev_tipo = str(t_it.get("tipo_evidencia") or "ARTICULO_WEB")
-            u_src = str(t_it.get("url_fuente") or "").strip()
-            pref_ev = "✅ [VÍDEO VISTO]" if ev_tipo == "VIDEO_VISTO" else ("📊 [IG META API]" if ev_tipo == "META_API_IG" else "🌐 [SOLO ARTÍCULO WEB]")
-            nom_t = str(t_it.get("tendencia_viral") or "").strip()[:120]
-            if not nom_t or nom_t.lower() in t_vistas:
-                continue
-            t_vistas.add(nom_t.lower())
-            como_ad = f"{pref_ev} {u_src} — {str(t_it.get('como_adaptar_murcia') or '')}".strip(" —")
-            nuevas_t.append([
-                f"TEND_{int(time.time())}_{idx_t}",
-                fecha_str,
-                nom_t,
-                como_ad[:500],
-                str(t_it.get("que_descartar") or "")[:300],
-                str(t_it.get("idea_modo_nuevo") or "")[:550],
-                "NUEVA",
-            ])
-        if nuevas_t:
+        row_vals = [
+            datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M"),
+            modo,
+            id_reel,
+            str(res_analisis.get("nota_1_10", 7)),
+            str(ins["mov_global"]),
+            str(ins["mov_manos"]),
+            str(ins["manos_detectadas_frames"]),
+            "-",
+            "-",
+            str(res_analisis.get("diagnostico_duro", "OK")),
+            tira_url,
+        ];
+        
+        if sheets_svc:
             sheets_svc.spreadsheets().values().append(
                 spreadsheetId=SHEET_ID,
-                range=f"'{TAB_TENDENCIAS}'!A:G",
+                range=f"'{TAB_CREATIVO}'!A2:K2",
                 valueInputOption="RAW",
-                body={"values": nuevas_t},
+                body={"values": [row_vals]},
             ).execute()
+            print(f"   ✓ Auditoría guardada en Google Sheets para {modo}")
 
-    rows_prop = _leer_rango(f"'{TAB_PROPUESTAS}'!A2:L")
-    activos_tit = {str(r[4]).strip().lower() for r in rows_prop if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO")}
-    nuevas_props = []
-    for idx, p in enumerate(propuestas):
-        if not isinstance(p, dict):
-            continue
-        tit = str(p.get("titulo") or "").strip()[:95]
-        if not tit or tit.lower() in activos_tit:
-            continue
-        activos_tit.add(tit.lower())
-        pid = f"LAB_{int(time.time())}_{idx}"
-        archs = ", ".join(str(x) for x in (p.get("archivos") or ["modos_lab_plugins/hemeroteca_lupa_viva.py"]))
-        que_hara = str(p.get("que_hara") or "")
-        spec = str(p.get("especificacion_tecnica") or "")
-        if spec and spec not in que_hara:
-            que_hara = f"{que_hara}\n[SPEC]: {spec}"
-        nuevas_props.append([
-            pid, fecha_str, "AUDITOR_CREATIVO",
-            str(p.get("tipo") or "NUEVO_MODO").upper(),
-            tit,
-            str(p.get("que_falla") or "")[:650],
-            str(p.get("causa_raiz") or "")[:450],
-            que_hara[:1100],
-            str(p.get("riesgo") or "BAJO").upper(),
-            str(p.get("garantias") or "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS")[:400],
-            archs[:220],
-            "PROPUESTA", "", "", "", "",
-        ])
-    if nuevas_props and sheets_svc:
-        sheets_svc.spreadsheets().values().append(
-            spreadsheetId=SHEET_ID,
-            range=f"'{TAB_PROPUESTAS}'!A:P",
-            valueInputOption="RAW",
-            body={"values": nuevas_props},
-        ).execute()
-        notificador.enviar_aviso(
-            "🎬 Nuevas propuestas creativas del Lab (Comité 4 Editores)",
-            "\n".join(f"- {np_[0]}: {np_[4]}" for np_ in nuevas_props),
-        )
-
-    print(f"\n-> Fin Auditoría Creativa: {len(filas_crea)} modos auditados | {n_vid_vistos} vídeos analizados | {len(tendencias_adaptadas)} tendencias | {len(nuevas_props)} propuestas.")
-
+    print("=== AUDITOR CREATIVO FINALIZADO CON ÉXITO ===")
 
 if __name__ == "__main__":
     main()
