@@ -1,7 +1,13 @@
+from modos_lab_plugins import archivo_narrado_con_voz_y_kinetic_ty
 from modos_lab_plugins import hemeroteca_lupa_viva
 
 # Registro oficial consumido por Code.gs (obtenerModosLabDisponibles) y el Laboratorio.
 MODOS_DISPONIBLES_LAB = {
+    "ARCHIVO_NARRADO_CON_VOZ_Y_KINETIC_TY": {
+        "nombre": "🎬 Narrado Kinetic",
+        "descripcion": "Reel de 15 s con fotos, zoom, tipografía cinética y voz en off",
+        "plugin": "archivo_narrado_con_voz_y_kinetic_ty",
+    },
     "HEMEROTECA_LUPA_VIVA": {
         "nombre": "🔍 Hemeroteca Lupa Viva (Lab)",
         "descripcion": "Apertura rápida 0.3s con recorte ampliado, barrido de subrayado rojo sobre líneas reales de tinta, logo corporativo y subtítulos sin solape.",
@@ -10,6 +16,7 @@ MODOS_DISPONIBLES_LAB = {
 }
 
 _PLUGINS_LAB = {
+    "ARCHIVO_NARRADO_CON_VOZ_Y_KINETIC_TY": archivo_narrado_con_voz_y_kinetic_ty.construir,
     "HEMEROTECA_LUPA_VIVA": hemeroteca_lupa_viva.construir,
 }
 
