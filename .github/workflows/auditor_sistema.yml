@@ -28,7 +28,7 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - name: Checkout repositorio con historial
         uses: actions/checkout@v4
@@ -69,4 +69,16 @@ jobs:
           GITHUB_PAT: ${{ secrets.GH_PAT }}
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           FORZAR_RADAR: ${{ github.event.inputs.forzar_radar || 'false' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python auditor_sistema.py
+
+      - name: Guardar Snapshot Sheets en Artifacts (Retención 30 días)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backup-sheets-snapshot
+          path: backup_sheets_snapshot.json.gz
+          retention-days: 30
+          if-no-files-found: ignore
