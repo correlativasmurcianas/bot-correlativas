@@ -1,6 +1,7 @@
 import ast
 import json
 import os
+import re
 import sys
 import unittest
 from datetime import datetime
@@ -41,6 +42,13 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
 
     def test_sin_potencia_sobre_requests_en_py(self):
         py_files = [f for f in os.listdir(ROOT) if f.endswith(".py")]
+        plugins_dir = os.path.join(ROOT, "modos_lab_plugins")
+        if os.path.isdir(plugins_dir):
+            py_files.extend(
+                os.path.join("modos_lab_plugins", f)
+                for f in os.listdir(plugins_dir)
+                if f.endswith(".py")
+            )
         for fn in py_files:
             tree = ast.parse(_leer_txt(os.path.join(ROOT, fn)), filename=fn)
             for node in ast.walk(tree):
@@ -163,6 +171,27 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
             with open(p_html, "r", encoding="utf-8", errors="ignore") as fh:
                 errs_h = auditor_appsscript.auditar_index_html(fh.read(), "Index.html")
                 self.assertFalse(errs_h, f"HTML roto en Index.html: {errs_h}")
+
+    def test_enlaces_index_html_a_code_gs_existen(self):
+        """Verifica que toda función invocada desde Index.html exista definida en Code.gs."""
+        p_gs = os.path.join(ROOT, "Code.gs")
+        p_html = os.path.join(ROOT, "Index.html")
+        if not os.path.isfile(p_gs) or not os.path.isfile(p_html):
+            self.skipTest("Falta Code.gs o Index.html")
+        with open(p_gs, "r", encoding="utf-8", errors="ignore") as fg:
+            gs_txt = fg.read()
+        with open(p_html, "r", encoding="utf-8", errors="ignore") as fh:
+            html_txt = fh.read()
+
+        funcs_gs = set(re.findall(r"function\s+([A-Za-z0-9_]+)\s*\(", gs_txt))
+        llamadas_server = set(re.findall(r"llamarServidor\(\s*['\"]([A-Za-z0-9_]+)['\"]", html_txt))
+        llamadas_directas = set(re.findall(r"google\.script\.run(?:\.[A-Za-z0-9_]+)*\.([A-Za-z0-9_]+)\s*\(", html_txt))
+        todas_llamadas = llamadas_server | llamadas_directas
+        todas_llamadas.discard("withSuccessHandler")
+        todas_llamadas.discard("withFailureHandler")
+
+        huerfanas = [fn for fn in todas_llamadas if fn not in funcs_gs]
+        self.assertFalse(huerfanas, f"Funciones invocadas en Index.html pero no definidas en Code.gs: {huerfanas}")
 
     def test_remotion_package_json_valido(self):
         p = os.path.join(ROOT, "remotion_tv", "package.json")
