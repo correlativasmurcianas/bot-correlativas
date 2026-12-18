@@ -12,19 +12,19 @@ import {
   useVideoConfig,
 } from 'remotion';
 
-export interface EscenaTV {
+export type EscenaTV = {
   imgSrc: string;
   titulo: string;
   cita: string;
-}
+};
 
-export interface SubtituloTV {
+export type SubtituloTV = {
   start: number;
   end: number;
   text: string;
-}
+};
 
-export interface DocumentalTVProps {
+export type DocumentalTVProps = {
   durationInFrames: number;
   cofradia: string;
   periodico: string;
@@ -42,7 +42,7 @@ export interface DocumentalTVProps {
   torreSrc: string;
   escenas: EscenaTV[];
   subtitulos: SubtituloTV[];
-}
+};
 
 const OrnamentoBarroco: React.FC<{ pos: 'tl' | 'tr' | 'bl' | 'br' }> = ({ pos }) => {
   const rot = pos === 'tl' ? 0 : pos === 'tr' ? 90 : pos === 'br' ? 180 : 270;
