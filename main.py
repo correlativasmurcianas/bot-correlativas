@@ -2,7 +2,6 @@ import os
 import re
 import io
 import sys
-import html
 import json
 import time
 import base64
@@ -106,10 +105,8 @@ ACENTOS_HISTORICOS = {
 }
 
 TESAURO_MURCIANO = {
-    "cabo de andas": ["cabo de varas", "mayordomo de paso", "estantes"],
-    "capataz": ["cabo de varas", "mayordomo de paso"],
-    "costalero": ["estante", "nazareno estante", "estantes"],
-    "costaleros": ["estantes", "nazarenos estantes"],
+    "estantes": ["estantes", "nazareno estante"],
+    "cabo de andas": ["cabo de andas", "mayordomo de paso"],
     "coloraos": ["archicofradía de la sangre", "los coloraos", "cristo de la sangre"],
     "salzillos": ["cofradía de jesús", "los salzillos", "nuestro padre jesús"],
     "sepulcro": ["santo sepulcro", "santo entierro"],
@@ -139,11 +136,11 @@ TERMINOS_POR_COFRADIA = {
 CONTEXTO_NAZARENO = {
     "semana santa", "nazareno", "nazarenos", "cofradia", "cofradía", "hermandad",
     "procesion", "procesión", "procesiones", "paso", "pasos", "estante", "estantes",
-    "cabo de varas", "mayordomo", "trono", "salzillo", "bussi", "roque lopez", "roque lópez",
+    "cabo de andas", "mayordomo", "trono", "salzillo", "bussi", "roque lopez", "roque lópez",
     "cristo", "virgen", "dolorosa", "soledad", "viernes santo", "jueves santo",
     "miercoles santo", "miércoles santo", "martes santo", "lunes santo", "domingo de ramos",
     "resucitado", "santo entierro", "sepulcro", "penitente", "túnica", "tunica",
-    "capirote", "capuz", "coloraos", "sangre", "perdon", "perdón", "caridad",
+    "capuz", "coloraos", "sangre", "perdon", "perdón", "caridad",
     "esperanza", "misericordia", "servitas", "yacente", "amparo", "rescate", "refugio",
 }
 
@@ -169,7 +166,7 @@ TERMINOS_INEQUIVOCOS = {
     "procesion", "procesión", "dolorosa", "veronica", "verónica", "oracion", "oración",
     "caida", "caída", "sepulcro", "servitas", "coloraos", "resucitado", "perdon", "perdón",
     "caridad", "esperanza", "misericordia", "amparo", "rescate", "refugio", "yacente",
-    "estante", "estantes", "cabo de varas", "capirote", "bussi", "roque lopez",
+    "estante", "estantes", "cabo de andas", "capuz", "bussi", "roque lopez",
 }
 
 FALSOS_POSITIVOS_PISTA = {
