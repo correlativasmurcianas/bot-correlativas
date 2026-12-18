@@ -2,7 +2,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import requests
@@ -31,16 +31,17 @@ TAB_PROPUESTAS = "Propuestas_Mejora"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 ARCHIVOS_PROHIBIDOS = {
-    "story_curator.py", "salzillo_bot.py", "salzillo_agentes.py", "ia_comite.py",
-    "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
-    ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
-    "watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml",
+    "REGLAS_SISTEMA.md",
+    "tests_sistema.py",
+    "watchdog_autofix.py",
+    "lab_modos.py",
+    "Code.gs",
+    "Index.html",
+    ".github/workflows/historias.yml",
+    ".github/workflows/salzillo.yml",
+    ".github/workflows/watchdog.yml",
+    ".github/workflows/lab_modos.yml",
     ".github/workflows/vigilante_publicador.yml",
-    "main.py", "bot_laverdad_carm.py", "bot_hemerotecas_libros.py",
-    "reels_maker.py", "legado_bot.py", "comment_bot.py",
-    "auditor_ig.py", "auditor_sistema.py", "auditor_creativo.py",
-    "estudio_vivo.py", "herramientas_lab.py", "meta_api.py",
-    "publicador_legado.py", "renderizador_laminas.py", "lab_modos.py",
 }
 
 PATRONES_TRANSITORIOS = re.compile(
@@ -53,6 +54,7 @@ PATRONES_TRANSITORIOS = re.compile(
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
 except Exception:
+    from datetime import timedelta
     TZ_ES = timezone(timedelta(hours=1))
 
 
@@ -121,6 +123,45 @@ def _descargar_log_fallido(run_id: int) -> tuple[str, str, str]:
     ]
     extracto = "\n".join(relevantes[-35:] if relevantes else lineas[-45:])
     return job.get("name", ""), paso_txt, extracto[-3500:]
+
+
+def _extraer_contexto_codigo_traceback(extracto: str) -> str:
+    """Extrae las líneas reales de código alrededor del error citado en el Traceback."""
+    matches = re.findall(r'File "([^"]+\.py)", line (\d+)', extracto)
+    if not matches:
+        return ""
+    bloques = []
+    vistos = set()
+    for archivo_match, linea_str in matches[-2:]:
+        linea_num = int(linea_str)
+        nombre_base = os.path.basename(archivo_match)
+        rel_posibles = [
+            archivo_match.lstrip("/"),
+            nombre_base,
+            os.path.join("modos_lab_plugins", nombre_base),
+        ]
+        ruta_real = None
+        for cand in rel_posibles:
+            p_abs = os.path.join(ROOT, cand)
+            if os.path.isfile(p_abs):
+                ruta_real = p_abs
+                break
+        if not ruta_real or ruta_real in vistos:
+            continue
+        vistos.add(ruta_real)
+        try:
+            with open(ruta_real, "r", encoding="utf-8", errors="ignore") as fh:
+                lineas_arch = fh.splitlines() if hasattr(fh, "splitlines") else fh.read().splitlines()
+            ini = max(0, linea_num - 25)
+            fin = min(len(lineas_arch), linea_num + 25)
+            contexto = "\n".join(
+                f"{i + 1:4d}: {lineas_arch[i]}" for i in range(ini, fin)
+            )
+            rel_mostrada = os.path.relpath(ruta_real, ROOT).replace("\\", "/")
+            bloques.append(f"--- CÓDIGO REAL EN {rel_mostrada} (Líneas {ini + 1}-{fin}) ---\n{contexto}")
+        except Exception:
+            pass
+    return "\n\n".join(bloques)
 
 
 def _descubrir_gemini_live(gem_k: str) -> list[str]:
@@ -260,25 +301,30 @@ def main():
 
     archivos_repo = sorted(
         [f for f in os.listdir(ROOT) if f.endswith(".py")]
+        + ([f"modos_lab_plugins/{f}" for f in os.listdir(os.path.join(ROOT, "modos_lab_plugins")) if f.endswith(".py")] if os.path.isdir(os.path.join(ROOT, "modos_lab_plugins")) else [])
         + [f".github/workflows/{f}" for f in os.listdir(os.path.join(ROOT, ".github", "workflows")) if f.endswith((".yml", ".yaml"))]
+        + ([f"remotion_tv/src/{f}" for f in os.listdir(os.path.join(ROOT, "remotion_tv", "src")) if f.endswith((".ts", ".tsx"))] if os.path.isdir(os.path.join(ROOT, "remotion_tv", "src")) else [])
     )
+
+    contexto_codigo = _extraer_contexto_codigo_traceback(extracto)
+    bloque_codigo = f"\n\n{contexto_codigo}\n" if contexto_codigo else ""
 
     prompt = f"""Analiza este fallo REAL de GitHub Actions y propón el arreglo mínimo exacto.
 Workflow fallido: {wf_name} ({wf_path})
 Paso fallido: {paso_txt}
 Archivos reales del repo: {json.dumps(archivos_repo)}
 
-Extracto del log:
+Extracto del log del fallo:
 \"\"\"
 {extracto}
-\"\"\"
+\"\"\"{bloque_codigo}
 
 DEVUELVE SOLO JSON:
 {{
   "titulo": "Fix {wf_name}: motivo breve (máx 70 car.)",
   "que_falla": "Resumen claro del error (máx 300 car.)",
-  "causa_raiz": "Causa técnica exacta (máx 300 car.)",
-  "que_hara": "Cambio concreto que se aplicará (máx 400 car.)",
+  "causa_raiz": "Causa técnica exacta basada en el código real (máx 300 car.)",
+  "que_hara": "Cambio concreto que se aplicará en el archivo (máx 400 car.)",
   "riesgo": "BAJO" | "MEDIO" | "ALTO",
   "archivos": ["{wf_path or 'archivo.py'}"]
 }}"""
@@ -292,7 +338,7 @@ DEVUELVE SOLO JSON:
         "archivos": [wf_path] if wf_path else [],
     }
 
-    archs = [a for a in (diag.get("archivos") or []) if a in archivos_repo]
+    archs = [a for a in (diag.get("archivos") or []) if a in archivos_repo or os.path.basename(a) in [os.path.basename(x) for x in archivos_repo]]
     if not archs and wf_path in archivos_repo:
         archs = [wf_path]
 
