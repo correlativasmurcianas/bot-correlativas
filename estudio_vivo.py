@@ -1137,12 +1137,6 @@ def preparar_estudios_epoca(
                 continue
             if ep_id in EPOCAS_BLINDADAS and cur and cur["imagen_id"]:
                 continue
-        cur = existentes.get(ep_id)
-        if not solo_epoca:
-            if cur and cur["imagen_id"] and cur["aprobado"] != "RECHAZAR":
-                continue
-            if ep_id in EPOCAS_BLINDADAS and cur and cur["imagen_id"]:
-                continue
 
         img_pil = None
         for _ in range(2):
