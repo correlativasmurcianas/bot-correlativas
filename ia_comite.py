@@ -218,6 +218,38 @@ def descubrir_modelos_openrouter_gratis(es_vision: bool = False) -> list[str]:
         pass
     return base
 
+def descubrir_modelos_nvidia() -> list[str]:
+    cache_k = "nvidia"
+    if cache_k in _CACHE_MODELOS:
+        return _CACHE_MODELOS[cache_k]
+    base = ["google/gemma-4-31b-it"]
+    keys = [k.strip() for k in os.environ.get("NVIDIA_API_KEY", "").split(",") if k.strip()]
+    if not keys or requests is None:
+        return base
+    for tok in keys:
+        try:
+            r = requests.get("https://integrate.api.nvidia.com/v1/models", headers={"Authorization": f"Bearer {tok}"}, timeout=6)
+            if r.status_code != 200:
+                continue
+            data = _safe_json_response(r) or {}
+            activos = []
+            for m in data.get("data", []):
+                if not isinstance(m, dict):
+                    continue
+                mid = str(m.get("id") or "").strip()
+                ml = mid.lower()
+                if not mid or any(x in ml for x in ("embed", "rerank", "guard", "nemotron-parse", "cosmos", "reward", "whisper", "tts", "safety", "shield", "clip", "2-instruct")):
+                    continue
+                if any(k in ml for k in ("gemma-4", "qwen", "llama-4", "llama-3.3", "deepseek", "mistral-large")):
+                    activos.append(mid)
+            if activos:
+                activos.sort(key=lambda s: ("gemma-4" in s.lower(), "qwen" in s.lower(), "mistral-large" in s.lower(), "llama-4" in s.lower()), reverse=True)
+                _CACHE_MODELOS[cache_k] = activos[:3]
+                return _CACHE_MODELOS[cache_k]
+        except Exception:
+            continue
+    return base
+
 
 def __getattr__(name: str):
     """Inicialización lazy para evitar peticiones HTTP al importar ia_comite."""
