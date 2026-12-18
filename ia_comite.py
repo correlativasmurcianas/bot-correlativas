@@ -25,6 +25,8 @@ _CLIENTES_GEMINI = {}
 _PROVS_AGOTADOS = set()
 _CACHE_MODELOS = {}
 
+MAX_INLINE_BYTES = 18 * 1024 * 1024
+
 
 def descubrir_modelos_gemini_gratis(rapido_primero: bool = False) -> list[str]:
     cache_k = f"gem_{rapido_primero}"
@@ -113,7 +115,15 @@ def descubrir_modelos_groq(es_vision: bool = False) -> list[str]:
         r = requests.get("https://api.groq.com/openai/v1/models", headers={"Authorization": f"Bearer {tok}"}, timeout=6)
         if r.status_code == 200:
             activos = {str(m.get("id") or "") for m in r.json().get("data", []) if m.get("active", True)}
-            nuevos = [mid for mid in activos if not any(x in mid.lower() for x in ("whisper", "guard", "tts", "orpheus")) and (("vision" in mid.lower() or "scout" in mid.lower() or "qwen3.8" in mid.lower() or "llama-4" in mid.lower()) if es_vision else any(k in mid.lower() for k in ("gpt-oss", "qwen3", "llama-4", "llama-3.3")))]
+            nuevos = [
+                mid for mid in activos
+                if not any(x in mid.lower() for x in ("whisper", "guard", "tts", "orpheus"))
+                and (
+                    ("vision" in mid.lower() or "scout" in mid.lower() or "qwen3.8" in mid.lower() or "llama-4" in mid.lower())
+                    if es_vision
+                    else any(k in mid.lower() for k in ("gpt-oss", "qwen3", "llama-4", "llama-3.3"))
+                )
+            ]
             out = [b for b in base if b in activos] + [n for n in sorted(nuevos, reverse=True) if n not in base]
             if out:
                 _CACHE_MODELOS[cache_k] = out[:4]
@@ -154,7 +164,11 @@ def descubrir_modelos_openrouter_gratis(es_vision: bool = False) -> list[str]:
     return base
 
 
-MODELOS_GEMINI = descubrir_modelos_gemini_gratis(rapido_primero=False)
+def __getattr__(name: str):
+    """Inicialización lazy para evitar peticiones HTTP al importar ia_comite."""
+    if name == "MODELOS_GEMINI":
+        return descubrir_modelos_gemini_gratis(rapido_primero=False)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _obtener_cliente_gemini(k: str, forzar: bool = False):
@@ -190,6 +204,18 @@ def _extraer_texto_pdf_si_existe(contenido_bytes: bytes, mime_type: str) -> str:
         return ""
 
 
+def _renderizar_portada_pdf_jpg(contenido_bytes: bytes, dpi: int = 160) -> bytes:
+    if pymupdf is None or not contenido_bytes.startswith(b"%PDF"):
+        return b""
+    try:
+        doc = pymupdf.open(stream=contenido_bytes, filetype="pdf")
+        img_b = doc[0].get_pixmap(dpi=dpi, alpha=False).tobytes("jpeg")
+        doc.close()
+        return img_b
+    except Exception:
+        return b""
+
+
 def analizar_documento_multimotor(contenido_bytes: bytes, mime_type: str, prompt_custom: str = "", inicio: float = 0.0, max_seg: int = 220) -> dict | None:
     gemini_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     groq_key = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
@@ -200,52 +226,56 @@ def analizar_documento_multimotor(contenido_bytes: bytes, mime_type: str, prompt
     if texto_ocr:
         prompt_final = f"{prompt_custom}\n\nTEXTO OCR EXTRAÍDO DEL PDF:\n\"\"\"\n{texto_ocr}\n\"\"\""
 
-    part = types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type)
+    # Evita exceder el límite inline de Gemini con PDFs grandes de hemeroteca
+    contents_gemini = None
+    if len(contenido_bytes) <= MAX_INLINE_BYTES:
+        contents_gemini = [types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type), prompt_final]
+    elif texto_ocr:
+        contents_gemini = [prompt_final]
+    else:
+        img_fb = _renderizar_portada_pdf_jpg(contenido_bytes, dpi=150)
+        if img_fb and len(img_fb) <= MAX_INLINE_BYTES:
+            contents_gemini = [types.Part.from_bytes(data=img_fb, mime_type="image/jpeg"), prompt_final]
 
-    for mod in descubrir_modelos_gemini_gratis(rapido_primero=False):
-        for idx_k, k in enumerate(gemini_keys):
-            if (idx_k, mod) in _GEMINI_AGOTADOS or time.time() < _GEMINI_COOLDOWN.get((idx_k, mod), 0):
-                continue
-            if inicio > 0 and (time.time() - inicio) > max_seg:
-                return None
-            try:
-                client = _obtener_cliente_gemini(k)
-                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.0}
-                if "3.8" in mod or "4-" in mod:
-                    cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-                resp = client.models.generate_content(
-                    model=mod,
-                    contents=[part, prompt_final],
-                    config=types.GenerateContentConfig(**cfg_kw),
-                )
-                datos = _extraer_json(resp.text)
-                if isinstance(datos, dict):
-                    return datos
-            except Exception as e:
-                err = str(e)
-                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "404")):
-                    _GEMINI_AGOTADOS.add((idx_k, mod))
-                elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED")):
-                    _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 35
-                elif "closed" in err.lower():
-                    _obtener_cliente_gemini(k, forzar=True)
+    if contents_gemini is not None:
+        for mod in descubrir_modelos_gemini_gratis(rapido_primero=False):
+            for idx_k, k in enumerate(gemini_keys):
+                if (idx_k, mod) in _GEMINI_AGOTADOS or time.time() < _GEMINI_COOLDOWN.get((idx_k, mod), 0):
+                    continue
+                if inicio > 0 and (time.time() - inicio) > max_seg:
+                    return None
+                try:
+                    client = _obtener_cliente_gemini(k)
+                    cfg_kw = {"response_mime_type": "application/json", "temperature": 0.0}
+                    if "3.8" in mod or "4-" in mod:
+                        cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+                    resp = client.models.generate_content(
+                        model=mod,
+                        contents=contents_gemini,
+                        config=types.GenerateContentConfig(**cfg_kw),
+                    )
+                    datos = _extraer_json(resp.text)
+                    if isinstance(datos, dict):
+                        return datos
+                except Exception as e:
+                    err = str(e)
+                    if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "404")):
+                        _GEMINI_AGOTADOS.add((idx_k, mod))
+                    elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED")):
+                        _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 35
+                    elif "closed" in err.lower():
+                        _obtener_cliente_gemini(k, forzar=True)
 
     b64 = ""
     if not texto_ocr:
-        img_b = contenido_bytes
-        if mime_type == "application/pdf" and pymupdf is not None:
-            try:
-                doc = pymupdf.open(stream=contenido_bytes, filetype="pdf")
-                img_b = doc[0].get_pixmap(dpi=180, alpha=False).tobytes("jpeg")
-                doc.close()
-            except Exception:
-                img_b = b""
+        img_b = _renderizar_portada_pdf_jpg(contenido_bytes, dpi=180) if mime_type == "application/pdf" else contenido_bytes
         if img_b:
             try:
                 im = Image.open(io.BytesIO(img_b)).convert("RGB")
                 if max(im.size) > 2200:
                     im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
-                buf = io.BytesIO(); im.save(buf, format="JPEG", quality=88)
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=88)
                 b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
             except Exception:
                 b64 = ""
@@ -267,7 +297,8 @@ def analizar_documento_multimotor(contenido_bytes: bytes, mime_type: str, prompt
                     if isinstance(datos, dict):
                         return datos
                 elif r.status_code in (401, 402, 403):
-                    _PROVS_AGOTADOS.add("Groq"); break
+                    _PROVS_AGOTADOS.add("Groq")
+                    break
             except Exception:
                 pass
 
@@ -283,7 +314,8 @@ def analizar_documento_multimotor(contenido_bytes: bytes, mime_type: str, prompt
                     if isinstance(datos, dict):
                         return datos
                 elif r.status_code in (401, 402, 403):
-                    _PROVS_AGOTADOS.add("OpenRouter"); break
+                    _PROVS_AGOTADOS.add("OpenRouter")
+                    break
             except Exception:
                 pass
     return None
