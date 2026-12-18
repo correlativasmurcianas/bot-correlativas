@@ -100,27 +100,32 @@ MARCHAS_LIBRES = [
 ]
 
 LEXICO_MURCIANO_REGLA = (
-    "LÉXICO NAZARENO DE MURCIA CAPITAL (ESTRICTA OBSERVANCIA):\n"
-    "- CORRECTO EN MURCIA: estante / estantes, cabo de andas, mayordomo, penitente, capuz, túnica, enagüilla, senojil, esparteñas, horquilla (para calzar el trono), trono / paso, burlas, caramelos, carrera.\n"
-    "- PALABROS PROHIBIDOS (rechazar y sustituir siempre): 'cabo de varas', 'capataz', 'contraguía', 'costalero/s', 'cargador/es', 'hombre de trono', 'chicotá', 'levantá', 'arriá', 'madrugá', 'misterio', 'saeta', 'hábito'."
+    "LÉXICO NAZARENO AUTÉNTICO DE MURCIA CAPITAL (USAR SOLO SI EL RECORTE TRATA ESE ELEMENTO):\n"
+    "- 'estante' / 'estantes': (1) nazareno que porta el trono sobre el hombro; (2) vara de madera con soporte para calzar el trono en las paradas.\n"
+    "- 'cabo de andas': persona que dirige a los estantes y manda el paso.\n"
+    "- 'capuz': capirote corto y romo de cara descubierta en los tradicionales o alto en penitentes.\n"
+    "- 'enaguas': prenda blanca almidonada bajo la túnica corta del estante.\n"
+    "- 'sená': buche de la túnica en la cintura sujeta por el 'cíngulo' (donde llevan caramelos y viandas).\n"
+    "- 'medias de repizco', 'ligas', 'esparteñas', 'mayordomo', 'burlas', 'trono' / 'paso', 'tarima'.\n"
+    "- Si el documento histórico no describe vestimenta ni portadores, NO inventes esos términos."
 )
 
 GUIA_COFRADIAS_MURCIA = (
     "MAPA VERIFICADO DE COFRADÍAS, SEDES Y ESCULTORES DE MURCIA CAPITAL:\n"
-    "- Caridad (Sábado de Pasión): Sede Iglesia de Santa Catalina | Oración en el Huerto (Arturo Serra), Flagelación/Coronación/Verónica (Hernández Navarro), Cristo de la Caridad (Roses Rivadavia), Dolorosa (Salzillo).\n"
-    "- Fe (Sábado de Pasión): Sede San Francisco de Asís (Capuchinos) | Cristo de la Fe (Antonio Dorrego), Mª de los Ángeles (Pedro Arrúe).\n"
-    "- Amparo (Viernes de Dolores): Sede San Nicolás de Bari | Cristo del Amparo y Dolorosa (Salzillo), Gran Poder (Nicolás de Bussy, Capuchinas del Malecón).\n"
-    "- Esperanza (Domingo de Ramos): Sede San Pedro Apóstol | Cristo de la Esperanza/San Pedro/Dolorosa (Salzillo), Arrepentimiento (González Moreno).\n"
+    "- Caridad (Sábado de Pasión): Sede Santa Catalina | Oración en el Huerto (Arturo Serra), Flagelación/Coronación/Verónica (Hernández Navarro), Caridad (Roses Rivadavia), Dolorosa (Salzillo).\n"
+    "- Fe (Sábado de Pasión): Sede Capuchinos | Cristo de la Fe (Dorrego), Mª de los Ángeles (Pedro Arrúe).\n"
+    "- Amparo (Viernes de Dolores): Sede San Nicolás | Cristo del Amparo y Dolorosa (Salzillo), Gran Poder (Bussy).\n"
+    "- Esperanza (Domingo de Ramos): Sede San Pedro | Cristo de la Esperanza/San Pedro/Dolorosa (Salzillo), Arrepentimiento (González Moreno).\n"
     "- Perdón (Lunes Santo): Sede San Antolín | Cristo del Perdón, Getsemaní/Coronación (Hernández Navarro), Prendimiento (Sánchez Lozano).\n"
     "- Salud (Martes Santo): Sede San Juan de Dios | Cristo de la Salud, Primer Dolor (Salzillo).\n"
     "- Rescate (Martes Santo): Sede San Juan Bautista | Jesús del Rescate, Esperanza (Sánchez Lozano).\n"
     "- Coloraos / Sangre (Miércoles Santo): Sede Iglesia del Carmen | Cristo de la Sangre (Nicolás de Bussy), Hijas de Jerusalén (González Moreno), Penas (Hernández Navarro).\n"
     "- Refugio / Silencio (Jueves Santo): Sede San Lorenzo | Cristo del Refugio.\n"
-    "- Moraos / Jesús Nazareno (Viernes Santo mañana): Sede Iglesia de Jesús (Museo Salzillo) | Pasos de Francisco Salzillo.\n"
+    "- Moraos / Jesús (Viernes Santo mañana): Sede Iglesia de Jesús (Museo Salzillo) | Francisco Salzillo.\n"
     "- Misericordia (Viernes Santo tarde): Sede San Esteban | Cristo de la Misericordia (Domingo Beltrán), Madre de Misericordia (Sánchez Lozano).\n"
     "- Servitas / Santo Sepulcro (Viernes Santo noche): Sede San Bartolomé | Angustias (Salzillo), Santo Sepulcro (González Moreno).\n"
     "- Yacente (Sábado Santo): Sede San Juan de Dios | Cristo Yacente (Diego de Ayala).\n"
-    "- Resucitado (Domingo de Resurrección): Sede Santa Eulalia | Resucitado (José Planes), Virgen Gloriosa (Sánchez Lozano)."
+    "- Resucitado (Domingo de Resurrección): Sede Santa Eulalia | Resucitado (Planes), Virgen Gloriosa (Sánchez Lozano)."
 )
 
 COFRADIAS_COMPETIDORAS_MURCIA = (
@@ -418,14 +423,35 @@ def _titulo_natural_para_tts(titulo: str, fallback: str) -> str:
 def validar_lexico_nazareno_murciano(texto: str) -> str:
     if not texto:
         return texto
-    prohibidos = re.compile(r"\b(cabo de varas|cabos de varas|capataz|capataces|contragu[ií]a|costalero|costaleros|cargador|cargadores|hombre de trono|hombres de trono|chicot[aá]|levant[aá]|arri[aá]|madrug[aá]|paso de misterio)\b", re.IGNORECASE)
-    if prohibidos.search(texto):
-        cor = _llamar_ia_guion(f"Especialista en Léxico Nazareno de Murcia capital.\n{LEXICO_MURCIANO_REGLA}\nCorrige este guion eliminando palabros ajenos sin cambiar hechos ni fechas. SOLO texto hablado:\n{texto}", temp=0.0)
-        if cor and len(cor.split()) >= 15:
-            texto = re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", cor)).strip()
-    for pat, rep in ((r"\bcabos? de varas\b", "cabo de andas"), (r"\bcapataz\b", "cabo de andas"), (r"\bcostaleros\b", "estantes"), (r"\bcostalero\b", "estante")):
-        texto = re.sub(pat, rep, texto, flags=re.IGNORECASE)
-    return texto
+    reemplazos = (
+        (r"\bcabos?\s+de\s+varas?\b", "cabo de andas"),
+        (r"\bcapataz\b", "cabo de andas"),
+        (r"\bcapataces\b", "cabos de andas"),
+        (r"\bcontragu[ií]as?\b", "cabo de andas"),
+        (r"\bcostaleros\b", "estantes"),
+        (r"\bcostalero\b", "estante"),
+        (r"\bcargadores\b", "estantes"),
+        (r"\bcargador\b", "estante"),
+        (r"\bhombres?\s+de\s+trono\b", "estantes"),
+        (r"\benag[uü]illas?\b", "enaguas"),
+        (r"\bhorquillas?\b", "estante"),
+        (r"\bsenojiles\b", "cíngulos"),
+        (r"\bsenojil\b", "cíngulo"),
+        (r"\bcapirotes\b", "capuces"),
+        (r"\bcapirote\b", "capuz"),
+        (r"\bpasos?\s+de\s+misterio\b", "trono"),
+        (r"\bmadrug[aá]\b", "noche procesional"),
+        (r"\b(?:chicot[aá]|levant[aá]|arri[aá])\b", "marcha del trono"),
+    )
+    partes = re.split(r"(«[^»]+»)", texto)
+    for i, seg in enumerate(partes):
+        if seg.startswith("«") and seg.endswith("»"):
+            continue
+        s = seg
+        for pat, rep in reemplazos:
+            s = re.sub(pat, rep, s, flags=re.I)
+        partes[i] = s
+    return "".join(partes)
 
 
 def generar_guion_locucion(cofradia: str, periodico: str, fecha_doc: str, laminas: list, caption: str, palabras_objetivo: str = "55 y 68 palabras exactas", max_palabras_tope: int = 74, foco: str = "", correcciones: str = "", datos_verificados: str = "") -> str:
@@ -858,7 +884,7 @@ def _buscar_bing_images_directo(queries: list, ent: str, ctx: str, urls_usadas: 
     return out[:12]
 
 
-def _buscar_paginas_google_y_ddg(queries: list, ent: str, ctx: str) -> list:
+def _buscar_paginas_google_y_ddg(queries: list, ent: str, ctx: str, urls_usadas: set) -> list:
     urls_p, vistas = [], set()
     for k in GEMINI_KEYS[:1]:
         try:
