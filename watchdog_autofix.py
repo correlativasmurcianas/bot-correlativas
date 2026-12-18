@@ -11,13 +11,15 @@ from googleapiclient.discovery import build
 from google import genai
 from google.genai import types
 
+import notificador
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
-GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
+GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GH_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
 
 FAILED_RUN_ID = os.environ.get("FAILED_RUN_ID", "").strip()
@@ -33,6 +35,12 @@ ARCHIVOS_PROHIBIDOS = {
     "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
     ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
     "watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml",
+    ".github/workflows/vigilante_publicador.yml",
+    "main.py", "bot_laverdad_carm.py", "bot_hemerotecas_libros.py",
+    "reels_maker.py", "legado_bot.py", "comment_bot.py",
+    "auditor_ig.py", "auditor_sistema.py", "auditor_creativo.py",
+    "estudio_vivo.py", "herramientas_lab.py", "meta_api.py",
+    "publicador_legado.py", "renderizador_laminas.py", "lab_modos.py",
 }
 
 PATRONES_TRANSITORIOS = re.compile(
@@ -109,14 +117,14 @@ def _descargar_log_fallido(run_id: int) -> tuple[str, str, str]:
     lineas = rl.text.splitlines()
     relevantes = [
         l for l in lineas
-        if re.search(r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|SyntaxError|E: |Err:|HTTP [45]\d\d|FAILED|exit code)", l, re.I)
+        if re.search(r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|SyntaxError|E: |Err:|HTTP [45]\d\d|FAILED|exit code|GLIBC_)", l, re.I)
     ]
     extracto = "\n".join(relevantes[-35:] if relevantes else lineas[-45:])
     return job.get("name", ""), paso_txt, extracto[-3500:]
 
 
 def _descubrir_gemini_live(gem_k: str) -> list[str]:
-    base = ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-2.5-flash"]
+    base = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
     try:
         r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={gem_k}", timeout=8)
         if r.status_code == 200:
@@ -125,12 +133,15 @@ def _descubrir_gemini_live(gem_k: str) -> list[str]:
                 mid = str(m.get("name") or "").replace("models/", "")
                 if "generateContent" not in (m.get("supportedGenerationMethods") or []):
                     continue
-                if any(x in mid.lower() for x in ("tts", "image", "veo", "embed", "live", "pro", "ultra")):
+                if any(x in mid.lower() for x in ("tts", "image", "veo", "embed", "live", "pro", "ultra", "2.0", "1.5", "1.0")):
                     continue
-                if "flash" in mid.lower() or "hydrogen" in mid.lower():
-                    cands.append(mid)
+                mv = re.search(r"gemini-(\d+(?:\.\d+)?)", mid.lower())
+                ver = float(mv.group(1)) if mv else 0.0
+                if ver >= 3.5 and ("flash" in mid.lower() or "hydrogen" in mid.lower()):
+                    cands.append((ver, mid))
             if cands:
-                return sorted(set(cands), reverse=True)[:4]
+                cands.sort(reverse=True)
+                return [m for _, m in cands][:4]
     except Exception:
         pass
     return base
@@ -239,7 +250,6 @@ def main():
     job_name, paso_txt, extracto = _descargar_log_fallido(run_id)
     print(f"Job: {job_name} | Paso: {paso_txt}")
 
-    # 1) Si es fallo transitorio de red/rate-limit en el primer intento -> reintento automático
     if attempt == 1 and PATRONES_TRANSITORIOS.search(extracto) and "packages.microsoft.com" not in extracto:
         r_re = requests.post(
             f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}/rerun-failed-jobs",
@@ -248,7 +258,6 @@ def main():
         print(f"-> Fallo transitorio detectado. Reintento lanzado (HTTP {r_re.status_code}).")
         return
 
-    # 2) Fallo real de código o YAML -> diagnóstico IA + registro en Propuestas_Mejora + auto-reparación segura
     archivos_repo = sorted(
         [f for f in os.listdir(ROOT) if f.endswith(".py")]
         + [f".github/workflows/{f}" for f in os.listdir(os.path.join(ROOT, ".github", "workflows")) if f.endswith((".yml", ".yaml"))]
@@ -295,14 +304,22 @@ DEVUELVE SOLO JSON:
     rows = svc.spreadsheets().values().get(
         spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:L"
     ).execute().get("values", [])
-    activos = {
-        str(r[4]).strip().lower()
-        for r in rows
-        if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO")
-    }
+
+    activos_tit = set()
+    activos_arch = set()
+    for r in rows:
+        est = str(r[11] if len(r) > 11 else "").strip().upper()
+        if est in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO", "REVISION_MANUAL"):
+            if len(r) > 4 and r[4]:
+                activos_tit.add(str(r[4]).strip().lower())
+            if len(r) > 10 and r[10]:
+                for a in str(r[10]).split(","):
+                    if a.strip():
+                        activos_arch.add(a.strip())
+
     tit = str(diag.get("titulo") or f"Fix {wf_name}")[:75]
-    if tit.lower() in activos:
-        print(f"Propuesta ya activa en '{TAB_PROPUESTAS}': {tit}")
+    if tit.lower() in activos_tit or (archs and all(a in activos_arch for a in archs)):
+        print(f"Propuesta equivalente ya activa en '{TAB_PROPUESTAS}': {tit}")
         return
 
     pid = f"WD_{run_id}"
@@ -310,6 +327,9 @@ DEVUELVE SOLO JSON:
     riesgo = str(diag.get("riesgo") or "BAJO").upper()
     if riesgo not in ("BAJO", "MEDIO", "ALTO"):
         riesgo = "MEDIO"
+
+    es_protegido = not archs or any(a in ARCHIVOS_PROHIBIDOS for a in archs)
+    estado_inicial = "REVISION_MANUAL" if es_protegido else "PROPUESTA"
 
     svc.spreadsheets().values().append(
         spreadsheetId=SHEET_ID,
@@ -321,13 +341,19 @@ DEVUELVE SOLO JSON:
             str(diag.get("causa_raiz") or "")[:400],
             str(diag.get("que_hara") or "")[:600],
             riesgo, "Validado en rama lab/* con Ruff + Actionlint + tests_sistema.py",
-            ", ".join(archs)[:220], "PROPUESTA", "", "", "", "",
+            ", ".join(archs)[:220], estado_inicial, "", "", "", "",
         ]]},
     ).execute()
-    print(f"✓ Propuesta '{pid}' registrada en '{TAB_PROPUESTAS}'.")
+    print(f"✓ Propuesta '{pid}' registrada en '{TAB_PROPUESTAS}' (estado: {estado_inicial}).")
 
-    # Si el riesgo es BAJO y no toca archivos protegidos, auto-repara pasando tests y guarda Merge_SHA para poder revertir
-    if riesgo == "BAJO" and archs and not any(a in ARCHIVOS_PROHIBIDOS for a in archs) and GITHUB_TOKEN:
+    if es_protegido:
+        notificador.enviar_aviso(
+            f"⚠️ Watchdog: fallo en archivo protegido ({wf_name})",
+            f"ID: {pid}\nArchivos: {', '.join(archs) or wf_path}\nError: {str(diag.get('que_falla') or '')[:220]}",
+        )
+        return
+
+    if riesgo == "BAJO" and GITHUB_TOKEN:
         r_d = requests.post(
             f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/lab_modos.yml/dispatches",
             headers=_gh_headers(),
