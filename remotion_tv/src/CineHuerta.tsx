@@ -11,20 +11,20 @@ import {
   useVideoConfig,
 } from 'remotion';
 
-export interface EscenaCine {
+export type EscenaCine = {
   imgSrc: string;
   videoSrc?: string;
   titulo: string;
   cita: string;
-}
+};
 
-export interface SubtituloCine {
+export type SubtituloCine = {
   start: number;
   end: number;
   text: string;
-}
+};
 
-export interface CineHuertaProps {
+export type CineHuertaProps = {
   durationInFrames: number;
   cofradia: string;
   periodico: string;
@@ -41,7 +41,7 @@ export interface CineHuertaProps {
   torreSrc: string;
   escenas: EscenaCine[];
   subtitulos: SubtituloCine[];
-}
+};
 
 const CabeceraMinimalista: React.FC<{
   logoSrc: string;
