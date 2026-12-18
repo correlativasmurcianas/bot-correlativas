@@ -13,27 +13,27 @@ import {
 } from 'remotion';
 import rough from 'roughjs';
 
-export interface CajaResaltadoOCR {
+export type CajaResaltadoOCR = {
   ymin: number;
   xmin: number;
   ymax: number;
   xmax: number;
   texto?: string;
-}
+};
 
-export interface EscenaLabEditorial {
+export type EscenaLabEditorial = {
   imgSrc: string;
   titulo: string;
   cita: string;
-}
+};
 
-export interface SubtituloLab {
+export type SubtituloLab = {
   start: number;
   end: number;
   text: string;
-}
+};
 
-export interface LabEditorialProps {
+export type LabEditorialProps = {
   durationInFrames: number;
   estilo: 'prensa_macro' | 'cronica_3d' | 'comparativa_archivo' | 'dossier_citas';
   cofradia: string;
@@ -51,7 +51,7 @@ export interface LabEditorialProps {
   cajasResaltado: CajaResaltadoOCR[];
   escenas: EscenaLabEditorial[];
   subtitulos: SubtituloLab[];
-}
+};
 
 const TexturaPapelArchivo: React.FC = () => (
   <svg
