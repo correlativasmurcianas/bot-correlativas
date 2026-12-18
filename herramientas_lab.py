@@ -513,11 +513,11 @@ def construir_filtro_audio_sidechain_broadcast(idx_voz: int, idx_marcha: int | N
 
     mix_in = "".join(entradas)
     if len(entradas) == 1:
-        cadenas.append(f"{mix_in}alimiter=limit=0.95[aout]")
+        cadenas.append(f"{mix_in}loudnorm=I=-14:TP=-1.5:LRA=7[aout]")
     else:
         cadenas.append(
             f"{mix_in}amix=inputs={len(entradas)}:duration=longest:dropout_transition=0:normalize=0,"
-            f"alimiter=limit=0.95[aout]"
+            f"loudnorm=I=-14:TP=-1.5:LRA=7[aout]"
         )
     return ";".join(cadenas)
 
