@@ -12,6 +12,14 @@ def _extraer_num_version(ver: str) -> int:
     return int(m.group(1)) if m else 27
 
 
+def _resolver_account_id(account_id: str = "") -> str:
+    return (
+        account_id
+        or os.environ.get("META_ACCOUNT_ID", "")
+        or os.environ.get("META_IG_ID", "")
+    ).strip()
+
+
 def leer_version_meta_config(sheets_svc=None, sheet_id: str = "") -> str:
     global _CACHE_VER_MEM
     if _CACHE_VER_MEM:
@@ -101,6 +109,34 @@ def probar_version_viva(version: str, account_id: str, token: str) -> tuple[bool
         return False, False
 
 
+def verificar_salud_token_meta(account_id: str = "", token: str = "", sheets_svc=None, sheet_id: str = "") -> tuple[bool, str]:
+    acc = _resolver_account_id(account_id)
+    tok = (token or os.environ.get("META_ACCESS_TOKEN", "")).strip()
+    if not acc or not tok:
+        return True, "Sin credenciales Meta configuradas en este workflow"
+    ver = leer_version_meta_config(sheets_svc, sheet_id)
+    try:
+        r = requests.get(
+            f"https://graph.facebook.com/{ver}/{acc}",
+            params={"fields": "id,username", "access_token": tok},
+            timeout=12,
+        )
+        j = r.json() if r.text.strip().startswith("{") else {}
+        if r.status_code == 200 and j.get("id"):
+            return True, f"Token Meta OK (@{j.get('username') or acc}, {ver})"
+        err = j.get("error") or {}
+        code = err.get("code")
+        msg = str(err.get("message") or f"HTTP {r.status_code}")
+        if code == 190:
+            return False, f"META_ACCESS_TOKEN caducado o revocado (code 190): {msg[:140]}"
+        if es_error_version_obsoleta(j):
+            nueva_v = resolver_version_meta(acc, tok, sheets_svc, sheet_id, forzar_probe=True)
+            return True, f"Versión Meta auto-actualizada a {nueva_v}"
+        return False, f"Error Meta API (code {code}): {msg[:140]}"
+    except Exception as e:
+        return True, f"Aviso red comprobando token Meta: {str(e)[:90]}"
+
+
 def resolver_version_meta(
     account_id: str = "",
     token: str = "",
@@ -109,9 +145,8 @@ def resolver_version_meta(
     forzar_probe: bool = False,
 ) -> str:
     actual = leer_version_meta_config(sheets_svc, sheet_id)
-    if not account_id or not token:
-        account_id = account_id or (os.environ.get("META_ACCOUNT_ID") or os.environ.get("META_IG_ID") or "").strip()
-        token = token or os.environ.get("META_ACCESS_TOKEN", "").strip()
+    account_id = _resolver_account_id(account_id)
+    token = (token or os.environ.get("META_ACCESS_TOKEN", "")).strip()
     if not account_id or not token:
         return actual
 
