@@ -1542,6 +1542,13 @@ def main():
     incompletos_previos.sort(key=lambda x: (0 if (x.get("_drive_url_prev") or x["img_url"]) else 1, x["anio"], x["signatura"]))
     nuevos_pendientes.sort(key=lambda x: (0 if x["img_url"] else 1, x["anio"], x["signatura"]))
     cola = incompletos_previos if MODO_EJECUCION in ("solo_reprocesar_incompletos", "forzar_todos_guardados", "reanalizar_drive") else (nuevos_pendientes if MODO_EJECUCION == "solo_nuevos" else (incompletos_previos + nuevos_pendientes))
+    if MODO_EJECUCION == "reprocesar_y_nuevos":
+        cola = []
+        for i_m in range(max(len(incompletos_previos), len(nuevos_pendientes))):
+            if i_m < len(nuevos_pendientes):
+                cola.append(nuevos_pendientes[i_m])
+            if i_m < len(incompletos_previos):
+                cola.append(incompletos_previos[i_m])
     cola_um, cola_no_um = [d for d in nuevos_pendientes if d["clave_doc"].startswith("UM:")], [d for d in cola if not d["clave_doc"].startswith("UM:")]
     if cola_um and MODO_EJECUCION not in ("solo_reprocesar_incompletos", "forzar_todos_guardados", "reanalizar_drive"): cola = cola_um[:1] + cola_no_um
 
