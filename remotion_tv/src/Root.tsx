@@ -61,7 +61,7 @@ const defaultLabProps: LabEditorialProps = {
 export const RemotionRoot: React.FC = () => {
   return (
     <>
-      <Composition
+      <Composition<DocumentalTVProps>
         id="DocumentalTV"
         component={DocumentalTV}
         durationInFrames={900}
@@ -70,10 +70,10 @@ export const RemotionRoot: React.FC = () => {
         height={1920}
         defaultProps={defaultDocProps}
         calculateMetadata={({ props }) => ({
-          durationInFrames: Math.max(150, props.durationInFrames || 900),
+          durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
         })}
       />
-      <Composition
+      <Composition<CineHuertaProps>
         id="CineHuerta"
         component={CineHuerta}
         durationInFrames={900}
@@ -82,10 +82,10 @@ export const RemotionRoot: React.FC = () => {
         height={1920}
         defaultProps={defaultCineProps}
         calculateMetadata={({ props }) => ({
-          durationInFrames: Math.max(150, props.durationInFrames || 900),
+          durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
         })}
       />
-      <Composition
+      <Composition<LabEditorialProps>
         id="LabEditorial"
         component={LabEditorial}
         durationInFrames={900}
@@ -94,7 +94,7 @@ export const RemotionRoot: React.FC = () => {
         height={1920}
         defaultProps={defaultLabProps}
         calculateMetadata={({ props }) => ({
-          durationInFrames: Math.max(150, props.durationInFrames || 900),
+          durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
         })}
       />
     </>
