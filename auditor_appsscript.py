@@ -1,9 +1,11 @@
 import argparse
 import html.parser
-import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -15,7 +17,7 @@ class HTMLSyntaxChecker(html.parser.HTMLParser):
         self.tags_abiertas = []
         self.tags_autocierre = {
             "area", "base", "br", "col", "embed", "hr", "img", "input",
-            "link", "meta", "param", "source", "track", "wbr"
+            "link", "meta", "param", "source", "track", "wbr",
         }
 
     def handle_starttag(self, tag, attrs):
@@ -31,24 +33,57 @@ class HTMLSyntaxChecker(html.parser.HTMLParser):
             return
         ultima, pos_u = self.tags_abiertas.pop()
         if ultima != tag_l:
-            self.errores.append(f"Etiqueta </{tag}> en línea {self.getpos()[0]} no coincide con última abierta <{ultima}> de línea {pos_u[0]}")
+            self.errores.append(
+                f"Etiqueta </{tag}> en línea {self.getpos()[0]} no coincide con última abierta <{ultima}> de línea {pos_u[0]}"
+            )
 
 
-def auditar_sintaxis_javascript_basica(js_code: str, nombre_archivo: str = "Code.gs") -> list[str]:
-    """Audita balance de llaves, paréntesis, strings y patrones anti-rendimiento de Apps Script."""
+def _validar_js_con_node(js_code: str, nombre_archivo: str) -> list[str] | None:
+    """Valida sintaxis JS real usando Node.js (--check). Devuelve None si node no está disponible."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return None
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".js", encoding="utf-8", delete=False) as tf:
+            tf.write(js_code)
+            tmp_path = tf.name
+        proc = subprocess.run([node_bin, "--check", tmp_path], capture_output=True, text=True, timeout=15)
+        if proc.returncode == 0:
+            return []
+        detalle = (proc.stderr or proc.stdout or "error de sintaxis").strip().splitlines()
+        resumen = " | ".join(detalle[:4])[:400]
+        return [f"{nombre_archivo}: Error de sintaxis / delimitador JS (node --check): {resumen}"]
+    except Exception:
+        return None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+
+def _auditar_delimitadores_js_fallback(js_code: str, nombre_archivo: str) -> list[str]:
+    """Fallback sin Node: balancea (), {}, [] ignorando strings, comentarios y regex literals."""
     alertas = []
     stack_delims = []
     pares = {')': '(', '}': '{', ']': '['}
+    prefijos_regex = {'', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '\n', '~', '^', '+', '-', '*', '%'}
 
     en_string_simple = False
     en_string_doble = False
     en_template = False
+    en_regex = False
+    en_clase_regex = False
     en_comentario_linea = False
     en_comentario_bloque = False
     escape = False
+    prev_non_ws = ''
 
     linea_num = 1
     col_num = 0
+    n = len(js_code)
 
     for i, c in enumerate(js_code):
         col_num += 1
@@ -56,14 +91,15 @@ def auditar_sintaxis_javascript_basica(js_code: str, nombre_archivo: str = "Code
             linea_num += 1
             col_num = 0
             en_comentario_linea = False
+            escape = False
+            if not (en_string_simple or en_string_doble or en_template):
+                en_regex = False
+                en_clase_regex = False
+            prev_non_ws = '\n'
             continue
 
         if escape:
             escape = False
-            continue
-
-        if c == '\\':
-            escape = True
             continue
 
         if en_comentario_linea:
@@ -74,22 +110,47 @@ def auditar_sintaxis_javascript_basica(js_code: str, nombre_archivo: str = "Code
                 en_comentario_bloque = False
             continue
 
+        if en_regex:
+            if c == '\\':
+                escape = True
+            elif c == '[':
+                en_clase_regex = True
+            elif c == ']':
+                en_clase_regex = False
+            elif c == '/' and not en_clase_regex:
+                en_regex = False
+            continue
+
+        if c == '\\' and (en_string_simple or en_string_doble or en_template):
+            escape = True
+            continue
+
         if not (en_string_simple or en_string_doble or en_template):
-            if c == '/' and i + 1 < len(js_code) and js_code[i + 1] == '/':
+            if c == '/' and i + 1 < n and js_code[i + 1] == '/':
                 en_comentario_linea = True
                 continue
-            if c == '/' and i + 1 < len(js_code) and js_code[i + 1] == '*':
+            if c == '/' and i + 1 < n and js_code[i + 1] == '*':
                 en_comentario_bloque = True
+                continue
+            if c == '/' and prev_non_ws in prefijos_regex:
+                en_regex = True
+                en_clase_regex = False
                 continue
 
         if c == "'" and not (en_string_doble or en_template):
             en_string_simple = not en_string_simple
+            if not en_string_simple:
+                prev_non_ws = "'"
             continue
         if c == '"' and not (en_string_simple or en_template):
             en_string_doble = not en_string_doble
+            if not en_string_doble:
+                prev_non_ws = '"'
             continue
         if c == '`' and not (en_string_simple or en_string_doble):
             en_template = not en_template
+            if not en_template:
+                prev_non_ws = '`'
             continue
 
         if en_string_simple or en_string_doble or en_template:
@@ -101,18 +162,29 @@ def auditar_sintaxis_javascript_basica(js_code: str, nombre_archivo: str = "Code
             if not stack_delims:
                 alertas.append(f"{nombre_archivo}:{linea_num}:{col_num}: Cierre inesperado '{c}'")
             else:
-                top, l_top, c_top = stack_delims.pop()
+                top, l_top, _ = stack_delims.pop()
                 esperado = pares[c]
                 if top != esperado:
-                    alertas.append(f"{nombre_archivo}:{linea_num}:{col_num}: Se encontró '{c}' pero se esperaba cerrar '{top}' de línea {l_top}")
+                    alertas.append(
+                        f"{nombre_archivo}:{linea_num}:{col_num}: Se encontró '{c}' pero se esperaba cerrar '{top}' de línea {l_top}"
+                    )
 
-    if stack_delims:
-        for top, l_top, c_top in stack_delims[-3:]:
-            alertas.append(f"{nombre_archivo}:{l_top}:{c_top}: Delimitador '{top}' nunca fue cerrado")
+        if not c.isspace():
+            prev_non_ws = c
+
+    for top, l_top, c_top in stack_delims[-3:]:
+        alertas.append(f"{nombre_archivo}:{l_top}:{c_top}: Delimitador '{top}' nunca fue cerrado")
+
+    return alertas
+
+
+def auditar_sintaxis_javascript_basica(js_code: str, nombre_archivo: str = "Code.gs") -> list[str]:
+    """Audita sintaxis JS (node --check si está disponible, o fallback) y patrones anti-cuota de Apps Script."""
+    res_node = _validar_js_con_node(js_code, nombre_archivo)
+    alertas = list(res_node) if res_node is not None else _auditar_delimitadores_js_fallback(js_code, nombre_archivo)
 
     # Detección de patrones anti-cuota en Google Apps Script
-    lineas = js_code.splitlines()
-    for num, lin in enumerate(lineas, start=1):
+    for num, lin in enumerate(js_code.splitlines(), start=1):
         if re.search(r"for\s*\(.*?\)\s*\{[^}]*(?:getRange|getValue|setValue|appendRow)\(", lin):
             alertas.append(f"{nombre_archivo}:{num}: Llamada a SpreadsheetApp dentro de for loop sin lote (riesgo de timeout 6 min)")
         if re.search(r"while\s*\(.*?\)\s*\{[^}]*(?:getRange|getValue|setValue)\(", lin):
@@ -131,8 +203,10 @@ def auditar_index_html(html_code: str, nombre_archivo: str = "Index.html") -> li
     except Exception as e:
         alertas.append(f"{nombre_archivo}: Error analizando HTML: {e}")
 
-    for m in re.finditer(r"<script[^>]*>([\s\S]*?)</script>", html_code, re.I):
+    for m in re.finditer(r"<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>", html_code, re.I):
         script_txt = m.group(1)
+        if not script_txt.strip():
+            continue
         linea_offset = html_code[:m.start()].count("\n") + 1
         errs_js = auditar_sintaxis_javascript_basica(script_txt, f"{nombre_archivo}(script L{linea_offset})")
         alertas.extend(errs_js)
@@ -148,7 +222,8 @@ def empaquetar_arquitectura_para_ai_studio(output_path: str = "contexto_arquitec
     archivos_clave = [
         "REGLAS_SISTEMA.md", "Dockerfile", "requirements.txt",
         "remotion_tv/package.json", "Code.gs", "Index.html",
-        "main.py", "bot_laverdad_carm.py", "bot_hemerotecas_libros.py",
+        "ia_comite.py", "main.py", "bot_laverdad_carm.py", "bot_hemerotecas_libros.py",
+        "salzillo_bot.py", "salzillo_agentes.py",
         "reanalizador_alta_produccion.py", "reels_maker.py", "cine_huerta.py",
         "estudio_vivo.py", "herramientas_lab.py", "modos_lab.py",
         "modos_lab_plugins/hemeroteca_lupa_viva.py", "story_curator.py",
@@ -164,15 +239,16 @@ def empaquetar_arquitectura_para_ai_studio(output_path: str = "contexto_arquitec
             if w.endswith((".yml", ".yaml")):
                 archivos_clave.append(f".github/workflows/{w}")
 
-    patron_secreto = re.compile(r'(AIza[0-9A-Za-z-_]{35}|ghp_[0-9A-Za-z]{36}|gsk_[0-9A-Za-z]{32,}|Bearer\s+[A-Za-z0-9_.\-=]+)')
+    patron_secreto = re.compile(r'(AIza[0-9A-Za-z-_]{35}|ghp_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{40,}|gsk_[0-9A-Za-z]{32,}|sk-or-[0-9A-Za-z-_]{32,}|Bearer\s+[A-Za-z0-9_.\-=]+)')
 
-    buf = []
-    buf.append('<?xml version="1.0" encoding="UTF-8"?>')
-    buf.append('<proyecto_correlativas>')
-    buf.append('  <instrucciones_auditoria>')
-    buf.append('    Audita la arquitectura completa: concurrencia, límites de 6 min en Apps Script,')
-    buf.append('    manejo de memoria en Remotion, seguridad de tokens y robustez en GitHub Actions.')
-    buf.append('  </instrucciones_auditoria>')
+    buf = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<proyecto_correlativas>',
+        '  <instrucciones_auditoria>',
+        '    Audita la arquitectura completa: concurrencia, límites de 6 min en Apps Script,',
+        '    manejo de memoria en Remotion, seguridad de tokens y robustez en GitHub Actions.',
+        '  </instrucciones_auditoria>',
+    ]
 
     total_archivos = 0
     for rel in archivos_clave:
@@ -215,29 +291,30 @@ def main():
 
     if args.check or (len(sys.argv) == 1):
         total_errores = 0
+        motor = "node --check" if shutil.which("node") else "fallback regex-safe"
         p_gs = os.path.join(ROOT, "Code.gs")
         if os.path.isfile(p_gs):
             with open(p_gs, "r", encoding="utf-8", errors="ignore") as fgs:
                 errs_gs = auditar_sintaxis_javascript_basica(fgs.read(), "Code.gs")
                 if errs_gs:
-                    print("⚠️ Fallos detectados en Code.gs:")
+                    print(f"⚠️ Fallos detectados en Code.gs ({motor}):")
                     for e in errs_gs:
                         print(f"  - {e}")
                     total_errores += len(errs_gs)
                 else:
-                    print("✓ Code.gs validado sin fallos de delimitadores ni patrones de bloqueo.")
+                    print(f"✓ Code.gs validado sin fallos ({motor}).")
 
         p_html = os.path.join(ROOT, "Index.html")
         if os.path.isfile(p_html):
             with open(p_html, "r", encoding="utf-8", errors="ignore") as fhtml:
                 errs_html = auditar_index_html(fhtml.read(), "Index.html")
                 if errs_html:
-                    print("⚠️ Fallos detectados en Index.html:")
+                    print(f"⚠️ Fallos detectados en Index.html ({motor}):")
                     for e in errs_html:
                         print(f"  - {e}")
                     total_errores += len(errs_html)
                 else:
-                    print("✓ Index.html validado sin etiquetas rotas.")
+                    print(f"✓ Index.html validado sin etiquetas ni scripts rotos ({motor}).")
 
         if total_errores > 0 and args.check:
             sys.exit(1)
