@@ -37,8 +37,28 @@ GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GH_PAT") or os.e
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
-CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "").strip()
-CF_ACCOUNT_ID = os.environ.get("CF_ACCOUNT_ID", "").strip() or "efd1615872b59df3c81add2512c09392"
+def _limpiar_cf_token(raw: str) -> str:
+    s = (raw or "").strip()
+    m = re.search(r"Bearer\s+([A-Za-z0-9_.\-=]+)", s)
+    if m:
+        tok = m.group(1).strip()
+        return "" if ("{" in tok or "}" in tok) else tok
+    return "" if ("\n" in s or "curl " in s or "{" in s) else s
+
+
+def _limpiar_cf_account(raw: str) -> str:
+    s = (raw or "").strip()
+    m = re.search(r"/accounts/([a-f0-9]{32})", s) or re.search(r"\b([a-f0-9]{32})\b", s)
+    return m.group(1) if m else ("" if ("\n" in s or " " in s) else s)
+
+
+CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
+CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", "")) or "efd1615872b59df3c81add2512c09392"
+SAMBANOVA_API_KEY = os.environ.get("SAMBANOVA_API_KEY", "").strip()
+MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "").strip()
+NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
+COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
+_PROVS_LAB_AGOTADOS = set()
 
 ACCION_LAB = os.environ.get("ACCION_LAB", "crear_pr_mejora").strip()
 ID_PROPUESTA = os.environ.get("ID_PROPUESTA", "").strip()
@@ -173,17 +193,70 @@ def _extraer_json(txt: str) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
+def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], prompt: str, json_mode: bool = False, timeout_s: int = 40):
+    if not token or prov in _PROVS_LAB_AGOTADOS:
+        return None
+    for mod in modelos:
+        try:
+            pay = {
+                "model": mod,
+                "temperature": 0.1,
+                "max_tokens": 7500,
+                "messages": [{"role": "user", "content": prompt}],
+            }
+            if json_mode:
+                pay["response_format"] = {"type": "json_object"}
+            if prov == "Groq" and "qwen" in mod.lower():
+                pay["reasoning_effort"] = "none"
+
+            r = cffi_requests.post(
+                url,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json=pay,
+                timeout=timeout_s,
+            )
+            if r.status_code == 400 and ("response_format" in pay or "reasoning_effort" in pay):
+                pay.pop("response_format", None)
+                pay.pop("reasoning_effort", None)
+                pay["max_tokens"] = 4096
+                r = cffi_requests.post(
+                    url,
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                    json=pay,
+                    timeout=timeout_s,
+                )
+
+            if r.status_code == 200:
+                txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
+                d = _extraer_json(txt)
+                if d and isinstance(d.get("archivos"), dict):
+                    print(f"   ✓ Código generado con {prov} ({mod})")
+                    return d
+                print(f"   [Aviso {prov} {mod}] Respuesta 200 sin JSON 'archivos' válido ({len(txt)} car.)")
+            else:
+                print(f"   [Aviso {prov} {mod}] HTTP {r.status_code}: {r.text[:140]}")
+                if r.status_code in (401, 402, 403):
+                    _PROVS_LAB_AGOTADOS.add(prov)
+                    break
+        except Exception as e:
+            print(f"   [Error {prov} {mod}] {str(e)[:120]}")
+    return None
+
+
 def _llamar_coder_ia(prompt: str) -> dict | None:
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
+    mods_gem = list(ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False) or [])
+    if "gemini-3.5-flash-lite" not in mods_gem:
+        mods_gem.append("gemini-3.5-flash-lite")
     ahora = time.time()
-    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:3]:
+    for mod in mods_gem[:6]:
         if ahora < _GEMINI_LAB_COOLDOWN.get(mod, 0):
             continue
         for k in gem_keys:
             if (k, mod) in _GEMINI_LAB_AGOTADOS:
                 continue
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=35_000))
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=32_000))
                 cfg_kw = {"response_mime_type": "application/json", "temperature": 0.1}
                 if "3.8" in mod or "4-" in mod:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
@@ -195,11 +268,15 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                 if d and isinstance(d.get("archivos"), dict):
                     print(f"   ✓ Código generado con Gemini ({mod})")
                     return d
+                print(f"   [Aviso Gemini {mod}] Respuesta sin JSON 'archivos' válido.")
             except Exception as e:
                 err = str(e)
                 print(f"   [Aviso Gemini {mod} en Lab] {err[:120]}")
-                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "API_KEY_INVALID")):
+                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
                     _GEMINI_LAB_AGOTADOS.add((k, mod))
+                elif any(c in err for c in ("403", "API_KEY_INVALID")):
+                    for m_all in mods_gem:
+                        _GEMINI_LAB_AGOTADOS.add((k, m_all))
                 elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out")):
                     _GEMINI_LAB_COOLDOWN[mod] = time.time() + 180
                     break
@@ -207,72 +284,35 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
     groq_keys = [k.strip() for k in os.environ.get("GROQ_API_KEY", "").split(",") if k.strip()]
     if groq_keys:
         modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
-        for mod_g in modelos_groq[:4]:
-            for gk in groq_keys:
-                if time.time() < _GROQ_LAB_COOLDOWN.get((gk, mod_g), 0):
-                    continue
-                try:
-                    pay = {
-                        "model": mod_g,
-                        "temperature": 0.1,
-                        "max_tokens": 7500,
-                        "response_format": {"type": "json_object"},
-                        "messages": [{"role": "user", "content": prompt}],
-                    }
-                    if "qwen" in mod_g.lower():
-                        pay["reasoning_effort"] = "none"
-                    r = cffi_requests.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {gk}", "Content-Type": "application/json"},
-                        json=pay,
-                        timeout=45,
-                    )
-                    if r.status_code == 200:
-                        d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
-                        if d and isinstance(d.get("archivos"), dict):
-                            print(f"   ✓ Código generado con Groq ({mod_g})")
-                            return d
-                    elif r.status_code == 429:
-                        ra = float(r.headers.get("retry-after") or 25)
-                        _GROQ_LAB_COOLDOWN[(gk, mod_g)] = time.time() + min(90.0, max(15.0, ra))
-                except Exception as e:
-                    print(f"   [Error Groq {mod_g}] {str(e)[:120]}")
+        for gk in groq_keys:
+            d = _llamar_openai_coder("Groq", "https://api.groq.com/openai/v1/chat/completions", gk, modelos_groq[:4], prompt, json_mode=True, timeout_s=40)
+            if d:
+                return d
+
+    cascada = []
+    if SAMBANOVA_API_KEY:
+        cascada.append(("SambaNova", "https://api.sambanova.ai/v1/chat/completions", SAMBANOVA_API_KEY, ["gpt-oss-120b", "gemma-4-31B-it"], True, 40))
+    if MISTRAL_API_KEY:
+        cascada.append(("Mistral", "https://api.mistral.ai/v1/chat/completions", MISTRAL_API_KEY, ["mistral-small-latest", "mistral-medium-latest"], True, 40))
+    if NVIDIA_API_KEY:
+        cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, ["mistralai/mistral-large-2-instruct", "google/gemma-4-31b-it"], False, 40))
+    if COHERE_API_KEY:
+        cascada.append(("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-03-2025"], False, 40))
+    if CF_API_TOKEN and CF_ACCOUNT_ID:
+        cascada.append(("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/openai/gpt-oss-120b", "@cf/qwen/qwen2.5-coder-32b-instruct"], False, 45))
+
+    for prov, url, tok, mods, j_mode, t_s in cascada:
+        d = _llamar_openai_coder(prov, url, tok, mods, prompt, json_mode=j_mode, timeout_s=t_s)
+        if d:
+            return d
 
     or_keys = [k.strip() for k in os.environ.get("OPENROUTER_API_KEY", "").split(",") if k.strip()]
     if or_keys:
-        for mod_o in ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:3]:
-            for ok_tok in or_keys:
-                try:
-                    r = cffi_requests.post(
-                        "https://openrouter.ai/api/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {ok_tok}", "Content-Type": "application/json"},
-                        json={"model": mod_o, "temperature": 0.1, "max_tokens": 7500, "messages": [{"role": "user", "content": prompt}]},
-                        timeout=50,
-                    )
-                    if r.status_code == 200:
-                        d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
-                        if d and isinstance(d.get("archivos"), dict):
-                            print(f"   ✓ Código generado con OpenRouter ({mod_o})")
-                            return d
-                except Exception as e_or:
-                    print(f"   [Error OpenRouter {mod_o}] {str(e_or)[:120]}")
-
-    if CF_API_TOKEN and CF_ACCOUNT_ID:
-        for mod_cf in ("@cf/openai/gpt-oss-120b", "@cf/qwen/qwen2.5-coder-32b-instruct"):
-            try:
-                r = cffi_requests.post(
-                    f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {CF_API_TOKEN}", "Content-Type": "application/json"},
-                    json={"model": mod_cf, "temperature": 0.1, "max_tokens": 7500, "messages": [{"role": "user", "content": prompt}]},
-                    timeout=55,
-                )
-                if r.status_code == 200:
-                    d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
-                    if d and isinstance(d.get("archivos"), dict):
-                        print(f"   ✓ Código generado con Cloudflare ({mod_cf})")
-                        return d
-            except Exception as e_cf:
-                print(f"   [Error Cloudflare {mod_cf}] {str(e_cf)[:120]}")
+        mods_or = ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:4]
+        for ok_tok in or_keys:
+            d = _llamar_openai_coder("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", ok_tok, mods_or, prompt, json_mode=False, timeout_s=35)
+            if d:
+                return d
 
     return None
 
