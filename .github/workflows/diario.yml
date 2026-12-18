@@ -19,6 +19,10 @@ permissions:
   models: read
   packages: read
 
+concurrency:
+  group: bot-correlativas-main
+  cancel-in-progress: false  
+
 jobs:
   ejecutar-bot:
     runs-on: ubuntu-24.04
@@ -27,7 +31,7 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 5
+    timeout-minutes: 9
 
     steps:
       - name: Descargar repositorio
