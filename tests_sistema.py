@@ -1,6 +1,7 @@
 import ast
 import json
 import os
+import re
 import sys
 import unittest
 from datetime import datetime
@@ -189,7 +190,7 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         self.assertIsNotNone(fn_node, "Falta _auditar_seguridad_ast_lab en lab_modos.py")
         mod_ast = ast.Module(body=[fn_node], type_ignores=[])
         ast.fix_missing_locations(mod_ast)
-        ns = {"ast": ast}
+        ns = {"ast": ast, "PLUGINS_DIR": "modos_lab_plugins"}
         exec(compile(mod_ast, filename="lab_modos.py", mode="exec"), ns)
         auditar = ns["_auditar_seguridad_ast_lab"]
         self.assertFalse(auditar("modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')")[0])
