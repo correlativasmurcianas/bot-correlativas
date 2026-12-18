@@ -1016,10 +1016,10 @@ def ampliar_indice_exhaustivo(s, inicio: float):
                 except Exception:
                     break
             if (time.time() - inicio) >= 100:
-                guardar_cursor_kv("INDICE_SALZILLO_V6", f_ci, str(idx_c), str(pag), "EN_CURSO"); break
+                guardar_cursor_kv("INDICE_SALZILLO_V7", f_ci, str(idx_c), str(pag), "EN_CURSO")
             idx_c += 1; pag = 1
         else:
-            guardar_cursor_kv("INDICE_SALZILLO_V6", f_ci, str(idx_c), "1", "COMPLETADO" if idx_c >= len(CONSULTAS_SALZILLO_CARM) else "EN_CURSO")
+            guardar_cursor_kv("INDICE_SALZILLO_V7", f_ci, str(idx_c), "1", "COMPLETADO" if idx_c >= len(CONSULTAS_SALZILLO_CARM) else "EN_CURSO")
 
     f_um, _, _, done_um = leer_cursor_kv("INDICE_UM_SALZILLO", "0")
     if done_um != "COMPLETADO" and (time.time() - inicio) < 120:
@@ -1513,16 +1513,15 @@ def main():
                 rx = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{tab_x}'!A2:P")).get("values", [])
                 ix = [i + 1 for i, rr in enumerate(rx) if len(rr) > col_u and rr[col_u] in urls_purgar]
                 if ix: _borrar_filas_sheet(sheet_ids[tab_x], ix)
-        f_ci_p, _, _, _ = leer_cursor_kv("INDICE_SALZILLO_V6", "0")
-        guardar_cursor_kv("INDICE_SALZILLO_V6", f_ci_p, "0", "1", "EN_CURSO")
+        f_ci_p, _, _, _ = leer_cursor_kv("INDICE_SALZILLO_V7", "0")
+        guardar_cursor_kv("INDICE_SALZILLO_V7", f_ci_p, "0", "1", "EN_CURSO")
         construir_callejero_y_planos_fase0(s, callejero); ampliar_indice_exhaustivo(s, inicio); _regenerar_y_subir_mapa_historico(callejero)
         print("-> [FIN PURGA Y REPARACIÓN SALZILLO]"); return
 
     construir_callejero_y_planos_fase0(s, callejero)
     if MODO_EJECUCION not in ("solo_reprocesar_incompletos", "reanalizar_drive"):
         ampliar_indice_exhaustivo(s, inicio)
-    if MODO_EJECUCION not in ("solo_reprocesar_incompletos", "reanalizar_drive"): ampliar_indice_exhaustivo(s, inicio)
-
+    
     indice, docs_map = _leer_indice_dict(), _leer_docs_completitud_map()
     sigs_ya_completas = {(d["anio"], _limpiar(d["signatura"])) for d in indice if d["estado"] == "GUARDADO" and (docs_map.get(d["clave_doc"]) or {}).get("completo")}
 
