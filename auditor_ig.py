@@ -1,10 +1,14 @@
 import os
 import re
+import io
 import sys
 import json
 import time
+import base64
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+import requests
+from PIL import Image, ImageDraw
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -49,16 +53,21 @@ MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "").strip()
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 SAMBANOVA_API_KEY = os.environ.get("SAMBANOVA_API_KEY", "").strip()
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
+
 try:
     import ia_comite
     MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)
     MODELOS_GROQ = ia_comite.descubrir_modelos_groq(es_vision=False)
+    MODELOS_GROQ_VIS = ia_comite.descubrir_modelos_groq(es_vision=True)
     MODELOS_OPENROUTER = ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)
+    MODELOS_OPENROUTER_VIS = ia_comite.descubrir_modelos_openrouter_gratis(es_vision=True)
 except Exception:
     ia_comite = None
     MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
     MODELOS_GROQ = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+    MODELOS_GROQ_VIS = ["qwen/qwen3.8-27b"]
     MODELOS_OPENROUTER = ["openrouter/free", "google/gemma-4-31b-it:free"]
+    MODELOS_OPENROUTER_VIS = ["google/gemma-4-31b-it:free", "openrouter/free"]
 
 if "gemini-3.5-flash-lite" not in MODELOS_GEMINI:
     MODELOS_GEMINI.append("gemini-3.5-flash-lite")
@@ -80,6 +89,11 @@ try:
     TZ_ES = ZoneInfo("Europe/Madrid")
 except Exception:
     TZ_ES = timezone(timedelta(hours=1))
+
+try:
+    TZ_META_PST = ZoneInfo("America/Los_Angeles")
+except Exception:
+    TZ_META_PST = timezone(timedelta(hours=-8))
 
 if not META_IG_ID or not META_TOKEN:
     raise RuntimeError("Faltan META_IG_ID o META_ACCESS_TOKEN en GitHub Secrets.")
@@ -156,19 +170,26 @@ def _extraer_json(texto: str):
 
 def _obtener_cliente_gemini(k: str, forzar: bool = False):
     if forzar or k not in _GEMINI_CLIENTES:
-        _GEMINI_CLIENTES[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=14_000))
+        _GEMINI_CLIENTES[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=18_000))
     return _GEMINI_CLIENTES[k]
 
 
-def _llamar_openai_auditor(prov: str, url: str, token: str, modelos: list[str], prompt: str, esperar_json: bool):
+def _llamar_openai_auditor(prov: str, url: str, token: str, modelos: list[str], prompt: str, esperar_json: bool, img_jpg: bytes = b""):
     if not token or prov in _PROVS_AGOTADOS:
         return None, ""
+    b64 = base64.b64encode(img_jpg).decode("utf-8") if img_jpg else ""
     for mod in modelos:
         try:
-            payload = {"model": mod, "messages": [{"role": "user", "content": prompt}], "temperature": 0.0, "max_tokens": 2200}
-            if esperar_json and prov in ("Groq", "SambaNova", "Mistral"):
+            content = (
+                [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]
+                if b64 else prompt
+            )
+            payload = {"model": mod, "messages": [{"role": "user", "content": content}], "temperature": 0.0, "max_tokens": 2200}
+            if esperar_json and prov in ("Groq", "GroqVis", "SambaNova", "Mistral"):
                 payload["response_format"] = {"type": "json_object"}
-            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json=payload, timeout=24)
+            if b64 and "qwen" in mod.lower():
+                payload["reasoning_effort"] = "none"
+            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, json=payload, timeout=26)
             if r.status_code == 200:
                 txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
                 if esperar_json:
@@ -185,16 +206,16 @@ def _llamar_openai_auditor(prov: str, url: str, token: str, modelos: list[str], 
     return None, ""
 
 
-def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str = "Agente"):
+def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str = "Agente", img_jpg: bytes = b""):
     t_inicio_gem = time.time()
     for mod in MODELOS_GEMINI:
-        if (time.time() - t_inicio_gem) > 38:
-            print(f"   ⏭️ [{etiqueta_agente}] Tope 38s en Gemini alcanzado; saltando a proveedores de respaldo.")
+        if (time.time() - t_inicio_gem) > 42:
+            print(f"   ⏭️ [{etiqueta_agente}] Tope 42s en Gemini alcanzado; saltando a respaldo.")
             break
         if time.time() < _GEMINI_COOLDOWN_MODELO.get(mod, 0):
             continue
         for idx_k, k in enumerate(GEMINI_KEYS):
-            if (time.time() - t_inicio_gem) > 38:
+            if (time.time() - t_inicio_gem) > 42:
                 break
             if (idx_k, mod) in _GEMINI_AGOTADOS or time.time() < _GEMINI_COOLDOWN.get((idx_k, mod), 0):
                 continue
@@ -206,18 +227,19 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str
                 if "3.8" in mod or "4-" in mod:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 cfg = types.GenerateContentConfig(**cfg_kw)
+                contents = [types.Part.from_bytes(data=img_jpg, mime_type="image/jpeg"), prompt] if img_jpg else prompt
                 try:
-                    resp = client.models.generate_content(model=mod, contents=prompt, config=cfg)
+                    resp = client.models.generate_content(model=mod, contents=contents, config=cfg)
                 except RuntimeError as e_rt:
                     if "closed" in str(e_rt).lower():
-                        resp = _obtener_cliente_gemini(k, forzar=True).models.generate_content(model=mod, contents=prompt, config=cfg)
+                        resp = _obtener_cliente_gemini(k, forzar=True).models.generate_content(model=mod, contents=contents, config=cfg)
                     else:
                         raise
                 if esperar_json:
                     data = _extraer_json(resp.text)
                     if data:
                         _GEMINI_SAT_MODELO[mod] = 0
-                        print(f"   ✓ [{etiqueta_agente}] Respondido por Gemini ({mod}, clave {idx_k+1})")
+                        print(f"   ✓ [{etiqueta_agente}] Respondido por Gemini ({mod}, clave {idx_k+1})" + (" [CON VISIÓN]" if img_jpg else ""))
                         return data
                 elif resp.text and resp.text.strip():
                     _GEMINI_SAT_MODELO[mod] = 0
@@ -234,11 +256,22 @@ def llamar_ia_texto(prompt: str, esperar_json: bool = True, etiqueta_agente: str
                     _GEMINI_SAT_MODELO[mod] = _GEMINI_SAT_MODELO.get(mod, 0) + 1
                     if _GEMINI_SAT_MODELO[mod] >= 2:
                         _GEMINI_COOLDOWN_MODELO[mod] = time.time() + 300
-                        print(f"   ⏭️ Modelo {mod} saturado en Google; pausado 5 min para el resto de agentes.")
                         break
                 elif any(c in err for c in ("403", "API_KEY_INVALID")):
                     for m_all in MODELOS_GEMINI:
                         _GEMINI_AGOTADOS.add((idx_k, m_all))
+
+    if img_jpg:
+        if GROQ_API_KEY:
+            res, motor = _llamar_openai_auditor("GroqVis", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, MODELOS_GROQ_VIS, prompt, esperar_json, img_jpg=img_jpg)
+            if res:
+                print(f"   ✓ [{etiqueta_agente}] Respaldo Visión por {motor}")
+                return res
+        if OPENROUTER_API_KEY:
+            res, motor = _llamar_openai_auditor("OpenRouterVis", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, MODELOS_OPENROUTER_VIS, prompt, esperar_json, img_jpg=img_jpg)
+            if res:
+                print(f"   ✓ [{etiqueta_agente}] Respaldo Visión por {motor}")
+                return res
 
     cascada = []
     if GROQ_API_KEY:
@@ -277,6 +310,21 @@ def obtener_colaboradores_reales_meta(media_id: str) -> list[dict]:
     ]
 
 
+def obtener_comentarios_post(media_id: str, limit: int = 15) -> list[str]:
+    """Lee comentarios reales de seguidores (excluyendo respuestas del bot o solo 'ARCHIVO')."""
+    res = meta_get(f"{media_id}/comments", {"fields": "text,username", "limit": limit})
+    out = []
+    for c in (res.get("data") or []):
+        u = str(c.get("username") or "").lower()
+        t = re.sub(r"\s+", " ", str(c.get("text") or "")).strip()
+        if not t or "correlativas" in u:
+            continue
+        if re.fullmatch(r"[\W_]*(archivo|documentos?|original|pdf)[\W_]*", t.lower()):
+            continue
+        out.append(f"@{u or 'usuario'}: {t[:120]}")
+    return out[:5]
+
+
 def extraer_insights_post(media_id: str, media_product_type: str, aviso_error_insights: list):
     res = meta_get(f"{media_id}/insights", {"metric": "views,reach,saved,shares,likes,comments,total_interactions"})
     if "error" in res:
@@ -291,14 +339,16 @@ def extraer_insights_post(media_id: str, media_product_type: str, aviso_error_in
         if name and vals:
             datos[name] = vals[0].get("value", 0)
 
-    try:
-        r_rep = meta_get(f"{media_id}/insights", {"metric": "reposts"})
-        for item in r_rep.get("data", []):
-            vals = item.get("values") or []
-            if item.get("name") == "reposts" and vals:
-                datos["reposts"] = vals[0].get("value", 0)
-    except Exception:
-        pass
+    # Nuevas métricas por post (2025/2026): reposts, follows, profile_visits
+    for met_extra in ("reposts", "follows", "profile_visits"):
+        try:
+            rx = meta_get(f"{media_id}/insights", {"metric": met_extra})
+            for item in rx.get("data", []):
+                vals = item.get("values") or []
+                if item.get("name") == met_extra and vals:
+                    datos[met_extra] = vals[0].get("value", 0)
+        except Exception:
+            pass
 
     if media_product_type == "REELS":
         res_r = meta_get(f"{media_id}/insights", {"metric": "ig_reels_avg_watch_time,reels_skip_rate"})
@@ -316,7 +366,10 @@ def extraer_metricas_cuenta_28d():
         "alcance_28d": 0, "views_28d": 0, "cuentas_interactuaron_28d": 0,
         "profile_links_taps_28d": 0, "reposts_28d": 0,
         "altas_seguidores_28d": 0, "bajas_seguidores_28d": 0, "neto_seguidores_28d": 0,
-        "mejores_horas_seguidores": [], "views_seguidores": 0, "views_no_seguidores": 0,
+        "mejores_horas_seguidores": [],
+        "curva_horaria_audiencia_es": {},
+        "mejor_hora_por_dia_es": {},
+        "views_seguidores": 0, "views_no_seguidores": 0,
         "no_seguidores_pct": 0.0, "reach_seguidores": 0, "reach_no_seguidores": 0,
         "reach_no_seg_pct": 0.0, "views_por_formato": {}, "top_ciudades": [], "top_edades": [],
     }
@@ -343,24 +396,28 @@ def extraer_metricas_cuenta_28d():
         except Exception:
             pass
 
-    try:
-        r_fu = meta_get(f"{META_IG_ID}/insights", {"metric": "follows_and_unfollows", "metric_type": "total_value", "breakdown": "follow_type", "period": "day", "since": hace_28d, "until": ahora})
-        for item in r_fu.get("data", []):
-            tv_obj = item.get("total_value") or {}
-            for bd in tv_obj.get("breakdowns", []):
-                for res in bd.get("results", []):
-                    dims = [str(d).upper() for d in (res.get("dimension_values") or [])]
-                    val = int(res.get("value") or 0)
-                    if "NON_FOLLOWER" in dims:
-                        resumen["bajas_seguidores_28d"] += val
-                    elif "FOLLOWER" in dims:
-                        resumen["altas_seguidores_28d"] += val
-            if not tv_obj.get("breakdowns") and tv_obj.get("value") is not None:
-                resumen["neto_seguidores_28d"] = int(tv_obj.get("value") or 0)
-        if resumen["altas_seguidores_28d"] or resumen["bajas_seguidores_28d"]:
-            resumen["neto_seguidores_28d"] = resumen["altas_seguidores_28d"] - resumen["bajas_seguidores_28d"]
-    except Exception:
-        pass
+    # follows_and_unfollows: si today devuelve vacío (retardo 48h de Meta), reintenta hasta ahora - 2 días
+    for until_fu in (ahora, ahora - 2 * 86400):
+        try:
+            r_fu = meta_get(f"{META_IG_ID}/insights", {"metric": "follows_and_unfollows", "metric_type": "total_value", "breakdown": "follow_type", "period": "day", "since": hace_28d, "until": until_fu})
+            altas, bajas = 0, 0
+            for item in r_fu.get("data", []):
+                tv_obj = item.get("total_value") or {}
+                for bd in tv_obj.get("breakdowns", []):
+                    for res in bd.get("results", []):
+                        dims = [str(d).upper() for d in (res.get("dimension_values") or [])]
+                        val = int(res.get("value") or 0)
+                        if "NON_FOLLOWER" in dims:
+                            bajas += val
+                        elif "FOLLOWER" in dims:
+                            altas += val
+            if altas or bajas:
+                resumen["altas_seguidores_28d"] = altas
+                resumen["bajas_seguidores_28d"] = bajas
+                resumen["neto_seguidores_28d"] = altas - bajas
+                break
+        except Exception:
+            pass
 
     for met_ft, k_seg, k_noseg, k_pct in (("views", "views_seguidores", "views_no_seguidores", "no_seguidores_pct"), ("reach", "reach_seguidores", "reach_no_seguidores", "reach_no_seg_pct")):
         try:
@@ -407,20 +464,49 @@ def extraer_metricas_cuenta_28d():
         except Exception:
             pass
 
-    r_on = meta_get(f"{META_IG_ID}/insights", {"metric": "online_followers", "period": "lifetime"})
-    offset_es = int(datetime.now(TZ_ES).utcoffset().total_seconds() // 3600) if datetime.now(TZ_ES).utcoffset() else 1
-    horas_acum_es = {}
+    # online_followers real de los últimos 28 días (promediado por hora y día de semana en horario España)
+    r_on = meta_get(f"{META_IG_ID}/insights", {"metric": "online_followers", "period": "lifetime", "since": hace_28d, "until": ahora})
+    if "error" in r_on or not r_on.get("data"):
+        r_on = meta_get(f"{META_IG_ID}/insights", {"metric": "online_followers", "period": "lifetime"})
+
+    horas_sum, horas_cnt = {}, {}
+    por_dia_hora = {}
     for item in r_on.get("data", []):
-        vals = item.get("values") or []
-        if vals and isinstance(vals[-1].get("value"), dict):
-            base_utc_shift = 8 if "T08:" in str(vals[-1].get("end_time") or "") else 7
-            for h_str, cant in vals[-1]["value"].items():
-                if str(h_str).isdigit():
-                    h_es = (int(h_str) + base_utc_shift + offset_es) % 24
-                    if 9 <= h_es <= 23:
-                        horas_acum_es[h_es] = horas_acum_es.get(h_es, 0) + int(cant or 0)
-    if horas_acum_es:
-        resumen["mejores_horas_seguidores"] = [f"{h:02d}:00h" for h, _ in sorted(horas_acum_es.items(), key=lambda x: x[1], reverse=True)[:5]]
+        for val_entry in (item.get("values") or []):
+            v_dict = val_entry.get("value")
+            if not isinstance(v_dict, dict):
+                continue
+            try:
+                end_dt = datetime.strptime(val_entry.get("end_time", ""), "%Y-%m-%dT%H:%M:%S%z").astimezone(TZ_META_PST)
+                base_date = (end_dt - timedelta(days=1)).date()
+            except Exception:
+                base_date = datetime.now(TZ_META_PST).date()
+
+            for h_str, cant in v_dict.items():
+                if not str(h_str).isdigit():
+                    continue
+                try:
+                    dt_pst = datetime(base_date.year, base_date.month, base_date.day, int(h_str), 0, tzinfo=TZ_META_PST)
+                    dt_es = dt_pst.astimezone(TZ_ES)
+                    h_es = dt_es.hour
+                    dia_es = DIAS_ES[dt_es.weekday()]
+                    c_int = int(cant or 0)
+                except Exception:
+                    continue
+                if 9 <= h_es <= 23:
+                    horas_sum[h_es] = horas_sum.get(h_es, 0) + c_int
+                    horas_cnt[h_es] = horas_cnt.get(h_es, 0) + 1
+                    por_dia_hora.setdefault(dia_es, {}).setdefault(h_es, []).append(c_int)
+
+    if horas_sum:
+        prom_horas = {h: round(horas_sum[h] / max(1, horas_cnt[h])) for h in sorted(horas_sum.keys())}
+        resumen["curva_horaria_audiencia_es"] = {f"{h:02d}:00h": prom_horas[h] for h in sorted(prom_horas.keys())}
+        top_h = sorted(prom_horas.items(), key=lambda x: x[1], reverse=True)
+        resumen["mejores_horas_seguidores"] = [f"{h:02d}:00h ({cnt} online)" for h, cnt in top_h[:5]]
+        for d_nom, h_map in por_dia_hora.items():
+            best_h, best_vals = max(h_map.items(), key=lambda x: sum(x[1]) / max(1, len(x[1])))
+            resumen["mejor_hora_por_dia_es"][d_nom] = f"{best_h:02d}:00h (~{round(sum(best_vals)/len(best_vals))} online)"
+
     return resumen
 
 
@@ -455,13 +541,18 @@ def construir_cruce_sheets_y_dms() -> tuple[dict, dict, dict]:
             cof = re.sub(r"^(🎬 REEL|🧪 REEL TRIAL|🎭 MIXTO|📱 STORY)\s*:\s*", "", str(rp[1] if len(rp) > 1 else ""), flags=re.I).strip()
             raw_g = str(rp[6] if len(rp) > 6 else "")
             subfmt = "CARRUSEL"
+            es_trial = False
             if '"REEL"' in raw_g:
                 vids = re.findall(r"[-\w]{25,}", raw_g)
                 subfmt = next((f"REEL_{mapa_modos_vid[v]}" for v in vids if v in mapa_modos_vid), "REEL_ANIMADO")
+                try:
+                    es_trial = bool(json.loads(raw_g).get("esTrial"))
+                except Exception:
+                    pass
             elif '"VIDEO"' in raw_g:
                 subfmt = "MIXTO"
             coll = str(rp[10] if len(rp) > 10 else "").strip()
-            info_obj = {"cofradia": cof, "subformato": subfmt, "tiene_collab": bool(coll), "colaboradores": coll}
+            info_obj = {"cofradia": cof, "subformato": subfmt, "tiene_collab": bool(coll), "colaboradores": coll, "es_trial": es_trial}
 
             pid = re.sub(r"^ID:\s*", "", str(rp[9] if len(rp) > 9 else ""), flags=re.I).strip()
             if pid and pid.isdigit():
@@ -472,6 +563,41 @@ def construir_cruce_sheets_y_dms() -> tuple[dict, dict, dict]:
     except Exception:
         pass
     return meta_por_post, meta_por_cap, dms_por_post
+
+
+def _construir_collage_top_vs_peores(top_posts: list[dict], bottom_posts: list[dict]) -> bytes:
+    """Descarga miniaturas reales de los 3 mejores y 3 peores posts y crea 1 collage comparativo para Visión IA."""
+    cel_w, cel_h = 340, 420
+    lienzo = Image.new("RGB", (cel_w * 3, cel_h * 2 + 54), (24, 24, 24))
+    draw = ImageDraw.Draw(lienzo)
+    draw.rectangle([0, 0, cel_w * 3, 26], fill=(32, 92, 46))
+    draw.text((12, 6), "FILA SUPERIOR: TOP 3 MEJORES POSTS", fill=(255, 255, 255))
+    draw.rectangle([0, cel_h + 27, cel_w * 3, cel_h + 53], fill=(120, 30, 30))
+    draw.text((12, cel_h + 33), "FILA INFERIOR: 3 PEORES POSTS", fill=(255, 255, 255))
+
+    def _pegar_fila(lista_p: list[dict], y_off: int, pref: str):
+        for idx, p in enumerate(lista_p[:3]):
+            u = p.get("thumb_url") or p.get("media_url") or ""
+            x_off = idx * cel_w
+            if u:
+                try:
+                    r = requests.get(u, timeout=10)
+                    if r.status_code == 200 and len(r.content) > 2000:
+                        im = Image.open(io.BytesIO(r.content)).convert("RGB")
+                        im.thumbnail((cel_w - 8, cel_h - 32), Image.Resampling.LANCZOS)
+                        lienzo.paste(im, (x_off + (cel_w - im.width) // 2, y_off + 28))
+                except Exception:
+                    pass
+            lbl = f"{pref}#{idx+1} | {p.get('subformato','')[:14]} | R:{p.get('reach',0)} S:{p.get('saved',0)}"
+            draw.rectangle([x_off, y_off, x_off + cel_w, y_off + 24], fill=(10, 10, 10))
+            draw.text((x_off + 6, y_off + 5), lbl[:44], fill=(255, 220, 140))
+
+    _pegar_fila(top_posts, 27, "TOP")
+    _pegar_fila(bottom_posts, cel_h + 54, "PEOR")
+
+    buf = io.BytesIO()
+    lienzo.save(buf, format="JPEG", quality=82)
+    return buf.getvalue()
 
 
 def registrar_y_leer_tendencia_7d(hoy_solo_fecha: str, seguidores: int, cuenta_28d: dict, prom_tasa_guard: float, prom_tasa_vir: float) -> str:
@@ -611,7 +737,7 @@ def _sanear_hora_es_razonable(hora_raw: str, mejores_horas_seg: list, ranking_ho
     for h_str in (mejores_horas_seg or []):
         m2 = re.match(r"(\d{1,2})", str(h_str))
         if m2 and 10 <= int(m2.group(1)) <= 22:
-            return f"{int(m2.group(1)):02d}:30"
+            return f"{int(m2.group(1)):02d}:15"
     for h_str, cnt, _ in (ranking_horas or []):
         m3 = re.match(r"(\d{1,2})", str(h_str))
         if m3 and 10 <= int(m3.group(1)) <= 22 and cnt >= 2:
@@ -627,9 +753,9 @@ def _unir_lista_segura(val, sep: str = ", ") -> str:
 
 def main():
     global META_GRAPH_VERSION
-    print("==================================================")
-    print("  AUDITORÍA PROFUNDA IG (4 AGENTES + AUTO-MODELOS)")
-    print("==================================================")
+    print("==========================================================")
+    print("  AUDITORÍA PROFUNDA IG v2 (VISIÓN + COMENTARIOS + HORAS REALES)")
+    print("==========================================================")
 
     META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID)
     perfil = meta_get(META_IG_ID, {"fields": "id,username,name,biography,followers_count,follows_count,media_count"})
@@ -644,7 +770,10 @@ def main():
     trial_lab = actualizar_y_analizar_trial_reels_lab()
     meta_por_post, meta_por_cap, dms_por_post = construir_cruce_sheets_y_dms()
 
-    media_resp = meta_get(f"{META_IG_ID}/media", {"fields": "id,caption,media_type,media_product_type,timestamp,like_count,comments_count,permalink", "limit": 50})
+    media_resp = meta_get(
+        f"{META_IG_ID}/media",
+        {"fields": "id,caption,media_type,media_product_type,media_url,thumbnail_url,timestamp,like_count,comments_count,permalink", "limit": 50},
+    )
     if "error" in media_resp:
         raise RuntimeError(f"Error leyendo publicaciones: {media_resp['error']}")
     posts_raw = media_resp.get("data", [])
@@ -653,6 +782,8 @@ def main():
 
     ahora_es_dt = datetime.now(TZ_ES)
     aviso_error, posts_procesados = [], []
+    visitas_perfil_posts = 0
+
     for p in posts_raw:
         try:
             dt_es = datetime.strptime(p.get("timestamp", ""), "%Y-%m-%dT%H:%M:%S%z").astimezone(TZ_ES)
@@ -664,11 +795,18 @@ def main():
         likes, comments = ins.get("likes", p.get("like_count", 0)) or 0, ins.get("comments", p.get("comments_count", 0)) or 0
         reach, views = ins.get("reach", 0) or 0, ins.get("views", 0) or 0
         saved, shares, reposts = ins.get("saved", 0) or 0, ins.get("shares", 0) or 0, ins.get("reposts", 0) or 0
+        follows_post = int(ins.get("follows", 0) or 0)
+        prof_vis_post = int(ins.get("profile_visits", 0) or 0)
+        if (ahora_es_dt - dt_es).days <= 28:
+            visitas_perfil_posts += prof_vis_post
+
         total_int = ins.get("total_interactions", likes + comments + saved + shares + reposts) or 0
-        seo_diag = _auditar_seo_caption((p.get("caption") or "").strip())
-        info_sh = meta_por_post.get(p["id"]) or meta_por_cap.get(_norm_cap_cruce(p.get("caption", ""))) or {}
+        cap_full = (p.get("caption") or "").strip()
+        seo_diag = _auditar_seo_caption(cap_full)
+        info_sh = meta_por_post.get(p["id"]) or meta_por_cap.get(_norm_cap_cruce(cap_full)) or {}
         collabs_meta = obtener_colaboradores_reales_meta(p["id"]) if m_prod != "STORY" else []
         tiene_collab_aceptado = any(c["status"].lower() == "accepted" for c in collabs_meta)
+
         posts_procesados.append({
             "id": p["id"], "fecha_es": dt_es.strftime("%d/%m/%Y"), "dia": DIAS_ES[dt_es.weekday()],
             "hora_es": dt_es.strftime("%H:%M"), "hora_int": dt_es.hour, "edad_horas": round(edad_horas, 1),
@@ -676,20 +814,42 @@ def main():
             "cofradia": info_sh.get("cofradia", ""),
             "dms_archivo": dms_por_post.get(p["id"], 0),
             "views": views, "reach": reach, "saved": saved, "shares": shares,
-            "reposts": reposts, "likes": likes, "comments": comments, "total_interactions": total_int,
+            "reposts": reposts, "follows_post": follows_post, "profile_visits_post": prof_vis_post,
+            "likes": likes, "comments": comments, "total_interactions": total_int,
             "tasa_guardado": round((saved / reach) * 100, 2) if reach > 0 else 0.0,
             "tasa_viralidad": round((shares / reach) * 100, 2) if reach > 0 else 0.0,
             "tasa_eng": round((total_int / reach) * 100, 2) if reach > 0 else 0.0,
             "avg_watch_ms": ins.get("ig_reels_avg_watch_time", ""), "skip_rate": ins.get("reels_skip_rate", ""),
-            "gancho": seo_diag["gancho"], "hook_l1_chars": seo_diag["hook_l1_chars"],
-            "hashtags_count": seo_diag["hashtags_count"], "tiene_cta": "SI" if seo_diag["tiene_cta"] else "NO",
-            "caption_len": len((p.get("caption") or "").strip()), "url": p.get("permalink", ""),
+            "gancho": seo_diag["gancho"], "caption_completo": cap_full[:950],
+            "hook_l1_chars": seo_diag["hook_l1_chars"], "hashtags_count": seo_diag["hashtags_count"],
+            "tiene_cta": "SI" if seo_diag["tiene_cta"] else "NO",
+            "caption_len": len(cap_full), "url": p.get("permalink", ""),
+            "media_url": p.get("media_url", ""), "thumb_url": p.get("thumbnail_url", ""),
             "tiene_collab": tiene_collab_aceptado,
             "collabs_meta": ", ".join(f"@{c['username']}({c['status']})" for c in collabs_meta),
         })
 
-    cab_metricas = ["ID_Post", "Fecha_ES", "Dia", "Hora_ES", "Formato", "Views", "Reach", "Saved", "Shares", "Likes", "Comments", "Total_Interacciones", "Tasa_Guardado_%", "Tasa_Compartidos_%", "Engagement_Alcance_%", "Reel_AvgWatch_ms", "Reel_Skip_Rate", "Gancho_Inicio", "Permalink", "Hook_L1_Chars", "Hashtags_Count", "Tiene_CTA_Envio", "Reposts", "Subformato_Real", "DMs_Archivo", "Tiene_Collab"]
-    escribir_hoja(PESTANA_METRICAS, [cab_metricas] + [[it["id"], it["fecha_es"], it["dia"], it["hora_es"], it["formato"], it["views"], it["reach"], it["saved"], it["shares"], it["likes"], it["comments"], it["total_interactions"], it["tasa_guardado"], it["tasa_viralidad"], it["tasa_eng"], it["avg_watch_ms"], it["skip_rate"], it["gancho"], it["url"], it["hook_l1_chars"], it["hashtags_count"], it["tiene_cta"], it["reposts"], it["subformato"], it["dms_archivo"], "SI" if it["tiene_collab"] else "NO"] for it in posts_procesados])
+    cab_metricas = [
+        "ID_Post", "Fecha_ES", "Dia", "Hora_ES", "Formato", "Views", "Reach", "Saved", "Shares",
+        "Likes", "Comments", "Total_Interacciones", "Tasa_Guardado_%", "Tasa_Compartidos_%",
+        "Engagement_Alcance_%", "Reel_AvgWatch_ms", "Reel_Skip_Rate", "Gancho_Inicio", "Permalink",
+        "Hook_L1_Chars", "Hashtags_Count", "Tiene_CTA_Envio", "Reposts", "Subformato_Real",
+        "DMs_Archivo", "Tiene_Collab", "Follows_Post", "Profile_Visits_Post"
+    ]
+    escribir_hoja(
+        PESTANA_METRICAS,
+        [cab_metricas] + [
+            [
+                it["id"], it["fecha_es"], it["dia"], it["hora_es"], it["formato"], it["views"],
+                it["reach"], it["saved"], it["shares"], it["likes"], it["comments"], it["total_interactions"],
+                it["tasa_guardado"], it["tasa_viralidad"], it["tasa_eng"], it["avg_watch_ms"], it["skip_rate"],
+                it["gancho"], it["url"], it["hook_l1_chars"], it["hashtags_count"], it["tiene_cta"],
+                it["reposts"], it["subformato"], it["dms_archivo"], "SI" if it["tiene_collab"] else "NO",
+                it["follows_post"], it["profile_visits_post"],
+            ]
+            for it in posts_procesados
+        ],
+    )
 
     posts_maduros = [p for p in posts_procesados if p["edad_horas"] >= 30.0] or posts_procesados
     n = len(posts_maduros)
@@ -701,13 +861,13 @@ def main():
     prom_tasa_guard = round(sum(p["tasa_guardado"] for p in posts_con_reach) / len(posts_con_reach), 2) if posts_con_reach else 0.0
     prom_tasa_vir = round(sum(p["tasa_viralidad"] for p in posts_con_reach) / len(posts_con_reach), 2) if posts_con_reach else 0.0
 
-    scores_tot = [p["reach"] + (p["saved"] * 12) + ((p["shares"] + p["reposts"]) * 22) + (p["comments"] * 8) + (p["dms_archivo"] * 25) for p in posts_maduros]
+    scores_tot = [p["reach"] + (p["saved"] * 12) + ((p["shares"] + p["reposts"]) * 22) + (p["comments"] * 8) + (p["dms_archivo"] * 25) + (p["follows_post"] * 35) for p in posts_maduros]
     media_global = (sum(scores_tot) / len(scores_tot)) if scores_tot else 100.0
     por_dia, por_hora, por_formato, por_subfmt, por_cof = {}, {}, {}, {}, {}
     reach_collab, reach_no_collab = [], []
     for p, sc in zip(posts_maduros, scores_tot):
         por_dia.setdefault(p["dia"], []).append(sc)
-        if 10 <= p["hora_int"] <= 22:
+        if 9 <= p["hora_int"] <= 23:
             por_hora.setdefault(f"{p['hora_int']:02d}:00h", []).append(sc)
         por_formato.setdefault(p["formato"], []).append(sc)
         por_subfmt.setdefault(p["subformato"], []).append(sc)
@@ -724,6 +884,8 @@ def main():
     ranking_subformatos = sorted([(sf, len(v), _bayes(v, 3)) for sf, v in por_subfmt.items()], key=lambda x: x[2], reverse=True)
     ranking_cofradias = sorted([(cf, len(v), _bayes(v, 2)) for cf, v in por_cof.items()], key=lambda x: x[2], reverse=True)[:8]
 
+    varianza_horaria_baja = len(por_hora) <= 2
+
     avg_c = round(sum(reach_collab) / len(reach_collab), 1) if reach_collab else 0
     avg_nc = round(sum(reach_no_collab) / len(reach_no_collab), 1) if reach_no_collab else 0
     efecto_collab = f"Con Collab ({len(reach_collab)} posts): {avg_c} reach vs Sin Collab ({len(reach_no_collab)}): {avg_nc} reach" + (f" (x{round(avg_c / avg_nc, 2)})" if (avg_c and avg_nc) else "")
@@ -736,18 +898,27 @@ def main():
     subformato_lider = ranking_subformatos[0][0] if ranking_subformatos else (ranking_formatos[0][0] if ranking_formatos else "-")
     formato_top_no_seg = max(cuenta_28d["views_por_formato"].items(), key=lambda x: x[1])[0] if cuenta_28d["views_por_formato"] else subformato_lider
 
-    ordenados_valor = sorted(posts_maduros, key=lambda p: (p["saved"] * 12 + (p["shares"] + p["reposts"]) * 22 + p["reach"] * 0.25 + p["comments"] * 8 + p["dms_archivo"] * 25), reverse=True)
+    ordenados_valor = sorted(posts_maduros, key=lambda p: (p["saved"] * 12 + (p["shares"] + p["reposts"]) * 22 + p["reach"] * 0.25 + p["comments"] * 8 + p["dms_archivo"] * 25 + p["follows_post"] * 35), reverse=True)
     top_5, bottom_5 = ordenados_valor[:5], (ordenados_valor[-5:] if len(ordenados_valor) >= 10 else ordenados_valor[-3:])
+
+    # Enriquecer Top 3 y Peores 3 con comentarios reales + collage visual comparativo
+    for p_ext in top_5[:3] + bottom_5[:3]:
+        if p_ext.get("comments", 0) > 0:
+            p_ext["comentarios_reales"] = obtener_comentarios_post(p_ext["id"], limit=12)
+
+    collage_jpg = _construir_collage_top_vs_peores(top_5, bottom_5)
+
     comp_subfmt = {}
     for p in posts_maduros:
         sf = p["subformato"]
-        comp_subfmt.setdefault(sf, {"n": 0, "views": 0, "saved": 0, "shares": 0, "dms": 0, "watch_s": [], "skip": []})
+        comp_subfmt.setdefault(sf, {"n": 0, "views": 0, "saved": 0, "shares": 0, "dms": 0, "follows": 0, "watch_s": [], "skip": []})
         c = comp_subfmt[sf]
         c["n"] += 1
         c["views"] += p["views"]
         c["saved"] += p["saved"]
         c["shares"] += p["shares"]
         c["dms"] += p["dms_archivo"]
+        c["follows"] += p["follows_post"]
         if str(p["avg_watch_ms"]).isdigit():
             c["watch_s"].append(int(p["avg_watch_ms"]) / 1000.0)
         try:
@@ -762,6 +933,7 @@ def main():
             "media_guardados": round(c["saved"] / c["n"], 1),
             "media_compartidos": round(c["shares"] / c["n"], 1),
             "dms_archivo": c["dms"],
+            "follows_nuevos": c["follows"],
             "retencion_media_seg": round(sum(c["watch_s"]) / len(c["watch_s"]), 1) if c["watch_s"] else "-",
             "skip_rate_3s_pct": round(sum(c["skip"]) / len(c["skip"]), 1) if c["skip"] else "-",
         }
@@ -773,33 +945,43 @@ def main():
         "ultimos_28_dias": cuenta_28d, "efecto_colaboradores": efecto_collab, "top_dms_archivo": top_dms,
         "stories_vivas_24h": stories_vivas, "trial_reels_lab": trial_lab,
         "promedios_por_post": {"views": prom_views, "reach": prom_reach, "saved": prom_saved, "shares": prom_shares, "tasa_guardados_pct": prom_tasa_guard, "tasa_compartidos_pct": prom_tasa_vir},
-        "ranking_dias_bayesiano_es": ranking_dias, "ranking_horas_diurnas_es": ranking_horas,
+        "ranking_dias_bayesiano_es": ranking_dias,
+        "ranking_horas_publicacion_es": ranking_horas,
+        "varianza_horaria_baja": varianza_horaria_baja,
+        "curva_online_followers_es": cuenta_28d["curva_horaria_audiencia_es"],
+        "mejor_hora_online_por_dia_es": cuenta_28d["mejor_hora_por_dia_es"],
         "ranking_subformatos_reales": ranking_subformatos, "ranking_cofradias": ranking_cofradias,
-        "top_5_posts": top_5, "bottom_posts": bottom_5,
         "comparativa_exacta_tipos_reel": comparativa_tipos_reel,
     }
     resumen_json = json.dumps(resumen_datos, ensure_ascii=False)
 
-    print("-> Consultando Agente 1 (Algoritmo, Subformatos Reales y Horarios España)...")
+    print("-> Consultando Agente 1 (Algoritmo, Curva Horaria Real ES y Subformatos)...")
     inf_algoritmo = llamar_ia_texto(
         f"""Eres Analista Senior del Algoritmo de Instagram 2026 (@{username}, audiencia en España).
-REGLAS: 1) Los mejores días se basan en 'ranking_dias_bayesiano_es'. 2) La mejor hora va entre 11:00 y 22:00 España. 3) Compara tus subformatos reales ('CINE_HUERTA', 'MIXTO', 'DOCUMENTAL_TV', 'PERIODICO', 'CARRUSEL') y cofradías top.
+REGLAS ESTRICTAS DE HORARIOS Y DATOS:
+1. NO repitas mecánicamente la hora a la que ya se publicaron los posts si 'varianza_horaria_baja' es true!
+2. Mira 'curva_online_followers_es' y 'mejor_hora_online_por_dia_es' (datos reales de cuántos seguidores están conectados por hora en España): elige la hora real con mayor audiencia conectada o recomienda probar una franja de mediodía (14:15-15:15) o noche (21:00-22:00) si la actual está saturada.
+3. Compara subformatos reales ('CINE_HUERTA', 'MIXTO', 'DOCUMENTAL_TV', 'PERIODICO', 'CARRUSEL') incluyendo 'follows_nuevos' y 'skip_rate_3s_pct'.
 Datos: {resumen_json}
-SOLO JSON: {{"nota_salud_cuenta":8,"cuello_botella":"...","mejores_dias":["..."],"mejor_hora_es":"HH:MM","analisis_formatos":"...","metricas_clave":"..."}}""",
+SOLO JSON: {{"nota_salud_cuenta":8,"cuello_botella":"...","mejores_dias":["..."],"mejor_hora_es":"HH:MM","franja_test_alternativa":"HH:MM y motivo","analisis_formatos":"...","metricas_clave":"..."}}""",
         esperar_json=True, etiqueta_agente="Agente 1",
     ) or {"nota_salud_cuenta": 7, "cuello_botella": f"Reach no seguidores {cuenta_28d['reach_no_seg_pct']}%, saldo +{cuenta_28d['altas_seguidores_28d']}/-{cuenta_28d['bajas_seguidores_28d']}.", "mejores_dias": [d[0] for d in ranking_dias[:4]], "mejor_hora_es": _sanear_hora_es_razonable("", cuenta_28d["mejores_horas_seguidores"], ranking_horas), "analisis_formatos": f"Subformato líder: {subformato_lider}.", "metricas_clave": f"Guardados {prom_tasa_guard}%, compartidos {prom_tasa_vir}%."}
 
     hora_final_es = _sanear_hora_es_razonable(inf_algoritmo.get("mejor_hora_es", ""), cuenta_28d["mejores_horas_seguidores"], ranking_horas)
     dias_finales = inf_algoritmo.get("mejores_dias") or [d[0] for d in ranking_dias[:4]]
 
-    print("-> Consultando Agente 2 (Editor SEO, Retención Reels y Ganchos <100 car.)...")
+    print("-> Consultando Agente 2 CON VISIÓN REAL (Collage Top 3 vs Peores 3 + Captions Completos + Comentarios)...")
+    top_para_ag2 = [{k: v for k, v in p.items() if k not in ("media_url", "thumb_url", "gancho")} for p in top_5]
+    bot_para_ag2 = [{k: v for k, v in p.items() if k not in ("media_url", "thumb_url", "gancho")} for p in bottom_5]
+
     inf_copy = llamar_ia_texto(
-        f"""Eres Editor Jefe de Social SEO y Retención para @lascorrelativasmurcianas (ciudades={cuenta_28d['top_ciudades']}, edades={cuenta_28d['top_edades']}).
-Analiza 'top_5', 'bottom', 'top_dms_archivo' y 'skip_rate'/'avg_watch_ms' de Reels:
-{json.dumps({"top_5": top_5, "bottom": bottom_5, "top_dms": top_dms, "trial_lab": trial_lab}, ensure_ascii=False)}
-SOLO JSON: {{"por_que_funcionan_los_top":"...","por_que_fallan_los_peores":"...","palabras_clave_seo":["Semana Santa de Murcia","Salzillo Murcia","hemeroteca histórica de Murcia","cofradías Murcia capital","archivo histórico Murcia"],"5_ganchos_recomendados":["..."]}}""",
-        esperar_json=True, etiqueta_agente="Agente 2",
-    ) or {"por_que_funcionan_los_top": "Año exacto, cofradía de Murcia y llamada a ARCHIVO.", "por_que_fallan_los_peores": "Ganchos iniciales lentos.", "palabras_clave_seo": ["Semana Santa de Murcia", "Salzillo Murcia", "hemeroteca histórica de Murcia", "cofradías Murcia capital", "archivo histórico Murcia"], "5_ganchos_recomendados": [p["gancho"][:95] for p in top_5 if p.get("gancho")][:5]}
+        f"""Eres Editor Jefe Visual, Social SEO y Retención para @lascorrelativasmurcianas (ciudades={cuenta_28d['top_ciudades']}, edades={cuenta_28d['top_edades']}).
+ESTÁS VIENDO UNA IMAGEN COMPARATIVA REAL DE NUESTROS TOP 3 POSTS (FILA SUPERIOR) FRENTE A LOS 3 PEORES (FILA INFERIOR).
+Analiza tanto el diseño/portada VISUAL que ves en el collage como los CAPTIONS COMPLETOS, COMENTARIOS REALES de la gente, `follows_post`, `dms_archivo` y `skip_rate`:
+{json.dumps({"top_5": top_para_ag2, "bottom": bot_para_ag2, "trial_lab": trial_lab}, ensure_ascii=False)[:11000]}
+SOLO JSON: {{"por_que_funcionan_los_top":"... (incluye qué funciona VISUALMENTE en las portadas y qué funciona en el texto)","por_que_fallan_los_peores":"... (incluye fallos visuales o de gancho vistos)","palabras_clave_seo":["Semana Santa de Murcia","Salzillo Murcia","hemeroteca histórica de Murcia","cofradías Murcia capital","archivo histórico Murcia"],"5_ganchos_recomendados":["..."]}}""",
+        esperar_json=True, etiqueta_agente="Agente 2 (Visión)", img_jpg=collage_jpg,
+    ) or {"por_que_funcionan_los_top": "Año exacto, cofradía de Murcia, portada contrastada y llamada a ARCHIVO.", "por_que_fallan_los_peores": "Ganchos iniciales lentos o portada poco legible.", "palabras_clave_seo": ["Semana Santa de Murcia", "Salzillo Murcia", "hemeroteca histórica de Murcia", "cofradías Murcia capital", "archivo histórico Murcia"], "5_ganchos_recomendados": [p["gancho"][:95] for p in top_5 if p.get("gancho")][:5]}
 
     agenda_ctx = leer_agenda_y_stories_recientes(ahora_es_dt)
     ayer_es_str = (ahora_es_dt - timedelta(days=1)).strftime("%d/%m/%Y")
@@ -809,7 +991,7 @@ SOLO JSON: {{"por_que_funcionan_los_top":"...","por_que_fallan_los_peores":"..."
     inf_estratega = llamar_ia_texto(
         f"""Eres Estratega Jefe de Crecimiento Orgánico para @lascorrelativasmurcianas.
 Tendencia 7d: {tendencia_7d}. Efecto Colaboradores: {efecto_collab}.
-REGLA DE STORIES: Si en 'ultimas_stories' ya hubo una Story AYER ({ayer_es_str}), marca "publicar_story_hoy": false para no publicar Stories dos días seguidos. Si ayer NO hubo Story, sí puedes marcar true incluso aunque hoy haya publicación en 'publicaciones_hoy_muro' si conviene reforzar el alcance.
+REGLA DE STORIES: Si en 'ultimas_stories' ya hubo una Story AYER ({ayer_es_str}), marca "publicar_story_hoy": false. Si ayer NO hubo Story, marca true si conviene reforzar el alcance.
 Decide Story HOY ({agenda_ctx['hoy_es']}) y qué mejoras quedan auto-implantadas:
 {json.dumps({"algoritmo": inf_algoritmo, "copy": inf_copy, "stories_vivas": stories_vivas, "agenda": agenda_ctx, "trial_lab": trial_lab}, ensure_ascii=False)}
 SOLO JSON: {{"resumen_ejecutivo":"...","que_potenciar":["..."],"que_corregir":["..."],"plan_semanal":"...","publicar_story_hoy":true,"motivo_story_hoy":"...","frecuencia_stories_recomendada":"...","aprendizajes_trial_reels":"...","mejoras_auto_implantadas":"...","cambios_sugeridos_editor":"..."}}""",
@@ -817,13 +999,16 @@ SOLO JSON: {{"resumen_ejecutivo":"...","que_potenciar":["..."],"que_corregir":["
     ) or {"resumen_ejecutivo": f"Priorizar {subformato_lider} en {_unir_lista_segura(dias_finales[:3] if isinstance(dias_finales, list) else dias_finales)} a las {hora_final_es}.", "que_potenciar": ["Colaboraciones con cofradías", "Ganchos <100 car."], "que_corregir": ["Reducir textos largos en L1"], "plan_semanal": f"Alternar {subformato_lider} y MIXTO.", "publicar_story_hoy": (not hubo_story_ayer), "motivo_story_hoy": "No hubo Story ayer." if not hubo_story_ayer else "Descanso tras Story de ayer.", "frecuencia_stories_recomendada": "3-4 Stories/semana", "aprendizajes_trial_reels": "Pendiente de Trial Lab.", "mejoras_auto_implantadas": f"Horario {hora_final_es} y días {_unir_lista_segura(dias_finales[:3] if isinstance(dias_finales, list) else dias_finales)}.", "cambios_sugeridos_editor": "Seguir usando portadas de Reel."}
 
     print("-> Consultando Agente 4 (Comisario de Conversión, Bio y Colaboraciones)...")
+    top_followers = sorted([p for p in posts_procesados if p["follows_post"] > 0], key=lambda x: x["follows_post"], reverse=True)[:3]
+    top_fol_str = ", ".join(f"{p['cofradia'] or p['gancho'][:25]} (+{p['follows_post']} seg)" for p in top_followers) or "Calculando por post"
+
     inf_conversion = llamar_ia_texto(
         f"""Eres Especialista en Conversión de Visitantes a Seguidores en Instagram 2026 para @lascorrelativasmurcianas.
-Bio actual: '{bio}' | Seguidores: {seguidores} | Altas 28d: +{cuenta_28d['altas_seguidores_28d']} / Bajas 28d: -{cuenta_28d['bajas_seguidores_28d']} | Toques enlace: {cuenta_28d['profile_links_taps_28d']} | Efecto colaboradores: {efecto_collab} | Top DMs ARCHIVO: {top_dms_str}.
+Bio actual: '{bio}' | Seguidores: {seguidores} | Altas 28d: +{cuenta_28d['altas_seguidores_28d']} / Bajas 28d: -{cuenta_28d['bajas_seguidores_28d']} | Visitas perfil posts 28d: {visitas_perfil_posts} | Toques enlace: {cuenta_28d['profile_links_taps_28d']} | Posts que más seguidores trajeron: {top_fol_str} | Efecto colaboradores: {efecto_collab} | Top DMs ARCHIVO: {top_dms_str}.
 Da una recomendación concreta (máx 45 palabras) sobre bio, colaboraciones y temas que generan más seguidores y peticiones de ARCHIVO.
 SOLO JSON: {{"diagnostico_conversion":"...","mejora_bio_sugerida":"..."}}""",
         esperar_json=True, etiqueta_agente="Agente 4",
-    ) or {"diagnostico_conversion": f"{efecto_collab}. Top temas ARCHIVO: {top_dms_str}.", "mejora_bio_sugerida": "Destacar en línea 1: Archivo histórico inédito de Murcia + Semana Santa (comenta ARCHIVO para recibir los originales)."}
+    ) or {"diagnostico_conversion": f"{efecto_collab}. Top seguidores: {top_fol_str}. Top temas ARCHIVO: {top_dms_str}.", "mejora_bio_sugerida": "Destacar en línea 1: Archivo histórico inédito de Murcia + Semana Santa (comenta ARCHIVO para recibir los originales)."}
 
     ahora_es = ahora_es_dt.strftime("%d/%m/%Y %H:%M")
     pub_story_hoy = "SI" if inf_estratega.get("publicar_story_hoy") else "NO"
@@ -832,6 +1017,8 @@ SOLO JSON: {{"diagnostico_conversion":"...","mejora_bio_sugerida":"..."}}""",
     reach_no_seg_str = f"{cuenta_28d['reach_no_seg_pct']}% cuentas ({cuenta_28d['reach_no_seguidores']})" if (cuenta_28d["reach_no_seg_pct"] or cuenta_28d["reach_seguidores"]) else "-"
     fu_str = f"Altas: +{cuenta_28d['altas_seguidores_28d']} | Bajas: -{cuenta_28d['bajas_seguidores_28d']} (Neto: {cuenta_28d['neto_seguidores_28d']:+d})"
     taps_rep_str = f"{cuenta_28d['profile_links_taps_28d']} toques enlace / {cuenta_28d['reposts_28d']} reposts"
+    curva_str = " | ".join(f"{k}:{v}" for k, v in cuenta_28d["curva_horaria_audiencia_es"].items()) or "Sin datos (<100 seg. o caché Meta)"
+    franja_test = str(inf_algoritmo.get("franja_test_alternativa") or "")
 
     filas_aud = [
         ["AUDITORÍA ESPECIALIZADA DE INSTAGRAM", f"@{username}", "Actualizado (ES)", ahora_es],
@@ -841,23 +1028,24 @@ SOLO JSON: {{"diagnostico_conversion":"...","mejora_bio_sugerida":"..."}}""",
         ["Altas / Bajas Seguidores 28d", fu_str, "Toques Enlace / Reposts 28d", taps_rep_str],
         ["Tendencia vs hace 7d", tendencia_7d, "Subformato Líder Real", subformato_lider],
         ["Alcance 28 días", cuenta_28d["alcance_28d"], "Visualizaciones (Views) 28 días", cuenta_28d["views_28d"]],
-        ["Alcance Único No Seguidores", reach_no_seg_str, "Cuentas Interactuaron 28d", cuenta_28d["cuentas_interactuaron_28d"]],
-        ["Alcance No Seguidores %", no_seg_str, "Formato top No Seguidores", formato_top_no_seg],
+        ["Visitas Perfil 28d", visitas_perfil_posts + cuenta_28d["profile_links_taps_28d"], "Cuentas Interactuaron 28d", cuenta_28d["cuentas_interactuaron_28d"]],
+        ["Alcance Único No Seguidores", reach_no_seg_str, "Formato top No Seguidores", formato_top_no_seg],
+        ["Alcance No Seguidores %", no_seg_str, "Top Posts Seguidores Nuevos", top_fol_str],
         ["Efecto Colaboradores", efecto_collab, "Top DMs ARCHIVO", top_dms_str],
         ["Top Ciudades Seguidores", ", ".join(cuenta_28d["top_ciudades"]) or "Calculando", "Edades Seguidores", ", ".join(cuenta_28d["top_edades"]) or "Calculando"],
         ["Stories Vivas (24h)", ", ".join(f"{s['views']}v/{s['reach']}r" for s in stories_vivas) or "Ninguna activa <24h", "Nota Salud (1-10)", inf_algoritmo.get("nota_salud_cuenta", "-")],
         ["Media Reach / Post", prom_reach, "Media Views / Post", prom_views],
         ["Media Guardados / Post", prom_saved, "Tasa Guardados %", f"{prom_tasa_guard}%"],
         ["Media Compartidos / Post", prom_shares, "Tasa Viralidad %", f"{prom_tasa_vir}%"],
-        ["Horas Seguidores Activos", ", ".join(cuenta_28d["mejores_horas_seguidores"]) or "Calculando audiencia ES", "", ""],
+        ["Horas Seguidores Activos", ", ".join(cuenta_28d["mejores_horas_seguidores"]) or "Calculando audiencia ES", "Curva Horaria Audiencia (ES)", curva_str],
         ["", "", "", ""],
         ["AGENTE 1: ALGORITMO, SUBFORMATOS Y HORARIOS", "", "", ""],
         ["Cuello de botella actual", inf_algoritmo.get("cuello_botella", ""), "", ""],
         ["Mejores días reales (ES)", _unir_lista_segura(dias_finales, ", "), "Mejor hora real (ES)", hora_final_es],
-        ["Análisis de formatos", inf_algoritmo.get("analisis_formatos", ""), "", ""],
+        ["Análisis de formatos", inf_algoritmo.get("analisis_formatos", "") + (f" | Test hora sugerido: {franja_test}" if franja_test else ""), "", ""],
         ["Lectura Guardados y Viralidad", inf_algoritmo.get("metricas_clave", ""), "", ""],
         ["", "", "", ""],
-        ["AGENTE 2: EDITOR SEO, GANCHOS Y COPY", "", "", ""],
+        ["AGENTE 2: EDITOR VISUAL, SEO, GANCHOS Y COPY", "", "", ""],
         ["Palabras clave SEO recomendadas", kw_seo, "", ""],
         ["Qué funciona en tus Top 5", inf_copy.get("por_que_funcionan_los_top", ""), "", ""],
         ["Qué falla en los peores", inf_copy.get("por_que_fallan_los_peores", ""), "", ""],
@@ -878,7 +1066,7 @@ SOLO JSON: {{"diagnostico_conversion":"...","mejora_bio_sugerida":"..."}}""",
     ]
 
     escribir_hoja(PESTANA_AUDITORIA, filas_aud)
-    print(f"-> Auditoría 4 Agentes guardada en '{PESTANA_AUDITORIA}' | {fu_str} | Subformato líder: {subformato_lider} | Hora ES: {hora_final_es}")
+    print(f"-> Auditoría 4 Agentes (con Visión + Comentarios + Curva ES) guardada | {fu_str} | Subformato líder: {subformato_lider} | Hora ES: {hora_final_es}")
 
 
 if __name__ == "__main__":
