@@ -120,7 +120,7 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
             funcs_ml = {n.name for n in ast.parse(_leer_txt(p_ml)).body if isinstance(n, ast.FunctionDef)}
             for req in ("listar_modos_lab", "soporta_modo", "ejecutar_modo_lab"):
                 self.assertIn(req, funcs_ml, f"Falta {req} en modos_lab.py")
-        for fn in ("auditor_sistema.py", "auditor_creativo.py", "lab_modos.py", "radar_github_ia.py"):
+        for fn in ("auditor_sistema.py", "auditor_creativo.py", "lab_modos.py", "radar_github_ia.py", "auditor_appsscript.py"):
             fp = os.path.join(ROOT, fn)
             if os.path.exists(fp):
                 tree = ast.parse(_leer_txt(fp))
@@ -150,6 +150,19 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
             txt = _leer_txt(fp)
             self.assertNotIn('range="\'Comentarios_Respondidos\'!A:F",\n                    valueInputOption="USER_ENTERED"', txt)
             self.assertIn("def _sanear_celda_sheet", txt)
+
+    def test_apps_script_e_index_html_sin_errores(self):
+        import auditor_appsscript
+        p_gs = os.path.join(ROOT, "Code.gs")
+        if os.path.isfile(p_gs):
+            with open(p_gs, "r", encoding="utf-8", errors="ignore") as fg:
+                errs = auditor_appsscript.auditar_sintaxis_javascript_basica(fg.read(), "Code.gs")
+                self.assertFalse([e for e in errs if "delimitador" in e.lower() or "cierre" in e.lower()], f"Sintaxis rota en Code.gs: {errs}")
+        p_html = os.path.join(ROOT, "Index.html")
+        if os.path.isfile(p_html):
+            with open(p_html, "r", encoding="utf-8", errors="ignore") as fh:
+                errs_h = auditor_appsscript.auditar_index_html(fh.read(), "Index.html")
+                self.assertFalse(errs_h, f"HTML roto en Index.html: {errs_h}")
 
     def test_remotion_package_json_valido(self):
         p = os.path.join(ROOT, "remotion_tv", "package.json")
