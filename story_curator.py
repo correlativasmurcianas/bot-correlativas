@@ -23,6 +23,8 @@ from googleapiclient.http import MediaIoBaseDownload
 from google import genai
 from google.genai import types
 
+import meta_api
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -240,7 +242,6 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
     ayer_norm = f"{ayer_es.day}/{ayer_es.month}/{ayer_es.year}"
     mapa = _leer_mapa_auditoria()
 
-    # Solo bloquea si HOY o AYER ya hubo otra Story; NO bloquea por haber Reel/Carrusel hoy
     prog_rows = leer_hoja("Programadas_IG")
     posts_hoy = []
     for r in prog_rows[1:]:
@@ -575,11 +576,20 @@ def elegir_post_y_hora_con_agentes():
 
 
 def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str, str]:
+    global META_GRAPH_VERSION
+    META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID)
     r = cffi_requests.get(
-        f"https://graph.facebook.com/{META_GRAPH_VERSION}/{post_id}",
+        meta_api.meta_url(post_id, META_GRAPH_VERSION),
         params={"fields": "id,caption,timestamp,media_type,media_url,thumbnail_url,children{media_type,media_url,thumbnail_url}", "access_token": META_TOKEN},
         timeout=20,
     ).json()
+    if meta_api.es_error_version_obsoleta(r):
+        META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID, forzar_probe=True)
+        r = cffi_requests.get(
+            meta_api.meta_url(post_id, META_GRAPH_VERSION),
+            params={"fields": "id,caption,timestamp,media_type,media_url,thumbnail_url,children{media_type,media_url,thumbnail_url}", "access_token": META_TOKEN},
+            timeout=20,
+        ).json()
     if "error" in r:
         raise RuntimeError(f"Error leyendo post {post_id}: {r['error']}")
 
