@@ -308,8 +308,8 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
 
     cascada = []
     if NVIDIA_API_KEY:
-        cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, ["mistralai/mistral-large-2-instruct", "google/gemma-4-31b-it"], False, 40))
-    if COHERE_API_KEY:
+        mods_nv = ia_comite.descubrir_modelos_nvidia()
+        cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, mods_nv, False, 40))
         cascada.append(("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-03-2025"], False, 40))
 
     for prov, url, tok, mods, j_mode, t_s in cascada:
