@@ -41,5 +41,8 @@ jobs:
         if: hashFiles('remotion_tv/package.json') != ''
         run: cd remotion_tv && npx tsc --noEmit
 
-      - name: 4. Ejecutar Tests de Reglas de Negocio
+      - name: 4. Auditar Google Apps Script e Index.html
+        run: python auditor_appsscript.py --check
+
+      - name: 5. Ejecutar Tests de Reglas de Negocio
         run: python tests_sistema.py
