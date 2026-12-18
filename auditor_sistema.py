@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import re
@@ -15,6 +16,8 @@ from google.genai import types
 
 import ia_comite
 import meta_api
+import notificador
+import radar_github_ia
 
 try:
     from ddgs import DDGS
@@ -28,7 +31,7 @@ RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
-GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
+GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GH_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 FORZAR_RADAR = os.environ.get("FORZAR_RADAR", "false").strip().lower() == "true"
@@ -44,6 +47,12 @@ ARCHIVOS_PROHIBIDOS_LEGADO = {
     "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
     ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
     "watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml",
+    ".github/workflows/vigilante_publicador.yml",
+    "main.py", "bot_laverdad_carm.py", "bot_hemerotecas_libros.py",
+    "reels_maker.py", "legado_bot.py", "comment_bot.py",
+    "auditor_ig.py", "auditor_sistema.py", "auditor_creativo.py",
+    "estudio_vivo.py", "herramientas_lab.py", "meta_api.py",
+    "publicador_legado.py", "renderizador_laminas.py", "lab_modos.py",
 }
 
 try:
@@ -142,7 +151,7 @@ def _descargar_extracto_error_run(run_id: int) -> str:
         lineas = rl.text.splitlines()
         claves = [
             l for l in lineas
-            if re.search(r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|unsatisfiable|canceled|HTTP [45]\d\d|FAILED)", l, re.I)
+            if re.search(r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|unsatisfiable|canceled|HTTP [45]\d\d|FAILED|GLIBC_)", l, re.I)
         ]
         extracto = "\n".join((claves[-12:] if claves else lineas[-20:]))
         return extracto[-1500:]
@@ -192,8 +201,56 @@ def auditar_workflows_github(ahora_utc: datetime) -> dict:
     return {"ok": len(fallos) == 0, "fallos": fallos}
 
 
+def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
+    """Devuelve a PENDIENTE/PROPUESTA filas atascadas >2h en PROCESANDO/PROBANDO (no toca Programadas_IG para evitar duplicados IG)."""
+    recuperadas = []
+    hace_2h = ahora_es - timedelta(hours=2)
+
+    rows_r = _leer_rango("'Cola_Reels'!A2:P")
+    for idx, r in enumerate(rows_r, start=2):
+        est = str(r[12] if len(r) > 12 else "").strip().upper()
+        f_act = str(r[15] if len(r) > 15 else "").strip()
+        if est == "PROCESANDO" and f_act:
+            try:
+                dt_f = datetime.strptime(f_act[:16], "%Y-%m-%d %H:%M").replace(tzinfo=TZ_ES)
+                if dt_f < hace_2h:
+                    sheets_svc.spreadsheets().values().update(
+                        spreadsheetId=SHEET_ID, range=f"'Cola_Reels'!M{idx}",
+                        valueInputOption="RAW", body={"values": [["PENDIENTE"]]},
+                    ).execute()
+                    recuperadas.append(f"Cola_Reels fila {idx} ({r[0]}) devuelta a PENDIENTE")
+            except Exception:
+                pass
+
+    rows_p = _leer_rango(f"'{TAB_PROPUESTAS}'!A2:L")
+    for idx, r in enumerate(rows_p, start=2):
+        est = str(r[11] if len(r) > 11 else "").strip().upper()
+        f_p = str(r[1] if len(r) > 1 else "").strip()
+        if est in ("PROBANDO", "CREANDO_PR") and f_p:
+            try:
+                dt_p = datetime.strptime(f_p[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES)
+                if dt_p < hace_2h:
+                    sheets_svc.spreadsheets().values().update(
+                        spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!L{idx}",
+                        valueInputOption="RAW", body={"values": [["PROPUESTA"]]},
+                    ).execute()
+                    recuperadas.append(f"Propuestas_Mejora fila {idx} ({r[0]}) devuelta a PROPUESTA")
+            except Exception:
+                pass
+    return recuperadas
+
+
 def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
     alertas = []
+
+    recuperadas = _auto_desatascar_colas_colgadas(ahora_es)
+    if recuperadas:
+        alertas.append("Auto-recuperadas: " + "; ".join(recuperadas[:3]))
+
+    ok_tok, msg_tok = meta_api.verificar_salud_token_meta(sheets_svc=sheets_svc, sheet_id=SHEET_ID)
+    if not ok_tok:
+        alertas.append(f"TOKEN_META_CRITICO: {msg_tok}")
+        notificador.enviar_aviso("🔑 ALERTA META_ACCESS_TOKEN", msg_tok)
 
     rows_p = _leer_rango("'Programadas_IG'!A2:M")
     en_proc, err_p, stories_por_dia = 0, 0, {}
@@ -292,6 +349,27 @@ def ejecutar_backup_sheet_7d() -> str:
         return f"HTTP {r.status_code}"
     except Exception as e:
         return f"Error: {str(e)[:90]}"
+
+
+def exportar_backup_json_local(ahora_es: datetime) -> str:
+    """Genera snapshot comprimido local para Artifact de GitHub (30 días) como respaldo adicional."""
+    tabs = [
+        "Hemeroteca", "Salzillo_Indice", "Salzillo_Documentos",
+        "Salzillo_Propiedades", "Salzillo_Obras_Contratos",
+        "Programadas_IG", "Cola_Reels", "Propuestas_Mejora",
+        "Config_Sistema", "Historial_Historias_IG",
+    ]
+    snapshot = {"fecha_es": ahora_es.strftime("%d/%m/%Y %H:%M"), "tabs": {}}
+    for tb in tabs:
+        try:
+            snapshot["tabs"][tb] = _leer_rango(f"'{tb}'!A1:Z")
+        except Exception:
+            pass
+    out_p = os.path.join(ROOT, "backup_sheets_snapshot.json.gz")
+    with gzip.open(out_p, "wt", encoding="utf-8") as gz:
+        json.dump(snapshot, gz, ensure_ascii=False)
+    kb = os.path.getsize(out_p) // 1024
+    return f"Snapshot {kb} KB"
 
 
 def _extraer_json_txt(texto: str) -> dict | None:
@@ -457,11 +535,28 @@ def _sondear_modelos_ia_novedades() -> dict:
     return info
 
 
+def _recopilar_repos_ya_evaluados() -> set[str]:
+    vistos = set()
+    for r in _leer_rango(f"'{TAB_RADAR}'!F2:F"):
+        if r and r[0]:
+            for m in re.findall(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", str(r[0])):
+                vistos.add(m.lower())
+            for m2 in re.findall(r"Evaluados:\s*([^\n|]+)", str(r[0])):
+                for tok in m2.split(","):
+                    if "/" in tok:
+                        vistos.add(tok.strip().lower())
+    for r in _leer_rango(f"'{TAB_PROPUESTAS}'!F2:F"):
+        if r and r[0]:
+            for m in re.findall(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", str(r[0])):
+                vistos.add(m.lower())
+    return vistos
+
+
 def ejecutar_radar_tecnologico_semanal(ahora_es: datetime) -> str:
     if not _radar_esta_en_cadencia_semanal(ahora_es):
         return "Radar semanal en cooldown (<7d)"
 
-    print("-> Ejecutando Radar Tecnológico Semanal (Meta API, PyPI, IA, Remotion)...")
+    print("-> Ejecutando Radar Tecnológico Semanal (Meta API, PyPI, IA, Remotion + GitHub I+D)...")
     meta_info = _sondear_meta_graph_api()
     pypi_info = _sondear_pypi_clave()
     rem_info = _sondear_remotion()
@@ -497,7 +592,13 @@ DEVUELVE SOLO JSON:
 }}"""
 
     res = _llamar_ia_json_texto(prompt) or {}
-    resumen_radar = str(res.get("resumen_radar") or "Radar ejecutado; stack vigente sin alertas críticas.").strip()[:320]
+    resumen_radar = str(res.get("resumen_radar") or "Radar ejecutado; stack vigente sin alertas críticas.").strip()[:260]
+
+    repos_vistos = _recopilar_repos_ya_evaluados()
+    gh_res = radar_github_ia.sondear_repos_github_y_evaluar(GITHUB_TOKEN, repos_vistos, ahora_es)
+    gh_eval_str = f" | GitHub ({gh_res['area'][:28]}): {gh_res['resumen']}"
+    if gh_res.get("evaluados"):
+        gh_eval_str += f" | Evaluados: {', '.join(gh_res['evaluados'])}"
 
     sheets_svc.spreadsheets().values().append(
         spreadsheetId=SHEET_ID,
@@ -509,7 +610,7 @@ DEVUELVE SOLO JSON:
             json.dumps(pypi_info, ensure_ascii=False)[:350],
             json.dumps(ia_info.get("gemini_activos", [])[:3] + ia_info.get("groq_activos", [])[:2], ensure_ascii=False)[:350],
             f"local={rem_info['local']} | latest={rem_info['npm_latest']}",
-            resumen_radar,
+            (resumen_radar + gh_eval_str)[:650],
         ]]},
     ).execute()
 
@@ -522,7 +623,14 @@ DEVUELVE SOLO JSON:
     if props:
         registrar_propuestas_en_sheet(props, "RADAR_TECNOLOGICO", ahora_es)
 
-    return f"Ejecutado ({resumen_radar[:90]})"
+    if gh_res.get("propuestas"):
+        registrar_propuestas_en_sheet(gh_res["propuestas"], "RADAR_GITHUB", ahora_es)
+        notificador.enviar_aviso(
+            "🔭 Radar GitHub I+D encontró nueva herramienta",
+            "\n".join(f"- {p.get('titulo')}: {p.get('que_falla', '')[:180]}" for p in gh_res["propuestas"]),
+        )
+
+    return f"Ejecutado ({resumen_radar[:75]} | GH={len(gh_res.get('propuestas') or [])})"
 
 
 def generar_diagnostico_ia(wf_fallos: list, alertas_colas: list, salud_ias: str) -> dict:
@@ -638,7 +746,7 @@ def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datet
     activos_tit = {
         str(r[4]).strip().lower()
         for r in rows
-        if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO")
+        if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO", "REVISION_MANUAL")
     }
     nuevas = []
     fecha_str = ahora_es.strftime("%d/%m/%Y %H:%M")
@@ -648,7 +756,10 @@ def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datet
             continue
         activos_tit.add(tit.lower())
         pid = f"PROP_{int(time.time())}_{idx}"
-        archs = ", ".join(str(x) for x in (p.get("archivos") or [])) if isinstance(p.get("archivos"), list) else str(p.get("archivos") or "")
+        archs_list = [str(x).strip() for x in (p.get("archivos") or []) if str(x).strip()] if isinstance(p.get("archivos"), list) else [a.strip() for a in str(p.get("archivos") or "").split(",") if a.strip()]
+        archs_str = ", ".join(archs_list)
+        es_protegido = bool(archs_list and any(a in ARCHIVOS_PROHIBIDOS_LEGADO for a in archs_list))
+        estado_ini = "REVISION_MANUAL" if es_protegido else "PROPUESTA"
         nuevas.append([
             pid, fecha_str, origen,
             str(p.get("tipo") or "CORRECCION_BUG").upper(),
@@ -658,8 +769,8 @@ def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datet
             str(p.get("que_hara") or "")[:650],
             str(p.get("riesgo") or "BAJO").upper(),
             str(p.get("garantias") or "Validado en rama lab/* con tests_sistema.py")[:400],
-            archs[:220],
-            "PROPUESTA", "", "", "", "",
+            archs_str[:220],
+            estado_ini, "", "", "", "",
         ])
     if nuevas:
         sheets_svc.spreadsheets().values().append(
@@ -672,7 +783,6 @@ def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datet
 
 
 def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> str:
-    """Autocuidado y automejora segura (bugs y versiones de riesgo BAJO), siempre activa sin requerir Modo Legado."""
     if not GITHUB_TOKEN:
         return "Sin GITHUB_TOKEN para auto-reparación"
 
@@ -757,7 +867,7 @@ def main():
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.4 (AUTOCUIDADO ACTIVO)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.6 (RADAR GITHUB + SALUD)")
     print("==========================================================")
 
     asegurar_hojas_auditor()
@@ -765,6 +875,7 @@ def main():
     alertas_colas = auditar_hojas_y_colas(ahora_es)
     salud_ias = auditar_proveedores_ia()
     backup_res = ejecutar_backup_sheet_7d()
+    snap_res = exportar_backup_json_local(ahora_es)
     radar_res = ejecutar_radar_tecnologico_semanal(ahora_es)
 
     diag = generar_diagnostico_ia(wf_res["fallos"], alertas_colas, salud_ias)
@@ -786,18 +897,20 @@ def main():
             wf_txt,
             colas_txt,
             salud_ias,
-            backup_res,
+            f"{backup_res} | {snap_res}",
             f"{diag['resumen']} | Radar: {radar_res} | AutoRep: {auto_rep_res}",
         ]]},
     ).execute()
 
     if diag["estado"] != "OK":
         gestionar_issue_github(diag["estado"], diag["resumen"], diag["detalle_issue"])
+        if diag["estado"] == "CRITICO":
+            notificador.enviar_aviso(f"🚨 Auditor Global: [{diag['estado']}]", f"WF: {wf_txt}\n{diag['resumen']}")
 
     print(f"-> Estado Global: [{diag['estado']}] | Fallos WF: {wf_txt}")
     print(f"-> Alertas Colas: {colas_txt}")
     print(f"-> Salud IAs: {salud_ias}")
-    print(f"-> Backup 7D Sheets: {backup_res}")
+    print(f"-> Backup 7D Sheets: {backup_res} | {snap_res}")
     print(f"-> Radar Semanal: {radar_res}")
     print(f"-> Autocuidado / Auto-reparación: {auto_rep_res}")
     print(f"[FIN AUDITOR GLOBAL] Tiempo: {int(time.time() - t0)}s")
@@ -805,3 +918,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
