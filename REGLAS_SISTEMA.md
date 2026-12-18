@@ -4,7 +4,7 @@ Cualquier auditoría o propuesta de mejora DEBE respetar estrictamente estas reg
 
 1. **Stories (`story_curator.py` + `.github/workflows/historias.yml`):**
    - `historias.yml` debe tener `default: "auto"` y `default: "false"` en `workflow_dispatch`.
-   - Prohibido publicar Story el mismo día que ya haya una publicación principal (Reel, Carrusel, Mixto) en `Programadas_IG`, o al día siguiente de otra Story (salvo `FORZAR_STORY=true`).
+   - Permitido publicar Story el mismo día que ya haya una publicación principal (Reel, Carrusel, Mixto) en `Programadas_IG` **solo si los auditores de IG (`Auditoria_IG` / evaluación de `story_curator.py`) lo autorizan explícitamente**. Prohibido publicar Story al día siguiente de otra Story (salvo `FORZAR_STORY=true`).
    - La alternancia `FOTOTECA` <-> `NORMAL` debe ignorar filas de métricas `"Captura 24h"` / `"STORY_IG"` añadidas por `auditor_ig.py`.
    - La deduplicación de fotos usadas debe comparar IDs y nombres en minúsculas y excluir siempre logos/escudos (`logo`, `escudo`, `lcm`).
 
