@@ -317,7 +317,7 @@ def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: 
 
 
 def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict:
-    if len(mp4_bytes) > 3_400_000:
+    if len(mp4_bytes) > 14_000_000:
         p_in, p_out = None, None
         try:
             with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf_in:
@@ -327,7 +327,7 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
             subprocess.run([
                 "ffmpeg", "-y", "-i", p_in,
                 "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0",
-                "-pix_fmt", "yuv420p", "-crf", "26", "-maxrate", "800k", "-bufsize", "1600k",
+                "-pix_fmt", "yuv420p", "-crf", "21", "-maxrate", "3500k", "-bufsize", "7000k",
                 "-c:a", "copy",
                 "-movflags", "+faststart", p_out
             ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -391,7 +391,7 @@ def _verificar_datos_correccion_ia(cofradia: str, correcciones: str) -> str:
         return ""
     prompt_fact = f"Eres historiador riguroso de la Semana Santa de Murcia.\nCofradía: {cofradia}\n{GUIA_COFRADIAS_MURCIA}\n\nPetición:\n'{correcciones}'\nResponde en máx 60 palabras los datos verificados."
     for k in GEMINI_KEYS[:1]:
-        for mod in ("gemini-3.5-flash-lite", "gemini-3.8-flash"):
+        for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)[:2]:
             try:
                 resp = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=18_000)).models.generate_content(model=mod, contents=prompt_fact, config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0))
                 if resp.text and len(resp.text.strip()) > 15:
@@ -888,7 +888,7 @@ def _buscar_paginas_google_y_ddg(queries: list, ent: str, ctx: str, urls_usadas:
     urls_p, vistas = [], set()
     for k in GEMINI_KEYS[:1]:
         try:
-            resp = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=15_000)).models.generate_content(model="gemini-3.5-flash-lite", contents=f"Busca páginas web con fotografías reales de: {queries[0]}.", config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0))
+            resp = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=15_000)).models.generate_content(model=MODELOS_GEMINI[0], ...
             for cw in (getattr(getattr((getattr(resp, "candidates", None) or [None])[0], "grounding_metadata", None), "grounding_chunks", None) or []):
                 wo = getattr(cw, "web", None)
                 u, t = (getattr(wo, "uri", "") if wo else ""), (getattr(wo, "title", "") if wo else "")
