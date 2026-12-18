@@ -1,4 +1,5 @@
 import ast
+import json
 import os
 import sys
 import unittest
@@ -12,6 +13,16 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 def _leer_txt(path: str) -> str:
     with open(path, "r", encoding="utf-8") as fh:
         return fh.read()
+
+
+def _extraer_set_constante(rel_path: str, nombre_const: str) -> set:
+    tree = ast.parse(_leer_txt(os.path.join(ROOT, rel_path)), filename=rel_path)
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id == nombre_const:
+                    return set(ast.literal_eval(node.value))
+    return set()
 
 
 class TestIntegridadCodigoYWorkflows(unittest.TestCase):
@@ -47,6 +58,15 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
                 data = yaml.safe_load(_leer_txt(os.path.join(wf_dir, fn)))
                 self.assertIsInstance(data, dict, f"Workflow inválido: {fn}")
                 self.assertIn("jobs", data, f"Falta 'jobs' en {fn}")
+
+    def test_workflows_no_usan_secrets_github_pat(self):
+        wf_dir = os.path.join(ROOT, ".github", "workflows")
+        if not os.path.isdir(wf_dir):
+            self.skipTest("Sin carpeta .github/workflows")
+        for fn in os.listdir(wf_dir):
+            if fn.endswith((".yml", ".yaml")):
+                txt = _leer_txt(os.path.join(wf_dir, fn))
+                self.assertNotIn("secrets.GITHUB_PAT", txt, f"{fn} usa secrets.GITHUB_PAT (prohibido por GitHub; usar secrets.GH_PAT)")
 
     def test_regla_salzillo_yml_cpu_y_torch_compatible(self):
         p = os.path.join(ROOT, ".github", "workflows", "salzillo.yml")
@@ -100,17 +120,45 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
             funcs_ml = {n.name for n in ast.parse(_leer_txt(p_ml)).body if isinstance(n, ast.FunctionDef)}
             for req in ("listar_modos_lab", "soporta_modo", "ejecutar_modo_lab"):
                 self.assertIn(req, funcs_ml, f"Falta {req} en modos_lab.py")
-        for fn in ("auditor_sistema.py", "auditor_creativo.py", "lab_modos.py"):
+        for fn in ("auditor_sistema.py", "auditor_creativo.py", "lab_modos.py", "radar_github_ia.py"):
             fp = os.path.join(ROOT, fn)
             if os.path.exists(fp):
-                funcs = {n.name for n in ast.parse(_leer_txt(fp)).body if isinstance(n, ast.FunctionDef)}
-                self.assertIn("main", funcs, f"Falta main() en {fn}")
+                tree = ast.parse(_leer_txt(fp))
+                funcs = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+                req_fn = "sondear_repos_github_y_evaluar" if fn == "radar_github_ia.py" else "main"
+                self.assertIn(req_fn, funcs, f"Falta {req_fn}() en {fn}")
 
-    def test_meta_api_no_usa_v21_obsoleta(self):
-        for fn in ("auditor_ig.py", "comment_bot.py", "story_curator.py"):
+    def test_listas_archivos_prohibidos_sincronizadas(self):
+        s_lab = _extraer_set_constante("lab_modos.py", "ARCHIVOS_PROHIBIDOS_AUTO")
+        s_aud = _extraer_set_constante("auditor_sistema.py", "ARCHIVOS_PROHIBIDOS_LEGADO")
+        s_wd = _extraer_set_constante("watchdog_autofix.py", "ARCHIVOS_PROHIBIDOS")
+        self.assertTrue(s_lab, "ARCHIVOS_PROHIBIDOS_AUTO vacío")
+        self.assertEqual(s_lab, s_aud, "Desajuste entre lab_modos.py y auditor_sistema.py")
+        self.assertEqual(s_lab, s_wd, "Desajuste entre lab_modos.py y watchdog_autofix.py")
+
+    def test_meta_api_no_usa_v21_obsoleta_y_esta_conectada(self):
+        for fn in ("auditor_ig.py", "comment_bot.py", "story_curator.py", "publicador_legado.py"):
             fp = os.path.join(ROOT, fn)
             if os.path.exists(fp):
-                self.assertNotIn("graph.facebook.com/v21.0", _leer_txt(fp), f"{fn} sigue usando v21.0 (muere 21/01/2027)")
+                txt = _leer_txt(fp)
+                self.assertNotIn("graph.facebook.com/v21.0", txt, f"{fn} sigue usando v21.0")
+                self.assertIn("import meta_api", txt, f"{fn} debe usar meta_api")
+
+    def test_comment_bot_no_usa_user_entered_en_comentarios(self):
+        fp = os.path.join(ROOT, "comment_bot.py")
+        if os.path.exists(fp):
+            txt = _leer_txt(fp)
+            self.assertNotIn('range="\'Comentarios_Respondidos\'!A:F",\n                    valueInputOption="USER_ENTERED"', txt)
+            self.assertIn("def _sanear_celda_sheet", txt)
+
+    def test_remotion_package_json_valido(self):
+        p = os.path.join(ROOT, "remotion_tv", "package.json")
+        if not os.path.exists(p):
+            self.skipTest("remotion_tv/package.json no presente")
+        with open(p, "r", encoding="utf-8") as fh:
+            pkg = json.load(fh)
+        deps = pkg.get("dependencies") or {}
+        self.assertEqual(deps.get("remotion"), deps.get("@remotion/cli"), "Versiones de remotion y @remotion/cli deben coincidir")
 
     def test_guardia_ast_lab_bloquea_exfiltracion_secretos(self):
         tree = ast.parse(_leer_txt(os.path.join(ROOT, "lab_modos.py")), filename="lab_modos.py")
@@ -123,8 +171,11 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         ast.fix_missing_locations(mod_ast)
         ns = {"ast": ast}
         exec(compile(mod_ast, filename="lab_modos.py", mode="exec"), ns)
-        ok, _ = ns["_auditar_seguridad_ast_lab"]("modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')")
-        self.assertFalse(ok)
+        auditar = ns["_auditar_seguridad_ast_lab"]
+        self.assertFalse(auditar("modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')")[0])
+        self.assertFalse(auditar("modos_lab_plugins/test.py", "import subprocess\nsubprocess.run(['env'])")[0])
+        self.assertFalse(auditar("modos_lab_plugins/test.py", "import os\nx = getattr(os, 'environ')")[0])
+        self.assertTrue(auditar("modos_lab_plugins/test.py", "import os\np = os.path.join('a', 'b')")[0])
 
 
 class TestReglasStoryCurator(unittest.TestCase):
