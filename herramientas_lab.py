@@ -165,9 +165,6 @@ def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str]
     return out
 
 
-# ========================================================
-# EXTRACCIÓN Y RESTAURACIÓN DE FOTOGRAFÍAS DE PERIÓDICO
-# ========================================================
 def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
     h, w = rgb.shape[:2]
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -203,10 +200,6 @@ def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
 
 
 def localizar_y_extraer_fotos_periodico(orig_pil: Image.Image, cofradia: str = "", titular: str = "") -> list[dict]:
-    """
-    Localiza fotografías reales impresas dentro del documento vinculadas al tema/cofradía.
-    Devuelve lista de dicts {"pil": Image, "caja": {"ymin":..,"xmin":..,"ymax":..,"xmax":..}}.
-    """
     rgb = np.array(orig_pil.convert("RGB"))
     h, w = rgb.shape[:2]
     cajas_norm = []
@@ -266,7 +259,6 @@ def localizar_y_extraer_fotos_periodico(orig_pil: Image.Image, cofradia: str = "
 
 
 def destramar_halftone_fft(img_pil: Image.Image) -> Image.Image:
-    """Elimina la trama de puntos de imprenta (halftone/moiré) en el dominio de frecuencia FFT 2D."""
     rgb = np.array(img_pil.convert("RGB"))
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
@@ -307,7 +299,8 @@ def _obtener_sesion_esrgan_x2():
         return _SR_ONNX_SESSION
     if ort is None:
         return None
-    cache_p = os.path.join(tempfile.gettempdir(), "real_esrgan_x2.onnx")
+    opt_p = "/opt/models_cache/real_esrgan_x2.onnx"
+    cache_p = opt_p if (os.path.exists(opt_p) and os.path.getsize(opt_p) > 10_000_000) else os.path.join(tempfile.gettempdir(), "real_esrgan_x2.onnx")
     if not os.path.exists(cache_p) or os.path.getsize(cache_p) < 10_000_000:
         try:
             r = requests.get(REALESRGAN_X2_ONNX_URL, timeout=90, allow_redirects=True)
@@ -348,7 +341,6 @@ def _esrgan_tiled_x2(rgb: np.ndarray, sess) -> np.ndarray:
 
 
 def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
-    """Destrama y mejora la resolución real de una fotografía histórica sin inventar elementos."""
     limpia = destramar_halftone_fft(img_pil)
     rgb = np.array(limpia)
     if max(rgb.shape[:2]) > 900:
@@ -395,10 +387,6 @@ def _transformar_plano_rigido(img_rgb: np.ndarray, zoom: float, dx: float, dy: f
 
 
 def renderizar_clip_foto_25d(foto_pil: Image.Image, out_mp4: str, dur_seg: float = 6.0, out_w: int = 920, out_h: int = 860) -> str:
-    """
-    2.5D multicapa real de cine documental (Foreground + Background Inpainted por separado).
-    Logra separación real de planos en 3D sin doblar ni estirar caras ni líneas rectas.
-    """
     fps = 30
     total_frames = max(60, int(round(dur_seg * fps)))
     src = foto_pil.convert("RGB")
@@ -479,7 +467,6 @@ def leer_bloques_srt(path_srt: str) -> list[dict]:
 
 
 def generar_sfx_cinematograficos_wav(path_wav: str, dur_total: float, marcas_whoosh: list[float] | None = None, golpe_inicio: bool = True):
-    """Genera un pulso grave limpio y sutil (sin ruido blanco estático)."""
     sr = 48000
     n_samples = max(sr, int(round(dur_total * sr)))
     buf = np.zeros(n_samples, dtype=np.float32)
@@ -501,7 +488,6 @@ def generar_sfx_cinematograficos_wav(path_wav: str, dur_total: float, marcas_who
 
 
 def construir_filtro_audio_sidechain_broadcast(idx_voz: int, idx_marcha: int | None, idx_sfx: int | None, dur_total: float) -> str:
-    """Mezcla limpia sin loudnorm de 1 pasada ni clipping (idéntica al motor estable de reels_maker.py)."""
     cadenas = [
         f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
         f"adelay=250|250,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=1.12,asplit=2[voz_mix][voz_sc]"
@@ -556,7 +542,6 @@ def renderizar_con_remotion_lab(
     citas_resaltar: list[str] | None = None,
     extraer_foto_periodico: bool = True,
 ):
-    """Pipeline completo: OCR palabras + extracción/restauración FFT+ESRGAN + 2.5D multicapa + Remotion + mezcla limpia."""
     remotion_dir = os.path.abspath("remotion_tv")
     if not os.path.isfile(os.path.join(remotion_dir, "package.json")):
         raise RuntimeError("Falta remotion_tv/package.json en el repositorio.")
