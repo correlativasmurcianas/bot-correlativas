@@ -1017,6 +1017,7 @@ def ampliar_indice_exhaustivo(s, inicio: float):
                     break
             if (time.time() - inicio) >= 100:
                 guardar_cursor_kv("INDICE_SALZILLO_V7", f_ci, str(idx_c), str(pag), "EN_CURSO")
+                break
             idx_c += 1; pag = 1
         else:
             guardar_cursor_kv("INDICE_SALZILLO_V7", f_ci, str(idx_c), "1", "COMPLETADO" if idx_c >= len(CONSULTAS_SALZILLO_CARM) else "EN_CURSO")
