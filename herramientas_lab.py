@@ -15,6 +15,7 @@ import requests
 from PIL import Image
 
 import estudio_vivo as ev
+import ia_comite
 
 try:
     import onnxruntime as ort
