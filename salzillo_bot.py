@@ -1260,6 +1260,12 @@ def _llamar_openai_compat(prov: str, url: str, token: str, modelos: list[str], p
             _PROVS_COOLDOWN[prov] = time.time() + 25
     return ""
 
+def _obtener_cliente_gemini(api_key: str, forzar_nuevo: bool = False):
+    global _CLIENTES_GEMINI_PERSISTENTES
+    if forzar_nuevo or api_key not in _CLIENTES_GEMINI_PERSISTENTES:
+        _CLIENTES_GEMINI_PERSISTENTES[api_key] = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=45_000))
+    return _CLIENTES_GEMINI_PERSISTENTES[api_key]
+
 
 def _llamar_gemini(prompt: str, imgs_comp: list[bytes], json_mode: bool, modelos_pref: list[str] | None = None, turno_offset: int = 0) -> str:
     n_keys = len(GEMINI_KEYS)
