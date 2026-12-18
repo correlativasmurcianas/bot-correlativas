@@ -1519,13 +1519,8 @@ def main():
         print("-> [FIN PURGA Y REPARACIÓN SALZILLO]"); return
 
     construir_callejero_y_planos_fase0(s, callejero)
-    if MODO_EJECUCION == "reprocesar_y_nuevos":
-    cola = []
-    for i_m in range(max(len(incompletos_previos), len(nuevos_pendientes))):
-        if i_m < len(nuevos_pendientes):
-            cola.append(nuevos_pendientes[i_m])
-        if i_m < len(incompletos_previos):
-            cola.append(incompletos_previos[i_m])
+    if MODO_EJECUCION not in ("solo_reprocesar_incompletos", "reanalizar_drive"):
+        ampliar_indice_exhaustivo(s, inicio)
     if MODO_EJECUCION not in ("solo_reprocesar_incompletos", "reanalizar_drive"): ampliar_indice_exhaustivo(s, inicio)
 
     indice, docs_map = _leer_indice_dict(), _leer_docs_completitud_map()
