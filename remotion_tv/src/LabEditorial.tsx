@@ -181,9 +181,8 @@ const EscenaPrensaMacro: React.FC<{
     ? spring({ frame: Math.max(0, frame - Math.round(fps * 0.9)), fps, config: { damping: 16, stiffness: 85 } })
     : 0;
 
-  const blurFondoPop = popBox ? popProgress * 4.5 : 0;
-  const blurTotalFondo = blurInicial + blurFondoPop;
-  const brilloFondo = popBox ? interpolate(popProgress, [0, 1], [1.0, 0.72]) : 1.0;
+  // Capa estática pre-desenfocada animando solo opacity (evita recalcular blur en CPU cada frame)
+  const opacidadBlurFondo = Math.min(1, blurInicial / 7 + (popBox ? popProgress * 0.85 : 0));
 
   const zoom = interpolate(frame, [0, durFrames], [1.02, 1.15], { extrapolateRight: 'clamp' });
   const tiltX = interpolate(frame, [0, durFrames], [8, 2]);
@@ -224,7 +223,6 @@ const EscenaPrensaMacro: React.FC<{
             borderRadius: 6,
             padding: 22,
             boxShadow: '0 34px 70px rgba(0,0,0,0.68), 0 8px 20px rgba(0,0,0,0.45)',
-            filter: `${blurTotalFondo > 0.1 ? `blur(${blurTotalFondo.toFixed(2)}px) ` : ''}brightness(${brilloFondo.toFixed(2)})`,
             overflow: 'hidden',
             position: 'relative',
           }}
@@ -265,6 +263,29 @@ const EscenaPrensaMacro: React.FC<{
               <div style={{ fontSize: 42, fontWeight: 700, marginTop: 18 }}>{titular}</div>
             </div>
           )}
+
+          {origSrc && opacidadBlurFondo > 0.01 ? (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 22,
+                opacity: opacidadBlurFondo,
+                pointerEvents: 'none',
+                overflow: 'hidden',
+              }}
+            >
+              <Img
+                src={staticFile(origSrc)}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'fill',
+                  filter: 'blur(5px) brightness(0.76) contrast(1.06) sepia(0.14)',
+                }}
+              />
+            </div>
+          ) : null}
+
           <TexturaPapelArchivo />
         </div>
 
