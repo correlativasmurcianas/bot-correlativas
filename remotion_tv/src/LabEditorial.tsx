@@ -546,6 +546,7 @@ const EscenaDossierCitasClaro: React.FC<{
         style={{
           backgroundColor: '#FFFFFF',
           borderRadius: 10,
+          border: '1px solid #D5C7B0',
           borderLeft: '10px solid #8B1E1D',
           border: '1px solid #D5C7B0',
           borderLeftWidth: 10,
@@ -741,6 +742,7 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
           <div
             style={{
               backgroundColor: esClaro ? 'rgba(255, 255, 255, 0.94)' : 'rgba(20, 14, 11, 0.88)',
+              border: esClaro ? '1px solid #D5C7B0' : undefined,
               borderLeft: `4px solid ${esClaro ? '#8B1E1D' : '#D4AF37'}`,
               border: esClaro ? '1px solid #D5C7B0' : undefined,
               borderLeftWidth: 4,
