@@ -771,7 +771,7 @@ def construir_reel_cine_huerta(
     subprocess.run(
         ["ffmpeg", "-y"] + inputs + [
             "-filter_complex", af, "-map", "0:v", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30",
-            "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "64k", "-movflags", "+faststart", out_mp4,
+            "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", "-movflags", "+faststart", out_mp4,
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
