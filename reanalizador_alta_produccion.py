@@ -56,9 +56,12 @@ except Exception:
     MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 TERMINOS_VETADOS = [
-    "cabo de varas", "enaguilla", "enaguillas", "costalero", "costaleros",
-    "costal", "palio", "bambalina", "bambalinas", "chicota", "capataz",
-    "manigueta", "fajin", "fajín", "varal", "varales", "respiradero",
+    "cabo de varas", "cabo de vara", "enaguilla", "enaguillas", "horquilla", "horquillas",
+    "senojil", "senojiles", "costalero", "costaleros", "costal", "palio",
+    "bambalina", "bambalinas", "chicota", "capataz", "capataces", "contraguia", "contraguía",
+    "manigueta", "varal", "varales", "respiradero", "capirote", "capirotes",
+    "cargador", "cargadores", "hombre de trono", "hombres de trono", "paso de misterio",
+    "madruga", "madrugá", "levanta", "levantá", "arria", "arriá",
 ]
 
 OTROS_MUNICIPIOS = {
@@ -192,12 +195,40 @@ def es_basura_admin(texto: str) -> bool:
 def limpiar_lexico_murciano(texto: str, texto_original: str = "") -> str:
     t = str(texto or "")
     orig_low = _limpiar(texto_original)
-    t = re.sub(r"\bcabo de varas\b", "cabo de andas", t, flags=re.I)
-    t = re.sub(r"\bcostaleros?\b", "estantes", t, flags=re.I)
-    for vetado in TERMINOS_VETADOS:
-        if _limpiar(vetado) not in orig_low:
-            t = re.sub(rf"\b{re.escape(vetado)}\b", "[término omitido]", t, flags=re.I)
-    return t
+    reemplazos = (
+        (r"\bcabos?\s+de\s+varas?\b", "cabo de andas"),
+        (r"\bcapataces\b", "cabos de andas"),
+        (r"\bcapataz\b", "cabo de andas"),
+        (r"\bcontragu[ií]as?\b", "cabo de andas"),
+        (r"\bcostaleros\b", "estantes"),
+        (r"\bcostalero\b", "estante"),
+        (r"\bcargadores\b", "estantes"),
+        (r"\bcargador\b", "estante"),
+        (r"\bhombres?\s+de\s+trono\b", "estantes"),
+        (r"\benag[uü]illas?\b", "enaguas"),
+        (r"\bhorquillas?\b", "estante"),
+        (r"\bsenojiles\b", "cíngulos"),
+        (r"\bsenojil\b", "cíngulo"),
+        (r"\bcapirotes\b", "capuces"),
+        (r"\bcapirote\b", "capuz"),
+        (r"\bpasos?\s+de\s+misterio\b", "trono"),
+        (r"\bmadrug[aá]\b", "noche procesional"),
+        (r"\b(?:chicot[aá]|levant[aá]|arri[aá])\b", "marcha del trono"),
+    )
+    partes = re.split(r"(«[^»]+»)", t)
+    for i, seg in enumerate(partes):
+        if seg.startswith("«") and seg.endswith("»"):
+            frag = _limpiar(seg[1:-1])[:20]
+            if len(frag) >= 6 and frag in orig_low:
+                continue
+        s = seg
+        for pat, rep in reemplazos:
+            s = re.sub(pat, rep, s, flags=re.I)
+        for vetado in TERMINOS_VETADOS:
+            if _limpiar(vetado) not in orig_low:
+                s = re.sub(rf"\b{re.escape(vetado)}\b", "[término omitido]", s, flags=re.I)
+        partes[i] = s
+    return "".join(partes)
 
 
 def extraer_id_drive(drive_url: str) -> str:
@@ -405,7 +436,7 @@ def inspeccionar_plana_local(contenido: bytes, mime: str, cofradia: str) -> dict
         if sum(len(x["texto"]) for x in bloques_txt) >= 220 and bloques_txt:
             hits_idx = [i for i, b in enumerate(bloques_txt) if any(k in _limpiar(b["texto"]) for k in KEYWORDS_COFRADES) or any(w in _limpiar(b["texto"]) for w in cof_pals)]
             sub = [bloques_txt[j] for j in sorted({j for hi in hits_idx for j in range(max(0, hi - 2), min(len(bloques_txt), hi + 4))})] if (hits_idx and len(bloques_txt) > 30) else bloques_txt
-            txt_final = ("\n".join(f"[B{b['id']} | Col.{b['col']} {b['zona']}] {b['texto']}" for b in sub) + cont_txt)[:12500]
+            txt_final = ("\n".join(f"[B{b['id']} | Col.{b['col']} {b['zona']}] {b['texto']}" for b in sub) + cont_txt)[:14000]
             return {"modo": "TEXTO_BLOQUES", "pag": mejor_pag_idx + 1, "bloques": bloques_txt, "texto_bloques": txt_final, "img_jpg": img_b, "imgs_extra": imgs_extra}
         return {"modo": "VISION", "pag": mejor_pag_idx + 1, "bloques": [], "texto_bloques": "", "img_jpg": img_b, "imgs_extra": imgs_extra}
     except Exception:
@@ -451,7 +482,7 @@ Archivo: "{archivo}" | Cofradía orientativa: "{cofradia}"
 
 NORMAS ESTRICTAS DE RIGOR, MARCAJE Y MULTI-COFRADÍA:
 1. ÁMBITO MURCIA CAPITAL: Si el texto trata de Cartagena, Lorca, Cieza, Jumilla, Yecla, Fortuna u otro municipio, responde "es_murcia_capital": false.
-2. CERO INVENCIÓN: Extrae SOLO hechos, nombres, cifras, iglesias, autores y detalles literalmente impresos. Léxico genuino de Murcia (cabo de andas = quien dirige a los estantes; estantes = personas que portan el trono; capuz = capirote; enagüilla = falda plisada corta; senojil = cíngulo de tela; horquilla = vara de apoyo). Si no hay titular visible pon "", jamás "No especificado".
+2. CERO INVENCIÓN: Extrae SOLO hechos, nombres, cifras, iglesias, autores y detalles literalmente impresos. Léxico genuino de Murcia (cabo de andas, estantes, capuz, enaguas, sená, cíngulo, medias de repizco, esparteñas, mayordomo, burlas, trono/paso) solo si el texto describe ese elemento. Si no hay titular visible pon "", jamás "No especificado".
 3. DESGLOSE MULTI-COFRADÍA: Si la plana contiene noticias, párrafos o crónicas reales sobre MÁS DE UNA cofradía de Murcia capital, devuelve UN objeto separado dentro de "cofradias_encontradas" por cada cofradía con datos reales suyos.
 4. BAREMO VALORACIÓN (0-10) Y MARCAJE DE PÁRRAFOS:
    - 0-3 trámite vacío; 4-6 crónica ordinaria; 7-8 imagineros, estrenos, patrimonio; 9-10 accidentes de tronos, incidentes insólitos, pleitos, precios exactos o revelaciones inéditas.
@@ -599,12 +630,12 @@ def asegurar_cabeceras():
 def main():
     t0 = time.time()
     print("==========================================================")
-    print("  REANALIZADOR UNIFICADO v6.1 (CARRIL RÁPIDO + MULTI-COFRADÍA)")
+    print("  REANALIZADOR UNIFICADO v6.2 (LAZY DRIVE + LÉXICO PURGADO)")
     print(f"  Lote: {MAX_FILAS_LOTE} | MaxSeg: {MAX_SEGUNDOS}s | Forzar: {FORZAR_TODO} | Reiniciar: {REINICIAR_CURSOR}")
     print("==========================================================")
 
     asegurar_cabeceras()
-    indice_sa = construir_indice_drive_sa()
+    indice_sa = None  # Carga perezosa: solo se lista Drive si alguna fila lo necesita
     fila_c, inicio_fila = leer_cursor()
     if REINICIAR_CURSOR: inicio_fila = 2
 
@@ -642,7 +673,11 @@ def main():
         if not FORZAR_TODO and ((ya_v5 and drive_url) or (estado in ("UTILIZADO", "USADO", "PUBLICADO", "DESCARTADO") and drive_url)):
             continue
 
-        fid, nueva_u = buscar_archivo_drive_completo(archivo, drive_url, indice_sa)
+        if not extraer_id_drive(drive_url) and indice_sa is None:
+            print("-> Indexando Drive SA bajo demanda...")
+            indice_sa = construir_indice_drive_sa()
+
+        fid, nueva_u = buscar_archivo_drive_completo(archivo, drive_url, indice_sa or {})
         if fid and nueva_u and nueva_u != drive_url:
             drive_url = nueva_u
             if estado in ("UTILIZADO", "USADO", "PUBLICADO", "DESCARTADO"):
