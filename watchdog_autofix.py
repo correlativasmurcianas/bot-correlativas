@@ -45,7 +45,7 @@ ARCHIVOS_PROHIBIDOS = {
 }
 
 PATRONES_TRANSITORIOS = re.compile(
-    r"(429|502 Bad Gateway|503 Service Unavailable|504 Gateway|timed out|ReadTimeout|"
+    r"(429|502 Bad Gateway|503 Service Unavailable|504 Gateway|DEADLINE_EXCEEDED|timed out|ReadTimeout|"
     r"ConnectionResetError|RemoteDisconnected|Temporary failure in name resolution|"
     r"RESOURCE_EXHAUSTED|UNAVAILABLE|TLS connect error|rate limit exceeded|Could not resolve host)",
     re.I,
@@ -75,6 +75,14 @@ def _sheets_client():
     return build("sheets", "v4", credentials=creds)
 
 
+def _es_workflow_interno_ignorable(wf_name: str, wf_path: str) -> bool:
+    n = str(wf_name or "").lower()
+    p = str(wf_path or "").lower().lstrip("/")
+    if p.endswith(("lab_modos.yml", "watchdog.yml")):
+        return True
+    return any(t in n for t in ("watchdog", "laboratorio de modos", "lab modos", "lab_modos"))
+
+
 def _obtener_run_objetivo() -> dict | None:
     if FAILED_RUN_ID:
         r = requests.get(
@@ -89,8 +97,9 @@ def _obtener_run_objetivo() -> dict | None:
     )
     if r.status_code == 200:
         for run in r.json().get("workflow_runs", []):
-            if "watchdog" not in str(run.get("name") or "").lower():
-                return run
+            if _es_workflow_interno_ignorable(run.get("name", ""), run.get("path", "")):
+                continue
+            return run
     return None
 
 
@@ -151,7 +160,7 @@ def _extraer_contexto_codigo_traceback(extracto: str) -> str:
         vistos.add(ruta_real)
         try:
             with open(ruta_real, "r", encoding="utf-8", errors="ignore") as fh:
-                lineas_arch = fh.splitlines() if hasattr(fh, "splitlines") else fh.read().splitlines()
+                lineas_arch = fh.read().splitlines()
             ini = max(0, linea_num - 25)
             fin = min(len(lineas_arch), linea_num + 25)
             contexto = "\n".join(
@@ -172,13 +181,16 @@ def _descubrir_gemini_live(gem_k: str) -> list[str]:
             cands = []
             for m in r.json().get("models", []):
                 mid = str(m.get("name") or "").replace("models/", "")
+                ml = mid.lower()
                 if "generateContent" not in (m.get("supportedGenerationMethods") or []):
                     continue
-                if any(x in mid.lower() for x in ("tts", "image", "veo", "embed", "live", "pro", "ultra", "2.0", "1.5", "1.0")):
+                if any(x in ml for x in ("tts", "image", "veo", "embed", "live", "pro", "ultra", "latest")):
                     continue
-                mv = re.search(r"gemini-(\d+(?:\.\d+)?)", mid.lower())
+                if re.search(r"gemini-(?:1\.0|1\.5|2\.0)\b", ml):
+                    continue
+                mv = re.search(r"gemini-(\d+(?:\.\d+)?)", ml)
                 ver = float(mv.group(1)) if mv else 0.0
-                if ver >= 3.5 and ("flash" in mid.lower() or "hydrogen" in mid.lower()):
+                if ver >= 3.5 and ("flash" in ml or "hydrogen" in ml or "lite" in ml):
                     cands.append((ver, mid))
             if cands:
                 cands.sort(reverse=True)
@@ -286,6 +298,10 @@ def main():
 
     if branch.startswith(("lab/", "autofix/")):
         print("Rama experimental; ignorado para evitar bucles.")
+        return
+
+    if _es_workflow_interno_ignorable(wf_name, wf_path):
+        print(f"Workflow interno protegido ({wf_name} / {wf_path}); no se re-dispara propuesta para evitar bucles.")
         return
 
     job_name, paso_txt, extracto = _descargar_log_fallido(run_id)
