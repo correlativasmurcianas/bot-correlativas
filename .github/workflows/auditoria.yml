@@ -18,6 +18,10 @@ permissions:
   contents: read
   packages: read
 
+concurrency:
+  group: auditoria-ig
+  cancel-in-progress: false
+
 jobs:
   auditar_instagram:
     runs-on: ubuntu-24.04
