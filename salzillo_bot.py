@@ -61,11 +61,7 @@ MODO_EJECUCION = os.environ.get("MODO_EJECUCION", "reprocesar_y_nuevos").strip()
 
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", ""))
-CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
-MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "").strip()
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
-SAMBANOVA_API_KEY = os.environ.get("SAMBANOVA_API_KEY", "").strip()
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
@@ -140,10 +136,12 @@ _KRAKEN_MODELO_CACHE = None
 _KRAKEN_NET_CACHE = None
 
 CONSULTAS_SALZILLO_CARM = [
-    ("salzillo OR zarzillo OR sarcillo OR salcillo OR saltillo OR salsillo", "Variantes Salzillo"),
-    ("Francisco AND (salzillo OR zarzillo OR salcillo)", "Francisco Salzillo"),
-    ("Nicolas AND (salzillo OR zarzillo OR salcillo)", "Nicolás Salzillo"),
+    ("salzillo OR zarzillo OR sarcillo OR salcillo OR saltillo OR salsillo OR zarcillo OR sarzillo OR salzilo", "Variantes Salzillo"),
+    ("Francisco AND (salzillo OR zarzillo OR salcillo OR zarcillo)", "Francisco Salzillo"),
+    ("Nicolas AND (salzillo OR zarzillo OR salcillo OR zarcillo)", "Nicolás Salzillo"),
+    ("Patricio AND (salzillo OR zarzillo OR sarcillo)", "Patricio Salzillo"),
     ("Juana AND (vallejo OR vallejos OR taibilla)", "Juana Vallejos"),
+    ('"Roque Lopez" AND salzillo', "Roque López / Taller"),
     ("alcance_con: sal*illo", "alcance:sal*illo"),
     ("titulo_completo: sal*illo", "titulo:sal*illo"),
 ]
@@ -991,7 +989,7 @@ def ampliar_indice_exhaustivo(s, inicio: float):
     busc = descubrir_buscador_carm(s)
     nuevos = []
 
-    f_ci, idx_ci_s, pag_s, done_ci = leer_cursor_kv("INDICE_SALZILLO_V6", "0")
+    f_ci, idx_ci_s, pag_s, done_ci = leer_cursor_kv("INDICE_SALZILLO_V7", "0")
     if done_ci != "COMPLETADO":
         idx_c = int(idx_ci_s) if str(idx_ci_s).isdigit() else 0
         pag = int(pag_s) if str(pag_s).isdigit() else 1
@@ -1233,6 +1231,7 @@ def _llamar_openai_compat(prov: str, url: str, token: str, modelos: list[str], p
                 if choices:
                     txt = ((choices[0].get("message") or {}).get("content") or "").strip()
                     if txt: return txt
+            elif r.status_code in (404, 410): continue
             elif r.status_code in (401, 402, 403):
                 _PROVS_AGOTADOS.add(prov); break
             elif r.status_code in (429, 500, 502, 503):
@@ -1263,14 +1262,18 @@ def _llamar_gemini(prompt: str, imgs_comp: list[bytes], json_mode: bool, modelos
                 client = _obtener_cliente_gemini(k)
                 parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in imgs_comp] + [prompt]
                 cfg_kwargs = {"temperature": 0.0}
-                if json_mode: cfg_kwargs["response_mime_type"] = "application/json"
-                if "3.8" in mod or "4-" in mod: cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
-                cfg = types.GenerateContentConfig(**cfg_kwargs)
+                if json_mode:
+                    cfg_kwargs["response_mime_type"] = "application/json"
+                if "3.8" in mod or "4-" in mod:
+                    cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 try:
-                    r = client.models.generate_content(model=mod, contents=parts, config=cfg)
-                except RuntimeError as e_rt:
-                    if "closed" in str(e_rt).lower():
-                        r = _obtener_cliente_gemini(k, forzar_nuevo=True).models.generate_content(model=mod, contents=parts, config=cfg)
+                    r = client.models.generate_content(model=mod, contents=parts, config=types.GenerateContentConfig(**cfg_kwargs))
+                except Exception as e_in:
+                    if "400" in str(e_in) and "thinking_config" in cfg_kwargs:
+                        cfg_kwargs.pop("thinking_config", None)
+                        r = client.models.generate_content(model=mod, contents=parts, config=types.GenerateContentConfig(**cfg_kwargs))
+                    elif "closed" in str(e_in).lower():
+                        r = _obtener_cliente_gemini(k, forzar_nuevo=True).models.generate_content(model=mod, contents=parts, config=types.GenerateContentConfig(**cfg_kwargs))
                     else:
                         raise
                 if r.text and r.text.strip():
@@ -1278,38 +1281,39 @@ def _llamar_gemini(prompt: str, imgs_comp: list[bytes], json_mode: bool, modelos
                     return r.text.strip()
             except Exception as e:
                 err = str(e)
-                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "400", "403", "404", "API_KEY_INVALID")):
+                if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
+                    for m_all in (modelos_pref or MODELOS_GEMINI):
+                        _GEMINI_AGOTADOS.add((idx_k, m_all))
+                elif any(c in err for c in ("404", "410", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
                     _GEMINI_AGOTADOS.add((idx_k, mod))
-                elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED")):
+                elif any(c in err for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timeout")):
                     _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 35
     return ""
-
 
 def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mode: bool = False, preferir_groq: bool = False, turno_offset: int = 0) -> str:
     imgs_comp = [_preparar_img_vlm(b) for b in (partes_binarias or [])[:3]]
     es_vis, etq = bool(imgs_comp), ("VIS" if imgs_comp else "TXT")
 
     provs_compat = []
-    if GROQ_API_KEY: provs_compat.append((f"Groq_{etq}", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["qwen/qwen3.8-27b"] if es_vis else ["openai/gpt-oss-120b"], {"reasoning_effort": "none"} if es_vis else None))
-    if MISTRAL_API_KEY: provs_compat.append((f"Mistral_{etq}", "https://api.mistral.ai/v1/chat/completions", MISTRAL_API_KEY, ["mistral-small-latest", "mistral-medium-latest"], None))
-    if CF_ACCOUNT_ID and CF_API_TOKEN: provs_compat.append((f"Cloudflare_{etq}", f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/v1/chat/completions", CF_API_TOKEN, ["@cf/google/gemma-4-26b-a4b-it", "@cf/qwen/qwen3.8-27b"] if es_vis else ["@cf/openai/gpt-oss-120b"], None))
-    if NVIDIA_API_KEY: provs_compat.append((f"NVIDIA_{etq}", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, ["google/gemma-4-31b-it", "meta/llama-3.2-90b-vision-instruct"] if es_vis else ["meta/llama-3.3-70b-instruct", "mistralai/mistral-large-2-instruct"], None))
-    if COHERE_API_KEY: provs_compat.append((f"Cohere_{etq}", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-vision-07-2025"] if es_vis else ["command-a-03-2025"], None))
-    if SAMBANOVA_API_KEY: provs_compat.append((f"SambaNova_{etq}", "https://api.sambanova.ai/v1/chat/completions", SAMBANOVA_API_KEY, ["gemma-4-31B-it"] if es_vis else ["gpt-oss-120b", "gemma-4-31B-it"], None))
-    if OPENROUTER_API_KEY: provs_compat.append((f"OpenRouter_{etq}", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ["qwen/qwen3.8-27b:free", "google/gemma-4-31b-it:free", "openrouter/free"] if es_vis else ["openrouter/free"], None))
+    if GROQ_API_KEY:
+        provs_compat.append((f"Groq_{etq}", "https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ["qwen/qwen3.8-27b"] if es_vis else ["openai/gpt-oss-120b", "openai/gpt-oss-20b"], {"reasoning_effort": "none"} if es_vis else None))
+    if NVIDIA_API_KEY:
+        provs_compat.append((f"NVIDIA_{etq}", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, ["google/gemma-4-31b-it"] if es_vis else ["meta/llama-3.3-70b-instruct", "google/gemma-4-31b-it"], None))
+    if COHERE_API_KEY:
+        provs_compat.append((f"Cohere_{etq}", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-vision-07-2025"] if es_vis else ["command-a-03-2025"], None))
+    if OPENROUTER_API_KEY:
+        provs_compat.append((f"OpenRouter_{etq}", "https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ["google/gemma-4-31b-it:free", "openrouter/free"] if es_vis else ["openrouter/free"], None))
 
-    if provs_compat and turno_offset > 0:
-        rot = turno_offset % len(provs_compat)
-        provs_compat = provs_compat[rot:] + provs_compat[:rot]
-
-    if preferir_groq and provs_compat:
-        for prov, url, tok, mods, ex in provs_compat[:2]:
-            out = _llamar_openai_compat(prov, url, tok, mods, prompt, imgs_comp, json_mode, ex)
-            if out: return out
+    if preferir_groq and GROQ_API_KEY:
+        prov, url, tok, mods, ex = provs_compat[0]
+        out = _llamar_openai_compat(prov, url, tok, mods, prompt, imgs_comp, json_mode, ex)
+        if out:
+            return out
 
     if GEMINI_KEYS:
         out_gem = _llamar_gemini(prompt, imgs_comp, json_mode, turno_offset=turno_offset)
-        if out_gem: return out_gem
+        if out_gem:
+            return out_gem
 
     for prov, url, tok, mods, ex in provs_compat:
         out = _llamar_openai_compat(prov, url, tok, mods, prompt, imgs_comp, json_mode, ex)
@@ -1317,7 +1321,6 @@ def _llamar_ia_texto_o_vision(prompt: str, partes_binarias: list[bytes], json_mo
             time.sleep(0.3)
             return out
     return ""
-
 
 def _llamar_ia_json(prompt: str, partes_binarias: list, preferir_groq: bool = False) -> dict | None:
     return _extraer_json(_llamar_ia_texto_o_vision(prompt, partes_binarias, json_mode=True, preferir_groq=preferir_groq))
@@ -1399,8 +1402,15 @@ def _leer_indice_dict() -> list[dict]:
 
 def _leer_docs_completitud_map() -> dict:
     rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:N")).get("values", [])
-    return {str(r[0]).strip(): {"completo": MARCA_V5 in str(r[8] if len(r) > 8 else ""), "drive_url": str(r[11] if len(r) > 11 else "").strip()} for r in rows if r and r[0]}
-
+    out = {}
+    for r in rows:
+        if not r or not r[0]:
+            continue
+        txt_i = str(r[8] if len(r) > 8 else "")
+        grado_m = str(r[12] if len(r) > 12 else "").upper()
+        completo = (MARCA_V5 in txt_i) and ("PARCIAL" not in grado_m) and ("REVISAR" not in grado_m)
+        out[str(r[0]).strip()] = {"completo": completo, "drive_url": str(r[11] if len(r) > 11 else "").strip()}
+    return out
 
 def _reparar_coordenadas_props_offline(props_rows: list, callejero: list[dict], acequias: list[dict]) -> list:
     reparar_batch = []
@@ -1509,6 +1519,13 @@ def main():
         print("-> [FIN PURGA Y REPARACIÓN SALZILLO]"); return
 
     construir_callejero_y_planos_fase0(s, callejero)
+    if MODO_EJECUCION == "reprocesar_y_nuevos":
+    cola = []
+    for i_m in range(max(len(incompletos_previos), len(nuevos_pendientes))):
+        if i_m < len(nuevos_pendientes):
+            cola.append(nuevos_pendientes[i_m])
+        if i_m < len(incompletos_previos):
+            cola.append(incompletos_previos[i_m])
     if MODO_EJECUCION not in ("solo_reprocesar_incompletos", "reanalizar_drive"): ampliar_indice_exhaustivo(s, inicio)
 
     indice, docs_map = _leer_indice_dict(), _leer_docs_completitud_map()
