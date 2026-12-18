@@ -18,6 +18,10 @@ permissions:
   contents: read
   packages: read
 
+concurrency:
+  group: bot-hemerotecas-libros
+  cancel-in-progress: false  
+
 jobs:
   ejecutar-bot-hemerotecas-libros:
     runs-on: ubuntu-24.04
@@ -26,7 +30,7 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 6
+    timeout-minutes: 10
 
     steps:
       - name: Descargar repositorio
