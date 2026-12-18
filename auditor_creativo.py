@@ -27,6 +27,7 @@ from google.genai import types
 import estudio_vivo as ev
 import ia_comite
 import meta_api
+import notificador
 
 try:
     from ddgs import DDGS
@@ -268,7 +269,6 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
             hook_delta = round(float(np.mean(np.abs(g1.astype(np.float32) - g0.astype(np.float32)))), 2)
         cap.release()
 
-        # Tira de 4 fotos guardada EXCLUSIVAMENTE para que el editor humano la vea en la hoja de Sheets
         tira = Image.new("RGB", (720, 1280), (20, 20, 20))
         draw = ImageDraw.Draw(tira)
         pos = [(0, 0), (360, 0), (0, 640), (360, 640)]
@@ -318,7 +318,6 @@ def construir_inventario_herramientas_reales() -> str:
 
 
 def _buscar_auditoria_previa_reciente(modo: str, id_reel: str, horas: int = 48) -> dict | None:
-    """Ahorra cuota: si este reel ya fue auditado en las últimas 48h, reutiliza su análisis."""
     rows = _leer_rango(f"'{TAB_CREATIVO}'!A2:K")
     ahora = datetime.now(TZ_ES)
     limite = ahora - timedelta(hours=horas)
@@ -426,10 +425,6 @@ def _extraer_json_txt(txt: str) -> dict | None:
 
 
 def _analizar_video_integro_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_url: str = "") -> dict | None:
-    """
-    Sube el archivo MP4 mediante la File API de Google o pasa la URL de YouTube directamente.
-    GEMINI ANALIZA EL VÍDEO COMPLETO (vídeo a 30fps + audio sincronizado), CERO RECORTES.
-    """
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     if not gem_keys or (not mp4_bytes and not youtube_url):
         return None
@@ -452,7 +447,6 @@ def _analizar_video_integro_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_
                         tf.write(mp4_bytes)
                         tmp_path = tf.name
 
-                    # Subida binaria directa a la File API oficial (soporta hasta 2 GB sin límites HTTP inline)
                     uploaded_file = client.files.upload(file=tmp_path)
                     espera = 0
                     while getattr(uploaded_file.state, "name", "") == "PROCESSING" and espera < 45:
@@ -496,6 +490,79 @@ def _analizar_video_integro_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_
     return None
 
 
+def _analizar_tira_frames_respaldo(prompt_base: str, tira_jpg: bytes) -> dict | None:
+    """Respaldo visual cuando Gemini Video da 429: inspecciona los 4 fotogramas clave con Groq/OpenRouter Vision."""
+    if not tira_jpg:
+        return None
+    b64 = base64.b64encode(tira_jpg).decode("utf-8")
+    prompt_v = (
+        prompt_base
+        + "\nNOTA: Estás viendo una tira con 4 fotogramas clave del vídeo (inicio, 2.5s, mitad y cierre). "
+        "Evalúa la calidad visual, composición, tipografía, encuadre y posibles defectos visibles en los 4 cuadros."
+    )
+    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
+    if groq_k:
+        for mod_g in ia_comite.descubrir_modelos_groq(es_vision=True)[:2]:
+            try:
+                pay = {
+                    "model": mod_g,
+                    "temperature": 0.1,
+                    "max_tokens": 900,
+                    "response_format": {"type": "json_object"},
+                    "messages": [{
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt_v},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                        ],
+                    }],
+                }
+                if "qwen" in mod_g.lower():
+                    pay["reasoning_effort"] = "none"
+                r = cffi_requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
+                    json=pay, timeout=28,
+                )
+                if r.status_code == 200:
+                    d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
+                    if d and "nota_1_10" in d:
+                        print(f"   ✓ Respaldo visual demo con Groq Vision ({mod_g})")
+                        return d
+            except Exception:
+                pass
+
+    or_k = os.environ.get("OPENROUTER_API_KEY", "").split(",")[0].strip()
+    if or_k:
+        for mod_o in ia_comite.descubrir_modelos_openrouter_gratis(es_vision=True)[:2]:
+            try:
+                r = cffi_requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {or_k}", "Content-Type": "application/json"},
+                    json={
+                        "model": mod_o,
+                        "temperature": 0.1,
+                        "max_tokens": 900,
+                        "messages": [{
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt_v},
+                                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                            ],
+                        }],
+                    },
+                    timeout=30,
+                )
+                if r.status_code == 200:
+                    d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
+                    if d and "nota_1_10" in d:
+                        print(f"   ✓ Respaldo visual demo con OpenRouter Vision ({mod_o})")
+                        return d
+            except Exception:
+                pass
+    return None
+
+
 def _normalizar_youtube_url(url: str) -> str:
     m_sh = re.search(r"youtube\.com/shorts/([A-Za-z0-9_-]{8,15})", url)
     if m_sh:
@@ -515,7 +582,7 @@ def _descubrir_reels_ig_oficiales() -> tuple[list[dict], list[dict]]:
     if not handles:
         return [], []
 
-    ver = meta_api.resolver_version_meta(sheets_svc=sheets_svc, sheet_id=SHEET_ID)
+    ver = meta_api.resolver_version_meta(META_IG_ID, META_ACCESS_TOKEN, sheets_svc=sheets_svc, sheet_id=SHEET_ID)
     ig_datos, obs_ig = [], []
     for h_user in handles[:4]:
         try:
@@ -605,7 +672,7 @@ def _descubrir_youtube_rss_y_busqueda() -> tuple[list[str], list[dict]]:
             "con edición moderna de periódicos antiguos, mapas o archivos históricos (estilo Johnny Harris, Vox o El Profeta). "
             "Lista sus títulos y URLs exactas."
         )
-        for mod in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"):
+        for mod in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"):
             try:
                 client = genai.Client(api_key=gem_keys[0], http_options=types.HttpOptions(timeout=20_000))
                 resp = client.models.generate_content(
@@ -685,7 +752,6 @@ def buscar_y_ver_tendencias_reels_reales() -> dict:
 
 
 def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> dict | None:
-    """Audita el vídeo local completo mediante File API oficial de Gemini (sin recortes)."""
     mp4_bytes = it.get("mp4_bytes") or b""
     met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
     prompt = f"""Eres el Comité Mundial de Montaje Cinematográfico, Retención 3s y Audio de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).
@@ -706,6 +772,10 @@ DEVUELVE SOLO JSON:
     d = _analizar_video_integro_gemini(prompt, mp4_bytes=mp4_bytes)
     if d and "nota_1_10" in d:
         return d
+
+    d_tira = _analizar_tira_frames_respaldo(prompt, it.get("tira_jpg") or b"")
+    if d_tira and "nota_1_10" in d_tira:
+        return d_tira
 
     groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
     if groq_k:
@@ -775,6 +845,9 @@ DEVUELVE SOLO JSON:
 }}"""
 
     dg = _analizar_video_integro_gemini(prompt_demo, mp4_bytes=mp4_bytes)
+    if not (dg and "nota_1_10" in dg):
+        dg = _analizar_tira_frames_respaldo(prompt_demo, met.get("tira_jpg") or b"")
+
     if dg and "nota_1_10" in dg:
         nota = int(dg.get("nota_1_10") or 0)
         cumple = bool(dg.get("cumple_objetivo", nota >= 6))
@@ -993,7 +1066,7 @@ DEVUELVE SOLO JSON:
 
 def main():
     print("==========================================================")
-    print("  AUDITOR CREATIVO DE REELS v3.3 (VÍDEO REAL + AHORRO CUOTA)")
+    print("  AUDITOR CREATIVO DE REELS v3.4 (VÍDEO + RESPALDO VISION)")
     print("==========================================================")
     _asegurar_pestanas()
     ahora_es = datetime.now(TZ_ES)
@@ -1023,16 +1096,15 @@ def main():
         it = dict(m, **met, tira_url=tira_url)
         inspecciones.append(it)
 
-        # Si ya se auditó hace menos de 48h con Gemini, reutilizar análisis para guardar cuota a la Fase 2
         dg = _buscar_auditoria_previa_reciente(m["modo"], m["id_reel"], horas=48)
         if dg:
             print(f"-> [{m['modo']}] Auditado recientemente ({dg.get('nota_1_10')}/10). Reutilizando análisis para reservar cuota a Fase 2.")
         else:
             print(f"-> Analizando MP4 completo con Gemini Video [{m['modo']}] ({m['id_reel']})...")
             dg = auditar_video_nativo_gemini(it, metricas_ig, aud_txt)
-            time.sleep(4)  # Pausa de seguridad para evitar 429
+            time.sleep(4)
             if dg:
-                print(f"   ✓ Gemini Video [{m['modo']}]: {dg.get('nota_1_10')}/10 | {dg.get('diagnostico_duro', '')[:80]}...")
+                print(f"   ✓ Auditado [{m['modo']}]: {dg.get('nota_1_10')}/10 | {str(dg.get('diagnostico_duro', ''))[:80]}...")
 
         if dg:
             diag_list.append(dg)
@@ -1050,7 +1122,7 @@ def main():
         filas_crea.append([
             fecha_str, it["modo"], it["id_reel"], dg.get("nota_1_10", "-"),
             it["mov_global"], it["mov_manos"], it["manos_detectadas_frames"],
-            met_ig_str, dg.get("redundante_con", "-"), diag_txt[:950], it.get("tira_url", ""),
+            met_ig_str, dg.get("redundante_con", "-"), str(diag_txt)[:950], it.get("tira_url", ""),
         ])
 
     if filas_crea and sheets_svc:
@@ -1141,6 +1213,10 @@ def main():
             valueInputOption="RAW",
             body={"values": nuevas_props},
         ).execute()
+        notificador.enviar_aviso(
+            "🎬 Nuevas propuestas creativas del Lab",
+            "\n".join(f"- {np_[0]}: {np_[4]}" for np_ in nuevas_props),
+        )
 
     print(f"\n-> Fin Auditoría Creativa: {len(filas_crea)} modos auditados | {n_vid_vistos} vídeos íntegros analizados | {len(tendencias_adaptadas)} tendencias | {len(nuevas_props)} propuestas.")
 
