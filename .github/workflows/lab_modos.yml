@@ -77,4 +77,8 @@ jobs:
           NOTAS_EDITOR: ${{ github.event.inputs.notas_editor }}
           ID_REEL_BASE: ${{ github.event.inputs.id_reel_base }}
           MERGE_SHA: ${{ github.event.inputs.merge_sha }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
         run: python lab_modos.py
