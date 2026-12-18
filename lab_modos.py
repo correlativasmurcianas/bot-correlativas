@@ -20,6 +20,7 @@ from google.genai import types
 from PIL import Image
 
 import ia_comite
+import notificador
 
 try:
     import pymupdf
@@ -32,7 +33,7 @@ if hasattr(sys.stdout, "reconfigure"):
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
-GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
+GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GH_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
@@ -288,25 +289,31 @@ def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
     except SyntaxError as se:
         return False, f"SyntaxError en {rel} línea {se.lineno}: {se.msg}"
 
+    es_plugin = rel.startswith("modos_lab_plugins/") or rel == "modos_lab.py"
     modulos_prohibidos = {"os", "sys", "subprocess", "socket", "shutil", "pathlib", "requests", "urllib", "http", "curl_cffi", "ctypes", "importlib", "pickle"}
-    llamadas_prohibidas = {"eval", "exec", "compile", "__import__", "system", "popen", "getenv"}
+    llamadas_prohibidas = {"eval", "exec", "compile", "__import__", "system", "popen", "getenv", "getattr", "setattr", "globals", "locals", "vars", "breakpoint"}
+    atributos_prohibidos = {"environ", "getenv", "system", "popen", "execv", "execve", "execl", "spawnl", "spawnv", "putenv", "__subclasses__", "__builtins__"}
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for al in node.names:
                 root_m = al.name.split(".")[0]
-                if root_m in modulos_prohibidos and root_m not in ("os", "subprocess"):
+                if root_m in modulos_prohibidos and (root_m != "os" and (es_plugin or root_m != "subprocess")):
                     return False, f"Seguridad Lab: import prohibido '{al.name}' en {rel}"
         elif isinstance(node, ast.ImportFrom):
             root_m = (node.module or "").split(".")[0]
-            if root_m in modulos_prohibidos and root_m not in ("os", "subprocess"):
+            if root_m in modulos_prohibidos and (root_m != "os" and (es_plugin or root_m != "subprocess")):
                 return False, f"Seguridad Lab: import from prohibido '{node.module}' en {rel}"
         elif isinstance(node, ast.Attribute):
-            if node.attr in ("environ", "getenv", "system", "popen", "execv", "spawnl"):
+            if node.attr in atributos_prohibidos:
                 return False, f"Seguridad Lab: atributo prohibido '.{node.attr}' en {rel}"
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id in llamadas_prohibidas:
                 return False, f"Seguridad Lab: llamada prohibida '{node.func.id}()' en {rel}"
+            if node.func.id == "open" and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                ruta_op = node.args[0].value.lower()
+                if any(s in ruta_op for s in ("/proc/", "/etc/", "/root/", ".env")):
+                    return False, f"Seguridad Lab: lectura prohibida '{ruta_op}' en {rel}"
     return True, "OK"
 
 
@@ -461,6 +468,7 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
     if not archivos_obj:
         return False, plugin_slug_obj or "Sin archivos válidos.", ""
 
+    archivos_permitidos = set(archivos_obj)
     contexto_archivos = {}
     for a in archivos_obj[:2]:
         full_a = os.path.join(ROOT, a)
@@ -491,7 +499,7 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
             f"1. Cada modo vive en su propio plugin `{PLUGINS_DIR}/<slug>.py` (NO edites `modos_lab.py`).\n"
             f"2. El plugin DEBE exportar: `MODO_ID`, `MODO_META` y `def construir(...)` con la misma firma de `hemeroteca_lupa_viva.construir(...)`.\n"
             f"3. USA `import herramientas_lab as hl` (`hl.renderizar_con_remotion_lab(...)`, `hl.localizar_cajas_palabras_ocr(...)`, `hl.localizar_y_extraer_fotos_periodico(...)`, `hl.mejorar_calidad_foto_superres(...)`, `hl.renderizar_clip_foto_25d(...)`, `hl.construir_filtro_audio_sidechain_broadcast(...)`). PROHIBIDO cajas planas cutres en Pillow o deformar caras en 2D.\n"
-            f"4. PROHIBIDO importar `requests`, `sys`, `importlib`, `socket`, `urllib` o leer `os.environ` dentro del plugin."
+            f"4. PROHIBIDO importar `requests`, `sys`, `subprocess`, `importlib`, `socket`, `urllib`, usar `getattr` o leer `os.environ` dentro del plugin."
             if es_modo_video
             else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML), ser JSON válido (si es JSON, sin escapar \\n ni \\\" dentro del texto real) y pasar `tests_sistema.py`."
         )
@@ -504,7 +512,7 @@ PROPUESTA [{tipo}]: {tit}
 Qué falla / oportunidad: {que_falla}
 Qué debe hacer la solución: {que_hara}
 {bloque_notas}{bloque_error}
-ARCHIVO(S) OBJETIVO:
+ARCHIVO(S) OBJETIVO (SOLO puedes devolver estas rutas exactas):
 {json.dumps(archivos_obj, ensure_ascii=False)}
 
 CONTENIDO ACTUAL DEL ARCHIVO OBJETIVO:
@@ -538,7 +546,7 @@ DEVUELVE SOLO JSON:
                 backup_ml = fml.read()
 
         for rel, cont in res["archivos"].items():
-            if rel in ARCHIVOS_PROHIBIDOS_AUTO or rel == "modos_lab.py" or ".." in rel or rel.startswith("/"):
+            if rel not in archivos_permitidos or rel in ARCHIVOS_PROHIBIDOS_AUTO or rel == "modos_lab.py" or ".." in rel or rel.startswith("/"):
                 continue
             full_p = os.path.join(ROOT, rel)
             if os.path.exists(full_p):
@@ -551,7 +559,7 @@ DEVUELVE SOLO JSON:
             rutas_escritas.append(rel)
 
         if not rutas_escritas:
-            ultimo_error = "No hubo archivos permitidos para modificar."
+            ultimo_error = "No hubo archivos permitidos dentro del objetivo para modificar."
             print(f"   [Intento {intento_cod + 1}/3] {ultimo_error}")
             continue
 
@@ -856,7 +864,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
 
     if not pr_num_actual:
         if not GITHUB_TOKEN:
-            raise RuntimeError("Falta GITHUB_PAT/GITHUB_TOKEN para crear el PR en GitHub.")
+            raise RuntimeError("Falta GITHUB_PAT/GH_PAT/GITHUB_TOKEN para crear el PR en GitHub.")
         r_pr = requests.post(
             f"https://api.github.com/repos/{GITHUB_REPO}/pulls",
             headers=_gh_headers(),
@@ -900,6 +908,10 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
         raise RuntimeError("No se obtuvo número de PR tras la creación en GitHub.")
 
     _actualizar_propuesta(fila, "PR_ABIERTO", pr_num=pr_num_actual, pr_url=pr_url_actual, video_url=demo_url or "")
+    notificador.enviar_aviso(
+        f"✅ PR #{pr_num_actual} listo para aprobar ({ID_PROPUESTA})",
+        f"Título: {row[4] if len(row) > 4 else ID_PROPUESTA}\nPR: {pr_url_actual}\nDemo MP4: {demo_url or 'sin demo'}",
+    )
     print(f"✓ PR listo (#{pr_num_actual} - {pr_url_actual}) | Demo MP4: {demo_url or 'sin demo'}")
 
 
