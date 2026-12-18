@@ -4,6 +4,7 @@ import io
 import sys
 import json
 import time
+import html
 import base64
 import unicodedata
 import requests
