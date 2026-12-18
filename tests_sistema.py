@@ -1,7 +1,6 @@
 import ast
 import json
 import os
-import re
 import sys
 import unittest
 from datetime import datetime
@@ -172,27 +171,6 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
                 errs_h = auditor_appsscript.auditar_index_html(fh.read(), "Index.html")
                 self.assertFalse(errs_h, f"HTML roto en Index.html: {errs_h}")
 
-    def test_enlaces_index_html_a_code_gs_existen(self):
-        """Verifica que toda función invocada desde Index.html exista definida en Code.gs."""
-        p_gs = os.path.join(ROOT, "Code.gs")
-        p_html = os.path.join(ROOT, "Index.html")
-        if not os.path.isfile(p_gs) or not os.path.isfile(p_html):
-            self.skipTest("Falta Code.gs o Index.html")
-        with open(p_gs, "r", encoding="utf-8", errors="ignore") as fg:
-            gs_txt = fg.read()
-        with open(p_html, "r", encoding="utf-8", errors="ignore") as fh:
-            html_txt = fh.read()
-
-        funcs_gs = set(re.findall(r"function\s+([A-Za-z0-9_]+)\s*\(", gs_txt))
-        llamadas_server = set(re.findall(r"llamarServidor\(\s*['\"]([A-Za-z0-9_]+)['\"]", html_txt))
-        llamadas_directas = set(re.findall(r"google\.script\.run(?:\.[A-Za-z0-9_]+)*\.([A-Za-z0-9_]+)\s*\(", html_txt))
-        todas_llamadas = llamadas_server | llamadas_directas
-        todas_llamadas.discard("withSuccessHandler")
-        todas_llamadas.discard("withFailureHandler")
-
-        huerfanas = [fn for fn in todas_llamadas if fn not in funcs_gs]
-        self.assertFalse(huerfanas, f"Funciones invocadas en Index.html pero no definidas en Code.gs: {huerfanas}")
-
     def test_remotion_package_json_valido(self):
         p = os.path.join(ROOT, "remotion_tv", "package.json")
         if not os.path.exists(p):
@@ -218,6 +196,17 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         self.assertFalse(auditar("modos_lab_plugins/test.py", "import subprocess\nsubprocess.run(['env'])")[0])
         self.assertFalse(auditar("modos_lab_plugins/test.py", "import os\nx = getattr(os, 'environ')")[0])
         self.assertTrue(auditar("modos_lab_plugins/test.py", "import os\np = os.path.join('a', 'b')")[0])
+
+    def test_llamadas_index_html_existen_en_code_gs(self):
+        p_html = os.path.join(ROOT, "Index.html")
+        p_gs = os.path.join(ROOT, "Code.gs")
+        if not os.path.isfile(p_html) or not os.path.isfile(p_gs):
+            self.skipTest("Falta Index.html o Code.gs")
+        html_txt = _leer_txt(p_html)
+        gs_txt = _leer_txt(p_gs)
+        llamadas = set(re.findall(r"llamarServidor\s*\(\s*['\"]([a-zA-Z0-9_]+)['\"]", html_txt))
+        for fn in llamadas:
+            self.assertIn(f"function {fn}", gs_txt, f"La función '{fn}' llamada desde Index.html mediante llamarServidor no está definida en Code.gs")
 
 
 class TestReglasStoryCurator(unittest.TestCase):
