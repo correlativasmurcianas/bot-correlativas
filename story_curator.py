@@ -312,14 +312,19 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
     headers = {"User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"}
     for nombre, url, start_sec in candidatas:
         destino = os.path.join(tmp_dir, nombre)
-        try:
-            r = requests.get(url, headers=headers, timeout=30, allow_redirects=True)
-            if r.status_code == 200 and len(r.content) > 50_000:
-                with open(destino, "wb") as f:
-                    f.write(r.content)
-                return destino, start_sec
-        except Exception:
-            pass
+        for metodo in ("requests", "curl_cffi"):
+            try:
+                r = (
+                    requests.get(url, headers=headers, timeout=30, allow_redirects=True)
+                    if metodo == "requests"
+                    else cffi_requests.get(url, headers=headers, impersonate="chrome", timeout=30)
+                )
+                if r.status_code == 200 and len(r.content) > 50_000:
+                    with open(destino, "wb") as f:
+                        f.write(r.content)
+                    return destino, start_sec
+            except Exception:
+                pass
     raise RuntimeError("No se pudo descargar ninguna marcha libre de derechos.")
 
 
@@ -869,7 +874,7 @@ def _dibujar_capa_editorial_fullbleed(etiqueta: str, titular: str, subtitulo: st
     f_cta_sub = cargar_fuente(FONT_SERIF_ITALIC, 20)
 
     draw.rectangle([(34, 34), (1046, 1886)], outline=(212, 175, 55, 130), width=2)
-    draw.text((540, 222), f"LAS CORRELATIVAS MURCIANAS  •  {etiqueta.upper()[:28]}", fill=(212, 175, 55, 245), font=f_kicker, anchor="mm")
+    draw.text((540, 1632), "CRÓNICA Y FACSÍMIL ORIGINAL EN EL MURO", fill=(244, 239, 230, 255), font=f_cta, anchor="mm")
     draw.line([(310, 248), (770, 248)], fill=(212, 175, 55, 165), width=2)
 
     yt = 292
