@@ -11,6 +11,8 @@ from googleapiclient.discovery import build
 from google import genai
 from google.genai import types
 
+import meta_api
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -47,11 +49,18 @@ creds = service_account.Credentials.from_service_account_info(
 sheets_svc = build("sheets", "v4", credentials=creds)
 
 
+def _sanear_celda_sheet(val) -> str:
+    s = str(val or "").strip()
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
 def obtener_page_access_token() -> tuple[str, str]:
     """Obtiene el Page Access Token exigido por Meta para enviar DMs a comentarios de IG."""
     try:
         r = cffi_requests.get(
-            f"https://graph.facebook.com/{META_GRAPH_VERSION}/{META_PAGE_ID}",
+            meta_api.meta_url(META_PAGE_ID, META_GRAPH_VERSION),
             params={"fields": "access_token", "access_token": META_TOKEN},
             timeout=15,
         ).json()
@@ -61,7 +70,7 @@ def obtener_page_access_token() -> tuple[str, str]:
         pass
     try:
         acc = cffi_requests.get(
-            f"https://graph.facebook.com/{META_GRAPH_VERSION}/me/accounts",
+            meta_api.meta_url("me/accounts", META_GRAPH_VERSION),
             params={"access_token": META_TOKEN},
             timeout=15,
         ).json()
@@ -84,7 +93,7 @@ def asegurar_pestana_comentarios():
         sheets_svc.spreadsheets().values().update(
             spreadsheetId=SHEET_ID,
             range="'Comentarios_Respondidos'!A1:F1",
-            valueInputOption="USER_ENTERED",
+            valueInputOption="RAW",
             body={"values": [["Comment_ID", "Post_ID", "Usuario", "Texto", "Tipo_Respuesta", "Fecha"]]},
         ).execute()
 
@@ -195,8 +204,8 @@ def buscar_url_archivo_post(post_id: str, caption: str, prog_rows: list, hem_row
 def enviar_dm_privado(comment_id: str, texto_dm: str, page_id: str, page_token: str) -> tuple[bool, str]:
     err = ""
     for endpoint, tok in (
-        (f"https://graph.facebook.com/{META_GRAPH_VERSION}/{page_id}/messages", page_token),
-        (f"https://graph.facebook.com/{META_GRAPH_VERSION}/{META_IG_ID}/messages", META_TOKEN),
+        (meta_api.meta_url(f"{page_id}/messages", META_GRAPH_VERSION), page_token),
+        (meta_api.meta_url(f"{META_IG_ID}/messages", META_GRAPH_VERSION), META_TOKEN),
     ):
         try:
             r = requests.post(
@@ -215,7 +224,7 @@ def enviar_dm_privado(comment_id: str, texto_dm: str, page_id: str, page_token: 
 
 def responder_comentario_publico(comment_id: str, texto: str) -> tuple[bool, str]:
     r = requests.post(
-        f"https://graph.facebook.com/{META_GRAPH_VERSION}/{comment_id}/replies",
+        meta_api.meta_url(f"{comment_id}/replies", META_GRAPH_VERSION),
         data={"message": texto, "access_token": META_TOKEN},
         timeout=15,
     )
@@ -225,10 +234,12 @@ def responder_comentario_publico(comment_id: str, texto: str) -> tuple[bool, str
 
 
 def main():
+    global META_GRAPH_VERSION
     print("==================================================")
     print("  BOT DE COMENTARIOS Y ENVÍO DE ARCHIVOS POR DM")
     print("==================================================")
     asegurar_pestana_comentarios()
+    META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID)
     page_id, page_token = obtener_page_access_token()
 
     ya_rows = leer_hoja("Comentarios_Respondidos")
@@ -238,10 +249,17 @@ def main():
     hem_rows = leer_hoja("Hemeroteca")
 
     media_resp = cffi_requests.get(
-        f"https://graph.facebook.com/{META_GRAPH_VERSION}/{META_IG_ID}/media",
+        meta_api.meta_url(f"{META_IG_ID}/media", META_GRAPH_VERSION),
         params={"fields": "id,caption,comments_count,permalink", "limit": 20, "access_token": META_TOKEN},
         timeout=15,
     ).json()
+    if meta_api.es_error_version_obsoleta(media_resp):
+        META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID, forzar_probe=True)
+        media_resp = cffi_requests.get(
+            meta_api.meta_url(f"{META_IG_ID}/media", META_GRAPH_VERSION),
+            params={"fields": "id,caption,comments_count,permalink", "limit": 20, "access_token": META_TOKEN},
+            timeout=15,
+        ).json()
     if "error" in media_resp:
         raise RuntimeError(f"Error leyendo posts: {media_resp['error']}")
 
@@ -256,7 +274,7 @@ def main():
             continue
 
         c_resp = cffi_requests.get(
-            f"https://graph.facebook.com/{META_GRAPH_VERSION}/{post_id}/comments",
+            meta_api.meta_url(f"{post_id}/comments", META_GRAPH_VERSION),
             params={"fields": "id,text,username,from{id,username},timestamp,replies{username}", "limit": 25, "access_token": META_TOKEN},
             timeout=15,
         ).json()
@@ -313,15 +331,15 @@ def main():
                 sheets_svc.spreadsheets().values().append(
                     spreadsheetId=SHEET_ID,
                     range="'Comentarios_Respondidos'!A:F",
-                    valueInputOption="USER_ENTERED",
-                    body={"values": [[cid, post_id, user, txt[:150], tipo, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
+                    valueInputOption="RAW",
+                    body={"values": [[cid, post_id, _sanear_celda_sheet(user), _sanear_celda_sheet(txt[:150]), tipo, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
                 ).execute()
                 if tipo in ("DM+PUBLICO_OK", "PUBLICO_CON_ENLACE"):
                     sheets_svc.spreadsheets().values().append(
                         spreadsheetId=SHEET_ID,
                         range="'Historial_DM_Archivo'!A:F",
-                        valueInputOption="USER_ENTERED",
-                        body={"values": [[cid, post_id, user, datetime.now().strftime("%d/%m/%Y %H:%M:%S"), url_drive or "", "BOT_30M_" + tipo]]},
+                        valueInputOption="RAW",
+                        body={"values": [[cid, post_id, _sanear_celda_sheet(user), datetime.now().strftime("%d/%m/%Y %H:%M:%S"), url_drive or "", "BOT_30M_" + tipo]]},
                     ).execute()
                 time.sleep(1.5)
             if atendidos >= 8:
