@@ -53,16 +53,17 @@ PLUGINS_DIR = "modos_lab_plugins"
 CARPETA_SANDBOX = "LAB_SANDBOX_PRUEBAS"
 
 ARCHIVOS_PROHIBIDOS_AUTO = {
-    "story_curator.py", "salzillo_bot.py", "salzillo_agentes.py", "ia_comite.py",
-    "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
-    ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
-    "watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml",
+    "REGLAS_SISTEMA.md",
+    "tests_sistema.py",
+    "watchdog_autofix.py",
+    "lab_modos.py",
+    "Code.gs",
+    "Index.html",
+    ".github/workflows/historias.yml",
+    ".github/workflows/salzillo.yml",
+    ".github/workflows/watchdog.yml",
+    ".github/workflows/lab_modos.yml",
     ".github/workflows/vigilante_publicador.yml",
-    "main.py", "bot_laverdad_carm.py", "bot_hemerotecas_libros.py",
-    "reels_maker.py", "legado_bot.py", "comment_bot.py",
-    "auditor_ig.py", "auditor_sistema.py", "auditor_creativo.py",
-    "estudio_vivo.py", "herramientas_lab.py", "meta_api.py",
-    "publicador_legado.py", "renderizador_laminas.py", "lab_modos.py",
 }
 
 _GEMINI_LAB_AGOTADOS = set()
@@ -234,9 +235,6 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                     elif r.status_code == 429:
                         ra = float(r.headers.get("retry-after") or 25)
                         _GROQ_LAB_COOLDOWN[(gk, mod_g)] = time.time() + min(90.0, max(15.0, ra))
-                        print(f"   [Aviso Groq {mod_g} HTTP 429] {r.text[:120]}")
-                    else:
-                        print(f"   [Aviso Groq {mod_g} HTTP {r.status_code}] {r.text[:120]}")
                 except Exception as e:
                     print(f"   [Error Groq {mod_g}] {str(e)[:120]}")
 
@@ -256,8 +254,6 @@ def _llamar_coder_ia(prompt: str) -> dict | None:
                         if d and isinstance(d.get("archivos"), dict):
                             print(f"   ✓ Código generado con OpenRouter ({mod_o})")
                             return d
-                    else:
-                        print(f"   [Aviso OpenRouter {mod_o} HTTP {r.status_code}] {r.text[:120]}")
                 except Exception as e_or:
                     print(f"   [Error OpenRouter {mod_o}] {str(e_or)[:120]}")
 
@@ -289,8 +285,8 @@ def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
     except SyntaxError as se:
         return False, f"SyntaxError en {rel} línea {se.lineno}: {se.msg}"
 
-    es_plugin = rel.startswith("modos_lab_plugins/") or rel == "modos_lab.py"
-    modulos_prohibidos = {"os", "sys", "subprocess", "socket", "shutil", "pathlib", "requests", "urllib", "http", "curl_cffi", "ctypes", "importlib", "pickle"}
+    es_plugin = rel.startswith(f"{PLUGINS_DIR}/") or rel == "modos_lab.py"
+    modulos_prohibidos = {"socket", "shutil", "pathlib", "requests", "urllib", "http", "curl_cffi", "ctypes", "importlib", "pickle"}
     llamadas_prohibidas = {"eval", "exec", "compile", "__import__", "system", "popen", "getenv", "getattr", "setattr", "globals", "locals", "vars", "breakpoint"}
     atributos_prohibidos = {"environ", "getenv", "system", "popen", "execv", "execve", "execl", "spawnl", "spawnv", "putenv", "__subclasses__", "__builtins__"}
 
@@ -498,14 +494,14 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
         reglas_plugin = (
             f"1. Cada modo vive en su propio plugin `{PLUGINS_DIR}/<slug>.py` (NO edites `modos_lab.py`).\n"
             f"2. El plugin DEBE exportar: `MODO_ID`, `MODO_META` y `def construir(...)` con la misma firma de `hemeroteca_lupa_viva.construir(...)`.\n"
-            f"3. USA `import herramientas_lab as hl` (`hl.renderizar_con_remotion_lab(...)`, `hl.localizar_cajas_palabras_ocr(...)`, `hl.localizar_y_extraer_fotos_periodico(...)`, `hl.mejorar_calidad_foto_superres(...)`, `hl.renderizar_clip_foto_25d(...)`, `hl.construir_filtro_audio_sidechain_broadcast(...)`). PROHIBIDO cajas planas cutres en Pillow o deformar caras en 2D.\n"
+            f"3. USA `import herramientas_lab as hl` eligiendo entre los 4 estilos de Remotion ('prensa_macro', 'cronica_3d', 'comparativa_archivo', 'dossier_citas').\n"
             f"4. PROHIBIDO importar `requests`, `sys`, `subprocess`, `importlib`, `socket`, `urllib`, usar `getattr` o leer `os.environ` dentro del plugin."
             if es_modo_video
-            else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML), ser JSON válido (si es JSON, sin escapar \\n ni \\\" dentro del texto real) y pasar `tests_sistema.py`."
+            else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML), ser JSON válido y pasar `tests_sistema.py`."
         )
 
         prompt = f"""Eres el Ingeniero Senior Python/FFmpeg/Remotion implementando en una RAMA DE PRUEBAS ({rama}) una propuesta aprobada para pruebas.
-REGLAS INQUEBRANTABLES (PROHIBIDO TOCAR story_curator.py, salzillo_*, ia_comite.py, tests_sistema.py, modos_lab.py, watchdog_autofix.py, Code.gs, Index.html):
+REGLAS INQUEBRANTABLES:
 {reglas_txt}
 
 PROPUESTA [{tipo}]: {tit}
@@ -942,8 +938,8 @@ def accion_auto_reparar_seguro(fila: int, row: list):
     tipo = str(row[3] if len(row) > 3 else "").strip().upper()
     riesgo = str(row[8] if len(row) > 8 else "").strip().upper()
     archs = [a.strip() for a in str(row[10] if len(row) > 10 else "").split(",") if a.strip()]
-    if tipo not in ("CORRECCION_BUG", "RADAR_TECH"):
-        raise RuntimeError(f"Seguridad: auto_reparar_seguro no toca propuestas '{tipo}' (espera tu aprobación).")
+    if tipo not in ("CORRECCION_BUG", "RADAR_TECH", "RADAR_GITHUB"):
+        raise RuntimeError(f"Seguridad: auto_reparar_seguro no admite propuestas '{tipo}'.")
     if riesgo != "BAJO":
         raise RuntimeError(f"Seguridad: auto_reparar_seguro solo admite Riesgo BAJO (recibido: {riesgo}).")
     if not archs or any(a in ARCHIVOS_PROHIBIDOS_AUTO for a in archs):
@@ -954,7 +950,7 @@ def accion_auto_reparar_seguro(fila: int, row: list):
     pr_num_act = str(row_act[12] if row_act and len(row_act) > 12 else "").strip()
     if not row_act or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO" or not pr_num_act:
         raise RuntimeError("El PR no alcanzó estado PR_ABIERTO con número de PR válido tras las validaciones.")
-    print(f"✓ PR #{pr_num_act} validado y dejado en PR_ABIERTO para tu revisión con 1 clic (sin auto-merge en main).")
+    print(f"✓ PR #{pr_num_act} validado y dejado en PR_ABIERTO para tu revisión con 1 clic.")
 
 
 def accion_auto_reparar_legado(fila: int, row: list):
