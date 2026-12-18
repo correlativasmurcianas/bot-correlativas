@@ -11,6 +11,8 @@ from googleapiclient.discovery import build
 from google import genai
 from google.genai import types
 
+import meta_api
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -88,14 +90,28 @@ sheets_svc = build("sheets", "v4", credentials=creds)
 
 
 def meta_get(endpoint: str, params: dict = None):
-    url = f"https://graph.facebook.com/{META_GRAPH_VERSION}/{endpoint.lstrip('/')}"
-    q = dict(params or {})
-    q["access_token"] = META_TOKEN
-    r = cffi_requests.get(url, params=q, timeout=15)
-    try:
-        return r.json()
-    except Exception:
-        return {"error": {"message": f"HTTP {r.status_code}: {r.text[:180]}"}}
+    global META_GRAPH_VERSION
+    for intento in range(2):
+        url = meta_api.meta_url(endpoint, META_GRAPH_VERSION)
+        q = dict(params or {})
+        q["access_token"] = META_TOKEN
+        try:
+            r = cffi_requests.get(url, params=q, timeout=15)
+            data = r.json()
+        except Exception as e:
+            if intento == 0:
+                time.sleep(2)
+                continue
+            return {"error": {"message": f"Error Meta API: {str(e)[:180]}"}}
+
+        if isinstance(data, dict) and meta_api.es_error_version_obsoleta(data) and intento == 0:
+            META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID, forzar_probe=True)
+            continue
+        if isinstance(data, dict) and "error" in data and r.status_code in (429, 500, 502, 503) and intento == 0:
+            time.sleep(2.5)
+            continue
+        return data
+    return {"error": {"message": "Fallo tras reintento Meta API"}}
 
 
 def asegurar_pestana(nombre: str):
@@ -603,17 +619,25 @@ def _sanear_hora_es_razonable(hora_raw: str, mejores_horas_seg: list, ranking_ho
     return "20:30"
 
 
+def _unir_lista_segura(val, sep: str = ", ") -> str:
+    if isinstance(val, (list, tuple, set)):
+        return sep.join(str(x).strip() for x in val if x is not None and str(x).strip())
+    return str(val or "").strip()
+
+
 def main():
+    global META_GRAPH_VERSION
     print("==================================================")
     print("  AUDITORÍA PROFUNDA IG (4 AGENTES + AUTO-MODELOS)")
     print("==================================================")
 
+    META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID)
     perfil = meta_get(META_IG_ID, {"fields": "id,username,name,biography,followers_count,follows_count,media_count"})
     if "error" in perfil:
         raise RuntimeError(f"Error conectando con Meta: {perfil['error']}")
 
     username, seguidores, bio = perfil.get("username", ""), perfil.get("followers_count", 0), perfil.get("biography", "")
-    print(f"-> Cuenta: @{username} | Seguidores: {seguidores}")
+    print(f"-> Cuenta: @{username} | Seguidores: {seguidores} | Meta API: {META_GRAPH_VERSION}")
 
     cuenta_28d = extraer_metricas_cuenta_28d()
     stories_vivas = extraer_y_guardar_stories_vivas()
@@ -790,7 +814,7 @@ Decide Story HOY ({agenda_ctx['hoy_es']}) y qué mejoras quedan auto-implantadas
 {json.dumps({"algoritmo": inf_algoritmo, "copy": inf_copy, "stories_vivas": stories_vivas, "agenda": agenda_ctx, "trial_lab": trial_lab}, ensure_ascii=False)}
 SOLO JSON: {{"resumen_ejecutivo":"...","que_potenciar":["..."],"que_corregir":["..."],"plan_semanal":"...","publicar_story_hoy":true,"motivo_story_hoy":"...","frecuencia_stories_recomendada":"...","aprendizajes_trial_reels":"...","mejoras_auto_implantadas":"...","cambios_sugeridos_editor":"..."}}""",
         esperar_json=True, etiqueta_agente="Agente 3",
-    ) or {"resumen_ejecutivo": f"Priorizar {subformato_lider} en {', '.join(dias_finales[:3])} a las {hora_final_es}.", "que_potenciar": ["Colaboraciones con cofradías", "Ganchos <100 car."], "que_corregir": ["Reducir textos largos en L1"], "plan_semanal": f"Alternar {subformato_lider} y MIXTO.", "publicar_story_hoy": (not hubo_story_ayer), "motivo_story_hoy": "No hubo Story ayer." if not hubo_story_ayer else "Descanso tras Story de ayer.", "frecuencia_stories_recomendada": "3-4 Stories/semana", "aprendizajes_trial_reels": "Pendiente de Trial Lab.", "mejoras_auto_implantadas": f"Horario {hora_final_es} y días {', '.join(dias_finales[:3])}.", "cambios_sugeridos_editor": "Seguir usando portadas de Reel."}
+    ) or {"resumen_ejecutivo": f"Priorizar {subformato_lider} en {_unir_lista_segura(dias_finales[:3] if isinstance(dias_finales, list) else dias_finales)} a las {hora_final_es}.", "que_potenciar": ["Colaboraciones con cofradías", "Ganchos <100 car."], "que_corregir": ["Reducir textos largos en L1"], "plan_semanal": f"Alternar {subformato_lider} y MIXTO.", "publicar_story_hoy": (not hubo_story_ayer), "motivo_story_hoy": "No hubo Story ayer." if not hubo_story_ayer else "Descanso tras Story de ayer.", "frecuencia_stories_recomendada": "3-4 Stories/semana", "aprendizajes_trial_reels": "Pendiente de Trial Lab.", "mejoras_auto_implantadas": f"Horario {hora_final_es} y días {_unir_lista_segura(dias_finales[:3] if isinstance(dias_finales, list) else dias_finales)}.", "cambios_sugeridos_editor": "Seguir usando portadas de Reel."}
 
     print("-> Consultando Agente 4 (Comisario de Conversión, Bio y Colaboraciones)...")
     inf_conversion = llamar_ia_texto(
@@ -803,7 +827,7 @@ SOLO JSON: {{"diagnostico_conversion":"...","mejora_bio_sugerida":"..."}}""",
 
     ahora_es = ahora_es_dt.strftime("%d/%m/%Y %H:%M")
     pub_story_hoy = "SI" if inf_estratega.get("publicar_story_hoy") else "NO"
-    kw_seo = ", ".join(inf_copy.get("palabras_clave_seo", [])) or "Semana Santa de Murcia, hemeroteca histórica Murcia, Salzillo Murcia"
+    kw_seo = _unir_lista_segura(inf_copy.get("palabras_clave_seo", []), ", ") or "Semana Santa de Murcia, hemeroteca histórica Murcia, Salzillo Murcia"
     no_seg_str = f"{cuenta_28d['no_seguidores_pct']}% views ({cuenta_28d['views_no_seguidores']})" if (cuenta_28d["views_no_seguidores"] or cuenta_28d["views_seguidores"]) else "-"
     reach_no_seg_str = f"{cuenta_28d['reach_no_seg_pct']}% cuentas ({cuenta_28d['reach_no_seguidores']})" if (cuenta_28d["reach_no_seg_pct"] or cuenta_28d["reach_seguidores"]) else "-"
     fu_str = f"Altas: +{cuenta_28d['altas_seguidores_28d']} | Bajas: -{cuenta_28d['bajas_seguidores_28d']} (Neto: {cuenta_28d['neto_seguidores_28d']:+d})"
@@ -829,7 +853,7 @@ SOLO JSON: {{"diagnostico_conversion":"...","mejora_bio_sugerida":"..."}}""",
         ["", "", "", ""],
         ["AGENTE 1: ALGORITMO, SUBFORMATOS Y HORARIOS", "", "", ""],
         ["Cuello de botella actual", inf_algoritmo.get("cuello_botella", ""), "", ""],
-        ["Mejores días reales (ES)", ", ".join(dias_finales), "Mejor hora real (ES)", hora_final_es],
+        ["Mejores días reales (ES)", _unir_lista_segura(dias_finales, ", "), "Mejor hora real (ES)", hora_final_es],
         ["Análisis de formatos", inf_algoritmo.get("analisis_formatos", ""), "", ""],
         ["Lectura Guardados y Viralidad", inf_algoritmo.get("metricas_clave", ""), "", ""],
         ["", "", "", ""],
@@ -837,12 +861,12 @@ SOLO JSON: {{"diagnostico_conversion":"...","mejora_bio_sugerida":"..."}}""",
         ["Palabras clave SEO recomendadas", kw_seo, "", ""],
         ["Qué funciona en tus Top 5", inf_copy.get("por_que_funcionan_los_top", ""), "", ""],
         ["Qué falla en los peores", inf_copy.get("por_que_fallan_los_peores", ""), "", ""],
-        ["5 Ganchos listos para usar", "\n".join(inf_copy.get("5_ganchos_recomendados", [])), "", ""],
+        ["5 Ganchos listos para usar", _unir_lista_segura(inf_copy.get("5_ganchos_recomendados", []), "\n"), "", ""],
         ["", "", "", ""],
         ["AGENTE 3: ESTRATEGA Y LABORATORIO TRIAL REELS", "", "", ""],
         ["Resumen ejecutivo", inf_estratega.get("resumen_ejecutivo", ""), "", ""],
-        ["Qué potenciar ya", " | ".join(inf_estratega.get("que_potenciar", [])), "", ""],
-        ["Qué corregir ya", " | ".join(inf_estratega.get("que_corregir", [])), "", ""],
+        ["Qué potenciar ya", _unir_lista_segura(inf_estratega.get("que_potenciar", []), " | "), "", ""],
+        ["Qué corregir ya", _unir_lista_segura(inf_estratega.get("que_corregir", []), " | "), "", ""],
         ["Parrilla semanal óptima", inf_estratega.get("plan_semanal", ""), "", ""],
         ["Aprendizajes Trial Reels", inf_estratega.get("aprendizajes_trial_reels", "Sin pruebas aún"), "", ""],
         ["Mejoras Auto-Implantadas", inf_estratega.get("mejoras_auto_implantadas", ""), "", ""],
