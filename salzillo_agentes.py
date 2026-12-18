@@ -47,17 +47,22 @@ def normalizar_toponimo_xviii(txt: str) -> str:
     t = re.sub(r"\[?\bilegible\b\]?", " ", t)
     reemplazos = (
         (r"\balboleja\b|\balvoleja\b|\bharboleja\b", "arboleja"),
-        (r"\bvadienca\b|\burdienca\b|\burdiença\b|\balturdianca\b|\bhurrenca\b|\bvidienca\b|\bouxenca\b|\bhuendierca\b|\bvdienda\b", "urdienca"),
-        (r"\bcathalica\b|\bcathalina\b|\bcachalina\b|\bsanta catharina\b", "santa catalina"),
-        (r"\bsanta\s+santa\b", "santa"),
-        (r"\bsan(?:ta)?\s+olall?a\b|\bsan(?:ta)?\s+eularea\b", "santa eulalia"),
+        (r"\bvadienca\b|\burdienca\b|\burdrenca\b|\burdiença\b|\balturdianca\b|\bhurrenca\b|\bburdignia\b|\balurdinca\b|\bardienca\b|\bvrouenca\b|\bvidienca\b|\bouxenca\b|\bhuendierca\b|\bvdienda\b", "urdienca"),
+        (r"\bcovatillas\b|\bcorarillas\b|\bcoratillas\b|\bportillas\b", "cobatillas"),
+        (r"\bzarayche\b|\bzarauche\b|\blarahiche\b", "zaraiche"),
+        (r"\btinader\b|\bbinaza\b", "vinader"),
+        (r"\balquazar\b|\balguaras\b", "alguazas"),
+        (r"\bcathalica\b|\bcathalina\b|\bchatalina\b|\bcachalina\b|\bsanta catharina\b", "santa catalina"),
+        (r"\bsan(?:ta)?\s+olall?a\b|\bsan(?:ta)?\s+olaya\b|\bsan(?:ta)?\s+eularea\b", "santa eulalia"),
         (r"\bs\.?\s*miguel\b|\bsn\.?\s*miguel\b", "san miguel"),
         (r"\bs\.?\s*bartolome\b|\bsn\.?\s*bartolome\b|\bbartholome\b", "san bartolome"),
         (r"\bs\.?\s*anton\b|\bsn\.?\s*antonio\b", "san anton"),
         (r"\bs\.?\s*pedro\b|\bsn\.?\s*pedro\b", "san pedro"),
         (r"\bs\.?\s*nicolas\b|\bsn\.?\s*nicolas\b", "san nicolas"),
-        (r"\bs\.?\s*antolin\b|\bsn\.?\s*antolin\b", "san antolin"),
-        (r"\bs\.?\s*lorenzo\b|\bsn\.?\s*lorenzo\b|\bllorente\b", "san lorenzo"),
+        (r"\bsantulin\b|\bs\.?\s*antolin\b|\bsn\.?\s*antolin\b", "san antolin"),
+        (r"\blaurencio\b|\bs\.?\s*lorenzo\b|\bsn\.?\s*lorenzo\b|\bllorente\b", "san lorenzo"),
+        (r"\bsanto\s+san\b|\bsan\s+san\b", "san"),
+        (r"\bsanta\s+santa\b", "santa"),
     )
     for pat, rep in reemplazos:
         t = re.sub(pat, rep, t)
@@ -568,10 +573,27 @@ SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQU
 # ==============================================================================
 # 4. GENERADOR DE VISOR INTERACTIVO DEL CALLEJERO HISTÓRICO DE MURCIA (S. XVIII)
 # ==============================================================================
+CIUDADES_EXTERIORES_OBRAS = {
+    "almeria": (36.8381, -2.4597),
+    "orihuela": (38.0848, -0.9440),
+    "librilla": (37.8878, -1.3497),
+    "alcantarilla": (37.9722, -1.2134),
+    "lorca": (37.6750, -1.7017),
+    "cartagena": (37.6057, -1.0014),
+    "mula": (38.0419, -1.4908),
+    "caravaca": (38.1072, -1.8602),
+    "cieza": (38.2392, -1.4234),
+    "yecla": (38.6137, -1.1147),
+    "jumilla": (38.4792, -1.3248),
+    "molina": (38.0545, -1.2127),
+    "totana": (37.7684, -1.4998),
+    "santomera": (38.0616, -1.0493),
+}
 def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: list[dict], acequias: list[dict], output_path: str) -> bytes:
     """Genera el mapa HTML interactivo con el callejero histórico del s. XVIII, acequias, propiedades y obras."""
     puntos_props = []
     vistas_props = {}
+    dedup_props = {}
     for r in props_rows or []:
         if len(r) < 6:
             continue
@@ -615,14 +637,14 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         if lat_f is None or lon_f is None:
             continue
 
-        key_c = (round(lat_f, 4), round(lon_f, 4))
-        idx_rep = vistas_props.get(key_c, 0)
-        vistas_props[key_c] = idx_rep + 1
-        if idx_rep > 0:
-            ang = idx_rep * 2.39996
-            rad = 0.00022 * math.sqrt(idx_rep)
-            lat_f += rad * math.sin(ang)
-            lon_f += rad * math.cos(ang) * 1.25
+        sig_base_p = re.sub(r"[^a-z0-9]", "", _limpiar(str(r[2]).rstrip("_")))[:20]
+        k_dup_p = (sig_base_p, str(r[0]).strip(), _limpiar(ub)[:24], _limpiar(r[11] if len(r) > 11 else "")[:16])
+        if k_dup_p in dedup_props:
+            prev_p = dedup_props[k_dup_p]
+            if (not prev_p.get("drive") and r[14]) or (len(obs) > len(prev_p.get("obs", ""))):
+                pass
+            else:
+                continue
 
         geo_extra = {}
         if len(r) > 16 and str(r[16]).strip().startswith("{"):
@@ -631,51 +653,85 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
             except Exception:
                 geo_extra = {}
 
-        puntos_props.append({
-            "anio": str(r[0]),
-            "fecha": str(r[1]),
-            "sig": str(r[2]),
-            "partes": str(r[3]),
-            "tipo": str(r[4] or "BIEN"),
-            "ubicacion": ub,
-            "parroquia": par,
-            "match": match_txt,
-            "lat": round(lat_f, 6),
-            "lon": round(lon_f, 6),
-            "ext": str(r[10] if len(r) > 10 else "-"),
-            "importe": str(r[11] if len(r) > 11 else ""),
-            "obs": obs,
-            "drive": str(r[14] if len(r) > 14 else ""),
-            "prec": prec,
-            "geo": geo_extra,
-        })
+        dedup_props[k_dup_p] = {
+            "anio": str(r[0]), "fecha": str(r[1]), "sig": str(r[2]), "partes": str(r[3]),
+            "tipo": str(r[4] or "BIEN"), "ubicacion": ub, "parroquia": par, "match": match_txt,
+            "lat": lat_f, "lon": lon_f, "ext": str(r[10] if len(r) > 10 else "-"),
+            "importe": str(r[11] if len(r) > 11 else ""), "obs": obs,
+            "drive": str(r[14] if len(r) > 14 else ""), "prec": prec, "geo": geo_extra,
+        }
 
-    puntos_obras = []
-    vistas_obras = {}
+    for item_p in dedup_props.values():
+        lat_f, lon_f = item_p["lat"], item_p["lon"]
+        key_c = (round(lat_f, 4), round(lon_f, 4))
+        idx_rep = vistas_props.get(key_c, 0)
+        vistas_props[key_c] = idx_rep + 1
+        if idx_rep > 0:
+            ang = idx_rep * 2.39996
+            rad = 0.00022 * math.sqrt(idx_rep)
+            lat_f += rad * math.sin(ang)
+            lon_f += rad * math.cos(ang) * 1.25
+        item_p["lat"] = round(lat_f, 6)
+        item_p["lon"] = round(lon_f, 6)
+        puntos_props.append(item_p)
+
+    grupos_obras = {}
     for r in obras_rows or []:
         if len(r) < 7:
             continue
+        anio_o = str(r[0]).strip()
+        sig_o = str(r[2]).strip()
         obra_nom = str(r[4] or "").strip()
         comitente = str(r[5] or "").strip()
         lugar = str(r[6] or "Murcia").strip()
 
-        m_ob, _ = emparejar_texto_offline(f"{comitente} {lugar}", callejero)
-        if not m_ob:
-            m_templo = re.search(
-                r"\b((?:iglesia|parroquia|convento|ermita|capilla|hospital|monasterio)\s+(?:parroquial\s+)?(?:de\s+(?:la|el|las|los)?\s*)?(?:san|santa|santo)?\s*[a-záéíóúñ]+(?:\s+[a-záéíóúñ]+)?)",
-                obra_nom,
-                re.I,
-            )
-            if m_templo:
-                m_ob, _ = emparejar_texto_offline(m_templo.group(1), callejero)
+        sig_base_o = re.sub(r",?\s*fol\.?.*$", "", sig_o, flags=re.I).strip().upper()
+        k_grp = (anio_o, sig_base_o, _limpiar(lugar)[:20])
+        if k_grp not in grupos_obras:
+            grupos_obras[k_grp] = {
+                "anio": anio_o, "fecha": str(r[1]), "sig": sig_base_o or sig_o,
+                "autor": str(r[3]), "comitente": comitente, "lugar": lugar,
+                "importe": str(r[7] if len(r) > 7 else ""), "drive": str(r[11] if len(r) > 11 else ""),
+                "piezas": {},
+            }
+        g = grupos_obras[k_grp]
+        if not g["drive"] and len(r) > 11 and r[11]:
+            g["drive"] = str(r[11])
+        if not g["comitente"] and comitente:
+            g["comitente"] = comitente
+        k_pz = _limpiar(obra_nom)[:28]
+        if k_pz and k_pz not in g["piezas"]:
+            g["piezas"][k_pz] = obra_nom
 
-        if m_ob:
-            lat_o = parse_coord(m_ob["lat"]) or 37.9848
-            lon_o = parse_coord(m_ob["lon"]) or -1.1305
-            sitio_match = m_ob["toponimo"]
+    puntos_obras = []
+    vistas_obras = {}
+    for g in grupos_obras.values():
+        ext_match = None
+        lug_com = _limpiar(f"{g['lugar']} {g['comitente']}")
+        for ciudad_k, coords_c in CIUDADES_EXTERIORES_OBRAS.items():
+            if re.search(rf"\b{re.escape(ciudad_k)}\b", lug_com):
+                ext_match = coords_c
+                break
+
+        sitio_match = g["lugar"] or "Murcia"
+        if ext_match:
+            lat_o, lon_o = ext_match
         else:
-            lat_o, lon_o = 37.9848, -1.1305
-            sitio_match = lugar or "Murcia"
+            m_ob, _ = emparejar_texto_offline(f"{g['comitente']} {g['lugar']}", callejero)
+            if not m_ob and g["piezas"]:
+                primera_pz = next(iter(g["piezas"].values()))
+                m_templo = re.search(
+                    r"\b((?:iglesia|parroquia|convento|ermita|capilla|hospital|monasterio)\s+(?:parroquial\s+)?(?:de\s+(?:la|el|las|los)?\s*)?(?:san|santa|santo)?\s*[a-záéíóúñ]+(?:\s+[a-záéíóúñ]+)?)",
+                    primera_pz, re.I,
+                )
+                if m_templo:
+                    m_ob, _ = emparejar_texto_offline(m_templo.group(1), callejero)
+            if m_ob:
+                lat_o = parse_coord(m_ob["lat"]) or 37.9848
+                lon_o = parse_coord(m_ob["lon"]) or -1.1305
+                sitio_match = m_ob["toponimo"]
+            else:
+                lat_o, lon_o = 37.9848, -1.1305
 
         key_o = (round(lat_o, 4), round(lon_o, 4))
         idx_o = vistas_obras.get(key_o, 0)
@@ -686,18 +742,20 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
             lat_o += rad * math.sin(ang)
             lon_o += rad * math.cos(ang) * 1.25
 
+        lista_pz = list(g["piezas"].values())
+        if len(lista_pz) > 1:
+            obra_txt = f"Conjunto ({len(lista_pz)} piezas): " + "; ".join(lista_pz[:8]) + ("..." if len(lista_pz) > 8 else "")
+            importe_txt = f"Ver expediente ({len(lista_pz)} partidas)"
+        else:
+            obra_txt = lista_pz[0] if lista_pz else "[ilegible]"
+            importe_txt = g["importe"]
+
         puntos_obras.append({
-            "anio": str(r[0]),
-            "fecha": str(r[1]),
-            "sig": str(r[2]),
-            "autor": str(r[3]),
-            "obra": obra_nom,
-            "comitente": comitente,
-            "lugar": f"{lugar} ({sitio_match})" if sitio_match.lower() not in lugar.lower() else lugar,
-            "importe": str(r[7] if len(r) > 7 else ""),
-            "drive": str(r[11] if len(r) > 11 else ""),
-            "lat": round(lat_o, 6),
-            "lon": round(lon_o, 6),
+            "anio": g["anio"], "fecha": g["fecha"], "sig": g["sig"],
+            "autor": g["autor"], "obra": obra_txt, "comitente": g["comitente"],
+            "lugar": f"{g['lugar']} ({sitio_match})" if sitio_match.lower() not in g["lugar"].lower() else g["lugar"],
+            "importe": importe_txt, "drive": g["drive"],
+            "lat": round(lat_o, 6), "lon": round(lon_o, 6),
         })
 
     hitos_xviii = []
