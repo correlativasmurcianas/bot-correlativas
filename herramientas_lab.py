@@ -92,6 +92,37 @@ def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict:
             ],
         }
 
+def _deskew_texto_ocr(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
+    """Endereza páginas escaneadas ligeramente torcidas (0.3°–8°) y devuelve la matriz inversa."""
+    try:
+        h, w = gray.shape[:2]
+        _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        # np.where devuelve (y, x) -> invertir a (x, y) para cv2.minAreaRect
+        coords = np.column_stack(np.where(bw > 0))[..., ::-1].astype(np.float32)
+        if len(coords) < 200:
+            return gray, None
+        angle = float(cv2.minAreaRect(coords)[-1])
+        if angle > 45.0:
+            angle -= 90.0
+        if abs(angle) < 0.3 or abs(angle) > 8.0:
+            return gray, None
+        M = cv2.getRotationMatrix2D((w * 0.5, h * 0.5), angle, 1.0)
+        rot = cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        return rot, cv2.invertAffineTransform(M)
+    except Exception:
+        return gray, None
+
+
+def _proyectar_caja_inversa(x: int, y: int, bw: int, bh: int, M_inv: np.ndarray | None, w: int, h: int) -> tuple[int, int, int, int]:
+    if M_inv is None:
+        return x, y, x + bw, y + bh
+    pts = np.array([[[x, y], [x + bw, y], [x + bw, y + bh], [x, y + bh]]], dtype=np.float32)
+    orig = cv2.transform(pts, M_inv)[0]
+    x1 = max(0, min(w, int(np.min(orig[:, 0]))))
+    y1 = max(0, min(h, int(np.min(orig[:, 1]))))
+    x2 = max(x1 + 1, min(w, int(np.max(orig[:, 0]))))
+    y2 = max(y1 + 1, min(h, int(np.max(orig[:, 1]))))
+    return x1, y1, x2, y2
 
 def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str] | None = None) -> list[dict]:
     """Localiza coordenadas exactas (0..1000) de palabras clave mediante Tesseract OCR o bloques OpenCV."""
@@ -111,7 +142,15 @@ def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str]
                     lang = "eng"
             except Exception:
                 lang = "eng"
-            data = pytesseract.image_to_data(gray, lang=lang, output_type=pytesseract.Output.DICT)
+            data = pytesseract.image_to_data(gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+            gray_ocr, M_inv = _deskew_texto_ocr(gray)
+            lang = "spa"
+            try:
+                if "spa" not in pytesseract.get_languages(config=""):
+                    lang = "eng"
+            except Exception:
+                lang = "eng"
+            data = pytesseract.image_to_data(gray_ocr, lang=lang, output_type=pytesseract.Output.DICT)
             lineas_hits = {}
             n_items = len(data.get("text") or [])
             for i in range(n_items):
@@ -127,11 +166,12 @@ def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str]
                     continue
                 key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
                 x, y, bw, bh = int(data["left"][i]), int(data["top"][i]), int(data["width"][i]), int(data["height"][i])
-                ent = lineas_hits.setdefault(key, {"xmin": x, "ymin": y, "xmax": x + bw, "ymax": y + bh, "palabras": [], "hits": 0})
-                ent["xmin"] = min(ent["xmin"], x)
-                ent["ymin"] = min(ent["ymin"], y)
-                ent["xmax"] = max(ent["xmax"], x + bw)
-                ent["ymax"] = max(ent["ymax"], y + bh)
+                x1, y1, x2, y2 = _proyectar_caja_inversa(x, y, bw, bh, M_inv, w, h)
+                ent = lineas_hits.setdefault(key, {"xmin": x1, "ymin": y1, "xmax": x2, "ymax": y2, "palabras": [], "hits": 0})
+                ent["xmin"] = min(ent["xmin"], x1)
+                ent["ymin"] = min(ent["ymin"], y1)
+                ent["xmax"] = max(ent["xmax"], x2)
+                ent["ymax"] = max(ent["ymax"], y2)
                 ent["palabras"].append(txt)
                 if es_hit:
                     ent["hits"] += 1
@@ -219,7 +259,7 @@ def localizar_y_extraer_fotos_periodico(orig_pil: Image.Image, cofradia: str = "
             "Si SÍ hay, devuelve coordenadas 0-1000 recortando limpio sin márgenes blancos ni pie de foto:\n"
             "{\"fotos\": [{\"caja\": [ymin, xmin, ymax, xmax]}]}"
         )
-        for mod in ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-hydrogen"):
+        for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)[:3]:
             exito_v = False
             for k in gem_keys[:2]:
                 try:
