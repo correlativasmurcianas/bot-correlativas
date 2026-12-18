@@ -63,38 +63,38 @@ export const RemotionRoot: React.FC = () => {
     <>
       <Composition
         id="DocumentalTV"
-        component={DocumentalTV as React.FC<any>}
+        component={DocumentalTV}
         durationInFrames={900}
         fps={30}
         width={1080}
         height={1920}
         defaultProps={defaultDocProps}
-        calculateMetadata={({ props }: { props: any }) => ({
-          durationInFrames: Math.max(150, Number(props?.durationInFrames) || 900),
+        calculateMetadata={({ props }) => ({
+          durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
         })}
       />
       <Composition
         id="CineHuerta"
-        component={CineHuerta as React.FC<any>}
+        component={CineHuerta}
         durationInFrames={900}
         fps={30}
         width={1080}
         height={1920}
         defaultProps={defaultCineProps}
-        calculateMetadata={({ props }: { props: any }) => ({
-          durationInFrames: Math.max(150, Number(props?.durationInFrames) || 900),
+        calculateMetadata={({ props }) => ({
+          durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
         })}
       />
       <Composition
         id="LabEditorial"
-        component={LabEditorial as React.FC<any>}
+        component={LabEditorial}
         durationInFrames={900}
         fps={30}
         width={1080}
         height={1920}
         defaultProps={defaultLabProps}
-        calculateMetadata={({ props }: { props: any }) => ({
-          durationInFrames: Math.max(150, Number(props?.durationInFrames) || 900),
+        calculateMetadata={({ props }) => ({
+          durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
         })}
       />
     </>
