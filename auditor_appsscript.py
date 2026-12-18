@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import List
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -278,6 +279,21 @@ def empaquetar_arquitectura_para_ai_studio(output_path: str = "contexto_arquitec
     kb = os.path.getsize(dest) // 1024
     print(f"✓ Empaquetados {total_archivos} archivos en '{output_path}' ({kb} KB). Listo para arrastrar a Google AI Studio.")
     return dest
+
+
+def auto_recuperar_fila(current_state: str, auditoria_log: List[str]) -> str:
+    """Valida el estado antes de forzar la escritura de PROPUESTA.
+
+    Si ``current_state`` no está en ['PROPUESTA'] se registra la acción en ``auditoria_log``
+    y no se modifica el estado. En caso contrario se simula la escritura y se registra
+    la recuperación.
+    """
+    if current_state not in ['PROPUESTA']:
+        auditoria_log.append(f"Intento de auto‑recuperar fila con estado '{current_state}' bloqueado.")
+        return current_state
+    # Simular escritura del estado PROPUESTA
+    auditoria_log.append("Auto‑recuperación ejecutada para estado PROPUESTA.")
+    return 'PROPUESTA'
 
 
 def main():
