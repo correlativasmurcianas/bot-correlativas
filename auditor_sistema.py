@@ -43,16 +43,17 @@ TAB_CONTROL_LEGADO = "Control_Legado"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 ARCHIVOS_PROHIBIDOS_LEGADO = {
-    "story_curator.py", "salzillo_bot.py", "salzillo_agentes.py", "ia_comite.py",
-    "tests_sistema.py", "REGLAS_SISTEMA.md", "Code.gs", "Index.html",
-    ".github/workflows/historias.yml", ".github/workflows/salzillo.yml",
-    "watchdog_autofix.py", ".github/workflows/watchdog.yml", ".github/workflows/lab_modos.yml",
+    "REGLAS_SISTEMA.md",
+    "tests_sistema.py",
+    "watchdog_autofix.py",
+    "lab_modos.py",
+    "Code.gs",
+    "Index.html",
+    ".github/workflows/historias.yml",
+    ".github/workflows/salzillo.yml",
+    ".github/workflows/watchdog.yml",
+    ".github/workflows/lab_modos.yml",
     ".github/workflows/vigilante_publicador.yml",
-    "main.py", "bot_laverdad_carm.py", "bot_hemerotecas_libros.py",
-    "reels_maker.py", "legado_bot.py", "comment_bot.py",
-    "auditor_ig.py", "auditor_sistema.py", "auditor_creativo.py",
-    "estudio_vivo.py", "herramientas_lab.py", "meta_api.py",
-    "publicador_legado.py", "renderizador_laminas.py", "lab_modos.py",
 }
 
 try:
@@ -202,7 +203,6 @@ def auditar_workflows_github(ahora_utc: datetime) -> dict:
 
 
 def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
-    """Devuelve a PENDIENTE/PROPUESTA filas atascadas >2h en PROCESANDO/PROBANDO (no toca Programadas_IG para evitar duplicados IG)."""
     recuperadas = []
     hace_2h = ahora_es - timedelta(hours=2)
 
@@ -352,7 +352,6 @@ def ejecutar_backup_sheet_7d() -> str:
 
 
 def exportar_backup_json_local(ahora_es: datetime) -> str:
-    """Genera snapshot comprimido local para Artifact de GitHub (30 días) como respaldo adicional."""
     tabs = [
         "Hemeroteca", "Salzillo_Indice", "Salzillo_Documentos",
         "Salzillo_Propiedades", "Salzillo_Obras_Contratos",
@@ -678,9 +677,9 @@ HALLAZGOS REALES DE HOY:
 - Salud motores IA: {salud_ias}
 
 REGLAS DE RIGOR ANTI-ALUCINACIÓN:
-1. En GitHub Actions, un workflow en estado 'cancelled' suele deberse a `concurrency: cancel-in-progress: true` (dos ejecuciones solapadas) o a alcanzar `timeout-minutes`. Revisa `yml_cabecera_real` antes de opinar.
-2. Si un workflow lleva un archivo que NO está fallando (ej. salzillo.yml o story_curator.py), NO inventes fallos en él.
-3. Si una alerta es de datos en Sheets (ej. fila EN_PROCESO en Programadas_IG), di claramente si se arregla revisando/desatascando la fila en Sheets y no inventando cambios de código innecesarios.
+1. En GitHub Actions, un workflow en estado 'cancelled' suele deberse a `concurrency: cancel-in-progress: true` o a alcanzar `timeout-minutes`. Revisa `yml_cabecera_real` antes de opinar.
+2. Si un workflow lleva un archivo que NO está fallando, NO inventes fallos en él.
+3. Si una alerta es de datos en Sheets, di claramente si se arregla en Sheets y no inventando cambios de código innecesarios.
 
 DEVUELVE SOLO JSON:
 {{
@@ -798,7 +797,7 @@ def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> s
         f_p = str(r[1] if len(r) > 1 else "").strip()
         es_auto_parche = (
             est_p == "APLICADO_AUTO_LEGADO"
-            or (est_p in ("APLICADO", "CREANDO_PR", "ERROR_PR") and tipo_p in ("CORRECCION_BUG", "RADAR_TECH") and origen_p in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO", "WATCHDOG_AUTO"))
+            or (est_p in ("APLICADO", "CREANDO_PR", "ERROR_PR") and tipo_p in ("CORRECCION_BUG", "RADAR_TECH", "RADAR_GITHUB") and origen_p in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO", "WATCHDOG_AUTO"))
         )
         if es_auto_parche and f_p:
             try:
@@ -814,7 +813,7 @@ def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> s
         riesgo = str(r[8] if len(r) > 8 else "").strip().upper()
         origen = str(r[2] if len(r) > 2 else "").strip().upper()
         archs = [a.strip() for a in str(r[10] if len(r) > 10 else "").split(",") if a.strip()]
-        if est != "PROPUESTA" or riesgo != "BAJO" or tipo not in ("CORRECCION_BUG", "RADAR_TECH"):
+        if est != "PROPUESTA" or riesgo != "BAJO" or tipo not in ("CORRECCION_BUG", "RADAR_TECH", "RADAR_GITHUB"):
             continue
         if origen not in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO", "WATCHDOG_AUTO"):
             continue
@@ -867,7 +866,7 @@ def main():
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.6 (RADAR GITHUB + SALUD)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v2.7 (AUTOCUIDADO ACTIVO)")
     print("==========================================================")
 
     asegurar_hojas_auditor()
@@ -918,4 +917,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
