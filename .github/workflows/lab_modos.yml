@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       accion:
-        description: "crear_pr_mejora | probar_video_lab | aprobar_merge | auto_reparar_seguro | auto_reparar_legado | revertir_commit | descartar_pr"
+        description: "crear_pr_mejora | probar_video_lab | reintentar_fallidas | aprobar_merge | auto_reparar_seguro | auto_reparar_legado | revertir_commit | descartar_pr"
         required: true
         default: "crear_pr_mejora"
       id_propuesta:
-        description: "ID_Propuesta en Propuestas_Mejora"
-        required: true
+        description: "ID_Propuesta en Propuestas_Mejora (puedes dejarlo vacío si accion=reintentar_fallidas)"
+        required: false
+        default: ""
       notas_editor:
         description: "Indicaciones del editor (opcional)"
         required: false
@@ -24,7 +25,7 @@ on:
         default: ""
 
 concurrency:
-  group: lab-modos-${{ github.event.inputs.id_propuesta }}
+  group: lab-modos-${{ github.event.inputs.id_propuesta || github.event.inputs.accion }}
   cancel-in-progress: false
 
 permissions:
