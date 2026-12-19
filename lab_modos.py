@@ -980,6 +980,12 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     tipo = str(row[3] if len(row) > 3 else "").upper()
     es_modo_video = tipo in ("NUEVO_MODO", "MEJORA_MODO")
 
+    notas_act = NOTAS_EDITOR
+    if not notas_act:
+        prev_p = str(row[15] if len(row) > 15 else "").strip()
+        if prev_p.startswith(("Error:", "Rechazado re-auditoría")):
+            notas_act = f"CORREGIR FALLO ANTERIOR: {prev_p}"
+
     _actualizar_propuesta(fila, "PROBANDO", video_url="")
 
     _run(["git", "config", "user.name", "Correlativas Lab Bot"])
@@ -987,13 +993,12 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     _run(["git", "fetch", "origin", "--prune"])
 
     rc_b, _ = _run(["git", "rev-parse", "--verify", f"origin/{rama}"], check=False)
-    notas_act = NOTAS_EDITOR
     modo_creado = ""
     resumen = "Re-render de prueba sobre rama existente."
     demo_url = ""
     audit_res = None
 
-    max_intentos_visuales = 1 if ((solo_demo and rc_b == 0 and not NOTAS_EDITOR) or not es_modo_video) else 2
+    max_intentos_visuales = 1 if ((solo_demo and rc_b == 0 and not notas_act) or not es_modo_video) else 2
     for intento in range(max_intentos_visuales):
         if (time.time() - t_inicio) > 840:
             raise RuntimeError("Tiempo límite de seguridad alcanzado antes de finalizar reintentos.")
@@ -1018,7 +1023,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
             if intento + 1 >= max_intentos_visuales:
                 _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Rechazado re-auditoría ({audit_res.get('nota_1_10', '-')}/10): {critica[:120]}")
                 raise RuntimeError(f"Demo no superó la re-auditoría automática: {critica}")
-            notas_act = (f"{NOTAS_EDITOR}\n" if NOTAS_EDITOR else "") + f"CORREGIR TRAS RE-AUDITORÍA DEL VÍDEO DEMO ({audit_res.get('nota_1_10', '-')}/10): {critica}"
+            notas_act = (f"{notas_act}\n" if notas_act else "") + f"CORREGIR TRAS RE-AUDITORÍA DEL VÍDEO DEMO ({audit_res.get('nota_1_10', '-')}/10): {critica}"
 
     _run(["git", "add", "-A"])
     _run(["git", "rm", "-rf", "--cached", "--ignore-unmatch", "remotion_tv/node_modules"], check=False)
@@ -1185,8 +1190,55 @@ def accion_descartar_pr(fila: int, row: list):
     print(f"✓ Propuesta {ID_PROPUESTA} descartada y demo eliminada de Drive.")
 
 
+def accion_reintentar_fallidas(max_por_run: int = 3):
+    global ID_PROPUESTA
+    rows = _sheets_exec_lab(
+        sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:P"
+        )
+    ).get("values", [])
+
+    fallidas = []
+    for idx, r in enumerate(rows, start=2):
+        if not r or not str(r[0]).strip():
+            continue
+        est = str(r[11] if len(r) > 11 else "").strip().upper()
+        if est == "ERROR_PR":
+            if ID_PROPUESTA and str(r[0]).strip() != ID_PROPUESTA:
+                continue
+            fallidas.append((idx, r))
+
+    if not fallidas:
+        print("✓ No hay propuestas en estado ERROR_PR para reintentar.")
+        return
+
+    print(f"-> Encontradas {len(fallidas)} propuesta(s) en ERROR_PR. Reintentando hasta {max_por_run}...")
+    ok_cnt, err_cnt = 0, 0
+    for fila_f, row_f in fallidas[:max_por_run]:
+        pid = str(row_f[0]).strip()
+        ID_PROPUESTA = pid
+        print(f"\n=== REINTENTO AUTOMÁTICO: {pid} ===")
+        try:
+            accion_crear_o_probar(fila_f, row_f, solo_demo=False)
+            ok_cnt += 1
+        except Exception as e_f:
+            err_cnt += 1
+            print(f"   ❌ Falló reintento de {pid}: {str(e_f)[:200]}")
+            _actualizar_propuesta(fila_f, "ERROR_PR", video_url=f"Error: {str(e_f)[:160]}")
+            _run(["git", "clean", "-fd", PLUGINS_DIR], check=False)
+
+    print(f"\n-> Resumen reintentos: {ok_cnt} OK | {err_cnt} con error.")
+    if ok_cnt == 0 and err_cnt > 0:
+        raise RuntimeError(f"Ninguna propuesta fallida pudo completarse ({err_cnt} error(es)).")
+
+
 def main():
-    print(f"=== LAB MODOS: {ACCION_LAB} | {ID_PROPUESTA} ===")
+    print(f"=== LAB MODOS: {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
+    if ACCION_LAB == "reintentar_fallidas":
+        accion_reintentar_fallidas()
+        return
+    if not ID_PROPUESTA:
+        raise RuntimeError("Falta id_propuesta para esta acción.")
     fila, row = _buscar_fila_propuesta(ID_PROPUESTA)
     if not fila:
         raise RuntimeError(f"No se encontró {ID_PROPUESTA} en '{TAB_PROPUESTAS}'.")
