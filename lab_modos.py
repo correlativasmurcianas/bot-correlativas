@@ -952,8 +952,19 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
                 import auditor_creativo as ac
                 tit = str(prop_row[4] if len(prop_row) > 4 else "")
                 que_hara = str(prop_row[7] if len(prop_row) > 7 else "")
-                audit_res = ac.reauditar_video_demo_lab(mp4_bytes, modo_run, muestra["cofradia"], tit, que_hara)
-                print(f"   [Re-auditoría Demo {modo_run}] aprobado={audit_res.get('aprobado')} | nota={audit_res.get('nota_1_10')}/10 | {audit_res.get('diagnostico_duro', '')[:140]}")
+                nota_ctx = (
+                    f"\n[CONTEXTO DEL SANDBOX REAL: La demo se renderiza SIEMPRE con la locución completa "
+                    f"del artículo elegido (~{dur:.1f}s) sobre la ficha '{muestra['cofradia']}' ({muestra['fecha_doc']}). "
+                    f"NO penalices la duración de {dur:.1f}s frente a duraciones teóricas cortas como '6s' ni "
+                    f"que el año/titular sea el de la ficha real en vez de un ejemplo de tendencia; "
+                    f"evalúa la calidad visual, ritmo, encuadre 9:16, audio y estética real del vídeo.]"
+                )
+                if NOTAS_EDITOR:
+                    nota_ctx += f"\n[NOTAS DEL EDITOR: {NOTAS_EDITOR}]"
+                cand_aud = ac.reauditar_video_demo_lab(mp4_bytes, modo_run, muestra["cofradia"], tit, que_hara + nota_ctx)
+                if isinstance(cand_aud, dict):
+                    audit_res = cand_aud
+                    print(f"   [Re-auditoría Demo {modo_run}] aprobado={audit_res.get('aprobado')} | nota={audit_res.get('nota_1_10')}/10 | {audit_res.get('diagnostico_duro', '')[:140]}")
             except Exception as e_aud:
                 print(f"   [Aviso re-auditoría demo] {e_aud}")
 
