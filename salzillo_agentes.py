@@ -230,7 +230,12 @@ Apoyo Kraken HTR:
 {bloques_htr}
 
 Transcribe fielmente cada imagen con cabecera === FOLIO X ===. Extrae otorgantes, escribano, fecha exacta, objeto/obra/bien, calles/pagos/parroquias, LOS 4 LINDEROS (Levante/Poniente/Mediodía/Norte), acequias e importes literales (reales, maravedíes, tahúllas). Escribe [ilegible] si algo no se distingue; PROHIBIDO inventar."""
-        lect_1 = ia_texto_fn(p_a1, [it["img_clahe"] for it in lote], json_mode=False, preferir_groq=(lote_idx % 2 == 1), turno_offset=lote_idx)
+        imgs_c = [it["img_clahe"] for it in lote]
+        pref_groq_1 = (lote_idx % 2 == 1)
+        lect_1 = ia_texto_fn(p_a1, imgs_c, json_mode=False, preferir_groq=pref_groq_1, turno_offset=lote_idx)
+        if not lect_1 or not str(lect_1).strip():
+            print(f"   ⚠️ [Failover IA] Proveedor primario falló en Folio {etqs}. Redirigiendo a respaldo Gemini/Groq...")
+            lect_1 = ia_texto_fn(p_a1, imgs_c, json_mode=False, preferir_groq=(not pref_groq_1), turno_offset=lote_idx + 1)
 
         lect_2 = ""
         if not doc_largo or lote_idx < 2:
@@ -241,7 +246,11 @@ Inspecciona estas imágenes ({etqs}) y extrae ÚNICAMENTE lo que consta literalm
 3. ACEQUIAS, brazales, azarbes o caminos reales.
 4. CIFRAS LITERALES: reales de vellón, maravedíes, ducados, tahúllas, ochavas, arrobas.
 Marca [ilegible] si es dudoso."""
-            lect_2 = ia_texto_fn(p_a2, [it["img_tinta"] for it in lote], json_mode=False, preferir_groq=(lote_idx % 2 == 0), turno_offset=lote_idx + 1)
+            imgs_t = [it["img_tinta"] for it in lote]
+            pref_groq_2 = (lote_idx % 2 == 0)
+            lect_2 = ia_texto_fn(p_a2, imgs_t, json_mode=False, preferir_groq=pref_groq_2, turno_offset=lote_idx + 1)
+            if not lect_2 or not str(lect_2).strip():
+                lect_2 = ia_texto_fn(p_a2, imgs_t, json_mode=False, preferir_groq=(not pref_groq_2), turno_offset=lote_idx + 2)
 
         if lect_1 and lect_2:
             texto_lote = (
@@ -527,6 +536,8 @@ REGLAS:
 2. Sin inventar direcciones falsas, dime el nombre ACTUAL más preciso en Murcia (calle, plaza, iglesia, convento, pedanía o acequia; nunca respondas solo 'Murcia').
 SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQUIA_PARTIDO|IMP_UBICAR", "explicacion": "..."}}"""
         d_c1 = ia_json_fn(p_cart1, [], preferir_groq=True)
+        if not d_c1 or not isinstance(d_c1, dict):
+            d_c1 = ia_json_fn(p_cart1, [], preferir_groq=False)
         if d_c1 and d_c1.get("consulta_mapa") and d_c1.get("nivel") != "IMP_UBICAR":
             q_m = str(d_c1["consulta_mapa"]).strip()
             if len(q_m) >= 5 and _limpiar(q_m) not in ("murcia", "huerta de murcia", "ciudad de murcia", "centro de murcia"):
