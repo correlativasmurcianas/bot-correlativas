@@ -135,6 +135,42 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
                 funcs = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
                 req_fn = "sondear_repos_github_y_evaluar" if fn == "radar_github_ia.py" else "main"
                 self.assertIn(req_fn, funcs, f"Falta {req_fn}() en {fn}")
+                if fn == "auditor_creativo.py":
+                    for req_ac in ("reauditar_video_demo_lab", "auditar_video_nativo_gemini"):
+                        self.assertIn(req_ac, funcs, f"Falta {req_ac}() en auditor_creativo.py")
+
+    def test_lab_modos_sin_lstrip_peligroso_ni_truncado_24000(self):
+        fp = os.path.join(ROOT, "lab_modos.py")
+        if not os.path.exists(fp):
+            self.skipTest("lab_modos.py no presente")
+        txt = _leer_txt(fp)
+        self.assertNotIn('.lstrip("./")', txt, "No usar .lstrip('./') en lab_modos.py: elimina el punto inicial de .github/")
+        self.assertNotIn(".lstrip('./')", txt, "No usar .lstrip('./') en lab_modos.py: elimina el punto inicial de .github/")
+        self.assertNotIn("fh.read()[:24000]", txt, "No truncar archivos objetivo a 24000 caracteres en lab_modos.py")
+
+    def test_audio_reels_sin_saturacion_ni_64k(self):
+        p_rm = os.path.join(ROOT, "reels_maker.py")
+        if os.path.exists(p_rm):
+            txt_rm = _leer_txt(p_rm)
+            self.assertNotIn('"-b:a", "64k"', txt_rm, "reels_maker.py no debe codificar audio a 64k")
+            self.assertNotIn("volume=2.0", txt_rm, "reels_maker.py no debe multiplicar la mezcla por volume=2.0")
+            self.assertIn("alimiter=limit=", txt_rm, "Falta alimiter en reels_maker.py")
+            self.assertIn("normalize=0", txt_rm, "Falta normalize=0 en amix de reels_maker.py")
+        p_ch = os.path.join(ROOT, "cine_huerta.py")
+        if os.path.exists(p_ch):
+            txt_ch = _leer_txt(p_ch)
+            self.assertNotIn('"-b:a", "64k"', txt_ch, "cine_huerta.py no debe codificar audio a 64k")
+
+    def test_code_gs_sin_registrar_fallo_mal_pegado(self):
+        p_gs = os.path.join(ROOT, "Code.gs")
+        if not os.path.isfile(p_gs):
+            self.skipTest("Code.gs no presente")
+        txt = _leer_txt(p_gs)
+        hits = re.findall(r"registrarFalloSaturacionGemini_\(\s*mod\s*,\s*res\.codigo\s*,\s*geminiKeys\.length\s*\)", txt)
+        self.assertLessEqual(
+            len(hits), 1,
+            f"Se detectaron {len(hits)} llamadas copiadas literalmente con (mod, res.codigo, geminiKeys.length) en Code.gs; solo sintetizarJsonConRespaldo_ usa esos nombres",
+        )
 
     def test_listas_archivos_prohibidos_sincronizadas(self):
         s_lab = _extraer_set_constante("lab_modos.py", "ARCHIVOS_PROHIBIDOS_AUTO")
@@ -196,6 +232,8 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         self.assertFalse(auditar("modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')")[0])
         self.assertFalse(auditar("modos_lab_plugins/test.py", "import subprocess\nsubprocess.run(['env'])")[0])
         self.assertFalse(auditar("modos_lab_plugins/test.py", "import os\nx = getattr(os, 'environ')")[0])
+        self.assertFalse(auditar("modos_lab_plugins/test.py", "import requests\nrequests.get('https://example.com')")[0])
+        self.assertFalse(auditar("modos_lab_plugins/test.py", "f = open('/etc/passwd')")[0])
         self.assertTrue(auditar("modos_lab_plugins/test.py", "import os\np = os.path.join('a', 'b')")[0])
 
     def test_llamadas_index_html_existen_en_code_gs(self):
@@ -207,7 +245,11 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         gs_txt = _leer_txt(p_gs)
         llamadas = set(re.findall(r"llamarServidor\s*\(\s*['\"]([a-zA-Z0-9_]+)['\"]", html_txt))
         for fn in llamadas:
-            self.assertIn(f"function {fn}", gs_txt, f"La función '{fn}' llamada desde Index.html mediante llamarServidor no está definida en Code.gs")
+            self.assertRegex(
+                gs_txt,
+                rf"\bfunction\s+{re.escape(fn)}\s*\(",
+                f"La función '{fn}' llamada desde Index.html mediante llamarServidor no está definida en Code.gs",
+            )
 
 
 class TestReglasStoryCurator(unittest.TestCase):
