@@ -590,7 +590,7 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
     tit = str(prop_row[4] if len(prop_row) > 4 else "")
     que_falla = str(prop_row[5] if len(prop_row) > 5 else "")
     que_hara = str(prop_row[7] if len(prop_row) > 7 else "")
-    archivos_raw = [x.strip().replace("\\", "/").lstrip("./") for x in str(prop_row[10] if len(prop_row) > 10 else "modos_lab.py").split(",") if x.strip()]
+    archivos_raw = [re.sub(r"^(?:\./)+", "", x.strip().replace("\\", "/")) for x in str(prop_row[10] if len(prop_row) > 10 else "modos_lab.py").split(",") if x.strip()]
 
     archivos_obj, plugin_slug_obj = _resolver_objetivos_edicion(tipo, tit, archivos_raw)
     if not archivos_obj:
@@ -675,7 +675,7 @@ DEVUELVE SOLO JSON:
                 backup_ml = fml.read()
 
         for rel, cont in res["archivos"].items():
-            rel_norm = str(rel or "").strip().replace("\\", "/").lstrip("./")
+            rel_norm = re.sub(r"^(?:\./)+", "", str(rel or "").strip().replace("\\", "/"))
             if rel_norm not in archivos_permitidos or rel_norm in ARCHIVOS_PROHIBIDOS_AUTO or rel_norm == "modos_lab.py" or ".." in rel_norm or rel_norm.startswith("/"):
                 continue
             full_p = os.path.join(ROOT, rel_norm)
