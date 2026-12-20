@@ -74,6 +74,50 @@ else:
     drive_svc = None
 
 
+def _parse_nota_1_10(val, default: int = 0) -> int:
+    if isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return max(0, min(10, int(round(val))))
+    m = re.search(r"(\d+(?:[.,]\d+)?)", str(val or ""))
+    if not m:
+        return default
+    try:
+        return max(0, min(10, int(round(float(m.group(1).replace(",", "."))))))
+    except Exception:
+        return default
+
+
+def _parse_bool(val, default: bool = False) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    s = str(val or "").strip().lower()
+    if s in ("true", "si", "sí", "1", "yes"):
+        return True
+    if s in ("false", "no", "0"):
+        return False
+    return default
+
+
+def _extraer_contenido_openai_seguro(resp) -> str:
+    try:
+        j = resp.json()
+    except Exception:
+        return ""
+    if not isinstance(j, dict):
+        return ""
+    choices = j.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return ""
+    msg = choices[0].get("message")
+    if not isinstance(msg, dict):
+        return ""
+    content = msg.get("content")
+    return content.strip() if isinstance(content, str) else ""
+
+
 def _asegurar_pestanas():
     if not sheets_svc:
         return
@@ -241,7 +285,8 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
             ok, fr = cap.read()
             return fr if ok else None
 
-        pts = [0.4, 2.5, max(3.5, dur * 0.52), max(4.0, dur - 1.2)]
+        max_t = max(0.2, dur - 0.15)
+        pts = [min(max_t, t) for t in (0.4, 2.5, max(3.5, dur * 0.52), max(4.0, dur - 1.2))]
         frames_tira, manos_hits, movs_glob, movs_manos = [], 0, [], []
 
         for t_s in pts:
@@ -334,7 +379,7 @@ def _buscar_auditoria_previa_reciente(modo: str, id_reel: str, horas: int = 48) 
                 if dt >= limite and str(r[3]).strip() not in ("-", ""):
                     return {
                         "modo": modo,
-                        "nota_1_10": int(r[3]) if str(r[3]).isdigit() else 7,
+                        "nota_1_10": _parse_nota_1_10(r[3], default=7),
                         "redundante_con": str(r[8]),
                         "diagnostico_duro": str(r[9]),
                         "reutilizado": True,
@@ -416,7 +461,10 @@ def recopilar_metricas_ig_por_formato() -> dict:
 
 
 def _extraer_json_txt(txt: str) -> dict | None:
-    txt = (txt or "").strip()
+    txt = re.sub(r"<think>[\s\S]*?</think>", "", str(txt or "")).strip()
+    txt = re.sub(r"^```json\s*|^```\s*|```\s*$", "", txt, flags=re.I | re.M).strip()
+    if not txt:
+        return None
     try:
         d = json.loads(txt)
     except Exception:
@@ -427,7 +475,7 @@ def _extraer_json_txt(txt: str) -> dict | None:
             d = json.loads(m.group())
         except Exception:
             return None
-    return d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
+    return d[0] if isinstance(d, list) and d and isinstance(d[0], dict) else (d if isinstance(d, dict) else None)
 
 
 def _analizar_video_integro_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_url: str = "") -> dict | None:
@@ -435,8 +483,13 @@ def _analizar_video_integro_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_
     if not gem_keys or (not mp4_bytes and not youtube_url):
         return None
 
+    mods_gem = []
+    for m in list(ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False) or []) + ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
+        if m and m not in mods_gem:
+            mods_gem.append(m)
+
     ahora = time.time()
-    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:3]:
+    for mod in mods_gem[:4]:
         if ahora < _GEMINI_VID_COOLDOWN.get(mod, 0):
             continue
         for k in gem_keys:
@@ -465,20 +518,35 @@ def _analizar_video_integro_gemini(prompt: str, mp4_bytes: bytes = b"", youtube_
                 if "3.8" in mod or "4-" in mod:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
 
-                resp = client.models.generate_content(
-                    model=mod,
-                    contents=[part_v, prompt],
-                    config=types.GenerateContentConfig(**cfg_kw),
-                )
-                d = _extraer_json_txt(resp.text)
+                try:
+                    resp = client.models.generate_content(
+                        model=mod,
+                        contents=[part_v, prompt],
+                        config=types.GenerateContentConfig(**cfg_kw),
+                    )
+                except Exception as e_in:
+                    if "400" in str(e_in) and "thinking_config" in cfg_kw:
+                        cfg_kw.pop("thinking_config", None)
+                        resp = client.models.generate_content(
+                            model=mod,
+                            contents=[part_v, prompt],
+                            config=types.GenerateContentConfig(**cfg_kw),
+                        )
+                    else:
+                        raise
+
+                d = _extraer_json_txt(getattr(resp, "text", "") or "")
                 if d:
                     return d
             except Exception as e:
                 err = str(e)
                 print(f"   [Gemini Video {mod}] {err[:120]}")
-                if any(c in err for c in ("429", "RESOURCE_EXHAUSTED", "403", "API_KEY_INVALID")):
+                if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
+                    for m_all in mods_gem:
+                        _GEMINI_VID_AGOTADOS.add((k, m_all))
+                elif any(c in err for c in ("404", "410", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
                     _GEMINI_VID_AGOTADOS.add((k, mod))
-                elif any(c in err for c in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out")):
+                elif any(c in err for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out", "timeout")):
                     _GEMINI_VID_COOLDOWN[mod] = time.time() + 180
                     break
             finally:
@@ -505,8 +573,9 @@ def _analizar_tira_frames_respaldo(prompt_base: str, tira_jpg: bytes) -> dict | 
         + "\nNOTA: Estás viendo una tira con 4 fotogramas clave del vídeo (inicio, 2.5s, mitad y cierre). "
         "Evalúa la calidad visual, composición, tipografía, encuadre y posibles defectos visibles en los 4 cuadros."
     )
-    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
-    if groq_k:
+
+    groq_keys = [k.strip() for k in os.environ.get("GROQ_API_KEY", "").split(",") if k.strip()]
+    for groq_k in groq_keys:
         for mod_g in ia_comite.descubrir_modelos_groq(es_vision=True)[:2]:
             try:
                 pay = {
@@ -529,16 +598,28 @@ def _analizar_tira_frames_respaldo(prompt_base: str, tira_jpg: bytes) -> dict | 
                     headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
                     json=pay, timeout=28,
                 )
+                if r.status_code == 400 and ("response_format" in pay or "reasoning_effort" in pay):
+                    pay.pop("response_format", None)
+                    pay.pop("reasoning_effort", None)
+                    r = cffi_requests.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
+                        json=pay, timeout=28,
+                    )
                 if r.status_code == 200:
-                    d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
+                    d = _extraer_json_txt(_extraer_contenido_openai_seguro(r))
                     if d and "nota_1_10" in d:
                         print(f"   ✓ Respaldo visual demo con Groq Vision ({mod_g})")
                         return d
-            except Exception:
-                pass
+                else:
+                    print(f"   [Aviso Groq Vision {mod_g}] HTTP {r.status_code}")
+                    if r.status_code in (401, 402, 403):
+                        break
+            except Exception as e_g:
+                print(f"   [Error Groq Vision {mod_g}] {str(e_g)[:100]}")
 
-    or_k = os.environ.get("OPENROUTER_API_KEY", "").split(",")[0].strip()
-    if or_k:
+    or_keys = [k.strip() for k in os.environ.get("OPENROUTER_API_KEY", "").split(",") if k.strip()]
+    for or_k in or_keys:
         for mod_o in ia_comite.descubrir_modelos_openrouter_gratis(es_vision=True)[:2]:
             try:
                 r = cffi_requests.post(
@@ -559,12 +640,16 @@ def _analizar_tira_frames_respaldo(prompt_base: str, tira_jpg: bytes) -> dict | 
                     timeout=30,
                 )
                 if r.status_code == 200:
-                    d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
+                    d = _extraer_json_txt(_extraer_contenido_openai_seguro(r))
                     if d and "nota_1_10" in d:
                         print(f"   ✓ Respaldo visual demo con OpenRouter Vision ({mod_o})")
                         return d
-            except Exception:
-                pass
+                else:
+                    print(f"   [Aviso OR Vision {mod_o}] HTTP {r.status_code}")
+                    if r.status_code in (401, 402, 403):
+                        break
+            except Exception as e_o:
+                print(f"   [Error OR Vision {mod_o}] {str(e_o)[:100]}")
     return None
 
 
@@ -678,32 +763,35 @@ def _descubrir_youtube_rss_y_busqueda() -> tuple[list[str], list[dict]]:
             "Lista sus títulos y URLs exactas."
         )
         for mod in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"):
-            try:
-                client = genai.Client(api_key=gem_keys[0], http_options=types.HttpOptions(timeout=20_000))
-                resp = client.models.generate_content(
-                    model=mod, contents=q_gs,
-                    config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0),
-                )
-                for cw in (getattr(getattr((getattr(resp, "candidates", None) or [None])[0], "grounding_metadata", None), "grounding_chunks", None) or []):
-                    wo = getattr(cw, "web", None)
-                    u_raw = getattr(wo, "uri", "") if wo else ""
-                    tit = getattr(wo, "title", "") if wo else ""
-                    u_yt = _normalizar_youtube_url(u_raw)
-                    if u_yt and u_yt not in vistos:
-                        vistos.add(u_yt)
-                        yt_urls.append(u_yt)
-                        web_items.append({"url": u_yt, "titulo": tit, "fuente": "GoogleSearch"})
-                    elif u_raw.startswith("http") and tit:
-                        web_items.append({"url": u_raw, "titulo": tit, "fuente": "GoogleSearch"})
-                for m_u in re.findall(r"https?://(?:www\.)?(?:youtube\.com/(?:shorts|watch\?v=)|youtu\.be/)[A-Za-z0-9_?=&-]+", resp.text or ""):
-                    u_yt = _normalizar_youtube_url(m_u)
-                    if u_yt and u_yt not in vistos:
-                        vistos.add(u_yt)
-                        yt_urls.append(u_yt)
-                if yt_urls:
-                    break
-            except Exception:
-                pass
+            for gk in gem_keys:
+                try:
+                    client = genai.Client(api_key=gk, http_options=types.HttpOptions(timeout=20_000))
+                    resp = client.models.generate_content(
+                        model=mod, contents=q_gs,
+                        config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.0),
+                    )
+                    for cw in (getattr(getattr((getattr(resp, "candidates", None) or [None])[0], "grounding_metadata", None), "grounding_chunks", None) or []):
+                        wo = getattr(cw, "web", None)
+                        u_raw = getattr(wo, "uri", "") if wo else ""
+                        tit = getattr(wo, "title", "") if wo else ""
+                        u_yt = _normalizar_youtube_url(u_raw)
+                        if u_yt and u_yt not in vistos:
+                            vistos.add(u_yt)
+                            yt_urls.append(u_yt)
+                            web_items.append({"url": u_yt, "titulo": tit, "fuente": "GoogleSearch"})
+                        elif u_raw.startswith("http") and tit:
+                            web_items.append({"url": u_raw, "titulo": tit, "fuente": "GoogleSearch"})
+                    for m_u in re.findall(r"https?://(?:www\.)?(?:youtube\.com/(?:shorts|watch\?v=)|youtu\.be/)[A-Za-z0-9_?=&-]+", getattr(resp, "text", "") or ""):
+                        u_yt = _normalizar_youtube_url(m_u)
+                        if u_yt and u_yt not in vistos:
+                            vistos.add(u_yt)
+                            yt_urls.append(u_yt)
+                    if yt_urls:
+                        break
+                except Exception:
+                    continue
+            if yt_urls:
+                break
 
     if DDGS is not None and len(yt_urls) < 3:
         queries = (
@@ -762,6 +850,7 @@ def auditar_video_nativo_gemini(it: dict, metricas_ig: dict, aud_txt: str) -> di
     prompt = f"""Eres el Comité de 4 Editores de Vídeo de Instagram de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).
 MIRA Y ESCUCHA ESTE VÍDEO MP4 COMPLETO DEL MODO [{it['modo']}] ({it['cofradia']}).
 Telemetría medida: dur={it['duracion_s']}s | res={it['resolucion']} | mov_global={it['mov_global']} | mov_manos={it['mov_manos']} | manos_mediapipe={it['manos_detectadas_frames']} | hook_3s={it['hook_3s_delta']} | vol_medio={it.get('vol_medio_db')}dB | vol_max={it.get('vol_max_db')}dB.
+(Referencia técnica audio: vol_max entre -3.0 dB y -0.5 dB con vol_medio entre -20 dB y -12 dB ES CORRECTO y profesional, NO es saturación.)
 Métricas IG reales de este modo: {json.dumps(met_modo, ensure_ascii=False)}
 Audiencia IG: {aud_txt[:700]}
 
@@ -788,8 +877,8 @@ DEVUELVE SOLO JSON:
     if d_tira and "nota_1_10" in d_tira:
         return d_tira
 
-    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
-    if groq_k:
+    groq_keys = [k.strip() for k in os.environ.get("GROQ_API_KEY", "").split(",") if k.strip()]
+    for groq_k in groq_keys:
         try:
             r = cffi_requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -798,7 +887,7 @@ DEVUELVE SOLO JSON:
                 timeout=20,
             )
             if r.status_code == 200:
-                d3 = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
+                d3 = _extraer_json_txt(_extraer_contenido_openai_seguro(r))
                 if d3 and "nota_1_10" in d3:
                     return d3
         except Exception:
@@ -839,14 +928,15 @@ def reauditar_video_demo_lab(mp4_bytes: bytes, modo: str, cofradia: str, titulo_
 Re-audita este VÍDEO DEMO recién renderizado para la propuesta:
 - Modo: {modo} | Cofradía muestra: {cofradia}
 - Título propuesta: {titulo_propuesta}
-- Lo que debía lograr: {que_hara[:800]}
+- Lo que debía lograr: {que_hara[:1400]}
 
 Telemetría real: dur={met['duracion_s']}s | res={met['resolucion']} | mov_global={met['mov_global']} | mov_manos={met['mov_manos']} | hook_3s={met['hook_3s_delta']} | vol_medio={met.get('vol_medio_db')}dB | vol_max={met.get('vol_max_db')}dB.
+(Referencia técnica audio: vol_max entre -3.0 dB y -0.5 dB con vol_medio entre -20 dB y -12 dB ES CORRECTO y profesional por limitador alimiter -1.0 dBTP; NO lo marques como saturación ni clipping.)
 
 Comité de 4 Expertos:
 1. AUDIO: ¿Voz nítida, cálida, sin distorsión ni estática, con música suave de fondo? Si satura o suena sucio: cumple_objetivo=false y nota<=4.
 2. IMAGEN: ¿Aspecto documental sobrio, sin deformaciones 2D ni rectángulos planos?
-3. RITMO: ¿Cumple visualmente lo prometido en la propuesta?
+3. RITMO: ¿Cumple visualmente lo prometido en la propuesta adaptado a la duración real de la locución?
 
 DEVUELVE SOLO JSON:
 {{
@@ -860,8 +950,8 @@ DEVUELVE SOLO JSON:
         dg = _analizar_tira_frames_respaldo(prompt_demo, met.get("tira_jpg") or b"")
 
     if dg and "nota_1_10" in dg:
-        nota = int(dg.get("nota_1_10") or 0)
-        cumple = bool(dg.get("cumple_objetivo", nota >= 6))
+        nota = _parse_nota_1_10(dg.get("nota_1_10"), default=0)
+        cumple = _parse_bool(dg.get("cumple_objetivo"), default=(nota >= 6))
         return {
             "aprobado": bool(nota >= 6 and cumple),
             "nota_1_10": nota,
@@ -979,6 +1069,7 @@ Métricas IG propias por subformato: {json.dumps(metricas_ig, ensure_ascii=False
 REGLAS ESTRICTAS:
 - Si no hay fuentes externas, devuelve "tendencias_adaptadas": [].
 - Cada tendencia debe incluir su "url_fuente" real.
+- TODAS las ideas de 'propuestas' e 'idea_modo_nuevo' deben estar pensadas para un Reel documental narrado completo (~25-45 s en vertical 1080x1920), adaptándose siempre a la ficha real que toque — PROHIBIDO fijar duraciones imposibles como "6s" o años de ejemplo fijos como "1971".
 - Las propuestas deben ser objetos JSON con especificación técnica clara aprovechando los 4 estilos de Remotion.
 
 DEVUELVE SOLO JSON:
@@ -1003,7 +1094,7 @@ DEVUELVE SOLO JSON:
       "riesgo": "BAJO" | "MEDIO",
       "garantias": "Aislado en modos_lab_plugins/*.py + LAB_SANDBOX_PRUEBAS",
       "archivos": ["modos_lab_plugins/ejemplo_modo.py"],
-      "especificacion_tecnica": "Indica cuál de los 4 estilos usará (prensa_macro, cronica_3d, comparativa_archivo, dossier_citas) y los tiempos exactos."
+      "especificacion_tecnica": "Indica cuál de los 4 estilos usará (prensa_macro, cronica_3d, comparativa_archivo, dossier_citas) y los tiempos relativos a la locución."
     }}
   ]
 }}"""
@@ -1047,22 +1138,47 @@ DEVUELVE SOLO JSON:
         return out_t
 
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:3]:
+    mods_gem = []
+    for m in list(ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False) or []) + ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
+        if m and m not in mods_gem:
+            mods_gem.append(m)
+
+    for mod in mods_gem[:4]:
+        if time.time() < _GEMINI_VID_COOLDOWN.get(mod, 0):
+            continue
         for k in gem_keys:
+            if (k, mod) in _GEMINI_VID_AGOTADOS:
+                continue
             try:
                 client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=45_000))
                 cfg_kw = {"response_mime_type": "application/json", "temperature": 0.15}
                 if "3.8" in mod or "4-" in mod:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-                resp = client.models.generate_content(model=mod, contents=prompt, config=types.GenerateContentConfig(**cfg_kw))
-                d = _extraer_json_txt(resp.text)
+                try:
+                    resp = client.models.generate_content(model=mod, contents=prompt, config=types.GenerateContentConfig(**cfg_kw))
+                except Exception as e_in:
+                    if "400" in str(e_in) and "thinking_config" in cfg_kw:
+                        cfg_kw.pop("thinking_config", None)
+                        resp = client.models.generate_content(model=mod, contents=prompt, config=types.GenerateContentConfig(**cfg_kw))
+                    else:
+                        raise
+                d = _extraer_json_txt(getattr(resp, "text", "") or "")
                 if d and ("propuestas" in d or "tendencias_adaptadas" in d):
                     return _sanear_propuestas(d.get("propuestas")), _filtrar_tendencias_honestas(d.get("tendencias_adaptadas"))
-            except Exception:
-                pass
+            except Exception as e:
+                err = str(e)
+                print(f"   [Aviso Propuestas Gemini {mod}] {err[:120]}")
+                if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
+                    for m_all in mods_gem:
+                        _GEMINI_VID_AGOTADOS.add((k, m_all))
+                elif any(c in err for c in ("404", "410", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED")):
+                    _GEMINI_VID_AGOTADOS.add((k, mod))
+                elif any(c in err for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timeout")):
+                    _GEMINI_VID_COOLDOWN[mod] = time.time() + 180
+                    break
 
-    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
-    if groq_k:
+    groq_keys = [k.strip() for k in os.environ.get("GROQ_API_KEY", "").split(",") if k.strip()]
+    for groq_k in groq_keys:
         for mod_g in ia_comite.descubrir_modelos_groq(es_vision=False)[:3]:
             try:
                 pay = {"model": mod_g, "temperature": 0.15, "max_tokens": 3500, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]}
@@ -1074,12 +1190,25 @@ DEVUELVE SOLO JSON:
                     json=pay,
                     timeout=35,
                 )
+                if r.status_code == 400 and ("response_format" in pay or "reasoning_effort" in pay):
+                    pay.pop("response_format", None)
+                    pay.pop("reasoning_effort", None)
+                    r = cffi_requests.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
+                        json=pay,
+                        timeout=35,
+                    )
                 if r.status_code == 200:
-                    d = _extraer_json_txt(r.json()["choices"][0]["message"].get("content") or "")
+                    d = _extraer_json_txt(_extraer_contenido_openai_seguro(r))
                     if d and ("propuestas" in d or "tendencias_adaptadas" in d):
                         return _sanear_propuestas(d.get("propuestas")), _filtrar_tendencias_honestas(d.get("tendencias_adaptadas"))
-            except Exception:
-                pass
+                else:
+                    print(f"   [Aviso Propuestas Groq {mod_g}] HTTP {r.status_code}")
+                    if r.status_code in (401, 402, 403):
+                        break
+            except Exception as e_g:
+                print(f"   [Error Propuestas Groq {mod_g}] {str(e_g)[:100]}")
     return [], []
 
 
