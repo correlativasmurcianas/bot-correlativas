@@ -69,6 +69,22 @@ def normalizar_toponimo_xviii(txt: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+def actualizar_hoja_con_reintentos_raw(worksheet, rango: str, valores: list, max_intentos: int = 4) -> bool:
+    """Actualiza celdas en Google Sheets usando estrictamente valueInputOption='RAW' con reintentos."""
+    for intento in range(1, max_intentos + 1):
+        try:
+            worksheet.update(rango, valores, value_input_option="RAW")
+            return True
+        except Exception as e:
+            if intento == max_intentos:
+                print(f"   ❌ Error persistente al escribir en Sheets (RAW) en {rango}: {e}")
+                return False
+            espera = 2 ** intento
+            print(f"   ⚠️ Reintento {intento}/{max_intentos} escritura Sheets en {espera}s por error: {e}")
+            time.sleep(espera)
+    return False
+
+
 def parse_coord(v) -> float | None:
     s = str(v or "").strip().replace(",", ".")
     if not s:
