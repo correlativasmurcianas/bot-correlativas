@@ -282,6 +282,8 @@ def _aplicar_parches_texto(original: str, parches: list) -> tuple[bool, str, str
         if ocurrencias > 1:
             return False, "", f"Parche #{idx} es ambiguo ({ocurrencias} coincidencias): {buscar[:80]!r}"
         nuevo = nuevo.replace(buscar, reemplazar, 1)
+    if nuevo == original:
+        return False, "", "Los parches no producen ningún cambio real (buscar == reemplazar)."
     return True, nuevo, "OK"
 
 
@@ -411,7 +413,7 @@ def _intentar_gemini_coder(
                     "temperature": 0.1,
                     "max_output_tokens": max_output_tokens,
                 }
-                if "3.8" in mod or "4-" in mod:
+                if any(v in mod for v in ("3.6", "3.7", "3.8", "4-")):
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 try:
                     resp = client.models.generate_content(
@@ -898,7 +900,7 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
         len(contexto_archivos) > 0
         and sum(len(v) for v in contexto_archivos.values()) > UMBRAL_MODO_PARCHES_CHARS
     )
-    max_out_ia = 4096 if usar_parches else 12000
+    max_out_ia = 8192 if usar_parches else 12000
     ultimo_error = ""
     fallos_sin_respuesta = 0
 
@@ -1049,6 +1051,25 @@ REQUISITOS ESTRICTOS:
         if not rutas_escritas:
             ultimo_error = "No hubo archivos permitidos dentro del objetivo para modificar."
             print(f"   [Intento {intento_cod + 1}/3] {ultimo_error}")
+            continue
+
+        hubo_cambio_real = False
+        for rel in rutas_escritas:
+            if rel == "modos_lab.py":
+                continue
+            if rel not in backups:
+                hubo_cambio_real = True
+                break
+            with open(os.path.join(ROOT, rel), "r", encoding="utf-8") as fh_chk:
+                if fh_chk.read() != backups[rel]:
+                    hubo_cambio_real = True
+                    break
+        if not hubo_cambio_real:
+            if backup_ml:
+                with open(ruta_ml, "w", encoding="utf-8") as fw_ml:
+                    fw_ml.write(backup_ml)
+            ultimo_error = "La IA devolvió código idéntico al actual (sin cambios reales respecto al archivo base)."
+            print(f"   [Sin cambios intento {intento_cod + 1}/3] {ultimo_error}")
             continue
 
         modo_creado = str(res.get("modo_lab_id") or "").strip().upper()
