@@ -42,6 +42,7 @@ WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
 MODELOS_GEMINI_RESPALDO = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+MAX_CHARS_ARCHIVO_OBJ = 90000
 
 ACCION_LAB = os.environ.get("ACCION_LAB", "crear_pr_mejora").strip()
 ID_PROPUESTA = os.environ.get("ID_PROPUESTA", "").strip()
@@ -246,7 +247,7 @@ def _extraer_contenido_openai_seguro(resp) -> str:
     return content.strip() if isinstance(content, str) else ""
 
 
-def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], prompt: str, json_mode: bool = False, timeout_s: int = 40):
+def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], prompt: str, json_mode: bool = False, timeout_s: int = 60):
     cred_key = (prov, token)
     if not token or cred_key in _PROVS_LAB_AGOTADOS:
         return None
@@ -255,7 +256,7 @@ def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], pr
             pay = {
                 "model": mod,
                 "temperature": 0.1,
-                "max_tokens": 7500,
+                "max_tokens": 14000,
                 "messages": [{"role": "user", "content": prompt}],
             }
             if json_mode:
@@ -269,9 +270,18 @@ def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], pr
                 json=pay,
                 timeout=timeout_s,
             )
-            if r.status_code == 400 and ("response_format" in pay or "reasoning_effort" in pay):
+            if r.status_code == 400 and ("response_format" in pay or "reasoning_effort" in pay or pay.get("max_tokens", 0) > 8192):
                 pay.pop("response_format", None)
                 pay.pop("reasoning_effort", None)
+                if pay.get("max_tokens", 0) > 8192:
+                    pay["max_tokens"] = 8192
+                r = cffi_requests.post(
+                    url,
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                    json=pay,
+                    timeout=timeout_s,
+                )
+            if r.status_code == 400 and pay.get("max_tokens", 0) > 4096 and any(w in str(getattr(r, "text", "")).lower() for w in ("token", "max_", "limit", "range")):
                 pay["max_tokens"] = 4096
                 r = cffi_requests.post(
                     url,
@@ -299,17 +309,19 @@ def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], pr
     return None
 
 
-def _intentar_gemini_coder(gem_keys: list[str], mods_gem: list[str], prompt: str, ignorar_cooldown: bool = False) -> dict | None:
+def _intentar_gemini_coder(gem_keys: list[str], mods_gem: list[str], prompt: str, ignorar_cooldown: bool = False, omitir_lite: bool = False) -> dict | None:
     ahora = time.time()
     for mod in mods_gem:
+        if omitir_lite and "lite" in mod.lower():
+            continue
         if not ignorar_cooldown and ahora < _GEMINI_LAB_COOLDOWN.get(mod, 0):
             continue
         for k in gem_keys:
             if (k, mod) in _GEMINI_LAB_PERM or (k, mod) in _GEMINI_LAB_AGOTADOS:
                 continue
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=32_000))
-                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.1}
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=55_000))
+                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.1, "max_output_tokens": 16384}
                 if "3.8" in mod or "4-" in mod:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 try:
@@ -318,8 +330,10 @@ def _intentar_gemini_coder(gem_keys: list[str], mods_gem: list[str], prompt: str
                         config=types.GenerateContentConfig(**cfg_kw),
                     )
                 except Exception as e_in:
-                    if "400" in str(e_in) and "thinking_config" in cfg_kw:
+                    if "400" in str(e_in) and ("thinking_config" in cfg_kw or cfg_kw.get("max_output_tokens", 0) > 8192):
                         cfg_kw.pop("thinking_config", None)
+                        if cfg_kw.get("max_output_tokens", 0) > 8192:
+                            cfg_kw["max_output_tokens"] = 8192
                         resp = client.models.generate_content(
                             model=mod, contents=prompt,
                             config=types.GenerateContentConfig(**cfg_kw),
@@ -347,56 +361,71 @@ def _intentar_gemini_coder(gem_keys: list[str], mods_gem: list[str], prompt: str
     return None
 
 
-def _llamar_coder_ia(prompt: str) -> dict | None:
+def _llamar_coder_ia(prompt: str, preferir_externos: bool = False, omitir_lite: bool = False) -> dict | None:
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     mods_gem = []
     for m in list(ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False) or []) + list(MODELOS_GEMINI_RESPALDO):
         if m and m not in mods_gem:
             mods_gem.append(m)
 
-    if gem_keys:
-        d_gem = _intentar_gemini_coder(gem_keys, mods_gem[:6], prompt)
-        if d_gem:
-            return d_gem
+    def _probar_externos() -> dict | None:
+        groq_keys = [k.strip() for k in os.environ.get("GROQ_API_KEY", "").split(",") if k.strip()]
+        if groq_keys:
+            modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+            for gk in groq_keys:
+                d = _llamar_openai_coder("Groq", "https://api.groq.com/openai/v1/chat/completions", gk, modelos_groq[:4], prompt, json_mode=True, timeout_s=60)
+                if d:
+                    return d
 
-    groq_keys = [k.strip() for k in os.environ.get("GROQ_API_KEY", "").split(",") if k.strip()]
-    if groq_keys:
-        modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
-        for gk in groq_keys:
-            d = _llamar_openai_coder("Groq", "https://api.groq.com/openai/v1/chat/completions", gk, modelos_groq[:4], prompt, json_mode=True, timeout_s=40)
+        cascada = []
+        if NVIDIA_API_KEY:
+            mods_nv = ia_comite.descubrir_modelos_nvidia() if hasattr(ia_comite, "descubrir_modelos_nvidia") else ["google/gemma-4-31b-it"]
+            cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, mods_nv, False, 60))
+        if COHERE_API_KEY:
+            cascada.append(("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-03-2025"], False, 60))
+
+        for prov, url, tok, mods, j_mode, t_s in cascada:
+            d = _llamar_openai_coder(prov, url, tok, mods, prompt, json_mode=j_mode, timeout_s=t_s)
             if d:
                 return d
 
-    cascada = []
-    if NVIDIA_API_KEY:
-        mods_nv = ia_comite.descubrir_modelos_nvidia() if hasattr(ia_comite, "descubrir_modelos_nvidia") else ["google/gemma-4-31b-it"]
-        cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, mods_nv, False, 40))
-    if COHERE_API_KEY:
-        cascada.append(("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-03-2025"], False, 40))
+        or_keys = [k.strip() for k in os.environ.get("OPENROUTER_API_KEY", "").split(",") if k.strip()]
+        if or_keys:
+            mods_or = ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:4]
+            for ok_tok in or_keys:
+                d = _llamar_openai_coder("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", ok_tok, mods_or, prompt, json_mode=False, timeout_s=50)
+                if d:
+                    return d
+        return None
 
-    for prov, url, tok, mods, j_mode, t_s in cascada:
-        d = _llamar_openai_coder(prov, url, tok, mods, prompt, json_mode=j_mode, timeout_s=t_s)
-        if d:
-            return d
-
-    or_keys = [k.strip() for k in os.environ.get("OPENROUTER_API_KEY", "").split(",") if k.strip()]
-    if or_keys:
-        mods_or = ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:4]
-        for ok_tok in or_keys:
-            d = _llamar_openai_coder("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", ok_tok, mods_or, prompt, json_mode=False, timeout_s=35)
-            if d:
-                return d
+    if preferir_externos:
+        d_ext = _probar_externos()
+        if d_ext:
+            return d_ext
+        if gem_keys:
+            d_gem = _intentar_gemini_coder(gem_keys, mods_gem[:6], prompt, omitir_lite=omitir_lite)
+            if d_gem:
+                return d_gem
+    else:
+        if gem_keys:
+            d_gem = _intentar_gemini_coder(gem_keys, mods_gem[:6], prompt, omitir_lite=omitir_lite)
+            if d_gem:
+                return d_gem
+        d_ext = _probar_externos()
+        if d_ext:
+            return d_ext
 
     # Reintento final con respaldo fijo de Gemini si algún modelo solo estuvo en cooldown temporal
     if gem_keys:
+        cands_final = [m for m in MODELOS_GEMINI_RESPALDO if not (omitir_lite and "lite" in m.lower())]
         pendientes = any(
             (k, m_f) not in _GEMINI_LAB_PERM and (k, m_f) not in _GEMINI_LAB_AGOTADOS
-            for m_f in MODELOS_GEMINI_RESPALDO
+            for m_f in cands_final
             for k in gem_keys
         )
         if pendientes:
             time.sleep(3)
-            return _intentar_gemini_coder(gem_keys, list(MODELOS_GEMINI_RESPALDO), prompt, ignorar_cooldown=True)
+            return _intentar_gemini_coder(gem_keys, cands_final, prompt, ignorar_cooldown=True, omitir_lite=omitir_lite)
 
     return None
 
@@ -510,7 +539,25 @@ def _registrar_plugin_en_modos_lab(plugin_slug: str, modo_id: str, nombre_ui: st
 
     import_line = f"from {PLUGINS_DIR} import {plugin_slug}"
     if import_line not in src:
-        src = import_line + "\n" + src
+        lines_ml = src.splitlines(keepends=True)
+        ins_idx = 0
+        if lines_ml and lines_ml[0].lstrip().startswith(('"""', "'''")):
+            delim = lines_ml[0].lstrip()[:3]
+            if lines_ml[0].count(delim) >= 2:
+                ins_idx = 1
+            else:
+                for li in range(1, len(lines_ml)):
+                    if delim in lines_ml[li]:
+                        ins_idx = li + 1
+                        break
+        while ins_idx < len(lines_ml) and (
+            lines_ml[ins_idx].strip().startswith("from __future__")
+            or lines_ml[ins_idx].strip() == ""
+            or lines_ml[ins_idx].strip().startswith("#")
+        ):
+            ins_idx += 1
+        lines_ml.insert(ins_idx, import_line + "\n")
+        src = "".join(lines_ml)
 
     nom_s = json.dumps(str(nombre_ui or f"🧪 {modo_id}")[:60], ensure_ascii=False)
     des_s = json.dumps(str(descripcion or "Modo experimental del Laboratorio.")[:220], ensure_ascii=False)
@@ -602,13 +649,16 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
         full_a = os.path.join(ROOT, a)
         if os.path.isfile(full_a):
             with open(full_a, "r", encoding="utf-8") as fh:
-                contexto_archivos[a] = fh.read()[:24000]
+                raw_a = fh.read()
+            if len(raw_a) > MAX_CHARS_ARCHIVO_OBJ:
+                return False, f"Archivo demasiado grande para auto-edición segura ({a}: {len(raw_a)} car.).", ""
+            contexto_archivos[a] = raw_a
 
     plantilla_ref = ""
     ruta_plantilla = os.path.join(ROOT, PLUGINS_DIR, "hemeroteca_lupa_viva.py")
     if tipo == "NUEVO_MODO" and os.path.isfile(ruta_plantilla):
         with open(ruta_plantilla, "r", encoding="utf-8") as fp:
-            plantilla_ref = fp.read()[:6000]
+            plantilla_ref = fp.read()[:12000]
 
     with open(os.path.join(ROOT, "REGLAS_SISTEMA.md"), "r", encoding="utf-8") as fh_r:
         reglas_txt = fh_r.read()[:2500]
@@ -618,7 +668,7 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
 
     for intento_cod in range(3):
         if intento_cod > 0 and ultimo_error and "La IA no devolvió" in ultimo_error:
-            time.sleep(18)
+            time.sleep(15)
         bloque_notas = f"INSTRUCCIONES / CRÍTICAS A CORREGIR DEL EDITOR O AUDITOR:\n{notas}\n" if notas else ""
         bloque_error = f"ERROR DE COMPILACIÓN/TEST ANTERIOR QUE DEBES CORREGIR:\n{ultimo_error}\n" if ultimo_error else ""
         bloque_plantilla = f"\nPLANTILLA DE PLUGIN DE REFERENCIA ({PLUGINS_DIR}/hemeroteca_lupa_viva.py):\n{plantilla_ref}\n" if plantilla_ref else ""
@@ -630,7 +680,7 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
             f"4. Adapta siempre el ritmo a la duración real de la locución del sandbox (NO fijes duraciones rígidas de 6s ni años fijos de ejemplo como 1971; usa los datos de la ficha recibida).\n"
             f"5. PROHIBIDO importar `requests`, `sys`, `subprocess`, `importlib`, `socket`, `urllib`, usar `getattr` o leer `os.environ` dentro del plugin."
             if es_modo_video
-            else "1. Devuelve el archivo completo corregido sin truncar funciones existentes.\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML), ser JSON válido y pasar `tests_sistema.py`."
+            else "1. Devuelve el archivo COMPLETO corregido sin truncar ni eliminar ninguna función existente (especialmente `main()`).\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML), ser JSON válido y pasar `tests_sistema.py`."
         )
 
         prompt = f"""Eres el Ingeniero Senior Python/FFmpeg/Remotion implementando en una RAMA DE PRUEBAS ({rama}) una propuesta aprobada para pruebas.
@@ -644,7 +694,7 @@ Qué debe hacer la solución: {que_hara}
 ARCHIVO(S) OBJETIVO (SOLO puedes devolver estas rutas exactas):
 {json.dumps(archivos_obj, ensure_ascii=False)}
 
-CONTENIDO ACTUAL DEL ARCHIVO OBJETIVO:
+CONTENIDO ACTUAL COMPLETO DEL ARCHIVO OBJETIVO:
 {json.dumps(contexto_archivos, ensure_ascii=False)}
 {bloque_plantilla}
 REQUISITOS ESTRICTOS:
@@ -660,7 +710,12 @@ DEVUELVE SOLO JSON:
     "{archivos_obj[0]}": "contenido completo del archivo..."
   }}
 }}"""
-        res = _llamar_coder_ia(prompt)
+        # Si un intento previo falló validación, escalamos a modelos fuertes (Groq/NVIDIA/Cohere y sin flash-lite)
+        res = _llamar_coder_ia(
+            prompt,
+            preferir_externos=(intento_cod == 1),
+            omitir_lite=(intento_cod >= 1),
+        )
         if not res or not res.get("archivos"):
             ultimo_error = "La IA no devolvió JSON con archivos."
             print(f"   [Intento {intento_cod + 1}/3] {ultimo_error}")
@@ -768,7 +823,7 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
     elif fila_hem >= 2:
         print(f"   [Aviso Sandbox] HEM_FILA:{fila_hem} fuera de rango (filas={len(rows_h) + 1}); eligiendo alternativa.")
 
-    if not ID_REEL_BASE or candidatos_h:
+    if not ID_REEL_BASE or ID_REEL_BASE.startswith("HEM_FILA:"):
         cands_alt = []
         for idx_r, r in enumerate(rows_h, start=2):
             if idx_r == fila_hem:
