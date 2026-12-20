@@ -20,6 +20,7 @@ pytesseract
 google-genai
 google-api-python-client
 google-auth
+groq==1.7.0
 
 # Audio y síntesis de voz
 edge-tts
