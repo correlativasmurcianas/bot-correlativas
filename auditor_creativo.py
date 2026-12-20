@@ -1212,7 +1212,16 @@ DEVUELVE SOLO JSON:
     return [], []
 
 
-def main():
+def main() -> int:
+    """Punto de entrada del Auditor Creativo de Reels (Comité de 4 Editores IG).
+
+    Ejecuta el flujo completo de auditoría creativa:
+      1) Asegura las pestañas necesarias en Google Sheets (RAW).
+      2) Recoge muestras de Cola_Reels y audita cada MP4 real (OpenCV + Gemini Video).
+      3) Rastrea tendencias externas reales y genera propuestas/mejoras.
+
+    Devuelve 0 cuando el flujo termina sin excepción no controlada.
+    """
     print("==========================================================")
     print("  AUDITOR CREATIVO DE REELS v3.5 (COMITÉ 4 EDITORES IG)")
     print("==========================================================")
@@ -1223,7 +1232,7 @@ def main():
     muestras = recopilar_muestras_por_modo()
     if not muestras:
         print("⚠️ No hay vídeos en Cola_Reels con estado LISTO/PROGRAMADO_APP para auditar.")
-        return
+        return 0
 
     metricas_ig = recopilar_metricas_ig_por_formato()
     aud_rows = _leer_rango("'Auditoria_IG'!A1:D42")
@@ -1259,7 +1268,7 @@ def main():
 
     if not inspecciones:
         print("⚠️ No se pudo inspeccionar ningún vídeo MP4.")
-        return
+        return 0
 
     diag_map = {str(d.get("modo") or "").upper(): d for d in diag_list}
     filas_crea = []
@@ -1367,7 +1376,12 @@ def main():
         )
 
     print(f"\n-> Fin Auditoría Creativa: {len(filas_crea)} modos auditados | {n_vid_vistos} vídeos analizados | {len(tendencias_adaptadas)} tendencias | {len(nuevas_props)} propuestas.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        sys.exit(main() or 0)
+    except KeyboardInterrupt:
+        print("⚠️ Auditoría creativa interrumpida por el usuario (Ctrl+C).")
+        sys.exit(130)
