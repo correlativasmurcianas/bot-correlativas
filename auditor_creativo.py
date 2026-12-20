@@ -1258,7 +1258,11 @@ def main() -> int:
             print(f"-> [{m['modo']}] Auditado recientemente ({dg.get('nota_1_10')}/10). Reutilizando análisis para reservar cuota a Fase 2.")
         else:
             print(f"-> Analizando MP4 completo con Comité de 4 Editores [{m['modo']}] ({m['id_reel']})...")
-            dg = auditar_video_nativo_gemini(it, metricas_ig, aud_txt)
+            met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
+            prompt_v = f"""Eres el Comité de 4 Editores de Vídeo de Instagram de '@lascorrelativasmurcianas' (historia inédita y Semana Santa de Murcia).\nMIRA Y ESCUCHA ESTE VÍDEO MP4 COMPLETO DEL MODO [{it['modo']}] ({it['cofradia']}).\nTelemetría medida: dur={it['duracion_s']}s | res={it['resolucion']} | mov_global={it['mov_global']} | mov_manos={it['mov_manos']} | manos_mediapipe={it['manos_detectadas_frames']} | hook_3s={it['hook_3s_delta']} | vol_medio={it.get('vol_medio_db')}dB | vol_max={it.get('vol_max_db')}dB.\n(Referencia técnica audio: vol_max entre -3.0 dB y -0.5 dB con vol_medio entre -20 dB y -12 dB ES CORRECTO y profesional, NO es saturación.)\nMétricas IG reales de este modo: {json.dumps(met_modo, ensure_ascii=False)}\nAudiencia IG: {aud_txt[:700]}\n\nDELIBERACIÓN DEL COMITÉ DE 4 EXPERTOS:\n- Editor 1 (Hook 0-3s): ¿Atrapa en los primeros 0.8s o hay retardo? ¿El primer fotograma genera curiosidad real?\n- Editor 2 (Ritmo Visual y Motion Graphics): ¿Cambia de plano cada 2.5–3.5s o se siente estático? ¿El texto estorba?\n- Editor 3 (Sonido Broadcast): ¿Voz nítida y cálida sin saturación? ¿La marcha suena con ducking sin tapar la voz?\n- Editor 4 (Anti-Redundancia): ¿Se confunde con otros modos existentes o tiene identidad propia inconfundible?\n\nDEVUELVE SOLO JSON:\n{{\n  "modo": "{it['modo']}",\n  "nota_1_10": 6,\n  "redundante_con": "ninguno | OTRO_MODO",\n  "diagnostico_duro": "Crítica directa y constructiva con minuto:segundo exacto...",\n  "recomendacion_estilo_remotion": "prensa_macro | cronica_3d | comparativa_archivo | dossier_citas"\n}}"""
+            dg = _analizar_video_integro_gemini(prompt_v, mp4_bytes=it.get("mp4_bytes") or b"")
+            if not (dg and "nota_1_10" in dg):
+                dg = _analizar_tira_frames_respaldo(prompt_v, it.get("tira_jpg") or b"")
             time.sleep(4)
             if dg:
                 print(f"   ✓ Auditado [{m['modo']}]: {dg.get('nota_1_10')}/10 | {str(dg.get('diagnostico_duro', ''))[:80]}...")
