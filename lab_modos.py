@@ -42,7 +42,13 @@ WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
 MODELOS_GEMINI_RESPALDO = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+
 MAX_CHARS_ARCHIVO_OBJ = 90000
+UMBRAL_MODO_PARCHES_CHARS = 12000
+MAX_PROMPT_CHARS_GROQ = 18000
+TIMEOUT_OPENAI_S = 120
+TIMEOUT_GROQ_S = 90
+TIMEOUT_GEMINI_MS = 120_000
 
 ACCION_LAB = os.environ.get("ACCION_LAB", "crear_pr_mejora").strip()
 ID_PROPUESTA = os.environ.get("ID_PROPUESTA", "").strip()
@@ -133,7 +139,12 @@ def _leer_modo_id_de_plugin(ruta_plugin: str) -> str:
         for node in tree.body:
             if isinstance(node, ast.Assign):
                 for tgt in node.targets:
-                    if isinstance(tgt, ast.Name) and tgt.id == "MODO_ID" and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                    if (
+                        isinstance(tgt, ast.Name)
+                        and tgt.id == "MODO_ID"
+                        and isinstance(node.value, ast.Constant)
+                        and isinstance(node.value.value, str)
+                    ):
                         return node.value.value.strip()
     except Exception:
         pass
@@ -166,34 +177,49 @@ def _buscar_fila_propuesta(id_prop: str) -> tuple[int | None, list | None]:
     return None, None
 
 
-def _actualizar_propuesta(fila: int, estado: str, pr_num: str = None, pr_url: str = None, merge_sha: str = None, video_url: str = None):
+def _actualizar_propuesta(
+    fila: int,
+    estado: str,
+    pr_num: str = None,
+    pr_url: str = None,
+    merge_sha: str = None,
+    video_url: str = None,
+):
     if not fila:
         return
     _sheets_exec_lab(
         sheets_svc.spreadsheets().values().update(
-            spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!L{fila}",
-            valueInputOption="RAW", body={"values": [[estado]]},
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_PROPUESTAS}'!L{fila}",
+            valueInputOption="RAW",
+            body={"values": [[estado]]},
         )
     )
     if pr_num is not None or pr_url is not None:
         _sheets_exec_lab(
             sheets_svc.spreadsheets().values().update(
-                spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!M{fila}:N{fila}",
-                valueInputOption="RAW", body={"values": [[str(pr_num or ""), str(pr_url or "")]]},
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_PROPUESTAS}'!M{fila}:N{fila}",
+                valueInputOption="RAW",
+                body={"values": [[str(pr_num or ""), str(pr_url or "")]]},
             )
         )
     if merge_sha is not None:
         _sheets_exec_lab(
             sheets_svc.spreadsheets().values().update(
-                spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!O{fila}",
-                valueInputOption="RAW", body={"values": [[str(merge_sha)]]},
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_PROPUESTAS}'!O{fila}",
+                valueInputOption="RAW",
+                body={"values": [[str(merge_sha)]]},
             )
         )
     if video_url is not None:
         _sheets_exec_lab(
             sheets_svc.spreadsheets().values().update(
-                spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!P{fila}",
-                valueInputOption="RAW", body={"values": [[str(video_url)]]},
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_PROPUESTAS}'!P{fila}",
+                valueInputOption="RAW",
+                body={"values": [[str(video_url)]]},
             )
         )
 
@@ -230,6 +256,35 @@ def _extraer_json(txt: str) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
+def _respuesta_ia_valida(d: dict | None) -> bool:
+    if not isinstance(d, dict):
+        return False
+    return (
+        (isinstance(d.get("archivos"), dict) and len(d["archivos"]) > 0)
+        or (isinstance(d.get("parches"), dict) and len(d["parches"]) > 0)
+    )
+
+
+def _aplicar_parches_texto(original: str, parches: list) -> tuple[bool, str, str]:
+    if not isinstance(parches, list) or not parches:
+        return False, "", "Lista de parches vacía o inválida."
+    nuevo = original
+    for idx, p in enumerate(parches, start=1):
+        if not isinstance(p, dict):
+            return False, "", f"Parche #{idx} no es un objeto."
+        buscar = p.get("buscar")
+        reemplazar = p.get("reemplazar")
+        if not isinstance(buscar, str) or not buscar or not isinstance(reemplazar, str):
+            return False, "", f"Parche #{idx} requiere 'buscar' (no vacío) y 'reemplazar' (string)."
+        ocurrencias = nuevo.count(buscar)
+        if ocurrencias == 0:
+            return False, "", f"Parche #{idx} no coincide con el archivo: {buscar[:80]!r}"
+        if ocurrencias > 1:
+            return False, "", f"Parche #{idx} es ambiguo ({ocurrencias} coincidencias): {buscar[:80]!r}"
+        nuevo = nuevo.replace(buscar, reemplazar, 1)
+    return True, nuevo, "OK"
+
+
 def _extraer_contenido_openai_seguro(resp) -> str:
     try:
         j = resp.json()
@@ -247,16 +302,30 @@ def _extraer_contenido_openai_seguro(resp) -> str:
     return content.strip() if isinstance(content, str) else ""
 
 
-def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], prompt: str, json_mode: bool = False, timeout_s: int = 60):
+def _llamar_openai_coder(
+    prov: str,
+    url: str,
+    token: str,
+    modelos: list[str],
+    prompt: str,
+    json_mode: bool = False,
+    timeout_s: int = TIMEOUT_OPENAI_S,
+    max_tokens: int = 8192,
+    max_prompt_chars: int = 0,
+):
     cred_key = (prov, token)
     if not token or cred_key in _PROVS_LAB_AGOTADOS:
         return None
+    if max_prompt_chars > 0 and len(prompt) > max_prompt_chars:
+        print(f"   [Salto {prov}] Prompt demasiado largo ({len(prompt)} > {max_prompt_chars} car.)")
+        return None
+
     for mod in modelos:
         try:
             pay = {
                 "model": mod,
                 "temperature": 0.1,
-                "max_tokens": 14000,
+                "max_tokens": max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
             }
             if json_mode:
@@ -270,7 +339,11 @@ def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], pr
                 json=pay,
                 timeout=timeout_s,
             )
-            if r.status_code == 400 and ("response_format" in pay or "reasoning_effort" in pay or pay.get("max_tokens", 0) > 8192):
+            if r.status_code == 400 and (
+                "response_format" in pay
+                or "reasoning_effort" in pay
+                or pay.get("max_tokens", 0) > 8192
+            ):
                 pay.pop("response_format", None)
                 pay.pop("reasoning_effort", None)
                 if pay.get("max_tokens", 0) > 8192:
@@ -281,7 +354,9 @@ def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], pr
                     json=pay,
                     timeout=timeout_s,
                 )
-            if r.status_code == 400 and pay.get("max_tokens", 0) > 4096 and any(w in str(getattr(r, "text", "")).lower() for w in ("token", "max_", "limit", "range")):
+            if r.status_code == 400 and pay.get("max_tokens", 0) > 4096 and any(
+                w in str(getattr(r, "text", "")).lower() for w in ("token", "max_", "limit", "range")
+            ):
                 pay["max_tokens"] = 4096
                 r = cffi_requests.post(
                     url,
@@ -293,14 +368,17 @@ def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], pr
             if r.status_code == 200:
                 txt = _extraer_contenido_openai_seguro(r)
                 d = _extraer_json(txt)
-                if d and isinstance(d.get("archivos"), dict):
+                if _respuesta_ia_valida(d):
                     print(f"   ✓ Código generado con {prov} ({mod})")
                     return d
-                print(f"   [Aviso {prov} {mod}] Respuesta 200 sin JSON 'archivos' válido ({len(txt)} car.)")
+                print(f"   [Aviso {prov} {mod}] Respuesta 200 sin JSON válido ({len(txt)} car.)")
             else:
-                print(f"   [Aviso {prov} {mod}] HTTP {r.status_code}: {str(getattr(r, 'text', ''))[:140]}")
+                r_txt = str(getattr(r, "text", ""))
+                print(f"   [Aviso {prov} {mod}] HTTP {r.status_code}: {r_txt[:140]}")
                 if r.status_code in (401, 402, 403):
                     _PROVS_LAB_AGOTADOS.add(cred_key)
+                    break
+                if r.status_code == 413 or (r.status_code == 429 and "request too large" in r_txt.lower()):
                     break
                 if r.status_code in (404, 410, 429):
                     continue
@@ -309,7 +387,14 @@ def _llamar_openai_coder(prov: str, url: str, token: str, modelos: list[str], pr
     return None
 
 
-def _intentar_gemini_coder(gem_keys: list[str], mods_gem: list[str], prompt: str, ignorar_cooldown: bool = False, omitir_lite: bool = False) -> dict | None:
+def _intentar_gemini_coder(
+    gem_keys: list[str],
+    mods_gem: list[str],
+    prompt: str,
+    ignorar_cooldown: bool = False,
+    omitir_lite: bool = False,
+    max_output_tokens: int = 8192,
+) -> dict | None:
     ahora = time.time()
     for mod in mods_gem:
         if omitir_lite and "lite" in mod.lower():
@@ -320,31 +405,49 @@ def _intentar_gemini_coder(gem_keys: list[str], mods_gem: list[str], prompt: str
             if (k, mod) in _GEMINI_LAB_PERM or (k, mod) in _GEMINI_LAB_AGOTADOS:
                 continue
             try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=55_000))
-                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.1, "max_output_tokens": 16384}
+                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=TIMEOUT_GEMINI_MS))
+                cfg_kw = {
+                    "response_mime_type": "application/json",
+                    "temperature": 0.1,
+                    "max_output_tokens": max_output_tokens,
+                }
                 if "3.8" in mod or "4-" in mod:
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 try:
                     resp = client.models.generate_content(
-                        model=mod, contents=prompt,
+                        model=mod,
+                        contents=prompt,
                         config=types.GenerateContentConfig(**cfg_kw),
                     )
                 except Exception as e_in:
-                    if "400" in str(e_in) and ("thinking_config" in cfg_kw or cfg_kw.get("max_output_tokens", 0) > 8192):
+                    if "400" in str(e_in) and (
+                        "thinking_config" in cfg_kw or cfg_kw.get("max_output_tokens", 0) > 8192
+                    ):
                         cfg_kw.pop("thinking_config", None)
-                        if cfg_kw.get("max_output_tokens", 0) > 8192:
-                            cfg_kw["max_output_tokens"] = 8192
+                        cfg_kw["max_output_tokens"] = min(cfg_kw.get("max_output_tokens", 8192), 8192)
                         resp = client.models.generate_content(
-                            model=mod, contents=prompt,
+                            model=mod,
+                            contents=prompt,
                             config=types.GenerateContentConfig(**cfg_kw),
                         )
                     else:
                         raise
-                d = _extraer_json(getattr(resp, "text", "") or "")
-                if d and isinstance(d.get("archivos"), dict):
+
+                raw_txt = getattr(resp, "text", "") or ""
+                d = _extraer_json(raw_txt)
+                if _respuesta_ia_valida(d):
                     print(f"   ✓ Código generado con Gemini ({mod})")
                     return d
-                print(f"   [Aviso Gemini {mod}] Respuesta sin JSON 'archivos' válido.")
+
+                fin = ""
+                cands = getattr(resp, "candidates", None) or []
+                if cands:
+                    fin = str(getattr(cands[0], "finish_reason", "") or "")
+                print(
+                    f"   [Aviso Gemini {mod}] Respuesta sin JSON 'archivos'/'parches' válido "
+                    f"(len={len(raw_txt)}, finish={fin}, cola={raw_txt[-140:]!r})"
+                )
+                break  # evita quemar las demás API keys con el mismo truncado o esquema inválido
             except Exception as e:
                 err = str(e)
                 print(f"   [Aviso Gemini {mod} en Lab] {err[:120]}")
@@ -355,13 +458,31 @@ def _intentar_gemini_coder(gem_keys: list[str], mods_gem: list[str], prompt: str
                     _GEMINI_LAB_PERM.add((k, mod))
                 elif any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
                     _GEMINI_LAB_AGOTADOS.add((k, mod))
-                elif any(c in err for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out", "timeout")):
+                elif any(
+                    c in err
+                    for c in (
+                        "408",
+                        "500",
+                        "502",
+                        "503",
+                        "504",
+                        "UNAVAILABLE",
+                        "DEADLINE_EXCEEDED",
+                        "timed out",
+                        "timeout",
+                    )
+                ):
                     _GEMINI_LAB_COOLDOWN[mod] = time.time() + 180
                     break
     return None
 
 
-def _llamar_coder_ia(prompt: str, preferir_externos: bool = False, omitir_lite: bool = False) -> dict | None:
+def _llamar_coder_ia(
+    prompt: str,
+    preferir_externos: bool = False,
+    omitir_lite: bool = False,
+    max_out: int = 8192,
+) -> dict | None:
     gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
     mods_gem = []
     for m in list(ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False) or []) + list(MODELOS_GEMINI_RESPALDO):
@@ -371,21 +492,62 @@ def _llamar_coder_ia(prompt: str, preferir_externos: bool = False, omitir_lite: 
     def _probar_externos() -> dict | None:
         groq_keys = [k.strip() for k in os.environ.get("GROQ_API_KEY", "").split(",") if k.strip()]
         if groq_keys:
-            modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+            modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or [
+                "openai/gpt-oss-120b",
+                "qwen/qwen3.8-27b",
+                "openai/gpt-oss-20b",
+            ]
             for gk in groq_keys:
-                d = _llamar_openai_coder("Groq", "https://api.groq.com/openai/v1/chat/completions", gk, modelos_groq[:4], prompt, json_mode=True, timeout_s=60)
+                d = _llamar_openai_coder(
+                    "Groq",
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    gk,
+                    modelos_groq[:4],
+                    prompt,
+                    json_mode=True,
+                    timeout_s=TIMEOUT_GROQ_S,
+                    max_tokens=min(max_out, 4096),
+                    max_prompt_chars=MAX_PROMPT_CHARS_GROQ,
+                )
                 if d:
                     return d
 
         cascada = []
         if NVIDIA_API_KEY:
-            mods_nv = ia_comite.descubrir_modelos_nvidia() if hasattr(ia_comite, "descubrir_modelos_nvidia") else ["google/gemma-4-31b-it"]
-            cascada.append(("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, mods_nv, False, 60))
+            mods_nv = (
+                ia_comite.descubrir_modelos_nvidia()
+                if hasattr(ia_comite, "descubrir_modelos_nvidia")
+                else ["google/gemma-4-31b-it"]
+            )
+            cascada.append((
+                "NVIDIA",
+                "https://integrate.api.nvidia.com/v1/chat/completions",
+                NVIDIA_API_KEY,
+                mods_nv,
+                False,
+                TIMEOUT_OPENAI_S,
+            ))
         if COHERE_API_KEY:
-            cascada.append(("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_API_KEY, ["command-a-03-2025"], False, 60))
+            cascada.append((
+                "Cohere",
+                "https://api.cohere.ai/compatibility/v1/chat/completions",
+                COHERE_API_KEY,
+                ["command-a-03-2025"],
+                False,
+                TIMEOUT_OPENAI_S,
+            ))
 
         for prov, url, tok, mods, j_mode, t_s in cascada:
-            d = _llamar_openai_coder(prov, url, tok, mods, prompt, json_mode=j_mode, timeout_s=t_s)
+            d = _llamar_openai_coder(
+                prov,
+                url,
+                tok,
+                mods,
+                prompt,
+                json_mode=j_mode,
+                timeout_s=t_s,
+                max_tokens=max_out,
+            )
             if d:
                 return d
 
@@ -393,40 +555,65 @@ def _llamar_coder_ia(prompt: str, preferir_externos: bool = False, omitir_lite: 
         if or_keys:
             mods_or = ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:4]
             for ok_tok in or_keys:
-                d = _llamar_openai_coder("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", ok_tok, mods_or, prompt, json_mode=False, timeout_s=50)
+                d = _llamar_openai_coder(
+                    "OpenRouter",
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    ok_tok,
+                    mods_or,
+                    prompt,
+                    json_mode=False,
+                    timeout_s=TIMEOUT_OPENAI_S,
+                    max_tokens=max_out,
+                )
                 if d:
                     return d
         return None
 
+    gem_probados = mods_gem[:6]
     if preferir_externos:
         d_ext = _probar_externos()
         if d_ext:
             return d_ext
         if gem_keys:
-            d_gem = _intentar_gemini_coder(gem_keys, mods_gem[:6], prompt, omitir_lite=omitir_lite)
+            d_gem = _intentar_gemini_coder(
+                gem_keys,
+                gem_probados,
+                prompt,
+                omitir_lite=omitir_lite,
+                max_output_tokens=max_out,
+            )
             if d_gem:
                 return d_gem
     else:
         if gem_keys:
-            d_gem = _intentar_gemini_coder(gem_keys, mods_gem[:6], prompt, omitir_lite=omitir_lite)
+            d_gem = _intentar_gemini_coder(
+                gem_keys,
+                gem_probados,
+                prompt,
+                omitir_lite=omitir_lite,
+                max_output_tokens=max_out,
+            )
             if d_gem:
                 return d_gem
         d_ext = _probar_externos()
         if d_ext:
             return d_ext
 
-    # Reintento final con respaldo fijo de Gemini si algún modelo solo estuvo en cooldown temporal
+    # Solo probar respaldos fijos que NO estuvieran ya en gem_probados y respetando cooldown
     if gem_keys:
-        cands_final = [m for m in MODELOS_GEMINI_RESPALDO if not (omitir_lite and "lite" in m.lower())]
-        pendientes = any(
-            (k, m_f) not in _GEMINI_LAB_PERM and (k, m_f) not in _GEMINI_LAB_AGOTADOS
-            for m_f in cands_final
-            for k in gem_keys
-        )
-        if pendientes:
-            time.sleep(3)
-            return _intentar_gemini_coder(gem_keys, cands_final, prompt, ignorar_cooldown=True, omitir_lite=omitir_lite)
-
+        cands_extra = [
+            m for m in MODELOS_GEMINI_RESPALDO
+            if m not in gem_probados and not (omitir_lite and "lite" in m.lower())
+        ]
+        if cands_extra:
+            return _intentar_gemini_coder(
+                gem_keys,
+                cands_extra,
+                prompt,
+                ignorar_cooldown=False,
+                omitir_lite=omitir_lite,
+                max_output_tokens=max_out,
+            )
     return None
 
 
@@ -439,9 +626,48 @@ def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
         return False, f"SyntaxError en {rel} línea {se.lineno}: {se.msg}"
 
     es_plugin = rel.startswith(f"{PLUGINS_DIR}/") or rel == "modos_lab.py"
-    modulos_prohibidos = {"socket", "shutil", "pathlib", "requests", "urllib", "http", "curl_cffi", "ctypes", "importlib", "pickle", "subprocess"}
-    llamadas_prohibidas = {"eval", "exec", "compile", "__import__", "system", "popen", "getenv", "getattr", "setattr", "globals", "locals", "vars", "breakpoint"}
-    atributos_prohibidos = {"environ", "getenv", "system", "popen", "execv", "execve", "execl", "spawnl", "spawnv", "putenv", "__subclasses__", "__builtins__"}
+    modulos_prohibidos = {
+        "socket",
+        "shutil",
+        "pathlib",
+        "requests",
+        "urllib",
+        "http",
+        "curl_cffi",
+        "ctypes",
+        "importlib",
+        "pickle",
+        "subprocess",
+    }
+    llamadas_prohibidas = {
+        "eval",
+        "exec",
+        "compile",
+        "__import__",
+        "system",
+        "popen",
+        "getenv",
+        "getattr",
+        "setattr",
+        "globals",
+        "locals",
+        "vars",
+        "breakpoint",
+    }
+    atributos_prohibidos = {
+        "environ",
+        "getenv",
+        "system",
+        "popen",
+        "execv",
+        "execve",
+        "execl",
+        "spawnl",
+        "spawnv",
+        "putenv",
+        "__subclasses__",
+        "__builtins__",
+    }
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -637,7 +863,11 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
     tit = str(prop_row[4] if len(prop_row) > 4 else "")
     que_falla = str(prop_row[5] if len(prop_row) > 5 else "")
     que_hara = str(prop_row[7] if len(prop_row) > 7 else "")
-    archivos_raw = [re.sub(r"^(?:\./)+", "", x.strip().replace("\\", "/")) for x in str(prop_row[10] if len(prop_row) > 10 else "modos_lab.py").split(",") if x.strip()]
+    archivos_raw = [
+        re.sub(r"^(?:\./)+", "", x.strip().replace("\\", "/"))
+        for x in str(prop_row[10] if len(prop_row) > 10 else "modos_lab.py").split(",")
+        if x.strip()
+    ]
 
     archivos_obj, plugin_slug_obj = _resolver_objetivos_edicion(tipo, tit, archivos_raw)
     if not archivos_obj:
@@ -664,13 +894,22 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
         reglas_txt = fh_r.read()[:2500]
 
     es_modo_video = tipo in ("NUEVO_MODO", "MEJORA_MODO") or bool(plugin_slug_obj)
+    usar_parches = (
+        len(contexto_archivos) > 0
+        and sum(len(v) for v in contexto_archivos.values()) > UMBRAL_MODO_PARCHES_CHARS
+    )
+    max_out_ia = 4096 if usar_parches else 12000
     ultimo_error = ""
+    fallos_sin_respuesta = 0
 
     for intento_cod in range(3):
         if intento_cod > 0 and ultimo_error and "La IA no devolvió" in ultimo_error:
+            if fallos_sin_respuesta >= 1:
+                break  # ya se probó toda la cascada de proveedores; evitar quemar cuota
             time.sleep(15)
+
         bloque_notas = f"INSTRUCCIONES / CRÍTICAS A CORREGIR DEL EDITOR O AUDITOR:\n{notas}\n" if notas else ""
-        bloque_error = f"ERROR DE COMPILACIÓN/TEST ANTERIOR QUE DEBES CORREGIR:\n{ultimo_error}\n" if ultimo_error else ""
+        bloque_error = f"ERROR DE COMPILACIÓN/TEST/PARCHE ANTERIOR QUE DEBES CORREGIR:\n{ultimo_error}\n" if ultimo_error else ""
         bloque_plantilla = f"\nPLANTILLA DE PLUGIN DE REFERENCIA ({PLUGINS_DIR}/hemeroteca_lupa_viva.py):\n{plantilla_ref}\n" if plantilla_ref else ""
 
         reglas_plugin = (
@@ -680,8 +919,33 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
             f"4. Adapta siempre el ritmo a la duración real de la locución del sandbox (NO fijes duraciones rígidas de 6s ni años fijos de ejemplo como 1971; usa los datos de la ficha recibida).\n"
             f"5. PROHIBIDO importar `requests`, `sys`, `subprocess`, `importlib`, `socket`, `urllib`, usar `getattr` o leer `os.environ` dentro del plugin."
             if es_modo_video
-            else "1. Devuelve el archivo COMPLETO corregido sin truncar ni eliminar ninguna función existente (especialmente `main()`).\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML), ser JSON válido y pasar `tests_sistema.py`."
+            else "1. Modifica SOLO lo necesario para arreglar el problema sin eliminar funciones existentes (especialmente `main()`).\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML), ser JSON válido y pasar `tests_sistema.py`."
         )
+
+        if usar_parches:
+            esquema_salida = f"""DEVUELVE SOLO JSON con PARCHES EXACTOS (NO devuelvas el archivo entero):
+{{
+  "modo_lab_id": "NOMBRE_EN_MAYUSCULAS_SI_APLICA",
+  "nombre_ui": "🎬 Nombre corto para botón",
+  "descripcion": "Descripción breve del modo",
+  "resumen_cambio": "Explicación clara de qué se creó o corrigió",
+  "parches": {{
+    "{archivos_obj[0]}": [
+      {{"buscar": "fragmento exacto y único del archivo actual", "reemplazar": "fragmento nuevo"}}
+    ]
+  }}
+}}"""
+        else:
+            esquema_salida = f"""DEVUELVE SOLO JSON:
+{{
+  "modo_lab_id": "NOMBRE_EN_MAYUSCULAS_SI_APLICA",
+  "nombre_ui": "🎬 Nombre corto para botón",
+  "descripcion": "Descripción breve del modo",
+  "resumen_cambio": "Explicación clara de qué se creó o corrigió",
+  "archivos": {{
+    "{archivos_obj[0]}": "contenido completo del archivo..."
+  }}
+}}"""
 
         prompt = f"""Eres el Ingeniero Senior Python/FFmpeg/Remotion implementando en una RAMA DE PRUEBAS ({rama}) una propuesta aprobada para pruebas.
 REGLAS INQUEBRANTABLES:
@@ -700,24 +964,17 @@ CONTENIDO ACTUAL COMPLETO DEL ARCHIVO OBJETIVO:
 REQUISITOS ESTRICTOS:
 {reglas_plugin}
 
-DEVUELVE SOLO JSON:
-{{
-  "modo_lab_id": "NOMBRE_EN_MAYUSCULAS_SI_APLICA",
-  "nombre_ui": "🎬 Nombre corto para botón",
-  "descripcion": "Descripción breve del modo",
-  "resumen_cambio": "Explicación clara de qué se creó o corrigió",
-  "archivos": {{
-    "{archivos_obj[0]}": "contenido completo del archivo..."
-  }}
-}}"""
-        # Si un intento previo falló validación, escalamos a modelos fuertes (Groq/NVIDIA/Cohere y sin flash-lite)
+{esquema_salida}"""
+
         res = _llamar_coder_ia(
             prompt,
             preferir_externos=(intento_cod == 1),
             omitir_lite=(intento_cod >= 1),
+            max_out=max_out_ia,
         )
-        if not res or not res.get("archivos"):
-            ultimo_error = "La IA no devolvió JSON con archivos."
+        if not _respuesta_ia_valida(res):
+            fallos_sin_respuesta += 1
+            ultimo_error = "La IA no devolvió JSON con archivos/parches."
             print(f"   [Intento {intento_cod + 1}/3] {ultimo_error}")
             continue
 
@@ -729,19 +986,65 @@ DEVUELVE SOLO JSON:
             with open(ruta_ml, "r", encoding="utf-8") as fml:
                 backup_ml = fml.read()
 
-        for rel, cont in res["archivos"].items():
-            rel_norm = re.sub(r"^(?:\./)+", "", str(rel or "").strip().replace("\\", "/"))
-            if rel_norm not in archivos_permitidos or rel_norm in ARCHIVOS_PROHIBIDOS_AUTO or rel_norm == "modos_lab.py" or ".." in rel_norm or rel_norm.startswith("/"):
+        error_parche = ""
+        if isinstance(res.get("parches"), dict) and res["parches"]:
+            for rel, lista_parches in res["parches"].items():
+                rel_norm = re.sub(r"^(?:\./)+", "", str(rel or "").strip().replace("\\", "/"))
+                if (
+                    rel_norm not in archivos_permitidos
+                    or rel_norm in ARCHIVOS_PROHIBIDOS_AUTO
+                    or rel_norm == "modos_lab.py"
+                    or ".." in rel_norm
+                    or rel_norm.startswith("/")
+                ):
+                    continue
+                if rel_norm not in contexto_archivos:
+                    error_parche = f"No hay contenido base para parchear '{rel_norm}'."
+                    break
+                ok_p, texto_nuevo, msg_p = _aplicar_parches_texto(contexto_archivos[rel_norm], lista_parches)
+                if not ok_p:
+                    error_parche = f"Error aplicando parche en {rel_norm}: {msg_p}"
+                    break
+                full_p = os.path.join(ROOT, rel_norm)
+                backups[rel_norm] = contexto_archivos[rel_norm]
+                with open(full_p, "w", encoding="utf-8") as fw:
+                    fw.write(texto_nuevo)
+                rutas_escritas.append(rel_norm)
+
+            if error_parche:
+                for rel, old_txt in backups.items():
+                    with open(os.path.join(ROOT, rel), "w", encoding="utf-8") as fw:
+                        fw.write(old_txt)
+                if backup_ml:
+                    with open(ruta_ml, "w", encoding="utf-8") as fw_ml:
+                        fw_ml.write(backup_ml)
+                ultimo_error = error_parche
+                print(f"   [Parche fallido intento {intento_cod + 1}/3] {error_parche[:300]}")
                 continue
-            full_p = os.path.join(ROOT, rel_norm)
-            if os.path.exists(full_p):
-                with open(full_p, "r", encoding="utf-8") as fh_b:
-                    backups[rel_norm] = fh_b.read()
-            os.makedirs(os.path.dirname(full_p) or ROOT, exist_ok=True)
-            texto_archivo = json.dumps(cont, indent=2, ensure_ascii=False) + "\n" if isinstance(cont, (dict, list)) else str(cont)
-            with open(full_p, "w", encoding="utf-8") as fw:
-                fw.write(texto_archivo)
-            rutas_escritas.append(rel_norm)
+        else:
+            for rel, cont in res["archivos"].items():
+                rel_norm = re.sub(r"^(?:\./)+", "", str(rel or "").strip().replace("\\", "/"))
+                if (
+                    rel_norm not in archivos_permitidos
+                    or rel_norm in ARCHIVOS_PROHIBIDOS_AUTO
+                    or rel_norm == "modos_lab.py"
+                    or ".." in rel_norm
+                    or rel_norm.startswith("/")
+                ):
+                    continue
+                full_p = os.path.join(ROOT, rel_norm)
+                if os.path.exists(full_p):
+                    with open(full_p, "r", encoding="utf-8") as fh_b:
+                        backups[rel_norm] = fh_b.read()
+                os.makedirs(os.path.dirname(full_p) or ROOT, exist_ok=True)
+                texto_archivo = (
+                    json.dumps(cont, indent=2, ensure_ascii=False) + "\n"
+                    if isinstance(cont, (dict, list))
+                    else str(cont)
+                )
+                with open(full_p, "w", encoding="utf-8") as fw:
+                    fw.write(texto_archivo)
+                rutas_escritas.append(rel_norm)
 
         if not rutas_escritas:
             ultimo_error = "No hubo archivos permitidos dentro del objetivo para modificar."
@@ -950,7 +1253,9 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
     fecha_doc = str(cand[4] or "1946")
     laminas_txt = json.loads(cand[7] or "[]")
     file_ids = json.loads(cand[8] or "[]")
-    loc = str(cand[17] if len(cand) > 17 else "").strip() or rm.generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_txt, cand[6] if len(cand) > 6 else "")
+    loc = str(cand[17] if len(cand) > 17 else "").strip() or rm.generar_guion_locucion(
+        cofradia, periodico, fecha_doc, laminas_txt, cand[6] if len(cand) > 6 else ""
+    )
     return {
         "cofradia": cofradia,
         "periodico": periodico,
@@ -974,7 +1279,10 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
         if modo_objetivo and modos_lab.soporta_modo(modo_objetivo):
             modo_run = modo_objetivo
         elif tipo_prop == "NUEVO_MODO":
-            msg_err = f"El nuevo modo '{modo_objetivo}' no quedó registrado en modos_lab.py (disponibles: {list(modos_lab.MODOS_DISPONIBLES_LAB.keys())})."
+            msg_err = (
+                f"El nuevo modo '{modo_objetivo}' no quedó registrado en modos_lab.py "
+                f"(disponibles: {list(modos_lab.MODOS_DISPONIBLES_LAB.keys())})."
+            )
             print(f"   ⚠️ {msg_err}")
             return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": msg_err}
         else:
@@ -995,9 +1303,24 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
             out_mp4 = os.path.join(tmp_d, f"demo_{id_prop}.mp4")
 
             modos_lab.ejecutar_modo_lab(
-                modo_run, tmp_d, muestra["orig_img"], muestra["lam_imgs"], muestra["logo_img"], muestra["escudo_img"],
-                muestra["cofradia"], muestra["periodico"], muestra["fecha_doc"], muestra["loc"], muestra["laminas_txt"],
-                p_mp3, p_srt, p_ass, dur, marcha, m_start, out_mp4,
+                modo_run,
+                tmp_d,
+                muestra["orig_img"],
+                muestra["lam_imgs"],
+                muestra["logo_img"],
+                muestra["escudo_img"],
+                muestra["cofradia"],
+                muestra["periodico"],
+                muestra["fecha_doc"],
+                muestra["loc"],
+                muestra["laminas_txt"],
+                p_mp3,
+                p_srt,
+                p_ass,
+                dur,
+                marcha,
+                m_start,
+                out_mp4,
             )
             with open(out_mp4, "rb") as fm:
                 mp4_bytes = fm.read()
@@ -1019,7 +1342,10 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
                 cand_aud = ac.reauditar_video_demo_lab(mp4_bytes, modo_run, muestra["cofradia"], tit, que_hara + nota_ctx)
                 if isinstance(cand_aud, dict):
                     audit_res = cand_aud
-                    print(f"   [Re-auditoría Demo {modo_run}] aprobado={audit_res.get('aprobado')} | nota={audit_res.get('nota_1_10')}/10 | {audit_res.get('diagnostico_duro', '')[:140]}")
+                    print(
+                        f"   [Re-auditoría Demo {modo_run}] aprobado={audit_res.get('aprobado')} | "
+                        f"nota={audit_res.get('nota_1_10')}/10 | {audit_res.get('diagnostico_duro', '')[:140]}"
+                    )
             except Exception as e_aud:
                 print(f"   [Aviso re-auditoría demo] {e_aud}")
 
@@ -1087,13 +1413,34 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
                 break
             critica = str(audit_res.get("diagnostico_duro") or "El vídeo demo no superó la re-auditoría visual/audio.")
             if intento + 1 >= max_intentos_visuales:
-                _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Rechazado re-auditoría ({audit_res.get('nota_1_10', '-')}/10): {critica[:120]}")
+                _actualizar_propuesta(
+                    fila,
+                    "ERROR_PR",
+                    video_url=f"Rechazado re-auditoría ({audit_res.get('nota_1_10', '-')}/10): {critica[:120]}",
+                )
                 raise RuntimeError(f"Demo no superó la re-auditoría automática: {critica}")
-            notas_act = (f"{notas_act}\n" if notas_act else "") + f"CORREGIR TRAS RE-AUDITORÍA DEL VÍDEO DEMO ({audit_res.get('nota_1_10', '-')}/10): {critica}"
+            notas_act = (
+                (f"{notas_act}\n" if notas_act else "")
+                + f"CORREGIR TRAS RE-AUDITORÍA DEL VÍDEO DEMO ({audit_res.get('nota_1_10', '-')}/10): {critica}"
+            )
 
     _run(["git", "add", "-A"])
     _run(["git", "rm", "-rf", "--cached", "--ignore-unmatch", "remotion_tv/node_modules"], check=False)
-    _run(["git", "reset", "-q", "HEAD", "--", "remotion_tv/node_modules", "remotion_tv/public/job", "remotion_tv/public/job_lab", "remotion_tv/props.json", "remotion_tv/props_lab.json"], check=False)
+    _run(
+        [
+            "git",
+            "reset",
+            "-q",
+            "HEAD",
+            "--",
+            "remotion_tv/node_modules",
+            "remotion_tv/public/job",
+            "remotion_tv/public/job_lab",
+            "remotion_tv/props.json",
+            "remotion_tv/props_lab.json",
+        ],
+        check=False,
+    )
     rc_diff, _ = _run(["git", "diff", "--cached", "--quiet"], check=False)
     if rc_diff != 0:
         _run(["git", "commit", "-m", f"lab({ID_PROPUESTA}): {str(row[4] if len(row) > 4 else 'mejora')[:65]}"])
@@ -1170,7 +1517,10 @@ def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO"):
     r_m = requests.put(
         f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{pr_num}/merge",
         headers=_gh_headers(),
-        json={"merge_method": "squash", "commit_title": f"Aceptado ({estado_final}): {row[4] if len(row) > 4 else ID_PROPUESTA}"},
+        json={
+            "merge_method": "squash",
+            "commit_title": f"Aceptado ({estado_final}): {row[4] if len(row) > 4 else ID_PROPUESTA}",
+        },
         timeout=25,
     )
     if r_m.status_code not in (200, 201):
@@ -1178,7 +1528,11 @@ def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO"):
     sha = str(r_m.json().get("sha") or "")
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
     try:
-        requests.delete(f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}", headers=_gh_headers(), timeout=15)
+        requests.delete(
+            f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}",
+            headers=_gh_headers(),
+            timeout=15,
+        )
     except Exception:
         pass
     _eliminar_demo_drive(row[15] if len(row) > 15 else "")
@@ -1250,7 +1604,11 @@ def accion_descartar_pr(fila: int, row: list):
             timeout=15,
         )
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
-    requests.delete(f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}", headers=_gh_headers(), timeout=15)
+    requests.delete(
+        f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}",
+        headers=_gh_headers(),
+        timeout=15,
+    )
     _eliminar_demo_drive(row[15] if len(row) > 15 else "")
     _actualizar_propuesta(fila, "DESCARTADO", video_url="")
     print(f"✓ Propuesta {ID_PROPUESTA} descartada y demo eliminada de Drive.")
@@ -1280,7 +1638,8 @@ def accion_reintentar_fallidas(max_por_run: int = 3):
 
     print(f"-> Encontradas {len(fallidas)} propuesta(s) en ERROR_PR. Reintentando hasta {max_por_run}...")
     ok_cnt, err_cnt = 0, 0
-    for fila_f, row_f in fallidas[:max_por_run]:
+    seleccionadas = fallidas[:max_por_run]
+    for pos, (fila_f, row_f) in enumerate(seleccionadas):
         pid = str(row_f[0]).strip()
         ID_PROPUESTA = pid
         print(f"\n=== REINTENTO AUTOMÁTICO: {pid} ===")
@@ -1292,6 +1651,8 @@ def accion_reintentar_fallidas(max_por_run: int = 3):
             print(f"   ❌ Falló reintento de {pid}: {str(e_f)[:200]}")
             _actualizar_propuesta(fila_f, "ERROR_PR", video_url=f"Error: {str(e_f)[:160]}")
             _run(["git", "clean", "-fd", PLUGINS_DIR], check=False)
+        if pos + 1 < len(seleccionadas):
+            time.sleep(5)
 
     print(f"\n-> Resumen reintentos: {ok_cnt} OK | {err_cnt} con error.")
     if ok_cnt == 0 and err_cnt > 0:
@@ -1304,7 +1665,7 @@ def main():
         accion_reintentar_fallidas()
         return
     if not ID_PROPUESTA:
-        raise RuntimeError("Falta id_propuesta para esta acción.")
+        raise RuntimeError(f"Falta ID_PROPUESTA para la acción '{ACCION_LAB}'.")
     fila, row = _buscar_fila_propuesta(ID_PROPUESTA)
     if not fila:
         raise RuntimeError(f"No se encontró {ID_PROPUESTA} en '{TAB_PROPUESTAS}'.")
