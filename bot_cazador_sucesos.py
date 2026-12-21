@@ -69,6 +69,8 @@ PESTANA_CURSORES = "Cursor_Anos_Bots"
 
 MAX_GUARDADOS_TURNO = 4
 MAX_CONSULTAS_IA = 12
+MAX_IA_POR_QUERY = 6
+MAX_CANDS_RECORRER = 20
 MAX_FALLOS_IA_SEGUIDOS = 3
 MAX_SEGUNDOS_TURNO = 300
 MAX_PAGINAS_CURSOR = 25
@@ -143,6 +145,14 @@ MARCADORES_MURCIA = {
 
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una", "or", "and"}
 
+# Filtro para descartar fotografías de catálogo / negativos / retratos post mortem en CARM
+_RX_CARM_FILE_NOISE = re.compile(r"^(?:FOT_NEG|FOT_POS|NEG[-_]|POS[-_]|FN[-_]|AFM\d)", re.I)
+_RX_CARM_TEXT_NOISE = re.compile(
+    r"\b(?:negativo|post\s*mortem|retrato\s+familiar|retrato\s+de|fotograf[ií]a\s+familiar|"
+    r"mobiliario|estudio\s+fotogr|tarjeta\s+de\s+visita|vivienda|sal[oó]n)\b",
+    re.I,
+)
+
 # Raíces flexibles SIN \b final para capturar conjugaciones y plurales
 _RX_PROCESION = re.compile(
     r"\b(?:semana\s+santa|procesion\w*|cofrad\w*|archicofrad\w*|hermandad\w*|nazaren\w*|"
@@ -193,7 +203,7 @@ REGLAS INQUEBRANTABLES:
 1. PROHIBIDO usar memoria externa: extrae SOLO hechos, nombres, cifras y citas « » literalmente presentes en el documento.
 2. ÁMBITO ESTRICTO MURCIA CAPITAL: si trata de Cartagena, Lorca, Cieza, Yecla, Jumilla, Alicante, Orihuela, etc., pon "es_relevante": false.
 3. LÉXICO MURCIANO (fuera de citas literales « »): usa 'estante', 'cabo de andas', 'capuz', 'enaguas', 'sená', 'cíngulo' y 'trono'/'paso'.
-4. Si es un simple anuncio genérico de horario/itinerario sin suceso, accidente, conflicto, curiosidad ni esquela emotiva, pon "es_relevante": false.
+4. Si es una fotografía de catálogo sin crónica escrita, o un simple anuncio genérico de horario/itinerario sin suceso, accidente, conflicto, curiosidad ni esquela emotiva, pon "es_relevante": false.
 
 Devuelve SOLO JSON:
 {
@@ -294,9 +304,7 @@ def evaluar_proximidad_y_ventana(texto: str, radio_prox: int = 550, radio_ctx: i
     for rx, peso in _PATRONES_SUCESO_PESO:
         for m in rx.finditer(norm):
             ms, me = m.start(), m.end()
-            # ¿Hay término procesional/cofrade en ±radio_prox?
-            cerca = any((ps <= me + radio_prox and pe >= ms - radio_prox) for ps, pe in pos_proc)
-            if cerca:
+            if any((ps <= me + radio_prox and pe >= ms - radio_prox) for ps, pe in pos_proc):
                 hits_validos.append((ms, me, peso, m.group(0)))
 
     if not hits_validos:
@@ -357,8 +365,7 @@ def _ocr_local_imagen(img_bytes: bytes) -> str:
         try:
             if max(im.size) > 2200:
                 im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
-            txt = pytesseract.image_to_string(im, lang="spa", config="--psm 6") or ""
-            return txt.strip()
+            return (pytesseract.image_to_string(im, lang="spa", config="--psm 6") or "").strip()
         finally:
             im.close()
     except Exception:
@@ -405,14 +412,16 @@ def _buscar_la_verdad(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], in
     return docs, raw_hits
 
 
-def _buscar_archivo_murcia_y_regmurcia(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int]:
-    # Usar SOLO 2-3 términos clave limpios (evita el AND imposible de 5 palabras)
-    pals = [w for w in _limpiar(re.sub(r'"|\b(?:OR|AND|murcia)\b', " ", q_raw)).split() if w not in STOP_WORDS and len(w) > 2][:3]
+def _buscar_archivo_murcia_y_regmurcia(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int, int, int]:
+    """Busca con 2 términos limpios en o=AND (3 términos suelen devolver 0 en AM/RM)."""
+    pals = [w for w in _limpiar(re.sub(r'"|\b(?:OR|AND|murcia)\b', " ", q_raw)).split() if w not in STOP_WORDS and len(w) > 2][:2]
     q_p = " ".join(pals)
     if not q_p:
-        return [], 0
+        return [], 0, 0, 0
     offset = (max(1, pag) - 1) * 10
     docs, raw_hits = [], 0
+    cnt_am, cnt_rm = 0, 0
+    vistos_local = set()
 
     for base_u, fuente_n, pref in (
         ("https://archivo.murcia.es/fondos", "Archivo Municipal de Murcia", "AM"),
@@ -431,30 +440,35 @@ def _buscar_archivo_murcia_y_regmurcia(s, q_raw: str, pag: int, mem: set) -> tup
                 if not did or not did.isdigit():
                     continue
                 clave = f"{pref}:{did}_{pg}"
-                if clave in mem:
+                if clave in mem or clave in vistos_local:
                     continue
+                vistos_local.add(clave)
                 fin_t = matches[idx + 1].start() if idx + 1 < len(matches) else min(len(r.text), m.end() + 500)
                 pista = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", r.text[m.end():fin_t]))).strip()[:320]
                 if _es_otro_municipio(pista):
                     continue
-                mf = re.search(r"(\d{1,2}/\d{1,2}/\d{4})", pista)
                 docs.append({
                     "clave_doc": clave, "origen": pref, "fuente": fuente_n, "pagina": pg,
                     "url_img": f"{base_u}/medium.raw?id={did}&page={pg}",
-                    "fecha_pista": _norm_fecha(mf.group(1)) if mf else "",
+                    "fecha_pista": _norm_fecha(pista),
                     "pista": f"{fuente_n} | {pista}",
                 })
+                if pref == "AM":
+                    cnt_am += 1
+                else:
+                    cnt_rm += 1
         except Exception:
             pass
-    return docs, raw_hits
+    return docs, raw_hits, cnt_am, cnt_rm
 
 
-def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int]:
+def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int, int, int]:
     docs, raw_hits = [], 0
+    cnt_web, cnt_carm = 0, 0
     q_clean = re.sub(r'"|\b(?:OR|AND)\b', " ", q_raw)
     q_clean = re.sub(r"\s+", " ", q_clean).strip()
 
-    # DDGS busca en prensa local + BVPH (prensahistorica.mcu.es) + BNE (hemerotecadigital.bne.es)
+    # DDGS busca en prensa local (impares) y BVPH / BNE (pares)
     if DDGS is not None:
         sitios = (
             "(site:laverdad.es OR site:laopiniondemurcia.es OR site:regmurcia.com)"
@@ -489,6 +503,7 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
                     "clave_doc": clave, "origen": "WEB", "fuente": fuente_w,
                     "pagina": "1", "url_web": u, "fecha_pista": fp, "pista": f"{tit} | {body[:220]}",
                 })
+                cnt_web += 1
         except Exception:
             pass
 
@@ -506,20 +521,29 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
                 if not img:
                     continue
                 iu = img["src"].strip()
+                fname = iu.split("/")[-1]
+                # Ignorar negativos fotográficos y retratos privados de catálogo
+                if _RX_CARM_FILE_NOISE.search(fname):
+                    continue
                 raw_hits += 1
-                clave = f"CARM:{iu.split('/')[-1]}"
+                clave = f"CARM:{fname}"
                 if clave in mem:
                     continue
                 txt = " | ".join(td.get_text(" ", strip=True) for td in tr.find_all("td") if td.get_text(strip=True))[:280]
-                if _es_otro_municipio(txt):
+                txt_norm = _limpiar(txt)
+                if _es_otro_municipio(txt) or _RX_CARM_TEXT_NOISE.search(txt_norm):
+                    continue
+                # Exigir contexto procesional/cofrade explícito para CARM
+                if not _RX_PROCESION.search(txt_norm):
                     continue
                 docs.append({
                     "clave_doc": clave, "origen": "CARM", "fuente": "Archivo General Región de Murcia",
                     "pagina": "1", "url_img": iu, "fecha_pista": _norm_fecha(txt), "pista": txt,
                 })
+                cnt_carm += 1
     except Exception:
         pass
-    return docs, raw_hits
+    return docs, raw_hits, cnt_web, cnt_carm
 
 
 def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | None, str]:
@@ -644,17 +668,14 @@ def _guardar_cursor(sheets_svc, cursores: dict, ckey: str, pag_val: int, estado:
 def _rotar_ejes(cursores: dict) -> tuple[list[tuple[str, list[str]]], int]:
     meta_key = "CAZADOR|_META_EJE|ULTIMO"
     meta = cursores.get(meta_key)
-    idx_ini = 0
-    if meta and isinstance(meta.get("pag"), int):
-        idx_ini = meta["pag"] % len(MISIONES_CAZA)
-    rotados = MISIONES_CAZA[idx_ini:] + MISIONES_CAZA[:idx_ini]
-    return rotados, (idx_ini + 1) % len(MISIONES_CAZA)
+    idx_ini = (meta["pag"] % len(MISIONES_CAZA)) if (meta and isinstance(meta.get("pag"), int)) else 0
+    return MISIONES_CAZA[idx_ini:] + MISIONES_CAZA[:idx_ini], (idx_ini + 1) % len(MISIONES_CAZA)
 
 
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT CAZADOR DE SUCESOS, ACCIDENTES Y EMOCIONES (v2)")
+    print("  BOT CAZADOR DE SUCESOS, ACCIDENTES Y EMOCIONES (v3)")
     print(f"  Proveedores IA: {ia_comite.resumen_proveedores_activos()}")
     print(f"  Tema forzado: {TEMA_LIBRE or 'Rotación justa 5 ejes'}")
     print("==========================================================")
@@ -690,7 +711,6 @@ def main():
     s = _sesion()
     try:
         for eje, queries in tareas:
-            # Limitar a 2 consultas por eje en rotación automática para dar oportunidad a todos los ejes
             lote_qs = queries if TEMA_LIBRE else queries[:2]
             for q in lote_qs:
                 if (
@@ -706,11 +726,23 @@ def main():
                 print(f"\n🔎 [{eje}] '{q}' | Pág: {pag}")
 
                 c_lv, r_lv = _buscar_la_verdad(s, q, pag, mem_vistos)
-                c_am, r_am = _buscar_archivo_murcia_y_regmurcia(s, q, pag, mem_vistos)
-                c_wb, r_wb = _buscar_web_y_carm(s, q, pag, mem_vistos)
-                cands = sorted(c_lv + c_am + c_wb, key=lambda d: _score_pista(d.get("pista", "")), reverse=True)
+                c_am, r_am, cnt_am, cnt_rm = _buscar_archivo_murcia_y_regmurcia(s, q, pag, mem_vistos)
+                c_wb, r_wb, cnt_web, cnt_carm = _buscar_web_y_carm(s, q, pag, mem_vistos)
+
+                # Prioridad absoluta a prensa escrita (LV, AM, RM, WEB/BVPH/BNE); máx 1 ficha CARM en el bloque prioritario
+                c_prensa = sorted(
+                    c_lv + c_am + [d for d in c_wb if d.get("origen") != "CARM"],
+                    key=lambda d: _score_pista(d.get("pista", "")),
+                    reverse=True,
+                )
+                c_carm = sorted(
+                    [d for d in c_wb if d.get("origen") == "CARM"],
+                    key=lambda d: _score_pista(d.get("pista", "")),
+                    reverse=True,
+                )
+                cands = c_prensa[:7] + c_carm[:1] + c_prensa[7:]
                 raw_tot = r_lv + r_am + r_wb
-                print(f"   → Resultados nuevos: {len(cands)} (LV:{len(c_lv)} AM/RM:{len(c_am)} WEB/BVPH/CARM:{len(c_wb)}) | brutos:{raw_tot}")
+                print(f"   → Nuevos: {len(cands)} (LV:{len(c_lv)} AM:{cnt_am} RM:{cnt_rm} WEB/BVPH:{cnt_web} CARM:{cnt_carm}) | brutos:{raw_tot}")
 
                 if not cands:
                     pag_sig = (pag + 1) if (raw_tot > 0 and pag < MAX_PAGINAS_CURSOR) else 1
@@ -718,10 +750,12 @@ def main():
                     continue
 
                 hubo_fallo_ia_en_pag = False
-                for doc in cands[:8]:
+                ia_en_query = 0
+                for doc in cands[:MAX_CANDS_RECORRER]:
                     if (
                         guardados >= MAX_GUARDADOS_TURNO
                         or ia_calls >= MAX_CONSULTAS_IA
+                        or ia_en_query >= MAX_IA_POR_QUERY
                         or fallos_seguidos >= MAX_FALLOS_IA_SEGUIDOS
                         or (time.time() - inicio) > MAX_SEGUNDOS_TURNO
                     ):
@@ -744,6 +778,7 @@ def main():
 
                     prompt = PROMPT_CAZADOR_SUCESOS.replace("{termino}", q).replace("{pista_archivo}", doc.get("pista", ""))
                     ia_calls += 1
+                    ia_en_query += 1
                     res = ia_comite.analizar_documento_multimotor(
                         cont, mime, prompt,
                         inicio=inicio, max_seg=MAX_SEGUNDOS_TURNO,
@@ -760,10 +795,9 @@ def main():
                         continue
 
                     fallos_seguidos = 0
-                    relev = bool(res.get("es_relevante", False))
-                    if not relev:
+                    if not bool(res.get("es_relevante", False)):
                         desc_ia += 1
-                        motivo = str(res.get("motivo_descarte") or "no cumple criterio")[:90]
+                        motivo = str(res.get("motivo_descarte") or "no cumple criterio")[:95]
                         print(f"   · [{prov_usado}] descartado {clave_d}: {motivo}")
                         mem_vistos.add(clave_d)
                         sheets_svc.spreadsheets().values().append(
@@ -816,7 +850,6 @@ def main():
                     guardados += 1
                     print(f"   ★ [JOYA CAZADA {guardados}/{MAX_GUARDADOS_TURNO}] [{prov_usado}] {nom} | {per} ({f_doc})")
 
-                # Solo avanzar de página si NO quedaron documentos sin analizar por fallo de IA
                 if hubo_fallo_ia_en_pag:
                     print(f"   ⏸️ Cursor detenido en pág {pag} (reintentará en próximo turno cuando haya IA disponible).")
                 else:
@@ -831,7 +864,7 @@ def main():
             pass
 
     print(
-        f"\n[FIN CAZADOR v2] Joyas guardadas: {guardados} | IA enviadas: {ia_calls} | "
+        f"\n[FIN CAZADOR v3] Joyas guardadas: {guardados} | IA enviadas: {ia_calls} | "
         f"Desc. local: {desc_local} | Desc. IA: {desc_ia} | Fallos IA: {fallos_ia} | Tiempo: {int(time.time() - inicio)}s"
     )
 
