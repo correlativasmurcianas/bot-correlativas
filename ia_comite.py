@@ -21,10 +21,18 @@ except Exception:
     pymupdf = None
 
 MODELOS_GEMINI_RESPALDO_FIJO = [
+    "gemini-helium",
     "gemini-4-hydrogen",
-    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
 ]
+
+# Lista negra futura: excluye modelos de pago fijo, especializados o legados,
+# permitiendo automáticamente gemini-helium y cualquier futuro modelo general por elemento.
+_GEMINI_EXCLUIR_RE = re.compile(
+    r"(?:pro|ultra|argon|carbon|neon|tts|image|imagen|veo|embed|decision|aqa|"
+    r"robotics|computer|research|live|audio|nano|transcribe|lyria|learnlm|"
+    r"customtools|latest|gemma|omni|antigravity|exp-|\b1\.0\b|\b1\.5\b|\b2\.0\b|\b2\.5\b|\b3\.[0-4]\b)"
+)
 
 _GEMINI_AGOTADOS = set()       # (idx_k, mod) -> cuota diaria agotada en este run
 _GEMINI_AGOTADOS_PERM = set()  # (idx_k, mod) -> clave inválida o modelo 404
@@ -79,10 +87,20 @@ def resumen_proveedores_activos() -> str:
     return " | ".join(f"{n}:{c}" for n, c in conteos if c > 0) or "NINGUNO"
 
 
+def _modelo_gemini_usa_thinking(modelo: str) -> bool:
+    ml = str(modelo or "").lower()
+    if "lite" in ml:
+        return False
+    return (
+        any(v in ml for v in ("helium", "hydrogen", "3.8", "4-", "3.7", "3.6"))
+        or not bool(re.search(r"gemini-\d", ml))
+    )
+
+
 def _asegurar_respaldo_gemini(mods: list[str], rapido_primero: bool = False) -> list[str]:
     out = []
     fijos = (
-        ["gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash"]
+        ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"]
         if rapido_primero
         else list(MODELOS_GEMINI_RESPALDO_FIJO)
     )
@@ -128,6 +146,7 @@ def _extraer_contenido_openai(resp) -> str:
 
 
 def descubrir_modelos_gemini_gratis(rapido_primero: bool = False) -> list[str]:
+    """Autodescubre gemini-helium, flash/lite >= 3.5 y cualquier futuro modelo general sin número."""
     cache_k = f"gem_{rapido_primero}"
     if cache_k in _CACHE_MODELOS:
         return _CACHE_MODELOS[cache_k]
@@ -148,18 +167,46 @@ def descubrir_modelos_gemini_gratis(rapido_primero: bool = False) -> list[str]:
                     continue
                 mid = str(m.get("name") or "").replace("models/", "").strip()
                 ml = mid.lower()
+                if not ml.startswith("gemini-"):
+                    continue
                 if "generateContent" not in (m.get("supportedGenerationMethods") or []):
                     continue
-                if any(x in ml for x in ("pro", "ultra", "argon", "carbon", "neon", "tts", "image", "veo", "embed", "aqa", "robotics", "computer", "research", "2.0", "1.5", "1.0", "latest")):
+                if _GEMINI_EXCLUIR_RE.search(ml):
                     continue
-                if any(kw in ml for kw in ("hydrogen", "flash")):
-                    mv = re.search(r"gemini-(\d+(?:\.\d+)?)", ml)
-                    ver = float(mv.group(1)) if mv else 0.0
-                    if ver >= 3.5:
-                        bonus = 3 if (rapido_primero and "lite" in ml) else (2 if "hydrogen" in ml else (1 if "lite" not in ml else 0))
-                        cands.append(((ver, bonus), mid))
+
+                mv = re.search(r"gemini-(\d+(?:\.\d+)?)", ml)
+                ver = float(mv.group(1)) if mv else 0.0
+                es_sin_num = (ver == 0.0)
+                if not es_sin_num and ver < 3.5:
+                    continue
+
+                es_lite = "lite" in ml
+                es_helium = "helium" in ml
+                es_hydrogen = "hydrogen" in ml
+                es_preview = bool(re.search(r"(?:preview|-\d{4}$)", ml))
+
+                if rapido_primero:
+                    prio = (
+                        95 if es_lite else
+                        90 if es_helium else
+                        82 if (es_sin_num and not es_hydrogen) else
+                        75 if es_hydrogen else
+                        60 + min(ver, 20.0)
+                    )
+                else:
+                    prio = (
+                        95 if es_helium else
+                        88 if (es_sin_num and not es_hydrogen) else
+                        80 if es_hydrogen else
+                        70 + min(ver, 20.0) if not es_lite else
+                        50 + min(ver, 20.0)
+                    )
+                if es_preview:
+                    prio -= 8
+                cands.append((prio, mid))
+
             cands.sort(key=lambda x: x[0], reverse=True)
-            out = _asegurar_respaldo_gemini([mid for _, mid in cands[:4]], rapido_primero=rapido_primero)
+            out = _asegurar_respaldo_gemini([mid for _, mid in cands[:5]], rapido_primero=rapido_primero)
             _CACHE_MODELOS[cache_k] = out[:6]
             return _CACHE_MODELOS[cache_k]
         except Exception:
@@ -187,9 +234,9 @@ def descubrir_modelos_gemini_tts() -> list[str]:
                     continue
                 mid = str(m.get("name") or "").replace("models/", "").strip()
                 ml = mid.lower()
-                if "tts" in ml and not any(x in ml for x in ("pro", "ultra", "argon", "carbon")):
+                if "tts" in ml and not any(x in ml for x in ("pro", "ultra", "argon", "carbon", "neon")):
                     mv = re.search(r"gemini-(\d+(?:\.\d+)?)", ml)
-                    ver = float(mv.group(1)) if mv else 0.0
+                    ver = float(mv.group(1)) if mv else 99.0
                     cands.append(((ver, 0 if "lite" in ml else 1), mid))
             cands.sort(key=lambda x: x[0], reverse=True)
             vistos = [mid for _, mid in cands]
@@ -265,7 +312,7 @@ def descubrir_modelos_openrouter_gratis(es_vision: bool = False) -> list[str]:
                 mods_in = ((m.get("architecture") or {}).get("input_modalities") or [])
                 if es_vision and "image" not in mods_in:
                     continue
-                if any(k in mid.lower() for k in ("gemma-4", "qwen3.8", "qwen3", "llama-4", "mistral", "deepseek")):
+                if any(k in mid.lower() for k in ("gemma-4", "qwen3.8", "qwen3", "llama-4", "mistral", "deepseek", "helium")):
                     out.append(mid)
             for b in base:
                 if b not in out:
@@ -363,12 +410,11 @@ def _extraer_json(texto: str):
     txt = re.sub(r"^```json\s*|^```\s*|```\s*$", "", txt, flags=re.I | re.M).strip()
     if not txt:
         return None
-    for cand in (txt,):
-        try:
-            data = json.loads(cand)
-            return data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else (data if isinstance(data, dict) else None)
-        except Exception:
-            pass
+    try:
+        data = json.loads(txt)
+        return data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else (data if isinstance(data, dict) else None)
+    except Exception:
+        pass
 
     m = re.search(r"\{[\s\S]*\}", txt)
     if not m:
@@ -404,7 +450,7 @@ def extraer_texto_pdf_completo(contenido_bytes: bytes, max_pags: int = 8) -> str
 
 
 def _extraer_texto_pdf_si_existe(contenido_bytes: bytes, mime_type: str) -> str:
-    """Función heredada conservada para compatibilidad con tests_sistema.py y otros bots."""
+    """Conservada por compatibilidad con tests_sistema.py y otros bots del repo."""
     if mime_type != "application/pdf":
         return ""
     txt = extraer_texto_pdf_completo(contenido_bytes, max_pags=6)
@@ -466,7 +512,7 @@ def _intentar_gemini_multimotor(
             try:
                 client = _obtener_cliente_gemini(k)
                 cfg_kw = {"response_mime_type": "application/json", "temperature": 0.0}
-                usa_think = any(v in mod for v in ("3.8", "4-", "3.7", "3.6")) and "lite" not in mod
+                usa_think = _modelo_gemini_usa_thinking(mod)
                 if usa_think and hasattr(types, "ThinkingConfig"):
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 try:
