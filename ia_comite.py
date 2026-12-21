@@ -6,10 +6,14 @@ import os
 import re
 import time
 
-import requests
 from google import genai
 from google.genai import types
 from PIL import Image, ImageOps
+
+try:
+    import requests
+except Exception:
+    requests = None
 
 try:
     import pymupdf
@@ -25,7 +29,7 @@ MODELOS_GEMINI_RESPALDO_FIJO = [
 _GEMINI_AGOTADOS = set()       # (idx_k, mod) -> cuota diaria agotada en este run
 _GEMINI_AGOTADOS_PERM = set()  # (idx_k, mod) -> clave inválida o modelo 404
 _GEMINI_COOLDOWN = {}          # (idx_k, mod) -> timestamp hasta el que pausar
-_GEMINI_MOD_AGOTADO = set()    # modelos con cuota agotada en proyecto/todos los keys
+_GEMINI_MOD_AGOTADO = set()    # modelos agotados en todas las claves
 _CLIENTES_GEMINI = {}
 _PROVS_AGOTADOS = set()        # (prov, key_hash) -> 401/402/403
 _PROVS_COOLDOWN = {}           # (prov, key_hash) -> timestamp cooldown
@@ -129,7 +133,7 @@ def descubrir_modelos_gemini_gratis(rapido_primero: bool = False) -> list[str]:
         return _CACHE_MODELOS[cache_k]
     base = _asegurar_respaldo_gemini([], rapido_primero=rapido_primero)
     keys = _split_keys("GEMINI_API_KEY")
-    if not keys:
+    if not keys or requests is None:
         _CACHE_MODELOS[cache_k] = base
         return base
     for k in keys:
@@ -169,7 +173,7 @@ def descubrir_modelos_gemini_tts() -> list[str]:
         return _CACHE_MODELOS["gem_tts"]
     base = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
     keys = _split_keys("GEMINI_API_KEY")
-    if not keys:
+    if not keys or requests is None:
         return base
     for k in keys:
         try:
@@ -188,7 +192,8 @@ def descubrir_modelos_gemini_tts() -> list[str]:
                     ver = float(mv.group(1)) if mv else 0.0
                     cands.append(((ver, 0 if "lite" in ml else 1), mid))
             cands.sort(key=lambda x: x[0], reverse=True)
-            out = [mid for _, mid in cands] + [b for b in base if b not in [m for _, m in cands]]
+            vistos = [mid for _, mid in cands]
+            out = vistos + [b for b in base if b not in vistos]
             if out:
                 _CACHE_MODELOS["gem_tts"] = out[:4]
                 return _CACHE_MODELOS["gem_tts"]
@@ -207,7 +212,7 @@ def descubrir_modelos_groq(es_vision: bool = False) -> list[str]:
         else ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
     )
     keys = _split_keys("GROQ_API_KEY")
-    if not keys:
+    if not keys or requests is None:
         return base
     for tok in keys:
         try:
@@ -239,6 +244,8 @@ def descubrir_modelos_openrouter_gratis(es_vision: bool = False) -> list[str]:
     if cache_k in _CACHE_MODELOS:
         return _CACHE_MODELOS[cache_k]
     base = ["google/gemma-4-31b-it:free", "openrouter/free"] if es_vision else ["openrouter/free"]
+    if requests is None:
+        return base
     try:
         r = requests.get("https://openrouter.ai/api/v1/models", timeout=7)
         if r.status_code == 200:
@@ -249,7 +256,11 @@ def descubrir_modelos_openrouter_gratis(es_vision: bool = False) -> list[str]:
                     continue
                 mid = str(m.get("id") or "")
                 pr = m.get("pricing") or {}
-                if not mid.endswith(":free") or str(pr.get("prompt", "1")) != "0":
+                if (
+                    not mid.endswith(":free")
+                    or str(pr.get("prompt", "1")) != "0"
+                    or str(pr.get("completion", "1")) != "0"
+                ):
                     continue
                 mods_in = ((m.get("architecture") or {}).get("input_modalities") or [])
                 if es_vision and "image" not in mods_in:
@@ -272,7 +283,7 @@ def descubrir_modelos_nvidia() -> list[str]:
         return _CACHE_MODELOS[cache_k]
     base = ["google/gemma-4-31b-it"]
     keys = _split_keys("NVIDIA_API_KEY")
-    if not keys:
+    if not keys or requests is None:
         return base
     for tok in keys:
         try:
@@ -291,7 +302,10 @@ def descubrir_modelos_nvidia() -> list[str]:
                 if any(k in ml for k in ("gemma-4", "qwen", "llama-4", "llama-3.3", "deepseek", "mistral-large")):
                     activos.append(mid)
             if activos:
-                activos.sort(key=lambda s: ("gemma-4" in s.lower(), "qwen" in s.lower(), "mistral-large" in s.lower(), "llama-4" in s.lower()), reverse=True)
+                activos.sort(
+                    key=lambda s: ("gemma-4" in s.lower(), "qwen" in s.lower(), "mistral-large" in s.lower(), "llama-4" in s.lower()),
+                    reverse=True,
+                )
                 _CACHE_MODELOS[cache_k] = activos[:3]
                 return _CACHE_MODELOS[cache_k]
         except Exception:
@@ -300,6 +314,7 @@ def descubrir_modelos_nvidia() -> list[str]:
 
 
 def __getattr__(name: str):
+    """Inicialización lazy para evitar peticiones HTTP al importar ia_comite."""
     if name == "MODELOS_GEMINI":
         return descubrir_modelos_gemini_gratis(rapido_primero=False)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -314,6 +329,35 @@ def _obtener_cliente_gemini(k: str, forzar: bool = False):
     return _CLIENTES_GEMINI[k]
 
 
+def _sanear_saltos_en_json(s: str) -> str:
+    """Escapa saltos de línea literales dentro de cadenas JSON malformadas por modelos abiertos."""
+    out = []
+    en_str = False
+    esc = False
+    for ch in s:
+        if esc:
+            out.append(ch)
+            esc = False
+            continue
+        if ch == "\\":
+            out.append(ch)
+            esc = True
+            continue
+        if ch == '"':
+            en_str = not en_str
+            out.append(ch)
+            continue
+        if en_str and ch == "\n":
+            out.append("\\n")
+        elif en_str and ch == "\r":
+            continue
+        elif en_str and ch == "\t":
+            out.append(" ")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _extraer_json(texto: str):
     txt = re.sub(r"<think>[\s\S]*?</think>", "", str(texto or "")).strip()
     txt = re.sub(r"^```json\s*|^```\s*|```\s*$", "", txt, flags=re.I | re.M).strip()
@@ -325,21 +369,23 @@ def _extraer_json(texto: str):
             return data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else (data if isinstance(data, dict) else None)
         except Exception:
             pass
+
     m = re.search(r"\{[\s\S]*\}", txt)
     if not m:
         return None
-    cand = m.group()
-    cand = re.sub(r",\s*([}\]])", r"\1", cand)
+    cand = re.sub(r",\s*([}\]])", r"\1", m.group())
     cand = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F]", "", cand)
-    try:
-        data = json.loads(cand)
-        return data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else (data if isinstance(data, dict) else None)
-    except Exception:
-        return None
+    for intento in (cand, _sanear_saltos_en_json(cand)):
+        try:
+            data = json.loads(intento)
+            return data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else (data if isinstance(data, dict) else None)
+        except Exception:
+            continue
+    return None
 
 
 def extraer_texto_pdf_completo(contenido_bytes: bytes, max_pags: int = 8) -> str:
-    """Extrae texto PDF des-guionizando saltos de línea de prensa antigua."""
+    """Extrae texto PDF des-guionizando saltos de línea de prensa antigua y cerrando PyMuPDF siempre."""
     if pymupdf is None or not contenido_bytes or not contenido_bytes.startswith(b"%PDF"):
         return ""
     try:
@@ -357,6 +403,14 @@ def extraer_texto_pdf_completo(contenido_bytes: bytes, max_pags: int = 8) -> str
         return ""
 
 
+def _extraer_texto_pdf_si_existe(contenido_bytes: bytes, mime_type: str) -> str:
+    """Función heredada conservada para compatibilidad con tests_sistema.py y otros bots."""
+    if mime_type != "application/pdf":
+        return ""
+    txt = extraer_texto_pdf_completo(contenido_bytes, max_pags=6)
+    return txt[:14000] if len(txt) >= 160 else ""
+
+
 def _renderizar_portada_pdf_jpg(contenido_bytes: bytes, dpi: int = 160) -> bytes:
     if pymupdf is None or not contenido_bytes or not contenido_bytes.startswith(b"%PDF"):
         return b""
@@ -367,7 +421,7 @@ def _renderizar_portada_pdf_jpg(contenido_bytes: bytes, dpi: int = 160) -> bytes
         finally:
             doc.close()
     except Exception:
-        return ""
+        return b""
 
 
 def _preparar_b64_imagen(contenido_bytes: bytes, mime_type: str) -> str:
@@ -416,11 +470,16 @@ def _intentar_gemini_multimotor(
                 if usa_think and hasattr(types, "ThinkingConfig"):
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 try:
-                    resp = client.models.generate_content(model=mod, contents=contents_gemini, config=types.GenerateContentConfig(**cfg_kw))
+                    resp = client.models.generate_content(
+                        model=mod, contents=contents_gemini, config=types.GenerateContentConfig(**cfg_kw),
+                    )
                 except Exception as e_t:
-                    if usa_think and ("thinking" in str(e_t).lower() or "400" in str(e_t)):
+                    msg_t = str(e_t).lower()
+                    if usa_think and ("thinking" in msg_t or "400" in msg_t or "invalid" in msg_t or "unsupported" in msg_t):
                         cfg_kw.pop("thinking_config", None)
-                        resp = client.models.generate_content(model=mod, contents=contents_gemini, config=types.GenerateContentConfig(**cfg_kw))
+                        resp = client.models.generate_content(
+                            model=mod, contents=contents_gemini, config=types.GenerateContentConfig(**cfg_kw),
+                        )
                     else:
                         raise
                 datos = _extraer_json(getattr(resp, "text", "") or "")
@@ -441,14 +500,17 @@ def _intentar_gemini_multimotor(
                     print(f"   [ia_comite] Gemini/{mod} no disponible (404), saltando modelo.")
                     break
                 elif any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
-                    _GEMINI_AGOTADOS.add((idx_k, mod))
-                    fallos_429_mod += 1
-                    es_diario = any(x in err_l for x in ("perday", "per_day", "daily", "limit: 0"))
-                    if es_diario and fallos_429_mod >= 1 and idx_k == 0 and len(gemini_keys) == 1:
-                        _GEMINI_MOD_AGOTADO.add(mod)
-                    if fallos_429_mod >= len(gemini_keys):
-                        _GEMINI_MOD_AGOTADO.add(mod)
-                        print(f"   [ia_comite] Gemini/{mod} agotado (429 en {fallos_429_mod} clave/s); pausado este run.")
+                    es_diario = any(x in err_l for x in ("perday", "per_day", "daily", "limit: 0", "exceeded your current quota"))
+                    if es_diario:
+                        _GEMINI_AGOTADOS.add((idx_k, mod))
+                        fallos_429_mod += 1
+                        if fallos_429_mod >= len(gemini_keys):
+                            _GEMINI_MOD_AGOTADO.add(mod)
+                            print(f"   [ia_comite] Gemini/{mod} sin cuota diaria ({fallos_429_mod} clave/s); pausado este run.")
+                            break
+                    else:
+                        _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 65
+                        print(f"   [ia_comite] Gemini/{mod} límite por minuto (cooldown 65s).")
                 elif any(c in err for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out", "timeout")):
                     _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 40
                     print(f"   [ia_comite] Gemini/{mod} saturado/timeout (cooldown 40s).")
@@ -460,8 +522,10 @@ def _intentar_gemini_multimotor(
 
 
 def _intentar_externos_openai(prompt: str, b64: str, solo_texto: bool, inicio: float, max_seg: int) -> dict | None:
-    """Recorre los 7 proveedores OpenAI-compatible en orden óptimo con requests.post puro."""
+    """Recorre los 7 proveedores OpenAI-compatible con requests.post puro y rotación completa de claves."""
     global _ULTIMO_PROVEEDOR
+    if requests is None:
+        return None
     es_vis = (not solo_texto) and bool(b64)
     if not solo_texto and not b64:
         return None
@@ -473,7 +537,7 @@ def _intentar_externos_openai(prompt: str, b64: str, solo_texto: bool, inicio: f
         ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["mistral-small-latest", "mistral-medium-latest"] if not es_vis else [], True),
         ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), descubrir_modelos_nvidia() if not es_vis else ["google/gemma-4-31b-it"], False),
         ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-03-2025"] if not es_vis else [], False),
-        ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", _cf_tokens(), ["@cf/openai/gpt-oss-120b"] if not es_vis else [], False),
+        ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", _cf_tokens(), ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"] if not es_vis else [], False),
         ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", _split_keys("OPENROUTER_API_KEY"), descubrir_modelos_openrouter_gratis(es_vision=es_vis), False),
     ]
 
@@ -499,7 +563,7 @@ def _intentar_externos_openai(prompt: str, b64: str, solo_texto: bool, inicio: f
                     payload = {
                         "model": mod,
                         "temperature": 0.0,
-                        "max_tokens": 2200,
+                        "max_tokens": 2400,
                         "messages": [{"role": "user", "content": content}],
                     }
                     if use_j:
@@ -508,6 +572,9 @@ def _intentar_externos_openai(prompt: str, b64: str, solo_texto: bool, inicio: f
                         payload["reasoning_effort"] = "none"
 
                     hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+                    if prov == "OpenRouter":
+                        hdrs["X-Title"] = "Las Correlativas Murcianas"
+
                     r = requests.post(url, headers=hdrs, json=payload, timeout=(8, 28))
                     if r.status_code == 400 and ("response_format" in payload or "reasoning_effort" in payload):
                         payload.pop("response_format", None)
@@ -560,13 +627,16 @@ def analizar_documento_multimotor(
     texto_extra: str = "",
     preferir_texto_externo: bool = False,
 ) -> dict | None:
-    """Cascada completa de 8 proveedores (texto + visión)."""
+    """Cascada completa de 8 proveedores (texto + visión), 100 % compatible con todos los bots."""
     global _ULTIMO_PROVEEDOR
     _ULTIMO_PROVEEDOR = ""
 
+    datos_bytes = contenido_bytes or b""
+    mime_safe = str(mime_type or "application/pdf").strip()
+
     texto_ocr = (texto_extra or "").strip()
-    if len(texto_ocr) < 160 and mime_type == "application/pdf":
-        texto_ocr = extraer_texto_pdf_completo(contenido_bytes, max_pags=6)[:12000]
+    if len(texto_ocr) < 160 and datos_bytes:
+        texto_ocr = _extraer_texto_pdf_si_existe(datos_bytes, mime_safe)
     tiene_texto = len(texto_ocr) >= 160
 
     prompt_final = prompt_custom
@@ -581,12 +651,12 @@ def analizar_documento_multimotor(
 
     gemini_keys = _split_keys("GEMINI_API_KEY")
     contents_gemini = None
-    if contenido_bytes and len(contenido_bytes) <= MAX_INLINE_BYTES and not (preferir_texto_externo and tiene_texto):
-        contents_gemini = [types.Part.from_bytes(data=contenido_bytes, mime_type=mime_type), prompt_final]
+    if datos_bytes and len(datos_bytes) <= MAX_INLINE_BYTES and not (preferir_texto_externo and tiene_texto):
+        contents_gemini = [types.Part.from_bytes(data=datos_bytes, mime_type=mime_safe), prompt_final]
     elif tiene_texto:
         contents_gemini = [prompt_final]
-    elif contenido_bytes:
-        img_fb = _renderizar_portada_pdf_jpg(contenido_bytes, dpi=150)
+    elif datos_bytes:
+        img_fb = _renderizar_portada_pdf_jpg(datos_bytes, dpi=150)
         if img_fb and len(img_fb) <= MAX_INLINE_BYTES:
             contents_gemini = [types.Part.from_bytes(data=img_fb, mime_type="image/jpeg"), prompt_final]
 
@@ -596,13 +666,12 @@ def analizar_documento_multimotor(
         if res_g is not None:
             return res_g
 
-    # Externos: texto si hay texto legible; si no, visión sobre la página renderizada
     if tiene_texto and not preferir_texto_externo:
         res_ext = _intentar_externos_openai(prompt_final, "", solo_texto=True, inicio=inicio, max_seg=max_seg)
         if res_ext is not None:
             return res_ext
 
-    b64 = _preparar_b64_imagen(contenido_bytes, mime_type) if contenido_bytes else ""
+    b64 = _preparar_b64_imagen(datos_bytes, mime_safe) if datos_bytes else ""
     if b64:
         res_vis = _intentar_externos_openai(prompt_final, b64, solo_texto=False, inicio=inicio, max_seg=max_seg)
         if res_vis is not None:
