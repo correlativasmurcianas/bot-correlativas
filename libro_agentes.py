@@ -90,6 +90,12 @@ _MESES_ES = {
 
 _ROMANOS = {"i": 1, "v": 5, "x": 10, "l": 50}
 
+_GEMINI_EXCLUIR_RE = re.compile(
+    r"(?:pro|ultra|argon|carbon|neon|tts|image|imagen|veo|embed|decision|aqa|"
+    r"robotics|computer|research|live|audio|nano|transcribe|lyria|learnlm|"
+    r"customtools|latest|gemma|omni|antigravity|exp-|\b1\.0\b|\b1\.5\b|\b2\.0\b|\b2\.5\b|\b3\.[0-4]\b)"
+)
+
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
 except Exception:
@@ -237,7 +243,6 @@ def clasificar_cofradia(txt: str) -> tuple[str, str]:
     if not t:
         return "otros", NOMBRES_COF_MAP["otros"]
 
-    # Evitar falsos positivos de expresiones comunes con "fe" y "salud"
     t_limpio_fe = re.sub(
         r"\b(?:dar|buena|mala|de|acto\s+de|publica)\s+fe\b|\bfe\s+(?:publica|notarial|de\s+vida|de\s+erratas|ciega)\b",
         " ", t,
@@ -247,7 +252,6 @@ def clasificar_cofradia(txt: str) -> tuple[str, str]:
         " ", t,
     )
 
-    # Primero nombres inequívocos (evita que "Salzillo" robe fichas de Sepulcro, Servitas, etc.)
     reglas_especificas = (
         ("yacente", ("yacente", "soledad", "san juan de dios")),
         ("sepulcro", ("sepulcro", "santo entierro", "entierro")),
@@ -340,8 +344,7 @@ def _extraer_json(txt: str) -> dict | None:
         m = re.search(r"\{[\s\S]*\}", s)
         if not m:
             return None
-        cand = m.group()
-        cand = re.sub(r",\s*([}\]])", r"\1", cand)
+        cand = re.sub(r",\s*([}\]])", r"\1", m.group())
         cand = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F]", "", cand)
         try:
             d = json.loads(cand)
@@ -350,15 +353,29 @@ def _extraer_json(txt: str) -> dict | None:
             return None
 
 
+def _modelo_gemini_usa_thinking(modelo: str) -> bool:
+    ml = str(modelo or "").lower()
+    if "lite" in ml:
+        return False
+    return (
+        any(v in ml for v in ("helium", "hydrogen", "3.8", "4-", "3.7", "3.6"))
+        or not bool(re.search(r"gemini-\d", ml))
+    )
+
+
 def _descubrir_gemini(rapido: bool = False) -> list[str]:
     if ia_comite is not None and hasattr(ia_comite, "descubrir_modelos_gemini_gratis"):
         try:
             ms = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=rapido)
             if ms:
-                return list(ms)[:4]
+                return [m for m in ms if not _GEMINI_EXCLUIR_RE.search(str(m).lower())][:5]
         except Exception:
             pass
-    return ["gemini-3.5-flash-lite", "gemini-3.8-flash"] if rapido else ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+    return (
+        ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"]
+        if rapido
+        else ["gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+    )
 
 
 def _descubrir_groq(es_vision: bool) -> list[str]:
@@ -391,7 +408,7 @@ def _descubrir_openrouter(es_vision: bool) -> list[str]:
                 return list(ms)[:2]
         except Exception:
             pass
-    return ["qwen/qwen3.8-27b:free", "google/gemma-4-31b-it:free", "openrouter/free"]
+    return ["google/gemma-4-31b-it:free", "openrouter/free"]
 
 
 def _gemini_en_pausa(modelo: str) -> bool:
@@ -410,7 +427,7 @@ def llamar_ia_cascada_meta(
     preferir_distinto_de: str = "",
     max_segundos: int = 120,
 ) -> tuple[dict | None, str]:
-    """Cascada de 8 proveedores usando requests puro (sin curl_cffi), rotación completa y tope de tiempo."""
+    """Cascada de 8 proveedores usando requests puro (sin curl_cffi), gemini-helium y tope de tiempo."""
     t_inicio = time.time()
     es_vis = bool(img_bytes)
     b64 = base64.b64encode(img_bytes).decode("utf-8") if es_vis else ""
@@ -449,13 +466,14 @@ def llamar_ia_cascada_meta(
                     except Exception:
                         cl = genai.Client(api_key=k)
                     cfg_kw = {"response_mime_type": "application/json", "temperature": temperatura}
-                    usa_think = any(v in mod for v in ("3.8", "4-", "3.7", "3.6")) and "lite" not in mod
+                    usa_think = _modelo_gemini_usa_thinking(mod)
                     if usa_think and hasattr(types, "ThinkingConfig"):
                         cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                     try:
                         resp = cl.models.generate_content(model=mod, contents=contents, config=types.GenerateContentConfig(**cfg_kw))
                     except Exception as e_t:
-                        if usa_think and ("thinking" in str(e_t).lower() or "400" in str(e_t)):
+                        msg_t = str(e_t).lower()
+                        if usa_think and ("thinking" in msg_t or "400" in msg_t or "invalid" in msg_t or "unsupported" in msg_t):
                             cfg_kw.pop("thinking_config", None)
                             resp = cl.models.generate_content(model=mod, contents=contents, config=types.GenerateContentConfig(**cfg_kw))
                         else:
@@ -466,13 +484,15 @@ def llamar_ia_cascada_meta(
                         return d, tag
                 except Exception as e_g:
                     msg = str(e_g).lower()
-                    if any(x in msg for x in ("429", "quota", "resource_exhausted", "503", "timeout", "504")):
+                    if any(x in msg for x in ("429", "quota", "resource_exhausted", "exceeded your current quota")):
                         fallos_sat += 1
-                    elif "404" in msg:
+                    elif any(x in msg for x in ("503", "timeout", "504", "unavailable")):
+                        fallos_sat += 1
+                    elif "404" in msg or "not_found" in msg:
                         _pausar_gemini(mod, 600)
                         break
             if fallos_sat >= max(1, len(gem_keys)):
-                _pausar_gemini(mod, 120)
+                _pausar_gemini(mod, 180)
         return None, ""
 
     def intentar_externos(excluir: str) -> tuple[dict | None, str]:
@@ -484,7 +504,7 @@ def llamar_ia_cascada_meta(
             ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["mistral-small-latest", "mistral-medium-latest"] if not es_vis else [], True),
             ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), _descubrir_nvidia() if not es_vis else ["google/gemma-4-31b-it"], False),
             ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-03-2025"] if not es_vis else [], False),
-            ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", cf_tokens, ["@cf/openai/gpt-oss-120b"] if not es_vis else [], False),
+            ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", cf_tokens, ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"] if not es_vis else [], False),
             ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", _split_keys("OPENROUTER_API_KEY"), _descubrir_openrouter(es_vis), False),
         ]
         ahora = time.time()
@@ -516,11 +536,13 @@ def llamar_ia_cascada_meta(
                         if prov == "Groq" and es_vis and "qwen" in mod.lower():
                             pay["reasoning_effort"] = "none"
                         hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
-                        r = requests.post(url, headers=hdrs, json=pay, timeout=28)
+                        if prov == "OpenRouter":
+                            hdrs["X-Title"] = "Las Correlativas Murcianas"
+                        r = requests.post(url, headers=hdrs, json=pay, timeout=(8, 28))
                         if r.status_code == 400 and ("response_format" in pay or "reasoning_effort" in pay):
                             pay.pop("response_format", None)
                             pay.pop("reasoning_effort", None)
-                            r = requests.post(url, headers=hdrs, json=pay, timeout=28)
+                            r = requests.post(url, headers=hdrs, json=pay, timeout=(8, 28))
                         if r.status_code == 200:
                             choices = (r.json() or {}).get("choices") or []
                             txt = (choices[0].get("message") or {}).get("content", "") if choices else ""
@@ -530,21 +552,19 @@ def llamar_ia_cascada_meta(
                         elif r.status_code in (401, 402, 403):
                             _PROVS_AGOTADOS.add(cred_id)
                             break
-                        elif r.status_code in (429, 500, 502, 503):
+                        elif r.status_code in (429, 500, 502, 503, 504):
                             _PROVS_COOLDOWN[cred_id] = time.time() + 45
                             break
                     except Exception:
                         _PROVS_COOLDOWN[cred_id] = time.time() + 30
         return None, ""
 
-    # Pasada 1: con preferencia de modelo distinto (adversarial Juez != Cronista)
     orden = (intentar_externos, intentar_gemini) if preferir_distinto_de.startswith("gemini/") else (intentar_gemini, intentar_externos)
     for fn in orden:
         d, t = fn(preferir_distinto_de)
         if d:
             return d, t
 
-    # Pasada 2 sin exclusión (iterativa, sin recursión)
     if preferir_distinto_de and not _sin_tiempo():
         for fn in orden:
             d, t = fn("")
@@ -676,9 +696,8 @@ def _sanear_datos_clave(dk, firmas_excl: list[str] | None = None) -> dict:
     if not isinstance(dk, dict):
         return {}
     f_low_set = {limpiar_texto(x) for x in (firmas_excl or []) if x}
-    claves = ("personajes", "templos_calles", "escultores_obras", "cifras")
     out = {}
-    for k in claves:
+    for k in ("personajes", "templos_calles", "escultores_obras", "cifras"):
         raw_lst = dk.get(k)
         if not isinstance(raw_lst, list):
             continue
@@ -736,7 +755,6 @@ def auditar_lexico_prohibido(texto: str) -> list[str]:
 
 
 def _normalizar_para_citas(s: str) -> str:
-    # Des-guioniza palabras partidas por salto de línea en OCR de prensa ("proce-\nsión" -> "procesión")
     t = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", str(s or ""))
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", limpiar_texto(t))).strip()
 
@@ -887,7 +905,6 @@ class AgenteArchiveroRecortador:
             f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t",
             f"https://lh3.googleusercontent.com/d/{fid}=s2200",
         )
-        # Intento ligero con requests (no abre libcurl/BoringSSL)
         for u in urls:
             try:
                 r = requests.get(u, timeout=28, headers={"User-Agent": "Mozilla/5.0"})
@@ -896,7 +913,6 @@ class AgenteArchiveroRecortador:
             except Exception:
                 pass
 
-        # Último respaldo con curl_cffi cerrado estrictamente en finally
         s = cffi_requests.Session(impersonate="chrome")
         try:
             for u in urls:
@@ -1366,7 +1382,6 @@ class AgenteJuezLibro:
         cofradia_clara = bool(res.get("cofradia_clara", True))
         notas_txt = str(res.get("notas") or "").strip()
 
-        # Comprobar coherencia si el borrador sugirió otra cofradía distinta
         cof_conf = str(borrador.get("cofradia_confirmada") or "").strip()
         if cof_conf:
             ck_conf, _ = clasificar_cofradia(cof_conf)
