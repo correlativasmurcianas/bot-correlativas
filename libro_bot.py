@@ -1,3 +1,4 @@
+import gc
 import hashlib
 import json
 import os
@@ -8,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import requests
+from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -70,6 +73,15 @@ def _sanear_fila(fila: list) -> list:
     return [_sanear_celda(x) for x in fila]
 
 
+def _col_letra(n_cols: int) -> str:
+    res = ""
+    n = n_cols
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        res = chr(65 + rem) + res
+    return res
+
+
 def asegurar_pestanas_libro(sheets_svc) -> dict:
     meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
     sheet_ids = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
@@ -86,6 +98,15 @@ def asegurar_pestanas_libro(sheets_svc) -> dict:
             _sheets_exec(sheets_svc.spreadsheets().values().update(
                 spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="RAW", body={"values": [cols]},
             ))
+        else:
+            # Si viene de v1, añade únicamente las etiquetas nuevas al final sin tocar A..U
+            cab_act = _leer_rango(sheets_svc, f"'{nombre}'!A1:{_col_letra(len(cols))}1")
+            fila_cab = cab_act[0] if cab_act else []
+            if len(fila_cab) < len(cols):
+                nuevas_hdr = fila_cab + cols[len(fila_cab):]
+                _sheets_exec(sheets_svc.spreadsheets().values().update(
+                    spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="RAW", body={"values": [nuevas_hdr]},
+                ))
     return sheet_ids
 
 
@@ -128,28 +149,45 @@ def _cargar_memoria_humana(sheets_svc) -> list[dict]:
     for r in rows[-100:]:
         if len(r) < 11:
             continue
-        if str(r[10]).strip().upper() == "ACTIVA" and str(r[9]).strip():
+        if _cel(r, 10).upper() == "ACTIVA" and _cel(r, 9):
             out.append({
-                "tipo": str(r[2]).strip().upper(),
-                "cof_norm": la.limpiar_texto(r[3]),
-                "per_norm": la.limpiar_texto(r[4]),
-                "leccion": str(r[9]).strip(),
+                "tipo": _cel(r, 2).upper(),
+                "cof_norm": la.limpiar_texto(_cel(r, 3)),
+                "per_norm": la.limpiar_texto(_cel(r, 4)),
+                "leccion": _cel(r, 9),
             })
     return out
 
 
-def _rescatar_en_proceso_huerfanos(sheets_svc) -> int:
+def _rescatar_cola_huerfanas(sheets_svc) -> int:
+    """Rescata filas colgadas en EN_PROCESO y filas marcadas HECHO que no existan en Libro_Paginas."""
     rows_c = _leer_rango(sheets_svc, f"'{TAB_COLA}'!A2:L")
+    if not rows_c:
+        return 0
+    rows_p = _leer_rango(sheets_svc, f"'{TAB_PAGINAS}'!A2:A")
+    ids_en_paginas = {str(r[0]).strip() for r in rows_p if r and str(r[0]).strip()}
+
     updates = []
+    rescat_proc = 0
+    rescat_sin_pag = 0
     for i, r in enumerate(rows_c, start=2):
+        eid = _cel(r, 0)
         est = _cel(r, 9).upper()
         if est == "EN_PROCESO":
             updates.append({"range": f"'{TAB_COLA}'!J{i}", "values": [["PENDIENTE"]]})
+            rescat_proc += 1
+        elif est in ("HECHO", "REVISAR_PERTENENCIA") and eid and eid not in ids_en_paginas:
+            # No rescatar si fue duplicada/reclasificada manualmente bajo sufijo _key
+            if not any(pid.startswith(eid + "_") for pid in ids_en_paginas):
+                updates.append({"range": f"'{TAB_COLA}'!J{i}", "values": [["PENDIENTE"]]})
+                rescat_sin_pag += 1
+
     if updates:
-        _sheets_exec(sheets_svc.spreadsheets().values().batchUpdate(
-            spreadsheetId=SHEET_ID, body={"valueInputOption": "RAW", "data": updates},
-        ))
-        print(f"   ♻️ Rescatada(s) {len(updates)} entrada(s) huérfana(s) de EN_PROCESO -> PENDIENTE.")
+        for k in range(0, len(updates), 100):
+            _sheets_exec(sheets_svc.spreadsheets().values().batchUpdate(
+                spreadsheetId=SHEET_ID, body={"valueInputOption": "RAW", "data": updates[k:k + 100]},
+            ))
+        print(f"   ♻️ Cola saneada: {rescat_proc} EN_PROCESO y {rescat_sin_pag} HECHO sin página -> PENDIENTE.")
     return len(updates)
 
 
@@ -197,7 +235,12 @@ def sincronizar_hemeroteca_a_cola(sheets_svc, incluir_errores: bool = False) -> 
                 prev_iso = _cel(rows_cola[idx_c], 3)
                 if prev_fh != str(fila_h):
                     updates.append({"range": f"'{TAB_COLA}'!B{fila_c}", "values": [[fila_h]]})
-                if f_iso != "9999-12-31" and prev_iso in ("", "9999-12-31"):
+                mejora_fecha = (
+                    f_iso != "9999-12-31"
+                    and f_iso != prev_iso
+                    and (prev_iso in ("", "9999-12-31") or (prev_iso.endswith("-01-01") and not f_iso.endswith("-01-01")))
+                )
+                if mejora_fecha:
                     updates.append({"range": f"'{TAB_COLA}'!D{fila_c}:E{fila_c}", "values": [[f_iso, anio]]})
             continue
 
@@ -239,14 +282,15 @@ def sincronizar_hemeroteca_a_cola(sheets_svc, incluir_errores: bool = False) -> 
                 "drive_url": _cel(rc, 8),
                 "reintentos": reint,
             })
-    # Siempre procesar de más antiguo a más moderno dentro de cada cofradía
     pendientes.sort(key=la.clave_orden_cronologico)
     return len(nuevas_cola), pendientes
 
 
-def _cargar_filas_paginas_ordenadas(sheets_svc) -> list[dict]:
+def _cargar_filas_paginas_ordenadas(sheets_svc) -> tuple[list[dict], bool]:
+    """Carga y ordena Libro_Paginas de más antiguo a más moderno; indica si la hoja necesitaba reordenar/fechas."""
     rows = _leer_rango(sheets_svc, f"'{TAB_PAGINAS}'!A2:V")
     pags = []
+    necesita_guardar = False
     for r in rows:
         if not r or not str(r[0]).strip():
             continue
@@ -262,21 +306,29 @@ def _cargar_filas_paginas_ordenadas(sheets_svc) -> list[dict]:
             fpar = json.loads(_cel(r, 21) or "[]")
         except Exception:
             fpar = []
+
         arch = _cel(r, 14)
         f_doc = _cel(r, 5)
-        f_iso = _cel(r, 4)
+        f_iso_orig = _cel(r, 4)
+        f_iso = f_iso_orig
         anio = int(_cel(r, 6)) if _cel(r, 6).isdigit() else 0
-        # Recalcula si la fecha ISO estaba vacía o genérica para garantizar orden cronológico real
+
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", f_iso) or f_iso.endswith("-01-01") or f_iso == "9999-12-31":
             f_fix, a_fix = la.parsear_fecha_iso(f_doc, fallback_archivo=arch)
-            if f_fix != "9999-12-31":
+            if f_fix != "9999-12-31" and f_fix != f_iso:
                 f_iso, anio = f_fix, a_fix
+                necesita_guardar = True
 
+        if anio == 0 and re.match(r"^(1\d{3}|20\d{2})-\d{2}-\d{2}$", f_iso):
+            anio = int(f_iso[:4])
+            necesita_guardar = True
+
+        ord_orig = int(_cel(r, 3)) if _cel(r, 3).isdigit() else 0
         pags.append({
             "id_entrada": _cel(r, 0),
             "cofradia_key": _cel(r, 1) or "otros",
             "cofradia_nombre": _cel(r, 2),
-            "orden_capitulo": int(_cel(r, 3)) if _cel(r, 3).isdigit() else 1,
+            "orden_capitulo": ord_orig,
             "fecha_iso": f_iso or "9999-12-31",
             "fecha_doc": f_doc,
             "anio": anio,
@@ -297,18 +349,24 @@ def _cargar_filas_paginas_ordenadas(sheets_svc) -> list[dict]:
             "fuentes_paralelas": fpar if isinstance(fpar, list) else [],
         })
 
+    ids_antes = [p["id_entrada"] for p in pags]
     pags.sort(key=la.clave_orden_cronologico)
+    if [p["id_entrada"] for p in pags] != ids_antes:
+        necesita_guardar = True
+
     cont_cap = {}
     for p in pags:
         ck = p["cofradia_key"]
         cont_cap[ck] = cont_cap.get(ck, 0) + 1
+        if p["orden_capitulo"] != cont_cap[ck]:
+            necesita_guardar = True
         p["orden_capitulo"] = cont_cap[ck]
-    return pags
+    return pags, necesita_guardar
 
 
 def _fusionar_y_guardar_paginas_ordenadas(sheets_svc, nuevas_por_id: dict[str, dict]) -> list[dict]:
-    """Relee Libro_Paginas en vivo antes de escribir para NO sobrescribir ediciones humanas hechas durante la ejecución."""
-    actuales = _cargar_filas_paginas_ordenadas(sheets_svc)
+    """Relee Libro_Paginas en vivo antes de escribir para NO sobrescribir ediciones humanas hechas durante el turno."""
+    actuales, _ = _cargar_filas_paginas_ordenadas(sheets_svc)
     mapa = {p["id_entrada"]: p for p in actuales}
     for eid, nueva in nuevas_por_id.items():
         mapa[eid] = nueva
@@ -366,20 +424,65 @@ def _cargar_fotos_validadas_meta(sheets_svc, cofradia_filtro: str = "") -> dict[
     return por_entrada
 
 
-def _descargar_en_paralelo(archivero: la.AgenteArchiveroRecortador, ids_descarga: set[str], cache_mem: dict[str, bytes]) -> dict[str, bytes]:
+def _descargar_en_paralelo(
+    archivero: la.AgenteArchiveroRecortador,
+    ids_descarga: set[str],
+    cache_mem: dict[str, bytes],
+    creds=None,
+) -> dict[str, bytes]:
+    """100 % thread-safe: usa requests.get + token OAuth (JAMÁS comparte drive_svc/httplib2 ni curl_cffi entre hilos)."""
     pendientes = [fid for fid in ids_descarga if fid and fid not in cache_mem]
-    if pendientes:
-        def _dl(fid):
-            return fid, archivero.descargar_original_bytes(fid)
-        with ThreadPoolExecutor(max_workers=6) as ex:
-            futs = [ex.submit(_dl, fid) for fid in pendientes]
+    if not pendientes:
+        return cache_mem
+
+    print(f"   ⬇️ Descargando {len(pendientes)} recurso(s) de Drive...")
+
+    if len(pendientes) <= 8 or creds is None:
+        for fid in pendientes:
+            data = archivero.descargar_original_bytes(fid)
+            if data:
+                cache_mem[fid] = data
+        return cache_mem
+
+    # Refrescar token OAuth en el hilo principal antes de lanzar el pool
+    try:
+        if not creds.valid or not creds.token:
+            creds.refresh(GoogleAuthRequest())
+        token = creds.token
+    except Exception:
+        token = ""
+
+    fallidos = []
+    if token:
+        headers = {"Authorization": f"Bearer {token}"}
+
+        def _dl_rest(fid: str):
+            url = f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media&supportsAllDrives=true"
+            r = requests.get(url, headers=headers, timeout=28)
+            if r.status_code == 200 and archivero._es_binario_valido(r.content, r.headers.get("content-type", "")):
+                return fid, r.content
+            return fid, b""
+
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            futs = [ex.submit(_dl_rest, fid) for fid in pendientes]
             for f in as_completed(futs):
                 try:
                     fid, data = f.result()
                     if data:
                         cache_mem[fid] = data
+                    else:
+                        fallidos.append(fid)
                 except Exception:
                     pass
+    else:
+        fallidos = list(pendientes)
+
+    # Cualquier pendiente/fallido se intenta de forma secuencial en el hilo principal
+    for fid in pendientes:
+        if fid not in cache_mem:
+            data = archivero.descargar_original_bytes(fid)
+            if data:
+                cache_mem[fid] = data
     return cache_mem
 
 
@@ -388,6 +491,7 @@ def _descargar_recortes_y_fotos(
     pags: list[dict],
     fotos_meta: dict[str, list[dict]],
     cache_mem: dict[str, bytes],
+    creds=None,
 ) -> tuple[dict[str, bytes], dict[str, list[dict]]]:
     ids_necesarios = set()
     mapa_rid = {}
@@ -400,7 +504,7 @@ def _descargar_recortes_y_fotos(
             if fm.get("fid"):
                 ids_necesarios.add(fm["fid"])
 
-    _descargar_en_paralelo(archivero, ids_necesarios, cache_mem)
+    _descargar_en_paralelo(archivero, ids_necesarios, cache_mem, creds=creds)
 
     rec_map = {eid: cache_mem[rid] for eid, rid in mapa_rid.items() if rid in cache_mem}
     fots_bytes = {}
@@ -443,7 +547,6 @@ def _actualizar_progreso_sheet(
         pdf_u, pdf_id = pdfs_subidos.get(ck, (_cel(pr, 6), _cel(pr, 7)))
         comp_es = ahora_es if ck in pdfs_subidos else _cel(pr, 8)
         h_cap = _hash_capitulo_real(p_cof, fotos_meta) if p_cof else ""
-        # Si aún no hay PDF subido para un capítulo con contenido, mantenemos hash vacío para forzar compilación
         if p_cof and not pdf_u and ck not in pdfs_subidos:
             h_cap = _cel(pr, 9)
         filas.append(_sanear_fila([
@@ -479,7 +582,7 @@ def main() -> int:
     perfil_pdf = "final" if MODO_LIBRO == "compilar_final" else "borrador"
 
     print("==========================================================")
-    print("  LIBRO HISTORIA SEMANA SANTA DE MURCIA (v2)")
+    print("  LIBRO HISTORIA SEMANA SANTA DE MURCIA (v3)")
     print(f"  Modo: {MODO_LIBRO} | Cofradía: {COFRADIA_OBJETIVO or 'Todas'} | MaxDocs: {MAX_DOCS_TURNO} | Perfil: {perfil_pdf}")
     print("==========================================================")
 
@@ -491,7 +594,7 @@ def main() -> int:
     drive_svc = build("drive", "v3", credentials=creds)
 
     asegurar_pestanas_libro(sheets_svc)
-    _rescatar_en_proceso_huerfanos(sheets_svc)
+    _rescatar_cola_huerfanas(sheets_svc)
 
     archivero = la.AgenteArchiveroRecortador(drive_svc=drive_svc, drive_upload_url=DRIVE_UPLOAD_URL, webapp_secret=WEBAPP_SECRET)
     doc_fotos = la.AgenteDocumentalistaFotos(drive_svc=drive_svc, archivero=archivero)
@@ -500,28 +603,34 @@ def main() -> int:
     memoria_humana = _cargar_memoria_humana(sheets_svc)
     prev_progreso = _cargar_progreso_previo(sheets_svc)
 
-    paginas = _cargar_filas_paginas_ordenadas(sheets_svc)
+    paginas, orden_reparado = _cargar_filas_paginas_ordenadas(sheets_svc)
+    if orden_reparado and paginas:
+        print("   🔄 Reparando orden cronológico / fechas en Libro_Paginas...")
+        paginas = _fusionar_y_guardar_paginas_ordenadas(sheets_svc, {})
+
     cache_bytes = {}
     cof_tocadas = set()
 
-    # 1. Indexar fotos nuevas en FOTOTECA (recursivo + dedup MD5 + sugerencia de página)
+    # 1. Indexar fotos nuevas en FOTOTECA (sin bloquear goteo si Drive falla puntualmente)
     if MODO_LIBRO in ("goteo", "indexar_fotos"):
-        fotos_rows = _leer_rango(sheets_svc, f"'{TAB_FOTOS}'!A2:M")
-        ids_f_ya = {_cel(r, 1) for r in fotos_rows if _cel(r, 1)}
-        md5_f_ya = {_cel(r, 11) for r in fotos_rows if _cel(r, 11)}
-        nuevas_f = doc_fotos.listar_y_clasificar_nuevas(
-            FOTOTECA_FOLDER_ID, ids_f_ya, md5_ya_indexados=md5_f_ya, paginas_ref=paginas, max_vision_nuevas=4, max_nuevas_turno=25,
-        )
-        if nuevas_f:
-            _sheets_exec(sheets_svc.spreadsheets().values().append(
-                spreadsheetId=SHEET_ID, range=f"'{TAB_FOTOS}'!A:M", valueInputOption="RAW", body={"values": nuevas_f},
-            ))
-            print(f"   ✓ Indexadas {len(nuevas_f)} fotografía(s) nueva(s) en '{TAB_FOTOS}'.")
+        try:
+            fotos_rows = _leer_rango(sheets_svc, f"'{TAB_FOTOS}'!A2:M")
+            ids_f_ya = {_cel(r, 1) for r in fotos_rows if _cel(r, 1)}
+            md5_f_ya = {_cel(r, 11) for r in fotos_rows if _cel(r, 11)}
+            nuevas_f = doc_fotos.listar_y_clasificar_nuevas(
+                FOTOTECA_FOLDER_ID, ids_f_ya, md5_ya_indexados=md5_f_ya, paginas_ref=paginas, max_vision_nuevas=4, max_nuevas_turno=25,
+            )
+            if nuevas_f:
+                _sheets_exec(sheets_svc.spreadsheets().values().append(
+                    spreadsheetId=SHEET_ID, range=f"'{TAB_FOTOS}'!A:M", valueInputOption="RAW", body={"values": nuevas_f},
+                ))
+                print(f"   ✓ Indexadas {len(nuevas_f)} fotografía(s) nueva(s) en '{TAB_FOTOS}'.")
+        except Exception as e_fot:
+            print(f"   ⚠️ Aviso indexando FOTOTECA (se continúa): {e_fot}")
         if MODO_LIBRO == "indexar_fotos":
             return 0
 
-    # 2. Goteo incremental / reintento de errores (siempre ordenando antiguo → moderno)
-    nuevas_generadas = {}
+    # 2. Goteo incremental / reintento de errores (guardado atómico POR DOCUMENTO)
     if MODO_LIBRO in ("goteo", "reintentar_errores"):
         _, pendientes = sincronizar_hemeroteca_a_cola(sheets_svc, incluir_errores=(MODO_LIBRO == "reintentar_errores"))
         if COFRADIA_OBJETIVO:
@@ -533,7 +642,7 @@ def main() -> int:
 
         hechos = 0
         for item in pendientes[:MAX_DOCS_TURNO]:
-            if (time.time() - t0) > (MAX_SEGUNDOS_TURNO - 110):
+            if (time.time() - t0) > (MAX_SEGUNDOS_TURNO - 120):
                 print("   ⏳ Límite de tiempo de turno alcanzado; se continúa en la siguiente ejecución.")
                 break
             fh = item["fila_hem"]
@@ -619,14 +728,14 @@ def main() -> int:
                     "fuentes_paralelas": [],
                 }
 
-                # Detectar posible noticia paralela en otro periódico (±3 días)
-                existentes_cof = [p for p in paginas + list(nuevas_generadas.values()) if p["cofradia_key"] == item["cofradia_key"]]
+                existentes_cof = [p for p in paginas if p["cofradia_key"] == item["cofradia_key"]]
                 par = la.detectar_fuente_paralela(nueva_pag, existentes_cof)
                 if par:
                     nueva_pag["fuentes_paralelas"] = [par]
                     nueva_pag["notas_juez"] = (nueva_pag["notas_juez"] + f" | Posible fuente paralela: {par['periodico']} ({par['fecha_doc']}, sim {par['similitud']})").strip(" |")[:450]
 
-                nuevas_generadas[item["id_entrada"]] = nueva_pag
+                # GUARDADO ATÓMICO: primero Libro_Paginas (en orden cronológico), luego Libro_Cola = HECHO
+                paginas = _fusionar_y_guardar_paginas_ordenadas(sheets_svc, {item["id_entrada"]: nueva_pag})
                 cof_tocadas.add(item["cofradia_key"])
                 hechos += 1
 
@@ -634,7 +743,7 @@ def main() -> int:
                     spreadsheetId=SHEET_ID, range=f"'{TAB_COLA}'!J{item['fila_cola']}:L{item['fila_cola']}",
                     valueInputOption="RAW", body={"values": [["REVISAR_PERTENENCIA" if est_ed == "REVISAR_PERTENENCIA" else "HECHO", item["reintentos"], ""]]},
                 ))
-                print(f"   ✓ Insertada en orden cronológico ({f_iso}) | Juez: {dictamen['dictamen']} | Editorial: {est_ed}")
+                print(f"   ✓ Guardada en orden cronológico ({f_iso}) | Juez: {dictamen['dictamen']} | Editorial: {est_ed}")
             except Exception as e_doc:
                 reint_n = item["reintentos"] + 1
                 print(f"   ❌ Error en {item['id_entrada']} (intento {reint_n}/{MAX_REINTENTOS}): {e_doc}")
@@ -642,9 +751,6 @@ def main() -> int:
                     spreadsheetId=SHEET_ID, range=f"'{TAB_COLA}'!J{item['fila_cola']}:L{item['fila_cola']}",
                     valueInputOption="RAW", body={"values": [["ERROR", reint_n, str(e_doc)[:220]]]},
                 ))
-
-        if nuevas_generadas:
-            paginas = _fusionar_y_guardar_paginas_ordenadas(sheets_svc, nuevas_generadas)
 
     # 3. Detectar capítulos modificados manualmente (texto/estado/fotos/orden) para recompilar automáticamente
     fotos_meta = _cargar_fotos_validadas_meta(sheets_svc)
@@ -664,9 +770,13 @@ def main() -> int:
     html_url = ""
     errores_subida = []
 
-    if MODO_LIBRO == "compilar_cofradia" and COFRADIA_OBJETIVO:
-        ck, _ = la.clasificar_cofradia(COFRADIA_OBJETIVO)
-        cof_tocadas = {ck}
+    if MODO_LIBRO == "compilar_cofradia":
+        if not COFRADIA_OBJETIVO:
+            print("   ⚠️ 'compilar_cofradia' requiere indicar una cofradía.")
+            cof_tocadas = set()
+        else:
+            ck, _ = la.clasificar_cofradia(COFRADIA_OBJETIVO)
+            cof_tocadas = {ck}
 
     for ck in sorted(cof_tocadas):
         if MODO_LIBRO in ("compilar_tomo", "compilar_final", "exportar_web"):
@@ -676,14 +786,16 @@ def main() -> int:
         if not p_cof:
             continue
         p_cof.sort(key=la.clave_orden_cronologico)
-        rec_map, fots_map = _descargar_recortes_y_fotos(archivero, p_cof, fotos_meta, cache_bytes)
+        rec_map, fots_map = _descargar_recortes_y_fotos(archivero, p_cof, fotos_meta, cache_bytes, creds=creds)
         nom_pdf = f"LIBRO_CAP_{ck.upper()}.pdf"
         out_p = os.path.join(OUT_ARTIFACTS_DIR, nom_pdf)
+        print(f"   🛠️ Maquetando PDF [{ck}] ({len(p_cof)} hitos)...")
         qa = lmp.compilar_pdf_capitulo(ck, cnom, p_cof, fots_map, out_p, recorte_bytes_map=rec_map, perfil=perfil_pdf)
         print(f"   🔎 QA [{ck}]: {qa['entradas_renderizadas']} hitos | {qa['paginas_totales']} págs | continuaciones={qa['continuaciones']} | alertas_léxico={len(qa['lexico_alertas'])}")
         if qa["lexico_alertas"]:
             print(f"      ⚠️ Léxico residual en [{ck}]: {qa['lexico_alertas'][:5]}")
         prev_id = _cel(prev_progreso.get(ck, []), 7)
+        print(f"   ☁️ Subiendo {nom_pdf} a Drive...")
         with open(out_p, "rb") as fp:
             pid_dr, purl_dr = archivero.subir_archivo_drive(fp.read(), nom_pdf, "application/pdf", folder_id=LIBRO_DRIVE_FOLDER_ID, reemplazar_file_id=prev_id)
         if purl_dr:
@@ -691,6 +803,7 @@ def main() -> int:
             print(f"   📖 PDF Capítulo [{ck}] actualizado en Drive: {purl_dr}")
         else:
             errores_subida.append(nom_pdf)
+        gc.collect()
 
     if MODO_LIBRO in ("compilar_tomo", "compilar_final"):
         caps_ord = []
@@ -701,12 +814,14 @@ def main() -> int:
                 caps_ord.append((ck, cnom, p_cof))
         if caps_ord:
             todas_act = [p for _, _, ps in caps_ord for p in ps]
-            rec_all, fots_all = _descargar_recortes_y_fotos(archivero, todas_act, fotos_meta, cache_bytes)
+            rec_all, fots_all = _descargar_recortes_y_fotos(archivero, todas_act, fotos_meta, cache_bytes, creds=creds)
             nom_t = "LIBRO_HISTORIA_SEMANA_SANTA_MURCIA_FINAL.pdf" if perfil_pdf == "final" else "LIBRO_HISTORIA_SEMANA_SANTA_MURCIA.pdf"
             out_t = os.path.join(OUT_ARTIFACTS_DIR, nom_t)
+            print(f"   🛠️ Maquetando TOMO GLOBAL ({len(todas_act)} hitos)...")
             qa_t = lmp.compilar_tomo_global(caps_ord, fots_all, out_t, recorte_bytes_map=rec_all, perfil=perfil_pdf)
             print(f"   🔎 QA TOMO: {qa_t['entradas_renderizadas']} hitos | {qa_t['paginas_totales']} págs | continuaciones={qa_t['continuaciones']} | alertas_léxico={len(qa_t['lexico_alertas'])}")
             prev_tid = _cel(prev_progreso.get("__TOMO_GLOBAL__", []), 7) if perfil_pdf != "final" else ""
+            print(f"   ☁️ Subiendo {nom_t} a Drive...")
             with open(out_t, "rb") as ft:
                 tid_dr, turl_dr = archivero.subir_archivo_drive(ft.read(), nom_t, "application/pdf", folder_id=LIBRO_DRIVE_FOLDER_ID, reemplazar_file_id=prev_tid)
             if turl_dr:
@@ -726,15 +841,16 @@ def main() -> int:
                 fj, ensure_ascii=False, indent=2,
             )
         if MODO_LIBRO in ("compilar_tomo", "compilar_final", "exportar_web"):
+            prev_html_id = la.extraer_drive_id(_cel(prev_progreso.get("__TOMO_GLOBAL__", []), 10))
+            print("   ☁️ Subiendo LIBRO_INTERACTIVO_MURCIA.html a Drive...")
             with open(out_html, "rb") as fh:
-                _, html_url = archivero.subir_archivo_drive(fh.read(), "LIBRO_INTERACTIVO_MURCIA.html", "text/html", folder_id=LIBRO_DRIVE_FOLDER_ID)
+                _, html_url = archivero.subir_archivo_drive(fh.read(), "LIBRO_INTERACTIVO_MURCIA.html", "text/html", folder_id=LIBRO_DRIVE_FOLDER_ID, reemplazar_file_id=prev_html_id)
             if html_url:
                 print(f"   🌐 Edición web buscable subida a Drive: {html_url}")
 
     _actualizar_progreso_sheet(sheets_svc, paginas, fotos_meta, prev_progreso, pdfs_subidos, tomo_info=tomo_subido, html_url=html_url)
-    print(f"[FIN LIBRO v2] Tiempo total: {int(time.time() - t0)}s | PDFs/Capítulos actualizados: {len(pdfs_subidos)} | Errores subida: {len(errores_subida)}")
+    print(f"[FIN LIBRO v3] Tiempo total: {int(time.time() - t0)}s | PDFs/Capítulos actualizados: {len(pdfs_subidos)} | Errores subida: {len(errores_subida)}")
 
-    # Fallar de forma visible (no verde falso) si se pidió compilar y falló la subida a Drive
     if errores_subida and MODO_LIBRO in ("compilar_cofradia", "compilar_tomo", "compilar_final"):
         print(f"❌ FALLO CRÍTICO DE SUBIDA A DRIVE: {errores_subida}. Revisa el Artifact 'libro-murcia-salidas' en GitHub Actions.")
         return 1
