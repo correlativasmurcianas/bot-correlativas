@@ -133,8 +133,11 @@ def sincronizar_hemeroteca_a_cola(sheets_svc) -> tuple[int, list[dict]]:
 
         if id_ent in ya_en_cola:
             fila_c = ya_en_cola[id_ent]
-            if str(rows_cola[fila_c - 2][1] if len(rows_cola[fila_c - 2]) > 1 else "") != str(fila_h):
-                updates_fila_hem.append({"range": f"'{TAB_COLA}'!B{fila_c}", "values": [[fila_h]]})
+            idx_c = fila_c - 2
+            if 0 <= idx_c < len(rows_cola):
+                prev_fh = str(rows_cola[idx_c][1] if len(rows_cola[idx_c]) > 1 else "")
+                if prev_fh != str(fila_h):
+                    updates_fila_hem.append({"range": f"'{TAB_COLA}'!B{fila_c}", "values": [[fila_h]]})
             continue
 
         est_ini = "HECHO" if id_ent in ya_en_pags else "PENDIENTE"
@@ -142,18 +145,17 @@ def sincronizar_hemeroteca_a_cola(sheets_svc) -> tuple[int, list[dict]]:
         ya_en_cola[id_ent] = len(rows_cola) + len(nuevas_cola) + 1
 
     if updates_fila_hem:
-        for i in range(0, len(updates_fila_hem), 40):
+        for i in range(0, len(updates_fila_hem), 100):
             _sheets_exec(sheets_svc.spreadsheets().values().batchUpdate(
-                spreadsheetId=SHEET_ID, body={"valueInputOption": "RAW", "data": updates_fila_hem[i:i + 40]},
+                spreadsheetId=SHEET_ID, body={"valueInputOption": "RAW", "data": updates_fila_hem[i:i + 100]},
             ))
     if nuevas_cola:
-        for i in range(0, len(nuevas_cola), 50):
+        for i in range(0, len(nuevas_cola), 250):
             _sheets_exec(sheets_svc.spreadsheets().values().append(
-                spreadsheetId=SHEET_ID, range=f"'{TAB_COLA}'!A:J", valueInputOption="RAW", body={"values": nuevas_cola[i:i + 50]},
+                spreadsheetId=SHEET_ID, range=f"'{TAB_COLA}'!A:J", valueInputOption="RAW", body={"values": nuevas_cola[i:i + 250]},
             ))
         print(f"   ✓ Sincronizadas {len(nuevas_cola)} nueva(s) ficha(s) de Hemeroteca -> {TAB_COLA}.")
 
-    # Devuelve cola actual completa
     rows_cola_act = _leer_rango(sheets_svc, f"'{TAB_COLA}'!A2:J")
     pendientes = []
     for idx, rc in enumerate(rows_cola_act, start=2):
