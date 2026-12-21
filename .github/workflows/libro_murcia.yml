@@ -12,9 +12,12 @@ on:
         type: choice
         options:
           - goteo
+          - reintentar_errores
           - compilar_cofradia
           - compilar_tomo
+          - compilar_final
           - indexar_fotos
+          - exportar_web
       cofradia:
         description: 'Cofradía concreta (solo para compilar_cofradia o filtrar goteo)'
         required: false
@@ -40,13 +43,13 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 12
+    timeout-minutes: 15
 
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Ejecutar Orquestador del Libro
+      - name: Ejecutar Orquestador del Libro (v2)
         env:
           PYTHONUNBUFFERED: "1"
           MODO_LIBRO: ${{ github.event.inputs.modo_libro || 'goteo' }}
@@ -54,6 +57,8 @@ jobs:
           MAX_DOCS_LIBRO: ${{ github.event.inputs.max_docs || '3' }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          LIBRO_DRIVE_FOLDER_ID: ${{ secrets.LIBRO_DRIVE_FOLDER_ID }}
+          FOTOTECA_FOLDER_ID: ${{ secrets.FOTOTECA_FOLDER_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
@@ -67,3 +72,12 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
         run: python libro_bot.py
+
+      - name: Respaldo de PDFs y HTML generado (14 días)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: libro-murcia-salidas
+          path: out_libro/
+          retention-days: 14
+          if-no-files-found: ignore
