@@ -121,58 +121,72 @@ def _romano_a_int(s: str) -> int:
     return total
 
 
+def _validar_ymd(y: int, mo: int, d: int) -> str:
+    try:
+        return date(y, mo, d).isoformat()
+    except ValueError:
+        return ""
+
+
 def _parsear_una_fecha(s: str) -> tuple[str, int, int]:
-    """Devuelve (fecha_iso, anio, precision) donde precision: 3=dia, 2=mes, 1=anio/siglo, 0=sin fecha."""
+    """Devuelve (fecha_iso, anio, precision): 3=día, 2=mes, 1=año/siglo, 0=sin fecha."""
     raw = str(s or "").strip()
     if not raw:
         return "9999-12-31", 0, 0
     norm = limpiar_texto(raw)
 
     # 1) YYYY-MM-DD o YYYY/MM/DD
-    m = re.search(r"\b(1[4-9]\d{2}|20\d{2})[/-](\d{1,2})[/-](\d{1,2})\b", norm)
+    m = re.search(r"\b(1[4-9]\d{2}|20\d{2})[./-](\d{1,2})[./-](\d{1,2})\b", norm)
     if m:
-        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        if 1 <= mo <= 12 and 1 <= d <= 31:
-            return f"{y:04d}-{mo:02d}-{d:02d}", y, 3
+        iso = _validar_ymd(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if iso:
+            return iso, int(m.group(1)), 3
 
-    # 2) DD/MM/YYYY o DD-MM-YYYY (o con puntos)
-    m = re.search(r"\b(\d{1,2})[./-](\d{1,2})[./-](1[4-9]\d{2}|20\d{2})\b", norm)
+    # 2) DD/MM/YYYY o DD-MM-YYYY (resuelve "4-24-3-1986.pdf" -> 1986-03-24)
+    m = re.search(r"(?<!\d)(\d{1,2})[./-](\d{1,2})[./-](1[4-9]\d{2}|20\d{2})(?!\d)", norm)
     if m:
-        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        if 1 <= mo <= 12 and 1 <= d <= 31:
-            return f"{y:04d}-{mo:02d}-{d:02d}", y, 3
+        iso = _validar_ymd(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        if iso:
+            return iso, int(m.group(3)), 3
 
-    # 3) "27 de marzo de 1970" / "15 abr. 1932" / "3 septiembre 1898"
+    # 3) Compacto YYYYMMDD (resuelve "laverdad-mur-19860326-002.pdf" -> 1986-03-26)
+    m = re.search(r"(?<!\d)(1[8-9]\d{2}|20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)", norm)
+    if m:
+        iso = _validar_ymd(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if iso:
+            return iso, int(m.group(1)), 3
+
+    # 4) "27 de marzo de 1970" / "15 abr. 1932"
     meses_pat = "|".join(sorted(_MESES_ES.keys(), key=len, reverse=True))
     m = re.search(rf"\b(\d{{1,2}})\s+(?:de\s+)?({meses_pat})\.?\s+(?:de[l]?\s+)?(1[4-9]\d{{2}}|20\d{{2}})\b", norm)
     if m:
-        d, mo_txt, y = int(m.group(1)), m.group(2), int(m.group(3))
-        mo = _MESES_ES.get(mo_txt, 0)
-        if 1 <= mo <= 12 and 1 <= d <= 31:
-            return f"{y:04d}-{mo:02d}-{d:02d}", y, 3
+        mo = _MESES_ES.get(m.group(2), 0)
+        iso = _validar_ymd(int(m.group(3)), mo, int(m.group(1)))
+        if iso:
+            return iso, int(m.group(3)), 3
 
-    # 4) "marzo de 1928" / "abr. 1932"
+    # 5) "marzo de 1928" / "abr. 1932"
     m = re.search(rf"\b({meses_pat})\.?\s+(?:de[l]?\s+)?(1[4-9]\d{{2}}|20\d{{2}})\b", norm)
     if m:
-        mo_txt, y = m.group(1), int(m.group(2))
-        mo = _MESES_ES.get(mo_txt, 0)
-        if 1 <= mo <= 12:
-            return f"{y:04d}-{mo:02d}-01", y, 2
+        mo = _MESES_ES.get(m.group(1), 0)
+        iso = _validar_ymd(int(m.group(2)), mo, 1)
+        if iso:
+            return iso, int(m.group(2)), 2
 
-    # 5) "03/1954" o "03-1954"
-    m = re.search(r"\b(\d{1,2})[/-](1[4-9]\d{2}|20\d{2})\b", norm)
+    # 6) "03/1954" o "03-1954"
+    m = re.search(r"(?<!\d)(\d{1,2})[./-](1[4-9]\d{2}|20\d{2})(?!\d)", norm)
     if m:
-        mo, y = int(m.group(1)), int(m.group(2))
-        if 1 <= mo <= 12:
-            return f"{y:04d}-{mo:02d}-01", y, 2
+        iso = _validar_ymd(int(m.group(2)), int(m.group(1)), 1)
+        if iso:
+            return iso, int(m.group(2)), 2
 
-    # 6) Año suelto 1400-2099
-    m = re.search(r"\b(1[4-9]\d{2}|20\d{2})\b", norm)
+    # 7) Año suelto 1400-2099
+    m = re.search(r"(?<!\d)(1[4-9]\d{2}|20\d{2})(?!\d)", norm)
     if m:
         y = int(m.group(1))
         return f"{y:04d}-01-01", y, 1
 
-    # 7) Siglo romano ("siglo XVIII", "s. XVII")
+    # 8) Siglo romano ("siglo XVIII", "s. XVII")
     m = re.search(r"\b(?:siglo|s\.?)\s*([ivxl]{1,6})\b", norm)
     if m:
         sig = _romano_a_int(m.group(1))
@@ -184,11 +198,10 @@ def _parsear_una_fecha(s: str) -> tuple[str, int, int]:
 
 
 def parsear_fecha_iso(fecha_str: str, fallback_archivo: str = "") -> tuple[str, int]:
-    """Parsea fechas numéricas y en español natural; rescata precisión desde el nombre de archivo."""
+    """Parsea fechas numéricas, compactas YYYYMMDD y español natural; rescata precisión del nombre de archivo."""
     f1, y1, p1 = _parsear_una_fecha(fecha_str)
     if p1 >= 3 or not fallback_archivo:
         return f1, y1
-    # Si el archivo aporta más precisión (p.ej. día/mes exacto), la usamos
     f2, y2, p2 = _parsear_una_fecha(fallback_archivo)
     if p2 > p1 and (y1 == 0 or y2 == y1):
         return f2, y2
@@ -198,7 +211,7 @@ def parsear_fecha_iso(fecha_str: str, fallback_archivo: str = "") -> tuple[str, 
 
 
 def clave_orden_cronologico(entrada: dict) -> tuple:
-    """Orden determinista: capítulo -> fecha más antigua a más moderna -> sin fecha al final."""
+    """Orden determinista: capítulo -> más antiguo a más moderno -> sin fecha al final."""
     ck = str(entrada.get("cofradia_key") or "otros").strip().lower()
     f_iso = str(entrada.get("fecha_iso") or "").strip()
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", f_iso):
@@ -224,30 +237,40 @@ def clasificar_cofradia(txt: str) -> tuple[str, str]:
     if not t:
         return "otros", NOMBRES_COF_MAP["otros"]
 
-    # Evitar falsos positivos de lenguaje común con "fe" y "salud"
-    t_limpio_fe = re.sub(r"\b(?:dar|buena|mala|de|acto\s+de|publica)\s+fe\b|\bfe\s+(?:publica|notarial|de\s+vida|de\s+erratas|ciega)\b", " ", t)
-    t_limpio_sal = re.sub(r"\b(?:estado\s+de|buena|mala|problemas?\s+de|por|en)\s+salud\b|\bsalud\s+(?:publica|del|de\s+su|del\s+enfermo|quebrantada)\b", " ", t)
+    # Evitar falsos positivos de expresiones comunes con "fe" y "salud"
+    t_limpio_fe = re.sub(
+        r"\b(?:dar|buena|mala|de|acto\s+de|publica)\s+fe\b|\bfe\s+(?:publica|notarial|de\s+vida|de\s+erratas|ciega)\b",
+        " ", t,
+    )
+    t_limpio_sal = re.sub(
+        r"\b(?:estado\s+de|buena|mala|problemas?\s+de|por|en)\s+salud\b|\bsalud\s+(?:publica|del|de\s+su|del\s+enfermo|quebrantada)\b",
+        " ", t,
+    )
 
-    reglas = (
+    # Primero nombres inequívocos (evita que "Salzillo" robe fichas de Sepulcro, Servitas, etc.)
+    reglas_especificas = (
+        ("yacente", ("yacente", "soledad", "san juan de dios")),
+        ("sepulcro", ("sepulcro", "santo entierro", "entierro")),
+        ("servitas", ("servitas", "angustias")),
+        ("misericordia", ("misericordia", "san esteban")),
+        ("resucitado", ("resucitado", "resurreccion")),
         ("amparo", ("amparo", "san nicolas")),
         ("fe", ("capuchino", "cofradia de la fe", "hermandad de la fe", "santisimo cristo de la fe", "de la fe")),
         ("caridad", ("caridad",)),
         ("esperanza", ("esperanza", "san pedro")),
         ("perdon", ("perdon", "antolin", "malva")),
         ("salud", ("cristo de la salud", "cofradia de la salud", "hermandad de la salud", "santisimo de la salud")),
-        ("yacente", ("yacente", "soledad", "san juan de dios")),
         ("rescate", ("rescate", "san juan")),
         ("sangre", ("sangre", "colorao", "colorados")),
         ("refugio", ("refugio", "silencio")),
-        ("jesus", ("jesus", "salzillo", "nazareno")),
-        ("misericordia", ("misericordia", "san esteban")),
-        ("servitas", ("servitas", "angustias")),
-        ("sepulcro", ("sepulcro", "entierro")),
-        ("resucitado", ("resucitado", "resurreccion")),
+        ("jesus", ("cofradia de jesus", "nuestro padre jesus", "los salzillos", "nazareno", "paso de jesus")),
     )
-    for key, pats in reglas:
+    for key, pats in reglas_especificas:
         if any(p in t for p in pats):
             return key, NOMBRES_COF_MAP[key]
+
+    if re.search(r"\b(?:jesus|salzillo|salzillos)\b", t):
+        return "jesus", NOMBRES_COF_MAP["jesus"]
     if re.search(r"\bfe\b", t_limpio_fe) and ("cofrad" in t or "capuch" in t or "proces" in t or len(t.split()) <= 2):
         return "fe", NOMBRES_COF_MAP["fe"]
     if re.search(r"\bsalud\b", t_limpio_sal) and ("cristo" in t or "cofrad" in t or "paso" in t or "trono" in t or len(t.split()) <= 2):
@@ -275,8 +298,7 @@ def contexto_liturgico(fecha_str: str) -> str:
     if prec < 3 or y < 1800 or y > 2099:
         return ""
     try:
-        mo, d = int(f_iso[5:7]), int(f_iso[8:10])
-        f_doc = date(y, mo, d)
+        f_doc = date.fromisoformat(f_iso)
         res = calcular_domingo_resurreccion(y)
         ramos = res - timedelta(days=7)
         if f_doc < ramos:
@@ -336,7 +358,7 @@ def _descubrir_gemini(rapido: bool = False) -> list[str]:
                 return list(ms)[:4]
         except Exception:
             pass
-    return ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"] if not rapido else ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+    return ["gemini-3.5-flash-lite", "gemini-3.8-flash"] if rapido else ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
 
 
 def _descubrir_groq(es_vision: bool) -> list[str]:
@@ -386,17 +408,22 @@ def llamar_ia_cascada_meta(
     img_mime: str = "image/jpeg",
     temperatura: float = 0.05,
     preferir_distinto_de: str = "",
+    max_segundos: int = 120,
 ) -> tuple[dict | None, str]:
-    """Cascada de 8 proveedores con rotación completa de claves, pausas inteligentes y diversidad de modelo."""
+    """Cascada de 8 proveedores usando requests puro (sin curl_cffi), rotación completa y tope de tiempo."""
+    t_inicio = time.time()
     es_vis = bool(img_bytes)
     b64 = base64.b64encode(img_bytes).decode("utf-8") if es_vis else ""
     cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
     cf_tokens = [_limpiar_cf_token(t) for t in os.environ.get("CF_API_TOKEN", "").split(",")]
     cf_tokens = [t for t in cf_tokens if len(t) > 8]
 
-    def intentar_gemini() -> tuple[dict | None, str]:
+    def _sin_tiempo() -> bool:
+        return (time.time() - t_inicio) >= max_segundos
+
+    def intentar_gemini(excluir: str) -> tuple[dict | None, str]:
         gem_keys = _split_keys("GEMINI_API_KEY")
-        if not gem_keys:
+        if not gem_keys or _sin_tiempo():
             return None, ""
         try:
             from google import genai
@@ -405,23 +432,30 @@ def llamar_ia_cascada_meta(
             return None, ""
         contents = [types.Part.from_bytes(data=img_bytes, mime_type=img_mime), prompt] if es_vis else prompt
         for mod in _descubrir_gemini(rapido=False):
+            if _sin_tiempo():
+                break
             tag = f"gemini/{mod}"
-            if preferir_distinto_de and tag == preferir_distinto_de:
+            if excluir and tag == excluir:
                 continue
             if _gemini_en_pausa(mod):
                 continue
             fallos_sat = 0
             for k in gem_keys:
+                if _sin_tiempo():
+                    break
                 try:
-                    cl = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=30_000))
+                    try:
+                        cl = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=28_000))
+                    except Exception:
+                        cl = genai.Client(api_key=k)
                     cfg_kw = {"response_mime_type": "application/json", "temperature": temperatura}
                     usa_think = any(v in mod for v in ("3.8", "4-", "3.7", "3.6")) and "lite" not in mod
-                    if usa_think:
+                    if usa_think and hasattr(types, "ThinkingConfig"):
                         cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                     try:
                         resp = cl.models.generate_content(model=mod, contents=contents, config=types.GenerateContentConfig(**cfg_kw))
                     except Exception as e_t:
-                        if usa_think and "thinking" in str(e_t).lower():
+                        if usa_think and ("thinking" in str(e_t).lower() or "400" in str(e_t)):
                             cfg_kw.pop("thinking_config", None)
                             resp = cl.models.generate_content(model=mod, contents=contents, config=types.GenerateContentConfig(**cfg_kw))
                         else:
@@ -441,7 +475,9 @@ def llamar_ia_cascada_meta(
                 _pausar_gemini(mod, 120)
         return None, ""
 
-    def intentar_externos() -> tuple[dict | None, str]:
+    def intentar_externos(excluir: str) -> tuple[dict | None, str]:
+        if _sin_tiempo():
+            return None, ""
         proveedores = [
             ("Groq", "https://api.groq.com/openai/v1/chat/completions", _split_keys("GROQ_API_KEY"), _descubrir_groq(es_vis), True),
             ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"] if not es_vis else [], False),
@@ -453,15 +489,21 @@ def llamar_ia_cascada_meta(
         ]
         ahora = time.time()
         for prov, url, tokens, mods, use_j in proveedores:
+            if _sin_tiempo():
+                break
             if not url or not tokens or not mods:
                 continue
             for tok in tokens:
+                if _sin_tiempo():
+                    break
                 cred_id = f"{prov}:{hashlib.md5(tok.encode()).hexdigest()[:8]}"
                 if cred_id in _PROVS_AGOTADOS or ahora < _PROVS_COOLDOWN.get(cred_id, 0):
                     continue
                 for mod in mods:
+                    if _sin_tiempo():
+                        break
                     tag = f"{prov.lower()}/{mod}"
-                    if preferir_distinto_de and tag == preferir_distinto_de:
+                    if excluir and tag == excluir:
                         continue
                     try:
                         content = (
@@ -473,11 +515,12 @@ def llamar_ia_cascada_meta(
                             pay["response_format"] = {"type": "json_object"}
                         if prov == "Groq" and es_vis and "qwen" in mod.lower():
                             pay["reasoning_effort"] = "none"
-                        r = cffi_requests.post(url, headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}, json=pay, timeout=28)
+                        hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+                        r = requests.post(url, headers=hdrs, json=pay, timeout=28)
                         if r.status_code == 400 and ("response_format" in pay or "reasoning_effort" in pay):
                             pay.pop("response_format", None)
                             pay.pop("reasoning_effort", None)
-                            r = cffi_requests.post(url, headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}, json=pay, timeout=28)
+                            r = requests.post(url, headers=hdrs, json=pay, timeout=28)
                         if r.status_code == 200:
                             choices = (r.json() or {}).get("choices") or []
                             txt = (choices[0].get("message") or {}).get("content", "") if choices else ""
@@ -494,25 +537,19 @@ def llamar_ia_cascada_meta(
                         _PROVS_COOLDOWN[cred_id] = time.time() + 30
         return None, ""
 
-    # Si se pide diversidad (p.ej. Juez != Cronista), probamos externos primero si el Cronista fue Gemini
-    if preferir_distinto_de.startswith("gemini/"):
-        d, t = intentar_externos()
-        if d:
-            return d, t
-        d, t = intentar_gemini()
-        if d:
-            return d, t
-    else:
-        d, t = intentar_gemini()
-        if d:
-            return d, t
-        d, t = intentar_externos()
+    # Pasada 1: con preferencia de modelo distinto (adversarial Juez != Cronista)
+    orden = (intentar_externos, intentar_gemini) if preferir_distinto_de.startswith("gemini/") else (intentar_gemini, intentar_externos)
+    for fn in orden:
+        d, t = fn(preferir_distinto_de)
         if d:
             return d, t
 
-    # Segundo pase sin exclusión si todo lo distinto falló
-    if preferir_distinto_de:
-        return llamar_ia_cascada_meta(prompt, img_bytes=img_bytes, img_mime=img_mime, temperatura=temperatura, preferir_distinto_de="")
+    # Pasada 2 sin exclusión (iterativa, sin recursión)
+    if preferir_distinto_de and not _sin_tiempo():
+        for fn in orden:
+            d, t = fn("")
+            if d:
+                return d, t
     return None, ""
 
 
@@ -573,8 +610,21 @@ _RE_LEXICO_FORANEO = (
 )
 
 
+def _regex_flexible_tildes(s: str) -> str:
+    mapa = {"a": "[aá]", "e": "[eé]", "i": "[ií]", "o": "[oó]", "u": "[uúü]", "n": "[nñ]"}
+    out = []
+    for ch in limpiar_texto(s):
+        if ch in mapa:
+            out.append(mapa[ch])
+        elif ch.isspace():
+            out.append(r"\s+")
+        else:
+            out.append(re.escape(ch))
+    return "".join(out)
+
+
 def limpiar_firma_en_dossier(texto: str) -> tuple[str, list[str]]:
-    """Elimina firmas de periodistas al cierre o encabezadas con 'Fdo./Autor:' sin tocar artistas ni cargos del hecho."""
+    """Elimina firmas de periodistas (mín. 2 palabras, insensible a tildes) sin tocar artistas ni cargos."""
     t = str(texto or "")
     t_norm = limpiar_texto(t)
     firmas = []
@@ -594,7 +644,7 @@ def limpiar_firma_en_dossier(texto: str) -> tuple[str, list[str]]:
         f_low = limpiar_texto(firma)
         if not f_low or f_low in ("ninguna", "ninguno", "no", "n/a", "sin firma", "desconocida", "-"):
             return
-        if len(firma) < 5 or _RE_PROTEGIDAS_FIRMA.search(f_low):
+        if len(firma) < 6 or len(firma.split()) < 2 or _RE_PROTEGIDAS_FIRMA.search(f_low):
             return
         if not explicita and es_persona_del_hecho(f_low):
             return
@@ -613,13 +663,41 @@ def limpiar_firma_en_dossier(texto: str) -> tuple[str, list[str]]:
         registrar(mc.group(1), False)
 
     for firma in firmas:
-        rx = re.compile(r"[ \t]*(?:(?:fdo\.?|firma(?:do\s+por)?|autor|redactor)\s*:?\s*)?" + re.escape(firma) + r"\.?", re.I)
+        rx = re.compile(r"[ \t]*(?:(?:fdo\.?|firma(?:do\s+por)?|autor|redactor)\s*:?\s*)?" + _regex_flexible_tildes(firma) + r"\.?", re.I)
         t = rx.sub("", t)
 
     t = re.sub(r"^\s*[-*]?\s*(?:autor|firma(?:do\s+por)?|redactor|articulista|columnista)\s*:.*$", "", t, flags=re.I | re.M)
     t = re.sub(r"\s+([.,;:])", r"\1", t)
     t = re.sub(r"\n{3,}", "\n\n", t).strip()
     return t, firmas
+
+
+def _sanear_datos_clave(dk, firmas_excl: list[str] | None = None) -> dict:
+    if not isinstance(dk, dict):
+        return {}
+    f_low_set = {limpiar_texto(x) for x in (firmas_excl or []) if x}
+    claves = ("personajes", "templos_calles", "escultores_obras", "cifras")
+    out = {}
+    for k in claves:
+        raw_lst = dk.get(k)
+        if not isinstance(raw_lst, list):
+            continue
+        vistos = set()
+        limpia = []
+        for x in raw_lst:
+            s = re.sub(r"\s+", " ", str(x or "")).strip(" ,.;:")
+            sl = limpiar_texto(s)
+            if len(s) < 2 or sl in vistos:
+                continue
+            if k == "personajes" and sl in f_low_set:
+                continue
+            vistos.add(sl)
+            limpia.append(s[:90])
+            if len(limpia) >= 12:
+                break
+        if limpia:
+            out[k] = limpia
+    return out
 
 
 def tiene_meta_slop(texto: str) -> bool:
@@ -657,21 +735,32 @@ def auditar_lexico_prohibido(texto: str) -> list[str]:
     return hallados
 
 
+def _normalizar_para_citas(s: str) -> str:
+    # Des-guioniza palabras partidas por salto de línea en OCR de prensa ("proce-\nsión" -> "procesión")
+    t = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", str(s or ""))
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", limpiar_texto(t))).strip()
+
+
 def verificar_citas_en_fuente(citas: list, fuente: str) -> list[str]:
-    src = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", limpiar_texto(fuente)))
+    src = _normalizar_para_citas(fuente)
     if not src:
         return []
     out = []
+    vistos = set()
     for c in (citas or []):
-        raw = str(c or "").strip(" «»\"'\n")
+        raw = re.sub(r"\s+", " ", str(c or "")).strip(" «»\"'\n")
         if len(raw) < 8:
             continue
-        cn = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", limpiar_texto(raw))).strip()
+        cn = _normalizar_para_citas(raw)
+        if not cn or cn in vistos:
+            continue
         if cn in src:
+            vistos.add(cn)
             out.append(f"«{raw}»")
             continue
         toks = [w for w in cn.split() if len(w) >= 4]
         if len(toks) >= 3 and (sum(1 for w in toks if w in src) / len(toks)) >= 0.85:
+            vistos.add(cn)
             out.append(f"«{raw}»")
     return out[:4]
 
@@ -693,7 +782,7 @@ def detectar_fuente_paralela(nueva: dict, existentes_cof: list[dict]) -> dict | 
         return None
     try:
         d_n = date.fromisoformat(f_n)
-    except Exception:
+    except ValueError:
         return None
     txt_n = f"{nueva.get('titulo_pagina', '')} {nueva.get('texto_libro', '')}"
     for ex in existentes_cof:
@@ -706,7 +795,7 @@ def detectar_fuente_paralela(nueva: dict, existentes_cof: list[dict]) -> dict | 
             continue
         try:
             d_e = date.fromisoformat(f_e)
-        except Exception:
+        except ValueError:
             continue
         if abs((d_n - d_e).days) > 3:
             continue
@@ -756,7 +845,7 @@ def filtrar_memoria_humana(memoria_rows: list[dict], cofradia: str, periodico: s
 
 
 # =====================================================================
-# AGENTE 1: ARCHIVERO Y RECORTADOR (EXIF, RECORTE HD, FFT CONDICIONAL)
+# AGENTE 1: ARCHIVERO Y RECORTADOR (DESCARGA SEGURA, EXIF, FFT CONDICIONAL)
 # =====================================================================
 class AgenteArchiveroRecortador:
     def __init__(self, drive_svc=None, drive_upload_url: str = "", webapp_secret: str = ""):
@@ -764,30 +853,62 @@ class AgenteArchiveroRecortador:
         self.drive_upload_url = drive_upload_url
         self.webapp_secret = webapp_secret
 
+    @staticmethod
+    def _es_binario_valido(content: bytes, content_type: str = "") -> bool:
+        if not content or len(content) < 500:
+            return False
+        ct = (content_type or "").lower()
+        if "text/html" in ct:
+            return False
+        head = content[:64].lstrip().lower()
+        if head.startswith((b"<!doctype", b"<html")):
+            return False
+        return True
+
     def descargar_original_bytes(self, drive_url_or_id: str) -> bytes:
+        """Descarga SOLO en hilo principal: Drive API -> requests directo -> curl_cffi (cerrando sesión)."""
         fid = extraer_drive_id(drive_url_or_id)
         if not fid:
             return b""
         if self.drive_svc is not None:
             try:
-                fh = io.BytesIO()
-                dl = MediaIoBaseDownload(fh, self.drive_svc.files().get_media(fileId=fid, supportsAllDrives=True))
-                done = False
-                while not done:
-                    _, done = dl.next_chunk()
-                if fh.getvalue():
-                    return fh.getvalue()
+                with io.BytesIO() as fh:
+                    dl = MediaIoBaseDownload(fh, self.drive_svc.files().get_media(fileId=fid, supportsAllDrives=True))
+                    done = False
+                    while not done:
+                        _, done = dl.next_chunk()
+                    val = fh.getvalue()
+                    if self._es_binario_valido(val):
+                        return val
             except Exception:
                 pass
-        s = cffi_requests.Session(impersonate="chrome")
-        for u in (
+
+        urls = (
             f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t",
             f"https://lh3.googleusercontent.com/d/{fid}=s2200",
-        ):
+        )
+        # Intento ligero con requests (no abre libcurl/BoringSSL)
+        for u in urls:
             try:
-                r = s.get(u, timeout=28)
-                if r.status_code == 200 and len(r.content) > 1500 and "text/html" not in (r.headers.get("content-type") or "").lower():
+                r = requests.get(u, timeout=28, headers={"User-Agent": "Mozilla/5.0"})
+                if r.status_code == 200 and self._es_binario_valido(r.content, r.headers.get("content-type", "")):
                     return r.content
+            except Exception:
+                pass
+
+        # Último respaldo con curl_cffi cerrado estrictamente en finally
+        s = cffi_requests.Session(impersonate="chrome")
+        try:
+            for u in urls:
+                try:
+                    r = s.get(u, timeout=28)
+                    if r.status_code == 200 and self._es_binario_valido(r.content, r.headers.get("content-type", "")):
+                        return r.content
+                except Exception:
+                    pass
+        finally:
+            try:
+                s.close()
             except Exception:
                 pass
         return b""
@@ -809,60 +930,86 @@ class AgenteArchiveroRecortador:
 
         texto_pdf = ""
         es_pdf_digital = False
+        im = None
         try:
             if raw_bytes.startswith(b"%PDF-"):
                 doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
-                idx = max(0, min(len(doc) - 1, pag - 1))
-                texto_pdf = (doc[idx].get_text("text") or "").strip()
-                es_pdf_digital = len(texto_pdf) >= 600 and not _texto_ocr_parece_ruidoso(texto_pdf)
-                pix = doc[idx].get_pixmap(dpi=180, alpha=False)
-                im = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                doc.close()
+                try:
+                    idx = max(0, min(len(doc) - 1, pag - 1))
+                    texto_pdf = (doc[idx].get_text("text") or "").strip()
+                    es_pdf_digital = len(texto_pdf) >= 600 and not _texto_ocr_parece_ruidoso(texto_pdf)
+                    pix = doc[idx].get_pixmap(dpi=180, alpha=False)
+                    im = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                finally:
+                    doc.close()
             else:
-                im = Image.open(io.BytesIO(raw_bytes))
-                im = ImageOps.exif_transpose(im).convert("RGB")
+                with Image.open(io.BytesIO(raw_bytes)) as raw_im:
+                    im = ImageOps.exif_transpose(raw_im).convert("RGB")
         except Exception:
+            if im is not None:
+                im.close()
             return b"", texto_pdf
 
-        caja = None
-        if isinstance(caja_norm, list) and len(caja_norm) == 4:
-            try:
-                vals = [float(v) for v in caja_norm]
-                esc = 1000.0 if max(vals) <= 1.0 else 1.0
-                caja = [max(0, min(1000, int(round(v * esc)))) for v in vals]
-            except Exception:
-                caja = None
+        try:
+            if im.size[0] < 40 or im.size[1] < 40:
+                return b"", texto_pdf
 
-        if not caja and hl is not None and hasattr(hl, "localizar_cajas_palabras_ocr"):
-            try:
-                hits_ocr = hl.localizar_cajas_palabras_ocr(im, citas_obj or [])
-                if hits_ocr:
-                    ymin = max(0, min(x["ymin"] for x in hits_ocr) - 45)
-                    xmin = max(0, min(x["xmin"] for x in hits_ocr) - 35)
-                    ymax = min(1000, max(x["ymax"] for x in hits_ocr) + 85)
-                    xmax = min(1000, max(x["xmax"] for x in hits_ocr) + 35)
-                    if ymax > ymin + 60 and xmax > xmin + 80:
-                        caja = [ymin, xmin, ymax, xmax]
-            except Exception:
-                pass
+            caja = None
+            if isinstance(caja_norm, list) and len(caja_norm) == 4:
+                try:
+                    vals = [float(v) for v in caja_norm]
+                    esc = 1000.0 if max(vals) <= 1.0 else 1.0
+                    y1, x1, y2, x2 = [max(0, min(1000, int(round(v * esc)))) for v in vals]
+                    if y2 < y1:
+                        y1, y2 = y2, y1
+                    if x2 < x1:
+                        x1, x2 = x2, x1
+                    caja = [y1, x1, y2, x2]
+                except Exception:
+                    caja = None
 
-        if caja and caja[2] > caja[0] + 30 and caja[3] > caja[1] + 30:
-            w, h = im.size
-            y1, x1 = max(0, caja[0] - 10), max(0, caja[1] - 10)
-            y2, x2 = min(1000, caja[2] + 10), min(1000, caja[3] + 10)
-            im = im.crop((int(x1 * w / 1000), int(y1 * h / 1000), int(x2 * w / 1000), int(y2 * h / 1000)))
+            if not caja and hl is not None and hasattr(hl, "localizar_cajas_palabras_ocr"):
+                try:
+                    hits_ocr = hl.localizar_cajas_palabras_ocr(im, citas_obj or [])
+                    if hits_ocr:
+                        ymin = max(0, min(x["ymin"] for x in hits_ocr) - 45)
+                        xmin = max(0, min(x["xmin"] for x in hits_ocr) - 35)
+                        ymax = min(1000, max(x["ymax"] for x in hits_ocr) + 85)
+                        xmax = min(1000, max(x["xmax"] for x in hits_ocr) + 35)
+                        if ymax > ymin + 60 and xmax > xmin + 80:
+                            caja = [ymin, xmin, ymax, xmax]
+                except Exception:
+                    pass
 
-        # FFT descreen solo en escaneos de prensa/raster (en PDFs digitales limpios ablanda la tipografía)
-        if not es_pdf_digital and hl is not None and hasattr(hl, "destramar_halftone_fft"):
-            try:
-                im = hl.destramar_halftone_fft(im)
-            except Exception:
-                pass
+            if caja and caja[2] > caja[0] + 30 and caja[3] > caja[1] + 30:
+                w, h = im.size
+                y1, x1 = max(0, caja[0] - 10), max(0, caja[1] - 10)
+                y2, x2 = min(1000, caja[2] + 10), min(1000, caja[3] + 10)
+                px1, py1, px2, py2 = int(x1 * w / 1000), int(y1 * h / 1000), int(x2 * w / 1000), int(y2 * h / 1000)
+                if px2 - px1 >= 40 and py2 - py1 >= 40:
+                    im_crop = im.crop((px1, py1, px2, py2))
+                    im.close()
+                    im = im_crop
 
-        im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=85, optimize=True)
-        return buf.getvalue(), texto_pdf
+            if not es_pdf_digital and hl is not None and hasattr(hl, "destramar_halftone_fft"):
+                try:
+                    im_fft = hl.destramar_halftone_fft(im)
+                    if im_fft is not None and im_fft is not im:
+                        im.close()
+                        im = im_fft
+                except Exception:
+                    pass
+
+            im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+            with io.BytesIO() as buf:
+                im.save(buf, format="JPEG", quality=85, optimize=True)
+                return buf.getvalue(), texto_pdf
+        finally:
+            if im is not None:
+                try:
+                    im.close()
+                except Exception:
+                    pass
 
     def eliminar_archivo_drive(self, file_id: str) -> bool:
         fid = extraer_drive_id(file_id)
@@ -899,22 +1046,34 @@ class AgenteArchiveroRecortador:
             "fileBase64": base64.b64encode(data_bytes).decode("utf-8"),
             **({"secret": self.webapp_secret} if self.webapp_secret else {}),
         }
-        try:
-            r = requests.post(self.drive_upload_url, json=payload, allow_redirects=True, timeout=90)
-            if r.status_code == 200 and r.text.strip().startswith("{"):
-                d = r.json()
-                new_id = str(d.get("id") or "").strip()
-                new_url = str(d.get("url") or "").strip()
-                if new_id and new_url:
-                    old_id = extraer_drive_id(reemplazar_file_id)
-                    if old_id and old_id != new_id:
-                        self.eliminar_archivo_drive(old_id)
-                    return new_id, new_url
-                print(f"   ❌ Apps Script respondió error subiendo {nombre}: {d.get('error', r.text[:180])}")
-            else:
-                print(f"   ❌ HTTP {r.status_code} subiendo {nombre}: {r.text[:180]}")
-        except Exception as e:
-            print(f"   ❌ Excepción subiendo {nombre}: {e}")
+        for intento in range(2):
+            try:
+                r = requests.post(self.drive_upload_url, json=payload, allow_redirects=True, timeout=90)
+                if r.status_code in (500, 502, 503, 504) and intento == 0:
+                    time.sleep(4)
+                    continue
+                if r.status_code == 200 and r.text.strip().startswith("{"):
+                    try:
+                        d = r.json()
+                    except ValueError:
+                        print(f"   ❌ Respuesta JSON inválida subiendo {nombre}: {r.text[:160]}")
+                        return "", ""
+                    new_id = str(d.get("id") or "").strip()
+                    new_url = str(d.get("url") or "").strip()
+                    if new_id and new_url:
+                        old_id = extraer_drive_id(reemplazar_file_id)
+                        if old_id and old_id != new_id:
+                            self.eliminar_archivo_drive(old_id)
+                        return new_id, new_url
+                    print(f"   ❌ Apps Script respondió error subiendo {nombre}: {d.get('error', r.text[:180])}")
+                else:
+                    print(f"   ❌ HTTP {r.status_code} subiendo {nombre}: {r.text[:180]}")
+                return "", ""
+            except Exception as e:
+                if intento == 0:
+                    time.sleep(4)
+                    continue
+                print(f"   ❌ Excepción subiendo {nombre}: {e}")
         return "", ""
 
 
@@ -1014,10 +1173,17 @@ class AgenteDocumentalistaFotos:
                         raw_b = self.archivero.descargar_original_bytes(fid)
                         if raw_b:
                             try:
-                                im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw_b))).convert("RGB")
-                                im.thumbnail((640, 640), Image.Resampling.LANCZOS)
-                                buf = io.BytesIO()
-                                im.save(buf, format="JPEG", quality=80)
+                                with Image.open(io.BytesIO(raw_b)) as raw_im:
+                                    im = ImageOps.exif_transpose(raw_im).convert("RGB")
+                                try:
+                                    if im.size[0] < 120 or im.size[1] < 120:
+                                        continue
+                                    im.thumbnail((640, 640), Image.Resampling.LANCZOS)
+                                    with io.BytesIO() as buf:
+                                        im.save(buf, format="JPEG", quality=80)
+                                        jpg_b = buf.getvalue()
+                                finally:
+                                    im.close()
                                 prompt_f = (
                                     "Eres documentalista fotográfico de la Semana Santa de Murcia capital.\n"
                                     f"Archivo: {nom} | Carpeta: {cur_ruta or '-'}\n"
@@ -1025,7 +1191,7 @@ class AgenteDocumentalistaFotos:
                                     "pon confianza='DUDOSA' y cofradia_texto='otros' (PROHIBIDO adivinar).\n"
                                     'SOLO JSON: {"cofradia_texto":"...","paso_o_imagen":"...","anio_o_decada":"ej: años 50 o Indeterminado","confianza":"ALTA|DUDOSA","observacion":"..."}'
                                 )
-                                d_vis = llamar_ia_cascada(prompt_f, img_bytes=buf.getvalue(), temperatura=0.0)
+                                d_vis = llamar_ia_cascada(prompt_f, img_bytes=jpg_b, temperatura=0.0)
                                 vis_usadas += 1
                                 if d_vis:
                                     if str(d_vis.get("confianza") or "").upper() == "ALTA" and d_vis.get("cofradia_texto"):
@@ -1061,9 +1227,7 @@ class AgenteCronistaLibro:
     ) -> dict:
         lit_ctx = contexto_liturgico(doc.get("fecha", ""))
         fuente_limpia, firmas_excl = limpiar_firma_en_dossier(texto_fuente)
-        ocr_ruidoso = _texto_ocr_parece_ruidoso(fuente_limpia)
-        # Visión híbrida: envía también la imagen recortada si no hay OCR suficiente o parece ruidoso
-        img_envio = img_bytes if (img_bytes and ocr_ruidoso) else b""
+        img_envio = img_bytes if (img_bytes and _texto_ocr_parece_ruidoso(fuente_limpia)) else b""
 
         prompt = "\n".join(filter(None, [
             "Eres el Historiador y Cronista Principal del 'Libro de la Historia de la Semana Santa de Murcia'.",
@@ -1105,11 +1269,7 @@ class AgenteCronistaLibro:
         tit, _ = limpiar_firma_en_dossier(str(res.get("titulo_pagina") or doc["cofradia_nombre"]).strip()[:85])
         tit = depurar_lexico_murciano(tit, fuente_limpia)
         citas_ok = verificar_citas_en_fuente(res.get("citas_literales") or [], fuente_limpia) if fuente_limpia else list(res.get("citas_literales") or [])[:3]
-
-        dk = res.get("datos_clave") if isinstance(res.get("datos_clave"), dict) else {}
-        if firmas_excl and isinstance(dk.get("personajes"), list):
-            f_low_set = {limpiar_texto(x) for x in firmas_excl}
-            dk["personajes"] = [p for p in dk["personajes"] if limpiar_texto(str(p)) not in f_low_set]
+        dk = _sanear_datos_clave(res.get("datos_clave"), firmas_excl)
 
         return {
             "titulo_pagina": tit,
@@ -1203,14 +1363,22 @@ class AgenteJuezLibro:
         citas_cand = res.get("citas_corregidas") if isinstance(res.get("citas_corregidas"), list) else (borrador.get("citas_literales") or [])
         citas_fin = verificar_citas_en_fuente(citas_cand, fuente_limpia) if fuente_limpia else citas_cand[:3]
 
-        # Barrera local extra tras el Juez
-        alertas_loc = auditar_lexico_prohibido(txt_fin)
+        cofradia_clara = bool(res.get("cofradia_clara", True))
         notas_txt = str(res.get("notas") or "").strip()
+
+        # Comprobar coherencia si el borrador sugirió otra cofradía distinta
+        cof_conf = str(borrador.get("cofradia_confirmada") or "").strip()
+        if cof_conf:
+            ck_conf, _ = clasificar_cofradia(cof_conf)
+            if ck_conf != "otros" and ck_conf != doc.get("cofradia_key"):
+                cofradia_clara = False
+                notas_txt += f" [Posible pertenencia real: {NOMBRES_COF_MAP.get(ck_conf, cof_conf)}]"
+
+        alertas_loc = auditar_lexico_prohibido(txt_fin)
         if alertas_loc:
-            alertas_txt = f" [Léxico revisado: {', '.join(alertas_loc)}]"
             if dictamen == "OK":
                 dictamen = "OBSERVACIONES"
-            notas_txt += alertas_txt
+            notas_txt += f" [Léxico revisado: {', '.join(alertas_loc)}]"
         if tiene_meta_slop(txt_fin) or tiene_contexto_articulista(txt_fin):
             if dictamen == "OK":
                 dictamen = "OBSERVACIONES"
@@ -1220,7 +1388,7 @@ class AgenteJuezLibro:
 
         return {
             "dictamen": dictamen,
-            "cofradia_clara": bool(res.get("cofradia_clara", True)),
+            "cofradia_clara": cofradia_clara,
             "notas": notas_txt[:450],
             "titulo_corregido": tit_fin,
             "texto_corregido": txt_fin,
