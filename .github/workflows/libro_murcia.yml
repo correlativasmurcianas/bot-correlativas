@@ -1,0 +1,69 @@
+name: Libro Historia Semana Santa de Murcia
+
+on:
+  schedule:
+    - cron: '10 6 * * *'
+  workflow_dispatch:
+    inputs:
+      modo_libro:
+        description: 'Acción del Libro'
+        required: false
+        default: 'goteo'
+        type: choice
+        options:
+          - goteo
+          - compilar_cofradia
+          - compilar_tomo
+          - indexar_fotos
+      cofradia:
+        description: 'Cofradía concreta (solo para compilar_cofradia o filtrar goteo)'
+        required: false
+        default: ''
+      max_docs:
+        description: 'Documentos por turno en goteo (1-10)'
+        required: false
+        default: '3'
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: libro-historia-murcia
+  cancel-in-progress: false
+
+jobs:
+  construir_libro:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 12
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Ejecutar Orquestador del Libro
+        env:
+          PYTHONUNBUFFERED: "1"
+          MODO_LIBRO: ${{ github.event.inputs.modo_libro || 'goteo' }}
+          COFRADIA_LIBRO: ${{ github.event.inputs.cofradia || '' }}
+          MAX_DOCS_LIBRO: ${{ github.event.inputs.max_docs || '3' }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+        run: python libro_bot.py
