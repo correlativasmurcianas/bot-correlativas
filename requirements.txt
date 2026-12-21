@@ -17,7 +17,7 @@ opencv-python-headless
 pytesseract
 
 # SDKs de Inteligencia Artificial
-google-genai
+google-genai==3.12.0
 google-api-python-client
 google-auth
 groq==1.7.0
