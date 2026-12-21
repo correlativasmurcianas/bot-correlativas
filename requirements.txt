@@ -8,7 +8,7 @@ ddgs
 yt-dlp
 
 # Procesamiento de documentos e imágenes
-pymupdf
+pymupdf==2.3
 pypdfium2
 img2pdf
 pillow
