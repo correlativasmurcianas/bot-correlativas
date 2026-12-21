@@ -1,0 +1,53 @@
+name: Bot Cazador de Sucesos, Accidentes y Emociones
+
+on:
+  schedule:
+    - cron: '35 6 * * *'
+  workflow_dispatch:
+    inputs:
+      tema_cazador:
+        description: 'Búsqueda concreta opcional (ej: veronica suelo, dolorosa cama enfermo)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: bot-cazador-sucesos
+  cancel-in-progress: false
+
+jobs:
+  cazar_sucesos:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 10
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Ejecutar Cazador de Joyas Documentales
+        env:
+          PYTHONUNBUFFERED: "1"
+          TEMA_CAZADOR: ${{ github.event.inputs.tema_cazador || '' }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+        run: python bot_cazador_sucesos.py
