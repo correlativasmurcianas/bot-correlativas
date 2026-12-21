@@ -173,6 +173,8 @@ def descubrir_modelos_gemini_gratis(rapido_primero: bool = False) -> list[str]:
                     continue
                 if _GEMINI_EXCLUIR_RE.search(ml):
                     continue
+                if re.match(r"^gemini-(?:3\.7|3\.6|3\.5)-flash$", ml):
+                    continue
 
                 mv = re.search(r"gemini-(\d+(?:\.\d+)?)", ml)
                 ver = float(mv.group(1)) if mv else 0.0
