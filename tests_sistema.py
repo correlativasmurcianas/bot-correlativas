@@ -40,6 +40,21 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         for fn in py_files:
             ast.parse(_leer_txt(os.path.join(ROOT, fn)), filename=fn)
 
+    def test_modulos_libro_cazador_y_dossier_intactos(self):
+        for fn, reqs in (
+            ("libro_agentes.py", ("clasificar_cofradia", "parsear_fecha_iso", "llamar_ia_cascada")),
+            ("libro_maquetador_pdf.py", ("compilar_pdf_capitulo", "compilar_tomo_global")),
+            ("libro_bot.py", ("sincronizar_hemeroteca_a_cola", "main")),
+            ("bot_cazador_sucesos.py", ("main",)),
+            ("dossier_entrevista.py", ("compilar_pdf_dossier", "main")),
+        ):
+            fp = os.path.join(ROOT, fn)
+            if not os.path.exists(fp):
+                continue
+            funcs = {n.name for n in ast.parse(_leer_txt(fp)).body if isinstance(n, ast.FunctionDef)}
+            for rq in reqs:
+                self.assertIn(rq, funcs, f"Falta {rq} en {fn}")
+    
     def test_sin_potencia_sobre_requests_en_py(self):
         py_files = [f for f in os.listdir(ROOT) if f.endswith(".py")]
         plugins_dir = os.path.join(ROOT, "modos_lab_plugins")
