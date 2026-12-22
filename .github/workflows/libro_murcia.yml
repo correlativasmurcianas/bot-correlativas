@@ -12,19 +12,20 @@ on:
         type: choice
         options:
           - goteo
+          - enriquecer_borradores
+          - rehacer_recortes
           - reintentar_errores
           - compilar_cofradia
           - compilar_tomo
           - compilar_final
           - indexar_fotos
           - exportar_web
-          - rehacer_recortes
       cofradia:
-        description: 'Cofradía concreta (solo para compilar_cofradia o filtrar goteo)'
+        description: 'Cofradía concreta (solo para compilar_cofradia o filtrar goteo/enriquecer)'
         required: false
         default: ''
       max_docs:
-        description: 'Documentos por turno en goteo (1-10)'
+        description: 'Documentos por turno (1-25)'
         required: false
         default: '3'
 
@@ -50,7 +51,7 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Ejecutar Orquestador del Libro (v2)
+      - name: Ejecutar Orquestador del Libro (v3)
         env:
           PYTHONUNBUFFERED: "1"
           MODO_LIBRO: ${{ github.event.inputs.modo_libro || 'goteo' }}
