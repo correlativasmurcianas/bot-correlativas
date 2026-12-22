@@ -452,7 +452,6 @@ def _descargar_en_paralelo(
     except Exception:
         token = ""
 
-    fallidos = []
     if token:
         headers = {"Authorization": f"Bearer {token}"}
 
@@ -470,12 +469,8 @@ def _descargar_en_paralelo(
                     fid, data = f.result()
                     if data:
                         cache_mem[fid] = data
-                    else:
-                        fallidos.append(fid)
                 except Exception:
                     pass
-    else:
-        fallidos = list(pendientes)
 
     # Cualquier pendiente/fallido se intenta de forma secuencial en el hilo principal
     for fid in pendientes:
@@ -751,6 +746,83 @@ def main() -> int:
                     spreadsheetId=SHEET_ID, range=f"'{TAB_COLA}'!J{item['fila_cola']}:L{item['fila_cola']}",
                     valueInputOption="RAW", body={"values": [["ERROR", reint_n, str(e_doc)[:220]]]},
                 ))
+
+    # 2B. Modo rehacer_recortes: regenera recortes automáticos limpios (0 tokens IA, respeta REC_MAN_)
+    if MODO_LIBRO == "rehacer_recortes":
+        rows_hem = _leer_rango(sheets_svc, f"'{TAB_HEM}'!A1:M")
+        col_h = _mapear_columnas_hem(rows_hem[0]) if rows_hem else _mapear_columnas_hem([])
+        hem_meta = {}
+        for rh in rows_hem[1:]:
+            arch_r = _cel(rh, col_h["archivo"])
+            if not arch_r:
+                continue
+            arch_b = re.sub(r"^\d+-", "", la.limpiar_texto(arch_r))
+            ck_h, _ = la.clasificar_cofradia(_cel(rh, col_h["cofradia"]))
+            jm_h = {}
+            mj_r = _cel(rh, col_h["meta_json"])
+            if mj_r.startswith("{"):
+                try:
+                    jm_h = json.loads(mj_r)
+                except Exception:
+                    pass
+            lit_h = _cel(rh, col_h["literal"])
+            hem_meta[(arch_b, ck_h)] = (jm_h.get("caja_recorte_norm"), re.findall(r"«([^»]{10,120})»", lit_h)[:3])
+
+        ck_filtro = la.clasificar_cofradia(COFRADIA_OBJETIVO)[0] if COFRADIA_OBJETIVO else ""
+        rehechos = 0
+        mod_lote = {}
+        for p in paginas:
+            if (time.time() - t0) > (MAX_SEGUNDOS_TURNO - 130):
+                print("   ⏳ Tope de tiempo alcanzado en rehacer_recortes; el resto queda listo para otro turno.")
+                break
+            if p["estado_editorial"] == "DESCARTADA_LIBRO":
+                continue
+            if ck_filtro and p["cofradia_key"] != ck_filtro:
+                continue
+
+            old_rid = p.get("recorte_drive_id") or la.extraer_drive_id(p.get("recorte_url") or "")
+            old_es_auto_rec = False
+            if old_rid:
+                try:
+                    meta_r = drive_svc.files().get(fileId=old_rid, fields="name", supportsAllDrives=True).execute()
+                    nom_old = str(meta_r.get("name") or "")
+                    if nom_old.startswith("REC_MAN_"):
+                        print(f"   ⏭️ Respetando recorte manual en {p['id_entrada']}")
+                        continue
+                    old_es_auto_rec = nom_old.startswith("REC_")
+                except Exception:
+                    pass
+
+            raw_b = archivero.descargar_original_bytes(p.get("original_drive_url") or "")
+            if not raw_b:
+                continue
+            arch_b = re.sub(r"^\d+-", "", la.limpiar_texto(p.get("archivo") or ""))
+            caja_h, citas_h = hem_meta.get((arch_b, p["cofradia_key"]), (None, []))
+            rec_b, _ = archivero.procesar_recorte(raw_b, ubicacion=p.get("ubicacion_plana") or "", caja_norm=caja_h, citas_obj=citas_h)
+            if not rec_b:
+                continue
+
+            reemplazar_id = old_rid if old_es_auto_rec else ""
+            new_id, new_url = archivero.subir_archivo_drive(
+                rec_b, f"REC_{p['id_entrada']}.jpg", "image/jpeg",
+                folder_id=LIBRO_DRIVE_FOLDER_ID, reemplazar_file_id=reemplazar_id,
+            )
+            if new_id:
+                p["recorte_drive_id"] = new_id
+                p["recorte_url"] = new_url
+                p["actualizado_es"] = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
+                cache_bytes[new_id] = rec_b
+                mod_lote[p["id_entrada"]] = p
+                cof_tocadas.add(p["cofradia_key"])
+                rehechos += 1
+                print(f"   ✓ Recorte limpio actualizado [{rehechos}]: {p['id_entrada']} ({p['archivo']})")
+                if len(mod_lote) >= 10:
+                    paginas = _fusionar_y_guardar_paginas_ordenadas(sheets_svc, mod_lote)
+                    mod_lote = {}
+
+        if mod_lote:
+            paginas = _fusionar_y_guardar_paginas_ordenadas(sheets_svc, mod_lote)
+        print(f"   ✓ Total recortes regenerados: {rehechos} (capítulos a recompilar: {len(cof_tocadas)})")
 
     # 3. Detectar capítulos modificados manualmente (texto/estado/fotos/orden) para recompilar automáticamente
     fotos_meta = _cargar_fotos_validadas_meta(sheets_svc)
