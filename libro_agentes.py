@@ -863,7 +863,7 @@ def filtrar_memoria_humana(memoria_rows: list[dict], cofradia: str, periodico: s
 
 
 # =====================================================================
-# AGENTE 1: ARCHIVERO Y RECORTADOR (DESCARGA SEGURA, EXIF, FFT CONDICIONAL)
+# AGENTE 1: ARCHIVERO Y RECORTADOR (DESCARGA SEGURA, EXIF, REALCE LIMPIO)
 # =====================================================================
 def _limpiar_recorte_texto_editorial(im: Image.Image) -> Image.Image:
     """Realce limpio para recortes de prensa con texto (sin FFT ni artefactos de cuadrícula)."""
@@ -886,6 +886,7 @@ def _limpiar_recorte_texto_editorial(im: Image.Image) -> Image.Image:
         return Image.fromarray(cv2.cvtColor(cv2.merge([l_fin, a_ch, b_ch]), cv2.COLOR_LAB2RGB))
     except Exception:
         return im.convert("RGB")
+
 
 class AgenteArchiveroRecortador:
     def __init__(self, drive_svc=None, drive_upload_url: str = "", webapp_secret: str = ""):
@@ -958,7 +959,7 @@ class AgenteArchiveroRecortador:
         caja_norm: list | None = None,
         citas_obj: list[str] | None = None,
     ) -> tuple[bytes, str]:
-        """Devuelve (recorte_jpg_bytes, texto_embebido_pdf_si_habia)."""
+        """Devuelve (recorte_jpg_bytes, texto_embebido_pdf_si_habia) preservando fotos y sin artefactos FFT."""
         if not raw_bytes:
             return b"", ""
         pag = 1
@@ -966,11 +967,12 @@ class AgenteArchiveroRecortador:
         if mp:
             pag = max(1, int(mp.group(1)))
 
+        es_pdf = raw_bytes.startswith(b"%PDF-")
         texto_pdf = ""
         es_pdf_digital = False
         im = None
         try:
-            if raw_bytes.startswith(b"%PDF-"):
+            if es_pdf:
                 doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
                 try:
                     idx = max(0, min(len(doc) - 1, pag - 1))
@@ -1006,7 +1008,9 @@ class AgenteArchiveroRecortador:
                 except Exception:
                     caja = None
 
-            if not caja and hl is not None and hasattr(hl, "localizar_cajas_palabras_ocr"):
+            # Solo auto-recortar con OCR cuando es PDF o una plana gigante (>=1800px).
+            # Si ya es un recorte JPG/PNG con foto + texto, conservarla entera para no decapitar la foto.
+            if not caja and (es_pdf or max(im.size) >= 1800) and hl is not None and hasattr(hl, "localizar_cajas_palabras_ocr"):
                 try:
                     hits_ocr = hl.localizar_cajas_palabras_ocr(im, citas_obj or [])
                     if hits_ocr:
@@ -1029,11 +1033,15 @@ class AgenteArchiveroRecortador:
                     im.close()
                     im = im_crop
 
-            if not es_pdf_digital and hl is not None and hasattr(hl, "destramar_halftone_fft"):
-                im = _limpiar_recorte_texto_editorial(im)
-        im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=92, optimize=True)
+            if not es_pdf_digital:
+                im_clean = _limpiar_recorte_texto_editorial(im)
+                if im_clean is not im:
+                    im.close()
+                    im = im_clean
+
+            im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+            with io.BytesIO() as buf:
+                im.save(buf, format="JPEG", quality=92, optimize=True)
                 return buf.getvalue(), texto_pdf
         finally:
             if im is not None:
