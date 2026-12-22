@@ -865,6 +865,28 @@ def filtrar_memoria_humana(memoria_rows: list[dict], cofradia: str, periodico: s
 # =====================================================================
 # AGENTE 1: ARCHIVERO Y RECORTADOR (DESCARGA SEGURA, EXIF, FFT CONDICIONAL)
 # =====================================================================
+def _limpiar_recorte_texto_editorial(im: Image.Image) -> Image.Image:
+    """Realce limpio para recortes de prensa con texto (sin FFT ni artefactos de cuadrícula)."""
+    try:
+        import cv2
+        import numpy as np
+        rgb = np.array(im.convert("RGB"))
+        lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        # Estimación suave del fondo del papel (no destroza fotos ni franjas negras)
+        bg = cv2.GaussianBlur(l_ch, (0, 0), sigmaX=25, sigmaY=25)
+        bg_safe = np.maximum(bg, 100)
+        l_norm = cv2.divide(l_ch, bg_safe, scale=242)
+        l_blend = cv2.addWeighted(l_ch, 0.40, l_norm, 0.60, 0)
+        p_lo, p_hi = np.percentile(l_blend, (1.0, 99.0))
+        if p_hi > p_lo + 10:
+            l_fin = np.clip((l_blend.astype(np.float32) - p_lo) * (250.0 / (p_hi - p_lo)), 0, 255).astype(np.uint8)
+        else:
+            l_fin = l_blend
+        return Image.fromarray(cv2.cvtColor(cv2.merge([l_fin, a_ch, b_ch]), cv2.COLOR_LAB2RGB))
+    except Exception:
+        return im.convert("RGB")
+
 class AgenteArchiveroRecortador:
     def __init__(self, drive_svc=None, drive_upload_url: str = "", webapp_secret: str = ""):
         self.drive_svc = drive_svc
@@ -1008,17 +1030,10 @@ class AgenteArchiveroRecortador:
                     im = im_crop
 
             if not es_pdf_digital and hl is not None and hasattr(hl, "destramar_halftone_fft"):
-                try:
-                    im_fft = hl.destramar_halftone_fft(im)
-                    if im_fft is not None and im_fft is not im:
-                        im.close()
-                        im = im_fft
-                except Exception:
-                    pass
-
-            im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-            with io.BytesIO() as buf:
-                im.save(buf, format="JPEG", quality=85, optimize=True)
+                im = _limpiar_recorte_texto_editorial(im)
+        im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=92, optimize=True)
                 return buf.getvalue(), texto_pdf
         finally:
             if im is not None:
