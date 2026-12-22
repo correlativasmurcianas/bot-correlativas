@@ -17,8 +17,8 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image
 
-import herramientas_lab as hl
 import ia_comite
+from libro_agentes import _limpiar_recorte_texto_editorial
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
@@ -276,15 +276,21 @@ def _descargar_recorte_hd(drive_svc, item: dict) -> bytes:
         pass
     if not raw:
         s = cffi_requests.Session(impersonate="chrome")
-        for u in (
-            f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t",
-            f"https://lh3.googleusercontent.com/d/{fid}=s2000",
-        ):
+        try:
+            for u in (
+                f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t",
+                f"https://lh3.googleusercontent.com/d/{fid}=s2000",
+            ):
+                try:
+                    r = s.get(u, timeout=25)
+                    if r.status_code == 200 and len(r.content) > 1500 and "text/html" not in (r.headers.get("content-type") or "").lower():
+                        raw = r.content
+                        break
+                except Exception:
+                    pass
+        finally:
             try:
-                r = s.get(u, timeout=25)
-                if r.status_code == 200 and len(r.content) > 1500 and "text/html" not in (r.headers.get("content-type") or "").lower():
-                    raw = r.content
-                    break
+                s.close()
             except Exception:
                 pass
     if not raw:
