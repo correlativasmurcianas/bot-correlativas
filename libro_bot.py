@@ -31,7 +31,7 @@ FOTOTECA_FOLDER_ID = os.environ.get("FOTOTECA_FOLDER_ID", "").strip() or la.FOTO
 
 MODO_LIBRO = os.environ.get("MODO_LIBRO", "goteo").strip().lower()
 COFRADIA_OBJETIVO = os.environ.get("COFRADIA_LIBRO", "").strip()
-MAX_DOCS_TURNO = max(1, min(10, int(os.environ.get("MAX_DOCS_LIBRO", "3") or 3)))
+MAX_DOCS_TURNO = max(1, min(25, int(os.environ.get("MAX_DOCS_LIBRO", "3") or 3)))
 MAX_SEGUNDOS_TURNO = max(120, int(os.environ.get("MAX_SEGUNDOS_TURNO", "660") or 660))
 MAX_REINTENTOS = 3
 
@@ -99,7 +99,6 @@ def asegurar_pestanas_libro(sheets_svc) -> dict:
                 spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="RAW", body={"values": [cols]},
             ))
         else:
-            # Si viene de v1, añade únicamente las etiquetas nuevas al final sin tocar A..U
             cab_act = _leer_rango(sheets_svc, f"'{nombre}'!A1:{_col_letra(len(cols))}1")
             fila_cab = cab_act[0] if cab_act else []
             if len(fila_cab) < len(cols):
@@ -160,7 +159,6 @@ def _cargar_memoria_humana(sheets_svc) -> list[dict]:
 
 
 def _rescatar_cola_huerfanas(sheets_svc) -> int:
-    """Rescata filas colgadas en EN_PROCESO y filas marcadas HECHO que no existan en Libro_Paginas."""
     rows_c = _leer_rango(sheets_svc, f"'{TAB_COLA}'!A2:L")
     if not rows_c:
         return 0
@@ -177,7 +175,6 @@ def _rescatar_cola_huerfanas(sheets_svc) -> int:
             updates.append({"range": f"'{TAB_COLA}'!J{i}", "values": [["PENDIENTE"]]})
             rescat_proc += 1
         elif est in ("HECHO", "REVISAR_PERTENENCIA") and eid and eid not in ids_en_paginas:
-            # No rescatar si fue duplicada/reclasificada manualmente bajo sufijo _key
             if not any(pid.startswith(eid + "_") for pid in ids_en_paginas):
                 updates.append({"range": f"'{TAB_COLA}'!J{i}", "values": [["PENDIENTE"]]})
                 rescat_sin_pag += 1
@@ -287,7 +284,6 @@ def sincronizar_hemeroteca_a_cola(sheets_svc, incluir_errores: bool = False) -> 
 
 
 def _cargar_filas_paginas_ordenadas(sheets_svc) -> tuple[list[dict], bool]:
-    """Carga y ordena Libro_Paginas de más antiguo a más moderno; indica si la hoja necesitaba reordenar/fechas."""
     rows = _leer_rango(sheets_svc, f"'{TAB_PAGINAS}'!A2:V")
     pags = []
     necesita_guardar = False
@@ -309,8 +305,7 @@ def _cargar_filas_paginas_ordenadas(sheets_svc) -> tuple[list[dict], bool]:
 
         arch = _cel(r, 14)
         f_doc = _cel(r, 5)
-        f_iso_orig = _cel(r, 4)
-        f_iso = f_iso_orig
+        f_iso = _cel(r, 4)
         anio = int(_cel(r, 6)) if _cel(r, 6).isdigit() else 0
 
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", f_iso) or f_iso.endswith("-01-01") or f_iso == "9999-12-31":
@@ -365,7 +360,6 @@ def _cargar_filas_paginas_ordenadas(sheets_svc) -> tuple[list[dict], bool]:
 
 
 def _fusionar_y_guardar_paginas_ordenadas(sheets_svc, nuevas_por_id: dict[str, dict]) -> list[dict]:
-    """Relee Libro_Paginas en vivo antes de escribir para NO sobrescribir ediciones humanas hechas durante el turno."""
     actuales, _ = _cargar_filas_paginas_ordenadas(sheets_svc)
     mapa = {p["id_entrada"]: p for p in actuales}
     for eid, nueva in nuevas_por_id.items():
@@ -430,7 +424,6 @@ def _descargar_en_paralelo(
     cache_mem: dict[str, bytes],
     creds=None,
 ) -> dict[str, bytes]:
-    """100 % thread-safe: usa requests.get + token OAuth (JAMÁS comparte drive_svc/httplib2 ni curl_cffi entre hilos)."""
     pendientes = [fid for fid in ids_descarga if fid and fid not in cache_mem]
     if not pendientes:
         return cache_mem
@@ -444,7 +437,6 @@ def _descargar_en_paralelo(
                 cache_mem[fid] = data
         return cache_mem
 
-    # Refrescar token OAuth en el hilo principal antes de lanzar el pool
     try:
         if not creds.valid or not creds.token:
             creds.refresh(GoogleAuthRequest())
@@ -472,7 +464,6 @@ def _descargar_en_paralelo(
                 except Exception:
                     pass
 
-    # Cualquier pendiente/fallido se intenta de forma secuencial en el hilo principal
     for fid in pendientes:
         if fid not in cache_mem:
             data = archivero.descargar_original_bytes(fid)
@@ -571,6 +562,22 @@ def _actualizar_progreso_sheet(
     ))
 
 
+def _construir_indice_hemeroteca(rows_hem: list[list]) -> tuple[dict, dict, dict]:
+    """Devuelve (por_arch_y_cof, por_arch_solo, col_h) para localizar fuentes completas rápido."""
+    col_h = _mapear_columnas_hem(rows_hem[0]) if rows_hem else _mapear_columnas_hem([])
+    por_par = {}
+    por_arch = {}
+    for fh, rh in enumerate(rows_hem[1:], start=2):
+        arch_r = _cel(rh, col_h["archivo"])
+        if not arch_r:
+            continue
+        arch_b = re.sub(r"^\d+-", "", la.limpiar_texto(arch_r))
+        ck_h, _ = la.clasificar_cofradia(_cel(rh, col_h["cofradia"]))
+        por_par[(arch_b, ck_h)] = (fh, rh)
+        por_arch.setdefault(arch_b, (fh, rh))
+    return por_par, por_arch, col_h
+
+
 def main() -> int:
     t0 = time.time()
     os.makedirs(OUT_ARTIFACTS_DIR, exist_ok=True)
@@ -606,7 +613,7 @@ def main() -> int:
     cache_bytes = {}
     cof_tocadas = set()
 
-    # 1. Indexar fotos nuevas en FOTOTECA (sin bloquear goteo si Drive falla puntualmente)
+    # 1. Indexar fotos nuevas en FOTOTECA
     if MODO_LIBRO in ("goteo", "indexar_fotos"):
         try:
             fotos_rows = _leer_rango(sheets_svc, f"'{TAB_FOTOS}'!A2:M")
@@ -625,7 +632,7 @@ def main() -> int:
         if MODO_LIBRO == "indexar_fotos":
             return 0
 
-    # 2. Goteo incremental / reintento de errores (guardado atómico POR DOCUMENTO)
+    # 2. Goteo incremental / reintento de errores
     if MODO_LIBRO in ("goteo", "reintentar_errores"):
         _, pendientes = sincronizar_hemeroteca_a_cola(sheets_svc, incluir_errores=(MODO_LIBRO == "reintentar_errores"))
         if COFRADIA_OBJETIVO:
@@ -695,6 +702,9 @@ def main() -> int:
                 borrador = cronista.redactar_pagina(doc_ctx, fuente_txt, img_bytes=rec_b, memoria_humana=mem_cron)
                 dictamen = juez.auditar_pagina(doc_ctx, borrador, fuente_txt, img_bytes=rec_b, memoria_humana=mem_juez)
 
+                dk_fin = dict(borrador["datos_clave"])
+                dk_fin["_v3"] = 1
+
                 est_ed = "REVISAR_PERTENENCIA" if not dictamen.get("cofradia_clara", True) else "BORRADOR"
                 ahora_es = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
 
@@ -709,7 +719,7 @@ def main() -> int:
                     "titulo_pagina": dictamen["titulo_corregido"],
                     "texto_libro": dictamen["texto_corregido"],
                     "citas_literales": dictamen["citas_corregidas"],
-                    "datos_clave": borrador["datos_clave"],
+                    "datos_clave": dk_fin,
                     "recorte_drive_id": rec_id,
                     "recorte_url": rec_url,
                     "periodico": item["periodico"],
@@ -729,7 +739,6 @@ def main() -> int:
                     nueva_pag["fuentes_paralelas"] = [par]
                     nueva_pag["notas_juez"] = (nueva_pag["notas_juez"] + f" | Posible fuente paralela: {par['periodico']} ({par['fecha_doc']}, sim {par['similitud']})").strip(" |")[:450]
 
-                # GUARDADO ATÓMICO: primero Libro_Paginas (en orden cronológico), luego Libro_Cola = HECHO
                 paginas = _fusionar_y_guardar_paginas_ordenadas(sheets_svc, {item["id_entrada"]: nueva_pag})
                 cof_tocadas.add(item["cofradia_key"])
                 hechos += 1
@@ -750,23 +759,7 @@ def main() -> int:
     # 2B. Modo rehacer_recortes: regenera recortes automáticos limpios (0 tokens IA, respeta REC_MAN_)
     if MODO_LIBRO == "rehacer_recortes":
         rows_hem = _leer_rango(sheets_svc, f"'{TAB_HEM}'!A1:M")
-        col_h = _mapear_columnas_hem(rows_hem[0]) if rows_hem else _mapear_columnas_hem([])
-        hem_meta = {}
-        for rh in rows_hem[1:]:
-            arch_r = _cel(rh, col_h["archivo"])
-            if not arch_r:
-                continue
-            arch_b = re.sub(r"^\d+-", "", la.limpiar_texto(arch_r))
-            ck_h, _ = la.clasificar_cofradia(_cel(rh, col_h["cofradia"]))
-            jm_h = {}
-            mj_r = _cel(rh, col_h["meta_json"])
-            if mj_r.startswith("{"):
-                try:
-                    jm_h = json.loads(mj_r)
-                except Exception:
-                    pass
-            lit_h = _cel(rh, col_h["literal"])
-            hem_meta[(arch_b, ck_h)] = (jm_h.get("caja_recorte_norm"), re.findall(r"«([^»]{10,120})»", lit_h)[:3])
+        por_par, por_arch, col_h = _construir_indice_hemeroteca(rows_hem)
 
         ck_filtro = la.clasificar_cofradia(COFRADIA_OBJETIVO)[0] if COFRADIA_OBJETIVO else ""
         rehechos = 0
@@ -797,8 +790,17 @@ def main() -> int:
             if not raw_b:
                 continue
             arch_b = re.sub(r"^\d+-", "", la.limpiar_texto(p.get("archivo") or ""))
-            caja_h, citas_h = hem_meta.get((arch_b, p["cofradia_key"]), (None, []))
-            rec_b, _ = archivero.procesar_recorte(raw_b, ubicacion=p.get("ubicacion_plana") or "", caja_norm=caja_h, citas_obj=citas_h)
+            _, rh = por_par.get((arch_b, p["cofradia_key"])) or por_arch.get(arch_b) or (0, [])
+            jm_h = {}
+            mj_r = _cel(rh, col_h["meta_json"]) if rh else ""
+            if mj_r.startswith("{"):
+                try:
+                    jm_h = json.loads(mj_r)
+                except Exception:
+                    pass
+            lit_h = _cel(rh, col_h["literal"]) if rh else ""
+            citas_h = re.findall(r"«([^»]{10,120})»", lit_h)[:3]
+            rec_b, _ = archivero.procesar_recorte(raw_b, ubicacion=p.get("ubicacion_plana") or "", caja_norm=jm_h.get("caja_recorte_norm"), citas_obj=citas_h)
             if not rec_b:
                 continue
 
@@ -823,6 +825,111 @@ def main() -> int:
         if mod_lote:
             paginas = _fusionar_y_guardar_paginas_ordenadas(sheets_svc, mod_lote)
         print(f"   ✓ Total recortes regenerados: {rehechos} (capítulos a recompilar: {len(cof_tocadas)})")
+
+    # 2C. Modo enriquecer_borradores: reanaliza TODAS las páginas antiguas (incluidas APROBADA) sin _v3
+    if MODO_LIBRO == "enriquecer_borradores":
+        rows_hem = _leer_rango(sheets_svc, f"'{TAB_HEM}'!A1:M")
+        por_par, por_arch, col_h = _construir_indice_hemeroteca(rows_hem)
+
+        ck_filtro = la.clasificar_cofradia(COFRADIA_OBJETIVO)[0] if COFRADIA_OBJETIVO else ""
+        objetivos = [
+            p for p in paginas
+            if p["estado_editorial"] != "DESCARTADA_LIBRO"
+            and (not ck_filtro or p["cofradia_key"] == ck_filtro)
+            and (p.get("datos_clave") or {}).get("_v3") != 1
+        ]
+        print(f"   🔎 Páginas pendientes de enriquecer a v3 (incluyendo ya aprobadas): {len(objetivos)} | Lote turno: {MAX_DOCS_TURNO}")
+
+        enriq = 0
+        for p in objetivos[:MAX_DOCS_TURNO]:
+            if (time.time() - t0) > (MAX_SEGUNDOS_TURNO - 130):
+                print("   ⏳ Límite de tiempo alcanzado en enriquecer_borradores; continúa en el siguiente turno.")
+                break
+
+            arch_b = re.sub(r"^\d+-", "", la.limpiar_texto(p.get("archivo") or ""))
+            _, rh = por_par.get((arch_b, p["cofradia_key"])) or por_arch.get(arch_b) or (0, [])
+            resumen = _cel(rh, col_h["resumen"]) if rh else ""
+            anecdota = _cel(rh, col_h["anecdota"]) if rh else ""
+            ubic = _cel(rh, col_h["ubicacion"]) if rh else (p.get("ubicacion_plana") or "")
+            literal = _cel(rh, col_h["literal"]) if rh else ""
+            fecha_raw = _cel(rh, col_h["fecha"]) if rh else (p.get("fecha_doc") or "")
+
+            rec_id = p.get("recorte_drive_id") or la.extraer_drive_id(p.get("recorte_url") or "")
+            rec_url = p.get("recorte_url") or ""
+            rec_b = archivero.descargar_original_bytes(rec_id) if rec_id else b""
+            txt_pdf = ""
+
+            if not rec_b and p.get("original_drive_url"):
+                raw_b = archivero.descargar_original_bytes(p["original_drive_url"])
+                if raw_b:
+                    jm_h = {}
+                    mj_r = _cel(rh, col_h["meta_json"]) if rh else ""
+                    if mj_r.startswith("{"):
+                        try:
+                            jm_h = json.loads(mj_r)
+                        except Exception:
+                            pass
+                    citas_seed = re.findall(r"«([^»]{10,120})»", literal)[:3]
+                    rec_b, txt_pdf = archivero.procesar_recorte(raw_b, ubicacion=ubic, caja_norm=jm_h.get("caja_recorte_norm"), citas_obj=citas_seed)
+                    if rec_b:
+                        rec_id, rec_url = archivero.subir_archivo_drive(
+                            rec_b, f"REC_{p['id_entrada']}.jpg", "image/jpeg", folder_id=LIBRO_DRIVE_FOLDER_ID,
+                        )
+            elif not literal and p.get("original_drive_url"):
+                raw_b = archivero.descargar_original_bytes(p["original_drive_url"])
+                if raw_b and raw_b.startswith(b"%PDF-"):
+                    _, txt_pdf = archivero.procesar_recorte(raw_b, ubicacion=ubic)
+
+            if rec_id and rec_b:
+                cache_bytes[rec_id] = rec_b
+
+            fuente_txt = "\n\n".join(filter(None, [
+                f"RESUMEN FICHA: {resumen}" if resumen else "",
+                f"ANÉCDOTA FICHA: {anecdota}" if anecdota else "",
+                f"TRANSCRIPCIÓN LITERAL:\n{literal}" if literal else (f"TEXTO PDF:\n{txt_pdf}" if txt_pdf else ""),
+            ]))
+            if not fuente_txt and not rec_b:
+                print(f"   ⚠️ Saltando {p['id_entrada']}: sin texto ni imagen.")
+                continue
+
+            print(f"\n-> [ENRIQUECER {enriq + 1}/{min(MAX_DOCS_TURNO, len(objetivos))}] {p['cofradia_nombre']} | {p['archivo']} (previo: {p['estado_editorial']})")
+            doc_ctx = {
+                "cofradia_key": p["cofradia_key"],
+                "cofradia_nombre": p["cofradia_nombre"],
+                "fecha": fecha_raw,
+                "resumen": resumen,
+                "anecdota": anecdota,
+            }
+            mem_cron = la.filtrar_memoria_humana(memoria_humana, p["cofradia_nombre"], p["periodico"], ("EDICION_LAMINA", "DESCARTE_LIBRO", "RECLASIFICACION_COFRADIA"))
+            mem_juez = la.filtrar_memoria_humana(memoria_humana, p["cofradia_nombre"], p["periodico"], ("FALSO_POSITIVO_RIGOR", "RECLASIFICACION_COFRADIA", "DESCARTE_LIBRO"))
+
+            borrador = cronista.redactar_pagina(doc_ctx, fuente_txt, img_bytes=rec_b, memoria_humana=mem_cron)
+            dictamen = juez.auditar_pagina(doc_ctx, borrador, fuente_txt, img_bytes=rec_b, memoria_humana=mem_juez)
+
+            dk_fin = dict(borrador["datos_clave"])
+            dk_fin["_v3"] = 1
+            est_ed = "REVISAR_PERTENENCIA" if not dictamen.get("cofradia_clara", True) else "BORRADOR"
+            ahora_es = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
+
+            pag_actualizada = dict(p)
+            pag_actualizada.update({
+                "titulo_pagina": dictamen["titulo_corregido"],
+                "texto_libro": dictamen["texto_corregido"],
+                "citas_literales": dictamen["citas_corregidas"],
+                "datos_clave": dk_fin,
+                "recorte_drive_id": rec_id,
+                "recorte_url": rec_url,
+                "ubicacion_plana": ubic,
+                "dictamen_juez": dictamen["dictamen"],
+                "notas_juez": dictamen["notas"],
+                "estado_editorial": est_ed,
+                "actualizado_es": ahora_es,
+            })
+
+            paginas = _fusionar_y_guardar_paginas_ordenadas(sheets_svc, {p["id_entrada"]: pag_actualizada})
+            cof_tocadas.add(p["cofradia_key"])
+            enriq += 1
+            print(f"   ✓ Enriquecida ({len(dictamen['texto_corregido'].split())} pal, {len(dictamen['citas_corregidas'])} citas) -> {est_ed}")
 
     # 3. Detectar capítulos modificados manualmente (texto/estado/fotos/orden) para recompilar automáticamente
     fotos_meta = _cargar_fotos_validadas_meta(sheets_svc)
@@ -902,7 +1009,6 @@ def main() -> int:
             else:
                 errores_subida.append(nom_t)
 
-    # Exportación web buscable + JSON de índice (coste IA 0)
     if MODO_LIBRO in ("compilar_tomo", "compilar_final", "exportar_web") or cof_tocadas:
         out_html = os.path.join(OUT_ARTIFACTS_DIR, "LIBRO_INTERACTIVO_MURCIA.html")
         lmp.exportar_html_navegable(paginas, out_html)
