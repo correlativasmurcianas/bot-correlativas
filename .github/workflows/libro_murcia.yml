@@ -18,6 +18,7 @@ on:
           - compilar_final
           - indexar_fotos
           - exportar_web
+          - rehacer_recortes
       cofradia:
         description: 'Cofradía concreta (solo para compilar_cofradia o filtrar goteo)'
         required: false
