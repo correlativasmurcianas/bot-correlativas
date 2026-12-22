@@ -141,28 +141,24 @@ def _parsear_una_fecha(s: str) -> tuple[str, int, int]:
         return "9999-12-31", 0, 0
     norm = limpiar_texto(raw)
 
-    # 1) YYYY-MM-DD o YYYY/MM/DD
     m = re.search(r"\b(1[4-9]\d{2}|20\d{2})[./-](\d{1,2})[./-](\d{1,2})\b", norm)
     if m:
         iso = _validar_ymd(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         if iso:
             return iso, int(m.group(1)), 3
 
-    # 2) DD/MM/YYYY o DD-MM-YYYY (resuelve "4-24-3-1986.pdf" -> 1986-03-24)
     m = re.search(r"(?<!\d)(\d{1,2})[./-](\d{1,2})[./-](1[4-9]\d{2}|20\d{2})(?!\d)", norm)
     if m:
         iso = _validar_ymd(int(m.group(3)), int(m.group(2)), int(m.group(1)))
         if iso:
             return iso, int(m.group(3)), 3
 
-    # 3) Compacto YYYYMMDD (resuelve "laverdad-mur-19860326-002.pdf" -> 1986-03-26)
     m = re.search(r"(?<!\d)(1[8-9]\d{2}|20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)", norm)
     if m:
         iso = _validar_ymd(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         if iso:
             return iso, int(m.group(1)), 3
 
-    # 4) "27 de marzo de 1970" / "15 abr. 1932"
     meses_pat = "|".join(sorted(_MESES_ES.keys(), key=len, reverse=True))
     m = re.search(rf"\b(\d{{1,2}})\s+(?:de\s+)?({meses_pat})\.?\s+(?:de[l]?\s+)?(1[4-9]\d{{2}}|20\d{{2}})\b", norm)
     if m:
@@ -171,7 +167,6 @@ def _parsear_una_fecha(s: str) -> tuple[str, int, int]:
         if iso:
             return iso, int(m.group(3)), 3
 
-    # 5) "marzo de 1928" / "abr. 1932"
     m = re.search(rf"\b({meses_pat})\.?\s+(?:de[l]?\s+)?(1[4-9]\d{{2}}|20\d{{2}})\b", norm)
     if m:
         mo = _MESES_ES.get(m.group(1), 0)
@@ -179,20 +174,17 @@ def _parsear_una_fecha(s: str) -> tuple[str, int, int]:
         if iso:
             return iso, int(m.group(2)), 2
 
-    # 6) "03/1954" o "03-1954"
     m = re.search(r"(?<!\d)(\d{1,2})[./-](1[4-9]\d{2}|20\d{2})(?!\d)", norm)
     if m:
         iso = _validar_ymd(int(m.group(2)), int(m.group(1)), 1)
         if iso:
             return iso, int(m.group(2)), 2
 
-    # 7) Año suelto 1400-2099
     m = re.search(r"(?<!\d)(1[4-9]\d{2}|20\d{2})(?!\d)", norm)
     if m:
         y = int(m.group(1))
         return f"{y:04d}-01-01", y, 1
 
-    # 8) Siglo romano ("siglo XVIII", "s. XVII")
     m = re.search(r"\b(?:siglo|s\.?)\s*([ivxl]{1,6})\b", norm)
     if m:
         sig = _romano_a_int(m.group(1))
@@ -530,7 +522,7 @@ def llamar_ia_cascada_meta(
                             [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64}"}}]
                             if es_vis else prompt
                         )
-                        pay = {"model": mod, "temperature": temperatura, "max_tokens": 2400, "messages": [{"role": "user", "content": content}]}
+                        pay = {"model": mod, "temperature": temperatura, "max_tokens": 2800, "messages": [{"role": "user", "content": content}]}
                         if use_j:
                             pay["response_format"] = {"type": "json_object"}
                         if prov == "Groq" and es_vis and "qwen" in mod.lower():
@@ -579,7 +571,7 @@ def llamar_ia_cascada(prompt: str, img_bytes: bytes = b"", img_mime: str = "imag
 
 
 # =====================================================================
-# BARRERAS DE RIGOR: FIRMAS, METADISCURSO Y LÉXICO MURCIANO
+# BARRERAS DE RIGOR: FIRMAS, METADISCURSO, CITAS COMPLETAS Y LÉXICO
 # =====================================================================
 _RE_PROTEGIDAS_FIRMA = re.compile(
     r"\b(cofrad|iglesia|parroqui|plaza|calle|avenida|virgen|cristo|san|santa|santo|"
@@ -759,6 +751,20 @@ def _normalizar_para_citas(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", limpiar_texto(t))).strip()
 
 
+def _es_cita_completa(raw: str) -> bool:
+    """Rechaza fragmentos truncados o acéfalos sin sujeto/sentido propio."""
+    s = re.sub(r"\s+", " ", str(raw or "")).strip(" «»\"'\n")
+    if len(s) < 42 or len(s.split()) < 7:
+        return False
+    if s[0].islower():
+        return False
+    if re.match(r"^(?:Y|Pero|Aunque|Porque|Pues|Que|Cuyo|Cuya|Quien|Donde|Cuando|Al\s+que|Del\s+que)\b", s):
+        return False
+    if re.search(r"(?:\b(?:de|del|y|o|que|en|con|por|para|el|la|los|las|un|una)|[,;:\-])$", s, re.I):
+        return False
+    return True
+
+
 def verificar_citas_en_fuente(citas: list, fuente: str) -> list[str]:
     src = _normalizar_para_citas(fuente)
     if not src:
@@ -767,7 +773,7 @@ def verificar_citas_en_fuente(citas: list, fuente: str) -> list[str]:
     vistos = set()
     for c in (citas or []):
         raw = re.sub(r"\s+", " ", str(c or "")).strip(" «»\"'\n")
-        if len(raw) < 8:
+        if not _es_cita_completa(raw):
             continue
         cn = _normalizar_para_citas(raw)
         if not cn or cn in vistos:
@@ -777,10 +783,10 @@ def verificar_citas_en_fuente(citas: list, fuente: str) -> list[str]:
             out.append(f"«{raw}»")
             continue
         toks = [w for w in cn.split() if len(w) >= 4]
-        if len(toks) >= 3 and (sum(1 for w in toks if w in src) / len(toks)) >= 0.85:
+        if len(toks) >= 4 and (sum(1 for w in toks if w in src) / len(toks)) >= 0.85:
             vistos.add(cn)
             out.append(f"«{raw}»")
-    return out[:4]
+    return out[:3]
 
 
 def similitud_bigramas(a: str, b: str) -> float:
@@ -873,7 +879,6 @@ def _limpiar_recorte_texto_editorial(im: Image.Image) -> Image.Image:
         rgb = np.array(im.convert("RGB"))
         lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)
-        # Estimación suave del fondo del papel (no destroza fotos ni franjas negras)
         bg = cv2.GaussianBlur(l_ch, (0, 0), sigmaX=25, sigmaY=25)
         bg_safe = np.maximum(bg, 100)
         l_norm = cv2.divide(l_ch, bg_safe, scale=242)
@@ -1008,8 +1013,6 @@ class AgenteArchiveroRecortador:
                 except Exception:
                     caja = None
 
-            # Solo auto-recortar con OCR cuando es PDF o una plana gigante (>=1800px).
-            # Si ya es un recorte JPG/PNG con foto + texto, conservarla entera para no decapitar la foto.
             if not caja and (es_pdf or max(im.size) >= 1800) and hl is not None and hasattr(hl, "localizar_cajas_palabras_ocr"):
                 try:
                     hits_ocr = hl.localizar_cajas_palabras_ocr(im, citas_obj or [])
@@ -1254,7 +1257,7 @@ class AgenteDocumentalistaFotos:
 
 
 # =====================================================================
-# AGENTE 3: CRONISTA DE CAPÍTULO (PROSA DE LIBRO EN FUENTE CERRADA)
+# AGENTE 3: CRONISTA DE CAPÍTULO (PROSA RICA DE LIBRO + CITAS COMPLETAS)
 # =====================================================================
 class AgenteCronistaLibro:
     def redactar_pagina(
@@ -1270,18 +1273,19 @@ class AgenteCronistaLibro:
 
         prompt = "\n".join(filter(None, [
             "Eres el Historiador y Cronista Principal del 'Libro de la Historia de la Semana Santa de Murcia'.",
-            f"Redacta UNA página/entrada cronológica para el capítulo '{doc['cofradia_nombre']}' (Fecha documento: {doc['fecha']}).",
+            f"Redacta UNA crónica histórica de libro para el capítulo '{doc['cofradia_nombre']}' (Fecha documento: {doc['fecha']}).",
             lit_ctx,
             LEXICO_MURCIANO_POSITIVO,
             memoria_humana,
             "",
             "REGLAS INQUEBRANTABLES DE FUENTE CERRADA:",
-            "1. CERO INVENCIÓN: todo dato, fecha, nombre, templo, escultor, prenda, cifra y cita « » debe figurar literalmente en la FUENTE.",
-            "2. ESTILO DE LIBRO DE HISTORIA: prosa sobria, elegante y continua (145–230 palabras). Integra de 1 a 3 citas textuales breves entre «comillas latinas».",
+            "1. CERO INVENCIÓN: todo dato, fecha, nombre, cargo, templo, calle, escultor, prenda, cifra y cita « » debe figurar literalmente en la FUENTE.",
+            "2. RIQUEZA DOCUMENTAL Y EXTENSIÓN DE LIBRO: redacta en 2 o 3 párrafos fluidos y sobrios (260–390 palabras siempre que la fuente tenga datos suficientes, sin relleno ni repeticiones). Extrae TODOS los detalles concretos del documento: nombres completos, cargos, acuerdos, calles, horarios, imagineros, precios y anécdotas.",
             "3. PROHIBIDO mencionar dentro del cuerpo el nombre del periódico, número de página, columna o firma del periodista (la referencia archivística va en el pie editorial aparte).",
-            "4. PROHIBIDO usar muletillas o comentarios sobre 'tono del cronista', 'sentir popular' o contexto externo no escrito.",
-            "5. Si el documento pertenece realmente a OTRA cofradía o es dudoso, indícalo en 'cofradia_confirmada'.",
-            f"6. FIRMAS EXCLUIDAS (NO las menciones ni las metas en 'personajes'): {', '.join(firmas_excl)}" if firmas_excl else "",
+            "4. PROHIBIDO comentar el 'tono del cronista' o añadir contexto histórico externo no escrito.",
+            "5. CITAS LITERALES COMPLETAS: incluye de 1 a 3 oraciones completas copiadas LITERALMENTE de la fuente. CADA cita debe empezar con mayúscula y tener sujeto y sentido pleno por sí sola (mínimo 10 palabras; PROHIBIDO cortar frases por la mitad como «al que le ha parecido...»).",
+            "6. Si el documento pertenece realmente a OTRA cofradía o es dudoso, indícalo en 'cofradia_confirmada'.",
+            f"7. FIRMAS EXCLUIDAS (NO las menciones ni las metas en 'personajes'): {', '.join(firmas_excl)}" if firmas_excl else "",
             "",
             "Si se adjunta imagen recortada, úsala para corregir posibles erratas del OCR (fechas, nombres propios, cifras)." if img_envio else "",
             f"FUENTE DOCUMENTAL:\n{fuente_limpia[:8500]}" if fuente_limpia else "Lee directamente la imagen documental adjunta.",
@@ -1307,7 +1311,12 @@ class AgenteCronistaLibro:
         cuerpo = depurar_lexico_murciano(cuerpo, fuente_limpia)
         tit, _ = limpiar_firma_en_dossier(str(res.get("titulo_pagina") or doc["cofradia_nombre"]).strip()[:85])
         tit = depurar_lexico_murciano(tit, fuente_limpia)
-        citas_ok = verificar_citas_en_fuente(res.get("citas_literales") or [], fuente_limpia) if fuente_limpia else list(res.get("citas_literales") or [])[:3]
+        citas_raw = res.get("citas_literales") or []
+        citas_ok = (
+            verificar_citas_en_fuente(citas_raw, fuente_limpia)
+            if fuente_limpia
+            else [f"«{str(c).strip(' «»')}»" for c in citas_raw if _es_cita_completa(c)][:3]
+        )
         dk = _sanear_datos_clave(res.get("datos_clave"), firmas_excl)
 
         return {
@@ -1363,13 +1372,15 @@ class AgenteJuezLibro:
             memoria_humana,
             "REGLAS:",
             "1. Si algún nombre, templo, escultor, prenda, fecha o cifra en 'titulo_pagina' o 'texto_libro' NO figura en la FUENTE ORIGINAL, elimínalo o corrígelo.",
-            "2. Verifica que NO mencione nombre de periódico, página ni periodista/articulista dentro del texto ni del título.",
-            "3. Verifica léxico murciano auténtico ('estante', 'cabo de andas', 'capuz', 'enaguas', 'sená', 'cíngulo', 'trono') y cero anacronismos litúrgicos.",
-            "4. Evalúa 'cofradia_clara': pon false si el documento trata principalmente de otra cofradía o no queda clara la pertenencia.",
-            f"5. Firmas de prensa prohibidas: {', '.join(firmas_excl)}" if firmas_excl else "",
+            "2. Mantén toda la riqueza documental de datos reales del borrador (no lo resumas si es fiel al original).",
+            "3. Verifica que NO mencione nombre de periódico, página ni periodista/articulista dentro del texto ni del título.",
+            "4. Verifica léxico murciano auténtico ('estante', 'cabo de andas', 'capuz', 'enaguas', 'sená', 'cíngulo', 'trono') y cero anacronismos litúrgicos.",
+            "5. En 'citas_corregidas', conserva o extrae SOLO oraciones completas literales con sentido pleno por sí solas (descarta fragmentos truncados).",
+            "6. Evalúa 'cofradia_clara': pon false si el documento trata principalmente de otra cofradía o no queda clara la pertenencia.",
+            f"7. Firmas de prensa prohibidas: {', '.join(firmas_excl)}" if firmas_excl else "",
             "",
             f"FUENTE ORIGINAL:\n{fuente_limpia[:8500]}",
-            f"\nBORRADOR A AUDITAR:\n{json.dumps(borrador_pub, ensure_ascii=False)[:3500]}",
+            f"\nBORRADOR A AUDITAR:\n{json.dumps(borrador_pub, ensure_ascii=False)[:4800]}",
             "",
             'DEVUELVE SOLO JSON: {"dictamen":"OK"|"OBSERVACIONES"|"ALERTA","cofradia_clara":true,"notas":"Resumen conciso","titulo_corregido":"...","texto_corregido":"Texto final depurado","citas_corregidas":["..."]}',
         ]))
@@ -1400,7 +1411,11 @@ class AgenteJuezLibro:
         tit_fin = depurar_lexico_murciano(tit_fin, fuente_limpia)
 
         citas_cand = res.get("citas_corregidas") if isinstance(res.get("citas_corregidas"), list) else (borrador.get("citas_literales") or [])
-        citas_fin = verificar_citas_en_fuente(citas_cand, fuente_limpia) if fuente_limpia else citas_cand[:3]
+        citas_fin = (
+            verificar_citas_en_fuente(citas_cand, fuente_limpia)
+            if fuente_limpia
+            else [f"«{str(c).strip(' «»')}»" for c in citas_cand if _es_cita_completa(c)][:3]
+        )
 
         cofradia_clara = bool(res.get("cofradia_clara", True))
         notas_txt = str(res.get("notas") or "").strip()
