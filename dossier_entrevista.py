@@ -313,13 +313,10 @@ def _descargar_recorte_hd(drive_svc, item: dict) -> bytes:
                 w, h = im.size
                 im = im.crop((int(x1 * w / 1000), int(y1 * h / 1000), int(x2 * w / 1000), int(y2 * h / 1000)))
 
-        try:
-            im = hl.destramar_halftone_fft(im)
-        except Exception:
-            pass
-        im.thumbnail((1100, 1100), Image.Resampling.LANCZOS)
+        im = _limpiar_recorte_texto_editorial(im)
+        im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=84, optimize=True)
+        im.save(buf, format="JPEG", quality=92, optimize=True)
         return buf.getvalue()
     except Exception:
         return b""
