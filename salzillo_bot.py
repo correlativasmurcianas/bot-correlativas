@@ -76,6 +76,7 @@ MODELOS_GEMINI = sg._descubrir_gemini(rapido=False)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODELS_HTR_DIR = os.path.join(BASE_DIR, "models_htr")
 MARCA_V5 = "[v6.6|"
+MARCA_V7_GRAF = "GRAFOLOGIA_V7"
 MARCA_V4_TXT = "[Transcripción completa (.txt):"
 
 _KRAKEN_MODELO_CACHE = None
@@ -247,8 +248,7 @@ def _sanear_celda_sheet(val):
     if val is None:
         return ""
     if isinstance(val, (list, tuple, set)):
-        s = " | ".join(str(x).strip() for x in val if x is not None and str(x).strip())
-        return s[:45000]
+        return " | ".join(str(x).strip() for x in val if x is not None and str(x).strip())[:45000]
     if isinstance(val, dict):
         return json.dumps(val, ensure_ascii=False)[:45000]
     if isinstance(val, (int, float, bool)):
@@ -608,7 +608,7 @@ def emparejar_con_callejero(ubicacion_txt: str, parroquia_txt: str, callejero: l
     return "", "", "", "SIN_UBICAR", ""
 
 
-# --- DESCARGA CARM + DIGITUM UM ---
+# --- DESCARGA CARM (REFORZADA) + DIGITUM UM ---
 def descubrir_buscador_carm(s) -> dict:
     info = {"url": "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo", "desde_key": "", "hasta_key": "", "docs_key": "num_docs_pagina", "radio_key": "filtro_radio", "radio_img_val": "con_imagenes"}
     try:
@@ -634,12 +634,12 @@ def _es_url_imagen_doc_carm(u: str) -> bool:
         return False
     if any(x in low for x in ("logo", "banner", "icono", "icon", "ayuda", "sprite", "button", "cabecera", "pie")):
         return False
-    return ("archivoconsulta.carm.es" in low) or ("/tiles/" in low) or ("/imagenes" in low) or ("/final/" in low)
+    return ("archivoconsulta.carm.es" in low) or ("/tiles/" in low) or ("/imagenes" in low) or ("/final/" in low) or ("/digital" in low)
 
 
 def _es_url_pdf_valido_carm(u: str) -> bool:
     low = (u or "").lower()
-    return ".pdf" in low and not any(x in low for x in ("ayuda", "manual", "guia", "help", "buscador", "tutorial")) and (("archivoconsulta.carm.es" in low) or ("archidocweb" in low))
+    return ".pdf" in low and not any(x in low for x in ("ayuda", "manual", "guia", "help", "buscador", "tutorial")) and (("archivoconsulta.carm.es" in low) or ("archidocweb" in low) or ("archivo.carm.es" in low))
 
 
 def _extraer_recursos_visor_carm(html_text: str, base_url: str) -> tuple[list[str], list[str], int]:
@@ -664,11 +664,12 @@ def _extraer_recursos_visor_carm(html_text: str, base_url: str) -> tuple[list[st
         elif _es_url_imagen_doc_carm(u_c) and u_c not in imgs:
             imgs.append(u_c)
 
-    z = str(soup)
+    z = str(soup) + "\n" + html_text
     for pat in (
         r'(https?://archivoconsulta\.carm\.es/[^\s"\'<>\\]+\.(?:pdf|jpe?g|png|tiff?)(?:\?[^\s"\'<>\\]*)?)',
         r'((?:https?://|/)?[^\s"\'<>\\]*ARG\.mostrar_visor[^\s"\'<>\\]+)',
         r'fichero=([^\s"\'<>\\&]+\.(?:pdf|jpe?g|png|tiff?))',
+        r'(?:verImagen|abrirVisor|window\.open)\s*\(\s*[\'"]([^\'"]+)[\'"]',
     ):
         for m in re.findall(pat, z, re.I):
             _add(m)
@@ -1307,7 +1308,7 @@ FICHA: {doc['titulo_catalogo']} | Año: {doc['anio']}
 TRANSCRIPCIÓN: {trans_eval[:14000]}
 JSON: {json.dumps(d1, ensure_ascii=False)[:4800]}
 REGLAS:
-1. Comprueba directamente en la tinta nombres sospechosos (ej. Damicio vs Dionisio, Juan vs Francisco, Nicolás post-1727, Salrillo vs Salzillo, Herodes vs Crodes).
+1. Comprueba directamente en la tinta nombres sospechosos (ej. Damicio vs Dionisio, Xavera vs Theresa, Juan vs Francisco, Nicolás post-1727, Salrillo vs Salzillo, Herodes vs Crodes) y el nombre real del escribano.
 2. Si alguna cifra, calle, fecha o nombre no consta en la transcripción/imagen, pon [ilegible] y 0 en importe_reales_num.
 3. Conserva exactamente la estructura de objetos en "propiedades" y "obras_escultoricas".
 Devuelve SOLO el JSON validado."""
@@ -1331,6 +1332,44 @@ def _leer_indice_dict() -> list[dict]:
     return [{"fila": idx + 2, "clave_doc": r[0], "anio": int(r[1]) if len(r) > 1 and str(r[1]).isdigit() else 9999, "signatura": r[2] if len(r) > 2 else "", "grafia": r[3] if len(r) > 3 else "", "titulo_catalogo": r[4] if len(r) > 4 else "", "url_fuente": r[5] if len(r) > 5 else "", "img_url": r[6] if len(r) > 6 else "", "estado": r[7] if len(r) > 7 else "PENDIENTE"} for idx, r in enumerate(rows) if r and r[0]]
 
 
+def puntuar_debilidad_doc_existente(r_doc: list) -> tuple[int, list[str]]:
+    """Audita la calidad real de un documento ya guardado en Salzillo_Documentos (0 = óptimo)."""
+    score = 0
+    motivos = []
+    anio = int(r_doc[1]) if len(r_doc) > 1 and str(r_doc[1]).isdigit() else 9999
+    escribano = str(r_doc[4] if len(r_doc) > 4 else "").strip()
+    txt = str(r_doc[8] if len(r_doc) > 8 else "").strip()
+    drive_u = str(r_doc[11] if len(r_doc) > 11 else "").strip()
+    grado = str(r_doc[12] if len(r_doc) > 12 else "").upper()
+
+    if "CATALOGO_SIN_IMAGEN" in grado:
+        return 0, []
+
+    if MARCA_V7_GRAF not in txt:
+        score += 35
+        motivos.append("sin_grafologia_v7")
+    if not drive_u:
+        score += 30
+        motivos.append("sin_pdf_drive")
+    if not escribano or "ilegible" in _limpiar(escribano):
+        score += 18
+        motivos.append("escribano_ilegible")
+    cuerpo_limpio = re.sub(r"^\[v\d+\.\d+\|[^\n]*\n*", "", txt).strip()
+    if len(cuerpo_limpio) < 1200:
+        score += 22
+        motivos.append("texto_breve")
+    n_ileg = len(re.findall(r"\[(?:ilegible|dudoso|\?)[^\]]*\]", _limpiar(cuerpo_limpio)))
+    if n_ileg >= 4:
+        score += 15
+        motivos.append(f"dudas_{n_ileg}")
+    if any(k in grado for k in ("PARCIAL", "REVISAR", "DUDOSA")):
+        score += 25
+        motivos.append("grado_revisar")
+    if score > 0 and 1698 <= anio <= 1745:
+        score += 30  # Prioridad máxima al tramo fundacional de Nicolás, Isabel Alcaraz y boda
+    return score, motivos
+
+
 def _leer_docs_completitud_map() -> dict:
     rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:N")).get("values", [])
     out = {}
@@ -1339,8 +1378,22 @@ def _leer_docs_completitud_map() -> dict:
             continue
         txt_i = str(r[8] if len(r) > 8 else "")
         grado_m = str(r[12] if len(r) > 12 else "").upper()
-        completo = (MARCA_V5 in txt_i) and ("PARCIAL" not in grado_m) and ("REVISAR" not in grado_m) and ("DUDOSA" not in grado_m)
-        out[str(r[0]).strip()] = {"completo": completo, "drive_url": str(r[11] if len(r) > 11 else "").strip()}
+        drive_u = str(r[11] if len(r) > 11 else "").strip()
+        es_cat_sin_img = ("CATALOGO_SIN_IMAGEN" in grado_m)
+        score_deb, motivos_deb = puntuar_debilidad_doc_existente(r)
+        completo = es_cat_sin_img or (
+            (MARCA_V5 in txt_i)
+            and (MARCA_V7_GRAF in txt_i)
+            and ("PARCIAL" not in grado_m)
+            and ("REVISAR" not in grado_m)
+            and ("DUDOSA" not in grado_m)
+        )
+        out[str(r[0]).strip()] = {
+            "completo": completo,
+            "drive_url": drive_u,
+            "score_debilidad": score_deb,
+            "motivos": motivos_deb,
+        }
     return out
 
 
@@ -1455,7 +1508,7 @@ def _guardar_registro_y_derivados(
     else:
         grado = analisis.get("grado_verificacion") or "VERIFICADO_CATALOGO_Y_FACSIMIL"
 
-    cabecera_v7 = f"{MARCA_V5} GRAFOLOGIA_V7 | {MARCA_V4_TXT} {txt_url or 'sin_enlace'} | Páginas: {num_pags}]\n\n"
+    cabecera_v7 = f"{MARCA_V5} {MARCA_V7_GRAF} | {MARCA_V4_TXT} {txt_url or 'sin_enlace'} | Páginas: {num_pags}]\n\n"
     texto_sheet = (cabecera_v7 + (transcripcion_completa or analisis.get("transcripcion_fiel", "")))[:45000]
 
     raw_props = analisis.get("propiedades") or []
@@ -1514,7 +1567,7 @@ def _guardar_registro_y_derivados(
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v7.2 (MULTI-ARCHIVO + GRAFOLOGÍA)")
+    print("  BOT INVESTIGADOR SALZILLO v7.5 (REANÁLISIS + MULTI-ARCHIVO)")
     print(f"  Modo: {MODO_EJECUCION} | HTR: {_encontrar_modelo_kraken() or 'Solo Vision'} | MaxDocs: {MAX_DOCS_TURNO} | MaxSeg: {MAX_SEGUNDOS_TURNO}s")
     print("==========================================================")
 
@@ -1637,7 +1690,7 @@ def main():
         return
 
     construir_callejero_y_planos_fase0(s, callejero)
-    if MODO_EJECUCION not in ("solo_reprocesar_incompletos", "reanalizar_drive", "auditar_anomalias"):
+    if MODO_EJECUCION not in ("solo_reprocesar_incompletos", "reanalizar_drive", "auditar_anomalias", "reanalizar_debilidades"):
         ampliar_indice_exhaustivo(s, inicio)
 
     indice, docs_map = _leer_indice_dict(), _leer_docs_completitud_map()
@@ -1650,9 +1703,12 @@ def main():
         sig_k = (d["anio"], _limpiar(d["signatura"]))
         if d["estado"] == "GUARDADO":
             info_d = docs_map.get(d["clave_doc"])
-            if MODO_EJECUCION in ("forzar_todos_guardados", "reanalizar_drive") or not info_d or not info_d["completo"]:
+            if MODO_EJECUCION in ("forzar_todos_guardados", "reanalizar_drive", "reanalizar_debilidades") or not info_d or not info_d["completo"]:
+                if MODO_EJECUCION == "reanalizar_debilidades" and info_d and info_d.get("score_debilidad", 0) <= 0:
+                    continue
                 d["_es_reproceso"] = True
                 d["_drive_url_prev"] = (info_d or {}).get("drive_url", "")
+                d["_score_debilidad"] = (info_d or {}).get("score_debilidad", 40)
                 incompletos_previos.append(d)
         elif d["estado"] in ("PENDIENTE", "ERROR_IA_REINTENTAR"):
             if sig_k in sigs_ya_completas and MODO_EJECUCION not in ("forzar_todos_guardados",):
@@ -1660,6 +1716,7 @@ def main():
                 continue
             d["_es_reproceso"] = False
             d["_drive_url_prev"] = ""
+            d["_score_debilidad"] = 0
             nuevos_pendientes.append(d)
 
     if MODO_EJECUCION == "auditar_anomalias":
@@ -1670,16 +1727,18 @@ def main():
                 d["_es_reproceso"] = True
                 d["_drive_url_prev"] = (docs_map.get(d["clave_doc"]) or {}).get("drive_url", "")
                 cola.append(d)
+    elif MODO_EJECUCION == "reanalizar_debilidades":
+        # Peor calidad y más antiguo (1698→1745) primero para rescatar 1708, 1710, 1718, 1726, 1744, 1751
+        incompletos_previos.sort(key=lambda x: (-x.get("_score_debilidad", 0), x["anio"], x["signatura"]))
+        cola = incompletos_previos
     else:
-        incompletos_previos.sort(key=lambda x: (0 if (x.get("_drive_url_prev") or x["img_url"]) else 1, x["anio"], x["signatura"]))
-        # Prioriza nuevos externos clave o nuevos CARM digitalizados cronológicamente
+        incompletos_previos.sort(key=lambda x: (-x.get("_score_debilidad", 0), 0 if (x.get("_drive_url_prev") or x["img_url"]) else 1, x["anio"], x["signatura"]))
         nuevos_pendientes.sort(key=lambda x: (0 if (x["img_url"] or _es_fuente_externa(x["clave_doc"])) else 1, x["anio"], x["signatura"]))
         if MODO_EJECUCION in ("solo_reprocesar_incompletos", "forzar_todos_guardados", "reanalizar_drive"):
             cola = incompletos_previos
         elif MODO_EJECUCION == "solo_nuevos":
             cola = nuevos_pendientes
         else:
-            # Intercala: nuevo externo (si hay) + nuevo CARM + incompleto
             cola_ext = [d for d in nuevos_pendientes if _es_fuente_externa(d["clave_doc"])]
             cola_carm_n = [d for d in nuevos_pendientes if not _es_fuente_externa(d["clave_doc"])]
             cola = []
@@ -1727,7 +1786,8 @@ def main():
                 sondeos_sin_url += 1
 
             try:
-                print(f"\n-> [{'REANALIZANDO' if doc.get('_es_reproceso') else 'NUEVO'}] [{doc['anio']}] {doc['signatura']} ({doc['grafia']})")
+                mot_deb = (docs_map.get(doc["clave_doc"]) or {}).get("motivos") or []
+                print(f"\n-> [{'REANALIZANDO' if doc.get('_es_reproceso') else 'NUEVO'}] [{doc['anio']}] {doc['signatura']} ({doc['grafia']})" + (f" | Debilidades: {','.join(mot_deb)}" if mot_deb else ""))
                 contenido, ext, mime, imgs_raw, texto_directo = None, "", "", [], ""
                 drive_url = doc.get("_drive_url_prev") or ""
 
@@ -1736,7 +1796,7 @@ def main():
                 elif _es_fuente_externa(doc["clave_doc"]):
                     contenido, ext, mime, imgs_raw, texto_directo = sbl.descargar_documento_externo(s, doc)
                 else:
-                    if drive_url and MODO_EJECUCION in ("reanalizar_drive", "reprocesar_y_nuevos", "solo_reprocesar_incompletos", "forzar_todos_guardados", "auditar_anomalias"):
+                    if drive_url and MODO_EJECUCION in ("reanalizar_drive", "reprocesar_y_nuevos", "solo_reprocesar_incompletos", "forzar_todos_guardados", "auditar_anomalias", "reanalizar_debilidades"):
                         b_dr = descargar_pdf_desde_drive_url(drive_url)
                         if b_dr and not _es_pdf_basura(b_dr):
                             contenido, ext, mime, imgs_raw = (b_dr, "pdf", "application/pdf", _renderizar_pdf_a_imagenes(b_dr)) if b_dr.startswith(b"%PDF-") else (b_dr, "jpg", "image/jpeg", [b_dr])
@@ -1753,12 +1813,21 @@ def main():
                     if sin_img_logs < 3:
                         print(f"   [SIN_IMG] img_url={doc.get('img_url')!r}")
                         sin_img_logs += 1
-                    sin_imagen_batch.append({"range": f"'{TAB_INDICE}'!H{doc['fila']}", "values": [["SIN_IMAGEN_CARM"]]})
+                    # Si ya existía en Docs pero CARM confirma que no tiene imagen digitalizada, lo marcamos honestamente
+                    if doc.get("_es_reproceso") and not drive_url:
+                        sin_imagen_batch.append({"range": f"'{TAB_INDICE}'!H{doc['fila']}", "values": [["SIN_IMAGEN_CARM"]]})
+                        _guardar_registro_y_derivados(
+                            sheet_ids, doc,
+                            {"fecha_exacta": str(doc["anio"]), "escribano_notario": "[sin imagen digitalizada]", "protagonista": "Familia Salzillo", "categoria": "OTRO", "grado_verificacion": "CATALOGO_SIN_IMAGEN_CARM", "transcripcion_fiel": doc["titulo_catalogo"], "citas_literales": ""},
+                            f"Ficha catalográfica CARM sin imagen digitalizada disponible: {doc['titulo_catalogo']}",
+                            callejero, sb_ctx, "", 0, True,
+                        )
+                    else:
+                        sin_imagen_batch.append({"range": f"'{TAB_INDICE}'!H{doc['fila']}", "values": [["SIN_IMAGEN_CARM"]]})
                     if len(sin_imagen_batch) >= 35:
                         _volcar_sin_imagen()
                     continue
 
-                # Si ya guardamos al menos 1 doc este turno y este es muy largo para el tiempo que queda, lo reservamos intacto
                 tiempo_restante = MAX_SEGUNDOS_TURNO - (time.time() - inicio)
                 if guardados >= 1 and not texto_directo and (len(imgs_raw) * 55 > (tiempo_restante - 90)):
                     print(f"   ⏱️ {doc['signatura']} tiene {len(imgs_raw)} págs y quedan {int(tiempo_restante)}s; reservado para el próximo turno sin malgastar tokens.")
@@ -1785,10 +1854,9 @@ def main():
                 else:
                     transcripcion_completa, imgs_muestra = texto_directo, imgs_raw[:2]
 
-                # Guardado inteligente: si un doc largo se cortó por tiempo pero ya leyó >= 1200 chars, guarda el avance parcial en vez de tirarlo
                 if not lectura_completa:
                     if len((transcripcion_completa or "").strip()) >= 1200 and guardados == 0:
-                        print(f"   ⚠️ Lectura parcial larga en {doc['signatura']}: guardando avance parcial en Drive/Sheets para no perder lo leído.")
+                        print(f"   ⚠️ Lectura parcial larga en {doc['signatura']}: guardando avance parcial en Drive/Sheets.")
                     else:
                         print(f"   ⏱️ Lectura parcial breve en {doc['signatura']}; se reintentará completo.")
                         sin_imagen_batch.append({"range": f"'{TAB_INDICE}'!H{doc['fila']}", "values": [["ERROR_IA_REINTENTAR"]]})
@@ -1835,7 +1903,7 @@ def main():
         _volcar_sin_imagen()
 
     _regenerar_y_subir_mapa_historico(callejero)
-    print(f"\n[FIN TURNO SALZILLO v7.2] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v7.5] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
