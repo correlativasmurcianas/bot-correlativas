@@ -32,7 +32,6 @@ CAPITULOS_PARTE_I = [
     ("p1_legado", "V. Últimos años, testamento y destino de los bienes", (1769, 1835), ("testamento", "codicilo", "capellania", "herederos", "1781", "1783", "1800", "1816", "capuchinas", "vinculo")),
 ]
 
-# Detector determinista (0 tokens IA) de muletillas/clichés típicos de escritura IA
 _PATRONES_TICS_IA = (
     r"\bcabe destacar\b",
     r"\ben el marco de\b",
@@ -63,8 +62,10 @@ _MANUAL_ESTILO_BIOGRAFICO = """VOZ Y OFICIO DE ESCRITOR BIOGRÁFICO (EDITORIAL D
 - Arranca cada capítulo con una imagen concreta y verificable (una fecha, una calle, un escribano, un lindero, una cifra o un gesto contenido en el protocolo).
 - Alterna frases breves y rotundas con periodos largos bien respirados. Evita enumeraciones secas o párrafos que parezcan fichas.
 - PROHIBIDO empezar varios párrafos seguidos con «En 17XX...». Integra las fechas con naturalidad dentro de la acción.
+- PROHIBIDO repetir disculpas archivísticas en párrafos sucesivos («el papel calla...», «tampoco existe facsímil...», «de nuevo el escribano es ilegible...»). Si varias escrituras tempranas son asientos breves sin imagen digitalizada (solo donde conste FACSIMIL_EN_DRIVE: NO_DISPONIBLE_SOLO_CATALOGO), agrúpalas con ritmo narrativo en lugar de disculparte en cada párrafo.
+- NUNCA digas que falta un facsímil si el bloque dice FACSIMIL_EN_DRIVE: SÍ.
 - PROHIBIDO usar muletillas de IA: 'cabe destacar', 'en el marco de', 'resulta revelador', 'no solo… sino también', 'tejido social', 'testigo mudo', 'crisol', 'piedra angular', 'fascinante', 'enigmático', 'imborrable', 'en definitiva', 'pone de manifiesto', 'nos encontramos ante'.
-- NUNCA inventes sensaciones, climas, diálogos ni intenciones que no consten en la fuente. Cuando haya silencio en el archivo o duda en la tinta, conviértelo en parte honesta y elegante del relato («el papel calla…», «la tinta no permite decidir si…»)."""
+- NUNCA inventes sensaciones, climas, diálogos ni intenciones que no consten en la fuente."""
 
 
 def _limpiar(txt: str) -> str:
@@ -103,7 +104,6 @@ def _extraer_citas_de_prosa(texto: str, corpus_fuente: str) -> list[str]:
 
 
 def _sanear_refs_fantasma(texto: str, refs_validas: set[str]) -> str:
-    """Elimina cualquier etiqueta [S99] inventada que no exista en el dossier."""
     def _reemp(m):
         tag = m.group(1)
         return m.group(0) if tag in refs_validas else ""
@@ -113,8 +113,34 @@ def _sanear_refs_fantasma(texto: str, refs_validas: set[str]) -> str:
     return out.strip()
 
 
+def renumerar_fuentes_citadas(texto: str, fuentes: list[dict]) -> tuple[str, list[dict]]:
+    """Renumera [S1], [S2], [S3]... consecutivamente según lo citado en la prosa final (cero huecos [S5]->[S8])."""
+    citadas = []
+    for m_ref in re.finditer(r"\[(S\d{1,3})\]", str(texto or "")):
+        rf = m_ref.group(1)
+        if rf not in citadas:
+            citadas.append(rf)
+    if not citadas:
+        return texto, fuentes
+
+    mapa_re = {old_r: f"S{ni}" for ni, old_r in enumerate(citadas, start=1)}
+    prosa_re = re.sub(
+        r"\[(S\d{1,3})\]",
+        lambda m: f"[{mapa_re[m.group(1)]}]" if m.group(1) in mapa_re else "",
+        str(texto or ""),
+    )
+    prosa_re = re.sub(r"[ \t]+([.,;:])", r"\1", prosa_re)
+    fuentes_by_ref = {f["ref"]: f for f in (fuentes or []) if isinstance(f, dict) and f.get("ref")}
+    usadas = []
+    for old_r in citadas:
+        if old_r in fuentes_by_ref:
+            fn = dict(fuentes_by_ref[old_r])
+            fn["ref"] = mapa_re[old_r]
+            usadas.append(fn)
+    return prosa_re.strip(), (usadas if usadas else fuentes)
+
+
 def auditar_tics_ia(texto: str) -> dict:
-    """Detector 0-tokens de muletillas IA, monotonía de arranques y exceso de gerundios."""
     t_norm = _limpiar(texto)
     tics = []
     for pat in _PATRONES_TICS_IA:
@@ -131,13 +157,14 @@ def auditar_tics_ia(texto: str) -> dict:
     pal_tot = max(1, len(t_norm.split()))
     exceso_ger = (gerundios / pal_tot) > 0.028
 
-    necesita_pulido = bool(tics or arranques_anio >= 2 or rep_arr >= 2 or exceso_ger)
+    disculpas_rep = len(re.findall(r"(?:el papel calla|no existe facsimil|tampoco existe facsimil|tampoco ofrece imagen|de nuevo,?\s+el nombre del escribano|guarda silencio)", t_norm))
     return {
         "tics": tics,
         "arranques_anio": arranques_anio,
         "arranques_repetidos": rep_arr,
         "exceso_gerundios": exceso_ger,
-        "necesita_pulido": necesita_pulido,
+        "disculpas_repetidas": disculpas_rep,
+        "necesita_pulido": bool(tics or arranques_anio >= 2 or rep_arr >= 2 or exceso_ger or disculpas_rep >= 2),
     }
 
 
@@ -236,7 +263,7 @@ def extraer_biografias_entorno(docs_rows: list, props_rows: list, obras_rows: li
     corpus_bloques = []
     for r in docs_rows or []:
         if len(r) >= 9:
-            corpus_bloques.append(f"[{r[1]}] {r[3]} | Prot: {r[5]} | {r[7]} | {str(r[8])[:360]}")
+            corpus_bloques.append(f"[{r[1]}] {r[3]} | Prot: {r[5]} | {r[7]} | {str(r[8])[:550]}")
     for r in props_rows or []:
         if len(r) >= 6:
             corpus_bloques.append(f"[{r[0]}] {r[2]} | Partes: {r[3]} | {r[4]} | {r[5]} | {r[13] if len(r) > 13 else ''}")
@@ -244,12 +271,12 @@ def extraer_biografias_entorno(docs_rows: list, props_rows: list, obras_rows: li
         if len(r) >= 7:
             corpus_bloques.append(f"[{r[0]}] {r[2]} | Autor: {r[3]} | Obra: {r[4]} | Comitente: {r[5]}")
 
-    corpus_txt = "\n".join(corpus_bloques)[:22000]
+    corpus_txt = "\n".join(corpus_bloques)[:24000]
     prompt = (
         "Eres historiador prosopográfico especialista en Murcia (s. XVIII). "
         "Del corpus LITERAL siguiente, extrae las personas documentadas del círculo de Francisco Salzillo "
         "(padres, esposa, hijos/as, hermanos/as, discípulos, aprendices, escribanos relevantes, comitentes principales).\n"
-        "REGLAS: 1) CERO INVENCIÓN. 2) Marca 'VERIFICAR_FACSIMIL' ante nombres dudosos (ej. Damicio/Dionisio, Juan Salzillo).\n\n"
+        "REGLAS: 1) CERO INVENCIÓN. 2) Marca 'VERIFICAR_FACSIMIL' ante nombres dudosos (ej. Damicio/Dionisio, Xavera/Theresa, Juan Salzillo).\n\n"
         f"CORPUS:\n{corpus_txt}\n\n"
         'SOLO JSON: {"personas":[{"nombre":"...","rol":"PADRE|MADRE|ESPOSA|HIJO_A|HERMANO_A|DISCIPULO_APRENDIZ|ESCRIBANO|COMITENTE|OTRO",'
         '"anios_documentados":"ej. 1744–1765","hechos_verificados":"...","signaturas":"...","estado_paleografico":"CONFIRMADO|VERIFICAR_FACSIMIL"}]}'
@@ -314,9 +341,12 @@ def construir_catalogo_canonico_obras(obras_rows: list, cruces_rows: list) -> li
             if not catalogo[k_ob]["drive_url"] and drive_u:
                 catalogo[k_ob]["drive_url"] = drive_u
 
-    for c in cruces_rows or []:
-        if len(c) < 11:
-            continue
+    # Respeta validación humana en Hemeroteca_Cruce: excluye DESCARTADO y prioriza VALIDADO
+    cruces_ord = sorted(
+        [c for c in (cruces_rows or []) if len(c) >= 11 and str(c[13] if len(c) > 13 else "").upper() != "DESCARTADO"],
+        key=lambda c: (0 if str(c[13] if len(c) > 13 else "").upper() == "VALIDADO" else 1),
+    )
+    for c in cruces_ord:
         match_txt = _limpiar(str(c[7] or ""))
         resumen = str(c[10] or "")
         tags = str(c[9] or "")
@@ -341,34 +371,38 @@ def construir_catalogo_canonico_obras(obras_rows: list, cruces_rows: list) -> li
     return sorted(catalogo.values(), key=lambda x: (int(x["anio"]) if x["anio"].isdigit() else 9999, x["signatura"]))
 
 
-def _elegir_url_facsimil_prioritaria(fuentes: list[dict]) -> str:
-    """Elige el facsímil más crítico del capítulo (dudoso, disputa o seda) para que lo mire el Juez con Visión."""
+def _elegir_urls_facsimil_prioritarias(fuentes: list[dict], max_urls: int = 2) -> list[str]:
     cands = [f for f in fuentes if str(f.get("url") or "").startswith("http") and "drive.google.com" in str(f.get("url") or "")]
     if not cands:
-        return ""
+        return []
+    prios, resto = [], []
     for f in cands:
         sl = _limpiar(f.get("sig", ""))
+        u = f["url"]
         if any(p in sl for p in _DOCS_PRIORITARIOS_VISION):
-            return f["url"]
-    return cands[0]["url"]
+            if u not in prios:
+                prios.append(u)
+        elif u not in resto:
+            resto.append(u)
+    return (prios + resto)[:max_urls]
 
 
 class AgenteNarradorSalzillo:
     """
-    Pipeline literario de 3 pasos (sin camisa de fuerza JSON):
-    1) Arquitecto de Escena (externos gratis primero, ahorra Gemini).
-    2) Pluma Literaria en PROSA PURA (ritmo humano, continuidad con capítulo previo).
-    3) Pulidor Anti-IA condicional (0 tokens si el texto ya está limpio).
+    Pipeline literario de 3 pasos:
+    1) Arquitecto de Escena (externos gratis primero).
+    2) Pluma Literaria en PROSA PURA (sin camisa de fuerza JSON, con continuidad entre capítulos).
+    3) Pulidor Anti-IA condicional (elimina tics y disculpas archivísticas repetitivas).
     """
 
     def _planificar_escenas(self, cap_titulo: str, dossier_txt: str, continuidad_previa: str) -> str:
         prompt = (
             f"Eres editor jefe de una biografía histórica de Francisco Salzillo. Traza una ESCALETA breve (5 puntos) para «{cap_titulo}».\n"
             + (f"Hilo de cierre del capítulo anterior:\n{continuidad_previa[:450]}\n\n" if continuidad_previa else "")
-            + "Indica: 1) Escena concreta de apertura (lugar/fecha/documento). 2) Tres movimientos narrativos conectando etiquetas [S#]. "
-            "3) Dudas o silencios del archivo que conviene reconocer con honestidad. 4) Frase puente al siguiente capítulo.\n"
+            + "Indica: 1) Escena concreta de apertura (lugar/fecha/documento). 2) Tres movimientos narrativos conectando etiquetas [S#] y agrupando asientos breves de catálogo si los hay. "
+            "3) Dudas o silencios que conviene señalar una sola vez con rigor. 4) Frase puente al siguiente capítulo.\n"
             "NO redactes el capítulo todavía; solo la escaleta telegráfica (máx 180 palabras).\n\n"
-            f"DOSSIER:\n{dossier_txt[:10500]}"
+            f"DOSSIER:\n{dossier_txt[:11500]}"
         )
         esc, _ = sg.llamar_ia_forense(prompt, json_mode=False, preferir_distinto_de="gemini/", temperatura=0.15, max_tokens=600)
         return esc.strip()
@@ -383,6 +417,8 @@ class AgenteNarradorSalzillo:
             problemas.append("arranques de párrafo repetitivos")
         if audit["exceso_gerundios"]:
             problemas.append("exceso de gerundios")
+        if audit.get("disculpas_repetidas", 0) >= 2:
+            problemas.append("repetición de fórmulas como 'el papel calla' o 'tampoco existe facsímil'")
 
         prompt = (
             "Eres corrector literario senior de una editorial de historia en España (Acantilado/Cátedra). "
@@ -417,32 +453,41 @@ class AgenteNarradorSalzillo:
         def _rec(tipo_f, anio, sig, txt, url=""):
             nonlocal idx_f
             idx_f += 1
-            fuentes.append({"ref": f"S{idx_f}", "tipo": tipo_f, "anio": anio, "sig": sig, "url": url, "texto": txt[:1400]})
+            fuentes.append({"ref": f"S{idx_f}", "tipo": tipo_f, "anio": anio, "sig": sig, "url": url, "texto": txt[:2600]})
 
         for r in docs_rows or []:
             if len(r) < 9:
                 continue
             y = int(r[1]) if str(r[1]).isdigit() else 0
-            todo = _limpiar(f"{r[5]} {r[6]} {r[7]} {r[8][:1200]}")
+            todo = _limpiar(f"{r[5]} {r[6]} {r[7]} {r[8][:1400]}")
             if (a0 <= y <= a1) or any(kw in todo for kw in keywords):
-                _rec("PROTOCOLO", str(r[1]), str(r[3]), f"Fecha: {r[2]} | Escribano: {r[4]} | Prot.: {r[5]} | {r[7]}\n{str(r[8])[:950]}\nCitas: {r[9] if len(r) > 9 else ''}", str(r[11] if len(r) > 11 else ""))
+                url_d = str(r[11] if len(r) > 11 else "").strip()
+                grado_r = str(r[12] if len(r) > 12 else "").upper()
+                est_fac = "SÍ" if url_d else ("NO_DISPONIBLE_SOLO_CATALOGO" if "CATALOGO_SIN_IMAGEN" in grado_r else "PENDIENTE_DESCARGA")
+                _rec(
+                    "PROTOCOLO", str(r[1]), str(r[3]),
+                    f"Fecha: {r[2]} | Escribano: {r[4]} | Prot.: {r[5]} | FACSIMIL_EN_DRIVE: {est_fac} | {r[7]}\n{str(r[8])[:2100]}\nCitas: {r[9] if len(r) > 9 else ''}",
+                    url_d,
+                )
         for r in props_rows or []:
             if len(r) < 12:
                 continue
             y = int(r[0]) if str(r[0]).isdigit() else 0
             todo = _limpiar(f"{r[3]} {r[4]} {r[5]} {r[6]} {r[13] if len(r) > 13 else ''}")
             if (a0 <= y <= a1) or any(kw in todo for kw in keywords):
-                _rec("PROPIEDAD", str(r[0]), str(r[2]), f"{r[4]} | {r[5]} ({r[6]}) | Partes: {r[3]} | Ext: {r[10]} | Importe: {r[11]} | {r[13] if len(r) > 13 else ''}", str(r[14] if len(r) > 14 else ""))
+                url_d = str(r[14] if len(r) > 14 else "").strip()
+                _rec("PROPIEDAD", str(r[0]), str(r[2]), f"{r[4]} | {r[5]} ({r[6]}) | Partes: {r[3]} | Ext: {r[10]} | Importe: {r[11]} | FACSIMIL_EN_DRIVE: {'SÍ' if url_d else 'PENDIENTE'} | {r[13] if len(r) > 13 else ''}", url_d)
         for r in obras_rows or []:
             if len(r) < 8:
                 continue
             y = int(r[0]) if str(r[0]).isdigit() else 0
             todo = _limpiar(f"{r[3]} {r[4]} {r[5]} {r[6]}")
             if (a0 <= y <= a1) or any(kw in todo for kw in keywords):
-                _rec("OBRA", str(r[0]), str(r[2]), f"Autor: {r[3]} | Obra: {r[4]} | Comitente: {r[5]} | Lugar: {r[6]} | Importe: {r[7]} | Condiciones: {r[9] if len(r) > 9 else ''}", str(r[11] if len(r) > 11 else ""))
+                url_d = str(r[11] if len(r) > 11 else "").strip()
+                _rec("OBRA", str(r[0]), str(r[2]), f"Autor: {r[3]} | Obra: {r[4]} | Comitente: {r[5]} | Lugar: {r[6]} | Importe: {r[7]} | FACSIMIL_EN_DRIVE: {'SÍ' if url_d else 'PENDIENTE'} | Condiciones: {r[9] if len(r) > 9 else ''}", url_d)
 
         if not fuentes:
-            return {"cap_id": cap_id, "titulo": cap_titulo, "texto": "", "citas": [], "fuentes": [], "prov": "", "sin_fuentes": True, "url_facsimil_juez": ""}
+            return {"cap_id": cap_id, "titulo": cap_titulo, "texto": "", "citas": [], "fuentes": [], "prov": "", "sin_fuentes": True, "urls_facsimil_juez": []}
 
         fuentes_sel = fuentes[:18]
         refs_validas = {f["ref"] for f in fuentes_sel}
@@ -451,7 +496,6 @@ class AgenteNarradorSalzillo:
         extra_seda = f"\nNOTA OBLIGATORIA SOBRE LA SEDA:\n{dossier_seda['nota_rigor_seda']}" if "seda" in cap_id else ""
         ya_pres = ", ".join((personajes_ya_presentados or [])[:15])
 
-        # Escritura en PROSA PURA (no JSON) para máxima calidad literaria humana
         prompt_pluma = (
             f"Redacta el capítulo «{cap_titulo}» ({a0}–{a1}) de una gran biografía literaria documentada de Francisco Salzillo.\n"
             f"{_MANUAL_ESTILO_BIOGRAFICO}\n"
@@ -462,10 +506,10 @@ class AgenteNarradorSalzillo:
             "REGLAS DE FUENTE CERRADA:\n"
             "1. Cada hecho, fecha, parentesco, calle, pago, cifra o cita « » debe figurar literalmente en el DOSSIER.\n"
             "2. Acredita cada dato con su marca entre corchetes ([S1], [S4]...) integrada con discreción.\n"
-            "3. Si hay lecturas dudosas (ej. Damicio/Dionisio, Juan/Francisco, Nicolás post-1727), exprésalo con rigor crítico.\n"
+            "3. Si hay lecturas dudosas (ej. Damicio/Dionisio, Xavera/Theresa, Juan/Francisco, Nicolás post-1727), exprésalo con rigor crítico.\n"
             "4. En materia de seda: PROHIBIDO afirmar que su seda propia se usó en vestimentas de esculturas sin prueba literal.\n"
-            "5. Extensión: 550–800 palabras en 5–7 párrafos. Devuelve SOLO la prosa continua (sin título, sin listas, sin JSON).\n\n"
-            f"DOSSIER:\n{dossier_txt[:15500]}"
+            "5. Extensión: 550–850 palabras en 5–7 párrafos. Devuelve SOLO la prosa continua (sin título, sin listas, sin JSON).\n\n"
+            f"DOSSIER:\n{dossier_txt[:18000]}"
         )
         prosa, prov_w = sg.llamar_ia_forense(prompt_pluma, json_mode=False, temperatura=0.42, max_tokens=3600)
         prosa = _sanear_refs_fantasma(re.sub(r"^#+\s*.*$", "", prosa or "", flags=re.M).strip(), refs_validas)
@@ -480,10 +524,11 @@ class AgenteNarradorSalzillo:
         return {
             "cap_id": cap_id, "titulo": cap_titulo, "texto": prosa,
             "citas": citas_ok, "fuentes": fuentes_sel,
+            "dossier_txt": dossier_txt,
             "prov": f"{prov_w}" + (f"→pulido:{prov_pul}" if prov_pul else ""),
             "sin_fuentes": False,
             "tics_detectados": audit["tics"],
-            "url_facsimil_juez": _elegir_url_facsimil_prioritaria(fuentes_sel),
+            "urls_facsimil_juez": _elegir_urls_facsimil_prioritarias(fuentes_sel, max_urls=2),
         }
 
 
@@ -563,10 +608,11 @@ class AgenteJuezSalzillo:
             f"{' Y LAS IMÁGENES DEL FACSIMIL ORIGINAL ADJUNTAS (la tinta manda sobre el texto)' if imgs_ok else ''}.\n\n"
             "CRITERIOS OBLIGATORIOS:\n"
             "1. Cero invención: corrige o suprime cualquier fecha, cifra en reales/maravedíes, tahúlla, parentesco, calle o cita « » ausente del dossier/imagen.\n"
-            "2. Prohibido afirmar que la seda de sus morerales se usó en vestimentas de esculturas sin prueba literal.\n"
-            "3. Contradicciones paleográficas (Damicio/Dionisio, Juan/Francisco, Nicolás post-1727, Crodes/Herodes) deben quedar marcadas como dudosas o confirmadas en tinta.\n"
-            "4. PRESERVA LA PROSA HUMANA CONTINUA (no la conviertas en lista ni resumas párrafos válidos).\n\n"
-            f"FUENTES:\n{dossier_fuentes[:10500]}\n\n"
+            "2. Prohibido decir que falta el facsímil si el dossier indica FACSIMIL_EN_DRIVE: SÍ.\n"
+            "3. Prohibido afirmar que la seda de sus morerales se usó en vestimentas de esculturas sin prueba literal.\n"
+            "4. Contradicciones paleográficas (Damicio/Dionisio, Xavera/Theresa, Juan/Francisco, Nicolás post-1727) deben quedar marcadas como dudosas o confirmadas en tinta.\n"
+            "5. PRESERVA LA PROSA HUMANA CONTINUA y todas sus referencias [S#] válidas (no la conviertas en lista ni resumas párrafos válidos).\n\n"
+            f"FUENTES:\n{dossier_fuentes[:11500]}\n\n"
             f"BORRADOR:\n{texto_borrador[:6500]}\n\n"
             'SOLO JSON: {"dictamen":"APROBADO|OBSERVACIONES|ALERTA","notas":"...","texto_corregido":"..."}'
         )
