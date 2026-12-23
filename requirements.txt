@@ -16,6 +16,11 @@ numpy
 opencv-python-headless
 pytesseract
 
+# Maquetación editorial profesional, QR vectorial y deduplicación difusa
+typst
+segno
+rapidfuzz
+
 # SDKs de Inteligencia Artificial
 google-genai==3.12.0
 google-api-python-client
