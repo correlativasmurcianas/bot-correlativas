@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - reprocesar_y_nuevos
+          - reanalizar_debilidades
           - solo_nuevos
           - solo_reprocesar_incompletos
           - auditar_anomalias
@@ -53,14 +54,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .venv
-          key: salzillo-venv-mapa-v3
+          key: salzillo-venv-mapa-v4
 
       - name: Instalar dependencias ligeras (solo_mapa)
         if: github.event.inputs.modo_ejecucion == 'solo_mapa' && steps.cache-venv-mapa.outputs.cache-hit != 'true'
         run: |
           pip install -q uv
           python -m venv .venv
-          uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless rapidfuzz google-auth google-api-python-client google-genai
+          uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless rapidfuzz ddgs trafilatura google-auth google-api-python-client google-genai
 
       - name: Cachear entorno completo (HTR CPU ligero)
         id: cache-venv-htr
@@ -68,7 +69,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .venv
-          key: salzillo-venv-htr-cpu-v6-${{ hashFiles('requirements.txt') }}
+          key: salzillo-venv-htr-cpu-v7-${{ hashFiles('requirements.txt') }}
 
       - name: Instalar dependencias completas + Kraken HTR (solo CPU sin CUDA)
         if: github.event.inputs.modo_ejecucion != 'solo_mapa' && steps.cache-venv-htr.outputs.cache-hit != 'true'
@@ -77,7 +78,7 @@ jobs:
           python -m venv .venv
           uv pip install --python .venv/bin/python "torch<=2.14" "torchvision<=0.29" --index-url https://download.pytorch.org/whl/cpu
           uv pip freeze --python .venv/bin/python | grep -E '^(torch|torchvision)==' > /tmp/cpu_pins.txt
-          uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless rapidfuzz google-auth google-api-python-client google-genai kraken huggingface_hub
+          uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless rapidfuzz ddgs trafilatura google-auth google-api-python-client google-genai kraken huggingface_hub
           if [ -f requirements.txt ]; then
             grep -viE '^(torch|torchvision|torchaudio|nvidia-)' requirements.txt > /tmp/req_clean.txt || true
             uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -r /tmp/req_clean.txt
@@ -115,7 +116,7 @@ jobs:
                   print("Aviso McCATMuS:", e)
           EOF
 
-      - name: Ejecutar Bot Salzillo v7.0
+      - name: Ejecutar Bot Salzillo v7.5
         env:
           SHEET_ID: ${{ secrets.SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
