@@ -1,11 +1,12 @@
-import re
-import time
+import difflib
 import json
 import math
-import difflib
+import re
+import time
 import unicodedata
-import numpy as np
+
 import cv2
+import numpy as np
 import requests
 
 _CACHE_ACEQUIAS_CARM = None
@@ -46,9 +47,12 @@ def normalizar_toponimo_xviii(txt: str) -> str:
     t = _limpiar(txt)
     t = re.sub(r"\[?\bilegible\b\]?", " ", t)
     reemplazos = (
+        (r"\bsalrillo\b|\bsaltillo\b|\bsalsillo\b|\bsarzillo\b|\bzarcillo\b|\bsalcillo\b|\bsarcillo\b|\bsalzilo\b", "salzillo"),
+        (r"\btaivilla\b|\btaybilla\b|\btayuilla\b", "taibilla"),
+        (r"\bballejos?\b", "vallejos"),
         (r"\balboleja\b|\balvoleja\b|\bharboleja\b", "arboleja"),
         (r"\bvadienca\b|\burdienca\b|\burdrenca\b|\burdiença\b|\balturdianca\b|\bhurrenca\b|\bburdignia\b|\balurdinca\b|\bardienca\b|\bvrouenca\b|\bvidienca\b|\bouxenca\b|\bhuendierca\b|\bvdienda\b", "urdienca"),
-        (r"\bcovatillas\b|\bcorarillas\b|\bcoratillas\b|\bportillas\b", "cobatillas"),
+        (r"\bcovatillas?\b|\bcorarillas\b|\bcoratillas\b|\bportillas\b|\bcobatillar\b", "cobatillas"),
         (r"\bzarayche\b|\bzarauche\b|\blarahiche\b", "zaraiche"),
         (r"\btinader\b|\bbinaza\b", "vinader"),
         (r"\balquazar\b|\balguaras\b", "alguazas"),
@@ -156,7 +160,7 @@ def _normalizar_punto_murcia(p) -> list[float] | None:
 
 
 # ==============================================================================
-# 1. REVELADO PALEOGRÁFICO DUAL + CONSEJO PALEÓGRAFOS (ROTACIÓN MULTI-IA)
+# 1. REVELADO PALEOGRÁFICO DUAL + CONSEJO GRAFOLÓGICO FORENSE (V7)
 # ==============================================================================
 def mejora_tinta_desvaida_adaptativa(img_bytes: bytes) -> bytes:
     try:
@@ -164,19 +168,26 @@ def mejora_tinta_desvaida_adaptativa(img_bytes: bytes) -> bytes:
         gray = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)
         if gray is None:
             return img_bytes
-        if max(gray.shape[:2]) > 2000:
-            esc = 2000.0 / max(gray.shape[:2])
+        if max(gray.shape[:2]) > 2200:
+            esc = 2200.0 / max(gray.shape[:2])
             gray = cv2.resize(gray, (int(gray.shape[1] * esc), int(gray.shape[0] * esc)), interpolation=cv2.INTER_CUBIC)
         den = cv2.fastNlMeansDenoising(gray, None, h=6, templateWindowSize=7, searchWindowSize=21)
         adapt = cv2.adaptiveThreshold(den, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 35, 11)
         mezcla = cv2.addWeighted(den, 0.55, adapt, 0.45, 0)
-        ok, enc = cv2.imencode(".jpg", mezcla, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        ok, enc = cv2.imencode(".jpg", mezcla, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
         return enc.tobytes() if ok else img_bytes
     except Exception:
         return img_bytes
 
 
 def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inicio: float, sb_ctx: dict) -> tuple[str, list[bytes]]:
+    """Delega en el laboratorio forense salzillo_grafologia.py con fallback seguro al flujo clásico."""
+    try:
+        import salzillo_grafologia as sg
+        return sg.descifrar_folios_forense(doc, imgs_raw, inicio, sb_ctx)
+    except Exception as e_graf:
+        print(f"   ⚠️ Fallback paleógrafo clásico (salzillo_grafologia no disponible): {e_graf}")
+
     sb_ctx["ultimo_descifrado_completo"] = False
     if not imgs_raw:
         return "", []
@@ -234,7 +245,7 @@ Transcribe fielmente cada imagen con cabecera === FOLIO X ===. Extrae otorgantes
         pref_groq_1 = (lote_idx % 2 == 1)
         lect_1 = ia_texto_fn(p_a1, imgs_c, json_mode=False, preferir_groq=pref_groq_1, turno_offset=lote_idx)
         if not lect_1 or not str(lect_1).strip():
-            print(f"   ⚠️ [Failover IA] Proveedor primario falló en Folio {etqs}. Redirigiendo a respaldo Gemini/Groq...")
+            print(f"   ⚠️ [Failover IA] Proveedor primario falló en Folio {etqs}. Redirigiendo a respaldo...")
             lect_1 = ia_texto_fn(p_a1, imgs_c, json_mode=False, preferir_groq=(not pref_groq_1), turno_offset=lote_idx + 1)
 
         lect_2 = ""
@@ -616,6 +627,8 @@ CIUDADES_EXTERIORES_OBRAS = {
     "totana": (37.7684, -1.4998),
     "santomera": (38.0616, -1.0493),
 }
+
+
 def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: list[dict], acequias: list[dict], output_path: str) -> bytes:
     """Genera el mapa HTML interactivo con el callejero histórico del s. XVIII, acequias, propiedades y obras."""
     puntos_props = []
@@ -640,38 +653,6 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
             or (abs(lat_f - 38.000156) < 0.0025 and abs(lon_f - (-1.147698)) < 0.0025)
             or _limpiar(match_txt) in BASURA_CALLEJERO
         )
-        m_directo, _ = emparejar_texto_offline(f"{ub} {par}", callejero)
-        if coord_sospechosa or (m_directo and _limpiar(m_directo["toponimo"]) != _limpiar(match_txt)):
-            m_off = m_directo or emparejar_texto_offline(obs, callejero)[0]
-            if m_off:
-                lat_f = parse_coord(m_off["lat"])
-                lon_f = parse_coord(m_off["lon"])
-                match_txt = m_off["toponimo"]
-                prec = "CALLEJERO_VERIFICADO" if m_off.get("tipo") in ("CALLE", "PLAZA", "PARTIDO_HUERTA") else "APROXIMADA_ZONA"
-            elif coord_sospechosa:
-                acs = buscar_acequias_en_texto(f"{ub} {par} {obs}")
-                if acs:
-                    lat_f, lon_f = acs[0]["lat"], acs[0]["lon"]
-                    match_txt = acs[0]["nombre"]
-                    prec = "APROXIMADA_ZONA"
-                elif "murcia" in _limpiar(f"{ub} {par}"):
-                    lat_f, lon_f = 37.9848, -1.1305
-                    match_txt = "Ciudad de Murcia (centro histórico)"
-                    prec = "APROXIMADA_ZONA"
-                else:
-                    continue
-
-        if lat_f is None or lon_f is None:
-            continue
-
-        sig_base_p = re.sub(r"[^a-z0-9]", "", _limpiar(str(r[2]).rstrip("_")))[:20]
-        k_dup_p = (sig_base_p, str(r[0]).strip(), _limpiar(ub)[:24], _limpiar(r[11] if len(r) > 11 else "")[:16])
-        if k_dup_p in dedup_props:
-            prev_p = dedup_props[k_dup_p]
-            if (not prev_p.get("drive") and r[14]) or (len(obs) > len(prev_p.get("obs", ""))):
-                pass
-            else:
-                continue
 
         geo_extra = {}
         if len(r) > 16 and str(r[16]).strip().startswith("{"):
@@ -680,12 +661,64 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
             except Exception:
                 geo_extra = {}
 
+        m_directo, _ = emparejar_texto_offline(f"{ub} {par}", callejero)
+        reubicada = False
+        if coord_sospechosa or (m_directo and _limpiar(m_directo["toponimo"]) != _limpiar(match_txt)):
+            m_off = m_directo or emparejar_texto_offline(obs, callejero)[0]
+            if m_off:
+                lat_f = parse_coord(m_off["lat"])
+                lon_f = parse_coord(m_off["lon"])
+                match_txt = m_off["toponimo"]
+                prec = "CALLEJERO_VERIFICADO" if m_off.get("tipo") in ("CALLE", "PLAZA", "PARTIDO_HUERTA") else "APROXIMADA_ZONA"
+                reubicada = True
+            elif coord_sospechosa:
+                acs = buscar_acequias_en_texto(f"{ub} {par} {obs}")
+                if acs:
+                    lat_f, lon_f = acs[0]["lat"], acs[0]["lon"]
+                    match_txt = acs[0]["nombre"]
+                    prec = "APROXIMADA_ZONA"
+                    reubicada = True
+                elif "murcia" in _limpiar(f"{ub} {par}"):
+                    lat_f, lon_f = 37.9848, -1.1305
+                    match_txt = "Ciudad de Murcia (centro histórico)"
+                    prec = "APROXIMADA_ZONA"
+                    reubicada = True
+                else:
+                    continue
+
+        if lat_f is None or lon_f is None:
+            continue
+
+        if reubicada and isinstance(geo_extra, dict) and geo_extra:
+            radio_n = 85 if prec == "CALLEJERO_VERIFICADO" else 240
+            geo_extra["radio_m"] = radio_n
+            geo_extra["nota"] = f"Situada en vía s. XVIII ({match_txt})" if prec == "CALLEJERO_VERIFICADO" else f"Zona aproximada ({match_txt}, radio ~{radio_n}m)"
+
+        sig_norm = re.sub(r"[^a-z0-9]", "", _limpiar(re.sub(r",?\s*fol\.?.*$", "", str(r[2]).rstrip("_"), flags=re.I)))
+        fecha_o_anio = re.sub(r"\D", "", str(r[1] if len(r) > 1 else "")) or str(r[0]).strip()
+        # Incluye tipo + ubicación + importe para NO fusionar casas distintas de un mismo legajo (ej. NOT,3961,fol.18r)
+        k_dup_p = (
+            sig_norm,
+            fecha_o_anio,
+            _limpiar(r[4] if len(r) > 4 else "")[:14],
+            normalizar_toponimo_xviii(ub)[:26],
+            _limpiar(r[11] if len(r) > 11 else "")[:18],
+        )
+        drive_cur = str(r[14] if len(r) > 14 else "").strip()
+        if k_dup_p in dedup_props:
+            prev_p = dedup_props[k_dup_p]
+            if (not prev_p.get("drive") and drive_cur) or (len(obs) > len(prev_p.get("obs", ""))):
+                if not drive_cur and prev_p.get("drive"):
+                    drive_cur = prev_p["drive"]
+            else:
+                continue
+
         dedup_props[k_dup_p] = {
             "anio": str(r[0]), "fecha": str(r[1]), "sig": str(r[2]), "partes": str(r[3]),
             "tipo": str(r[4] or "BIEN"), "ubicacion": ub, "parroquia": par, "match": match_txt,
             "lat": lat_f, "lon": lon_f, "ext": str(r[10] if len(r) > 10 else "-"),
             "importe": str(r[11] if len(r) > 11 else ""), "obs": obs,
-            "drive": str(r[14] if len(r) > 14 else ""), "prec": prec, "geo": geo_extra,
+            "drive": drive_cur, "prec": prec, "geo": geo_extra,
         }
 
     for item_p in dedup_props.values():
@@ -734,11 +767,15 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
     vistas_obras = {}
     for g in grupos_obras.values():
         ext_match = None
-        lug_com = _limpiar(f"{g['lugar']} {g['comitente']}")
-        for ciudad_k, coords_c in CIUDADES_EXTERIORES_OBRAS.items():
-            if re.search(rf"\b{re.escape(ciudad_k)}\b", lug_com):
-                ext_match = coords_c
-                break
+        lug_clean = _limpiar(g["lugar"])
+        # Busca ciudades exteriores SOLO en 'lugar' (nunca en el apellido del comitente, p.ej. "Pérez Molina")
+        if lug_clean and ("murcia" not in lug_clean or re.search(r"\b(?:villa|ciudad|catedral|cathedral)\s+de\s+", lug_clean)):
+            for ciudad_k, coords_c in CIUDADES_EXTERIORES_OBRAS.items():
+                if re.search(rf"\b{re.escape(ciudad_k)}\b", lug_clean):
+                    if ciudad_k == "molina" and "molina de segura" not in lug_clean and "villa de molina" not in lug_clean:
+                        continue
+                    ext_match = coords_c
+                    break
 
         sitio_match = g["lugar"] or "Murcia"
         if ext_match:
