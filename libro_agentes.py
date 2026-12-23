@@ -25,6 +25,11 @@ try:
 except Exception:
     ia_comite = None
 
+try:
+    from rapidfuzz import fuzz as rf_fuzz
+except Exception:
+    rf_fuzz = None
+
 FOTOTECA_FOLDER_ID_DEFAULT = os.environ.get("FOTOTECA_FOLDER_ID", "").strip() or "1iBxk5BPYGZdSQ9ne_HTAxX7lKKS4y-1E"
 
 ORDEN_COFRADIAS = [
@@ -419,7 +424,7 @@ def llamar_ia_cascada_meta(
     preferir_distinto_de: str = "",
     max_segundos: int = 120,
 ) -> tuple[dict | None, str]:
-    """Cascada de 8 proveedores usando requests puro (sin curl_cffi), gemini-helium y tope de tiempo."""
+    """Cascada de 8 proveedores usando requests puro, gemini-helium y tope de tiempo."""
     t_inicio = time.time()
     es_vis = bool(img_bytes)
     b64 = base64.b64encode(img_bytes).decode("utf-8") if es_vis else ""
@@ -522,7 +527,7 @@ def llamar_ia_cascada_meta(
                             [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64}"}}]
                             if es_vis else prompt
                         )
-                        pay = {"model": mod, "temperature": temperatura, "max_tokens": 2800, "messages": [{"role": "user", "content": content}]}
+                        pay = {"model": mod, "temperature": temperatura, "max_tokens": 3000, "messages": [{"role": "user", "content": content}]}
                         if use_j:
                             pay["response_format"] = {"type": "json_object"}
                         if prov == "Groq" and es_vis and "qwen" in mod.lower():
@@ -571,7 +576,7 @@ def llamar_ia_cascada(prompt: str, img_bytes: bytes = b"", img_mime: str = "imag
 
 
 # =====================================================================
-# BARRERAS DE RIGOR: FIRMAS, METADISCURSO, CITAS COMPLETAS Y LÉXICO
+# BARRERAS DE RIGOR: TÍTULOS, FIRMAS, METADISCURSO, CITAS Y LÉXICO
 # =====================================================================
 _RE_PROTEGIDAS_FIRMA = re.compile(
     r"\b(cofrad|iglesia|parroqui|plaza|calle|avenida|virgen|cristo|san|santa|santo|"
@@ -620,6 +625,15 @@ _RE_LEXICO_FORANEO = (
     (r"\bmadrug[aá]\b", "noche procesional"),
     (r"\b(?:chicot[aá]|levant[aá]|arri[aá])\b", "marcha del trono"),
 )
+
+
+def _truncar_titulo_palabra(titulo: str, max_len: int = 115) -> str:
+    """Recorta SOLO por palabra completa (jamás parte palabras como '...San Nic')."""
+    s = re.sub(r"\s+", " ", str(titulo or "")).strip(" .,:;")
+    if len(s) <= max_len:
+        return s
+    corte = s[:max_len].rsplit(" ", 1)[0]
+    return (corte if len(corte) >= 25 else s[:max_len]).rstrip(" ,.;:")
 
 
 def _regex_flexible_tildes(s: str) -> str:
@@ -766,19 +780,27 @@ def _es_cita_completa(raw: str) -> bool:
 
 
 def verificar_citas_en_fuente(citas: list, fuente: str) -> list[str]:
+    """Valida citas completas con limpieza de comillas anidadas y tolerancia OCR vía RapidFuzz."""
     src = _normalizar_para_citas(fuente)
     if not src:
         return []
     out = []
     vistos = set()
     for c in (citas or []):
-        raw = re.sub(r"\s+", " ", str(c or "")).strip(" «»\"'\n")
+        raw = re.sub(r"\s+", " ", str(c or "")).strip()
+        raw = re.sub(r"^[«»\"'\s]+|[«»\"'\s]+$", "", raw).strip()
+        if raw.count("«") != raw.count("»"):
+            raw = raw.replace("«", "'").replace("»", "'")
         if not _es_cita_completa(raw):
             continue
         cn = _normalizar_para_citas(raw)
         if not cn or cn in vistos:
             continue
         if cn in src:
+            vistos.add(cn)
+            out.append(f"«{raw}»")
+            continue
+        if rf_fuzz is not None and rf_fuzz.partial_ratio(cn, src) >= 88.0:
             vistos.add(cn)
             out.append(f"«{raw}»")
             continue
@@ -800,7 +822,7 @@ def similitud_bigramas(a: str, b: str) -> float:
 
 
 def detectar_fuente_paralela(nueva: dict, existentes_cof: list[dict]) -> dict | None:
-    """Detecta si otro periódico narra el mismo hecho en ±3 días dentro de la misma cofradía."""
+    """Detecta si otro periódico narra el mismo hecho en ±3 días (RapidFuzz + bigramas)."""
     f_n = str(nueva.get("fecha_iso") or "")
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", f_n) or f_n >= "9999-01-01":
         return None
@@ -809,6 +831,7 @@ def detectar_fuente_paralela(nueva: dict, existentes_cof: list[dict]) -> dict | 
     except ValueError:
         return None
     txt_n = f"{nueva.get('titulo_pagina', '')} {nueva.get('texto_libro', '')}"
+    txt_n_low = limpiar_texto(txt_n)
     for ex in existentes_cof:
         if ex.get("id_entrada") == nueva.get("id_entrada") or ex.get("estado_editorial") == "DESCARTADA_LIBRO":
             continue
@@ -824,8 +847,13 @@ def detectar_fuente_paralela(nueva: dict, existentes_cof: list[dict]) -> dict | 
         if abs((d_n - d_e).days) > 3:
             continue
         txt_e = f"{ex.get('titulo_pagina', '')} {ex.get('texto_libro', '')}"
-        sim = similitud_bigramas(txt_n, txt_e)
-        if sim >= 0.38:
+        if rf_fuzz is not None:
+            sim = rf_fuzz.token_sort_ratio(txt_n_low, limpiar_texto(txt_e)) / 100.0
+            umbral = 0.62
+        else:
+            sim = similitud_bigramas(txt_n, txt_e)
+            umbral = 0.38
+        if sim >= umbral:
             return {
                 "id_entrada": ex.get("id_entrada"),
                 "periodico": ex.get("periodico"),
@@ -912,7 +940,6 @@ class AgenteArchiveroRecortador:
         return True
 
     def descargar_original_bytes(self, drive_url_or_id: str) -> bytes:
-        """Descarga SOLO en hilo principal: Drive API -> requests directo -> curl_cffi (cerrando sesión)."""
         fid = extraer_drive_id(drive_url_or_id)
         if not fid:
             return b""
@@ -1009,7 +1036,9 @@ class AgenteArchiveroRecortador:
                         y1, y2 = y2, y1
                     if x2 < x1:
                         x1, x2 = x2, x1
-                    caja = [y1, x1, y2, x2]
+                    # Descarta cajas minúsculas heredadas de Instagram que decapitan la foto o el titular
+                    if (y2 - y1) >= 140 and (x2 - x1) >= 160:
+                        caja = [y1, x1, y2, x2]
                 except Exception:
                     caja = None
 
@@ -1017,19 +1046,19 @@ class AgenteArchiveroRecortador:
                 try:
                     hits_ocr = hl.localizar_cajas_palabras_ocr(im, citas_obj or [])
                     if hits_ocr:
-                        ymin = max(0, min(x["ymin"] for x in hits_ocr) - 45)
-                        xmin = max(0, min(x["xmin"] for x in hits_ocr) - 35)
-                        ymax = min(1000, max(x["ymax"] for x in hits_ocr) + 85)
-                        xmax = min(1000, max(x["xmax"] for x in hits_ocr) + 35)
-                        if ymax > ymin + 60 and xmax > xmin + 80:
+                        ymin = max(0, min(x["ymin"] for x in hits_ocr) - 60)
+                        xmin = max(0, min(x["xmin"] for x in hits_ocr) - 40)
+                        ymax = min(1000, max(x["ymax"] for x in hits_ocr) + 95)
+                        xmax = min(1000, max(x["xmax"] for x in hits_ocr) + 40)
+                        if ymax > ymin + 90 and xmax > xmin + 120:
                             caja = [ymin, xmin, ymax, xmax]
                 except Exception:
                     pass
 
             if caja and caja[2] > caja[0] + 30 and caja[3] > caja[1] + 30:
                 w, h = im.size
-                y1, x1 = max(0, caja[0] - 10), max(0, caja[1] - 10)
-                y2, x2 = min(1000, caja[2] + 10), min(1000, caja[3] + 10)
+                y1, x1 = max(0, caja[0] - 12), max(0, caja[1] - 12)
+                y2, x2 = min(1000, caja[2] + 12), min(1000, caja[3] + 12)
                 px1, py1, px2, py2 = int(x1 * w / 1000), int(y1 * h / 1000), int(x2 * w / 1000), int(y2 * h / 1000)
                 if px2 - px1 >= 40 and py2 - py1 >= 40:
                     im_crop = im.crop((px1, py1, px2, py2))
@@ -1042,7 +1071,7 @@ class AgenteArchiveroRecortador:
                     im.close()
                     im = im_clean
 
-            im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+            im.thumbnail((1700, 1700), Image.Resampling.LANCZOS)
             with io.BytesIO() as buf:
                 im.save(buf, format="JPEG", quality=92, optimize=True)
                 return buf.getvalue(), texto_pdf
@@ -1120,7 +1149,7 @@ class AgenteArchiveroRecortador:
 
 
 # =====================================================================
-# AGENTE 2: DOCUMENTALISTA DE FOTOGRAFÍAS (RECURSIVO, DEDUP MD5, SUGERENCIA)
+# AGENTE 2: DOCUMENTALISTA DE FOTOGRAFÍAS (RECURSIVO, DEDUP MD5)
 # =====================================================================
 class AgenteDocumentalistaFotos:
     def __init__(self, drive_svc, archivero: AgenteArchiveroRecortador):
@@ -1257,7 +1286,7 @@ class AgenteDocumentalistaFotos:
 
 
 # =====================================================================
-# AGENTE 3: CRONISTA DE CAPÍTULO (PROSA RICA DE LIBRO + CITAS COMPLETAS)
+# AGENTE 3: CRONISTA DE CAPÍTULO (PROSA RICA, FOCO EXCLUSIVO, TÍTULOS LIMPIOS)
 # =====================================================================
 class AgenteCronistaLibro:
     def redactar_pagina(
@@ -1268,29 +1297,31 @@ class AgenteCronistaLibro:
         memoria_humana: str = "",
     ) -> dict:
         lit_ctx = contexto_liturgico(doc.get("fecha", ""))
+        foco_exclusivo = str(doc.get("foco_exclusivo") or "").strip()
         fuente_limpia, firmas_excl = limpiar_firma_en_dossier(texto_fuente)
-        img_envio = img_bytes if (img_bytes and _texto_ocr_parece_ruidoso(fuente_limpia)) else b""
+        img_envio = img_bytes if (img_bytes and (_texto_ocr_parece_ruidoso(fuente_limpia) or foco_exclusivo)) else b""
 
         prompt = "\n".join(filter(None, [
             "Eres el Historiador y Cronista Principal del 'Libro de la Historia de la Semana Santa de Murcia'.",
             f"Redacta UNA crónica histórica de libro para el capítulo '{doc['cofradia_nombre']}' (Fecha documento: {doc['fecha']}).",
+            f"FOCO EXCLUSIVO OBLIGATORIO: extrae y redacta ÚNICAMENTE lo relativo a '{foco_exclusivo}'. Ignora noticias vecinas, otros municipios y otras cofradías de la misma plana." if foco_exclusivo else "",
             lit_ctx,
             LEXICO_MURCIANO_POSITIVO,
             memoria_humana,
             "",
             "REGLAS INQUEBRANTABLES DE FUENTE CERRADA:",
-            "1. CERO INVENCIÓN: todo dato, fecha, nombre, cargo, templo, calle, escultor, prenda, cifra y cita « » debe figurar literalmente en la FUENTE.",
+            "1. CERO INVENCIÓN: todo dato, fecha, hora, nombre, cargo, templo, calle, escultor, prenda, cifra y cita « » debe figurar literalmente en la FUENTE (si hay imagen adjunta, la imagen manda sobre el OCR).",
             "2. RIQUEZA DOCUMENTAL Y EXTENSIÓN DE LIBRO: redacta en 2 o 3 párrafos fluidos y sobrios (260–390 palabras siempre que la fuente tenga datos suficientes, sin relleno ni repeticiones). Extrae TODOS los detalles concretos del documento: nombres completos, cargos, acuerdos, calles, horarios, imagineros, precios y anécdotas.",
             "3. PROHIBIDO mencionar dentro del cuerpo el nombre del periódico, número de página, columna o firma del periodista (la referencia archivística va en el pie editorial aparte).",
             "4. PROHIBIDO comentar el 'tono del cronista' o añadir contexto histórico externo no escrito.",
-            "5. CITAS LITERALES COMPLETAS: incluye de 1 a 3 oraciones completas copiadas LITERALMENTE de la fuente. CADA cita debe empezar con mayúscula y tener sujeto y sentido pleno por sí sola (mínimo 10 palabras; PROHIBIDO cortar frases por la mitad como «al que le ha parecido...»).",
+            "5. CITAS LITERALES COMPLETAS: incluye de 1 a 3 oraciones completas copiadas LITERALMENTE de la fuente. CADA cita debe empezar con mayúscula y tener sujeto y sentido pleno por sí sola (mínimo 10 palabras; PROHIBIDO cortar frases por la mitad).",
             "6. Si el documento pertenece realmente a OTRA cofradía o es dudoso, indícalo en 'cofradia_confirmada'.",
             f"7. FIRMAS EXCLUIDAS (NO las menciones ni las metas en 'personajes'): {', '.join(firmas_excl)}" if firmas_excl else "",
             "",
-            "Si se adjunta imagen recortada, úsala para corregir posibles erratas del OCR (fechas, nombres propios, cifras)." if img_envio else "",
+            "Si se adjunta imagen recortada, úsala para contrastar horas, fechas, nombres propios y cifras directamente sobre el papel impreso." if img_envio else "",
             f"FUENTE DOCUMENTAL:\n{fuente_limpia[:8500]}" if fuente_limpia else "Lee directamente la imagen documental adjunta.",
             "",
-            'DEVUELVE SOLO JSON: {"titulo_pagina":"Título breve histórico (máx 85 car.)","cofradia_confirmada":"Nombre exacto","texto_libro":"...","citas_literales":["..."],"datos_clave":{"personajes":[],"templos_calles":[],"escultores_obras":[],"cifras":[]}}',
+            'DEVUELVE SOLO JSON: {"titulo_pagina":"Título completo e impactante (máx 75 car., sin cortar palabras)","cofradia_confirmada":"Nombre exacto","texto_libro":"...","citas_literales":["..."],"datos_clave":{"personajes":[],"templos_calles":[],"escultores_obras":[],"cifras":[]}}',
         ]))
 
         res, modelo_usado = llamar_ia_cascada_meta(prompt, img_bytes=img_envio, temperatura=0.08)
@@ -1298,7 +1329,7 @@ class AgenteCronistaLibro:
             resumo = " ".join(filter(None, [doc.get("resumen", ""), doc.get("anecdota", "")])).strip()
             resumo_limp, _ = limpiar_firma_en_dossier(resumo)
             return {
-                "titulo_pagina": f"{doc['cofradia_nombre']} ({doc.get('fecha') or 's/f'})"[:85],
+                "titulo_pagina": _truncar_titulo_palabra(f"{doc['cofradia_nombre']} ({doc.get('fecha') or 's/f'})", 115),
                 "cofradia_confirmada": doc["cofradia_nombre"],
                 "texto_libro": depurar_lexico_murciano(resumo_limp, fuente_limpia),
                 "citas_literales": [],
@@ -1309,8 +1340,8 @@ class AgenteCronistaLibro:
 
         cuerpo, _ = limpiar_firma_en_dossier(str(res.get("texto_libro") or "").strip())
         cuerpo = depurar_lexico_murciano(cuerpo, fuente_limpia)
-        tit, _ = limpiar_firma_en_dossier(str(res.get("titulo_pagina") or doc["cofradia_nombre"]).strip()[:85])
-        tit = depurar_lexico_murciano(tit, fuente_limpia)
+        tit, _ = limpiar_firma_en_dossier(str(res.get("titulo_pagina") or doc["cofradia_nombre"]).strip())
+        tit = _truncar_titulo_palabra(depurar_lexico_murciano(tit, fuente_limpia), 115)
         citas_raw = res.get("citas_literales") or []
         citas_ok = (
             verificar_citas_en_fuente(citas_raw, fuente_limpia)
@@ -1331,7 +1362,7 @@ class AgenteCronistaLibro:
 
 
 # =====================================================================
-# AGENTE 4: JUEZ VERIFICADOR (ADVERSARIAL, REVALIDA TODO EL REGISTRO)
+# AGENTE 4: JUEZ VERIFICADOR (VISIÓN OBLIGATORIA SOBRE EL PAPEL IMPRESO)
 # =====================================================================
 class AgenteJuezLibro:
     def auditar_pagina(
@@ -1354,9 +1385,11 @@ class AgenteJuezLibro:
             }
 
         lit_ctx = contexto_liturgico(doc.get("fecha", ""))
+        foco_exclusivo = str(doc.get("foco_exclusivo") or "").strip()
         modelo_cron = str(borrador.get("_modelo_usado") or "")
         firmas_excl = borrador.get("_firmas_excluidas") or []
-        img_envio = img_bytes if (img_bytes and _texto_ocr_parece_ruidoso(fuente_limpia)) else b""
+        # SIEMPRE envía la imagen al Juez si existe (evita fallos OCR como 'ocho y cuarto' vs 'nueve menos cuarto')
+        img_envio = img_bytes
 
         borrador_pub = {
             "titulo_pagina": borrador.get("titulo_pagina"),
@@ -1368,10 +1401,12 @@ class AgenteJuezLibro:
         prompt = "\n".join(filter(None, [
             "Eres el Juez Verificador Supremo del 'Libro de la Historia de la Semana Santa de Murcia' (MODO FUENTE CERRADA).",
             f"Audita esta página del capítulo '{doc['cofradia_nombre']}' frente a la FUENTE ORIGINAL LITERAL.",
+            f"FOCO EXCLUSIVO: verifica que el texto se centre ÚNICAMENTE en '{foco_exclusivo}' (sin mezclar noticias vecinas)." if foco_exclusivo else "",
+            "0. AUTORIDAD VISUAL: Si se adjunta la imagen del documento, CONTRASTA OBLIGATORIAMENTE en ella TODAS las horas, fechas, cifras y nombres propios. La imagen manda sobre el OCR." if img_envio else "",
             lit_ctx,
             memoria_humana,
             "REGLAS:",
-            "1. Si algún nombre, templo, escultor, prenda, fecha o cifra en 'titulo_pagina' o 'texto_libro' NO figura en la FUENTE ORIGINAL, elimínalo o corrígelo.",
+            "1. Si algún nombre, templo, escultor, prenda, fecha, hora o cifra en 'titulo_pagina' o 'texto_libro' NO coincide con la FUENTE ORIGINAL / IMAGEN, corrígelo.",
             "2. Mantén toda la riqueza documental de datos reales del borrador (no lo resumas si es fiel al original).",
             "3. Verifica que NO mencione nombre de periódico, página ni periodista/articulista dentro del texto ni del título.",
             "4. Verifica léxico murciano auténtico ('estante', 'cabo de andas', 'capuz', 'enaguas', 'sená', 'cíngulo', 'trono') y cero anacronismos litúrgicos.",
@@ -1407,8 +1442,8 @@ class AgenteJuezLibro:
 
         txt_fin, _ = limpiar_firma_en_dossier(str(res.get("texto_corregido") or borrador["texto_libro"]).strip())
         txt_fin = depurar_lexico_murciano(txt_fin, fuente_limpia)
-        tit_fin, _ = limpiar_firma_en_dossier(str(res.get("titulo_corregido") or borrador["titulo_pagina"]).strip()[:85])
-        tit_fin = depurar_lexico_murciano(tit_fin, fuente_limpia)
+        tit_fin, _ = limpiar_firma_en_dossier(str(res.get("titulo_corregido") or borrador["titulo_pagina"]).strip())
+        tit_fin = _truncar_titulo_palabra(depurar_lexico_murciano(tit_fin, fuente_limpia), 115)
 
         citas_cand = res.get("citas_corregidas") if isinstance(res.get("citas_corregidas"), list) else (borrador.get("citas_literales") or [])
         citas_fin = (
@@ -1421,7 +1456,7 @@ class AgenteJuezLibro:
         notas_txt = str(res.get("notas") or "").strip()
 
         cof_conf = str(borrador.get("cofradia_confirmada") or "").strip()
-        if cof_conf:
+        if cof_conf and not foco_exclusivo:
             ck_conf, _ = clasificar_cofradia(cof_conf)
             if ck_conf != "otros" and ck_conf != doc.get("cofradia_key"):
                 cofradia_clara = False
