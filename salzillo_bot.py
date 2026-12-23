@@ -20,8 +20,6 @@ import numpy as np
 import requests
 from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
-from google import genai
-from google.genai import types
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -66,6 +64,9 @@ TAB_CURSOR = "Salzillo_Cursor"
 
 ANIO_MIN_SALZILLO = 1698
 ANIO_MAX_SALZILLO = 1835
+ANIO_MAX_EXTERNOS = 1945
+PREFIJOS_EXTERNOS_SALZ = ("UM:", "CARMESI:", "AMM:", "PARES:", "BVPB:", "BVPH:", "HISPANA:", "BNE:", "CERES:")
+
 MAX_DOCS_TURNO = int(os.environ.get("MAX_DOCS_TURNO", "3") or 3)
 MAX_FOLIOS_PDF = int(os.environ.get("MAX_FOLIOS_PDF", "24") or 24)
 MAX_SEGUNDOS_TURNO = int(os.environ.get("MAX_SEGUNDOS_TURNO", "560") or 560)
@@ -182,6 +183,16 @@ creds = service_account.Credentials.from_service_account_info(SA_KEY_JSON, scope
 sheets_svc = build("sheets", "v4", credentials=creds)
 
 
+def _es_fuente_externa(clave_doc: str) -> bool:
+    return str(clave_doc or "").startswith(PREFIJOS_EXTERNOS_SALZ)
+
+
+def _anio_en_rango_salzillo(clave_doc: str, anio: int) -> bool:
+    if _es_fuente_externa(clave_doc):
+        return ANIO_MIN_SALZILLO <= anio <= ANIO_MAX_EXTERNOS
+    return ANIO_MIN_SALZILLO <= anio <= ANIO_MAX_SALZILLO
+
+
 def _asegurar_limites_sheet(sheet_id: int, fila_necesaria: int):
     try:
         meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
@@ -200,7 +211,7 @@ def _asegurar_limites_sheet(sheet_id: int, fila_necesaria: int):
 
 
 def _sheets_exec(req):
-    for intento in range(3):
+    for intento in range(4):
         try:
             return req.execute()
         except HttpError as e:
@@ -209,14 +220,24 @@ def _sheets_exec(req):
                 try:
                     meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
                     for s in meta.get("sheets", []):
-                        sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"appendDimension": {"sheetId": s["properties"]["sheetId"], "dimension": "ROWS", "length": 250}}]}).execute()
+                        sheets_svc.spreadsheets().batchUpdate(
+                            spreadsheetId=SHEET_ID,
+                            body={"requests": [{"appendDimension": {"sheetId": s["properties"]["sheetId"], "dimension": "ROWS", "length": 250}}]},
+                        ).execute()
                 except Exception:
                     pass
                 time.sleep(2)
                 continue
-            if getattr(e.resp, "status", None) in (429, 500, 503) and intento < 2:
-                espera = 20 * (intento + 1)
+            if getattr(e.resp, "status", None) in (429, 500, 503) and intento < 3:
+                espera = 15 * (intento + 1)
                 print(f"   [Sheets cuota HTTP {e.resp.status}] Esperando {espera}s...")
+                time.sleep(espera)
+                continue
+            raise
+        except (requests.exceptions.RequestException, TimeoutError, OSError) as e_net:
+            if intento < 3:
+                espera = 6 * (intento + 1)
+                print(f"   [Sheets red] Reintentando en {espera}s: {str(e_net)[:90]}")
                 time.sleep(espera)
                 continue
             raise
@@ -226,10 +247,13 @@ def _sanear_celda_sheet(val):
     if val is None:
         return ""
     if isinstance(val, (list, tuple, set)):
-        return " | ".join(str(x).strip() for x in val if x is not None and str(x).strip())
+        s = " | ".join(str(x).strip() for x in val if x is not None and str(x).strip())
+        return s[:45000]
     if isinstance(val, dict):
-        return json.dumps(val, ensure_ascii=False)
-    return val if isinstance(val, (int, float, bool)) else str(val)
+        return json.dumps(val, ensure_ascii=False)[:45000]
+    if isinstance(val, (int, float, bool)):
+        return val
+    return str(val)[:45000]
 
 
 def _sanear_fila_sheet(fila: list) -> list:
@@ -256,7 +280,7 @@ def _es_texto_basura_catalogo(txt: str) -> bool:
         return True
     sin_sig = re.sub(r"\b(?:NOT|CAJ|LEG|IAX|PLANERO|HACIENDA|DOC|EXP)[,_/ -]*\d+[^\s|;]*", " ", txt, flags=re.I)
     if re.search(r"\b(18[4-9]\d|19\d{2}|20[0-2]\d)\b", sin_sig):
-        if not ("salzillo" in t or "zarzillo" in t or "sarcillo" in t):
+        if not ("salzillo" in t or "zarzillo" in t or "sarcillo" in t or "salcillo" in t):
             return True
         if any(w in t for w in ("juzgado", "tribunal", "causa", "reemplazo", "sobreseido", "policia")):
             return True
@@ -317,7 +341,7 @@ def asegurar_hojas_salzillo() -> dict:
 
     if reparar_batch:
         for i in range(0, len(reparar_batch), 40):
-            _sheets_exec(sheets_svc.spreadsheets().values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "RAW", "data": reparar_batch[i:i+40]}))
+            _sheets_exec(sheets_svc.spreadsheets().values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "RAW", "data": reparar_batch[i:i + 40]}))
         print(f"   ✓ Reparadas {len(reparar_batch)} coordenadas del callejero histórico.")
 
     if idx_basura_cal:
@@ -335,7 +359,7 @@ def _borrar_filas_sheet(sheet_id: int, indices_cero_based: list[int]):
         return
     reqs = [{"deleteDimension": {"range": {"sheetId": sheet_id, "dimension": "ROWS", "startIndex": idx, "endIndex": idx + 1}}} for idx in sorted(set(indices_cero_based), reverse=True) if idx >= 1]
     for i in range(0, len(reqs), 50):
-        _sheets_exec(sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": reqs[i:i+50]}))
+        _sheets_exec(sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": reqs[i:i + 50]}))
 
 
 def eliminar_registros_previos_doc(sheet_ids: dict, clave_doc: str, signatura: str, anio: int, url_drive: str = ""):
@@ -406,27 +430,31 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
     }
     if WEBAPP_SECRET:
         payload["secret"] = WEBAPP_SECRET
-    try:
-        r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 110))
-        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
-            for intento in range(3):
-                time.sleep(1.2 + intento)
-                recho = requests.get(r.headers["Location"], timeout=20)
-                url_ok = _parsear_respuesta_drive(recho)
+    for intento_up in range(2):
+        try:
+            r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 110))
+            if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+                for intento in range(3):
+                    time.sleep(1.2 + intento)
+                    recho = requests.get(r.headers["Location"], timeout=20)
+                    url_ok = _parsear_respuesta_drive(recho)
+                    if url_ok:
+                        return url_ok
+            else:
+                url_ok = _parsear_respuesta_drive(r)
                 if url_ok:
                     return url_ok
-        else:
-            url_ok = _parsear_respuesta_drive(r)
-            if url_ok:
-                return url_ok
-        time.sleep(1.5)
-        params_f = {"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}
-        if WEBAPP_SECRET:
-            params_f["secret"] = WEBAPP_SECRET
-        rfind = requests.get(DRIVE_UPLOAD_URL, params=params_f, timeout=20)
-        return _parsear_respuesta_drive(rfind)
-    except Exception as e:
-        print(f"   ⚠️ Error subiendo a Drive ({nombre_archivo}): {e}")
+            time.sleep(1.5)
+            params_f = {"buscarArchivo": nombre_archivo, "folderId": DRIVE_FOLDER_ID or ""}
+            if WEBAPP_SECRET:
+                params_f["secret"] = WEBAPP_SECRET
+            rfind = requests.get(DRIVE_UPLOAD_URL, params=params_f, timeout=20)
+            url_find = _parsear_respuesta_drive(rfind)
+            if url_find:
+                return url_find
+        except Exception as e:
+            print(f"   ⚠️ Error subiendo a Drive ({nombre_archivo}, intento {intento_up + 1}): {e}")
+        time.sleep(3)
     return ""
 
 
@@ -505,7 +533,7 @@ def _geocodificar_osm(consulta: str) -> tuple[str, str]:
     if not c_clean or c_clean in ("murcia", "ciudad de murcia", "poblacion de esta ciudad de murcia"):
         return "", ""
     try:
-        r = requests.get("https://nominatim.openstreetmap.org/search", params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1}, headers={"User-Agent": "CorrelativasSalzilloBot/3.0"}, timeout=10)
+        r = requests.get("https://nominatim.openstreetmap.org/search", params={"q": f"{consulta}, Murcia, España", "format": "json", "limit": 1}, headers={"User-Agent": "CorrelativasSalzilloBot/3.1"}, timeout=10)
         if r.status_code == 200 and r.json():
             lat, lon = str(r.json()[0].get("lat", "")), str(r.json()[0].get("lon", ""))
             if _coord_valida_murcia(lat, lon):
@@ -713,7 +741,6 @@ def _renderizar_pdf_a_imagenes(pdf_bytes: bytes, max_pags: int = MAX_FOLIOS_PDF)
     try:
         doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         try:
-            # 220 DPI para conservar trazos finos en protocolos antiguos del s. XVIII
             return [doc[i].get_pixmap(dpi=220, alpha=False).tobytes("jpeg") for i in range(min(len(doc), max_pags))]
         finally:
             doc.close()
@@ -927,7 +954,7 @@ def _parsear_filas_carm(html_text: str, grafia: str, solo_digitalizados: bool = 
         out.append({
             "clave_doc": f"CARM:{sig}:{anio}:{m_id.group(1) if m_id else hashlib.md5(txt.encode('utf-8')).hexdigest()[:8]}",
             "anio": anio, "signatura": sig, "grafia": grafia, "titulo_catalogo": txt,
-            "url_fuente": det_url or f"https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo?campo_busqueda={quote(grafia)}",
+            "url_fuente": det_url or f"https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo?campo_busqueda={quote(grafia)}&filtro_radio=todos&idses=0&pagina=1&num_docs_pagina=50",
             "img_url": img["src"].strip() if img else "",
         })
     return out
@@ -998,7 +1025,7 @@ def ampliar_indice_exhaustivo(s, inicio: float):
         nuevos.sort(key=lambda x: (x["anio"], x["signatura"]))
         vals = [_sanear_fila_sheet([d["clave_doc"], d["anio"], d["signatura"], d["grafia"], d["titulo_catalogo"], d["url_fuente"], d["img_url"], "PENDIENTE"]) for d in nuevos]
         for i in range(0, len(vals), 50):
-            _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A:H", valueInputOption="RAW", body={"values": vals[i:i+50]}))
+            _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A:H", valueInputOption="RAW", body={"values": vals[i:i + 50]}))
         print(f"   ✓ Añadidos {len(nuevos)} registros únicos (CARM + DIGITUM UM) al índice.")
 
 
@@ -1174,9 +1201,6 @@ def ejecutar_kraken_htr(img_mejorada_bytes: bytes) -> str:
     return ""
 
 
-# ==============================================================================
-# CASCADA MULTI-IA UNIFICADA (8 PROVEEDORES + GEMINI-HELIUM + MEDIA_RESOLUTION_HIGH)
-# ==============================================================================
 def _llamar_ia_texto_o_vision(
     prompt: str,
     partes_binarias: list[bytes],
@@ -1191,7 +1215,7 @@ def _llamar_ia_texto_o_vision(
         json_mode=json_mode,
         preferir_distinto_de="gemini/" if preferir_groq else "",
         temperatura=0.0,
-        max_tokens=4500,
+        max_tokens=4200,
         turno_offset=turno_offset,
     )
     return txt
@@ -1202,8 +1226,8 @@ def _llamar_ia_json(prompt: str, partes_binarias: list, preferir_groq: bool = Fa
 
 
 def filtro_previo_pagina1(doc: dict, primera_img: bytes) -> tuple[bool, str, bool]:
-    if doc["clave_doc"].startswith("UM:"):
-        return True, "ESTUDIO_UM", True
+    if _es_fuente_externa(doc.get("clave_doc", "")):
+        return True, "FUENTE_ARCHIVISTICA_EXTERNA", True
     p = f"""Inspecciona únicamente esta primera imagen del registro CARM ({doc['signatura']}, año catálogo {doc['anio']}).
 Responde "aceptar": false si es un impreso moderno (siglos XIX-XXI: ficha mecanografiada, juzgado, tribunal, boletín, manual de ayuda) o ajeno a Salzillo/Juana Vallejos/Taibilla/Murcia 1698-1835.
 SOLO JSON: {{"aceptar": true/false, "motivo": "..."}}"""
@@ -1238,13 +1262,22 @@ def buscar_corroboracion_academica(s, anio: int) -> str:
 
 def analizar_y_verificar_documento(doc: dict, transcripcion_completa: str, imgs_muestra: list[bytes], total_paginas: int, corr_academica: str) -> dict | None:
     trans_eval = _recortar_transcripcion_conservando_extremos(transcripcion_completa, 34000)
+    es_ext = _es_fuente_externa(doc.get("clave_doc", ""))
+    nota_ext = (
+        "\nNOTA FUENTE EXTERNA (Carmesí / AMM / PARES / BVPB / BVPH / BNE / CER.es / Digitum UM): "
+        "Si este documento, ficha de museo, libro o prensa s. XVIII–XX trata sobre Francisco Salzillo, su familia, "
+        "sus aprendices o la vida posterior de sus esculturas (enlienzado, policromía, accidentes, 1936, restauraciones), "
+        "marca es_familia_salzillo = true."
+        if es_ext else ""
+    )
+
     prompt_p1 = f"""Eres paleógrafo e historiador del s. XVIII de Murcia. Extrae datos con RIGOR DE MUSEO (cero invención):
 Signatura: {doc['signatura']} | Año: {doc['anio']} | Páginas leídas: {total_paginas}
-Ficha catálogo: {doc['titulo_catalogo']}
+Ficha catálogo: {doc['titulo_catalogo']}{nota_ext}
 {f'Referencias académicas: {corr_academica}' if corr_academica else ''}
 {GLOSARIO_NOTARIAL_XVIII}
 
-TRANSCRIPCIÓN PALEOGÁFICA / GRAFOLÓGICA:
+TRANSCRIPCIÓN PALEOGÁFICA / DOCUMENTAL:
 {trans_eval}
 
 REGLAS: PROHIBIDO inventar cifras, calles o nombres ausentes de la transcripción. Escribe [ilegible] si es dudoso.
@@ -1255,7 +1288,7 @@ Devuelve SOLO JSON:
   "fecha_exacta": "DD/MM/AAAA o AAAA",
   "escribano_notario": "...",
   "protagonista": "Nicolás Salzillo | Isabel Alcaraz | Francisco Salzillo | Juana Vallejos / Taibilla | Patricio Salzillo | Herederos | Otro",
-  "categoria": "COMPRAVENTA_CASA | COMPRAVENTA_HUERTO_MORERALES | ARRENDAMIENTO | CENSO | TESTAMENTO | PARTICION_HERENCIA | CONTRATO_ESCULTURA | SUMINISTRO_SEDA | APRENDIZAJE_TALLER | DEUDA_PODER | VECINDARIO_CATASTRO | OTRO",
+  "categoria": "COMPRAVENTA_CASA | COMPRAVENTA_HUERTO_MORERALES | ARRENDAMIENTO | CENSO | TESTAMENTO | PARTICION_HERENCIA | CONTRATO_ESCULTURA | SUMINISTRO_SEDA | APRENDIZAJE_TALLER | DEUDA_PODER | VECINDARIO_CATASTRO | ESTUDIO_O_VIDA_POSTERIOR | OTRO",
   "grado_verificacion": "VERIFICADO_CATALOGO_Y_FACSIMIL | PALEOGRAFIA_PARCIAL_REVISAR",
   "transcripcion_fiel": "Resumen ejecutivo conciso (máx 180 palabras)",
   "citas_literales": "«...»",
@@ -1269,7 +1302,7 @@ Devuelve SOLO JSON:
     if not d1 or not d1.get("es_familia_salzillo"):
         return d1
 
-    prompt_v2 = f"""Verificador Supremo Anti-Invención (VISIÓN OBLIGATORIA). Coteja este JSON contra la transcripción Y CONTRA LAS IMÁGENES DEL FACSIMIL ADJUNTAS (la tinta manda):
+    prompt_v2 = f"""Verificador Supremo Anti-Invención ({'VISIÓN OBLIGATORIA' if imgs_muestra else 'COTEJO TEXTUAL'}). Coteja este JSON contra la transcripción{' Y CONTRA LAS IMÁGENES DEL FACSIMIL ADJUNTAS' if imgs_muestra else ''}:
 FICHA: {doc['titulo_catalogo']} | Año: {doc['anio']}
 TRANSCRIPCIÓN: {trans_eval[:14000]}
 JSON: {json.dumps(d1, ensure_ascii=False)[:4800]}
@@ -1280,15 +1313,15 @@ REGLAS:
 Devuelve SOLO el JSON validado."""
     raw_v2, prov_v2 = sg.llamar_ia_forense(
         prompt_v2,
-        imagenes=imgs_muestra[:2],
+        imagenes=imgs_muestra[:2] if imgs_muestra else None,
         json_mode=True,
         preferir_distinto_de="",
         temperatura=0.0,
-        max_tokens=4500,
+        max_tokens=4200,
     )
     d2 = _extraer_json(raw_v2)
     if d2 and "es_familia_salzillo" in d2:
-        print(f"   -> [Juez Documental + Visión] validado por {prov_v2}")
+        print(f"   -> [Juez Documental{' + Visión' if imgs_muestra else ''}] validado por {prov_v2}")
         return d2
     return d1
 
@@ -1335,7 +1368,6 @@ def _reparar_coordenadas_props_offline(props_rows: list, callejero: list[dict], 
             if m_full and _limpiar(m_full["toponimo"]) != _limpiar(match_cur):
                 es_sospechosa = True
 
-        # Detecta también nota obsoleta incongruente en GeoJSON_Parcela (col Q)
         geo_str = str(r[16] if len(r) > 16 else "").strip()
         nota_stale = ("churra" in _limpiar(geo_str)) and ("churra" not in _limpiar(match_cur)) and ("churra" not in _limpiar(ub))
         if not es_sospechosa and not nota_stale:
@@ -1379,7 +1411,7 @@ def _reparar_coordenadas_props_offline(props_rows: list, callejero: list[dict], 
 
     if reparar_batch:
         for i in range(0, len(reparar_batch), 40):
-            _sheets_exec(sheets_svc.spreadsheets().values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "RAW", "data": reparar_batch[i:i+40]}))
+            _sheets_exec(sheets_svc.spreadsheets().values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "RAW", "data": reparar_batch[i:i + 40]}))
         print(f"   ✓ Auto-reparadas en Sheets {len(reparar_batch)} celda(s)/rango(s) de propiedades.")
     return props_rows
 
@@ -1398,10 +1430,91 @@ def _regenerar_y_subir_mapa_historico(callejero: list[dict]):
         print(f"   ⚠️ Error generando mapa histórico HTML: {e}")
 
 
+def _guardar_registro_y_derivados(
+    sheet_ids: dict,
+    doc: dict,
+    analisis: dict,
+    transcripcion_completa: str,
+    callejero: list[dict],
+    sb_ctx: dict,
+    drive_url: str,
+    num_pags: int,
+    lectura_completa: bool,
+) -> tuple[int, int, str]:
+    sig_limpia = re.sub(r"[^A-Za-z0-9_-]", "_", doc["signatura"])
+    txt_url = (
+        subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v70.txt", "text/plain")
+        if transcripcion_completa else ""
+    )
+    fecha_ex = analisis.get("fecha_exacta") or str(doc["anio"])
+    inf_g = sb_ctx.get("ultimo_informe_grafologia") or {}
+    if not lectura_completa:
+        grado = "PALEOGRAFIA_PARCIAL_REVISAR"
+    elif inf_g.get("requiere_revision_humana"):
+        grado = "PALEOGRAFIA_DUDOSA_REVISAR"
+    else:
+        grado = analisis.get("grado_verificacion") or "VERIFICADO_CATALOGO_Y_FACSIMIL"
+
+    cabecera_v7 = f"{MARCA_V5} GRAFOLOGIA_V7 | {MARCA_V4_TXT} {txt_url or 'sin_enlace'} | Páginas: {num_pags}]\n\n"
+    texto_sheet = (cabecera_v7 + (transcripcion_completa or analisis.get("transcripcion_fiel", "")))[:45000]
+
+    raw_props = analisis.get("propiedades") or []
+    if isinstance(raw_props, dict):
+        raw_props = [raw_props]
+    elif not isinstance(raw_props, list):
+        raw_props = []
+
+    filas_p = []
+    for p in raw_props:
+        if isinstance(p, str):
+            if not p.strip() or p.strip().lower() in ("ninguna", "ninguno", "n/a", "no consta"):
+                continue
+            p = {"ubicacion_literal": p.strip(), "parroquia_partido": ""}
+        elif not isinstance(p, dict):
+            continue
+        ub, par = str(p.get("ubicacion_literal") or "").strip(), str(p.get("parroquia_partido") or "").strip()
+        match_cal, lat, lon, prec_geo, geojson_parc, nota_geo = salzillo_agentes.geolocalizar_propiedad_con_agentes(p, callejero, sb_ctx)
+        obs, lind = str(p.get("observaciones") or "").strip(), str(p.get("linderos") or "").strip()
+        if lind and lind not in obs:
+            obs = f"Linderos: {lind}" + (f" | {obs}" if obs else "")
+        if nota_geo and nota_geo not in obs:
+            obs = (obs + " | " + nota_geo).strip(" | ")
+        filas_p.append(_sanear_fila_sheet([doc["anio"], fecha_ex, doc["signatura"], p.get("comprador_vendedor", ""), p.get("tipo_bien", ""), ub, par, match_cal, lat, lon, p.get("extension_tahullas", "-"), p.get("importe_literal", "[ilegible]"), p.get("importe_reales_num", 0), obs, drive_url, prec_geo, geojson_parc]))
+
+    raw_obras = analisis.get("obras_escultoricas") or []
+    if isinstance(raw_obras, dict):
+        raw_obras = [raw_obras]
+    elif not isinstance(raw_obras, list):
+        raw_obras = []
+
+    filas_o = []
+    for o in raw_obras:
+        if isinstance(o, str):
+            if not o.strip() or o.strip().lower() in ("ninguna", "ninguno", "n/a", "no consta"):
+                continue
+            o = {"obra": o.strip()}
+        elif not isinstance(o, dict):
+            continue
+        mat_vest = str(o.get("materiales_vestimenta_literal") or "").strip()
+        plazos = str(o.get("plazos_condiciones") or "").strip()
+        if mat_vest and mat_vest not in plazos:
+            plazos = (f"{plazos} | Materiales/vestimenta: {mat_vest}" if plazos else f"Materiales/vestimenta: {mat_vest}")
+        filas_o.append(_sanear_fila_sheet([doc["anio"], fecha_ex, doc["signatura"], o.get("autor", "Francisco Salzillo"), o.get("obra", ""), o.get("comitente", ""), o.get("lugar", "Murcia"), o.get("importe_literal", "[ilegible]"), o.get("importe_reales_num", 0), plazos, grado, drive_url]))
+
+    eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
+    fila_doc_raw = [doc["clave_doc"], doc["anio"], fecha_ex, doc["signatura"], analisis.get("escribano_notario", "[ilegible]"), analisis.get("protagonista", "Francisco Salzillo"), analisis.get("categoria", "OTRO"), doc["titulo_catalogo"][:450], texto_sheet, analisis.get("citas_literales", ""), doc["url_fuente"], drive_url, grado, datetime.now().strftime("%Y-%m-%d %H:%M")]
+    _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A:N", valueInputOption="RAW", body={"values": [_sanear_fila_sheet(fila_doc_raw)]}))
+    if filas_p:
+        _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!A:Q", valueInputOption="RAW", body={"values": filas_p}))
+    if filas_o:
+        _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A:L", valueInputOption="RAW", body={"values": filas_o}))
+    return len(filas_p), len(filas_o), grado
+
+
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v7.0 (GRAFOLOGÍA + 8-IA + LAGUNAS)")
+    print("  BOT INVESTIGADOR SALZILLO v7.2 (MULTI-ARCHIVO + GRAFOLOGÍA)")
     print(f"  Modo: {MODO_EJECUCION} | HTR: {_encontrar_modelo_kraken() or 'Solo Vision'} | MaxDocs: {MAX_DOCS_TURNO} | MaxSeg: {MAX_SEGUNDOS_TURNO}s")
     print("==========================================================")
 
@@ -1438,8 +1551,8 @@ def main():
         if cruces:
             _sheets_exec(sheets_svc.spreadsheets().values().clear(spreadsheetId=SHEET_ID, range=f"'{sbl.TAB_HEM_CRUCE}'!A2:N"))
             for i in range(0, len(cruces), 100):
-                _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{sbl.TAB_HEM_CRUCE}'!A:N", valueInputOption="RAW", body={"values": cruces[i:i+100]}))
-        print(f"   ✓ Cruce solo lectura Hemeroteca/Libro_Paginas completado: {len(cruces)} hallazgos en '{sbl.TAB_HEM_CRUCE}'.")
+                _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{sbl.TAB_HEM_CRUCE}'!A:N", valueInputOption="RAW", body={"values": cruces[i:i + 100]}))
+        print(f"   ✓ Cruce solo lectura Hemeroteca/Libro_Paginas/Fotos completado: {len(cruces)} hallazgos en '{sbl.TAB_HEM_CRUCE}'.")
         return
 
     if MODO_EJECUCION == "buscar_lagunas":
@@ -1449,17 +1562,31 @@ def main():
         obras_r = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A2:L")).get("values", [])
         ind_r = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H")).get("values", [])
         claves_ya = {str(r[0]).strip() for r in ind_r if r and r[0]}
+        sigs_ya = {(int(r[1]) if len(r) > 1 and str(r[1]).isdigit() else 0, _limpiar(r[2] if len(r) > 2 else "")) for r in ind_r if r and len(r) > 2}
+
         lags = sbl.analizar_lagunas_cronologicas(docs_r, props_r, obras_r, ind_r)
-        lags, nuevos_ind = sbl.ejecutar_busquedas_lagunas_abiertas(s, lags, claves_ya, inicio, max_seg_busqueda=120)
+        lags, nuevos_ind = sbl.ejecutar_busquedas_lagunas_abiertas(s, lags, claves_ya, inicio, max_seg_busqueda=240)
+
+        nuevos_unicos = []
+        for d in nuevos_ind:
+            sk = (int(d["anio"]) if str(d["anio"]).isdigit() else 0, _limpiar(d["signatura"]))
+            if sk not in sigs_ya:
+                sigs_ya.add(sk)
+                nuevos_unicos.append(d)
+
         filas_lag = [[l["id_laguna"], l["eje"], l["anio_ini"], l["anio_fin"], l["prioridad"], l["motivo"], l["query"], l["fuente"], l["url_consulta"], l["resultados"], l["estado"], l["fecha"]] for l in lags]
         if filas_lag:
             _sheets_exec(sheets_svc.spreadsheets().values().clear(spreadsheetId=SHEET_ID, range=f"'{sbl.TAB_LAGUNAS}'!A2:L"))
-            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{sbl.TAB_LAGUNAS}'!A2:L{len(filas_lag)+1}", valueInputOption="RAW", body={"values": filas_lag}))
-        if nuevos_ind:
-            vals_n = [_sanear_fila_sheet([d["clave_doc"], d["anio"], d["signatura"], d["grafia"], d["titulo_catalogo"], d["url_fuente"], d["img_url"], "PENDIENTE"]) for d in nuevos_ind]
+            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{sbl.TAB_LAGUNAS}'!A2:L{len(filas_lag) + 1}", valueInputOption="RAW", body={"values": filas_lag}))
+        if nuevos_unicos:
+            vals_n = [_sanear_fila_sheet([d["clave_doc"], d["anio"], d["signatura"], d["grafia"], d["titulo_catalogo"], d["url_fuente"], d["img_url"], "PENDIENTE"]) for d in nuevos_unicos]
             for i in range(0, len(vals_n), 50):
-                _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A:H", valueInputOption="RAW", body={"values": vals_n[i:i+50]}))
-        print(f"   ✓ Detector de Lagunas: {len(lags)} lagunas/rutas registradas | {len(nuevos_ind)} nuevos docs añadidos al índice.")
+                _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A:H", valueInputOption="RAW", body={"values": vals_n[i:i + 50]}))
+
+        resumen_fuentes = {}
+        for l in lags:
+            resumen_fuentes[l["fuente"]] = resumen_fuentes.get(l["fuente"], 0) + int(l.get("resultados") or 0)
+        print(f"   ✓ Detector de Lagunas: {len(lags)} rutas | {len(nuevos_unicos)} nuevos docs al índice | Desglose: {resumen_fuentes}")
         return
 
     if MODO_EJECUCION == "purgar_y_reparar":
@@ -1467,8 +1594,9 @@ def main():
         rows_ind_p = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!A2:H")).get("values", [])
         idx_bas_ind, urls_purgar = [], set()
         for i_r, r in enumerate(rows_ind_p):
+            clave_r = str(r[0]) if r else ""
             anio_r = int(r[1]) if len(r) > 1 and str(r[1]).isdigit() else 0
-            if not (ANIO_MIN_SALZILLO <= anio_r <= ANIO_MAX_SALZILLO) or _es_texto_basura_catalogo(r[4] if len(r) > 4 else ""):
+            if not _anio_en_rango_salzillo(clave_r, anio_r) or _es_texto_basura_catalogo(r[4] if len(r) > 4 else ""):
                 idx_bas_ind.append(i_r + 1)
         if idx_bas_ind:
             _borrar_filas_sheet(sheet_ids[TAB_INDICE], idx_bas_ind)
@@ -1477,11 +1605,12 @@ def main():
         rows_doc_p = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A2:M")).get("values", [])
         idx_bas_doc = []
         for i_r, r in enumerate(rows_doc_p):
+            clave_r = str(r[0]) if r else ""
             anio_r = int(r[1]) if len(r) > 1 and str(r[1]).isdigit() else 0
             txt_r = _limpiar((r[7] if len(r) > 7 else "") + " " + (r[8] if len(r) > 8 else "")[:1200])
             url_d = r[11] if len(r) > 11 else ""
-            es_bad = (not (ANIO_MIN_SALZILLO <= anio_r <= ANIO_MAX_SALZILLO)) or any(sig in txt_r for sig in FIRMAS_PDF_AYUDA) or _es_texto_basura_catalogo(txt_r)
-            if not es_bad and url_d:
+            es_bad = (not _anio_en_rango_salzillo(clave_r, anio_r)) or any(sig in txt_r for sig in FIRMAS_PDF_AYUDA) or _es_texto_basura_catalogo(txt_r)
+            if not es_bad and url_d and not _es_fuente_externa(clave_r):
                 b_chk = descargar_pdf_desde_drive_url(url_d)
                 if b_chk and b_chk.startswith(b"%PDF-") and _es_pdf_basura(b_chk):
                     es_bad = True
@@ -1516,7 +1645,7 @@ def main():
 
     incompletos_previos, nuevos_pendientes, sin_imagen_batch = [], [], []
     for d in indice:
-        if not (ANIO_MIN_SALZILLO <= d["anio"] <= ANIO_MAX_SALZILLO) or _es_texto_basura_catalogo(d["titulo_catalogo"]):
+        if not _anio_en_rango_salzillo(d["clave_doc"], d["anio"]) or _es_texto_basura_catalogo(d["titulo_catalogo"]):
             continue
         sig_k = (d["anio"], _limpiar(d["signatura"]))
         if d["estado"] == "GUARDADO":
@@ -1543,18 +1672,25 @@ def main():
                 cola.append(d)
     else:
         incompletos_previos.sort(key=lambda x: (0 if (x.get("_drive_url_prev") or x["img_url"]) else 1, x["anio"], x["signatura"]))
-        nuevos_pendientes.sort(key=lambda x: (0 if x["img_url"] else 1, x["anio"], x["signatura"]))
-        cola = incompletos_previos if MODO_EJECUCION in ("solo_reprocesar_incompletos", "forzar_todos_guardados", "reanalizar_drive") else (nuevos_pendientes if MODO_EJECUCION == "solo_nuevos" else (incompletos_previos + nuevos_pendientes))
-        if MODO_EJECUCION == "reprocesar_y_nuevos":
+        # Prioriza nuevos externos clave o nuevos CARM digitalizados cronológicamente
+        nuevos_pendientes.sort(key=lambda x: (0 if (x["img_url"] or _es_fuente_externa(x["clave_doc"])) else 1, x["anio"], x["signatura"]))
+        if MODO_EJECUCION in ("solo_reprocesar_incompletos", "forzar_todos_guardados", "reanalizar_drive"):
+            cola = incompletos_previos
+        elif MODO_EJECUCION == "solo_nuevos":
+            cola = nuevos_pendientes
+        else:
+            # Intercala: nuevo externo (si hay) + nuevo CARM + incompleto
+            cola_ext = [d for d in nuevos_pendientes if _es_fuente_externa(d["clave_doc"])]
+            cola_carm_n = [d for d in nuevos_pendientes if not _es_fuente_externa(d["clave_doc"])]
             cola = []
-            for i_m in range(max(len(incompletos_previos), len(nuevos_pendientes))):
-                if i_m < len(nuevos_pendientes):
-                    cola.append(nuevos_pendientes[i_m])
+            if cola_ext:
+                cola.append(cola_ext[0])
+            for i_m in range(max(len(incompletos_previos), len(cola_carm_n))):
+                if i_m < len(cola_carm_n):
+                    cola.append(cola_carm_n[i_m])
                 if i_m < len(incompletos_previos):
                     cola.append(incompletos_previos[i_m])
-        cola_um, cola_no_um = [d for d in nuevos_pendientes if d["clave_doc"].startswith("UM:")], [d for d in cola if not d["clave_doc"].startswith("UM:")]
-        if cola_um and MODO_EJECUCION not in ("solo_reprocesar_incompletos", "forzar_todos_guardados", "reanalizar_drive"):
-            cola = cola_um[:1] + cola_no_um
+            cola.extend(cola_ext[1:])
 
     vistos_sig, cola_unica = set(), []
     for d in cola:
@@ -1581,21 +1717,24 @@ def main():
         for doc in cola:
             if guardados >= MAX_DOCS_TURNO:
                 break
-            if (time.time() - inicio) > (MAX_SEGUNDOS_TURNO - (90 if guardados > 0 else 45)):
+            tiempo_restante = MAX_SEGUNDOS_TURNO - (time.time() - inicio)
+            if tiempo_restante < (110 if guardados > 0 else 55):
                 print("   ⏱️ Margen de tiempo alcanzado; cerrando turno limpiamente para generar mapa.")
                 break
-            if not doc.get("img_url") and not doc.get("_drive_url_prev"):
+            if not doc.get("img_url") and not doc.get("_drive_url_prev") and not _es_fuente_externa(doc["clave_doc"]):
                 if sondeos_sin_url >= 15:
                     continue
                 sondeos_sin_url += 1
 
             try:
                 print(f"\n-> [{'REANALIZANDO' if doc.get('_es_reproceso') else 'NUEVO'}] [{doc['anio']}] {doc['signatura']} ({doc['grafia']})")
-                contenido, ext, mime, imgs_raw, texto_um_directo = None, "", "", [], ""
+                contenido, ext, mime, imgs_raw, texto_directo = None, "", "", [], ""
                 drive_url = doc.get("_drive_url_prev") or ""
 
                 if doc["clave_doc"].startswith("UM:"):
-                    contenido, ext, mime, imgs_raw, texto_um_directo = descargar_estudio_um_salzillo(s, doc)
+                    contenido, ext, mime, imgs_raw, texto_directo = descargar_estudio_um_salzillo(s, doc)
+                elif _es_fuente_externa(doc["clave_doc"]):
+                    contenido, ext, mime, imgs_raw, texto_directo = sbl.descargar_documento_externo(s, doc)
                 else:
                     if drive_url and MODO_EJECUCION in ("reanalizar_drive", "reprocesar_y_nuevos", "solo_reprocesar_incompletos", "forzar_todos_guardados", "auditar_anomalias"):
                         b_dr = descargar_pdf_desde_drive_url(drive_url)
@@ -1610,7 +1749,7 @@ def main():
                             sin_imagen_batch.append({"range": f"'{TAB_INDICE}'!F{doc['fila']}:G{doc['fila']}", "values": [[url_res, img_res or doc["img_url"]]]})
                             doc["url_fuente"] = url_res
 
-                if not imgs_raw and not texto_um_directo:
+                if not imgs_raw and not texto_directo:
                     if sin_img_logs < 3:
                         print(f"   [SIN_IMG] img_url={doc.get('img_url')!r}")
                         sin_img_logs += 1
@@ -1619,9 +1758,15 @@ def main():
                         _volcar_sin_imagen()
                     continue
 
+                # Si ya guardamos al menos 1 doc este turno y este es muy largo para el tiempo que queda, lo reservamos intacto
+                tiempo_restante = MAX_SEGUNDOS_TURNO - (time.time() - inicio)
+                if guardados >= 1 and not texto_directo and (len(imgs_raw) * 55 > (tiempo_restante - 90)):
+                    print(f"   ⏱️ {doc['signatura']} tiene {len(imgs_raw)} págs y quedan {int(tiempo_restante)}s; reservado para el próximo turno sin malgastar tokens.")
+                    break
+
                 lectura_completa = True
                 sb_ctx["ultimo_informe_grafologia"] = {}
-                if not texto_um_directo:
+                if not texto_directo:
                     ok_p1, motivo_p1, hubo_ia = filtro_previo_pagina1(doc, imgs_raw[0])
                     if not hubo_ia:
                         print("   ⛔ Ningún proveedor IA Vision respondió en pág 1; abortando turno.")
@@ -1638,14 +1783,19 @@ def main():
                     transcripcion_completa, imgs_muestra = salzillo_agentes.descifrar_folios_consejo_paleografico(doc, imgs_raw, inicio, sb_ctx)
                     lectura_completa = bool(sb_ctx.get("ultimo_descifrado_completo", True))
                 else:
-                    transcripcion_completa, imgs_muestra = texto_um_directo, imgs_raw[:2]
+                    transcripcion_completa, imgs_muestra = texto_directo, imgs_raw[:2]
 
-                if not lectura_completa and (guardados > 0 or doc.get("_es_reproceso")):
-                    print(f"   ⏱️ Lectura parcial por tiempo en {doc['signatura']}; se reintentará completo sin perder lo anterior.")
-                    break
+                # Guardado inteligente: si un doc largo se cortó por tiempo pero ya leyó >= 1200 chars, guarda el avance parcial en vez de tirarlo
+                if not lectura_completa:
+                    if len((transcripcion_completa or "").strip()) >= 1200 and guardados == 0:
+                        print(f"   ⚠️ Lectura parcial larga en {doc['signatura']}: guardando avance parcial en Drive/Sheets para no perder lo leído.")
+                    else:
+                        print(f"   ⏱️ Lectura parcial breve en {doc['signatura']}; se reintentará completo.")
+                        sin_imagen_batch.append({"range": f"'{TAB_INDICE}'!H{doc['fila']}", "values": [["ERROR_IA_REINTENTAR"]]})
+                        break
 
                 corr = buscar_corroboracion_academica(s, doc["anio"])
-                analisis = analizar_y_verificar_documento(doc, transcripcion_completa, imgs_muestra, len(imgs_raw), corr)
+                analisis = analizar_y_verificar_documento(doc, transcripcion_completa, imgs_muestra, max(len(imgs_raw), 1), corr)
                 if not analisis:
                     print(f"   ❌ Sin JSON válido en {doc['signatura']}; marcado ERROR_IA_REINTENTAR.")
                     sin_imagen_batch.append({"range": f"'{TAB_INDICE}'!H{doc['fila']}", "values": [["ERROR_IA_REINTENTAR"]]})
@@ -1666,77 +1816,17 @@ def main():
                     if not drive_url and ext == "pdf" and imgs_raw:
                         drive_url = subir_a_drive(_unir_imagenes_a_pdf_sin_perdida(imgs_raw, calidad_fallback=70), nom_f, "application/pdf")
                     if drive_url:
-                        print(f"   ✓ Subido a Drive ({ext.upper()}, {len(imgs_raw)} pág(s)): {drive_url}")
+                        print(f"   ✓ Subido a Drive ({ext.upper()}, {max(len(imgs_raw), 1)} pág(s)): {drive_url}")
 
-                txt_url = subir_a_drive(transcripcion_completa.encode("utf-8"), f"SALZILLO_{doc['anio']}_{sig_limpia}_TRANSCRIPCION_v70.txt", "text/plain") if transcripcion_completa else ""
-                fecha_ex = analisis.get("fecha_exacta") or str(doc["anio"])
-                inf_g = sb_ctx.get("ultimo_informe_grafologia") or {}
-                if not lectura_completa:
-                    grado = "PALEOGRAFIA_PARCIAL_REVISAR"
-                elif inf_g.get("requiere_revision_humana"):
-                    grado = "PALEOGRAFIA_DUDOSA_REVISAR"
-                else:
-                    grado = analisis.get("grado_verificacion") or "VERIFICADO_CATALOGO_Y_FACSIMIL"
-
-                cabecera_v7 = f"{MARCA_V5} GRAFOLOGIA_V7 | {MARCA_V4_TXT} {txt_url or 'sin_enlace'} | Páginas: {len(imgs_raw)}]\n\n"
-                texto_sheet = (cabecera_v7 + (transcripcion_completa or analisis.get("transcripcion_fiel", "")))[:45000]
-
-                raw_props = analisis.get("propiedades") or []
-                if isinstance(raw_props, dict):
-                    raw_props = [raw_props]
-                elif not isinstance(raw_props, list):
-                    raw_props = []
-
-                filas_p = []
-                for p in raw_props:
-                    if isinstance(p, str):
-                        if not p.strip() or p.strip().lower() in ("ninguna", "ninguno", "n/a", "no consta"):
-                            continue
-                        p = {"ubicacion_literal": p.strip(), "parroquia_partido": ""}
-                    elif not isinstance(p, dict):
-                        continue
-                    ub, par = str(p.get("ubicacion_literal") or "").strip(), str(p.get("parroquia_partido") or "").strip()
-                    match_cal, lat, lon, prec_geo, geojson_parc, nota_geo = salzillo_agentes.geolocalizar_propiedad_con_agentes(p, callejero, sb_ctx)
-                    obs, lind = str(p.get("observaciones") or "").strip(), str(p.get("linderos") or "").strip()
-                    if lind and lind not in obs:
-                        obs = f"Linderos: {lind}" + (f" | {obs}" if obs else "")
-                    if nota_geo and nota_geo not in obs:
-                        obs = (obs + " | " + nota_geo).strip(" | ")
-                    filas_p.append(_sanear_fila_sheet([doc["anio"], fecha_ex, doc["signatura"], p.get("comprador_vendedor", ""), p.get("tipo_bien", ""), ub, par, match_cal, lat, lon, p.get("extension_tahullas", "-"), p.get("importe_literal", "[ilegible]"), p.get("importe_reales_num", 0), obs, drive_url, prec_geo, geojson_parc]))
-
-                raw_obras = analisis.get("obras_escultoricas") or []
-                if isinstance(raw_obras, dict):
-                    raw_obras = [raw_obras]
-                elif not isinstance(raw_obras, list):
-                    raw_obras = []
-
-                filas_o = []
-                for o in raw_obras:
-                    if isinstance(o, str):
-                        if not o.strip() or o.strip().lower() in ("ninguna", "ninguno", "n/a", "no consta"):
-                            continue
-                        o = {"obra": o.strip()}
-                    elif not isinstance(o, dict):
-                        continue
-                    mat_vest = str(o.get("materiales_vestimenta_literal") or "").strip()
-                    plazos = str(o.get("plazos_condiciones") or "").strip()
-                    if mat_vest and mat_vest not in plazos:
-                        plazos = (f"{plazos} | Materiales/vestimenta: {mat_vest}" if plazos else f"Materiales/vestimenta: {mat_vest}")
-                    filas_o.append(_sanear_fila_sheet([doc["anio"], fecha_ex, doc["signatura"], o.get("autor", "Francisco Salzillo"), o.get("obra", ""), o.get("comitente", ""), o.get("lugar", "Murcia"), o.get("importe_literal", "[ilegible]"), o.get("importe_reales_num", 0), plazos, grado, drive_url]))
-
-                eliminar_registros_previos_doc(sheet_ids, doc["clave_doc"], doc["signatura"], doc["anio"], drive_url)
-                fila_doc_raw = [doc["clave_doc"], doc["anio"], fecha_ex, doc["signatura"], analisis.get("escribano_notario", "[ilegible]"), analisis.get("protagonista", "Francisco Salzillo"), analisis.get("categoria", "OTRO"), doc["titulo_catalogo"][:450], texto_sheet, analisis.get("citas_literales", ""), doc["url_fuente"], drive_url, grado, datetime.now().strftime("%Y-%m-%d %H:%M")]
-                _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_DOCS}'!A:N", valueInputOption="RAW", body={"values": [_sanear_fila_sheet(fila_doc_raw)]}))
-                if filas_p:
-                    _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPS}'!A:Q", valueInputOption="RAW", body={"values": filas_p}))
-                if filas_o:
-                    _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_OBRAS}'!A:L", valueInputOption="RAW", body={"values": filas_o}))
-
+                n_p, n_o, grado = _guardar_registro_y_derivados(
+                    sheet_ids, doc, analisis, transcripcion_completa, callejero, sb_ctx,
+                    drive_url, max(len(imgs_raw), 1), lectura_completa,
+                )
                 estado_fin = "GUARDADO" if lectura_completa else "ERROR_IA_REINTENTAR"
                 _asegurar_limites_sheet(sheet_ids[TAB_INDICE], doc["fila"])
                 _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_INDICE}'!H{doc['fila']}", valueInputOption="RAW", body={"values": [[estado_fin]]}))
                 guardados += 1
-                print(f"   ✓ [{estado_fin} #{guardados}] {doc['anio']} | {doc['signatura']} | {len(imgs_raw)} pág(s) | Grado: {grado} | Props: {len(filas_p)} | Obras: {len(filas_o)}")
+                print(f"   ✓ [{estado_fin} #{guardados}] {doc['anio']} | {doc['signatura']} | {max(len(imgs_raw), 1)} pág(s) | Grado: {grado} | Props: {n_p} | Obras: {n_o}")
             except Exception as e_doc:
                 print(f"   ❌ Error procesando {doc['signatura']}: {e_doc} (marcado ERROR_IA_REINTENTAR)")
                 sin_imagen_batch.append({"range": f"'{TAB_INDICE}'!H{doc['fila']}", "values": [["ERROR_IA_REINTENTAR"]]})
@@ -1745,7 +1835,7 @@ def main():
         _volcar_sin_imagen()
 
     _regenerar_y_subir_mapa_historico(callejero)
-    print(f"\n[FIN TURNO SALZILLO v7.0] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v7.2] Guardados en este turno: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
