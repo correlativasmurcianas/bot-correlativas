@@ -12,11 +12,18 @@ on:
           - reprocesar_y_nuevos
           - solo_nuevos
           - solo_reprocesar_incompletos
+          - auditar_anomalias
+          - buscar_lagunas
+          - cruce_hemeroteca
           - solo_mapa
           - construir_callejero
           - reanalizar_drive
           - forzar_todos_guardados
           - purgar_y_reparar
+      max_docs:
+        description: "Máximo de documentos por turno (1-10)"
+        required: false
+        default: "3"
   schedule:
     - cron: "0 4 * * *"
 
@@ -46,14 +53,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .venv
-          key: salzillo-venv-mapa-v2
+          key: salzillo-venv-mapa-v3
 
       - name: Instalar dependencias ligeras (solo_mapa)
         if: github.event.inputs.modo_ejecucion == 'solo_mapa' && steps.cache-venv-mapa.outputs.cache-hit != 'true'
         run: |
           pip install -q uv
           python -m venv .venv
-          uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai
+          uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless rapidfuzz google-auth google-api-python-client google-genai
 
       - name: Cachear entorno completo (HTR CPU ligero)
         id: cache-venv-htr
@@ -61,7 +68,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .venv
-          key: salzillo-venv-htr-cpu-v5-${{ hashFiles('requirements.txt') }}
+          key: salzillo-venv-htr-cpu-v6-${{ hashFiles('requirements.txt') }}
 
       - name: Instalar dependencias completas + Kraken HTR (solo CPU sin CUDA)
         if: github.event.inputs.modo_ejecucion != 'solo_mapa' && steps.cache-venv-htr.outputs.cache-hit != 'true'
@@ -70,7 +77,7 @@ jobs:
           python -m venv .venv
           uv pip install --python .venv/bin/python "torch<=2.14" "torchvision<=0.29" --index-url https://download.pytorch.org/whl/cpu
           uv pip freeze --python .venv/bin/python | grep -E '^(torch|torchvision)==' > /tmp/cpu_pins.txt
-          uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless google-auth google-api-python-client google-genai kraken huggingface_hub
+          uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless rapidfuzz google-auth google-api-python-client google-genai kraken huggingface_hub
           if [ -f requirements.txt ]; then
             grep -viE '^(torch|torchvision|torchaudio|nvidia-)' requirements.txt > /tmp/req_clean.txt || true
             uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -r /tmp/req_clean.txt
@@ -108,7 +115,7 @@ jobs:
                   print("Aviso McCATMuS:", e)
           EOF
 
-      - name: Ejecutar Bot Salzillo v6.6
+      - name: Ejecutar Bot Salzillo v7.0
         env:
           SHEET_ID: ${{ secrets.SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
@@ -119,10 +126,14 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           MODO_EJECUCION: ${{ github.event.inputs.modo_ejecucion || 'reprocesar_y_nuevos' }}
           MAX_SEGUNDOS_TURNO: "840"
-          MAX_DOCS_TURNO: "3"
+          MAX_DOCS_TURNO: ${{ github.event.inputs.max_docs || '3' }}
         run: |
           . .venv/bin/activate
           python salzillo_bot.py
