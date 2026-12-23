@@ -1,0 +1,674 @@
+import json
+import os
+import re
+import tempfile
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pymupdf
+
+import salzillo_libro_agentes as sla
+
+try:
+    import typst
+except Exception:
+    typst = None
+
+try:
+    import segno
+except Exception:
+    segno = None
+
+try:
+    TZ_ES = ZoneInfo("Europe/Madrid")
+except Exception:
+    TZ_ES = timezone(timedelta(hours=1))
+
+ANCHO_MM = 170
+ALTO_MM = 240
+
+GROSOR_HOJA_MM = {
+    "ahuesado_90g": 0.115,
+    "estucado_115g": 0.105,
+    "offset_80g": 0.100,
+}
+
+LIBRO_AUTOR = os.environ.get("SALZILLO_AUTOR", "Las Correlativas Murcianas").strip()
+LIBRO_ISBN = os.environ.get("SALZILLO_ISBN", "").strip()
+LIBRO_DEPOSITO_LEGAL = os.environ.get("SALZILLO_DEPOSITO_LEGAL", "").strip()
+LIBRO_IMPRENTA = os.environ.get("SALZILLO_IMPRENTA", "").strip()
+
+
+def _guardar_qr_svg(url: str, path_svg: str, solo_bn: bool = True, bg_hex: str = "#ffffff") -> bool:
+    u = str(url or "").strip()
+    if not u.startswith("http") or segno is None:
+        return False
+    try:
+        qr = segno.make_qr(u, error="m")
+        qr.save(path_svg, kind="svg", scale=4, border=1, dark=("#111111" if solo_bn else "#1a1817"), light=bg_hex)
+        return True
+    except Exception:
+        return False
+
+
+def _pulir_es(texto: str) -> str:
+    s = str(texto or "").strip()
+    s = s.replace("...", "…")
+    s = re.sub(r"[ \t]+([,.;:!?])", r"\1", s)
+    return s
+
+
+def _preambulo_typst(titulo: str, solo_bn: bool, perfil: str) -> str:
+    bg = "#ffffff" if (solo_bn or perfil == "final") else "#faf7f2"
+    accent = "#1a1a1a" if solo_bn else "#6a1b1a"
+    oro = "#5a5a5a" if solo_bn else "#9a7b3e"
+    box = "#f4f4f4" if solo_bn else "#f1ebe0"
+    muted = "#4f4f4f" if solo_bn else "#5c4f47"
+    rule = "#b8b8b8" if solo_bn else "#c8bca8"
+    return f"""
+#let C_BG = rgb("{bg}")
+#let C_ACCENT = rgb("{accent}")
+#let C_ORO = rgb("{oro}")
+#let C_BOX = rgb("{box}")
+#let C_MUTED = rgb("{muted}")
+#let C_RULE = rgb("{rule}")
+#let C_INK = rgb("#141414")
+#let DATA = json("datos.json")
+#let ST_HF = state("mostrar_hf", false)
+#let ST_SEC = state("sec_actual", "")
+
+#set document(title: {json.dumps(titulo, ensure_ascii=False)}, author: {json.dumps(LIBRO_AUTOR, ensure_ascii=False)})
+#set text(font: ("Liberation Serif", "DejaVu Serif"), size: 9.4pt, lang: "es", hyphenate: true, fill: C_INK)
+#set par(justify: true, leading: 0.65em, spacing: 0.78em)
+
+#set page(
+  width: {ANCHO_MM}mm,
+  height: {ALTO_MM}mm,
+  binding: left,
+  fill: C_BG,
+  margin: (inside: 20mm, outside: 14mm, top: 19mm, bottom: 18mm),
+  header: context {{
+    if ST_HF.get() {{
+      let pn = counter(page).get().first()
+      let sc = ST_SEC.get()
+      set text(size: 6.9pt, fill: C_MUTED, tracking: 0.4pt)
+      if calc.odd(pn) {{
+        grid(columns: (1fr, auto), align(left, upper(sc)), align(right, str(pn)))
+      }} else {{
+        grid(columns: (auto, 1fr), align(left, str(pn)), align(right, upper(DATA.titulo_corto)))
+      }}
+      v(-4pt)
+      line(length: 100%, stroke: 0.4pt + C_RULE)
+    }}
+  }},
+  footer: context {{
+    if ST_HF.get() {{
+      align(center, text(size: 6.8pt, fill: C_MUTED)[Las Correlativas Murcianas · Colección Salzillo])
+    }}
+  }},
+)
+
+#let portada(kicker, tit, sub, meta) = {{
+  ST_HF.update(false)
+  align(center + horizon)[
+    #rect(width: 100%, height: 100%, stroke: 1.2pt + C_ACCENT, inset: 6mm)[
+      #rect(width: 100%, height: 100%, stroke: 0.4pt + C_ORO, inset: 8mm)[
+        #v(1fr)
+        #text(size: 8.2pt, weight: "bold", fill: C_ORO, tracking: 1.8pt)[#upper(kicker)]
+        #v(6mm)
+        #line(length: 36mm, stroke: 1.1pt + C_ORO)
+        #v(10mm)
+        #par(justify: false, leading: 0.36em)[
+          #text(size: 20pt, weight: "bold", fill: C_ACCENT)[#upper(tit)]
+        ]
+        #v(6mm)
+        #par(justify: false)[#text(size: 10.6pt, style: "italic", fill: C_MUTED)[#sub]]
+        #v(10mm)
+        #line(length: 36mm, stroke: 1.1pt + C_ORO)
+        #v(14mm)
+        #block(width: 86%, fill: C_BOX, inset: 10pt, stroke: 0.4pt + C_RULE)[
+          #set text(size: 8.1pt, fill: C_INK)
+          #set par(justify: false, leading: 0.65em)
+          #align(left)[#for m in meta [• #m \\ ]]
+        ]
+        #v(1fr)
+      ]
+    ]
+  ]
+  pagebreak()
+}}
+
+#let portada_parte(etq, tit, desc) = {{
+  ST_HF.update(false)
+  align(center + horizon)[
+    #text(size: 8.5pt, weight: "bold", fill: C_ORO, tracking: 2pt)[#upper(etq)]
+    #v(5mm)
+    #line(length: 28mm, stroke: 1.0pt + C_ORO)
+    #v(8mm)
+    #par(justify: false)[#text(size: 18pt, weight: "bold", fill: C_ACCENT)[#tit]]
+    #v(5mm)
+    #block(width: 78%)[#par(justify: false)[#text(size: 9.8pt, style: "italic", fill: C_MUTED)[#desc]]]
+  ]
+  pagebreak()
+}}
+"""
+
+
+def compilar_obra_salzillo_pdf(
+    titulo_obra: str,
+    subtitulo: str,
+    caps_parte1: list[dict],
+    obras_parte2: list[dict],
+    dossier_seda: dict,
+    biografias_rows: list[list],
+    svg_centro_path: str,
+    leyenda_centro: list[dict],
+    obras_exteriores: list[dict],
+    svg_huerta_path: str,
+    leyenda_huerta: list[dict],
+    fuentes_maestras: list[dict],
+    out_pdf_path: str,
+    solo_bn: bool = True,
+    perfil: str = "borrador",
+    url_mapa_web: str = "",
+) -> dict:
+    """Compila la Obra Biográfica + Catálogo Razonado + Apéndice Cartográfico Vectorial en 17×24 cm."""
+    if typst is None:
+        raise RuntimeError("typst no está instalado en este entorno.")
+
+    bg_hex = "#ffffff" if (solo_bn or perfil == "final") else "#faf7f2"
+    with tempfile.TemporaryDirectory() as td:
+        # Copiar los 2 SVG vectoriales dentro del directorio raíz de Typst
+        has_c = os.path.exists(svg_centro_path)
+        has_h = os.path.exists(svg_huerta_path)
+        if has_c:
+            with open(svg_centro_path, "rb") as fs, open(os.path.join(td, "plano_centro.svg"), "wb") as fd:
+                fd.write(fs.read())
+        if has_h:
+            with open(svg_huerta_path, "rb") as fs, open(os.path.join(td, "plano_huerta.svg"), "wb") as fd:
+                fd.write(fs.read())
+
+        qr_mapa = ""
+        if url_mapa_web and _guardar_qr_svg(url_mapa_web, os.path.join(td, "qr_mapa.svg"), solo_bn=solo_bn, bg_hex=bg_hex):
+            qr_mapa = "qr_mapa.svg"
+
+        # Preparar capítulos Parte I
+        p1_json = []
+        for idx, c in enumerate(caps_parte1, start=1):
+            pars = [_pulir_es(p) for p in str(c.get("texto") or "").split("\n") if p.strip()]
+            if not pars:
+                continue
+            p1_json.append({
+                "lbl": f"p1-{idx}",
+                "titulo": _pulir_es(c.get("titulo") or f"Capítulo {idx}"),
+                "parrafos": pars,
+                "citas": [str(q).strip("«» ") for q in (c.get("citas") or [])[:4] if str(q).strip()],
+                "fuentes": c.get("fuentes") or [],
+            })
+
+        # Preparar obras Parte II + QR opcional al facsímil original
+        p2_json = []
+        for idx, o in enumerate(obras_parte2, start=1):
+            qr_f = ""
+            u_o = str(o.get("drive_url") or "").strip()
+            if u_o and (perfil != "final" or "carm.es" in u_o or "digitum.um.es" in u_o):
+                fn_q = f"qr_ob_{idx}.svg"
+                if _guardar_qr_svg(u_o, os.path.join(td, fn_q), solo_bn=solo_bn, bg_hex=bg_hex):
+                    qr_f = fn_q
+            p2_json.append({
+                "lbl": f"p2-{idx}",
+                "anio": str(o.get("anio") or "s/f"),
+                "fecha": str(o.get("fecha") or "-"),
+                "autor": str(o.get("autor") or "Francisco Salzillo"),
+                "obra": _pulir_es(o.get("obra") or ""),
+                "comitente": _pulir_es(o.get("comitente") or "-"),
+                "lugar": _pulir_es(o.get("lugar") or "Murcia"),
+                "importe": str(o.get("importe_literal") or "[ilegible]"),
+                "signatura": str(o.get("signatura") or "-"),
+                "narrativa": [_pulir_es(p) for p in str(o.get("narrativa") or "").split("\n") if p.strip()],
+                "entrega_s18": _pulir_es(o.get("entrega_s18") or "No documentado en el corpus consultado."),
+                "transformaciones": _pulir_es(o.get("transformaciones") or "No documentado en el corpus consultado."),
+                "guerra_rest": _pulir_es(o.get("guerra_restauraciones") or "No documentado en el corpus consultado."),
+                "paradero": _pulir_es(o.get("paradero") or "No documentado en el corpus consultado."),
+                "citas": [str(q).strip("«» ") for q in (o.get("citas") or [])[:3] if str(q).strip()],
+                "url": u_o if qr_f else "",
+                "qr_file": qr_f,
+            })
+
+        bio_json = [
+            {
+                "nombre": str(r[1]), "rol": str(r[2]), "anios": str(r[3]),
+                "hechos": _pulir_es(str(r[4])), "sigs": str(r[5]), "estado": str(r[6]),
+            }
+            for r in (biografias_rows or []) if len(r) >= 7 and str(r[1]).strip()
+        ]
+
+        payload = {
+            "titulo": titulo_obra,
+            "titulo_corto": "Francisco Salzillo · Biografía y Catálogo Documental",
+            "subtitulo": subtitulo,
+            "anio_ed": datetime.now(TZ_ES).year,
+            "creditos": {
+                "autor": LIBRO_AUTOR,
+                "isbn": LIBRO_ISBN,
+                "dl": LIBRO_DEPOSITO_LEGAL or "En trámite (Región de Murcia)",
+                "imprenta": LIBRO_IMPRENTA,
+                "fecha": datetime.now(TZ_ES).strftime("%d/%m/%Y"),
+            },
+            "medidas": [{"t": t, "d": d} for t, d in sla.EQUIVALENCIAS_MEDIDAS_XVIII],
+            "seda": dossier_seda,
+            "parte1": p1_json,
+            "parte2": p2_json,
+            "biografias": bio_json,
+            "leyenda_centro": leyenda_centro,
+            "leyenda_huerta": leyenda_huerta,
+            "obras_ext": obras_exteriores,
+            "fuentes_maestras": fuentes_maestras[:300],
+            "qr_mapa": qr_mapa,
+            "url_mapa_web": url_mapa_web if qr_mapa else "",
+        }
+
+        typ_code = _preambulo_typst(titulo_obra, solo_bn=solo_bn, perfil=perfil) + f"""
+#portada(
+  "Las Correlativas Murcianas · Monografía Documental",
+  DATA.titulo,
+  DATA.subtitulo,
+  (
+    "Parte I: Biografía narrativa documentada (" + str(DATA.parte1.len()) + " capítulos)",
+    "Parte II: Vida posterior de cada escultura (" + str(DATA.parte2.len()) + " obras)",
+    "Apéndice cartográfico vectorial (Murcia s. XVIII y Huerta)",
+    "Edición {ANCHO_MM} × {ALTO_MM} mm · " + DATA.creditos.fecha,
+  ),
+)
+
+// Créditos y Nota Metodológica
+#ST_HF.update(false)
+#v(1fr)
+#block(width: 100%, inset: (top: 6mm), stroke: (top: 0.5pt + C_RULE))[
+  #set text(size: 7.7pt, fill: C_MUTED)
+  #set par(justify: false, leading: 0.56em)
+  #text(size: 8.6pt, weight: "bold", fill: C_ACCENT)[#DATA.titulo] \\
+  © #DATA.anio_ed, #DATA.creditos.autor. Todos los derechos reservados sobre textos originales, curaduría documental, planos vectoriales y maquetación. \\
+  *Formato:* {ANCHO_MM} × {ALTO_MM} mm · *Edición:* #DATA.creditos.fecha \\
+  #if DATA.creditos.isbn != "" [*ISBN:* #DATA.creditos.isbn · ] *Depósito Legal:* #DATA.creditos.dl \\
+  #if DATA.creditos.imprenta != "" [*Impresión:* #DATA.creditos.imprenta \\ ]
+  #v(3pt)
+  *Nota de rigor y derechos (art. 32 TRLPI):* Obra redactada en régimen de fuente cerrada a partir de protocolos notariales del Archivo General de la Región de Murcia (AGRM), Digitum UM y fondos hemerográficos verificados. Las reproducciones y citas gráficas corresponden a documentación histórica de dominio público o con autorización de uso (Procedimiento 371 CARM cuando proceda). Ninguna laguna documental ha sido rellenada con suposiciones.
+]
+#pagebreak()
+
+// Sumario General
+#ST_HF.update(true)
+#ST_SEC.update("Sumario")
+#text(size: 7.4pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[SUMARIO GENERAL]
+#v(2pt)
+#par(justify: false)[#text(size: 15pt, weight: "bold", fill: C_ACCENT)[Índice de la Obra]]
+#v(3pt)
+#line(length: 22mm, stroke: 1.2pt + C_ACCENT)
+#v(6pt)
+#text(size: 8.5pt, weight: "bold", fill: C_ORO)[PARTE I — BIOGRAFÍA NARRATIVA DOCUMENTADA]
+#v(3pt)
+#for c in DATA.parte1 [
+  #grid(columns: (1fr, auto), gutter: 4mm, text(size: 8.9pt, fill: C_INK)[#c.titulo], text(size: 8.5pt, weight: "bold", fill: C_ACCENT)[#context {{
+    let ls = query(label(c.lbl))
+    if ls.len() > 0 {{ str(counter(page).at(ls.first().location()).first()) }} else {{ "–" }}
+  }}])
+  #v(2pt)
+]
+#v(6pt)
+#text(size: 8.5pt, weight: "bold", fill: C_ORO)[PARTE II — VIDA POSTERIOR DE CADA ESCULTURA (CATÁLOGO MATERIAL)]
+#v(3pt)
+#for o in DATA.parte2.slice(0, calc.min(28, DATA.parte2.len())) [
+  #grid(columns: (12mm, 1fr, auto), gutter: 2mm,
+    text(size: 7.6pt, weight: "bold", fill: C_ACCENT)[#o.anio],
+    text(size: 7.7pt, fill: C_INK)[#o.obra],
+    text(size: 7.6pt, fill: C_MUTED)[#context {{
+      let ls = query(label(o.lbl))
+      if ls.len() > 0 {{ str(counter(page).at(ls.first().location()).first()) }} else {{ "–" }}
+    }}],
+  )
+]
+#v(6pt)
+#text(size: 8.0pt, style: "italic", fill: C_MUTED)[Apéndices: Equivalencias s. XVIII · Índice Onomástico · Planos Históricos Vectoriales · Fuentes y Signaturas]
+#pagebreak()
+
+// Tabla de medidas y moneda s. XVIII
+#ST_SEC.update("Moneda y medidas s. XVIII")
+#text(size: 7.4pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[NOTA PRELIMINAR]
+#v(2pt)
+#par(justify: false)[#text(size: 13.8pt, weight: "bold", fill: C_ACCENT)[Moneda, Agrimensura y Léxico Notarial (Murcia, s. XVIII)]]
+#v(3pt)
+#line(length: 22mm, stroke: 1.2pt + C_ACCENT)
+#v(6pt)
+#table(
+  columns: (42mm, 1fr),
+  stroke: (x, y) => (bottom: 0.35pt + C_RULE),
+  inset: (x: 4pt, y: 4.5pt),
+  ..DATA.medidas.map(m => (
+    text(size: 8.2pt, weight: "bold", fill: C_ACCENT)[#m.t],
+    text(size: 8.1pt, fill: C_INK)[#m.d],
+  )).flatten()
+)
+#pagebreak()
+
+// PARTE I
+#portada_parte("Parte I", "Biografía Narrativa Documentada", "De los orígenes familiares previos a 1707 hasta el legado de sus herederos (1698–1835), construida en prosa continua estrictamente sobre protocolos y fuentes verificadas.")
+
+#for c in DATA.parte1 {{
+  ST_HF.update(true)
+  ST_SEC.update(c.titulo)
+  metadata(0)
+  label(c.lbl)
+  text(size: 7.2pt, weight: "bold", fill: C_ORO, tracking: 1.0pt)[CAPÍTULO BIOGRÁFICO]
+  v(2pt)
+  par(justify: false)[#text(size: 14pt, weight: "bold", fill: C_ACCENT)[#c.titulo]]
+  v(3pt)
+  line(length: 20mm, stroke: 1.2pt + C_ACCENT)
+  v(6pt)
+  for p_txt in c.parrafos {{ p_txt }}
+  if c.citas.len() > 0 {{
+    v(4pt)
+    block(breakable: false, width: 100%, inset: (left: 8pt, right: 8pt, y: 6pt), fill: C_BOX, stroke: (left: 2.2pt + C_ACCENT))[
+      #set text(size: 8.4pt, style: "italic")
+      #for q in c.citas [«#q» #linebreak()]
+    ]
+  }}
+  if c.fuentes.len() > 0 {{
+    v(5pt)
+    block(breakable: false, width: 100%, inset: (top: 4pt), stroke: (top: 0.4pt + C_RULE))[
+      #set text(size: 6.7pt, fill: C_MUTED)
+      #set par(justify: false, leading: 0.42em)
+      *Fuentes de este capítulo:* \\
+      #for f in c.fuentes [
+        [#f.ref] #f.anio · *#f.sig* (#f.tipo) \\
+      ]
+    ]
+  }}
+  pagebreak()
+}}
+
+// Recuadro especial: Patrimonio, economía y el misterio de la seda
+#ST_HF.update(true)
+#ST_SEC.update("Patrimonio y seda")
+#text(size: 7.2pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[BALANCE DOCUMENTAL]
+#v(2pt)
+#par(justify: false)[#text(size: 14pt, weight: "bold", fill: C_ACCENT)[Casas, Morerales y el Misterio de la Seda]]
+#v(3pt)
+#line(length: 20mm, stroke: 1.2pt + C_ACCENT)
+#v(6pt)
+#grid(columns: (1fr, 1fr, 1fr, 1fr), column-gutter: 4mm,
+  block(fill: C_BOX, inset: 7pt, stroke: 0.4pt + C_RULE)[#align(center)[#text(size: 12pt, weight: "bold", fill: C_ACCENT)[#DATA.seda.casas] #linebreak() #text(size: 6.8pt)[Casas/Solares]]],
+  block(fill: C_BOX, inset: 7pt, stroke: 0.4pt + C_RULE)[#align(center)[#text(size: 12pt, weight: "bold", fill: C_ACCENT)[#DATA.seda.huertos_morerales] #linebreak() #text(size: 6.8pt)[Huertos/Morerales]]],
+  block(fill: C_BOX, inset: 7pt, stroke: 0.4pt + C_RULE)[#align(center)[#text(size: 12pt, weight: "bold", fill: C_ACCENT)[#DATA.seda.registros_seda] #linebreak() #text(size: 6.8pt)[Reg. seda/hoja]]],
+  block(fill: C_BOX, inset: 7pt, stroke: 0.4pt + C_RULE)[#align(center)[#text(size: 12pt, weight: "bold", fill: C_ACCENT)[#DATA.seda.censos] #linebreak() #text(size: 6.8pt)[Censos]]],
+)
+#v(6pt)
+#block(fill: C_BOX, inset: 9pt, stroke: (left: 2.4pt + C_ACCENT))[
+  #set text(size: 8.8pt)
+  *Dictamen de rigor sobre la seda:* #DATA.seda.nota_rigor_seda
+]
+#v(6pt)
+#if DATA.seda.evidencias_seda.len() > 0 {{
+  text(size: 8.2pt, weight: "bold", fill: C_ORO)[REGISTROS DE SEDA, HOJA DE MORERA Y ANDANAS]
+  v(3pt)
+  table(
+    columns: (12mm, 34mm, 1fr),
+    stroke: (x, y) => (bottom: 0.3pt + C_RULE),
+    inset: (x: 3pt, y: 3.5pt),
+    ..DATA.seda.evidencias_seda.map(ev => (
+      text(size: 7.4pt, weight: "bold", fill: C_ACCENT)[#ev.anio],
+      text(size: 7.1pt, fill: C_MUTED)[#ev.sig],
+      text(size: 7.2pt, fill: C_INK)[#ev.ubicacion — #ev.detalle],
+    )).flatten()
+  )
+}}
+#pagebreak()
+
+// PARTE II
+#portada_parte("Parte II", "Vida Posterior de Cada Escultura", "Trazabilidad material desde el contrato original en el siglo XVIII hasta la prensa y documentación de los siglos XIX–XXI (enlienzados, accidentes, 1936–1940, restauraciones y paradero actual).")
+
+#ST_HF.update(true)
+#for o in DATA.parte2 {{
+  ST_SEC.update("Catálogo material · " + o.anio)
+  block(breakable: false, below: 8pt, width: 100%, inset: (bottom: 6pt), stroke: (bottom: 0.5pt + C_RULE))[
+    #metadata(0)
+    #label(o.lbl)
+    #text(size: 6.9pt, weight: "bold", fill: C_ORO, tracking: 0.8pt)[#o.fecha · #o.signatura · #upper(o.autor)]
+    #v(1.5pt)
+    #par(justify: false)[#text(size: 12.2pt, weight: "bold", fill: C_ACCENT)[#o.obra]]
+    #v(2pt)
+    #text(size: 7.8pt, fill: C_MUTED)[*Comitente:* #o.comitente · *Lugar:* #o.lugar · *Precio:* #o.importe]
+    #v(4pt)
+    #for p_t in o.narrativa {{ p_t }}
+    #block(width: 100%, fill: C_BOX, inset: 7pt, stroke: 0.35pt + C_RULE)[
+      #set text(size: 7.5pt)
+      #set par(justify: false, leading: 0.5em, spacing: 0.35em)
+      *Entrega original (s. XVIII):* #o.entrega_s18 \\
+      *Transformaciones (ss. XIX–XXI):* #o.transformaciones \\
+      *Incidentes, 1936–1940 y restauraciones:* #o.guerra_rest \\
+      *Paradero actual:* #o.paradero
+    ]
+    #if o.citas.len() > 0 [
+      #v(3pt)
+      #set text(size: 7.8pt, style: "italic", fill: C_INK)
+      #for q in o.citas [«#q» #linebreak()]
+    ]
+    #if o.qr_file != "" [
+      #v(3pt)
+      #grid(columns: (1fr, 14mm), column-gutter: 3mm, align: (left + horizon, right + horizon),
+        text(size: 6.8pt, fill: C_ACCENT, weight: "bold")[Consultar protocolo original ↗ (o escanear QR)],
+        link(o.url, image(o.qr_file, width: 13.5mm)),
+      )
+    ]
+  ]
+}}
+
+// APÉNDICE I: ÍNDICE ONOMÁSTICO
+#if DATA.biografias.len() > 0 {{
+  pagebreak()
+  ST_SEC.update("Apéndice I · Onomástico")
+  text(size: 7.4pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[APÉNDICE I]
+  v(2pt)
+  par(justify: false)[#text(size: 14pt, weight: "bold", fill: C_ACCENT)[Índice Onomástico y Prosopográfico]]
+  v(3pt)
+  line(length: 22mm, stroke: 1.2pt + C_ACCENT)
+  v(6pt)
+  for b in DATA.biografias {{
+    block(breakable: false, below: 5pt)[
+      #text(size: 8.6pt, weight: "bold", fill: C_ACCENT)[#b.nombre] #h(3pt)
+      #text(size: 7.1pt, weight: "bold", fill: C_ORO)[(#b.rol · #b.anios)]
+      #if b.estado != "CONFIRMADO" [ #text(size: 6.6pt, fill: C_MUTED)[#b.estado] ]
+      #linebreak()
+      #text(size: 7.8pt, fill: C_INK)[#b.hechos] #h(2pt)
+      #text(size: 6.8pt, style: "italic", fill: C_MUTED)[#b.sigs]
+    ]
+  }}
+}}
+
+// APÉNDICE II: CARTOGRAFÍA HISTÓRICA VECTORIAL
+#pagebreak()
+#ST_SEC.update("Apéndice II · Cartografía s. XVIII")
+#text(size: 7.4pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[APÉNDICE II · CARTOGRAFÍA VECTORIAL]
+#v(2pt)
+#par(justify: false)[#text(size: 14pt, weight: "bold", fill: C_ACCENT)[Plano 1 — Centro Histórico de Murcia (s. XVIII)]]
+#v(3pt)
+#line(length: 22mm, stroke: 1.2pt + C_ACCENT)
+#v(5pt)
+{"#image(\"plano_centro.svg\", width: 100%)" if has_c else "#text(style: \"italic\")[Plano no generado.]"}
+#v(5pt)
+#columns(2, gutter: 5mm)[
+  #set text(size: 6.7pt, fill: C_INK)
+  #set par(justify: false, leading: 0.43em, spacing: 0.25em)
+  #for l in DATA.leyenda_centro [
+    *#l.num.* [#l.anio] #l.titulo — #text(fill: C_MUTED)[#l.sig] \\
+  ]
+]
+#if DATA.obras_ext.len() > 0 {{
+  v(5pt)
+  text(size: 7.4pt, weight: "bold", fill: C_ORO)[OBRAS DOCUMENTADAS FUERA DE MURCIA CAPITAL]
+  v(2pt)
+  set text(size: 6.9pt, fill: C_INK)
+  for oe in DATA.obras_ext [
+    • *#oe.ciudad_ext* ([#oe.anio]): #oe.obra — #text(fill: C_MUTED)[#oe.sig] \\
+  ]
+}}
+
+#pagebreak()
+#par(justify: false)[#text(size: 14pt, weight: "bold", fill: C_ACCENT)[Plano 2 — La Huerta de Murcia, Acequias y Pagos (s. XVIII)]]
+#v(3pt)
+#line(length: 22mm, stroke: 1.2pt + C_ACCENT)
+#v(5pt)
+{"#image(\"plano_huerta.svg\", width: 100%)" if has_h else "#text(style: \"italic\")[Plano no generado.]"}
+#v(5pt)
+#columns(2, gutter: 5mm)[
+  #set text(size: 6.7pt, fill: C_INK)
+  #set par(justify: false, leading: 0.43em, spacing: 0.25em)
+  #for l in DATA.leyenda_huerta [
+    *#l.num.* [#l.anio] #l.titulo — #text(fill: C_MUTED)[#l.sig] \\
+  ]
+]
+#if DATA.qr_mapa != "" [
+  #v(6pt)
+  #grid(columns: (1fr, 16mm), column-gutter: 4mm, align: (left + horizon, right + horizon),
+    text(size: 7.4pt, fill: C_MUTED)[*Mapa interactivo digital:* escanea el código QR para explorar el callejero s. XVIII, ortofotos históricas y protocolos completos.],
+    link(DATA.url_mapa_web, image(DATA.qr_mapa, width: 15mm)),
+  )
+]
+
+// APÉNDICE III: FUENTES Y SIGNATURAS
+#pagebreak()
+#ST_SEC.update("Apéndice III · Fuentes")
+#text(size: 7.4pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[APÉNDICE III]
+#v(2pt)
+#par(justify: false)[#text(size: 14pt, weight: "bold", fill: C_ACCENT)[Registro Maestro de Fuentes y Signaturas]]
+#v(3pt)
+#line(length: 22mm, stroke: 1.2pt + C_ACCENT)
+#v(5pt)
+#set text(size: 6.8pt, fill: C_MUTED)
+#set par(justify: false, leading: 0.42em, spacing: 0.24em)
+#for f in DATA.fuentes_maestras [
+  • [#f.anio] *#f.sig* — #f.desc \\
+]
+"""
+
+        json_p = os.path.join(td, "datos.json")
+        typ_p = os.path.join(td, "obra.typ")
+        with open(json_p, "w", encoding="utf-8") as fj:
+            json.dump(payload, fj, ensure_ascii=False)
+        with open(typ_p, "w", encoding="utf-8") as ft:
+            ft.write(typ_code)
+
+        os.makedirs(os.path.dirname(out_pdf_path) or ".", exist_ok=True)
+        if perfil == "final":
+            try:
+                typst.compile(typ_p, output=out_pdf_path, root=td, pdf_standards="a-2b")
+            except Exception:
+                typst.compile(typ_p, output=out_pdf_path, root=td)
+        else:
+            typst.compile(typ_p, output=out_pdf_path, root=td)
+
+    doc = pymupdf.open(out_pdf_path)
+    n_pags = doc.page_count
+    doc.close()
+    return {"paginas": n_pags, "capitulos_p1": len(p1_json), "obras_p2": len(p2_json)}
+
+
+def compilar_cubierta_salzillo(
+    titulo: str,
+    subtitulo: str,
+    num_paginas: int,
+    out_pdf_path: str,
+    sinopsis: str = "",
+    bullets: list[str] | None = None,
+    papel: str = "ahuesado_90g",
+    solo_bn: bool = False,
+) -> dict:
+    """Genera cubierta desplegada lista para imprenta (contraportada + lomo calculado + portada + sangrado 3mm)."""
+    if typst is None:
+        raise RuntimeError("typst no está instalado.")
+
+    bleed = 3.0
+    grosor = GROSOR_HOJA_MM.get(papel, 0.115)
+    lomo = max(4.5, round((max(20, num_paginas) / 2.0) * grosor + 0.6, 2))
+    ancho_tot = round(bleed + ANCHO_MM + lomo + ANCHO_MM + bleed, 2)
+    alto_tot = round(bleed + ALTO_MM + bleed, 2)
+
+    bg = "#201e1c" if solo_bn else "#2b1915"
+    oro = "#d2d2d2" if solo_bn else "#c8a35a"
+    crema = "#f6f6f6" if solo_bn else "#f6efe2"
+
+    payload = {
+        "titulo": titulo,
+        "subtitulo": subtitulo,
+        "sinopsis": sinopsis or "Edición documental de fuente cerrada basada en protocolos notariales del s. XVIII, hemeroteca histórica y cartografía vectorial de Murcia.",
+        "bullets": bullets or ["Biografía narrativa acreditada", "Vida posterior de cada escultura", "Planos vectoriales de Murcia y su Huerta (s. XVIII)"],
+        "autor": LIBRO_AUTOR,
+        "isbn": LIBRO_ISBN,
+    }
+    typ_cov = f"""
+#let DATA = json("cov.json")
+#set page(width: {ancho_tot}mm, height: {alto_tot}mm, margin: 0mm, fill: rgb("{bg}"))
+#set text(font: ("Liberation Serif", "DejaVu Serif"), fill: rgb("{crema}"), lang: "es")
+
+#place(top + left, dx: {bleed}mm, dy: {bleed}mm)[
+  #block(width: {ANCHO_MM}mm, height: {ALTO_MM}mm, inset: 16mm)[
+    #v(22mm)
+    #text(size: 8pt, weight: "bold", fill: rgb("{oro}"), tracking: 1.6pt)[SINOPSIS]
+    #v(4mm)
+    #line(length: 22mm, stroke: 0.9pt + rgb("{oro}"))
+    #v(6mm)
+    #par(justify: true, leading: 0.65em)[#text(size: 9.4pt)[#DATA.sinopsis]]
+    #v(8mm)
+    #for b in DATA.bullets [
+      #text(size: 8.6pt, fill: rgb("{oro}"))[•] #h(2pt) #text(size: 8.6pt)[#b] \\ #v(2pt)
+    ]
+    #v(1fr)
+    #line(length: 100%, stroke: 0.4pt + rgb("{oro}"))
+    #v(3mm)
+    #grid(columns: (1fr, auto),
+      text(size: 7.6pt, fill: rgb("{oro}"))[#DATA.autor],
+      if DATA.isbn != "" {{ text(size: 7.6pt)[ISBN #DATA.isbn] }} else {{ text(size: 7.4pt)[Edición documental] }},
+    )
+  ]
+]
+
+#place(top + left, dx: {bleed + ANCHO_MM}mm, dy: {bleed}mm)[
+  #block(width: {lomo}mm, height: {ALTO_MM}mm)[
+    #align(center + horizon)[
+      #rotate(-90deg, reflow: true)[
+        #text(size: {min(8.5, max(5.8, lomo * 0.55)):.1f}pt, weight: "bold", fill: rgb("{oro}"), tracking: 0.8pt)[FRANCISCO SALZILLO · BIOGRAFÍA Y CATÁLOGO DOCUMENTAL]
+      ]
+    ]
+  ]
+]
+
+#place(top + left, dx: {bleed + ANCHO_MM + lomo}mm, dy: {bleed}mm)[
+  #block(width: {ANCHO_MM}mm, height: {ALTO_MM}mm, inset: 14mm)[
+    #rect(width: 100%, height: 100%, stroke: 1.1pt + rgb("{oro}"), inset: 10mm)[
+      #align(center + horizon)[
+        #text(size: 8.2pt, weight: "bold", fill: rgb("{oro}"), tracking: 2pt)[LAS CORRELATIVAS MURCIANAS]
+        #v(10mm)
+        #line(length: 30mm, stroke: 0.9pt + rgb("{oro}"))
+        #v(10mm)
+        #par(justify: false, leading: 0.35em)[#text(size: 21pt, weight: "bold", fill: rgb("{crema}"))[#upper(DATA.titulo)]]
+        #v(7mm)
+        #par(justify: false)[#text(size: 10.2pt, style: "italic", fill: rgb("{oro}"))[#DATA.subtitulo]]
+        #v(12mm)
+        #line(length: 30mm, stroke: 0.9pt + rgb("{oro}"))
+        #v(1fr)
+        #text(size: 7.8pt, tracking: 1.2pt)[MURCIA · 1698–1835]
+      ]
+    ]
+  ]
+]
+"""
+    with tempfile.TemporaryDirectory() as td:
+        with open(os.path.join(td, "cov.json"), "w", encoding="utf-8") as fj:
+            json.dump(payload, fj, ensure_ascii=False)
+        typ_p = os.path.join(td, "cov.typ")
+        with open(typ_p, "w", encoding="utf-8") as ft:
+            ft.write(typ_cov)
+        os.makedirs(os.path.dirname(out_pdf_path) or ".", exist_ok=True)
+        typst.compile(typ_p, output=out_pdf_path, root=td)
+
+    return {"ancho_total_mm": ancho_tot, "alto_total_mm": alto_tot, "lomo_mm": lomo, "papel": papel}
