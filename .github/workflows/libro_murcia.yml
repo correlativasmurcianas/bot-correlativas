@@ -21,13 +21,21 @@ on:
           - indexar_fotos
           - exportar_web
       cofradia:
-        description: 'Cofradía concreta (solo para compilar_cofradia o filtrar goteo/enriquecer)'
+        description: 'Cofradía concreta (compilar_cofradia o filtrar goteo/enriquecer/recortes)'
         required: false
         default: ''
       max_docs:
         description: 'Documentos por turno (1-25)'
         required: false
         default: '3'
+      estilo_color:
+        description: 'Acabado de maquetación (imprenta B&N o color editorial)'
+        required: false
+        default: 'bn_imprenta'
+        type: choice
+        options:
+          - bn_imprenta
+          - color_editorial
 
 permissions:
   contents: read
@@ -51,12 +59,16 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Ejecutar Orquestador del Libro (v3)
+      - name: Instalar Typst, Segno y RapidFuzz si faltan en la imagen
+        run: python -c "import typst, segno, rapidfuzz" 2>/dev/null || pip install --no-cache-dir -q typst segno rapidfuzz
+
+      - name: Ejecutar Orquestador del Libro (v4 Editorial)
         env:
           PYTHONUNBUFFERED: "1"
           MODO_LIBRO: ${{ github.event.inputs.modo_libro || 'goteo' }}
           COFRADIA_LIBRO: ${{ github.event.inputs.cofradia || '' }}
           MAX_DOCS_LIBRO: ${{ github.event.inputs.max_docs || '3' }}
+          SOLO_BN: ${{ github.event.inputs.estilo_color || 'bn_imprenta' }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           LIBRO_DRIVE_FOLDER_ID: ${{ secrets.LIBRO_DRIVE_FOLDER_ID }}
