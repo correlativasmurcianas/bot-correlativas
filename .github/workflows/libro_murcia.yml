@@ -15,13 +15,17 @@ on:
           - enriquecer_borradores
           - rehacer_recortes
           - reintentar_errores
+          - generar_prologos
+          - preparar_permisos
+          - generar_marketing
           - compilar_cofradia
           - compilar_tomo
           - compilar_final
+          - compilar_cubierta
           - indexar_fotos
           - exportar_web
       cofradia:
-        description: 'Cofradía concreta (compilar_cofradia o filtrar goteo/enriquecer/recortes)'
+        description: 'Cofradía concreta (compilar, cubierta, marketing, prologos o filtrar)'
         required: false
         default: ''
       max_docs:
@@ -29,13 +33,31 @@ on:
         required: false
         default: '3'
       estilo_color:
-        description: 'Acabado de maquetación (imprenta B&N o color editorial)'
+        description: 'Acabado de maquetación'
         required: false
         default: 'bn_imprenta'
         type: choice
         options:
           - bn_imprenta
           - color_editorial
+      tipo_papel:
+        description: 'Papel para calcular el lomo exacto de cubierta'
+        required: false
+        default: 'ahuesado_90g'
+        type: choice
+        options:
+          - ahuesado_90g
+          - estucado_115g
+          - offset_80g
+      origen_portada:
+        description: 'Imágenes del fondo continuo de la cubierta'
+        required: false
+        default: 'ambas'
+        type: choice
+        options:
+          - ambas
+          - historias_ig
+          - fototeca
 
 permissions:
   contents: read
@@ -69,6 +91,8 @@ jobs:
           COFRADIA_LIBRO: ${{ github.event.inputs.cofradia || '' }}
           MAX_DOCS_LIBRO: ${{ github.event.inputs.max_docs || '3' }}
           SOLO_BN: ${{ github.event.inputs.estilo_color || 'bn_imprenta' }}
+          TIPO_PAPEL: ${{ github.event.inputs.tipo_papel || 'ahuesado_90g' }}
+          ORIGEN_PORTADA: ${{ github.event.inputs.origen_portada || 'ambas' }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           LIBRO_DRIVE_FOLDER_ID: ${{ secrets.LIBRO_DRIVE_FOLDER_ID }}
@@ -87,7 +111,7 @@ jobs:
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
         run: python libro_bot.py
 
-      - name: Respaldo de PDFs y HTML generado (14 días)
+      - name: Respaldo de PDFs, Cubiertas, Permisos y Marketing (14 días)
         if: always()
         uses: actions/upload-artifact@v4
         with:
