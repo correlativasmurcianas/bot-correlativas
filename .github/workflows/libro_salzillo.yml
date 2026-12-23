@@ -1,0 +1,108 @@
+name: Obra Biográfica y Catálogo Salzillo (Typst)
+
+on:
+  workflow_dispatch:
+    inputs:
+      modo_libro_salzillo:
+        description: "Acción del Libro Salzillo"
+        required: false
+        default: "todo_borrador"
+        type: choice
+        options:
+          - todo_borrador
+          - construir_bases
+          - redactar_parte1
+          - redactar_parte2
+          - generar_mapas_svg
+          - preparar_permisos
+          - generar_marketing
+          - compilar_pdf
+          - compilar_final
+          - compilar_cubierta
+      estilo_color:
+        description: "Acabado de maquetación"
+        required: false
+        default: "bn_imprenta"
+        type: choice
+        options:
+          - bn_imprenta
+          - color_editorial
+      tipo_papel:
+        description: "Papel para calcular el lomo exacto de cubierta"
+        required: false
+        default: "ahuesado_90g"
+        type: choice
+        options:
+          - ahuesado_90g
+          - estucado_115g
+          - offset_80g
+  schedule:
+    - cron: "30 5 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: salzillo-libro
+  cancel-in-progress: false
+
+jobs:
+  compilar_obra_salzillo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias editoriales y Typst
+        run: |
+          pip install -q uv
+          python -m venv .venv
+          uv pip install --python .venv/bin/python typst segno rapidfuzz pymupdf pillow numpy opencv-python-headless requests curl_cffi beautifulsoup4 google-auth google-api-python-client google-genai
+
+      - name: Instalar tipografía Liberation Serif
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-liberation
+
+      - name: Ejecutar Orquestador Obra Salzillo
+        env:
+          PYTHONUNBUFFERED: "1"
+          MODO_LIBRO_SALZILLO: ${{ github.event.inputs.modo_libro_salzillo || 'todo_borrador' }}
+          SOLO_BN: ${{ github.event.inputs.estilo_color || 'bn_imprenta' }}
+          TIPO_PAPEL: ${{ github.event.inputs.tipo_papel || 'ahuesado_90g' }}
+          MAX_SEGUNDOS_TURNO: "900"
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          LIBRO_SALZILLO_FOLDER_ID: ${{ secrets.LIBRO_SALZILLO_FOLDER_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          SALZILLO_AUTOR: "Las Correlativas Murcianas"
+          SALZILLO_ISBN: ${{ secrets.SALZILLO_ISBN }}
+          SALZILLO_DEPOSITO_LEGAL: ${{ secrets.SALZILLO_DEPOSITO_LEGAL }}
+        run: |
+          . .venv/bin/activate
+          python salzillo_libro_bot.py
+
+      - name: Guardar PDFs, Cubierta, Planos SVG/PNG y Marketing (30 días)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: obra-salzillo-editorial
+          path: out_libro_salzillo/
+          retention-days: 30
+          if-no-files-found: ignore
