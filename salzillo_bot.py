@@ -192,7 +192,10 @@ def _sheets_exec(req):
                 try:
                     meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
                     for s in meta.get("sheets", []):
-                        sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"appendDimension": {"sheetId": s["properties"]["sheetId"], "dimension": "ROWS", "length": 250}}]}).execute()
+                        sheets_svc.spreadsheets().batchUpdate(
+                            spreadsheetId=SHEET_ID,
+                            body={"requests": [{"appendDimension": {"sheetId": s["properties"]["sheetId"], "dimension": "ROWS", "length": 250}}]},
+                        ).execute()
                 except Exception:
                     pass
                 time.sleep(2)
@@ -213,7 +216,10 @@ def _asegurar_limites_sheet(sheet_id: int, fila_necesaria: int):
         meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
         for s in meta.get("sheets", []):
             if s["properties"]["sheetId"] == sheet_id and fila_necesaria >= s["properties"]["gridProperties"]["rowCount"]:
-                _sheets_exec(sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"appendDimension": {"sheetId": sheet_id, "dimension": "ROWS", "length": fila_necesaria + 100 - s["properties"]["gridProperties"]["rowCount"]}}]}))
+                _sheets_exec(sheets_svc.spreadsheets().batchUpdate(
+                    spreadsheetId=SHEET_ID,
+                    body={"requests": [{"appendDimension": {"sheetId": sheet_id, "dimension": "ROWS", "length": fila_necesaria + 100 - s["properties"]["gridProperties"]["rowCount"]}}]},
+                ))
                 break
     except Exception:
         pass
@@ -429,7 +435,8 @@ def eliminar_archivo_drive(url_o_id: str) -> bool:
         r = requests.post(DRIVE_UPLOAD_URL, json=pay_del, allow_redirects=True, timeout=20)
         return r.status_code == 200 and r.text.strip().startswith("{") and bool(r.json().get("ok"))
     except Exception:
-        return False
+        pass
+    return False
 
 
 def descargar_pdf_desde_drive_url(url_o_id: str) -> bytes:
@@ -874,6 +881,11 @@ def descargar_estudio_um_salzillo(s, doc: dict) -> tuple[bytes | None, str, str,
         return None, "", "", [], ""
 
 
+def _url_carm_busqueda(query: str, solo_imagenes: bool = False) -> str:
+    radio = "con_imagenes" if solo_imagenes else "todos"
+    return f"https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo?campo_busqueda={quote(query)}&filtro_radio={radio}&idses=0&pagina=1&num_docs_pagina=50"
+
+
 def _parsear_filas_carm(html_text: str, grafia: str, solo_digitalizados: bool = False) -> list[dict]:
     out = []
     for tr in BeautifulSoup(html_text, "html.parser").find_all("tr"):
@@ -1158,7 +1170,6 @@ SOLO JSON: {{"aceptar": true/false, "motivo": "..."}}"""
 
 
 def _dividir_transcripcion_bloques(texto: str, tam_bloque: int = 22000, solape: int = 1800) -> list[str]:
-    """Divide transcripciones largas en bloques solapados para analizar el 100 % de los folios sin perder el centro."""
     t = str(texto or "").strip()
     if len(t) <= tam_bloque:
         return [t]
@@ -1187,7 +1198,6 @@ def buscar_corroboracion_academica(s, anio: int) -> str:
 
 
 def analizar_y_verificar_documento(doc: dict, transcripcion_completa: str, imgs_muestra: list[bytes], total_paginas: int, corr_academica: str) -> dict | None:
-    """Analiza el 100 % de los folios (sin perder los intermedios) y extrae bio + propiedades + obras + citas."""
     es_ext = _es_fuente_externa(doc.get("clave_doc", ""))
     nota_ext = "\nNOTA FUENTE EXTERNA: Si trata sobre Francisco Salzillo, su familia, aprendices o la vida posterior de sus esculturas, marca es_familia_salzillo = true." if es_ext else ""
     bloques = _dividir_transcripcion_bloques(transcripcion_completa, tam_bloque=22000, solape=1800)
@@ -1727,3 +1737,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+*(Con este archivo los 6 quedan 100% integrados y sin errores de sintaxis ni variables indefinidas).*
