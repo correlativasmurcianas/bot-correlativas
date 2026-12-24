@@ -191,7 +191,14 @@ def clave_orden_cronologico(entrada: dict) -> tuple:
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", f_iso):
         f_iso, _ = parsear_fecha_iso(entrada.get("fecha_doc") or "", entrada.get("archivo") or "")
     sin_fecha = 1 if (not f_iso or f_iso >= "9999-01-01") else 0
-    return (ORDEN_COF_MAP.get(ck, 99), sin_fecha, f_iso or "9999-12-31", limpiar_texto(entrada.get("archivo") or ""), limpiar_texto(entrada.get("titulo_pagina") or ""), str(entrada.get("id_entrada") or ""))
+    return (
+        ORDEN_COF_MAP.get(ck, 99),
+        sin_fecha,
+        f_iso or "9999-12-31",
+        limpiar_texto(entrada.get("archivo") or ""),
+        limpiar_texto(entrada.get("titulo_pagina") or ""),
+        str(entrada.get("id_entrada") or ""),
+    )
 
 
 def clasificar_cofradia(txt: str) -> tuple[str, str]:
@@ -349,6 +356,22 @@ def _descubrir_openrouter(es_vision: bool) -> list[str]:
     return ["google/gemma-4-31b-it:free", "openrouter/free"]
 
 
+def _recompresion_externa(img_b: bytes, max_px: int = 1350) -> str:
+    try:
+        with Image.open(io.BytesIO(img_b)) as raw_im:
+            im = ImageOps.exif_transpose(raw_im).convert("RGB")
+        try:
+            if max(im.size) > max_px:
+                im.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+            with io.BytesIO() as buf:
+                im.save(buf, format="JPEG", quality=82, optimize=True)
+                return base64.b64encode(buf.getvalue()).decode("utf-8")
+        finally:
+            im.close()
+    except Exception:
+        return base64.b64encode(img_b).decode("utf-8")
+
+
 def llamar_ia_cascada_meta(
     prompt: str,
     img_bytes: bytes = b"",
@@ -359,7 +382,7 @@ def llamar_ia_cascada_meta(
 ) -> tuple[dict | None, str]:
     t_inicio = time.time()
     es_vis = bool(img_bytes)
-    b64 = base64.b64encode(img_bytes).decode("utf-8") if es_vis else ""
+    b64_ext = _recompresion_externa(img_bytes, 1350) if es_vis else ""
     cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
     cf_tokens = [t for t in (_limpiar_cf_token(x) for x in os.environ.get("CF_API_TOKEN", "").split(",")) if len(t) > 8]
 
@@ -388,7 +411,7 @@ def llamar_ia_cascada_meta(
                     break
                 try:
                     try:
-                        cl = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=28_000))
+                        cl = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=34_000))
                     except Exception:
                         cl = genai.Client(api_key=k)
                     cfg_kw = {"response_mime_type": "application/json", "temperature": temperatura}
@@ -424,13 +447,15 @@ def llamar_ia_cascada_meta(
             return None, ""
         proveedores = [
             ("Groq", "https://api.groq.com/openai/v1/chat/completions", _split_keys("GROQ_API_KEY"), _descubrir_groq(es_vis), True),
+            ("Z.AI", "https://api.z.ai/api/paas/v4/chat/completions", _split_keys("ZAI_API_KEY"), ["glm-4.6v-flash"] if es_vis else ["glm-4.7-flash", "glm-4.5-flash"], True),
             ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"] if not es_vis else [], False),
-            ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["mistral-small-latest", "mistral-medium-latest"] if not es_vis else [], True),
             ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), _descubrir_nvidia() if not es_vis else ["google/gemma-4-31b-it"], False),
-            ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-03-2025"] if not es_vis else [], False),
-            ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", cf_tokens, ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"] if not es_vis else [], False),
+            ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-03-2025"] if not es_vis else ["command-a-vision-07-2025"], False),
+            ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", cf_tokens, ["@cf/meta/llama-3.2-11b-vision-instruct"] if es_vis else ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], False),
             ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", _split_keys("OPENROUTER_API_KEY"), _descubrir_openrouter(es_vis), False),
+            ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["pixtral-12b-2409"] if es_vis else ["mistral-small-latest", "mistral-medium-latest"], True),
         ]
+        read_to = 48 if es_vis else 28
         ahora = time.time()
         for prov, url, tokens, mods, use_j in proveedores:
             if _sin_tiempo() or not url or not tokens or not mods:
@@ -448,7 +473,7 @@ def llamar_ia_cascada_meta(
                     if excluir and tag == excluir:
                         continue
                     try:
-                        content = ([{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64}"}}] if es_vis else prompt)
+                        content = ([{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_ext}"}}] if es_vis else prompt)
                         pay = {"model": mod, "temperature": temperatura, "max_tokens": 3000, "messages": [{"role": "user", "content": content}]}
                         if use_j:
                             pay["response_format"] = {"type": "json_object"}
@@ -457,11 +482,11 @@ def llamar_ia_cascada_meta(
                         hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
                         if prov == "OpenRouter":
                             hdrs["X-Title"] = "Las Correlativas Murcianas"
-                        r = requests.post(url, headers=hdrs, json=pay, timeout=(8, 28))
+                        r = requests.post(url, headers=hdrs, json=pay, timeout=(10, read_to))
                         if r.status_code == 400 and ("response_format" in pay or "reasoning_effort" in pay):
                             pay.pop("response_format", None)
                             pay.pop("reasoning_effort", None)
-                            r = requests.post(url, headers=hdrs, json=pay, timeout=(8, 28))
+                            r = requests.post(url, headers=hdrs, json=pay, timeout=(10, read_to))
                         if r.status_code == 200:
                             choices = (r.json() or {}).get("choices") or []
                             txt = (choices[0].get("message") or {}).get("content", "") if choices else ""
@@ -559,9 +584,7 @@ def _regex_flexible_tildes(s: str) -> str:
 
 
 def limpiar_firma_en_dossier(texto: str) -> tuple[str, list[str]]:
-    t = str(texto or "")
-    t_norm = limpiar_texto(t)
-    firmas = []
+    t, t_norm, firmas = str(texto or ""), limpiar_texto(str(texto or "")), []
 
     def es_persona_del_hecho(f_low: str) -> bool:
         f_esc = re.escape(f_low).replace(r"\ ", r"\s+")
@@ -600,9 +623,7 @@ def limpiar_firma_en_dossier(texto: str) -> tuple[str, list[str]]:
         t = rx.sub("", t)
 
     t = re.sub(r"^\s*[-*]?\s*(?:autor|firma(?:do\s+por)?|redactor|articulista|columnista)\s*:.*$", "", t, flags=re.I | re.M)
-    t = re.sub(r"\s+([.,;:])", r"\1", t)
-    t = re.sub(r"\n{3,}", "\n\n", t).strip()
-    return t, firmas
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r"\s+([.,;:])", r"\1", t)).strip(), firmas
 
 
 def _sanear_datos_clave(dk, firmas_excl: list[str] | None = None) -> dict:
@@ -664,8 +685,7 @@ def auditar_lexico_prohibido(texto: str) -> list[str]:
 
 
 def _normalizar_para_citas(s: str) -> str:
-    t = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", str(s or ""))
-    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", limpiar_texto(t))).strip()
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", limpiar_texto(re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", str(s or ""))))).strip()
 
 
 def _es_cita_completa(raw: str) -> bool:
@@ -685,8 +705,7 @@ def verificar_citas_en_fuente(citas: list, fuente: str) -> list[str]:
         return []
     out, vistos = [], set()
     for c in (citas or []):
-        raw = re.sub(r"\s+", " ", str(c or "")).strip()
-        raw = re.sub(r"^[«»\"'\s]+|[«»\"'\s]+$", "", raw).strip()
+        raw = re.sub(r"^[«»\"'\s]+|[«»\"'\s]+$", "", re.sub(r"\s+", " ", str(c or "")).strip()).strip()
         if raw.count("«") != raw.count("»"):
             raw = raw.replace("«", "'").replace("»", "'")
         if not _es_cita_completa(raw):
