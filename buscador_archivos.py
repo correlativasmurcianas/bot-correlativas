@@ -176,16 +176,14 @@ def _ocr_pagina_img_bytes(img_bytes: bytes) -> str:
 
 
 def _extraer_texto_pdf_o_imagen(raw: bytes, ubicacion: str = "", usar_ocr: bool = True) -> dict[str, str]:
-    """Devuelve {num_pagina_str: texto}. Prioriza página indicada en ubicacion y tope de 8 págs OCR por PDF."""
+    """Devuelve {num_pagina_str: texto}. Prioriza página de ubicacion y tope de 8 págs OCR por PDF."""
     if not raw or len(raw) < 400:
         return {}
     pags_txt = {}
     if raw.startswith(b"%PDF-"):
         imgs_para_ocr = []
-        pag_pref = 0
         mp = re.search(r"P[aá]g\.?\s*(\d+)", str(ubicacion or ""), re.I)
-        if mp:
-            pag_pref = max(1, int(mp.group(1)))
+        pag_pref = max(1, int(mp.group(1))) if mp else 0
         try:
             doc = pymupdf.open(stream=raw, filetype="pdf")
             try:
@@ -246,9 +244,9 @@ def _cargar_cache_ocr_drive(drive_svc) -> tuple[dict, str]:
     return {}, ""
 
 
-def _guardar_cache_ocr_drive(cache_ocr: dict, old_fid: str) -> None:
+def _guardar_cache_ocr_drive(cache_ocr: dict, old_fid: str) -> str:
     if not DRIVE_UPLOAD_URL or not cache_ocr:
-        return
+        return old_fid
     try:
         gz = gzip.compress(json.dumps(cache_ocr, ensure_ascii=False).encode("utf-8"))
         pay = {
@@ -262,13 +260,19 @@ def _guardar_cache_ocr_drive(cache_ocr: dict, old_fid: str) -> None:
         r = requests.post(DRIVE_UPLOAD_URL, json=pay, timeout=45)
         if r.status_code == 200 and r.text.strip().startswith("{"):
             new_id = str(r.json().get("id") or "")
-            if new_id and old_fid and old_fid != new_id:
-                del_p = {"accion": "eliminar_archivo", "fileId": old_fid}
-                if WEBAPP_SECRET:
-                    del_p["secret"] = WEBAPP_SECRET
-                requests.post(DRIVE_UPLOAD_URL, json=del_p, timeout=20)
+            if new_id:
+                if old_fid and old_fid != new_id:
+                    del_p = {"accion": "eliminar_archivo", "fileId": old_fid}
+                    if WEBAPP_SECRET:
+                        del_p["secret"] = WEBAPP_SECRET
+                    try:
+                        requests.post(DRIVE_UPLOAD_URL, json=del_p, timeout=20)
+                    except Exception:
+                        pass
+                return new_id
     except Exception:
         pass
+    return old_fid
 
 
 def _buscar_en_sheets(sheets_svc, patrones: list, cof_filtro_norm: str) -> tuple[list[dict], list[dict]]:
@@ -335,10 +339,18 @@ def _buscar_en_sheets(sheets_svc, patrones: list, cof_filtro_norm: str) -> tuple
 
     meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
     titulos_tabs = {s["properties"]["title"] for s in meta.get("sheets", [])}
-    for tab in ("Programadas_IG", "Documentos_Salzillo", "Propiedades_Salzillo", "Obras_Salzillo", "Salzillo_Documentos"):
+    for tab in (
+        "Programadas_IG",
+        "Salzillo_Documentos",
+        "Salzillo_Propiedades",
+        "Salzillo_Obras_Contratos",
+        "Salzillo_Biografias_Entorno",
+        "Salzillo_Obras_Catalogo",
+        "Salzillo_Libro_Capitulos",
+    ):
         if tab not in titulos_tabs:
             continue
-        for i, r in enumerate(_leer_rango(sheets_svc, f"'{tab}'!A2:P"), start=2):
+        for i, r in enumerate(_leer_rango(sheets_svc, f"'{tab}'!A2:S"), start=2):
             todo = " | ".join(str(x) for x in r if x)
             if cof_filtro_norm and cof_filtro_norm not in _norm(todo):
                 continue
@@ -346,7 +358,7 @@ def _buscar_en_sheets(sheets_svc, patrones: list, cof_filtro_norm: str) -> tuple
             if frags:
                 url_m = next((str(x) for x in r if str(x).startswith("http")), "")
                 resultados.append({
-                    "origen": f"{tab} (Fila {i})", "archivo": _cel(r, 0) or _cel(r, 1),
+                    "origen": f"{tab} (Fila {i})", "archivo": _cel(r, 3) if tab == "Salzillo_Documentos" else (_cel(r, 0) or _cel(r, 1)),
                     "fecha": _cel(r, 2) or _cel(r, 1), "cofradia": _cel(r, 1) or "Estudio",
                     "periodico": tab, "pagina": "-", "fragmento": " | ".join(frags), "drive_url": url_m,
                 })
@@ -355,7 +367,7 @@ def _buscar_en_sheets(sheets_svc, patrones: list, cof_filtro_norm: str) -> tuple
 
 
 def _listar_drive_recursivo(drive_svc, root_fid: str, max_files: int = 450) -> list[dict]:
-    excl_pref = ("lamina_", "rec_", "libro_cap_", "cubierta_", "dossier_", "mosaico", "cover", "cache_ocr_")
+    excl_pref = ("lamina_", "rec_", "libro_cap_", "cubierta_", "dossier_", "mosaico", "cover", "cache_ocr_", "obra_salzillo_")
     archivos, cola, vistas = [], [root_fid], {root_fid}
     while cola and len(archivos) < max_files:
         cur = cola.pop(0)
@@ -471,7 +483,6 @@ def main() -> int:
                 cands_drive.append(item_d)
                 vistos_f.add(item_d["fid"])
 
-    # Dedup candidatos por fid
     cola_unicos, vistos_ids = [], set()
     for it in cands_drive:
         if it["fid"] not in vistos_ids:
@@ -482,7 +493,6 @@ def main() -> int:
     if cache_ocr:
         print(f"   ⚡ Caché OCR cargada desde Drive ({len(cache_ocr)} archivo(s) instantáneos).")
 
-    # 1) Buscar primero instantáneamente en los que ya estén en caché OCR
     pendientes_descarga = []
     for it in cola_unicos:
         ent_c = cache_ocr.get(it["fid"])
@@ -495,7 +505,6 @@ def main() -> int:
         else:
             pendientes_descarga.append(it)
 
-    # 2) Descargar y leer por lotes paralelos los pendientes de OCR
     escaneados, cache_modificada = 0, False
     total_pend = len(pendientes_descarga)
     for ini in range(0, total_pend, 16):
@@ -522,10 +531,14 @@ def main() -> int:
                     print(f"   ★ HALLADO en Drive: {it['archivo']} (pág. {num_p}) -> {it['drive_url']}")
             if escaneados % 10 == 0 or escaneados == total_pend:
                 print(f"   🔎 Progreso Drive: {escaneados}/{total_pend} ({int(time.time() - t0)}s) | Hallazgos totales: {len(resultados)}")
+            if cache_modificada and escaneados % 80 == 0:
+                cache_fid = _guardar_cache_ocr_drive(cache_ocr, cache_fid)
+                cache_modificada = False
+                print(f"   💾 Guardado intermedio de caché OCR ({len(cache_ocr)} archivos).")
 
     if cache_modificada:
         _guardar_cache_ocr_drive(cache_ocr, cache_fid)
-        print(f"   💾 Caché OCR actualizada en Drive ({len(cache_ocr)} archivo(s) indexados para futuras búsquedas de 3s).")
+        print(f"   💾 Caché OCR actualizada en Drive ({len(cache_ocr)} archivo(s) indexados para búsquedas de 3s).")
 
     print("\n==================== RESUMEN DE COINCIDENCIAS ====================")
     for idx, r in enumerate(resultados, start=1):
