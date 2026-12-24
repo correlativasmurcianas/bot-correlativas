@@ -90,6 +90,21 @@ def _leer(sheets_svc, rango: str) -> list[list]:
         return []
 
 
+def _escribir_tabla_segura(sheets_svc, tab: str, fin_col: str, filas: list[list]):
+    """Escribe primero y solo borra filas sobrantes al final (nunca deja la hoja vacía ante fallo de red)."""
+    if not filas:
+        return
+    prev = len(_leer(sheets_svc, f"'{tab}'!A2:A"))
+    _sheets_exec(sheets_svc.spreadsheets().values().update(
+        spreadsheetId=SHEET_ID, range=f"'{tab}'!A2:{fin_col}{len(filas) + 1}",
+        valueInputOption="RAW", body={"values": filas},
+    ))
+    if prev > len(filas):
+        _sheets_exec(sheets_svc.spreadsheets().values().clear(
+            spreadsheetId=SHEET_ID, range=f"'{tab}'!A{len(filas) + 2}:{fin_col}{prev + 1}",
+        ))
+
+
 def _descargar_drive_url(url: str, timeout: int = 24) -> bytes:
     try:
         r = requests.get(url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0"})
@@ -129,8 +144,7 @@ def _optimizar_img_vision(img_b: bytes, max_px: int = 1350) -> bytes:
 
 
 def _descargar_facsimil_vision(drive_url: str, max_pags: int = 1) -> list[bytes]:
-    u = str(drive_url or "").strip()
-    m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", u) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", u)
+    m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", str(drive_url or "")) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", str(drive_url or ""))
     if not m:
         return []
     fid = m.group(1)
@@ -234,19 +248,12 @@ def _construir_fuentes_maestras(docs_rows: list, cruces_rows: list) -> list[dict
     return out
 
 
-def _guardar_caps_p1(sheets_svc, caps_p1_map: dict):
-    filas_caps = list(caps_p1_map.values())
-    if filas_caps:
-        _sheets_exec(sheets_svc.spreadsheets().values().clear(spreadsheetId=SHEET_ID, range=f"'{TAB_CAPS}'!A2:J"))
-        _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_CAPS}'!A2:J{len(filas_caps) + 1}", valueInputOption="RAW", body={"values": filas_caps}))
-
-
 def main() -> int:
     t0 = time.time()
     os.makedirs(OUT_DIR, exist_ok=True)
     perfil = "final" if MODO == "compilar_final" else "borrador"
     print("==========================================================")
-    print("  OBRA BIOGRÁFICA Y CATÁLOGO DOCUMENTAL — SALZILLO v3.1")
+    print("  OBRA BIOGRÁFICA Y CATÁLOGO DOCUMENTAL — SALZILLO v3.2")
     print(f"  Modo: {MODO} | Perfil: {perfil} | B&N: {SOLO_BN} | Papel: {TIPO_PAPEL}")
     print("==========================================================")
 
@@ -285,8 +292,7 @@ def main() -> int:
                 if kb not in vistas_b:
                     vistas_b.add(kb)
                     combinadas.append(_sanear_fila(r))
-            _sheets_exec(sheets_svc.spreadsheets().values().clear(spreadsheetId=SHEET_ID, range=f"'{TAB_BIO}'!A2:H"))
-            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_BIO}'!A2:H{len(combinadas) + 1}", valueInputOption="RAW", body={"values": combinadas}))
+            _escribir_tabla_segura(sheets_svc, TAB_BIO, "H", combinadas)
             bio_rows = combinadas
             print(f"   ✓ Guardadas {len(combinadas)} personas documentadas.")
 
@@ -323,7 +329,7 @@ def main() -> int:
                     json.dumps([{"ref": f["ref"], "anio": f["anio"], "sig": f["sig"], "tipo": f["tipo"], "url": f["url"]} for f in fuentes_finales], ensure_ascii=False),
                     dicta["dictamen"], dicta["notas"], vis_etq, ahora,
                 ])
-                _guardar_caps_p1(sheets_svc, caps_p1_map)
+                _escribir_tabla_segura(sheets_svc, TAB_CAPS, "J", list(caps_p1_map.values()))
                 continuidad = txt_final[-420:]
                 print(f"   ✓ {cap_id}: {dicta['dictamen']} | Visión: {vis_etq} | {len(txt_final.split())} pal. | {len(fuentes_finales)} fuentes")
             except Exception as e_cap:
@@ -364,8 +370,7 @@ def main() -> int:
                     if prev_r:
                         filas_cat.append(prev_r)
         if filas_cat:
-            _sheets_exec(sheets_svc.spreadsheets().values().clear(spreadsheetId=SHEET_ID, range=f"'{TAB_CAT}'!A2:S"))
-            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_CAT}'!A2:S{len(filas_cat) + 1}", valueInputOption="RAW", body={"values": filas_cat}))
+            _escribir_tabla_segura(sheets_svc, TAB_CAT, "S", filas_cat)
             cat_rows_prev = filas_cat
             print(f"   ✓ Guardadas {len(filas_cat)} obras en '{TAB_CAT}'.")
 
@@ -391,16 +396,13 @@ def main() -> int:
             ["Digitum UM (Universidad de Murcia)", "https://digitum.um.es", "CITA_Y_VERIFICACION_LICENCIA", len(um_sigs), "; ".join(um_sigs[:18]), "PENDIENTE_REVISAR", ahora],
             ["Hemeroteca / Prensa Histórica (cruce)", "Según cabecera (ver Libro_Permisos)", "DERECHO_CITA_ART_32_TRLPI", len(hem_sigs), "; ".join(hem_sigs[:18]), "SOLO_CITA_TEXTO", ahora],
         ]
-        _sheets_exec(sheets_svc.spreadsheets().values().clear(spreadsheetId=SHEET_ID, range=f"'{TAB_PERM}'!A2:G"))
-        _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_PERM}'!A2:G{len(filas_perm) + 1}", valueInputOption="RAW", body={"values": filas_perm}))
+        _escribir_tabla_segura(sheets_svc, TAB_PERM, "G", filas_perm)
         return 0
 
     if MODO == "generar_marketing":
         mkt_data = sla.AgenteMarketingSalzillo().generar_kit(TITULO_OBRA, f"Obra de {len(docs_rows)} protocolos s. XVIII, {len(props_rows)} propiedades y {len(cat_obras)} obras catalogadas.")
         filas_m = [[k, json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else str(v), ahora] for k, v in mkt_data.items()]
-        if filas_m:
-            _sheets_exec(sheets_svc.spreadsheets().values().clear(spreadsheetId=SHEET_ID, range=f"'{TAB_MKT}'!A2:C"))
-            _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_MKT}'!A2:C{len(filas_m) + 1}", valueInputOption="RAW", body={"values": filas_m}))
+        _escribir_tabla_segura(sheets_svc, TAB_MKT, "C", filas_m)
         with open(os.path.join(OUT_DIR, "KIT_MARKETING_SALZILLO.md"), "w", encoding="utf-8") as fm:
             fm.write(f"# Kit Editorial — {TITULO_OBRA}\n\n```json\n{json.dumps(mkt_data, ensure_ascii=False, indent=2)}\n```\n")
         return 0
@@ -430,7 +432,7 @@ def main() -> int:
         print(f"   ✓ Cubierta: {info_cov['ancho_total_mm']}×{info_cov['alto_total_mm']} mm (lomo {info_cov['lomo_mm']} mm)")
         _subir_drive(out_cov, "OBRA_SALZILLO_CUBIERTA.pdf", "application/pdf")
 
-    print(f"[FIN OBRA SALZILLO v3.1] Tiempo total: {int(time.time() - t0)}s")
+    print(f"[FIN OBRA SALZILLO v3.2] Tiempo total: {int(time.time() - t0)}s")
     return 0
 
 
