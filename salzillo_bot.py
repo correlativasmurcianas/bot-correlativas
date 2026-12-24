@@ -1737,4 +1737,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-*(Con este archivo los 6 quedan 100% integrados y sin errores de sintaxis ni variables indefinidas).*
