@@ -13,14 +13,99 @@ _CACHE_ACEQUIAS_CARM = None
 _CACHE_OVERPASS_HITOS = {}
 
 ACEQUIAS_RESPALDO_MURCIA = [
-    {"nombre": "Acequia Mayor Aljufía", "nombre_clean": "acequia mayor aljufia", "toma": "Contraparada", "cola": "Orihuela", "lat": 37.9895, "lon": -1.1480, "linea": [[37.997, -1.225], [37.992, -1.185], [37.988, -1.150], [37.986, -1.134], [37.992, -1.105], [38.004, -1.065]]},
-    {"nombre": "Acequia Mayor Alquibla (Barreras)", "nombre_clean": "acequia mayor alquibla barreras", "toma": "Contraparada", "cola": "Beniel", "lat": 37.9715, "lon": -1.1450, "linea": [[37.991, -1.225], [37.976, -1.180], [37.970, -1.145], [37.974, -1.115], [37.972, -1.075], [37.978, -1.020]]},
-    {"nombre": "Acequia de Churra la Nueva", "nombre_clean": "acequia de churra la nueva", "toma": "Contraparada", "cola": "Monteagudo", "lat": 38.0155, "lon": -1.1320, "linea": [[37.998, -1.222], [38.008, -1.175], [38.016, -1.132], [38.019, -1.095], [38.025, -1.060]]},
-    {"nombre": "Acequia de Churra la Vieja", "nombre_clean": "acequia de churra la vieja", "toma": "Aljufía", "cola": "Cobatillas", "lat": 38.0110, "lon": -1.1150, "linea": [[38.001, -1.165], [38.011, -1.125], [38.022, -1.085], [38.034, -1.065]]},
-    {"nombre": "Acequia de Caravija", "nombre_clean": "acequia de caravija", "toma": "Aljufía", "cola": "El Raiguero", "lat": 37.9980, "lon": -1.0880, "linea": [[37.989, -1.130], [37.996, -1.102], [38.005, -1.065], [38.013, -1.015]]},
-    {"nombre": "Acequia de Zaraíche", "nombre_clean": "acequia de zaraiche", "toma": "Aljufía", "cola": "Zarandona", "lat": 37.9975, "lon": -1.1220, "linea": [[37.991, -1.145], [37.998, -1.124], [38.002, -1.102]]},
-    {"nombre": "Acequia de Belchí", "nombre_clean": "acequia de belchi", "toma": "Aljufía", "cola": "La Arboleja", "lat": 37.9805, "lon": -1.1540, "linea": [[37.984, -1.170], [37.980, -1.154], [37.979, -1.138]]},
-    {"nombre": "Azarbe Mayor de la Huerta", "nombre_clean": "azarbe mayor de la huerta", "toma": "Monteagudo", "cola": "Beniel", "lat": 38.0250, "lon": -1.0620, "linea": [[38.015, -1.098], [38.026, -1.072], [38.022, -1.025]]},
+    {
+        "nombre": "Acequia Mayor Aljufía",
+        "nombre_clean": "acequia mayor aljufia",
+        "toma": "Contraparada",
+        "cola": "Orihuela",
+        "lat": 37.9895,
+        "lon": -1.1480,
+        "linea": [
+            [37.997, -1.225], [37.992, -1.185], [37.988, -1.150],
+            [37.986, -1.134], [37.992, -1.105], [38.004, -1.065]
+        ]
+    },
+    {
+        "nombre": "Acequia Mayor Alquibla (Barreras)",
+        "nombre_clean": "acequia mayor alquibla barreras",
+        "toma": "Contraparada",
+        "cola": "Beniel",
+        "lat": 37.9715,
+        "lon": -1.1450,
+        "linea": [
+            [37.991, -1.225], [37.976, -1.180], [37.970, -1.145],
+            [37.974, -1.115], [37.972, -1.075], [37.978, -1.020]
+        ]
+    },
+    {
+        "nombre": "Acequia de Churra la Nueva",
+        "nombre_clean": "acequia de churra la nueva",
+        "toma": "Contraparada",
+        "cola": "Monteagudo",
+        "lat": 38.0155,
+        "lon": -1.1320,
+        "linea": [
+            [37.998, -1.222], [38.008, -1.175], [38.016, -1.132],
+            [38.019, -1.095], [38.025, -1.060]
+        ]
+    },
+    {
+        "nombre": "Acequia de Churra la Vieja",
+        "nombre_clean": "acequia de churra la vieja",
+        "toma": "Aljufía",
+        "cola": "Cobatillas",
+        "lat": 38.0110,
+        "lon": -1.1150,
+        "linea": [
+            [38.001, -1.165], [38.011, -1.125], [38.022, -1.085],
+            [38.034, -1.065]
+        ]
+    },
+    {
+        "nombre": "Acequia de Caravija",
+        "nombre_clean": "acequia de caravija",
+        "toma": "Aljufía",
+        "cola": "El Raiguero",
+        "lat": 37.9980,
+        "lon": -1.0880,
+        "linea": [
+            [37.989, -1.130], [37.996, -1.102], [38.005, -1.065],
+            [38.013, -1.015]
+        ]
+    },
+    {
+        "nombre": "Acequia de Zaraíche",
+        "nombre_clean": "acequia de zaraiche",
+        "toma": "Aljufía",
+        "cola": "Zarandona",
+        "lat": 37.9975,
+        "lon": -1.1220,
+        "linea": [
+            [37.991, -1.145], [37.998, -1.124], [38.002, -1.102]
+        ]
+    },
+    {
+        "nombre": "Acequia de Belchí",
+        "nombre_clean": "acequia de belchi",
+        "toma": "Aljufía",
+        "cola": "La Arboleja",
+        "lat": 37.9805,
+        "lon": -1.1540,
+        "linea": [
+            [37.984, -1.170], [37.980, -1.154], [37.979, -1.138]
+        ]
+    },
+    {
+        "nombre": "Azarbe Mayor de la Huerta",
+        "nombre_clean": "azarbe mayor de la huerta",
+        "toma": "Monteagudo",
+        "cola": "Beniel",
+        "lat": 38.0250,
+        "lon": -1.0620,
+        "linea": [
+            [38.015, -1.098], [38.026, -1.072], [38.022, -1.025]
+        ]
+    },
 ]
 
 PUERTAS_MURALLA_XVIII = [
@@ -36,6 +121,7 @@ PUERTAS_MURALLA_XVIII = [
 BASURA_CALLEJERO = {
     "murcia", "ciudad de murcia", "esta vadienca",
     "poblacion de esta santa cathalina", "pago de la alboleja",
+    "poblacion de esta ciudad de murcia", "centro historico",
 }
 
 
@@ -74,7 +160,6 @@ def normalizar_toponimo_xviii(txt: str) -> str:
 
 
 def actualizar_hoja_con_reintentos_raw(worksheet, rango: str, valores: list, max_intentos: int = 4) -> bool:
-    """Actualiza celdas en Google Sheets usando estrictamente valueInputOption='RAW' con reintentos."""
     for intento in range(1, max_intentos + 1):
         try:
             worksheet.update(rango, valores, value_input_option="RAW")
@@ -160,7 +245,7 @@ def _normalizar_punto_murcia(p) -> list[float] | None:
 
 
 # ==============================================================================
-# 1. REVELADO PALEOGRÁFICO DUAL + CONSEJO GRAFOLÓGICO FORENSE (V7)
+# 1. REVELADO PALEOGRÁFICO Y CONSEJO GRAFOLÓGICO
 # ==============================================================================
 def mejora_tinta_desvaida_adaptativa(img_bytes: bytes) -> bytes:
     try:
@@ -181,7 +266,7 @@ def mejora_tinta_desvaida_adaptativa(img_bytes: bytes) -> bytes:
 
 
 def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inicio: float, sb_ctx: dict) -> tuple[str, list[bytes]]:
-    """Delega en el laboratorio forense salzillo_grafologia.py con fallback seguro al flujo clásico."""
+    """Delega en salzillo_grafologia.py con salvaguarda de ejecución."""
     try:
         import salzillo_grafologia as sg
         return sg.descifrar_folios_forense(doc, imgs_raw, inicio, sb_ctx)
@@ -204,7 +289,6 @@ def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inic
     for idx, img_pag in enumerate(imgs_raw, start=1):
         for etq_sub, img_orig in dividir_fn(img_pag):
             if blanco_fn(img_orig):
-                print(f"   -> Folio {idx}/{len(imgs_raw)} ({etq_sub}): en blanco, omitido.")
                 continue
             img_clahe = clahe_fn(img_orig)
             img_tinta = mejora_tinta_desvaida_adaptativa(img_orig)
@@ -223,12 +307,11 @@ def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inic
         return "", imgs_muestra
 
     transcripciones = []
-    cortado_por_tiempo = False
+    cortado = False
     doc_largo = len(sub_folios) > 4
     for lote_idx, start_i in enumerate(range(0, len(sub_folios), 2)):
         if (time.time() - inicio) > (max_seg - 45):
-            print("   ⏱️ Límite de tiempo cercano; cerrando lectura antes de agotar el turno.")
-            cortado_por_tiempo = True
+            cortado = True
             break
         lote = sub_folios[start_i:start_i + 2]
         etqs = ", ".join(it["etiqueta"] for it in lote)
@@ -245,7 +328,6 @@ Transcribe fielmente cada imagen con cabecera === FOLIO X ===. Extrae otorgantes
         pref_groq_1 = (lote_idx % 2 == 1)
         lect_1 = ia_texto_fn(p_a1, imgs_c, json_mode=False, preferir_groq=pref_groq_1, turno_offset=lote_idx)
         if not lect_1 or not str(lect_1).strip():
-            print(f"   ⚠️ [Failover IA] Proveedor primario falló en Folio {etqs}. Redirigiendo a respaldo...")
             lect_1 = ia_texto_fn(p_a1, imgs_c, json_mode=False, preferir_groq=(not pref_groq_1), turno_offset=lote_idx + 1)
 
         lect_2 = ""
@@ -264,23 +346,18 @@ Marca [ilegible] si es dudoso."""
                 lect_2 = ia_texto_fn(p_a2, imgs_t, json_mode=False, preferir_groq=(not pref_groq_2), turno_offset=lote_idx + 2)
 
         if lect_1 and lect_2:
-            texto_lote = (
-                f"{lect_1.strip()}\n\n"
-                f"--- [VERIFICACIÓN LINDEROS, CALLES Y CIFRAS ({etqs})] ---\n"
-                f"{lect_2.strip()}"
-            )
+            texto_lote = f"{lect_1.strip()}\n\n--- [VERIFICACIÓN LINDEROS, CALLES Y CIFRAS ({etqs})] ---\n{lect_2.strip()}"
         else:
             texto_lote = lect_1 or lect_2 or "\n".join(f"=== {it['etiqueta']} (HTR) ===\n{it['htr'] or '[Sin lectura]'}" for it in lote)
 
         transcripciones.append(texto_lote)
-        print(f"   -> Consejo Paleógrafos [{etqs}] completado ({len(texto_lote)} chars).")
 
-    sb_ctx["ultimo_descifrado_completo"] = (not cortado_por_tiempo) and bool(transcripciones)
+    sb_ctx["ultimo_descifrado_completo"] = (not cortado) and bool(transcripciones)
     return "\n\n".join(transcripciones), imgs_muestra
 
 
 # ==============================================================================
-# 2. HERRAMIENTAS GIS HISTÓRICAS (ACEQUIAS CARM WFS + OVERPASS OSM MURCIA)
+# 2. HERRAMIENTAS GIS HISTÓRICAS (ACEQUIAS CARM WFS + OVERPASS)
 # ==============================================================================
 def cargar_acequias_historicas_carm() -> list[dict]:
     global _CACHE_ACEQUIAS_CARM
@@ -351,9 +428,6 @@ def cargar_acequias_historicas_carm() -> list[dict]:
 
     if not out:
         out = [dict(a) for a in ACEQUIAS_RESPALDO_MURCIA]
-        print(f"   ⚠️ CARM WFS no respondió; cargada red histórica de respaldo ({len(out)} acequias mayores).")
-    else:
-        print(f"   ✓ Red histórica de Acequias CARM cargada: {len(out)} acequias/azarbes reales.")
     _CACHE_ACEQUIAS_CARM = out
     return out
 
@@ -407,7 +481,6 @@ out center 5;"""
 
 
 def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | None, int]:
-    """Empareja topónimos exactos y aplica deducción fonética/HTR automática si no hay coincidencia literal."""
     t_norm = normalizar_toponimo_xviii(texto)
     if not t_norm or t_norm in ("murcia", "ciudad de murcia"):
         return None, 0
@@ -470,9 +543,7 @@ def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | N
         if token_txt in ignorar_fuzzy:
             continue
         for item in callejero:
-            if not _coord_valida_murcia(item.get("lat"), item.get("lon")):
-                continue
-            if _limpiar(item["toponimo"]) in BASURA_CALLEJERO:
+            if not _coord_valida_murcia(item.get("lat"), item.get("lon")) or _limpiar(item["toponimo"]) in BASURA_CALLEJERO:
                 continue
             for sub in re.split(r"[/|]", str(item.get("toponimo") or "")):
                 pals = [w for w in re.findall(r"[a-z]{5,}", normalizar_toponimo_xviii(sub)) if w not in ignorar_fuzzy]
@@ -485,7 +556,7 @@ def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | N
 
 
 # ==============================================================================
-# 3. CARTÓGRAFOS DE LINDES (TRIANGULACIÓN DE HACE 300 AÑOS)
+# 3. TRIANGULACIÓN CARTOGRÁFICA DE PROPIEDADES
 # ==============================================================================
 def geolocalizar_propiedad_con_agentes(prop: dict, callejero: list[dict], sb_ctx: dict) -> tuple[str, str, str, str, str, str]:
     if not isinstance(prop, dict):
@@ -609,7 +680,7 @@ SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQU
 
 
 # ==============================================================================
-# 4. GENERADOR DE VISOR INTERACTIVO DEL CALLEJERO HISTÓRICO DE MURCIA (S. XVIII)
+# 4. VISOR INTERACTIVO MAPA HISTÓRICO MURCIA S. XVIII
 # ==============================================================================
 CIUDADES_EXTERIORES_OBRAS = {
     "almeria": (36.8381, -2.4597),
@@ -630,7 +701,6 @@ CIUDADES_EXTERIORES_OBRAS = {
 
 
 def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: list[dict], acequias: list[dict], output_path: str) -> bytes:
-    """Genera el mapa HTML interactivo con el callejero histórico del s. XVIII, acequias, propiedades y obras."""
     puntos_props = []
     vistas_props = {}
     dedup_props = {}
@@ -696,7 +766,6 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
 
         sig_norm = re.sub(r"[^a-z0-9]", "", _limpiar(re.sub(r",?\s*fol\.?.*$", "", str(r[2]).rstrip("_"), flags=re.I)))
         fecha_o_anio = re.sub(r"\D", "", str(r[1] if len(r) > 1 else "")) or str(r[0]).strip()
-        # Incluye tipo + ubicación + importe para NO fusionar casas distintas de un mismo legajo (ej. NOT,3961,fol.18r)
         k_dup_p = (
             sig_norm,
             fecha_o_anio,
@@ -768,7 +837,6 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
     for g in grupos_obras.values():
         ext_match = None
         lug_clean = _limpiar(g["lugar"])
-        # Busca ciudades exteriores SOLO en 'lugar' (nunca en el apellido del comitente, p.ej. "Pérez Molina")
         if lug_clean and ("murcia" not in lug_clean or re.search(r"\b(?:villa|ciudad|catedral|cathedral)\s+de\s+", lug_clean)):
             for ciudad_k, coords_c in CIUDADES_EXTERIORES_OBRAS.items():
                 if re.search(rf"\b{re.escape(ciudad_k)}\b", lug_clean):
