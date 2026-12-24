@@ -28,16 +28,16 @@ except Exception:
 
 TRAMPAS_PALEOGRAFICAS_MURCIA = (
     (r"\bdamicio\b", "Posible confusión cursiva de «Dionisio» (u otro hermano Salzillo). Verificar 1ª sílaba en el facsímil."),
-    (r"\bxavera\b|\bjaviera\b|\btheresa\b|\bteresa\b", "Verificar en el bloque de comparecencia/firmas si pone «Xavera/Javiera» o «Theresa/Teresa»."),
+    (r"\bxavera\b|\bjaviera\b|\btheresa\b|\bteresa\b", "Verificar en comparecencia/firmas si pone «Xavera/Javiera» o «Theresa/Teresa»."),
     (r"\bcrodes\b", "Posible mala lectura de «Herodes» (H enlazada confundida con C)."),
     (r"\bsalrillo\b|\bsaltillo\b|\bsalsillo\b|\bsarzillo\b|\bzarcillo\b|\bsalcillo\b|\bsarcillo\b", "Variante gráfica de época o errata OCR de «Salzillo» — verificar apellido en tinta."),
     (r"\bvrouenca\b|\bvadienca\b|\burdrenca\b|\burdienca\b|\bhurrenca\b|\bburdignia\b|\balurdinca\b|\bardienca\b|\bvidienca\b|\bhuendierca\b|\bvdienda\b", "Posible variante de pago «La Urdienca». Confirmar vocales iniciales en tinta."),
     (r"\btinader\b|\bbinaza\b", "Posible confusión V/T/B con «Vinader» (Plazuela de Vinader)."),
     (r"\bnorinca\b|\bcardenca\b", "Comprobar en la tinta si lee «Ñora», «Ñorica» o «Urdienca» (no confundir con El Palmar)."),
-    (r"\balguaras\b|\balquazar\b", "Posible confusión de «Alguazas» (Pago de Alguazas) o «Alquázar»."),
+    (r"\balguaras\b|\balquazar\b", "Posible confusión de «Alguazas» o «Alquázar»."),
     (r"\bcorarillas\b|\bcoratillas\b|\bportillas\b|\bcovatillar?\b", "Posible variante/error de «Cobatillas»."),
     (r"\bcathalica\b|\bchatalina\b|\bcachalina\b", "Grafía antigua o confusión de «Santa Catalina»."),
-    (r"\bd\.?n?\s*juan\s+sal[czr]illo\b|\bjuan\s+sal[czr]illo\b", "ALERTA DE NOMBRE: comprobar en tinta si pone «Juan» o es abreviatura de «Fran.co» (Francisco) / «Dionisio»."),
+    (r"\bd\.?n?\s*juan\s+sal[czr]illo\b|\bjuan\s+sal[czr]illo\b", "ALERTA DE NOMBRE: comprobar en tinta si pone «Juan» o abreviatura de «Fran.co» (Francisco) / «Dionisio»."),
     (r"\bnicol[aá]s\s+sal[czr]illo\b", "ALERTA CRONOLÓGICA: Nicolás Salzillo murió en 1727; verificar si el trazo dice Francisco o cita herencia."),
     (r"\btaivilla\b|\btaybilla\b|\btayuilla\b|\btaibilla\b", "Apellido de Juana Taibilla/Taivilla: respetar grafía exacta de la tinta."),
     (r"\blarahiche\b|\bzarayche\b|\bzarauche\b", "Variante s. XVIII de «Zaraíche» (acequia/pago)."),
@@ -45,10 +45,10 @@ TRAMPAS_PALEOGRAFICAS_MURCIA = (
 
 GUIA_GRAFOLOGIA_XVIII = """GUÍA DE GRAFOLOGÍA Y ABREVIATURAS NOTARIALES (MURCIA, S. XVIII):
 - Rasgos cursivos: 's' larga (ſ) ≠ 'f'/'l'; 'b'/'v' intercambiables; 'c'/'ç'/'z' intercambiables; 'H' mayúscula fluida ≠ 'C'.
-- Abreviaturas: Fran.co/D.n Franco = Francisco (NO Juan); Jph = Joseph; Ant.º = Antonio; B.me = Bartolomé; Ju.ª = Juana; dho/dha = dicho/a; fha = fecha; es.no = escribano; v.º = vecino.
-- FÓRMULA DE ESCRIBANO: busca siempre al inicio ('En la ciudad de Murcia...') o al pie ('Ante mí [Nombre del Escribano]') el nombre real del escribano antes de darlo por ilegible.
+- Abreviaturas: Fran.co/D.n Franco = Francisco (NO Juan); Jph = Joseph; Ant.º = Antonio; B.me = Bartolomé; Ju.ª = Juana; dho/dha = dicho/a; fha = fecha; es.no = escribano; v.º = vecino; ttº = testamento.
+- FÓRMULA DE ESCRIBANO: busca siempre al inicio ('En la ciudad de Murcia...') o al pie ('Ante mí [Nombre]') el nombre real del escribano.
 - Moneda/medidas: rs vn / R.s = reales de vellón; mrs = maravedíes (34 mrs = 1 real); d.os = ducados; tahúllas, ochavas, brazas, varas, palmos; andanas (camas gusano seda).
-- HONESTIDAD: NUNCA adivines. Si el trazo es ambiguo escribe [dudoso: A/B] o [ilegible]."""
+- HONESTIDAD ABSOLUTA: NO omitas ninguna línea ni cláusula. Si un trazo es ambiguo escribe [dudoso: A/B] o [ilegible], jamás inventes ni resumas."""
 
 _CLIENTES_GEM = {}
 _PROVS_AGOTADOS = set()
@@ -60,31 +60,31 @@ _ULTIMO_PROVEEDOR = ""
 
 
 def _limpiar(txt: str) -> str:
-    return "".join(
-        c for c in unicodedata.normalize("NFD", str(txt or ""))
-        if unicodedata.category(c) != "Mn"
-    ).lower().strip()
+    return "".join(c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn").lower().strip()
 
 
-def _compactar_lectura_repetitiva(texto: str, max_chars: int = 4200) -> str:
+def _limpiar_bucles_consecutivos(texto: str, max_chars: int = 14000) -> str:
+    """Elimina SOLO repeticiones consecutivas degeneradas del LLM, SIN cortar jamás el centro del protocolo."""
     s = str(texto or "").strip()
-    if len(s) <= max_chars:
-        return s
-    lineas_ok, vistas = [], set()
+    if not s:
+        return ""
+    lineas_ok, prev_k, rep_seg = [], "", 0
     for lin in s.splitlines():
         ln = lin.strip()
         if not ln:
+            if lineas_ok and lineas_ok[-1] != "":
+                lineas_ok.append("")
             continue
-        k = _limpiar(ln)[:90]
-        if k in vistas:
-            continue
-        vistas.add(k)
+        k = _limpiar(ln)[:110]
+        if k == prev_k:
+            rep_seg += 1
+            if rep_seg >= 2:
+                continue
+        else:
+            prev_k, rep_seg = k, 0
         lineas_ok.append(ln)
-    compacto = "\n".join(lineas_ok)
-    if len(compacto) > max_chars:
-        mitad = max_chars // 2 - 40
-        compacto = compacto[:mitad] + "\n[...]\n" + compacto[-mitad:]
-    return compacto
+    res = "\n".join(lineas_ok).strip()
+    return res[:max_chars] if len(res) > max_chars else res
 
 
 def _split_keys(env_name: str) -> list[str]:
@@ -114,11 +114,7 @@ def _descubrir_gemini(rapido: bool = False) -> list[str]:
                 return list(ms)[:5]
         except Exception:
             pass
-    return (
-        ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"]
-        if rapido
-        else ["gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
-    )
+    return ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"] if rapido else ["gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
 
 
 def _descubrir_groq(es_vision: bool) -> list[str]:
@@ -158,17 +154,13 @@ def _usa_thinking(modelo: str) -> bool:
     if ia_comite is not None and hasattr(ia_comite, "_modelo_gemini_usa_thinking"):
         return ia_comite._modelo_gemini_usa_thinking(modelo)
     ml = str(modelo or "").lower()
-    return ("lite" not in ml) and (
-        any(v in ml for v in ("helium", "hydrogen", "3.8", "4-", "3.7", "3.6"))
-        or not bool(re.search(r"gemini-\d", ml))
-    )
+    return ("lite" not in ml) and (any(v in ml for v in ("helium", "hydrogen", "3.8", "4-", "3.7", "3.6")) or not bool(re.search(r"gemini-\d", ml)))
 
 
 def _extraer_json(txt: str) -> dict | None:
     if ia_comite is not None and hasattr(ia_comite, "_extraer_json"):
         return ia_comite._extraer_json(txt)
-    s = re.sub(r"<think>[\s\S]*?</think>", "", str(txt or "")).strip()
-    s = re.sub(r"^```json\s*|^```\s*|```\s*$", "", s, flags=re.I | re.M).strip()
+    s = re.sub(r"^```json\s*|^```\s*|```\s*$", "", re.sub(r"<think>[\s\S]*?</think>", "", str(txt or "")), flags=re.I | re.M).strip()
     try:
         d = json.loads(s)
         return d if isinstance(d, dict) else None
@@ -186,7 +178,7 @@ def _extraer_json(txt: str) -> dict | None:
 def _cliente_gem(k: str, forzar: bool = False):
     if forzar or k not in _CLIENTES_GEM:
         try:
-            _CLIENTES_GEM[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=32_000))
+            _CLIENTES_GEM[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=38_000))
         except Exception:
             _CLIENTES_GEM[k] = genai.Client(api_key=k)
     return _CLIENTES_GEM[k]
@@ -198,25 +190,20 @@ def _extraer_texto_gemini_sin_thoughts(resp) -> str:
         cands = getattr(resp, "candidates", None) or []
         if cands:
             parts = getattr(getattr(cands[0], "content", None), "parts", None) or []
-            trozos = [p.text for p in parts if not getattr(p, "thought", False) and isinstance(getattr(p, "text", None), str)]
-            txt = "".join(trozos).strip()
+            txt = "".join(p.text for p in parts if not getattr(p, "thought", False) and isinstance(getattr(p, "text", None), str)).strip()
     except Exception:
         txt = ""
-    if not txt:
-        txt = (getattr(resp, "text", "") or "").strip()
-    return txt
+    return txt or (getattr(resp, "text", "") or "").strip()
 
 
 # ==============================================================================
-# 1. LABORATORIO DE IMAGEN FORENSE (DESKEW + LAB + SAUVOLA + LUPA ESTRUCTURAL)
+# 1. LABORATORIO DE IMAGEN FORENSE (DESKEW + LAB + CHROMA FERROGÁLICA + SAUVOLA)
 # ==============================================================================
 def _decodificar_bgr(img_bytes: bytes) -> np.ndarray | None:
-    if not img_bytes:
-        return None
-    return cv2.imdecode(np.frombuffer(img_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    return cv2.imdecode(np.frombuffer(img_bytes, dtype=np.uint8), cv2.IMREAD_COLOR) if img_bytes else None
 
 
-def _codificar_jpg(mat: np.ndarray, max_lado: int = 2200, calidad: int = 92) -> bytes:
+def _codificar_jpg(mat: np.ndarray, max_lado: int = 1900, calidad: int = 88) -> bytes:
     h, w = mat.shape[:2]
     if max(h, w) > max_lado:
         esc = float(max_lado) / float(max(h, w))
@@ -229,31 +216,23 @@ def corregir_inclinacion_folio(img_bgr: np.ndarray, max_grados: float = 5.5) -> 
     try:
         h, w = img_bgr.shape[:2]
         esc = min(1.0, 900.0 / float(max(h, w)))
-        small = cv2.resize(img_bgr, (max(1, int(w * esc)), max(1, int(h * esc))))
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        gray = cv2.cvtColor(cv2.resize(img_bgr, (max(1, int(w * esc)), max(1, int(h * esc)))), cv2.COLOR_BGR2GRAY)
         g_crop = gray[int(gray.shape[0] * 0.08):int(gray.shape[0] * 0.92), int(gray.shape[1] * 0.08):int(gray.shape[1] * 0.92)]
         if g_crop.size < 400:
             return img_bgr
-        bw = cv2.adaptiveThreshold(g_crop, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 12)
-        bw = cv2.dilate(bw, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1)), iterations=1)
+        bw = cv2.dilate(cv2.adaptiveThreshold(g_crop, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 12), cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1)), iterations=1)
         ch, cw = bw.shape
-        centro = (cw / 2.0, ch / 2.0)
-
         mejor_ang, mejor_var = 0.0, float(np.var(np.sum(bw > 0, axis=1)))
         for ang in np.arange(-max_grados, max_grados + 0.01, 0.5):
             if abs(ang) < 0.25:
                 continue
-            M = cv2.getRotationMatrix2D(centro, float(ang), 1.0)
-            rot = cv2.warpAffine(bw, M, (cw, ch), flags=cv2.INTER_NEAREST, borderValue=0)
+            rot = cv2.warpAffine(bw, cv2.getRotationMatrix2D((cw / 2.0, ch / 2.0), float(ang), 1.0), (cw, ch), flags=cv2.INTER_NEAREST, borderValue=0)
             var = float(np.var(np.sum(rot > 0, axis=1)))
             if var > mejor_var * 1.005:
-                mejor_var = var
-                mejor_ang = float(ang)
-
+                mejor_var, mejor_ang = var, float(ang)
         if abs(mejor_ang) >= 0.5:
-            M_full = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), mejor_ang, 1.0)
             borde = tuple(int(x) for x in np.median(img_bgr.reshape(-1, 3), axis=0))
-            return cv2.warpAffine(img_bgr, M_full, (w, h), flags=cv2.INTER_CUBIC, borderValue=borde)
+            return cv2.warpAffine(img_bgr, cv2.getRotationMatrix2D((w / 2.0, h / 2.0), mejor_ang, 1.0), (w, h), flags=cv2.INTER_CUBIC, borderValue=borde)
     except Exception:
         pass
     return img_bgr
@@ -264,13 +243,26 @@ def suprimir_sangrado_y_amarilleo(img_bgr: np.ndarray) -> np.ndarray:
         lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)
         bg = cv2.GaussianBlur(l_ch, (0, 0), sigmaX=31, sigmaY=31)
-        l_norm = cv2.divide(l_ch, np.maximum(bg, 95), scale=244)
-        l_f = l_norm.astype(np.float32)
+        l_f = cv2.divide(l_ch, np.maximum(bg, 95), scale=244).astype(np.float32)
         l_f = np.where(l_f > 218.0, np.clip(218.0 + (l_f - 218.0) * 1.45, 0, 255), l_f)
         l_fin = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8)).apply(l_f.astype(np.uint8))
-        a_soft = cv2.addWeighted(a_ch, 0.55, np.full_like(a_ch, 128), 0.45, 0)
-        b_soft = cv2.addWeighted(b_ch, 0.50, np.full_like(b_ch, 128), 0.50, 0)
-        return cv2.cvtColor(cv2.merge([l_fin, a_soft, b_soft]), cv2.COLOR_LAB2BGR)
+        return cv2.cvtColor(cv2.merge([l_fin, cv2.addWeighted(a_ch, 0.55, np.full_like(a_ch, 128), 0.45, 0), cv2.addWeighted(b_ch, 0.50, np.full_like(b_ch, 128), 0.50, 0)]), cv2.COLOR_LAB2BGR)
+    except Exception:
+        return img_bgr
+
+
+def separar_tinta_ferrogalica_chroma(img_bgr: np.ndarray) -> np.ndarray:
+    """Realza tinta ferrogálica oxidada (cálida a*/b*) frente al sangrado frío del reverso."""
+    try:
+        lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        bg_l = cv2.GaussianBlur(l_ch, (0, 0), sigmaX=35, sigmaY=35)
+        l_rel = np.clip(255.0 - (bg_l - l_ch) * 1.45, 0, 255)
+        # Empuja suavemente el contraste de tinta cálida (reverso suele ser menos saturado en a*)
+        a_rel = np.clip(a_ch - np.median(a_ch), -8.0, 28.0)
+        l_comb = np.clip(l_rel - np.maximum(0.0, a_rel) * 2.1, 0, 255).astype(np.uint8)
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l_comb)
+        return cv2.cvtColor(clahe, cv2.COLOR_GRAY2BGR)
     except Exception:
         return img_bgr
 
@@ -281,56 +273,43 @@ def binarizar_sauvola_suave(img_bgr: np.ndarray, window: int = 41, k: float = 0.
         den = cv2.fastNlMeansDenoising(gray, None, h=5, templateWindowSize=7, searchWindowSize=21)
         bg = cv2.morphologyEx(den, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (39, 39)))
         norm = cv2.divide(den, np.maximum(bg, 90), scale=250).astype(np.float32)
-
         w_odd = window if window % 2 == 1 else window + 1
         mean = cv2.boxFilter(norm, cv2.CV_32F, (w_odd, w_odd))
-        sq_mean = cv2.boxFilter(norm * norm, cv2.CV_32F, (w_odd, w_odd))
-        std = np.sqrt(np.maximum(sq_mean - mean * mean, 0.0))
-        thresh = mean * (1.0 + k * ((std / 128.0) - 1.0))
-
-        sauv = np.where(norm > thresh, 255.0, 0.0).astype(np.uint8)
+        std = np.sqrt(np.maximum(cv2.boxFilter(norm * norm, cv2.CV_32F, (w_odd, w_odd)) - mean * mean, 0.0))
+        sauv = np.where(norm > mean * (1.0 + k * ((std / 128.0) - 1.0)), 255.0, 0.0).astype(np.uint8)
         clahe_g = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(norm.astype(np.uint8))
-        mezcla = cv2.addWeighted(clahe_g, 0.58, sauv, 0.42, 0)
-        return cv2.cvtColor(mezcla, cv2.COLOR_GRAY2BGR)
+        return cv2.cvtColor(cv2.addWeighted(clahe_g, 0.56, sauv, 0.44, 0), cv2.COLOR_GRAY2BGR)
     except Exception:
         return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
 
-def generar_tiras_hd_solapadas(img_bgr: np.ndarray, n_tiras: int = 3, max_ancho: int = 2200) -> list[tuple[str, bytes]]:
+def generar_tiras_hd_solapadas(img_bgr: np.ndarray, n_tiras: int = 3, max_ancho: int = 1650) -> list[tuple[str, bytes]]:
     h, _ = img_bgr.shape[:2]
     if h < 900:
-        return [("folio completo", _codificar_jpg(img_bgr, max_lado=max_ancho, calidad=92))]
-    if n_tiras == 3:
-        franjas = [("tira 1/3 cabecera", 0.0, 0.40), ("tira 2/3 cuerpo", 0.32, 0.72), ("tira 3/3 cierre/firmas", 0.62, 1.0)]
-    else:
-        franjas = [("tira 1/2 mitad superior", 0.0, 0.56), ("tira 2/2 mitad inferior", 0.44, 1.0)]
+        return [("folio completo", _codificar_jpg(img_bgr, max_lado=max_ancho, calidad=88))]
+    franjas = [("tira 1/3 cabecera", 0.0, 0.42), ("tira 2/3 cuerpo", 0.32, 0.74), ("tira 3/3 cierre/firmas", 0.62, 1.0)] if n_tiras == 3 else [("tira 1/2 superior", 0.0, 0.58), ("tira 2/2 inferior", 0.42, 1.0)]
     out = []
     for etq, r0, r1 in franjas:
         y0, y1 = max(0, int(h * r0)), min(h, int(h * r1))
         if y1 - y0 >= 120:
-            jb = _codificar_jpg(img_bgr[y0:y1, :], max_lado=max_ancho, calidad=92)
+            jb = _codificar_jpg(img_bgr[y0:y1, :], max_lado=max_ancho, calidad=86)
             if jb:
                 out.append((etq, jb))
     return out
 
 
 def recortar_zonas_estructurales_protocolo(img_bgr: np.ndarray | None) -> list[bytes]:
-    """Recorta con lupa: (1) cabecera inicial y (2) pie de firma del escribano ('Ante mí...')."""
     if img_bgr is None:
         return []
     h, w = img_bgr.shape[:2]
     if h < 600 or w < 400:
         return []
     crops = []
-    # Cabecera (fecha, otorgantes, lugar)
-    c_top = img_bgr[0:int(h * 0.24), :]
-    # Pie y margen derecho donde suelen ir 'Ante mí' y firmas
-    c_bot = img_bgr[int(h * 0.72):h, int(w * 0.20):w]
-    for mat in (c_top, c_bot):
-        if mat.shape[1] < 1300:
-            esc = min(1.8, 1500.0 / float(mat.shape[1]))
+    for mat in (img_bgr[0:int(h * 0.24), :], img_bgr[int(h * 0.72):h, int(w * 0.18):w]):
+        if mat.shape[1] < 1200:
+            esc = min(1.8, 1400.0 / float(mat.shape[1]))
             mat = cv2.resize(mat, (int(mat.shape[1] * esc), int(mat.shape[0] * esc)), interpolation=cv2.INTER_CUBIC)
-        jb = _codificar_jpg(mat, max_lado=1800, calidad=93)
+        jb = _codificar_jpg(mat, max_lado=1550, calidad=88)
         if jb:
             crops.append(jb)
     return crops
@@ -339,32 +318,34 @@ def recortar_zonas_estructurales_protocolo(img_bgr: np.ndarray | None) -> list[b
 def preparar_paquete_forense_folio(img_bytes: bytes) -> dict:
     orig_bgr = _decodificar_bgr(img_bytes)
     if orig_bgr is None:
-        return {"ok": False, "orig_jpg": img_bytes, "lab_jpg": img_bytes, "sauv_jpg": img_bytes, "tiras_lab": [("folio", img_bytes)], "tiras_sauv": [("folio", img_bytes)], "bgr_deskew": None, "lab_bgr": None}
+        return {"ok": False, "orig_jpg": img_bytes, "lab_jpg": img_bytes, "sauv_jpg": img_bytes, "chroma_jpg": img_bytes, "tiras_lab": [("folio", img_bytes)], "tiras_sauv": [("folio", img_bytes)], "bgr_deskew": None, "lab_bgr": None}
     deskew_bgr = corregir_inclinacion_folio(orig_bgr)
     lab_bgr = suprimir_sangrado_y_amarilleo(deskew_bgr)
+    chroma_bgr = separar_tinta_ferrogalica_chroma(deskew_bgr)
     sauv_bgr = binarizar_sauvola_suave(deskew_bgr)
     n_tiras = 3 if deskew_bgr.shape[0] >= 1350 else 2
+    # Mezcla visual de Sauvola + Chroma ferrogálica para el Especialista #2
+    alt_bgr = cv2.addWeighted(sauv_bgr, 0.55, chroma_bgr, 0.45, 0)
     return {
-        "ok": True,
-        "bgr_deskew": deskew_bgr,
-        "lab_bgr": lab_bgr,
-        "orig_jpg": _codificar_jpg(deskew_bgr, max_lado=2300, calidad=90),
-        "lab_jpg": _codificar_jpg(lab_bgr, max_lado=2300, calidad=91),
-        "sauv_jpg": _codificar_jpg(sauv_bgr, max_lado=2300, calidad=90),
-        "tiras_lab": generar_tiras_hd_solapadas(lab_bgr, n_tiras=n_tiras, max_ancho=2200),
-        "tiras_sauv": generar_tiras_hd_solapadas(sauv_bgr, n_tiras=n_tiras, max_ancho=2200),
+        "ok": True, "bgr_deskew": deskew_bgr, "lab_bgr": lab_bgr,
+        "orig_jpg": _codificar_jpg(deskew_bgr, max_lado=1900, calidad=86),
+        "lab_jpg": _codificar_jpg(lab_bgr, max_lado=1900, calidad=87),
+        "sauv_jpg": _codificar_jpg(sauv_bgr, max_lado=1900, calidad=87),
+        "chroma_jpg": _codificar_jpg(chroma_bgr, max_lado=1900, calidad=87),
+        "tiras_lab": generar_tiras_hd_solapadas(lab_bgr, n_tiras=n_tiras, max_ancho=1650),
+        "tiras_sauv": generar_tiras_hd_solapadas(alt_bgr, n_tiras=n_tiras, max_ancho=1650),
     }
 
 
 def ejecutar_kraken_con_lineas(img_bytes: bytes, modelo_path: str) -> tuple[str, list[dict]]:
+    """Extrae texto y confianza media por línea (rec.confidences) para apuntar la lupa a líneas dudosas."""
     if not modelo_path or not img_bytes:
         return "", []
     try:
         from kraken import blla as k_blla, rpred as k_rpred
         from kraken.lib import models as k_models
         net = getattr(ejecutar_kraken_con_lineas, "_net_cache", None)
-        net_path = getattr(ejecutar_kraken_con_lineas, "_net_path", "")
-        if net is None or net_path != modelo_path:
+        if net is None or getattr(ejecutar_kraken_con_lineas, "_net_path", "") != modelo_path:
             net = k_models.load_any(modelo_path)
             ejecutar_kraken_con_lineas._net_cache = net
             ejecutar_kraken_con_lineas._net_path = modelo_path
@@ -385,8 +366,10 @@ def ejecutar_kraken_con_lineas(img_bytes: bytes, modelo_path: str) -> tuple[str,
                     bbox = (int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys)))
                 except Exception:
                     bbox = None
-            lineas_info.append({"texto": pred, "bbox": bbox})
-        return "\n".join(textos)[:5500], lineas_info
+            confs = getattr(rec, "confidences", None) or []
+            conf_med = float(sum(confs) / len(confs)) if confs else 1.0
+            lineas_info.append({"texto": pred, "bbox": bbox, "conf": round(conf_med, 3)})
+        return "\n".join(textos)[:9500], lineas_info
     except Exception:
         return "", []
 
@@ -401,37 +384,54 @@ def recortar_lineas_criticas_zoom(img_bgr: np.ndarray | None, lineas_info: list[
         r"acequi|urdienc|covatill|cobatill|churr|vinader|morer|seda|andan|barrac|enlien|vestir|t[uú]nic|mant|pean|herod|crod)",
         re.I,
     )
-    cand = [li for li in lineas_info if li.get("bbox") and rx_crit.search(li.get("texto", ""))]
+    # Prioriza líneas con BAJA CONFIANZA Kraken (<0.72) O con entidades críticas
+    crit = [li for li in lineas_info if li.get("bbox") and (li.get("conf", 1.0) < 0.72 or rx_crit.search(li.get("texto", "")))]
+    crit.sort(key=lambda li: (0 if li.get("conf", 1.0) < 0.72 else 1, li.get("conf", 1.0)))
     recortes = []
-    for li in cand[:max_recortes * 2]:
+    for li in crit[:max_recortes * 2]:
         if len(recortes) >= max_recortes:
             break
         x0, y0, x1, y1 = li["bbox"]
         pad_y, pad_x = max(28, int((y1 - y0) * 1.4)), max(24, int(w * 0.04))
-        cy0, cy1 = max(0, y0 - pad_y), min(h, y1 + pad_y)
-        cx0, cx1 = max(0, x0 - pad_x), min(w, x1 + pad_x)
+        cy0, cy1, cx0, cx1 = max(0, y0 - pad_y), min(h, y1 + pad_y), max(0, x0 - pad_x), min(w, x1 + pad_x)
         if cy1 - cy0 < 40 or cx1 - cx0 < 120:
             continue
         crop = img_bgr[cy0:cy1, cx0:cx1]
         if crop.shape[1] < 1100:
-            esc = min(2.0, 1400.0 / float(crop.shape[1]))
+            esc = min(2.0, 1350.0 / float(crop.shape[1]))
             crop = cv2.resize(crop, (int(crop.shape[1] * esc), int(crop.shape[0] * esc)), interpolation=cv2.INTER_CUBIC)
-        jb = _codificar_jpg(crop, max_lado=1800, calidad=93)
+        jb = _codificar_jpg(crop, max_lado=1550, calidad=89)
         if jb:
             recortes.append((li["texto"][:60], jb))
     return recortes
 
 
 # ==============================================================================
-# 2. CASCADA MULTI-IA DE 8 PROVEEDORES
+# 2. CASCADA MULTI-IA SIN TARJETA (INCLUYE Z.AI glm-4.6v-flash + POLLINATIONS)
 # ==============================================================================
+def _recompresion_externa(img_b: bytes, max_px: int = 1350) -> str:
+    try:
+        with Image.open(io.BytesIO(img_b)) as raw_im:
+            im = ImageOps.exif_transpose(raw_im).convert("RGB")
+        try:
+            if max(im.size) > max_px:
+                im.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+            with io.BytesIO() as buf:
+                im.save(buf, format="JPEG", quality=82, optimize=True)
+                return base64.b64encode(buf.getvalue()).decode("utf-8")
+        finally:
+            im.close()
+    except Exception:
+        return base64.b64encode(img_b).decode("utf-8")
+
+
 def llamar_ia_forense(
     prompt: str,
     imagenes: list[bytes] | None = None,
     json_mode: bool = False,
     preferir_distinto_de: str = "",
     temperatura: float = 0.0,
-    max_tokens: int = 3200,
+    max_tokens: int = 3800,
     turno_offset: int = 0,
     rapido: bool = False,
 ) -> tuple[str, str]:
@@ -480,12 +480,11 @@ def llamar_ia_forense(
                     txt = _extraer_texto_gemini_sin_thoughts(resp)
                     if txt:
                         _ULTIMO_PROVEEDOR = tag
-                        time.sleep(1.0)
+                        time.sleep(0.8)
                         return txt, tag
                 except Exception as e:
-                    err = str(e)
-                    err_l = err.lower()
-                    print(f"   [Grafología {tag} k{idx_k}] {err[:105]}")
+                    err, err_l = str(e), str(e).lower()
+                    print(f"   [Grafología {tag} k{idx_k}] {err[:100]}")
                     if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
                         for m_all in mods:
                             _GEM_AGOTADOS.add((idx_k, m_all))
@@ -503,29 +502,28 @@ def llamar_ia_forense(
                         fallos_sat_mod += 1
                         if fallos_sat_mod >= 2:
                             _GEM_MOD_COOLDOWN[mod] = time.time() + 90
-                            print(f"   ⏸️ [Grafología] {tag} saturado (pausa 90s).")
                             break
         return "", ""
 
     def _intentar_externos(excluir: str) -> tuple[str, str]:
         cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
         provs = [
-            ("Groq", "https://api.groq.com/openai/v1/chat/completions", _split_keys("GROQ_API_KEY"), _descubrir_groq(es_vis), True, (8, 30)),
-            ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), ["google/gemma-4-31b-it"] if es_vis else _descubrir_nvidia(), False, (8, 30)),
-            ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), [] if es_vis else ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"], False, (8, 25)),
-            ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), [] if es_vis else ["mistral-small-latest", "mistral-medium-latest"], True, (8, 25)),
-            ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", _cf_tokens(), [] if es_vis else ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], False, (8, 25)),
-            ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", _split_keys("OPENROUTER_API_KEY"), _descubrir_openrouter(es_vis), False, (8, 32)),
-            ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-vision-07-2025"] if es_vis else ["command-a-03-2025"], False, (8, 22)),
+            ("Groq", "https://api.groq.com/openai/v1/chat/completions", _split_keys("GROQ_API_KEY"), _descubrir_groq(es_vis), True, (10, 48 if es_vis else 28)),
+            ("Z.AI", "https://api.z.ai/api/paas/v4/chat/completions", _split_keys("ZAI_API_KEY"), ["glm-4.6v-flash"] if es_vis else ["glm-4.7-flash", "glm-4.5-flash"], True, (10, 50 if es_vis else 30)),
+            ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), ["google/gemma-4-31b-it"] if es_vis else _descubrir_nvidia(), False, (10, 50 if es_vis else 30)),
+            ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-vision-07-2025"] if es_vis else ["command-a-03-2025"], False, (10, 48 if es_vis else 26)),
+            ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), [] if es_vis else ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"], False, (10, 28)),
+            ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", _cf_tokens(), ["@cf/meta/llama-3.2-11b-vision-instruct"] if es_vis else ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], False, (10, 46 if es_vis else 28)),
+            ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["pixtral-12b-2409"] if es_vis else ["mistral-small-latest", "mistral-medium-latest"], True, (10, 46 if es_vis else 28)),
+            ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", _split_keys("OPENROUTER_API_KEY"), _descubrir_openrouter(es_vis), False, (10, 50 if es_vis else 32)),
         ]
         ahora = time.time()
-        imgs_ext = imgs[:2] if es_vis else []
+        imgs_b64 = [_recompresion_externa(b, 1350) for b in imgs[:2]] if es_vis else []
         for prov, url, tokens, mods, use_j, req_to in provs:
             if not url or not tokens or not mods:
                 continue
             for tok in tokens:
-                kh = hashlib.md5(tok.encode("utf-8")).hexdigest()[:8]
-                cid = (prov, kh)
+                cid = (prov, hashlib.md5(tok.encode("utf-8")).hexdigest()[:8])
                 if cid in _PROVS_AGOTADOS or ahora < _PROVS_COOLDOWN.get(cid, 0):
                     continue
                 for mod in mods:
@@ -533,14 +531,8 @@ def llamar_ia_forense(
                     if excluir and tag == excluir:
                         continue
                     try:
-                        if es_vis:
-                            content = [{"type": "text", "text": prompt}] + [
-                                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64.b64encode(b).decode('utf-8')}"}}
-                                for b in imgs_ext
-                            ]
-                        else:
-                            content = prompt
-                        pay = {"model": mod, "temperature": temperatura, "max_tokens": min(max_tokens, 3200), "messages": [{"role": "user", "content": content}]}
+                        content = ([{"type": "text", "text": prompt}] + [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}} for b64 in imgs_b64]) if es_vis else prompt
+                        pay = {"model": mod, "temperature": temperatura, "max_tokens": min(max_tokens, 3600), "messages": [{"role": "user", "content": content}]}
                         if json_mode and use_j:
                             pay["response_format"] = {"type": "json_object"}
                         if prov == "Groq" and es_vis and "qwen" in mod.lower():
@@ -567,19 +559,27 @@ def llamar_ia_forense(
                             _PROVS_AGOTADOS.add(cid)
                             break
                         elif r.status_code in (429, 500, 502, 503, 504):
-                            _PROVS_COOLDOWN[cid] = time.time() + 60
+                            _PROVS_COOLDOWN[cid] = time.time() + 55
                             break
                     except Exception as e_ext:
                         print(f"   [Grafología {tag}] {str(e_ext)[:90]}")
-                        _PROVS_COOLDOWN[cid] = time.time() + (300 if (prov == "Cohere" and es_vis) else 45)
+                        _PROVS_COOLDOWN[cid] = time.time() + 75
                         break
+        # Salvavidas final anónimo solo texto
+        if not es_vis:
+            try:
+                rp = requests.post("https://text.pollinations.ai/openai", json={"model": "openai", "messages": [{"role": "user", "content": prompt[:6500]}]}, timeout=(10, 40))
+                if rp.status_code == 200:
+                    ch = (rp.json() or {}).get("choices") or []
+                    txt = str(((ch[0].get("message") or {}).get("content") or "")).strip() if ch else ""
+                    if txt:
+                        _ULTIMO_PROVEEDOR = "pollinations/openai"
+                        return txt, "pollinations/openai"
+            except Exception:
+                pass
         return "", ""
 
-    orden = (
-        (_intentar_externos, _intentar_gemini)
-        if preferir_distinto_de.startswith("gemini/")
-        else (_intentar_gemini, _intentar_externos)
-    )
+    orden = (_intentar_externos, _intentar_gemini) if preferir_distinto_de.startswith("gemini/") else (_intentar_gemini, _intentar_externos)
     for fn in orden:
         txt, tag = fn(preferir_distinto_de)
         if txt:
@@ -593,20 +593,34 @@ def llamar_ia_forense(
 
 
 # ==============================================================================
-# 3. DETECCIÓN DE DISCREPANCIAS Y TRAMPAS PALEOGRÁFICAS
+# 3. JUEZ DE COBERTURA DE LÍNEAS + DETECCIÓN DE DISCREPANCIAS Y TRAMPAS
 # ==============================================================================
 def detectar_trampas_paleograficas(texto: str, anio_doc: int = 0) -> list[str]:
     norm = _limpiar(texto)
-    alertas = []
-    for pat, aviso in TRAMPAS_PALEOGRAFICAS_MURCIA:
-        if re.search(pat, norm):
-            if "nicol" in pat and 0 < anio_doc <= 1727:
-                continue
-            alertas.append(aviso)
-    return alertas
+    return [aviso for pat, aviso in TRAMPAS_PALEOGRAFICAS_MURCIA if re.search(pat, norm) and not ("nicol" in pat and 0 < anio_doc <= 1727)]
 
 
-def comparar_lecturas_ciegas(lect_a: str, lect_b: str, htr: str = "", anio_doc: int = 0) -> dict:
+def auditar_cobertura_lineas(texto_transcrito: str, htr_lineas: list[dict]) -> dict:
+    """Juez determinista (0 tokens): detecta líneas omitidas o cifras perdidas frente a Kraken blla."""
+    if not htr_lineas:
+        return {"ok": True, "ratio_lineas": 1.0, "cifras_faltantes": [], "lineas_baja_conf": 0}
+    n_htr = len(htr_lineas)
+    n_trans = len([x for x in str(texto_transcrito or "").splitlines() if len(x.strip()) >= 8])
+    ratio = round(n_trans / max(1, n_htr), 2)
+    htr_full = _limpiar(" ".join(li.get("texto", "") for li in htr_lineas))
+    trans_norm = _limpiar(texto_transcrito)
+    cifras_htr = set(re.findall(r"\b(?:1[678]\d{2}|\d{2,5})\b", htr_full))
+    cifras_faltantes = sorted(c for c in cifras_htr if c not in trans_norm)[:8]
+    baja_conf = sum(1 for li in htr_lineas if li.get("conf", 1.0) < 0.70)
+    return {
+        "ok": (ratio >= 0.70 and not cifras_faltantes),
+        "ratio_lineas": ratio,
+        "cifras_faltantes": cifras_faltantes,
+        "lineas_baja_conf": baja_conf,
+    }
+
+
+def comparar_lecturas_ciegas(lect_a: str, lect_b: str, htr: str = "", anio_doc: int = 0, htr_lineas: list[dict] | None = None) -> dict:
     def _tokens_criticos(s: str) -> dict:
         sn = _limpiar(s)
         return {
@@ -621,30 +635,22 @@ def comparar_lecturas_ciegas(lect_a: str, lect_b: str, htr: str = "", anio_doc: 
         else (round(difflib.SequenceMatcher(None, _limpiar(lect_a), _limpiar(lect_b)).ratio(), 2) if (lect_a and lect_b) else 0.0)
     )
     ta, tb = _tokens_criticos(lect_a), _tokens_criticos(lect_b)
-    dif_cifras = sorted(set(ta["cifras"]) ^ set(tb["cifras"]))[:10]
-    dif_fechas = sorted(set(ta["fechas"]) ^ set(tb["fechas"]))[:8]
-    dif_nombres = sorted(set(ta["nombres_may"]) ^ set(tb["nombres_may"]))[:10]
+    dif_cifras, dif_fechas, dif_nombres = sorted(set(ta["cifras"]) ^ set(tb["cifras"]))[:10], sorted(set(ta["fechas"]) ^ set(tb["fechas"]))[:8], sorted(set(ta["nombres_may"]) ^ set(tb["nombres_may"]))[:10]
     dudas_explic = re.findall(r"\[(?:dudoso|ilegible|\?)[^\]]{0,60}\]", f"{lect_a}\n{lect_b}", re.I)[:12]
     trampas = detectar_trampas_paleograficas(f"{lect_a}\n{lect_b}\n{htr}", anio_doc=anio_doc)
+    cobertura = auditar_cobertura_lineas(lect_a or lect_b, htr_lineas or [])
     sin_escribano = "escribano" in _limpiar(f"{lect_a}\n{lect_b}") and bool(re.search(r"escribano\s*:?\s*\[?ilegible\]?", _limpiar(f"{lect_a}\n{lect_b}")))
 
     return {
-        "similitud": sim_ab,
-        "dif_cifras": dif_cifras,
-        "dif_fechas": dif_fechas,
-        "dif_nombres": dif_nombres,
-        "dudas_explicitas": dudas_explic,
-        "trampas": trampas,
-        "sin_escribano": sin_escribano,
-        "requiere_arbitraje": bool(
-            (lect_a and lect_b and sim_ab < 0.84)
-            or dif_cifras or dif_fechas or dif_nombres or dudas_explic or trampas or sin_escribano
-        ),
+        "similitud": sim_ab, "dif_cifras": dif_cifras, "dif_fechas": dif_fechas,
+        "dif_nombres": dif_nombres, "dudas_explicitas": dudas_explic, "trampas": trampas,
+        "sin_escribano": sin_escribano, "cobertura": cobertura,
+        "requiere_arbitraje": bool((lect_a and lect_b and sim_ab < 0.85) or dif_cifras or dif_fechas or dif_nombres or dudas_explic or trampas or sin_escribano or not cobertura["ok"]),
     }
 
 
 # ==============================================================================
-# 4. CONSEJO DE 4 ESPECIALISTAS EN GRAFOLOGÍA Y PALEOGRAFÍA FORENSE (v3)
+# 4. CONSEJO DE 4 ESPECIALISTAS FORENSES (CON COBERTURA ÍNTEGRA DE LÍNEAS)
 # ==============================================================================
 def descifrar_folios_forense(doc: dict, imgs_raw: list[bytes], inicio: float, sb_ctx: dict) -> tuple[str, list[bytes]]:
     sb_ctx["ultimo_descifrado_completo"] = False
@@ -652,11 +658,8 @@ def descifrar_folios_forense(doc: dict, imgs_raw: list[bytes], inicio: float, sb
     if not imgs_raw:
         return "", []
 
-    dividir_fn = sb_ctx["dividir_si_doble_folio"]
-    blanco_fn = sb_ctx["pagina_parece_en_blanco"]
-    max_seg = int(sb_ctx.get("max_seg", 560))
-    modelo_kraken = sb_ctx.get("modelo_kraken_path", "")
-    glosario = sb_ctx.get("glosario", "")
+    dividir_fn, blanco_fn = sb_ctx["dividir_si_doble_folio"], sb_ctx["pagina_parece_en_blanco"]
+    max_seg, modelo_kraken, glosario = int(sb_ctx.get("max_seg", 560)), sb_ctx.get("modelo_kraken_path", ""), sb_ctx.get("glosario", "")
     anio_doc = int(doc.get("anio") or 0) if str(doc.get("anio") or "").isdigit() else 0
 
     sub_folios, imgs_muestra = [], []
@@ -669,9 +672,9 @@ def descifrar_folios_forense(doc: dict, imgs_raw: list[bytes], inicio: float, sb
             if len(imgs_muestra) < 6:
                 imgs_muestra.append(paq["lab_jpg"])
             htr_txt, htr_lineas = "", []
-            if modelo_kraken and len(sub_folios) < 5 and (max_seg - (time.time() - inicio)) > 160:
+            if modelo_kraken and len(sub_folios) < 6 and (max_seg - (time.time() - inicio)) > 160:
                 htr_txt, htr_lineas = ejecutar_kraken_con_lineas(paq["sauv_jpg"], modelo_kraken)
-            elif "ejecutar_kraken_htr" in sb_ctx and len(sub_folios) < 4 and (max_seg - (time.time() - inicio)) > 160:
+            elif "ejecutar_kraken_htr" in sb_ctx and len(sub_folios) < 5 and (max_seg - (time.time() - inicio)) > 160:
                 htr_txt = sb_ctx["ejecutar_kraken_htr"](paq["sauv_jpg"])
             sub_folios.append({"etiqueta": f"FOLIO {idx}/{len(imgs_raw)} ({etq_sub})", "paq": paq, "htr_txt": htr_txt, "htr_lineas": htr_lineas})
 
@@ -679,103 +682,88 @@ def descifrar_folios_forense(doc: dict, imgs_raw: list[bytes], inicio: float, sb
         sb_ctx["ultimo_descifrado_completo"] = True
         return "", imgs_muestra
 
-    bloques_salida = []
-    cortado = False
-    es_doc_largo = len(sub_folios) > 4
+    bloques_salida, cortado, es_doc_largo = [], False, len(sub_folios) > 4
     informe = sb_ctx["ultimo_informe_grafologia"]
 
     for f_idx, sf in enumerate(sub_folios):
         if (time.time() - inicio) > (max_seg - 55):
-            print("   ⏱️ [Grafología] Margen de tiempo alcanzado; deteniendo antes de agotar el turno.")
             cortado = True
             break
-
-        paq, etq, htr_txt = sf["paq"], sf["etiqueta"], sf["htr_txt"]
+        paq, etq, htr_txt, htr_lineas = sf["paq"], sf["etiqueta"], sf["htr_txt"], sf["htr_lineas"]
 
         imgs_e1 = [jb for _, jb in paq["tiras_lab"][:3]]
         p_e1 = (
             f"PALEÓGRAFO DIPLOMÁTICO #1 (Murcia s. XVIII). Signatura: {doc['signatura']} | Año: {doc['anio']} | {etq}.\n"
-            f"Recibes {len(imgs_e1)} tiras HD solapadas (de arriba abajo). {GUIA_GRAFOLOGIA_XVIII}\n{glosario}\n"
-            "Lee línea por línea (omite solapamiento). Entrega transcripción diplomática concisa (máx 2600 chars) cuidando fecha, "
-            "escribano ('Ante mí...'), nombres/parientes, 4 linderos, acequias, cifras, seda/andanas y materiales de escultura."
+            f"Recibes {len(imgs_e1)} tiras HD solapadas de arriba abajo. {GUIA_GRAFOLOGIA_XVIII}\n{glosario}\n"
+            "INSTRUCCIÓN CRÍTICA: Transcribe ÍNTEGRAMENTE LÍNEA POR LÍNEA sin resumir NI omitir una sola línea o cláusula (solo omite el solapamiento repetido entre tiras). "
+            "Presta especial atención a fecha, escribano ('Ante mí...'), nombres/parentescos, 4 linderos, acequias, cifras, seda/andanas y materiales."
         )
-        lect_1, prov_1 = llamar_ia_forense(p_e1, imagenes=imgs_e1, json_mode=False, temperatura=0.0, max_tokens=2800, turno_offset=f_idx)
-        lect_1 = _compactar_lectura_repetitiva(lect_1, max_chars=4000)
+        lect_1, prov_1 = llamar_ia_forense(p_e1, imagenes=imgs_e1, json_mode=False, temperatura=0.0, max_tokens=4200, turno_offset=f_idx)
+        lect_1 = _limpiar_bucles_consecutivos(lect_1, max_chars=14000)
         print(f"   -> [Especialista 1 Diplomático] {etq}: {len(lect_1)} chars ({prov_1 or 'sin respuesta'})")
 
         lect_2, prov_2 = "", ""
         if (not es_doc_largo or f_idx < 3) and (max_seg - (time.time() - inicio)) > 95:
             imgs_e2 = [jb for _, jb in paq["tiras_sauv"][:2]] if (len(paq["tiras_sauv"]) > 2 and es_doc_largo) else [jb for _, jb in paq["tiras_sauv"][:3]]
             p_e2 = (
-                f"GRAFÓLOGO #2 (tinta ferrogálica Sauvola). Signatura: {doc['signatura']} | Año: {doc['anio']} | {etq}.\n"
-                f"{GUIA_GRAFOLOGIA_XVIII}\n"
-                + (f"HTR auxiliar (la tinta manda):\n{htr_txt[:2200]}\n" if htr_txt else "")
-                + "LECTURA CIEGA Y CONCISA (MÁXIMO 2500 caracteres, sin repetir líneas). Extrae SOLO:\n"
-                "1) Escribano ('Ante mí...') y nombres/parentescos exactos. 2) Calles/pagos/acequias y 4 linderos. 3) Fechas, cifras y medidas literales. 4) Seda/morerales/andanas o escultura/vestimenta."
+                f"GRAFÓLOGO #2 (Sauvola + Chroma ferrogálica). Signatura: {doc['signatura']} | Año: {doc['anio']} | {etq}.\n"
+                f"{GUIA_GRAFOLOGIA_XVIII}\n" + (f"HTR auxiliar (la tinta manda):\n{htr_txt[:3500]}\n" if htr_txt else "")
+                + "LECTURA CIEGA COMPLETA (sin omitir ninguna línea): 1) Escribano ('Ante mí...') y nombres/parentescos. "
+                "2) Calles/pagos/acequias y 4 linderos. 3) Fechas, cifras y medidas literales. 4) Seda/morerales/andanas o escultura/vestimenta."
             )
-            lect_2, prov_2 = llamar_ia_forense(
-                p_e2, imagenes=imgs_e2, json_mode=False,
-                preferir_distinto_de=prov_1, temperatura=0.0, max_tokens=2200, turno_offset=f_idx + 1,
-            )
-            lect_2 = _compactar_lectura_repetitiva(lect_2, max_chars=3600)
+            lect_2, prov_2 = llamar_ia_forense(p_e2, imagenes=imgs_e2, json_mode=False, preferir_distinto_de=prov_1, temperatura=0.0, max_tokens=3600, turno_offset=f_idx + 1)
+            lect_2 = _limpiar_bucles_consecutivos(lect_2, max_chars=14000)
             print(f"   -> [Especialista 2 Grafólogo] {etq}: {len(lect_2)} chars ({prov_2 or 'omitido/fallo'})")
 
-        diag = comparar_lecturas_ciegas(lect_1, lect_2, htr=htr_txt, anio_doc=anio_doc)
+        diag = comparar_lecturas_ciegas(lect_1, lect_2, htr=htr_txt, anio_doc=anio_doc, htr_lineas=htr_lineas)
         if diag["trampas"]:
             informe["alertas"].extend([f"{etq}: {t}" for t in diag["trampas"]])
+        if not diag["cobertura"]["ok"]:
+            informe["alertas"].append(f"{etq}: Posible línea/cifra omitida (ratio={diag['cobertura']['ratio_lineas']}, cifras={diag['cobertura']['cifras_faltantes']})")
 
-        texto_final_folio = lect_1 or lect_2 or htr_txt or "[Sin lectura]"
-        confianza_folio = "MEDIA" if (lect_1 and not lect_2) else "ALTA"
+        texto_final_folio, confianza_folio = (lect_1 or lect_2 or htr_txt or "[Sin lectura]"), ("MEDIA" if (lect_1 and not lect_2) else "ALTA")
 
         if diag["requiere_arbitraje"] and (max_seg - (time.time() - inicio)) > 80:
-            recortes_zoom = recortar_lineas_criticas_zoom(paq["bgr_deskew"], sf["htr_lineas"], max_recortes=2)
+            recortes_zoom = recortar_lineas_criticas_zoom(paq["bgr_deskew"], htr_lineas, max_recortes=2)
             imgs_juez = [paq["lab_jpg"]] + [jb for _, jb in recortes_zoom]
             if len(imgs_juez) < 3:
-                zonas_est = recortar_zonas_estructurales_protocolo(paq.get("lab_bgr"))
-                for z in zonas_est:
+                for z in recortar_zonas_estructurales_protocolo(paq.get("lab_bgr")):
                     if len(imgs_juez) < 4:
                         imgs_juez.append(z)
             if len(imgs_juez) == 1 and paq["tiras_lab"]:
                 imgs_juez.append(paq["tiras_lab"][0][1])
 
             p_juez = (
-                f"JUEZ GRAFÓLOGO ARBITRAL. Resuelve conflictos mirando la TINTA del facsímil original y los recortes con lupa (cabecera y firma 'Ante mí').\n"
+                f"JUEZ GRAFÓLOGO ARBITRAL. Resuelve conflictos y recupera líneas omitidas mirando la TINTA del facsímil y lupas.\n"
                 f"Signatura: {doc['signatura']} | Año: {doc['anio']} | {etq}\n{GUIA_GRAFOLOGIA_XVIII}\n"
-                f"DISCREPANCIAS: sim={diag['similitud']} | cifras={diag['dif_cifras']} | fechas={diag['dif_fechas']} | nombres={diag['dif_nombres']} | dudas={diag['dudas_explicitas'][:6]} | sin_escribano={diag['sin_escribano']} | trampas={diag['trampas']}\n"
-                f"LECTURA #1 ({prov_1}):\n{lect_1[:3200]}\n\nLECTURA #2 ({prov_2}):\n{lect_2[:2800]}\n\n"
-                'SOLO JSON: {"transcripcion_diplomatica":"...","transcripcion_normalizada":"...","escribano_detectado":"...","confianza_global":"ALTA|MEDIA|DUDOSA",'
-                '"disputas_resueltas":[{"punto":"...","veredicto":"...","confianza":"ALTA|MEDIA|DUDOSA"}],'
-                '"requiere_revision_humana":false}'
+                f"COBERTURA: ratio={diag['cobertura']['ratio_lineas']} | cifras_faltantes={diag['cobertura']['cifras_faltantes']} | baja_conf_kraken={diag['cobertura']['lineas_baja_conf']}\n"
+                f"DISCREPANCIAS: sim={diag['similitud']} | cifras={diag['dif_cifras']} | fechas={diag['dif_fechas']} | nombres={diag['dif_nombres']} | dudas={diag['dudas_explicitas'][:6]} | trampas={diag['trampas']}\n"
+                f"LECTURA #1 ({prov_1}):\n{lect_1[:6500]}\n\nLECTURA #2 ({prov_2}):\n{lect_2[:5500]}\n\n"
+                'SOLO JSON: {"transcripcion_diplomatica":"ÍNTEGRA sin omitir líneas","transcripcion_normalizada":"...","escribano_detectado":"...","confianza_global":"ALTA|MEDIA|DUDOSA","disputas_resueltas":[{"punto":"...","veredicto":"...","confianza":"ALTA|MEDIA|DUDOSA"}],"requiere_revision_humana":false}'
             )
-            raw_j, prov_j = llamar_ia_forense(
-                p_juez, imagenes=imgs_juez, json_mode=True,
-                preferir_distinto_de=prov_2 or prov_1, temperatura=0.0, max_tokens=3200, turno_offset=f_idx + 2,
-            )
+            raw_j, prov_j = llamar_ia_forense(p_juez, imagenes=imgs_juez, json_mode=True, preferir_distinto_de=prov_2 or prov_1, temperatura=0.0, max_tokens=4400, turno_offset=f_idx + 2)
             dj = _extraer_json(raw_j)
             if isinstance(dj, dict) and (dj.get("transcripcion_normalizada") or dj.get("transcripcion_diplomatica")):
-                td = str(dj.get("transcripcion_diplomatica") or "").strip()
-                tn = str(dj.get("transcripcion_normalizada") or "").strip()
-                escr_d = str(dj.get("escribano_detectado") or "").strip()
+                td, tn, escr_d = str(dj.get("transcripcion_diplomatica") or "").strip(), str(dj.get("transcripcion_normalizada") or "").strip(), str(dj.get("escribano_detectado") or "").strip()
                 confianza_folio = str(dj.get("confianza_global") or "MEDIA").upper()
-                res_disp = dj.get("disputas_resueltas") or []
-                disp_txt = "\n".join(f"- {d.get('punto','')}: {d.get('veredicto','')} [{d.get('confianza','?')}]" for d in res_disp if isinstance(d, dict))
+                disp_txt = "\n".join(f"- {d.get('punto','')}: {d.get('veredicto','')} [{d.get('confianza','?')}]" for d in (dj.get("disputas_resueltas") or []) if isinstance(d, dict))
                 texto_final_folio = (
-                    f"=== {etq} [CONSENSO GRAFOLÓGICO: {confianza_folio} | Juez: {prov_j}] ===\n"
+                    f"=== {etq} [CONSENSO GRAFOLÓGICO: {confianza_folio} | Juez: {prov_j} | cob={diag['cobertura']['ratio_lineas']}] ===\n"
                     + (f"Escribano verificado: {escr_d}\n" if escr_d else "")
                     + (f"[EDICIÓN NORMALIZADA]\n{tn}\n\n" if tn else "")
                     + (f"[TRANSCRIPCIÓN DIPLOMÁTICA LITERAL]\n{td}\n\n" if td else "")
                     + (f"[DICTAMEN ARBITRAL]\n{disp_txt}" if disp_txt else "")
                 ).strip()
-                if dj.get("requiere_revision_humana") or confianza_folio == "DUDOSA":
+                if dj.get("requiere_revision_humana") or confianza_folio == "DUDOSA" or not diag["cobertura"]["ok"]:
                     informe["requiere_revision_humana"] = True
-                print(f"   -> [Juez Grafólogo] {etq}: {confianza_folio} ({prov_j}, disputas={len(res_disp)})")
+                print(f"   -> [Juez Grafólogo] {etq}: {confianza_folio} ({prov_j}, cob={diag['cobertura']['ratio_lineas']})")
             else:
                 informe["requiere_revision_humana"] = True
                 texto_final_folio = f"=== {etq} [SIN ARBITRAJE FINAL — REVISAR] ===\n{lect_1}\n\n" + (f"--- [COTEJO #2] ---\n{lect_2}" if lect_2 else "")
         else:
-            texto_final_folio = f"=== {etq} [LECTURA CONSENSUADA sim={diag['similitud']} | {prov_1}] ===\n{lect_1}"
+            texto_final_folio = f"=== {etq} [LECTURA CONSENSUADA sim={diag['similitud']} | cob={diag['cobertura']['ratio_lineas']} | {prov_1}] ===\n{lect_1}"
 
-        informe["folios"].append({"etiqueta": etq, "prov_1": prov_1, "prov_2": prov_2, "similitud": diag["similitud"], "confianza": confianza_folio, "trampas": diag["trampas"]})
+        informe["folios"].append({"etiqueta": etq, "prov_1": prov_1, "prov_2": prov_2, "similitud": diag["similitud"], "cobertura": diag["cobertura"]["ratio_lineas"], "confianza": confianza_folio, "trampas": diag["trampas"]})
         bloques_salida.append(texto_final_folio)
 
     sb_ctx["ultimo_descifrado_completo"] = (not cortado) and bool(bloques_salida)
