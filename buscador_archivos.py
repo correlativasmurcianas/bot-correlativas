@@ -1,4 +1,5 @@
 import base64
+import gzip
 import hashlib
 import html
 import io
@@ -8,12 +9,14 @@ import re
 import sys
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pymupdf
 import pytesseract
 import requests
+from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -38,6 +41,7 @@ USAR_OCR = os.environ.get("USAR_OCR", "true").strip().lower() in ("1", "true", "
 MAX_SEGUNDOS = max(120, int(os.environ.get("MAX_SEGUNDOS_BUSQUEDA", "720") or 720))
 
 TAB_RESULTADOS = "Buscador_Resultados"
+CACHE_OCR_NOMBRE = "cache_ocr_buscador.json.gz"
 OUT_DIR = os.path.join(os.getcwd(), "out_busqueda")
 
 try:
@@ -80,14 +84,11 @@ def _cel(row: list, idx: int) -> str:
 
 def _compilar_patrones(termino_raw: str) -> list[tuple[str, re.Pattern]]:
     partes = [p.strip() for p in re.split(r"[,;|]+", termino_raw) if p.strip()]
-    if not partes:
-        return []
     pats = []
     for p in partes:
         pn = re.sub(r"\s+", " ", _norm(p))
         if not pn:
             continue
-        # Permite espacios o saltos de línea flexibles entre palabras del nombre
         rx_s = r"\b" + r"\s+".join(re.escape(w) for w in pn.split()) + r"\b"
         pats.append((p, re.compile(rx_s, re.I)))
     return pats
@@ -125,57 +126,154 @@ def _descargar_drive_bytes(drive_svc, fid: str) -> bytes:
         return b""
 
 
-def _extraer_texto_pdf_o_imagen(raw: bytes, usar_ocr: bool = True) -> list[tuple[int, str]]:
-    """Devuelve lista de (num_pagina, texto) para PDF o imagen."""
+def _descargar_lote_paralelo(drive_svc, creds, fids: list[str]) -> dict[str, bytes]:
+    out = {}
+    if not fids:
+        return out
+    try:
+        if not creds.valid or not creds.token:
+            creds.refresh(GoogleAuthRequest())
+        token = creds.token
+    except Exception:
+        token = ""
+
+    if token and len(fids) > 1:
+        headers = {"Authorization": f"Bearer {token}"}
+
+        def _dl(fid: str):
+            r = requests.get(f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media&supportsAllDrives=true", headers=headers, timeout=24)
+            return (fid, r.content) if (r.status_code == 200 and len(r.content) > 400) else (fid, b"")
+
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            for fut in as_completed([ex.submit(_dl, fid) for fid in fids]):
+                try:
+                    fid, data = fut.result()
+                    if data:
+                        out[fid] = data
+                except Exception:
+                    pass
+
+    for fid in fids:
+        if fid not in out:
+            b = _descargar_drive_bytes(drive_svc, fid)
+            if b:
+                out[fid] = b
+    return out
+
+
+def _ocr_pagina_img_bytes(img_bytes: bytes) -> str:
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as raw_im:
+            im = ImageOps.exif_transpose(raw_im).convert("L")
+        try:
+            if max(im.size) > 2000:
+                im.thumbnail((2000, 2000), Image.Resampling.LANCZOS)
+            return (pytesseract.image_to_string(im, lang="spa", config="--psm 6") or "").strip()
+        finally:
+            im.close()
+    except Exception:
+        return ""
+
+
+def _extraer_texto_pdf_o_imagen(raw: bytes, ubicacion: str = "", usar_ocr: bool = True) -> dict[str, str]:
+    """Devuelve {num_pagina_str: texto}. Prioriza página indicada en ubicacion y tope de 8 págs OCR por PDF."""
     if not raw or len(raw) < 400:
-        return []
-    paginas_txt = []
+        return {}
+    pags_txt = {}
     if raw.startswith(b"%PDF-"):
+        imgs_para_ocr = []
+        pag_pref = 0
+        mp = re.search(r"P[aá]g\.?\s*(\d+)", str(ubicacion or ""), re.I)
+        if mp:
+            pag_pref = max(1, int(mp.group(1)))
         try:
             doc = pymupdf.open(stream=raw, filetype="pdf")
             try:
-                for i in range(min(len(doc), 30)):
+                indices = list(range(min(len(doc), 25)))
+                if pag_pref and (pag_pref - 1) in indices:
+                    indices.remove(pag_pref - 1)
+                    indices.insert(0, pag_pref - 1)
+                for i in indices:
                     t = (doc[i].get_text("text") or "").strip()
-                    if len(t) < 120 and usar_ocr:
+                    if len(t) >= 120:
+                        pags_txt[str(i + 1)] = t
+                    elif usar_ocr and len(imgs_para_ocr) < 8:
                         try:
-                            pix = doc[i].get_pixmap(dpi=165, alpha=False)
-                            im = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                            try:
-                                t = (pytesseract.image_to_string(im, lang="spa", config="--psm 6") or "").strip()
-                            finally:
-                                im.close()
+                            pix = doc[i].get_pixmap(dpi=155, alpha=False)
+                            imgs_para_ocr.append((str(i + 1), pix.tobytes("jpeg")))
                         except Exception:
                             pass
-                    if t:
-                        paginas_txt.append((i + 1, t))
             finally:
                 doc.close()
         except Exception:
             pass
+        if imgs_para_ocr:
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                futs = {ex.submit(_ocr_pagina_img_bytes, jb): pnum for pnum, jb in imgs_para_ocr}
+                for fut in as_completed(futs):
+                    pnum = futs[fut]
+                    try:
+                        t_ocr = fut.result()
+                        if t_ocr:
+                            pags_txt[pnum] = t_ocr
+                    except Exception:
+                        pass
     elif usar_ocr:
-        try:
-            with Image.open(io.BytesIO(raw)) as raw_im:
-                im = ImageOps.exif_transpose(raw_im).convert("L")
-            try:
-                if max(im.size) > 2200:
-                    im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
-                t = (pytesseract.image_to_string(im, lang="spa", config="--psm 6") or "").strip()
-                if t:
-                    paginas_txt.append((1, t))
-            finally:
-                im.close()
-        except Exception:
-            pass
-    return paginas_txt
+        t = _ocr_pagina_img_bytes(raw)
+        if t:
+            pags_txt["1"] = t
+    return pags_txt
+
+
+def _cargar_cache_ocr_drive(drive_svc) -> tuple[dict, str]:
+    try:
+        res = drive_svc.files().list(
+            q=f"name = '{CACHE_OCR_NOMBRE}' and trashed = false",
+            orderBy="modifiedTime desc", pageSize=2, fields="files(id)",
+            includeItemsFromAllDrives=True, supportsAllDrives=True,
+        ).execute()
+        files = res.get("files") or []
+        if not files:
+            return {}, ""
+        fid = files[0]["id"]
+        raw = _descargar_drive_bytes(drive_svc, fid)
+        if raw:
+            data = json.loads(gzip.decompress(raw).decode("utf-8"))
+            if isinstance(data, dict):
+                return data, fid
+    except Exception:
+        pass
+    return {}, ""
+
+
+def _guardar_cache_ocr_drive(cache_ocr: dict, old_fid: str) -> None:
+    if not DRIVE_UPLOAD_URL or not cache_ocr:
+        return
+    try:
+        gz = gzip.compress(json.dumps(cache_ocr, ensure_ascii=False).encode("utf-8"))
+        pay = {
+            "folderId": "PUBLICACIONES",
+            "fileName": CACHE_OCR_NOMBRE,
+            "mimeType": "application/gzip",
+            "fileBase64": base64.b64encode(gz).decode("utf-8"),
+        }
+        if WEBAPP_SECRET:
+            pay["secret"] = WEBAPP_SECRET
+        r = requests.post(DRIVE_UPLOAD_URL, json=pay, timeout=45)
+        if r.status_code == 200 and r.text.strip().startswith("{"):
+            new_id = str(r.json().get("id") or "")
+            if new_id and old_fid and old_fid != new_id:
+                del_p = {"accion": "eliminar_archivo", "fileId": old_fid}
+                if WEBAPP_SECRET:
+                    del_p["secret"] = WEBAPP_SECRET
+                requests.post(DRIVE_UPLOAD_URL, json=del_p, timeout=20)
+    except Exception:
+        pass
 
 
 def _buscar_en_sheets(sheets_svc, patrones: list, cof_filtro_norm: str) -> tuple[list[dict], list[dict]]:
-    """Busca en todas las pestañas de archivo y devuelve (resultados, candidatos_drive_sin_transcripcion)."""
-    resultados = []
-    sin_transcripcion = []
-    vistos_res = set()
+    resultados, sin_transcripcion, vistos_res = [], [], set()
 
-    # 1) Hemeroteca
     rows_h = _leer_rango(sheets_svc, "'Hemeroteca'!A1:M")
     if len(rows_h) > 1:
         for i, r in enumerate(rows_h[1:], start=2):
@@ -202,10 +300,9 @@ def _buscar_en_sheets(sheets_svc, patrones: list, cof_filtro_norm: str) -> tuple
                 if fid:
                     sin_transcripcion.append({
                         "fid": fid, "archivo": arch, "fecha": fecha,
-                        "cofradia": cof, "periodico": per, "drive_url": url,
+                        "cofradia": cof, "periodico": per, "ubicacion": ubic, "drive_url": url,
                     })
 
-    # 2) Libro_Paginas
     for i, r in enumerate(_leer_rango(sheets_svc, "'Libro_Paginas'!A2:W"), start=2):
         eid = _cel(r, 0)
         if not eid:
@@ -222,7 +319,6 @@ def _buscar_en_sheets(sheets_svc, patrones: list, cof_filtro_norm: str) -> tuple
                 "fragmento": " | ".join(frags), "drive_url": url,
             })
 
-    # 3) Libro_Fotos
     for i, r in enumerate(_leer_rango(sheets_svc, "'Libro_Fotos'!A2:N"), start=2):
         if not _cel(r, 0):
             continue
@@ -237,7 +333,6 @@ def _buscar_en_sheets(sheets_svc, patrones: list, cof_filtro_norm: str) -> tuple
                 "fragmento": " | ".join(frags), "drive_url": _cel(r, 3),
             })
 
-    # 4) Programadas_IG y pestañas Salzillo si existen
     meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
     titulos_tabs = {s["properties"]["title"] for s in meta.get("sheets", [])}
     for tab in ("Programadas_IG", "Documentos_Salzillo", "Propiedades_Salzillo", "Obras_Salzillo", "Salzillo_Documentos"):
@@ -260,18 +355,15 @@ def _buscar_en_sheets(sheets_svc, patrones: list, cof_filtro_norm: str) -> tuple
 
 
 def _listar_drive_recursivo(drive_svc, root_fid: str, max_files: int = 450) -> list[dict]:
-    excl_pref = ("lamina_", "rec_", "libro_cap_", "cubierta_", "dossier_", "mosaico", "cover")
-    archivos = []
-    cola, vistas = [root_fid], {root_fid}
+    excl_pref = ("lamina_", "rec_", "libro_cap_", "cubierta_", "dossier_", "mosaico", "cover", "cache_ocr_")
+    archivos, cola, vistas = [], [root_fid], {root_fid}
     while cola and len(archivos) < max_files:
         cur = cola.pop(0)
         pt = None
         while len(archivos) < max_files:
             res = drive_svc.files().list(
-                q=f"'{cur}' in parents and trashed = false",
-                pageSize=100, pageToken=pt,
-                fields="nextPageToken, files(id, name, mimeType)",
-                includeItemsFromAllDrives=True, supportsAllDrives=True,
+                q=f"'{cur}' in parents and trashed = false", pageSize=100, pageToken=pt,
+                fields="nextPageToken, files(id, name, mimeType)", includeItemsFromAllDrives=True, supportsAllDrives=True,
             ).execute()
             for f in res.get("files", []):
                 fid, nom, mime = str(f.get("id") or ""), str(f.get("name") or ""), str(f.get("mimeType") or "").lower()
@@ -286,10 +378,7 @@ def _listar_drive_recursivo(drive_svc, root_fid: str, max_files: int = 450) -> l
                 if any(nl.startswith(p) for p in excl_pref):
                     continue
                 if "pdf" in mime or "image" in mime or nl.endswith((".pdf", ".jpg", ".jpeg", ".png")):
-                    archivos.append({
-                        "fid": fid, "archivo": nom, "fecha": "-", "cofradia": "-",
-                        "periodico": "Drive", "drive_url": f"https://drive.google.com/file/d/{fid}/view",
-                    })
+                    archivos.append({"fid": fid, "archivo": nom, "fecha": "-", "cofradia": "-", "periodico": "Drive", "ubicacion": "", "drive_url": f"https://drive.google.com/file/d/{fid}/view"})
                 if len(archivos) >= max_files:
                     break
             pt = res.get("nextPageToken")
@@ -303,7 +392,6 @@ def _guardar_reportes_y_sheet(sheets_svc, termino: str, resultados: list[dict]) 
     slug = re.sub(r"[^a-z0-9]+", "_", _norm(termino)).strip("_")[:35] or "consulta"
     ahora_es = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
 
-    # 1) HTML descargable como Artifact
     rows_html = "".join(
         f"<tr><td>{html.escape(r['origen'])}</td><td><strong>{html.escape(r['archivo'])}</strong></td>"
         f"<td>{html.escape(r['fecha'])}</td><td>{html.escape(r['cofradia'])}</td><td>Pág. {html.escape(r['pagina'])}</td>"
@@ -321,11 +409,9 @@ def _guardar_reportes_y_sheet(sheets_svc, termino: str, resultados: list[dict]) 
         f"<table><thead><tr><th>Origen</th><th>Archivo</th><th>Fecha</th><th>Cofradía</th><th>Pág.</th><th>Fragmento</th><th>Drive</th></tr></thead><tbody>"
         f"{rows_html or '<tr><td colspan=7>Sin coincidencias.</td></tr>'}</tbody></table></body></html>"
     )
-    html_path = os.path.join(OUT_DIR, f"BUSQUEDA_{slug}.html")
-    with open(html_path, "w", encoding="utf-8") as fh:
+    with open(os.path.join(OUT_DIR, f"BUSQUEDA_{slug}.html"), "w", encoding="utf-8") as fh:
         fh.write(html_doc)
 
-    # 2) Guardar en pestaña Buscador_Resultados de Sheets
     meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
     tabs = {s["properties"]["title"] for s in meta.get("sheets", [])}
     if TAB_RESULTADOS not in tabs:
@@ -335,23 +421,12 @@ def _guardar_reportes_y_sheet(sheets_svc, termino: str, resultados: list[dict]) 
             body={"values": [["Fecha_Busqueda", "Termino", "Origen", "Archivo", "Fecha_Doc", "Cofradia", "Pagina", "Fragmento", "Drive_Url"]]},
         ))
     if resultados:
-        filas = [
-            [ahora_es, termino, r["origen"], r["archivo"], r["fecha"], r["cofradia"], r["pagina"], r["fragmento"][:480], r["drive_url"]]
-            for r in resultados[:150]
-        ]
-        _sheets_exec(sheets_svc.spreadsheets().values().append(
-            spreadsheetId=SHEET_ID, range=f"'{TAB_RESULTADOS}'!A:I", valueInputOption="RAW", body={"values": filas},
-        ))
+        filas = [[ahora_es, termino, r["origen"], r["archivo"], r["fecha"], r["cofradia"], r["pagina"], r["fragmento"][:480], r["drive_url"]] for r in resultados[:150]]
+        _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_RESULTADOS}'!A:I", valueInputOption="RAW", body={"values": filas}))
 
-    # 3) Subir HTML a Drive si está configurado DRIVE_UPLOAD_URL
     if DRIVE_UPLOAD_URL:
         try:
-            pay = {
-                "folderId": "PUBLICACIONES",
-                "fileName": f"BUSQUEDA_{slug}_{hashlib.md5(ahora_es.encode()).hexdigest()[:5]}.html",
-                "mimeType": "text/html",
-                "fileBase64": base64.b64encode(html_doc.encode("utf-8")).decode("utf-8"),
-            }
+            pay = {"folderId": "PUBLICACIONES", "fileName": f"BUSQUEDA_{slug}_{hashlib.md5(ahora_es.encode()).hexdigest()[:5]}.html", "mimeType": "text/html", "fileBase64": base64.b64encode(html_doc.encode("utf-8")).decode("utf-8")}
             if WEBAPP_SECRET:
                 pay["secret"] = WEBAPP_SECRET
             rp = requests.post(DRIVE_UPLOAD_URL, json=pay, timeout=35)
@@ -396,30 +471,61 @@ def main() -> int:
                 cands_drive.append(item_d)
                 vistos_f.add(item_d["fid"])
 
-    vistos_ids = set()
-    escaneados = 0
-    for item in cands_drive:
-        if (time.time() - t0) > (MAX_SEGUNDOS - 35):
-            print("   ⏳ Tope de tiempo alcanzado en escaneo Drive.")
+    # Dedup candidatos por fid
+    cola_unicos, vistos_ids = [], set()
+    for it in cands_drive:
+        if it["fid"] not in vistos_ids:
+            vistos_ids.add(it["fid"])
+            cola_unicos.append(it)
+
+    cache_ocr, cache_fid = _cargar_cache_ocr_drive(drive_svc) if cola_unicos else ({}, "")
+    if cache_ocr:
+        print(f"   ⚡ Caché OCR cargada desde Drive ({len(cache_ocr)} archivo(s) instantáneos).")
+
+    # 1) Buscar primero instantáneamente en los que ya estén en caché OCR
+    pendientes_descarga = []
+    for it in cola_unicos:
+        ent_c = cache_ocr.get(it["fid"])
+        if ent_c and isinstance(ent_c, dict):
+            for num_p, txt_p in ent_c.items():
+                frags = _buscar_fragmentos(txt_p, patrones)
+                if frags:
+                    resultados.append({"origen": f"Drive caché (pág. {num_p})", "archivo": it["archivo"], "fecha": it["fecha"], "cofradia": it["cofradia"], "periodico": it["periodico"], "pagina": str(num_p), "fragmento": " | ".join(frags), "drive_url": it["drive_url"]})
+                    print(f"   ★ HALLADO (caché): {it['archivo']} (pág. {num_p}) -> {it['drive_url']}")
+        else:
+            pendientes_descarga.append(it)
+
+    # 2) Descargar y leer por lotes paralelos los pendientes de OCR
+    escaneados, cache_modificada = 0, False
+    total_pend = len(pendientes_descarga)
+    for ini in range(0, total_pend, 16):
+        if (time.time() - t0) > (MAX_SEGUNDOS - 50):
+            print(f"   ⏳ Tope de tiempo alcanzado en {escaneados}/{total_pend} nuevos (la caché guardará lo procesado).")
             break
-        fid = item["fid"]
-        if fid in vistos_ids:
-            continue
-        vistos_ids.add(fid)
-        raw = _descargar_drive_bytes(drive_svc, fid)
-        if not raw:
-            continue
-        escaneados += 1
-        for num_p, txt_p in _extraer_texto_pdf_o_imagen(raw, usar_ocr=USAR_OCR):
-            frags = _buscar_fragmentos(txt_p, patrones)
-            if frags:
-                resultados.append({
-                    "origen": f"Drive (PDF/OCR pág. {num_p})", "archivo": item["archivo"],
-                    "fecha": item["fecha"], "cofradia": item["cofradia"],
-                    "periodico": item["periodico"], "pagina": str(num_p),
-                    "fragmento": " | ".join(frags), "drive_url": item["drive_url"],
-                })
-                print(f"   ★ HALLADO en Drive: {item['archivo']} (pág. {num_p}) -> {item['drive_url']}")
+        lote = pendientes_descarga[ini:ini + 16]
+        bytes_map = _descargar_lote_paralelo(drive_svc, creds, [x["fid"] for x in lote])
+        for it in lote:
+            if (time.time() - t0) > (MAX_SEGUNDOS - 45):
+                break
+            raw = bytes_map.get(it["fid"])
+            if not raw:
+                continue
+            escaneados += 1
+            pags_txt = _extraer_texto_pdf_o_imagen(raw, ubicacion=it.get("ubicacion") or "", usar_ocr=USAR_OCR)
+            if pags_txt:
+                cache_ocr[it["fid"]] = {k: v[:12000] for k, v in pags_txt.items()}
+                cache_modificada = True
+            for num_p, txt_p in pags_txt.items():
+                frags = _buscar_fragmentos(txt_p, patrones)
+                if frags:
+                    resultados.append({"origen": f"Drive (PDF/OCR pág. {num_p})", "archivo": it["archivo"], "fecha": it["fecha"], "cofradia": it["cofradia"], "periodico": it["periodico"], "pagina": str(num_p), "fragmento": " | ".join(frags), "drive_url": it["drive_url"]})
+                    print(f"   ★ HALLADO en Drive: {it['archivo']} (pág. {num_p}) -> {it['drive_url']}")
+            if escaneados % 10 == 0 or escaneados == total_pend:
+                print(f"   🔎 Progreso Drive: {escaneados}/{total_pend} ({int(time.time() - t0)}s) | Hallazgos totales: {len(resultados)}")
+
+    if cache_modificada:
+        _guardar_cache_ocr_drive(cache_ocr, cache_fid)
+        print(f"   💾 Caché OCR actualizada en Drive ({len(cache_ocr)} archivo(s) indexados para futuras búsquedas de 3s).")
 
     print("\n==================== RESUMEN DE COINCIDENCIAS ====================")
     for idx, r in enumerate(resultados, start=1):
@@ -429,7 +535,7 @@ def main() -> int:
             print(f"    🔗 {r['drive_url']}")
 
     url_html = _guardar_reportes_y_sheet(sheets_svc, TERMINO_RAW, resultados)
-    print(f"\n[FIN BUSCADOR] Total: {len(resultados)} hallazgo(s) | Escaneados en Drive: {escaneados} | Tiempo: {int(time.time() - t0)}s")
+    print(f"\n[FIN BUSCADOR] Total: {len(resultados)} hallazgo(s) | Escaneados nuevos: {escaneados} | Tiempo: {int(time.time() - t0)}s")
     if url_html:
         print(f"🌐 Informe HTML en Drive: {url_html}")
     return 0
