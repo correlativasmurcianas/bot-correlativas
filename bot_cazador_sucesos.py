@@ -222,13 +222,15 @@ Devuelve SOLO JSON:
 
 
 def _sheets_exec(req):
-    for intento in range(4):
+    max_intentos = 5
+    for intento in range(max_intentos):
         try:
             return req.execute()
         except HttpError as e:
-            if getattr(e.resp, "status", None) in (429, 500, 503) and intento < 3:
-                espera = 15 * (intento + 1)
-                print(f"   ⏳ Cuota Sheets ({e.resp.status}), esperando {espera}s...")
+            status = getattr(e.resp, "status", None)
+            if status in (429, 500, 503) and intento < max_intentos - 1:
+                espera = min(120, 10 * (2 ** intento))
+                print(f"   ⏳ Cuota Sheets ({status}), backoff {espera}s (intento {intento + 1}/{max_intentos})...")
                 time.sleep(espera)
                 continue
             raise
@@ -237,16 +239,17 @@ def _sheets_exec(req):
 def _flush_memoria(sheets_svc, mem_lote: list[list]):
     if not mem_lote:
         return
-    for i in range(0, len(mem_lote), 200):
+    while mem_lote:
+        bloque = mem_lote[:200]
         _sheets_exec(
             sheets_svc.spreadsheets().values().append(
                 spreadsheetId=SHEET_ID,
                 range=f"'{PESTANA_MEMORIA}'!A:E",
                 valueInputOption="RAW",
-                body={"values": mem_lote[i:i + 200]},
+                body={"values": bloque},
             )
         )
-    mem_lote.clear()
+        del mem_lote[:len(bloque)]
 
 
 def _limpiar(txt: str) -> str:
