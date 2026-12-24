@@ -60,7 +60,15 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Cachear entorno editorial Typst
+        id: cache-venv-salz-libro
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: salzillo-libro-venv-v1-${{ hashFiles('requirements.txt') }}
+
       - name: Instalar dependencias editoriales y Typst
+        if: steps.cache-venv-salz-libro.outputs.cache-hit != 'true'
         run: |
           pip install -q uv
           python -m venv .venv
@@ -75,7 +83,7 @@ jobs:
           MODO_LIBRO_SALZILLO: ${{ github.event.inputs.modo_libro_salzillo || 'todo_borrador' }}
           SOLO_BN: ${{ github.event.inputs.estilo_color || 'bn_imprenta' }}
           TIPO_PAPEL: ${{ github.event.inputs.tipo_papel || 'ahuesado_90g' }}
-          MAX_SEGUNDOS_TURNO: "900"
+          MAX_SEGUNDOS_TURNO: "1020"
           SHEET_ID: ${{ secrets.SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           LIBRO_SALZILLO_FOLDER_ID: ${{ secrets.LIBRO_SALZILLO_FOLDER_ID }}
@@ -84,6 +92,7 @@ jobs:
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
