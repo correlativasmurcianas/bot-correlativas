@@ -91,7 +91,6 @@ def _leer(sheets_svc, rango: str) -> list[list]:
 
 
 def _escribir_tabla_segura(sheets_svc, tab: str, fin_col: str, filas: list[list]):
-    """Escribe primero y solo borra filas sobrantes al final (nunca deja la hoja vacía ante fallo de red)."""
     if not filas:
         return
     prev = len(_leer(sheets_svc, f"'{tab}'!A2:A"))
@@ -144,7 +143,8 @@ def _optimizar_img_vision(img_b: bytes, max_px: int = 1350) -> bytes:
 
 
 def _descargar_facsimil_vision(drive_url: str, max_pags: int = 1) -> list[bytes]:
-    m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", str(drive_url or "")) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", str(drive_url or ""))
+    u = str(drive_url or "").strip()
+    m = re.search(r"/d/([a-zA-Z0-9_-]{15,})", u) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,})", u)
     if not m:
         return []
     fid = m.group(1)
@@ -253,7 +253,7 @@ def main() -> int:
     os.makedirs(OUT_DIR, exist_ok=True)
     perfil = "final" if MODO == "compilar_final" else "borrador"
     print("==========================================================")
-    print("  OBRA BIOGRÁFICA Y CATÁLOGO DOCUMENTAL — SALZILLO v3.2")
+    print("  OBRA BIOGRÁFICA Y CATÁLOGO DOCUMENTAL — SALZILLO v3.3")
     print(f"  Modo: {MODO} | Perfil: {perfil} | B&N: {SOLO_BN} | Papel: {TIPO_PAPEL}")
     print("==========================================================")
 
@@ -271,7 +271,7 @@ def main() -> int:
     ahora = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
 
     docs_enriquecidos = []
-    if MODO in ("construir_bases", "redactar_parte1", "todo_borrador"):
+    if MODO in ("construir_bases", "redactar_parte1", "redactar_parte2", "todo_borrador"):
         for r in docs_rows:
             rn = list(r)
             if len(rn) >= 9:
@@ -302,27 +302,42 @@ def main() -> int:
 
     if MODO in ("redactar_parte1", "todo_borrador"):
         continuidad = ""
+        hechos_acumulados = []
         for cap_id, cap_tit, rango, kws in sla.CAPITULOS_PARTE_I:
             prev_rc = caps_p1_map.get(cap_id)
             if prev_rc and len(prev_rc) >= 7 and str(prev_rc[6]).upper() == "APROBADO" and MODO != "redactar_parte1":
                 continuidad = str(prev_rc[3])[-420:]
+                hechos_acumulados.append(f"{cap_tit}: {str(prev_rc[3])[:220]}")
                 continue
             if (time.time() - t0) > (MAX_SEGUNDOS - 140):
                 break
             print(f"-> Redactando Parte I: {cap_tit}")
             try:
-                borr = narrador.redactar_capitulo_biografico(cap_id, cap_tit, rango, kws, docs_enriquecidos, props_rows, obras_rows, dossier_seda, continuidad_previa=continuidad, personajes_ya_presentados=(personajes_presentados if continuidad else []))
+                borr = narrador.redactar_capitulo_biografico(
+                    cap_id, cap_tit, rango, kws, docs_enriquecidos, props_rows, obras_rows,
+                    dossier_seda, continuidad_previa=continuidad,
+                    personajes_ya_presentados=(personajes_presentados if continuidad else []),
+                    hechos_ya_narrados=hechos_acumulados,
+                )
                 if borr.get("sin_fuentes") or not borr.get("texto"):
                     print("   (Sin fuentes suficientes aún para este tramo.)")
                     continue
                 imgs_juez = []
                 for u_fac in (borr.get("urls_facsimil_juez") or [])[:2]:
                     imgs_juez.extend(_descargar_facsimil_vision(u_fac, max_pags=1))
-                src_juez = "\n".join(f"[{f['ref']}] {f['anio']} {f['sig']}: {f['texto'][:850]}" for f in borr["fuentes"])
-                dicta = juez.auditar_texto(cap_tit, borr["texto"], src_juez, modelo_redactor=borr["prov"], imgs_facsimil=imgs_juez[:2], vinculo_seda_probado=dossier_seda["vinculo_seda_escultura_probado"])
+
+                # Fuentes completas sin recortar para el juez verificador
+                src_juez_partes = [f"[{f['ref']}] {f['anio']} {f['sig']}:\n{f['texto']}" for f in borr["fuentes"]]
+                src_juez = "\n\n".join(src_juez_partes)
+
+                dicta = juez.auditar_texto(
+                    cap_tit, borr["texto"], src_juez, modelo_redactor=borr["prov"],
+                    imgs_facsimil=imgs_juez[:2], vinculo_seda_probado=dossier_seda["vinculo_seda_escultura_probado"],
+                )
                 txt_final, fuentes_finales = sla.renumerar_fuentes_citadas(dicta["texto_corregido"], borr["fuentes"])
                 citas_finales = sla._extraer_citas_de_prosa(txt_final, borr.get("dossier_txt") or src_juez) or borr["citas"]
                 vis_etq = f"SÍ ({len(imgs_juez[:2])} img)" if dicta["vision_usada"] else "NO"
+
                 caps_p1_map[cap_id] = _sanear_fila([
                     cap_id, "PARTE_I", cap_tit, txt_final,
                     json.dumps(citas_finales, ensure_ascii=False),
@@ -331,11 +346,13 @@ def main() -> int:
                 ])
                 _escribir_tabla_segura(sheets_svc, TAB_CAPS, "J", list(caps_p1_map.values()))
                 continuidad = txt_final[-420:]
+                hechos_acumulados.append(f"{cap_tit}: {txt_final[:220]}")
                 print(f"   ✓ {cap_id}: {dicta['dictamen']} | Visión: {vis_etq} | {len(txt_final.split())} pal. | {len(fuentes_finales)} fuentes")
             except Exception as e_cap:
                 print(f"   ❌ Error en {cap_id}: {e_cap}")
 
-    cat_obras = sla.construir_catalogo_canonico_obras(obras_rows, cruces_rows)
+    # Catálogo unificado con transcripciones notariales íntegras
+    cat_obras = sla.construir_catalogo_canonico_obras(obras_rows, cruces_rows, docs_rows=docs_enriquecidos)
     cat_rows_prev = _leer(sheets_svc, f"'{TAB_CAT}'!A2:S")
     cat_map_prev = {str(r[0]): r for r in cat_rows_prev if r and r[0]}
 
@@ -351,7 +368,13 @@ def main() -> int:
                     filas_cat.append(prev_r)
                 continue
             if MODO == "construir_bases":
-                filas_cat.append(_sanear_fila([ob["id_obra"], ob["anio"], ob["fecha"], ob["signatura"], ob["autor"], ob["obra"], ob["comitente"], ob["lugar"], ob["importe_literal"], ob["materiales_s18"] or "No documentado en el corpus consultado.", "Pendiente redactar", "Pendiente redactar", "Pendiente redactar", "", "[]", "PENDIENTE", "", ob["drive_url"], len(ob["cruces_hem"])]))
+                filas_cat.append(_sanear_fila([
+                    ob["id_obra"], ob["anio"], ob["fecha"], ob["signatura"], ob["autor"], ob["obra"],
+                    ob["comitente"], ob["lugar"], ob["importe_literal"],
+                    ob["materiales_s18"] or "No documentado en el corpus consultado.",
+                    "Pendiente redactar", "Pendiente redactar", "Pendiente redactar", "", "[]",
+                    "PENDIENTE", "", ob["drive_url"], len(ob["cruces_hem"]),
+                ]))
             else:
                 try:
                     print(f"-> Redactando Parte II: [{ob['anio']}] {ob['obra'][:60]}")
@@ -362,9 +385,25 @@ def main() -> int:
                             break
                         if cr.get("url") and "drive.google.com" in cr["url"]:
                             imgs_ob.extend(_descargar_facsimil_vision(cr["url"], max_pags=1))
-                    src_ob = f"{ob['obra']} | {ob['materiales_s18']} | " + " | ".join(c["resumen"] for c in ob["cruces_hem"][:6])
-                    dicta = juez.auditar_texto(ob["obra"], ficha["narrativa"], src_ob, modelo_redactor=ficha["prov"], imgs_facsimil=imgs_ob[:2], vinculo_seda_probado=dossier_seda["vinculo_seda_escultura_probado"])
-                    filas_cat.append(_sanear_fila([ob["id_obra"], ob["anio"], ob["fecha"], ob["signatura"], ob["autor"], ob["obra"], ob["comitente"], ob["lugar"], ob["importe_literal"], ficha["entrega_s18"], ficha["transformaciones"], ficha["guerra_restauraciones"], ficha["paradero"], dicta["texto_corregido"], json.dumps(ficha["citas"], ensure_ascii=False), dicta["dictamen"], dicta["notas"], ob["drive_url"], len(ob["cruces_hem"])]))
+
+                    contrato_full = ob.get("contrato_texto_completo") or ob.get("materiales_s18") or ""
+                    src_ob_partes = [
+                        f"CONTRATO: {ob['obra']} | {contrato_full}",
+                        f"PRENSA HISTÓRICA:\n" + "\n".join(f"[{c['anio']}] {c['fuente']}: {c['resumen']}" for c in ob["cruces_hem"][:8]),
+                    ]
+                    src_ob = "\n\n".join(src_ob_partes)
+
+                    dicta = juez.auditar_texto(
+                        ob["obra"], ficha["narrativa"], src_ob, modelo_redactor=ficha["prov"],
+                        imgs_facsimil=imgs_ob[:2], vinculo_seda_probado=dossier_seda["vinculo_seda_escultura_probado"],
+                    )
+                    filas_cat.append(_sanear_fila([
+                        ob["id_obra"], ob["anio"], ob["fecha"], ob["signatura"], ob["autor"], ob["obra"],
+                        ob["comitente"], ob["lugar"], ob["importe_literal"], ficha["entrega_s18"],
+                        ficha["transformaciones"], ficha["guerra_restauraciones"], ficha["paradero"],
+                        dicta["texto_corregido"], json.dumps(ficha["citas"], ensure_ascii=False),
+                        dicta["dictamen"], dicta["notas"], ob["drive_url"], len(ob["cruces_hem"]),
+                    ]))
                 except Exception as e_ob:
                     print(f"   ❌ Error obra {ob['id_obra']}: {e_ob}")
                     if prev_r:
@@ -412,7 +451,12 @@ def main() -> int:
 
     out_pdf = os.path.join(OUT_DIR, "OBRA_SALZILLO_FINAL.pdf" if perfil == "final" else "OBRA_SALZILLO_BORRADOR.pdf")
     if MODO in ("compilar_pdf", "compilar_final", "todo_borrador"):
-        qa = slt.compilar_obra_salzillo_pdf(TITULO_OBRA, SUBTITULO_OBRA, caps_list_pdf, obras_list_pdf, dossier_seda, bio_rows, svg_centro, ley_centro, obras_ext, svg_huerta, ley_huerta, _construir_fuentes_maestras(docs_rows, cruces_rows), out_pdf, solo_bn=SOLO_BN, perfil=perfil, url_mapa_web=URL_MAPA_WEB)
+        qa = slt.compilar_obra_salzillo_pdf(
+            TITULO_OBRA, SUBTITULO_OBRA, caps_list_pdf, obras_list_pdf, dossier_seda,
+            bio_rows, svg_centro, ley_centro, obras_ext, svg_huerta, ley_huerta,
+            _construir_fuentes_maestras(docs_rows, cruces_rows), out_pdf,
+            solo_bn=SOLO_BN, perfil=perfil, url_mapa_web=URL_MAPA_WEB,
+        )
         print(f"   ✓ PDF compilado: {qa['paginas']} págs | P1={qa['capitulos_p1']} | P2={qa['obras_p2']}")
         _subir_drive(out_pdf, os.path.basename(out_pdf), "application/pdf")
 
@@ -428,11 +472,15 @@ def main() -> int:
             bul_m = json.loads(mkt_rows.get("bullets") or "[]")
         except Exception:
             bul_m = []
-        info_cov = slt.compilar_cubierta_salzillo(TITULO_OBRA, SUBTITULO_OBRA, n_pags, out_cov, sinopsis=mkt_rows.get("sinopsis_contraportada", ""), bullets=bul_m, papel=TIPO_PAPEL, solo_bn=SOLO_BN)
+        info_cov = slt.compilar_cubierta_salzillo(
+            TITULO_OBRA, SUBTITULO_OBRA, n_pags, out_cov,
+            sinopsis=mkt_rows.get("sinopsis_contraportada", ""), bullets=bul_m,
+            papel=TIPO_PAPEL, solo_bn=SOLO_BN,
+        )
         print(f"   ✓ Cubierta: {info_cov['ancho_total_mm']}×{info_cov['alto_total_mm']} mm (lomo {info_cov['lomo_mm']} mm)")
         _subir_drive(out_cov, "OBRA_SALZILLO_CUBIERTA.pdf", "application/pdf")
 
-    print(f"[FIN OBRA SALZILLO v3.2] Tiempo total: {int(time.time() - t0)}s")
+    print(f"[FIN OBRA SALZILLO v3.3] Tiempo total: {int(time.time() - t0)}s")
     return 0
 
 
