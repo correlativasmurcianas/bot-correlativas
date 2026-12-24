@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import re
@@ -18,6 +19,11 @@ try:
     import segno
 except Exception:
     segno = None
+
+try:
+    import libro_maquetador_pdf as lmp_fb
+except Exception:
+    lmp_fb = None
 
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
@@ -41,20 +47,38 @@ LIBRO_IMPRENTA = os.environ.get("SALZILLO_IMPRENTA", "").strip()
 
 def _guardar_qr_svg(url: str, path_svg: str, solo_bn: bool = True, bg_hex: str = "#ffffff") -> bool:
     u = str(url or "").strip()
-    if not u.startswith("http") or segno is None:
+    if not u.startswith("http"):
         return False
-    try:
-        qr = segno.make_qr(u, error="m")
-        qr.save(path_svg, kind="svg", scale=4, border=1, dark=("#111111" if solo_bn else "#1a1817"), light=bg_hex)
-        return True
-    except Exception:
-        return False
+    dark_color = "#111111" if solo_bn else "#1a1817"
+    if segno is not None:
+        try:
+            qr = segno.make_qr(u, error="m")
+            qr.save(path_svg, kind="svg", scale=4, border=1, dark=dark_color, light=bg_hex)
+            return True
+        except Exception:
+            pass
+    if lmp_fb is not None and hasattr(lmp_fb, "_generar_qr_matriz"):
+        mat = lmp_fb._generar_qr_matriz(u)
+        if mat:
+            n = len(mat)
+            vb = n + 2
+            rects = [f'<rect width="{vb}" height="{vb}" fill="{bg_hex}"/>']
+            for r in range(n):
+                for c in range(n):
+                    if mat[r][c]:
+                        rects.append(f'<rect x="{c + 1}" y="{r + 1}" width="1" height="1" fill="{dark_color}"/>')
+            svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vb} {vb}" shape-rendering="crispEdges">{"".join(rects)}</svg>'
+            with open(path_svg, "w", encoding="utf-8") as f:
+                f.write(svg)
+            return True
+    return False
 
 
 def _pulir_es(texto: str) -> str:
     s = str(texto or "").strip()
     s = s.replace("...", "…")
     s = re.sub(r"[ \t]+([,.;:!?])", r"\1", s)
+    s = re.sub(r"[ \t]{2,}", " ", s)
     return s
 
 
@@ -80,8 +104,8 @@ def _preambulo_typst(titulo: str, solo_bn: bool, perfil: str) -> str:
 #let ST_SEC = state("sec_actual", "")
 
 #set document(title: {tit_json}, author: {aut_json})
-#set text(font: ("Liberation Serif", "DejaVu Serif"), size: 9.4pt, lang: "es", hyphenate: true, fill: C_INK)
-#set par(justify: true, leading: 0.65em, spacing: 0.78em)
+#set text(font: ("Liberation Serif", "DejaVu Serif"), size: 9.3pt, lang: "es", hyphenate: true, fill: C_INK)
+#set par(justify: true, leading: 0.64em, spacing: 0.74em)
 
 #set page(
   width: {ANCHO_MM}mm,
@@ -242,7 +266,6 @@ def compilar_obra_salzillo_pdf(
     perfil: str = "borrador",
     url_mapa_web: str = "",
 ) -> dict:
-    """Compila la Obra Biográfica + Catálogo Razonado + Apéndice Cartográfico Vectorial en 17×24 cm."""
     if typst is None:
         raise RuntimeError("typst no está instalado en este entorno.")
 
@@ -330,12 +353,11 @@ def compilar_obra_salzillo_pdf(
             "leyenda_centro": leyenda_centro,
             "leyenda_huerta": leyenda_huerta,
             "obras_ext": obras_exteriores,
-            "fuentes_maestras": fuentes_maestras[:300],
+            "fuentes_maestras": fuentes_maestras[:350],
             "qr_mapa": qr_mapa,
             "url_mapa_web": url_mapa_web if qr_mapa else "",
         }
 
-        # Marcado estático seguro (compatible Python 3.11 sin '\' dentro de f-string)
         bloque_p1 = "\n".join(
             f"#metadata(0) <{c['lbl']}>\n#render_capitulo_p1(DATA.parte1.at({i}))"
             for i, c in enumerate(p1_json)
@@ -376,12 +398,12 @@ def compilar_obra_salzillo_pdf(
 ]
 #pagebreak()
 
-// Sumario General
+// Sumario General de Capítulos
 #ST_HF.update(true)
-#ST_SEC.update("Sumario")
+#ST_SEC.update("Sumario General")
 #text(size: 7.4pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[SUMARIO GENERAL]
 #v(2pt)
-#par(justify: false)[#text(size: 15pt, weight: "bold", fill: C_ACCENT)[Índice de la Obra]]
+#par(justify: false)[#text(size: 15pt, weight: "bold", fill: C_ACCENT)[Estructura de la Obra]]
 #v(3pt)
 #line(length: 22mm, stroke: 1.2pt + C_ACCENT)
 #v(6pt)
@@ -394,21 +416,38 @@ def compilar_obra_salzillo_pdf(
   }}])
   #v(2pt)
 ]
-#v(6pt)
-#text(size: 8.5pt, weight: "bold", fill: C_ORO)[PARTE II — VIDA POSTERIOR DE CADA ESCULTURA (CATÁLOGO MATERIAL)]
+#v(8pt)
+#text(size: 8.5pt, weight: "bold", fill: C_ORO)[PARTE II — CATÁLOGO RAZONADO Y VIDA POSTERIOR DE CADA ESCULTURA]
+#v(2pt)
+#text(size: 8.0pt, fill: C_MUTED)[Catálogo completo de #str(DATA.parte2.len()) obras documentadas (véase índice detallado en la página siguiente).]
+#v(8pt)
+#text(size: 8.5pt, weight: "bold", fill: C_ORO)[APÉNDICES Y CARTOGRAFÍA]
+#v(2pt)
+#text(size: 8.0pt, fill: C_MUTED)[• Nota preliminar de monedas y medidas del s. XVIII \\ • Apéndice I: Índice onomástico y prosopográfico \\ • Apéndice II: Cartografía histórica vectorial de Murcia y su Huerta \\ • Apéndice III: Registro maestro de fuentes y signaturas]
+#pagebreak()
+
+// Índice Completo del Catálogo de Obras (Sin límite artificial de 28 piezas)
+#ST_SEC.update("Índice de Obras")
+#text(size: 7.4pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[CATÁLOGO RAZONADO]
+#v(2pt)
+#par(justify: false)[#text(size: 14pt, weight: "bold", fill: C_ACCENT)[Índice Cronológico de Obras y Contratos]]
 #v(3pt)
-#for o in DATA.parte2.slice(0, calc.min(28, DATA.parte2.len())) [
-  #grid(columns: (12mm, 1fr, auto), gutter: 2mm,
+#line(length: 22mm, stroke: 1.2pt + C_ACCENT)
+#v(6pt)
+#table(
+  columns: (13mm, 1fr, 11mm),
+  stroke: (x, y) => (bottom: 0.3pt + C_RULE),
+  inset: (x: 3pt, y: 3.8pt),
+  align: (left + top, left + top, right + top),
+  ..DATA.parte2.map(o => (
     text(size: 7.6pt, weight: "bold", fill: C_ACCENT)[#o.anio],
-    text(size: 7.7pt, fill: C_INK)[#o.obra],
-    text(size: 7.6pt, fill: C_MUTED)[#context {{
+    [#text(size: 7.7pt, fill: C_INK)[#o.obra] #h(3pt) #text(size: 6.9pt, style: "italic", fill: C_MUTED)[(#o.lugar)]],
+    text(size: 7.6pt, weight: "bold", fill: C_ACCENT)[#context {{
       let ls = query(label(o.lbl))
       if ls.len() > 0 {{ str(counter(page).at(ls.first().location()).first()) }} else {{ "–" }}
     }}],
-  )
-]
-#v(6pt)
-#text(size: 8.0pt, style: "italic", fill: C_MUTED)[Apéndices: Equivalencias s. XVIII · Índice Onomástico · Planos Históricos Vectoriales · Fuentes y Signaturas]
+  )).flatten()
+)
 #pagebreak()
 
 // Tabla de medidas y moneda s. XVIII
@@ -435,7 +474,7 @@ def compilar_obra_salzillo_pdf(
 
 {bloque_p1}
 
-// Recuadro especial: Patrimonio, economía y el misterio de la seda
+// Balance documental: Patrimonio y seda
 #ST_HF.update(true)
 #ST_SEC.update("Patrimonio y seda")
 #text(size: 7.2pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[BALANCE DOCUMENTAL]
@@ -598,7 +637,6 @@ def compilar_cubierta_salzillo(
     papel: str = "ahuesado_90g",
     solo_bn: bool = False,
 ) -> dict:
-    """Genera cubierta desplegada lista para imprenta (contraportada + lomo calculado + portada + sangrado 3mm)."""
     if typst is None:
         raise RuntimeError("typst no está instalado.")
 
