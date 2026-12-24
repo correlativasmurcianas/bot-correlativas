@@ -2,13 +2,11 @@ name: Bot Cazador de Sucesos, Accidentes y Emociones
 
 on:
   schedule:
-    # 09:20 UTC = 10:20 CET (invierno) / 11:20 CEST (verano)
-    # Siempre después del reinicio diario de cuota de Gemini (medianoche Pacífico)
     - cron: '20 9 * * *'
   workflow_dispatch:
     inputs:
       tema_cazador:
-        description: 'Búsqueda concreta opcional (puedes separar varias con coma, ej: veronica cayo, dolorosa enfermo)'
+        description: 'Búsqueda concreta opcional (separa varias con coma, ej: veronica cayo, dolorosa enfermo)'
         required: false
         default: ''
 
@@ -28,13 +26,13 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 12
+    timeout-minutes: 15
 
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Ejecutar Cazador de Joyas Documentales (v2)
+      - name: Ejecutar Cazador de Joyas Documentales (v3)
         env:
           PYTHONUNBUFFERED: "1"
           TEMA_CAZADOR: ${{ github.event.inputs.tema_cazador || '' }}
@@ -45,6 +43,7 @@ jobs:
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
