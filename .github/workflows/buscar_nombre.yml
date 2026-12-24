@@ -1,0 +1,72 @@
+name: Buscar Nombre en Archivos
+
+on:
+  workflow_dispatch:
+    inputs:
+      nombre_buscar:
+        description: 'Nombre, apellido o frase exacta (separa variantes con coma, ej: José Zamora, Zamora)'
+        required: true
+        type: string
+      alcance:
+        description: 'Dónde buscar'
+        required: false
+        default: 'sheets_y_drive_vacios'
+        type: choice
+        options:
+          - sheets_y_drive_vacios
+          - solo_sheets_rapido
+          - drive_completo_profundo
+      cofradia_filtro:
+        description: 'Filtrar por cofradía (opcional, vacío = todas)'
+        required: false
+        default: ''
+      usar_ocr:
+        description: 'Pasar OCR Tesseract si un PDF/JPG escaneado no tiene texto'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: buscador-archivos-nombre
+  cancel-in-progress: false
+
+jobs:
+  buscar_en_archivos:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 15
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Buscar término en Sheets y Drive
+        env:
+          PYTHONUNBUFFERED: "1"
+          NOMBRE_BUSCAR: ${{ github.event.inputs.nombre_buscar }}
+          ALCANCE_BUSQUEDA: ${{ github.event.inputs.alcance || 'sheets_y_drive_vacios' }}
+          COFRADIA_FILTRO: ${{ github.event.inputs.cofradia_filtro || '' }}
+          USAR_OCR: ${{ github.event.inputs.usar_ocr }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+        run: python buscador_archivos.py
+
+      - name: Guardar informe HTML de resultados (14 días)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultados-busqueda-archivos
+          path: out_busqueda/
+          retention-days: 14
+          if-no-files-found: ignore
