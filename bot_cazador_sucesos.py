@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from PIL import Image, ImageOps
 
 import ia_comite
@@ -75,7 +76,6 @@ MAX_FALLOS_IA_SEGUIDOS = 3
 MAX_SEGUNDOS_TURNO = 300
 MAX_PAGINAS_CURSOR = 25
 
-# Consultas CORTAS (2-3 palabras reales) para que LV, AM, RM y CARM devuelvan resultados sin romper OR/AND
 MISIONES_CAZA = [
     ("accidentes_pasos", [
         "caida trono murcia",
@@ -145,7 +145,6 @@ MARCADORES_MURCIA = {
 
 STOP_WORDS = {"de", "del", "la", "el", "los", "las", "en", "y", "a", "por", "para", "con", "un", "una", "or", "and"}
 
-# Filtro para descartar fotografías de catálogo / negativos / retratos post mortem en CARM
 _RX_CARM_FILE_NOISE = re.compile(r"^(?:FOT_NEG|FOT_POS|NEG[-_]|POS[-_]|FN[-_]|AFM\d)", re.I)
 _RX_CARM_TEXT_NOISE = re.compile(
     r"\b(?:negativo|post\s*mortem|retrato\s+familiar|retrato\s+de|fotograf[ií]a\s+familiar|"
@@ -153,7 +152,6 @@ _RX_CARM_TEXT_NOISE = re.compile(
     re.I,
 )
 
-# Raíces flexibles SIN \b final para capturar conjugaciones y plurales
 _RX_PROCESION = re.compile(
     r"\b(?:semana\s+santa|procesion\w*|cofrad\w*|archicofrad\w*|hermandad\w*|nazaren\w*|"
     r"estante\w*|cabo\s+de\s+andas|mayordom\w*|trono\w*|paso\w*|salzill\w*|colorao\w*|"
@@ -223,6 +221,34 @@ Devuelve SOLO JSON:
 """
 
 
+def _sheets_exec(req):
+    for intento in range(4):
+        try:
+            return req.execute()
+        except HttpError as e:
+            if getattr(e.resp, "status", None) in (429, 500, 503) and intento < 3:
+                espera = 15 * (intento + 1)
+                print(f"   ⏳ Cuota Sheets ({e.resp.status}), esperando {espera}s...")
+                time.sleep(espera)
+                continue
+            raise
+
+
+def _flush_memoria(sheets_svc, mem_lote: list[list]):
+    if not mem_lote:
+        return
+    for i in range(0, len(mem_lote), 200):
+        _sheets_exec(
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range=f"'{PESTANA_MEMORIA}'!A:E",
+                valueInputOption="RAW",
+                body={"values": mem_lote[i:i + 200]},
+            )
+        )
+    mem_lote.clear()
+
+
 def _limpiar(txt: str) -> str:
     t = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", str(txt or ""))
     return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn").lower().strip()
@@ -289,7 +315,6 @@ def _clave_cofradia(obj: str) -> str:
 
 
 def evaluar_proximidad_y_ventana(texto: str, radio_prox: int = 550, radio_ctx: int = 750, max_chars: int = 4800) -> tuple[int, str]:
-    """Puntúa localmente (0-100) la co-ocurrencia procesión <-> suceso y devuelve la mejor ventana OCR."""
     raw = str(texto or "")
     if not raw.strip():
         return 0, ""
@@ -413,15 +438,12 @@ def _buscar_la_verdad(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], in
 
 
 def _buscar_archivo_murcia_y_regmurcia(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int, int, int]:
-    """Busca con 2 términos limpios en o=AND (3 términos suelen devolver 0 en AM/RM)."""
     pals = [w for w in _limpiar(re.sub(r'"|\b(?:OR|AND|murcia)\b', " ", q_raw)).split() if w not in STOP_WORDS and len(w) > 2][:2]
     q_p = " ".join(pals)
     if not q_p:
         return [], 0, 0, 0
     offset = (max(1, pag) - 1) * 10
-    docs, raw_hits = [], 0
-    cnt_am, cnt_rm = 0, 0
-    vistos_local = set()
+    docs, raw_hits, cnt_am, cnt_rm, vistos_local = [], 0, 0, 0, set()
 
     for base_u, fuente_n, pref in (
         ("https://archivo.murcia.es/fondos", "Archivo Municipal de Murcia", "AM"),
@@ -463,12 +485,9 @@ def _buscar_archivo_murcia_y_regmurcia(s, q_raw: str, pag: int, mem: set) -> tup
 
 
 def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int, int, int]:
-    docs, raw_hits = [], 0
-    cnt_web, cnt_carm = 0, 0
-    q_clean = re.sub(r'"|\b(?:OR|AND)\b', " ", q_raw)
-    q_clean = re.sub(r"\s+", " ", q_clean).strip()
+    docs, raw_hits, cnt_web, cnt_carm = [], 0, 0, 0
+    q_clean = re.sub(r"\s+", " ", re.sub(r'"|\b(?:OR|AND)\b', " ", q_raw)).strip()
 
-    # DDGS busca en prensa local (impares) y BVPH / BNE (pares)
     if DDGS is not None:
         sitios = (
             "(site:laverdad.es OR site:laopiniondemurcia.es OR site:regmurcia.com)"
@@ -476,8 +495,7 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
             else "(site:prensahistorica.mcu.es OR site:hemerotecadigital.bne.es OR site:regmurcia.com)"
         )
         try:
-            q_w = f"{q_clean} {sitios}"
-            for it in list(DDGS(timeout=12).text(q_w, region="es-es", max_results=7)):
+            for it in list(DDGS(timeout=12).text(f"{q_clean} {sitios}", region="es-es", max_results=7)):
                 u = (it.get("href") or it.get("url") or "").strip()
                 tit = (it.get("title") or "").strip()
                 body = (it.get("body") or "").strip()
@@ -507,8 +525,7 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
         except Exception:
             pass
 
-    q_carm = re.sub(r"\bmurcia\b", " ", q_clean, flags=re.I)
-    q_carm = re.sub(r"\s+", " ", q_carm).strip() or q_clean
+    q_carm = re.sub(r"\s+", " ", re.sub(r"\bmurcia\b", " ", q_clean, flags=re.I)).strip() or q_clean
     try:
         r = s.get(
             "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo",
@@ -522,7 +539,6 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
                     continue
                 iu = img["src"].strip()
                 fname = iu.split("/")[-1]
-                # Ignorar negativos fotográficos y retratos privados de catálogo
                 if _RX_CARM_FILE_NOISE.search(fname):
                     continue
                 raw_hits += 1
@@ -531,10 +547,7 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
                     continue
                 txt = " | ".join(td.get_text(" ", strip=True) for td in tr.find_all("td") if td.get_text(strip=True))[:280]
                 txt_norm = _limpiar(txt)
-                if _es_otro_municipio(txt) or _RX_CARM_TEXT_NOISE.search(txt_norm):
-                    continue
-                # Exigir contexto procesional/cofrade explícito para CARM
-                if not _RX_PROCESION.search(txt_norm):
+                if _es_otro_municipio(txt) or _RX_CARM_TEXT_NOISE.search(txt_norm) or not _RX_PROCESION.search(txt_norm):
                     continue
                 docs.append({
                     "clave_doc": clave, "origen": "CARM", "fuente": "Archivo General Región de Murcia",
@@ -547,7 +560,6 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
 
 
 def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | None, str]:
-    """Devuelve (bytes, ext, mime, ventana_texto_ocr)."""
     if doc["origen"] == "LV":
         try:
             rp = s.get(doc["url_pagina"], timeout=14)
@@ -652,15 +664,15 @@ def _guardar_cursor(sheets_svc, cursores: dict, ckey: str, pag_val: int, estado:
     cinfo = cursores.get(ckey, {"fila": None, "pag": 1})
     vals = [ckey, 1900, pag_val, "", estado, datetime.now().strftime("%Y-%m-%d %H:%M")]
     if cinfo["fila"]:
-        sheets_svc.spreadsheets().values().update(
+        _sheets_exec(sheets_svc.spreadsheets().values().update(
             spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A{cinfo['fila']}:F{cinfo['fila']}",
             valueInputOption="RAW", body={"values": [vals]},
-        ).execute()
+        ))
     else:
-        sheets_svc.spreadsheets().values().append(
+        _sheets_exec(sheets_svc.spreadsheets().values().append(
             spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A:F",
             valueInputOption="RAW", body={"values": [vals]},
-        ).execute()
+        ))
     cinfo["pag"] = pag_val
     cursores[ckey] = cinfo
 
@@ -684,17 +696,17 @@ def main():
     creds = service_account.Credentials.from_service_account_info(sa_json, scopes=["https://www.googleapis.com/auth/spreadsheets"])
     sheets_svc = build("sheets", "v4", credentials=creds)
 
-    hem_rows = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:H").execute().get("values", [])
+    hem_rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:H")).get("values", [])
     existentes = {str(r[0]).strip() for r in hem_rows if r and r[0]}
     registrados = {
         (_norm_fecha(r[1] if len(r) > 1 else ""), _limpiar(r[2] if len(r) > 2 else ""), _clave_cofradia(r[3] if len(r) > 3 else ""))
         for r in hem_rows if r and len(r) > 1
     }
 
-    mem_rows = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A2:A").execute().get("values", [])
+    mem_rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A2:A")).get("values", [])
     mem_vistos = {str(r[0]).strip() for r in mem_rows if r and r[0]}
 
-    cur_rows = sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A2:F").execute().get("values", [])
+    cur_rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A2:F")).get("values", [])
     cursores = {
         str(r[0]).strip(): {"fila": idx + 2, "pag": max(1, int(r[2])) if len(r) > 2 and str(r[2]).isdigit() else 1}
         for idx, r in enumerate(cur_rows) if r and r[0]
@@ -708,6 +720,7 @@ def main():
         tareas, sig_eje = _rotar_ejes(cursores)
 
     guardados, ia_calls, desc_local, desc_ia, fallos_ia, fallos_seguidos = 0, 0, 0, 0, 0, 0
+    mem_lote = []
     s = _sesion()
     try:
         for eje, queries in tareas:
@@ -729,7 +742,6 @@ def main():
                 c_am, r_am, cnt_am, cnt_rm = _buscar_archivo_murcia_y_regmurcia(s, q, pag, mem_vistos)
                 c_wb, r_wb, cnt_web, cnt_carm = _buscar_web_y_carm(s, q, pag, mem_vistos)
 
-                # Prioridad absoluta a prensa escrita (LV, AM, RM, WEB/BVPH/BNE); máx 1 ficha CARM en el bloque prioritario
                 c_prensa = sorted(
                     c_lv + c_am + [d for d in c_wb if d.get("origen") != "CARM"],
                     key=lambda d: _score_pista(d.get("pista", "")),
@@ -768,10 +780,7 @@ def main():
                     if mime == "DESCARTADO_SIN_SENAL":
                         desc_local += 1
                         mem_vistos.add(clave_d)
-                        sheets_svc.spreadsheets().values().append(
-                            spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A:E", valueInputOption="RAW",
-                            body={"values": [[clave_d, "CAZADOR", doc.get("fecha_pista", ""), "DESCARTADO_SIN_SENAL", datetime.now().strftime("%Y-%m-%d %H:%M")]]},
-                        ).execute()
+                        mem_lote.append([clave_d, "CAZADOR", doc.get("fecha_pista", ""), "DESCARTADO_SIN_SENAL", datetime.now().strftime("%Y-%m-%d %H:%M")])
                         continue
                     if not cont:
                         continue
@@ -800,10 +809,7 @@ def main():
                         motivo = str(res.get("motivo_descarte") or "no cumple criterio")[:95]
                         print(f"   · [{prov_usado}] descartado {clave_d}: {motivo}")
                         mem_vistos.add(clave_d)
-                        sheets_svc.spreadsheets().values().append(
-                            spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A:E", valueInputOption="RAW",
-                            body={"values": [[clave_d, "CAZADOR", doc.get("fecha_pista", ""), "DESCARTADO_IA", datetime.now().strftime("%Y-%m-%d %H:%M")]]},
-                        ).execute()
+                        mem_lote.append([clave_d, "CAZADOR", doc.get("fecha_pista", ""), "DESCARTADO_IA", datetime.now().strftime("%Y-%m-%d %H:%M")])
                         continue
 
                     f_doc = res.get("fecha_publicacion") or doc.get("fecha_pista") or "01/01/1900"
@@ -817,6 +823,7 @@ def main():
                     ]
                     if not filas_ok:
                         mem_vistos.add(clave_d)
+                        mem_lote.append([clave_d, "CAZADOR", f_norm, "DUPLICADO_YA_EXISTE", datetime.now().strftime("%Y-%m-%d %H:%M")])
                         print(f"   · [{prov_usado}] duplicado ya en Hemeroteca: {clave_d}")
                         continue
 
@@ -838,18 +845,16 @@ def main():
                         filas_sheet.append([nom, f_doc, per, cof_s, it.get("resumen", ""), it.get("anecdota", ""), val_n, "SIN USAR", f"BOT-CAZADOR ({ahora_h})", url_dr])
                         registrados.add((f_norm, per_l, _clave_cofradia(cof_s)))
 
-                    sheets_svc.spreadsheets().values().append(
+                    _sheets_exec(sheets_svc.spreadsheets().values().append(
                         spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A:J", valueInputOption="RAW", body={"values": filas_sheet},
-                    ).execute()
+                    ))
                     existentes.add(nom)
                     mem_vistos.add(clave_d)
-                    sheets_svc.spreadsheets().values().append(
-                        spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A:E", valueInputOption="RAW",
-                        body={"values": [[clave_d, "CAZADOR", f_norm, "GUARDADO", datetime.now().strftime("%Y-%m-%d %H:%M")]]},
-                    ).execute()
+                    mem_lote.append([clave_d, "CAZADOR", f_norm, "GUARDADO", datetime.now().strftime("%Y-%m-%d %H:%M")])
                     guardados += 1
                     print(f"   ★ [JOYA CAZADA {guardados}/{MAX_GUARDADOS_TURNO}] [{prov_usado}] {nom} | {per} ({f_doc})")
 
+                _flush_memoria(sheets_svc, mem_lote)
                 if hubo_fallo_ia_en_pag:
                     print(f"   ⏸️ Cursor detenido en pág {pag} (reintentará en próximo turno cuando haya IA disponible).")
                 else:
@@ -858,6 +863,10 @@ def main():
         if sig_eje is not None:
             _guardar_cursor(sheets_svc, cursores, "CAZADOR|_META_EJE|ULTIMO", sig_eje, "ROTACION")
     finally:
+        try:
+            _flush_memoria(sheets_svc, mem_lote)
+        except Exception:
+            pass
         try:
             s.close()
         except Exception:
