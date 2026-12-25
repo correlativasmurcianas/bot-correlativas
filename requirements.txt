@@ -15,21 +15,24 @@ pillow
 numpy
 opencv-python-headless
 pytesseract
-mediapipe==1.6
+mediapipe==1.5.0
 
 # Maquetación editorial profesional, QR vectorial y deduplicación difusa
 typst
 segno
 rapidfuzz
 
-# SDKs de Inteligencia Artificial
+# SDKs de Inteligencia Artificial y runtime CPU
 google-genai==3.12.0
 google-api-python-client
 google-auth
 groq==1.7.0
+onnxruntime
+gradio_client
 
-# Audio y síntesis de voz
+# Audio y síntesis / transcripción de voz
 edge-tts
+faster-whisper
 
 # Guardián CI y análisis de código
 pyyaml
