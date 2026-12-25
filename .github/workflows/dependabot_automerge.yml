@@ -18,12 +18,10 @@ jobs:
         id: metadata
         uses: dependabot/fetch-metadata@v3
         with:
-          github-token: "${{ secrets.GITHUB_TOKEN }}"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Habilitar auto-merge (squash) solo para minor/patch sin torch
-        if: >-
-          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-          steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -31,8 +29,8 @@ jobs:
           DEP_NAMES: ${{ steps.metadata.outputs.dependency-names }}
         run: |
           if printf '%s' "$DEP_NAMES" | grep -Eq '(^|,[[:space:]]*)torch($|,)'; then
-            echo "⛔ Dependencia protegida (torch) detectada; se omite auto-merge."
+            echo "Dependencia protegida (torch); se omite auto-merge."
             exit 0
           fi
-          echo "-> Auto-merge habilitado ($UPDATE_TYPE): $DEP_NAMES"
+          echo "Auto-merge habilitado ($UPDATE_TYPE): $DEP_NAMES"
           gh pr merge --auto --squash "$PR_URL"
