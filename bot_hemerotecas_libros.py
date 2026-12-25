@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import os
 import re
 import sys
@@ -35,6 +36,7 @@ def _sanear_env_input(val: str) -> str:
     return s
 
 
+# --- 1. CONFIGURACIÓN E IDENTIFICADORES ---
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
@@ -854,6 +856,7 @@ def main():
     if modo_demanda:
         cola = construir_tareas_cofradia_objetivo(cola, COFRADIA_OBJETIVO)
     if not cola:
+        print("⚠️ No hay términos activos en 'Control_Bot'.")
         return
 
     s = _sesion()
