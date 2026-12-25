@@ -7,15 +7,14 @@ import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-import requests
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
-from googleapiclient.errors import HttpError
-
 import ia_comite
 import meta_api
 import notificador
 import radar_github_ia
+import requests
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
 try:
     from ddgs import DDGS
@@ -29,7 +28,12 @@ RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
-GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GH_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
+GITHUB_TOKEN = (
+    os.environ.get("GITHUB_PAT")
+    or os.environ.get("GH_PAT")
+    or os.environ.get("GITHUB_TOKEN")
+    or ""
+).strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 FORZAR_RADAR = os.environ.get("FORZAR_RADAR", "false").strip().lower() == "true"
@@ -60,11 +64,33 @@ try:
 except Exception:
     TZ_ES = timezone(timedelta(hours=1))
 
-SA_KEY_JSON = json.loads(SA_KEY_RAW)
-creds = service_account.Credentials.from_service_account_info(
-    SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets"]
-)
-sheets_svc = build("sheets", "v4", credentials=creds)
+_HTTP = requests.Session()
+sheets_svc = None
+
+
+def _get_sheets_svc():
+    global sheets_svc
+    if sheets_svc is None:
+        if not SA_KEY_RAW:
+            raise RuntimeError("Falta la variable de entorno GCP_SA_KEY.")
+        sa_key_json = json.loads(SA_KEY_RAW)
+        creds = service_account.Credentials.from_service_account_info(
+            sa_key_json, scopes=["https://www.googleapis.com/auth/spreadsheets"]
+        )
+        sheets_svc = build("sheets", "v4", credentials=creds)
+    return sheets_svc
+
+
+def _log_seguro(msg: object) -> str:
+    s = str(msg)
+    return s.replace(WEBAPP_SECRET, "***") if WEBAPP_SECRET else s
+
+
+def _avisar_seguro(titulo: str, cuerpo: str) -> None:
+    try:
+        notificador.enviar_aviso(titulo, cuerpo)
+    except Exception as e:
+        print(f"   [Aviso notificador] {str(e)[:120]}")
 
 
 def _sheets_exec(req):
@@ -76,44 +102,66 @@ def _sheets_exec(req):
                 time.sleep(10 * (intento + 1))
                 continue
             raise
+        except (requests.exceptions.RequestException, TimeoutError, OSError):
+            if intento < 3:
+                time.sleep(5 * (intento + 1))
+                continue
+            raise
 
 
-def _gh_headers() -> dict:
+def _gh_headers() -> dict[str, str]:
     h = {"Accept": "application/vnd.github+json"}
     if GITHUB_TOKEN:
         h["Authorization"] = f"Bearer {GITHUB_TOKEN}"
     return h
 
 
-def asegurar_hojas_auditor():
-    meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
+def asegurar_hojas_auditor() -> None:
+    svc = _get_sheets_svc()
+    meta = _sheets_exec(svc.spreadsheets().get(spreadsheetId=SHEET_ID))
     existentes = {s["properties"]["title"] for s in meta.get("sheets", [])}
     esquemas = {
-        TAB_AUDITOR: [["Fecha_ES", "Estado_Global", "Workflows_Fallo", "Alertas_Colas", "Salud_IAs", "Backup_7D", "Diagnostico_y_Propuesta"]],
+        TAB_AUDITOR: [[
+            "Fecha_ES", "Estado_Global", "Workflows_Fallo", "Alertas_Colas",
+            "Salud_IAs", "Backup_7D", "Diagnostico_y_Propuesta",
+        ]],
         TAB_PROPUESTAS: [[
             "ID_Propuesta", "Fecha_ES", "Origen", "Tipo", "Titulo",
             "Que_Falla_O_Mejora", "Causa_Raiz", "Que_Hara_Solucion",
             "Riesgo_Nivel", "Garantias_No_Rompe", "Archivos_Afectados",
             "Estado", "PR_Number", "PR_Url", "Merge_SHA", "Video_Demo_Url",
         ]],
-        TAB_RADAR: [["Fecha_ES", "Meta_API", "PyPI_Versiones", "Modelos_IA", "Remotion", "Novedades_y_Recomendaciones"]],
+        TAB_RADAR: [[
+            "Fecha_ES", "Meta_API", "PyPI_Versiones", "Modelos_IA",
+            "Remotion", "Novedades_y_Recomendaciones",
+        ]],
     }
     for nom, cab in esquemas.items():
         if nom not in existentes:
-            _sheets_exec(sheets_svc.spreadsheets().batchUpdate(
-                spreadsheetId=SHEET_ID,
-                body={"requests": [{"addSheet": {"properties": {"title": nom}}}]},
-            ))
-            _sheets_exec(sheets_svc.spreadsheets().values().update(
-                spreadsheetId=SHEET_ID, range=f"'{nom}'!A1", valueInputOption="RAW", body={"values": cab},
-            ))
+            _sheets_exec(
+                svc.spreadsheets().batchUpdate(
+                    spreadsheetId=SHEET_ID,
+                    body={"requests": [{"addSheet": {"properties": {"title": nom}}}]},
+                )
+            )
+            _sheets_exec(
+                svc.spreadsheets().values().update(
+                    spreadsheetId=SHEET_ID,
+                    range=f"'{nom}'!A1",
+                    valueInputOption="RAW",
+                    body={"values": cab},
+                )
+            )
 
 
 def _leer_rango(rango: str) -> list[list]:
     try:
-        return _sheets_exec(sheets_svc.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID, range=rango
-        )).get("values", [])
+        svc = _get_sheets_svc()
+        return (
+            _sheets_exec(
+                svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=rango)
+            ).get("values", [])
+        )
     except Exception:
         return []
 
@@ -122,26 +170,44 @@ def _descargar_extracto_error_run(run_id: int) -> str:
     if not GITHUB_TOKEN:
         return "(sin GITHUB_TOKEN para leer log)"
     try:
-        rj = requests.get(
+        rj = _HTTP.get(
             f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{run_id}/jobs",
-            headers=_gh_headers(), timeout=15,
+            headers=_gh_headers(),
+            timeout=15,
         )
         if rj.status_code != 200:
             return f"(jobs HTTP {rj.status_code})"
-        fallidos = [j for j in rj.json().get("jobs", []) if j.get("conclusion") in ("failure", "timed_out", "cancelled")]
+        fallidos = [
+            j
+            for j in rj.json().get("jobs", [])
+            if j.get("conclusion") in ("failure", "timed_out", "cancelled")
+        ]
         if not fallidos:
             return "(sin job fallido detallado)"
-        rl = requests.get(
+        rl = _HTTP.get(
             f"https://api.github.com/repos/{GITHUB_REPO}/actions/jobs/{fallidos[0]['id']}/logs",
-            headers=_gh_headers(), allow_redirects=True, timeout=20,
+            headers=_gh_headers(),
+            allow_redirects=True,
+            timeout=20,
         )
         if rl.status_code != 200:
-            pasos = [s.get("name", "") for s in fallidos[0].get("steps", []) if s.get("conclusion") == "failure"]
+            pasos = [
+                s.get("name", "")
+                for s in fallidos[0].get("steps", [])
+                if s.get("conclusion") == "failure"
+            ]
             return f"Paso fallido: {', '.join(pasos) or 'desconocido'}"
         lineas = rl.text.splitlines()
         claves = [
-            l for l in lineas
-            if re.search(r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|F821|invalid-syntax|canceled|HTTP [45]\d\d|FAILED|GLIBC_)", l, re.I)
+            lin
+            for lin in lineas
+            if re.search(
+                r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|SyntaxError|"
+                r"TypeError|KeyError|AttributeError|ImportError|IndentationError|ZeroDivisionError|"
+                r"AssertionError|F821|F823|invalid-syntax|canceled|HTTP [45]\d\d|FAILED|GLIBC_)",
+                lin,
+                re.I,
+            )
         ]
         return "\n".join(claves[-12:] if claves else lineas[-20:])[-1500:]
     except Exception as e:
@@ -154,24 +220,38 @@ def auditar_workflows_github(ahora_utc: datetime) -> dict:
     hace_36h = ahora_utc - timedelta(hours=36)
     fallos, vistos_wf = [], set()
     try:
-        r = requests.get(
+        r = _HTTP.get(
             f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs",
-            params={"per_page": 45}, headers=_gh_headers(), timeout=18,
+            params={"per_page": 50},
+            headers=_gh_headers(),
+            timeout=18,
         )
         if r.status_code != 200:
-            return {"ok": False, "fallos": [{"nombre": "GitHub API", "conclusion": f"HTTP {r.status_code}", "extracto": r.text[:200]}]}
+            return {
+                "ok": False,
+                "fallos": [{
+                    "nombre": "GitHub API",
+                    "conclusion": f"HTTP {r.status_code}",
+                    "extracto": r.text[:200],
+                }],
+            }
         for run in r.json().get("workflow_runs", []):
             wf_id = run.get("workflow_id")
             if wf_id in vistos_wf or str(run.get("status") or "").lower() != "completed":
+                continue
+            conc = str(run.get("conclusion") or "").lower()
+            # No dejar que una ejecución skipped/neutral oculte un fallo real previo
+            if conc not in ("success", "failure", "timed_out", "cancelled"):
                 continue
             vistos_wf.add(wf_id)
             wf_nom = str(run.get("name") or "Workflow")
             if "auditor global" in wf_nom.lower():
                 continue
-            dt_r = datetime.strptime(run["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            dt_r = datetime.strptime(run["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=timezone.utc
+            )
             if dt_r < hace_36h:
                 continue
-            conc = str(run.get("conclusion") or "").lower()
             if conc in ("failure", "timed_out", "cancelled"):
                 fallos.append({
                     "nombre": wf_nom,
@@ -187,6 +267,7 @@ def auditar_workflows_github(ahora_utc: datetime) -> dict:
 
 
 def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
+    svc = _get_sheets_svc()
     recuperadas = []
     hace_2h = ahora_es - timedelta(hours=2)
 
@@ -196,10 +277,14 @@ def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
         if est == "PROCESANDO" and f_act:
             try:
                 if datetime.strptime(f_act[:16], "%Y-%m-%d %H:%M").replace(tzinfo=TZ_ES) < hace_2h:
-                    _sheets_exec(sheets_svc.spreadsheets().values().update(
-                        spreadsheetId=SHEET_ID, range=f"'Cola_Reels'!M{idx}",
-                        valueInputOption="RAW", body={"values": [["PENDIENTE"]]},
-                    ))
+                    _sheets_exec(
+                        svc.spreadsheets().values().update(
+                            spreadsheetId=SHEET_ID,
+                            range=f"'Cola_Reels'!M{idx}",
+                            valueInputOption="RAW",
+                            body={"values": [["PENDIENTE"]]},
+                        )
+                    )
                     recuperadas.append(f"Cola_Reels fila {idx} ({r[0]}) devuelta a PENDIENTE")
             except Exception:
                 pass
@@ -210,10 +295,14 @@ def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
         if est in ("PROBANDO", "CREANDO_PR") and f_p:
             try:
                 if datetime.strptime(f_p[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES) < hace_2h:
-                    _sheets_exec(sheets_svc.spreadsheets().values().update(
-                        spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!L{idx}",
-                        valueInputOption="RAW", body={"values": [["PROPUESTA"]]},
-                    ))
+                    _sheets_exec(
+                        svc.spreadsheets().values().update(
+                            spreadsheetId=SHEET_ID,
+                            range=f"'{TAB_PROPUESTAS}'!L{idx}",
+                            valueInputOption="RAW",
+                            body={"values": [["PROPUESTA"]]},
+                        )
+                    )
                     recuperadas.append(f"Propuestas_Mejora fila {idx} ({r[0]}) devuelta a PROPUESTA")
             except Exception:
                 pass
@@ -221,19 +310,21 @@ def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
 
 
 def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
+    svc = _get_sheets_svc()
     alertas = []
 
     recuperadas = _auto_desatascar_colas_colgadas(ahora_es)
     if recuperadas:
         alertas.append("Auto-recuperadas: " + "; ".join(recuperadas[:3]))
 
-    ok_tok, msg_tok = meta_api.verificar_salud_token_meta(sheets_svc=sheets_svc, sheet_id=SHEET_ID)
+    ok_tok, msg_tok = meta_api.verificar_salud_token_meta(sheets_svc=svc, sheet_id=SHEET_ID)
     if not ok_tok:
         alertas.append(f"TOKEN_META_CRITICO: {msg_tok}")
-        notificador.enviar_aviso("🔑 ALERTA META_ACCESS_TOKEN", msg_tok)
+        _avisar_seguro("🔑 ALERTA META_ACCESS_TOKEN", msg_tok)
 
     rows_p = _leer_rango("'Programadas_IG'!A2:M")
-    en_proc, err_p, stories_por_dia = 0, 0, {}
+    en_proc, err_p = 0, 0
+    stories_por_dia: dict[str, int] = {}
     for r in rows_p:
         est = str(r[8] if len(r) > 8 else "").strip().upper()
         if est == "EN_PROCESO":
@@ -242,7 +333,10 @@ def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
             err_p += 1
         if est in ("PROGRAMADO", "PUBLICADO", "PUBLICADO_DIRECTO", "EN_PROCESO"):
             f_txt = str(r[2] if len(r) > 2 else "").strip()
-            es_st = ("STORY" in str(r[1] if len(r) > 1 else "").upper() or '"STORY"' in str(r[6] if len(r) > 6 else "").upper())
+            es_st = (
+                "STORY" in str(r[1] if len(r) > 1 else "").upper()
+                or '"STORY"' in str(r[6] if len(r) > 6 else "").upper()
+            )
             if f_txt and es_st:
                 stories_por_dia[f_txt] = stories_por_dia.get(f_txt, 0) + 1
     if en_proc:
@@ -297,7 +391,8 @@ def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
     act_str = str(rows_au[0][3] if rows_au and len(rows_au[0]) > 3 else "").strip()
     if act_str:
         try:
-            if (ahora_es - datetime.strptime(act_str[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES)) > timedelta(hours=36):
+            dt_au = datetime.strptime(act_str[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES)
+            if (ahora_es - dt_au) > timedelta(hours=36):
                 alertas.append(f"Auditoria_IG desactualizada ({act_str})")
         except Exception:
             pass
@@ -309,14 +404,20 @@ def auditar_proveedores_ia() -> str:
     resumen = ia_comite.resumen_proveedores_activos()
     mods_g = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)
     mods_q = ia_comite.descubrir_modelos_groq(es_vision=False)
-    extra = f" | Gem={mods_g[0]} | Groq={mods_q[0]}"
-    mistral_k = os.environ.get("MISTRAL_API_KEY", "").strip()
-    if mistral_k:
+    gem_lbl = mods_g[0] if mods_g else "none"
+    groq_lbl = mods_q[0] if mods_q else "none"
+    extra = f" | Gem={gem_lbl} | Groq={groq_lbl}"
+    mistral_keys = [k.strip() for k in os.environ.get("MISTRAL_API_KEY", "").split(",") if len(k.strip()) > 8]
+    if mistral_keys:
         try:
-            rm = requests.post(
+            rm = _HTTP.post(
                 "https://api.mistral.ai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {mistral_k}"},
-                json={"model": "mistral-small-latest", "messages": [{"role": "user", "content": "ok"}], "max_tokens": 2},
+                headers={"Authorization": f"Bearer {mistral_keys[0]}"},
+                json={
+                    "model": "mistral-small-latest",
+                    "messages": [{"role": "user", "content": "ok"}],
+                    "max_tokens": 2,
+                },
                 timeout=8,
             )
             if rm.status_code == 402:
@@ -333,7 +434,7 @@ def ejecutar_backup_sheet_7d() -> str:
         params = {"cron": "backup7d"}
         if WEBAPP_SECRET:
             params["secret"] = WEBAPP_SECRET
-        r = requests.get(DRIVE_UPLOAD_URL, params=params, timeout=45)
+        r = _HTTP.get(DRIVE_UPLOAD_URL, params=params, timeout=45)
         if r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
             if d.get("ok"):
@@ -341,11 +442,12 @@ def ejecutar_backup_sheet_7d() -> str:
             return f"Aviso: {d.get('error', 'sin detalle')}"
         return f"HTTP {r.status_code}"
     except Exception as e:
-        return f"Error: {str(e)[:90]}"
+        return f"Error: {_log_seguro(e)[:90]}"
 
 
 def exportar_backup_json_local(ahora_es: datetime) -> str:
     """Respalda absolutamente TODAS las bases de Hemeroteca, IG, Libro Semana Santa y Libro Salzillo."""
+    svc = _get_sheets_svc()
     tabs = [
         "Hemeroteca", "Programadas_IG", "Cola_Reels", "Propuestas_Mejora",
         "Config_Sistema", "Historial_Historias_IG", "Memoria_Editorial_Humana",
@@ -357,13 +459,13 @@ def exportar_backup_json_local(ahora_es: datetime) -> str:
         "Salzillo_Libro_Permisos", "Salzillo_Libro_Marketing",
         "RAG_Consultas",
     ]
-    meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
+    meta = _sheets_exec(svc.spreadsheets().get(spreadsheetId=SHEET_ID))
     existentes = {s["properties"]["title"] for s in meta.get("sheets", [])}
-    snapshot = {"fecha_es": ahora_es.strftime("%d/%m/%Y %H:%M"), "tabs": {}}
+    snapshot: dict = {"fecha_es": ahora_es.strftime("%d/%m/%Y %H:%M"), "tabs": {}}
     guardadas = 0
     for tb in tabs:
         if tb in existentes:
-            snapshot["tabs"][tb] = _leer_rango(f"'{tb}'!A1:Z")
+            snapshot["tabs"][tb] = _leer_rango(f"'{tb}'!A1:AZ")
             guardadas += 1
     out_p = os.path.join(ROOT, "backup_sheets_snapshot.json.gz")
     with gzip.open(out_p, "wt", encoding="utf-8") as gz:
@@ -373,7 +475,7 @@ def exportar_backup_json_local(ahora_es: datetime) -> str:
 
 
 def _llamar_ia_json_texto(prompt: str) -> dict | None:
-    return ia_comite.analizar_texto_multimotor(prompt, max_seg=95)
+    return ia_comite.analizar_texto_multimotor(prompt, inicio=time.time(), max_seg=95)
 
 
 def _radar_esta_en_cadencia_semanal(ahora_es: datetime) -> bool:
@@ -384,13 +486,15 @@ def _radar_esta_en_cadencia_semanal(ahora_es: datetime) -> bool:
         return True
     ultima = str(rows[-1][0] or "").strip()
     try:
-        return (ahora_es - datetime.strptime(ultima[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES)) >= timedelta(days=7)
+        dt_ult = datetime.strptime(ultima[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES)
+        return (ahora_es - dt_ult) >= timedelta(days=7)
     except Exception:
         return True
 
 
 def _sondear_meta_graph_api() -> dict:
-    ver_negociada = meta_api.resolver_version_meta(sheets_svc=sheets_svc, sheet_id=SHEET_ID, forzar_probe=True)
+    svc = _get_sheets_svc()
+    ver_negociada = meta_api.resolver_version_meta(sheets_svc=svc, sheet_id=SHEET_ID, forzar_probe=True)
     versiones_repo = set()
     for fn in ("auditor_ig.py", "comment_bot.py", "story_curator.py"):
         fp = os.path.join(ROOT, fn)
@@ -401,19 +505,26 @@ def _sondear_meta_graph_api() -> dict:
     snippets = []
     if DDGS is not None:
         try:
-            for it in list(DDGS().text("Meta Graph API Instagram latest version changelog 2026", max_results=3)):
-                snippets.append(f"{it.get('title','')}: {it.get('body','')[:150]}")
+            for it in list(DDGS().text("Meta Graph API Instagram latest version changelog 2026", max_results=3) or []):
+                snippets.append(f"{it.get('title', '')}: {it.get('body', '')[:150]}")
         except Exception:
             pass
-    return {"version_config_sistema": ver_negociada, "versiones_detectadas_py": sorted(versiones_repo), "changelog_web": snippets}
+    return {
+        "version_config_sistema": ver_negociada,
+        "versiones_detectadas_py": sorted(versiones_repo),
+        "changelog_web": snippets,
+    }
 
 
-def _sondear_pypi_clave() -> dict:
-    paquetes = ["google-genai", "groq", "opencv-python-headless", "mediapipe", "onnxruntime", "pymupdf", "curl-cffi", "edge-tts", "typst", "segno", "rapidfuzz", "faster-whisper"]
-    versiones = {}
+def _sondear_pypi_clave() -> dict[str, str]:
+    paquetes = [
+        "google-genai", "groq", "opencv-python-headless", "mediapipe", "onnxruntime",
+        "pymupdf", "curl-cffi", "edge-tts", "typst", "segno", "rapidfuzz", "faster-whisper",
+    ]
+    versiones: dict[str, str] = {}
     for pkg in paquetes:
         try:
-            r = requests.get(f"https://pypi.org/pypi/{pkg}/json", timeout=6)
+            r = _HTTP.get(f"https://pypi.org/pypi/{pkg}/json", timeout=6)
             if r.status_code == 200:
                 versiones[pkg] = str(r.json().get("info", {}).get("version") or "")
         except Exception:
@@ -422,7 +533,7 @@ def _sondear_pypi_clave() -> dict:
     return versiones
 
 
-def _sondear_remotion() -> dict:
+def _sondear_remotion() -> dict[str, str]:
     local_ver, npm_latest = "", ""
     pkg_p = os.path.join(ROOT, "remotion_tv", "package.json")
     if os.path.isfile(pkg_p):
@@ -433,7 +544,7 @@ def _sondear_remotion() -> dict:
         except Exception:
             pass
     try:
-        r = requests.get("https://registry.npmjs.org/remotion/latest", timeout=6)
+        r = _HTTP.get("https://registry.npmjs.org/remotion/latest", timeout=6)
         if r.status_code == 200:
             npm_latest = str(r.json().get("version") or "")
     except Exception:
@@ -453,14 +564,11 @@ def _sondear_modelos_ia_novedades() -> dict:
 
 def _recopilar_repos_ya_evaluados() -> set[str]:
     vistos = set()
-    for r in _leer_rango(f"'{TAB_RADAR}'!F2:F"):
-        if r and r[0]:
-            for m in re.findall(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", str(r[0])):
-                vistos.add(m.lower())
-    for r in _leer_rango(f"'{TAB_PROPUESTAS}'!F2:F"):
-        if r and r[0]:
-            for m in re.findall(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", str(r[0])):
-                vistos.add(m.lower())
+    for rng in (f"'{TAB_RADAR}'!F2:F", f"'{TAB_PROPUESTAS}'!F2:F"):
+        for r in _leer_rango(rng):
+            if r and r[0]:
+                for m in re.findall(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", str(r[0])):
+                    vistos.add(m.lower())
     return vistos
 
 
@@ -468,6 +576,7 @@ def ejecutar_radar_tecnologico_semanal(ahora_es: datetime) -> str:
     if not _radar_esta_en_cadencia_semanal(ahora_es):
         return "Radar semanal en cooldown (<7d)"
 
+    svc = _get_sheets_svc()
     meta_info = _sondear_meta_graph_api()
     pypi_info = _sondear_pypi_clave()
     rem_info = _sondear_remotion()
@@ -483,42 +592,73 @@ SOLO JSON: {{"resumen_radar":"máx 260 car.","propuestas":[{{"tipo":"RADAR_TECH"
 
     res = _llamar_ia_json_texto(prompt) or {}
     resumen_radar = str(res.get("resumen_radar") or "Stack vigente sin alertas críticas.").strip()[:260]
-    gh_res = radar_github_ia.sondear_repos_github_y_evaluar(GITHUB_TOKEN, _recopilar_repos_ya_evaluados(), ahora_es)
-    gh_str = f" | GitHub ({gh_res['area'][:28]}): {gh_res['resumen']}"
+    gh_res = radar_github_ia.sondear_repos_github_y_evaluar(
+        GITHUB_TOKEN, _recopilar_repos_ya_evaluados(), ahora_es
+    )
+    gh_area = str(gh_res.get("area") or "GitHub")[:28]
+    gh_str = f" | GitHub ({gh_area}): {gh_res.get('resumen', '')}"
 
-    _sheets_exec(sheets_svc.spreadsheets().values().append(
-        spreadsheetId=SHEET_ID, range=f"'{TAB_RADAR}'!A:F", valueInputOption="RAW",
-        body={"values": [[
-            ahora_es.strftime("%d/%m/%Y %H:%M"),
-            f"Config={meta_info['version_config_sistema']} | Py={','.join(meta_info.get('versiones_detectadas_py') or ['-'])}",
-            json.dumps(pypi_info, ensure_ascii=False)[:350],
-            json.dumps(ia_info, ensure_ascii=False)[:350],
-            f"local={rem_info['local']} | latest={rem_info['npm_latest']}",
-            (resumen_radar + gh_str)[:650],
-        ]]},
-    ))
+    _sheets_exec(
+        svc.spreadsheets().values().append(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_RADAR}'!A:F",
+            valueInputOption="RAW",
+            body={
+                "values": [[
+                    ahora_es.strftime("%d/%m/%Y %H:%M"),
+                    f"Config={meta_info['version_config_sistema']} | Py={','.join(meta_info.get('versiones_detectadas_py') or ['-'])}",
+                    json.dumps(pypi_info, ensure_ascii=False)[:350],
+                    json.dumps(ia_info, ensure_ascii=False)[:350],
+                    f"local={rem_info['local']} | latest={rem_info['npm_latest']}",
+                    (resumen_radar + gh_str)[:650],
+                ]]
+            },
+        )
+    )
 
-    props = [p for p in (res.get("propuestas") or [])[:2] if isinstance(p, dict) and not ("salzillo" in json.dumps(p).lower() and "torch" in json.dumps(p).lower())]
+    props = [
+        p
+        for p in (res.get("propuestas") or [])[:2]
+        if isinstance(p, dict)
+        and not ("salzillo" in json.dumps(p).lower() and "torch" in json.dumps(p).lower())
+    ]
     if props:
         registrar_propuestas_en_sheet(props, "RADAR_TECNOLOGICO", ahora_es)
-    if gh_res.get("propuestas"):
-        registrar_propuestas_en_sheet(gh_res["propuestas"], "RADAR_GITHUB", ahora_es)
-        notificador.enviar_aviso(
+    gh_props = gh_res.get("propuestas") or []
+    if gh_props:
+        registrar_propuestas_en_sheet(gh_props, "RADAR_GITHUB", ahora_es)
+        _avisar_seguro(
             "🔭 Radar GitHub I+D encontró nueva herramienta",
-            "\n".join(f"- {p.get('titulo')}: {p.get('que_falla', '')[:180]}" for p in gh_res["propuestas"]),
+            "\n".join(
+                f"- {p.get('titulo')}: {p.get('que_falla', '')[:180]}" for p in gh_props
+            ),
         )
-    return f"Ejecutado ({resumen_radar[:75]} | GH={len(gh_res.get('propuestas') or [])})"
+    return f"Ejecutado ({resumen_radar[:75]} | GH={len(gh_props)})"
 
 
 def generar_diagnostico_ia(wf_fallos: list, alertas_colas: list, salud_ias: str) -> dict:
     if not wf_fallos and not alertas_colas:
-        return {"estado": "OK", "resumen": "Todo el ecosistema opera con normalidad.", "detalle_issue": "", "propuestas": []}
+        return {
+            "estado": "OK",
+            "resumen": "Todo el ecosistema opera con normalidad.",
+            "detalle_issue": "",
+            "propuestas": [],
+        }
 
     wf_dir = os.path.join(ROOT, ".github", "workflows")
+    plugins_dir = os.path.join(ROOT, "modos_lab_plugins")
     archivos_reales = sorted(
         [f for f in os.listdir(ROOT) if f.endswith((".py", ".md", ".txt"))]
-        + ([f"modos_lab_plugins/{f}" for f in os.listdir(os.path.join(ROOT, "modos_lab_plugins")) if f.endswith(".py")] if os.path.isdir(os.path.join(ROOT, "modos_lab_plugins")) else [])
-        + ([f".github/workflows/{f}" for f in os.listdir(wf_dir) if f.endswith((".yml", ".yaml"))] if os.path.isdir(wf_dir) else [])
+        + (
+            [f"modos_lab_plugins/{f}" for f in os.listdir(plugins_dir) if f.endswith(".py")]
+            if os.path.isdir(plugins_dir)
+            else []
+        )
+        + (
+            [f".github/workflows/{f}" for f in os.listdir(wf_dir) if f.endswith((".yml", ".yaml"))]
+            if os.path.isdir(wf_dir)
+            else []
+        )
     )
 
     wf_ctx = []
@@ -542,28 +682,42 @@ SOLO JSON: {{"estado":"ALERTA"|"CRITICO","titulo_corto":"...","resumen_1_linea":
     if res and res.get("resumen_1_linea"):
         permitidos = set(archivos_reales) | {"Code.gs", "Index.html"}
         props_limpias = []
-        for p in (res.get("propuestas_estructuradas") if isinstance(res.get("propuestas_estructuradas"), list) else []):
+        raw_props = res.get("propuestas_estructuradas")
+        for p in raw_props if isinstance(raw_props, list) else []:
             if isinstance(p, dict):
-                p["archivos"] = [a for a in (p.get("archivos") or []) if a in permitidos or os.path.basename(str(a)) in permitidos]
+                p["archivos"] = [str(a).strip() for a in (p.get("archivos") or []) if str(a).strip() in permitidos]
                 props_limpias.append(p)
         return {
             "estado": str(res.get("estado") or "ALERTA").upper(),
             "resumen": str(res.get("resumen_1_linea") or "")[:320],
-            "detalle_issue": f"## {res.get('titulo_corto', 'Incidencia')}\n\n{res.get('explicacion_detallada_markdown', '')}",
+            "detalle_issue": (
+                f"## {res.get('titulo_corto', 'Incidencia')}\n\n"
+                f"{res.get('explicacion_detallada_markdown', '')}"
+            ),
             "propuestas": props_limpias,
         }
 
-    partes = [f"Workflow {f['nombre']} ({f['conclusion']}): {f['extracto'][:200]}" for f in wf_fallos] + alertas_colas
-    return {"estado": "CRITICO" if wf_fallos else "ALERTA", "resumen": " | ".join(partes)[:320], "detalle_issue": "### Fallos detectados\n\n" + "\n\n".join(f"- {p}" for p in partes), "propuestas": []}
+    partes = [
+        f"Workflow {f['nombre']} ({f['conclusion']}): {f['extracto'][:200]}" for f in wf_fallos
+    ] + alertas_colas
+    return {
+        "estado": "CRITICO" if wf_fallos else "ALERTA",
+        "resumen": " | ".join(partes)[:320],
+        "detalle_issue": "### Fallos detectados\n\n" + "\n\n".join(f"- {p}" for p in partes),
+        "propuestas": [],
+    }
 
 
-def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datetime):
+def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datetime) -> None:
     if not propuestas:
         return
+    svc = _get_sheets_svc()
     activos_tit = {
         str(r[4]).strip().lower()
         for r in _leer_rango(f"'{TAB_PROPUESTAS}'!A2:L")
-        if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO", "REVISION_MANUAL")
+        if len(r) >= 12
+        and str(r[11]).strip().upper()
+        in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO", "REVISION_MANUAL")
     }
     nuevas, fecha_str = [], ahora_es.strftime("%d/%m/%Y %H:%M")
     for idx, p in enumerate(propuestas):
@@ -571,27 +725,55 @@ def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datet
         if not tit or tit.lower() in activos_tit:
             continue
         activos_tit.add(tit.lower())
-        archs_list = [str(x).strip() for x in (p.get("archivos") or []) if str(x).strip()] if isinstance(p.get("archivos"), list) else [a.strip() for a in str(p.get("archivos") or "").split(",") if a.strip()]
-        estado_ini = "REVISION_MANUAL" if (archs_list and any(a in ARCHIVOS_PROHIBIDOS_LEGADO for a in archs_list)) else "PROPUESTA"
+        raw_arch = p.get("archivos")
+        if isinstance(raw_arch, list):
+            archs_list = [str(x).strip() for x in raw_arch if str(x).strip()]
+        else:
+            archs_list = [a.strip() for a in str(raw_arch or "").split(",") if a.strip()]
+        estado_ini = (
+            "REVISION_MANUAL"
+            if (archs_list and any(a in ARCHIVOS_PROHIBIDOS_LEGADO for a in archs_list))
+            else "PROPUESTA"
+        )
         nuevas.append([
-            f"PROP_{int(time.time())}_{idx}", fecha_str, origen,
-            str(p.get("tipo") or "CORRECCION_BUG").upper(), tit,
-            str(p.get("que_falla") or "")[:650], str(p.get("causa_raiz") or "")[:450],
-            str(p.get("que_hara") or "")[:650], str(p.get("riesgo") or "BAJO").upper(),
+            f"PROP_{int(time.time())}_{idx}",
+            fecha_str,
+            origen,
+            str(p.get("tipo") or "CORRECCION_BUG").upper(),
+            tit,
+            str(p.get("que_falla") or "")[:650],
+            str(p.get("causa_raiz") or "")[:450],
+            str(p.get("que_hara") or "")[:650],
+            str(p.get("riesgo") or "BAJO").upper(),
             str(p.get("garantias") or "Validado en rama lab/* con tests_sistema.py")[:400],
-            ", ".join(archs_list)[:220], estado_ini, "", "", "", "",
+            ", ".join(archs_list)[:220],
+            estado_ini,
+            "",
+            "",
+            "",
+            "",
         ])
     if nuevas:
-        _sheets_exec(sheets_svc.spreadsheets().values().append(
-            spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A:P", valueInputOption="RAW", body={"values": nuevas},
-        ))
+        _sheets_exec(
+            svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_PROPUESTAS}'!A:P",
+                valueInputOption="RAW",
+                body={"values": nuevas},
+            )
+        )
 
 
 def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> str:
     if not GITHUB_TOKEN:
         return "Sin GITHUB_TOKEN para auto-reparación"
-    if any("deprecated" in str(f.get("extracto") or "").lower() or "2635" in str(f.get("extracto") or "") for f in wf_fallos):
-        meta_api.resolver_version_meta(sheets_svc=sheets_svc, sheet_id=SHEET_ID, forzar_probe=True)
+    svc = _get_sheets_svc()
+    if any(
+        "deprecated" in str(f.get("extracto") or "").lower()
+        or "2635" in str(f.get("extracto") or "")
+        for f in wf_fallos
+    ):
+        meta_api.resolver_version_meta(sheets_svc=svc, sheet_id=SHEET_ID, forzar_probe=True)
 
     rows_p = _leer_rango(f"'{TAB_PROPUESTAS}'!A2:P")
     hace_24h = ahora_es - timedelta(hours=24)
@@ -600,7 +782,12 @@ def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> s
         tipo_p = str(r[3] if len(r) > 3 else "").strip().upper()
         origen_p = str(r[2] if len(r) > 2 else "").strip().upper()
         f_p = str(r[1] if len(r) > 1 else "").strip()
-        if (est_p == "APLICADO_AUTO_LEGADO" or (est_p in ("APLICADO", "CREANDO_PR", "ERROR_PR") and tipo_p in ("CORRECCION_BUG", "RADAR_TECH", "RADAR_GITHUB") and origen_p in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO", "WATCHDOG_AUTO"))) and f_p:
+        en_cooldown = est_p == "APLICADO_AUTO_LEGADO" or (
+            est_p in ("APLICADO", "CREANDO_PR", "ERROR_PR")
+            and tipo_p in ("CORRECCION_BUG", "RADAR_TECH", "RADAR_GITHUB")
+            and origen_p in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO", "WATCHDOG_AUTO")
+        )
+        if en_cooldown and f_p:
             try:
                 if datetime.strptime(f_p[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES) > hace_24h:
                     return "Cooldown 24h auto-reparación segura"
@@ -609,50 +796,76 @@ def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> s
 
     candidata = None
     for r in reversed(rows_p):
-        est, tipo, riesgo, origen = str(r[11] if len(r) > 11 else "").strip().upper(), str(r[3] if len(r) > 3 else "").strip().upper(), str(r[8] if len(r) > 8 else "").strip().upper(), str(r[2] if len(r) > 2 else "").strip().upper()
+        est = str(r[11] if len(r) > 11 else "").strip().upper()
+        tipo = str(r[3] if len(r) > 3 else "").strip().upper()
+        riesgo = str(r[8] if len(r) > 8 else "").strip().upper()
+        origen = str(r[2] if len(r) > 2 else "").strip().upper()
         archs = [a.strip() for a in str(r[10] if len(r) > 10 else "").split(",") if a.strip()]
-        if est == "PROPUESTA" and riesgo == "BAJO" and tipo in ("CORRECCION_BUG", "RADAR_TECH", "RADAR_GITHUB") and origen in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO", "WATCHDOG_AUTO") and archs and not any(a in ARCHIVOS_PROHIBIDOS_LEGADO for a in archs):
+        if (
+            est == "PROPUESTA"
+            and riesgo == "BAJO"
+            and tipo in ("CORRECCION_BUG", "RADAR_TECH", "RADAR_GITHUB")
+            and origen in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO", "WATCHDOG_AUTO")
+            and archs
+            and not any(a in ARCHIVOS_PROHIBIDOS_LEGADO for a in archs)
+        ):
             candidata = str(r[0]).strip()
             break
     if not candidata:
         return "Sin parches BAJO riesgo elegibles"
 
-    r_disp = requests.post(
-        f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/lab_modos.yml/dispatches",
-        headers=_gh_headers(),
-        json={"ref": "main", "inputs": {"accion": "auto_reparar_seguro", "id_propuesta": candidata}},
-        timeout=15,
-    )
-    return f"Disparada auto-reparación segura para {candidata}" if r_disp.status_code in (200, 204) else f"Aviso dispatch HTTP {r_disp.status_code}"
+    try:
+        r_disp = _HTTP.post(
+            f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/lab_modos.yml/dispatches",
+            headers=_gh_headers(),
+            json={"ref": "main", "inputs": {"accion": "auto_reparar_seguro", "id_propuesta": candidata}},
+            timeout=15,
+        )
+        if r_disp.status_code in (200, 204):
+            return f"Disparada auto-reparación segura para {candidata}"
+        return f"Aviso dispatch HTTP {r_disp.status_code}"
+    except Exception as e:
+        return f"Aviso dispatch: {str(e)[:90]}"
 
 
-def gestionar_issue_github(estado: str, resumen: str, cuerpo_md: str):
+def gestionar_issue_github(estado: str, resumen: str, cuerpo_md: str) -> None:
     if not GITHUB_TOKEN or estado == "OK" or not cuerpo_md:
         return
     try:
-        r = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/issues", params={"state": "open", "per_page": 15}, headers=_gh_headers(), timeout=15)
+        r = _HTTP.get(
+            f"https://api.github.com/repos/{GITHUB_REPO}/issues",
+            params={"state": "open", "per_page": 15},
+            headers=_gh_headers(),
+            timeout=15,
+        )
         if r.status_code == 200:
             for iss in r.json():
                 if "[AUDITOR]" in str(iss.get("title", "")) and resumen[:35] in str(iss.get("body", "")):
                     return
-        requests.post(
+        rp = _HTTP.post(
             f"https://api.github.com/repos/{GITHUB_REPO}/issues",
             headers=_gh_headers(),
-            json={"title": f"[AUDITOR] {resumen[:72]}", "body": cuerpo_md + "\n\n---\n*Generado por `auditor_sistema.py`.*"},
+            json={
+                "title": f"[AUDITOR] {resumen[:72]}",
+                "body": cuerpo_md + "\n\n---\n*Generado por `auditor_sistema.py`.*",
+            },
             timeout=15,
         )
-    except Exception:
-        pass
+        if rp.status_code not in (200, 201):
+            print(f"   [Aviso Issue GitHub] HTTP {rp.status_code}")
+    except Exception as e:
+        print(f"   [Aviso Issue GitHub] {str(e)[:100]}")
 
 
-def main():
+def main() -> None:
     t0 = time.time()
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v3.0 (AUTOCUIDADO TOTAL)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v3.1 (AUTOCUIDADO TOTAL)")
     print("==========================================================")
 
+    svc = _get_sheets_svc()
     asegurar_hojas_auditor()
     wf_res = auditar_workflows_github(ahora_utc)
     alertas_colas = auditar_hojas_y_colas(ahora_es)
@@ -662,28 +875,46 @@ def main():
     radar_res = ejecutar_radar_tecnologico_semanal(ahora_es)
 
     diag = generar_diagnostico_ia(wf_res["fallos"], alertas_colas, salud_ias)
-    wf_txt = ", ".join(f"{f['nombre']} ({f['conclusion']})" for f in wf_res["fallos"]) or "Ninguno (Todos OK)"
+    wf_txt = (
+        ", ".join(f"{f['nombre']} ({f['conclusion']})" for f in wf_res["fallos"])
+        or "Ninguno (Todos OK)"
+    )
     colas_txt = " | ".join(alertas_colas) or "Sin incidencias"
 
     if diag.get("propuestas"):
         registrar_propuestas_en_sheet(diag["propuestas"], "AUDITOR_SISTEMA", ahora_es)
     auto_rep_res = intentar_auto_reparacion_en_legado(ahora_es, wf_res["fallos"])
 
-    _sheets_exec(sheets_svc.spreadsheets().values().append(
-        spreadsheetId=SHEET_ID, range=f"'{TAB_AUDITOR}'!A:G", valueInputOption="RAW",
-        body={"values": [[
-            ahora_es.strftime("%d/%m/%Y %H:%M"), diag["estado"], wf_txt, colas_txt,
-            salud_ias, f"{backup_res} | {snap_res}",
-            f"{diag['resumen']} | Radar: {radar_res} | AutoRep: {auto_rep_res}",
-        ]]},
-    ))
+    _sheets_exec(
+        svc.spreadsheets().values().append(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_AUDITOR}'!A:G",
+            valueInputOption="RAW",
+            body={
+                "values": [[
+                    ahora_es.strftime("%d/%m/%Y %H:%M"),
+                    diag["estado"],
+                    wf_txt,
+                    colas_txt,
+                    salud_ias,
+                    f"{backup_res} | {snap_res}",
+                    f"{diag['resumen']} | Radar: {radar_res} | AutoRep: {auto_rep_res}",
+                ]]
+            },
+        )
+    )
 
     if diag["estado"] != "OK":
         gestionar_issue_github(diag["estado"], diag["resumen"], diag["detalle_issue"])
         if diag["estado"] == "CRITICO":
-            notificador.enviar_aviso(f"🚨 Auditor Global: [{diag['estado']}]", f"WF: {wf_txt}\n{diag['resumen']}")
+            _avisar_seguro(
+                f"🚨 Auditor Global: [{diag['estado']}]",
+                f"WF: {wf_txt}\n{diag['resumen']}",
+            )
 
-    print(f"-> Estado: [{diag['estado']}] | WF: {wf_txt} | Backup: {snap_res} | Tiempo: {int(time.time() - t0)}s")
+    print(
+        f"-> Estado: [{diag['estado']}] | WF: {wf_txt} | Backup: {snap_res} | Tiempo: {int(time.time() - t0)}s"
+    )
 
 
 if __name__ == "__main__":
