@@ -67,11 +67,25 @@ PATRONES_TRANSITORIOS = re.compile(
     re.I,
 )
 
+_PATRON_RUIDO_LOG = re.compile(
+    r"(Node\.js 20 is deprecated|The following actions target Node\.js 20|"
+    r"GetPciBusId|Skipping pci_bus_id|DEP0040|punycode|"
+    r"Post job cleanup|Stop and remove container|Cleaning up orphan processes|"
+    r"Evaluate and set container options|##\[group\]Clean)",
+    re.I,
+)
+
 _PATRON_LOG_ERROR = re.compile(
     r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|SyntaxError|"
     r"TypeError|KeyError|AttributeError|ImportError|IndentationError|ZeroDivisionError|"
-    r"AssertionError|F821|F823|syntax-check|actionlint|E: |Err:|HTTP [45]\d\d|"
-    r"FAILED|exit code|GLIBC_)",
+    r"AssertionError|ResolutionImpossible|No matching distribution|F821|F823|"
+    r"syntax-check|actionlint|E: |Err:|HTTP [45]\d\d|FAILED|GLIBC_|"
+    r"Process completed with exit code|exit code|Indica una consulta|❌|⛔)",
+    re.I,
+)
+
+_PATRON_ERROR_INPUT_HUMANO = re.compile(
+    r"(Indica una consulta en 'pregunta'|falta el input|empty input)",
     re.I,
 )
 
@@ -105,11 +119,10 @@ def _sanear_secretos(texto: object) -> str:
     s = str(texto or "")
     if WEBAPP_SECRET:
         s = s.replace(WEBAPP_SECRET, "***")
-    s = _PATRON_SECRETO.sub(
+    return _PATRON_SECRETO.sub(
         lambda m: (m.group(2) + "***") if m.group(2) else "[SECRET_ENMASCARADO]",
         s,
     )
-    return s
 
 
 def _avisar_seguro(titulo: str, cuerpo: str) -> None:
@@ -212,10 +225,19 @@ def _descargar_log_fallido(run_id: int) -> tuple[str, str, str]:
     if rl.status_code != 200:
         return job.get("name", ""), paso_txt, f"Paso fallido: {paso_txt}"
 
-    lineas = rl.text.splitlines()
-    relevantes = [lin for lin in lineas if _PATRON_LOG_ERROR.search(lin)]
-    extracto = "\n".join(relevantes[-35:] if relevantes else lineas[-45:])
-    return job.get("name", ""), paso_txt, _sanear_secretos(extracto[-3500:])
+    lineas_crudas = rl.text.splitlines()
+    lineas = [lin for lin in lineas_crudas if lin.strip() and not _PATRON_RUIDO_LOG.search(lin)]
+    if not lineas:
+        lineas = lineas_crudas
+    indices: set[int] = set()
+    for i, lin in enumerate(lineas):
+        if _PATRON_LOG_ERROR.search(lin):
+            indices.add(i)
+            if "exit code" in lin.lower() or "process completed" in lin.lower():
+                for j in range(max(0, i - 3), i):
+                    indices.add(j)
+    sel = [lineas[i] for i in sorted(indices)] if indices else lineas[-40:]
+    return job.get("name", ""), paso_txt, _sanear_secretos("\n".join(sel[-35:])[-3500:])
 
 
 def _extraer_contexto_codigo_traceback(extracto: str) -> str:
@@ -307,6 +329,10 @@ def main() -> None:
     job_name, paso_txt, extracto = _descargar_log_fallido(run_id)
     print(f"Job: {job_name} | Paso: {paso_txt}")
 
+    if _PATRON_ERROR_INPUT_HUMANO.search(extracto):
+        print("-> Fallo por input manual vacío (no es un bug de código); omitiendo propuesta.")
+        return
+
     if attempt == 1 and PATRONES_TRANSITORIOS.search(extracto) and "packages.microsoft.com" not in extracto:
         try:
             r_re = _HTTP.post(
@@ -336,6 +362,10 @@ Extracto del log del fallo:
 {extracto}
 \"\"\"{bloque_codigo}
 
+REGLAS ESTRICTAS:
+- NUNCA atribuyas el fallo a advertencias de deprecación de Node.js 20 ni a avisos de onnxruntime/punycode.
+- NUNCA propongas bajar versiones de acciones GitHub (ej. @v7 -> @v5) ni editar requirements.txt a mano (eso lo gestiona Dependabot).
+
 DEVUELVE SOLO JSON:
 {{
   "titulo": "Fix {wf_name}: motivo breve (máx 70 car.)",
@@ -354,6 +384,15 @@ DEVUELVE SOLO JSON:
         "riesgo": "BAJO",
         "archivos": [wf_path] if wf_path else [],
     }
+
+    diag_txt = json.dumps(diag, ensure_ascii=False).lower()
+    if "node.js 20" in diag_txt or "deprecación de node" in diag_txt or "deprecacion de node" in diag_txt:
+        print("-> Diagnóstico descartado por culpar a advertencia cosmética de Node.js 20.")
+        _avisar_seguro(
+            f"⚠️ Watchdog: fallo real por revisar en {wf_name}",
+            f"Paso: {paso_txt}\nExtracto:\n{extracto[:300]}",
+        )
+        return
 
     archs = [
         a_n
@@ -398,7 +437,7 @@ DEVUELVE SOLO JSON:
     if riesgo not in ("BAJO", "MEDIO", "ALTO"):
         riesgo = "MEDIO"
 
-    es_protegido = not archs or any(a in ARCHIVOS_PROHIBIDOS for a in archs)
+    es_protegido = not archs or "requirements.txt" in archs or any(a in ARCHIVOS_PROHIBIDOS for a in archs)
     estado_inicial = "REVISION_MANUAL" if es_protegido else "PROPUESTA"
 
     que_falla_s = _sanear_secretos(diag.get("que_falla") or "")[:600]
