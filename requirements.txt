@@ -15,6 +15,7 @@ pillow
 numpy
 opencv-python-headless
 pytesseract
+mediapipe==1.6
 
 # Maquetación editorial profesional, QR vectorial y deduplicación difusa
 typst
