@@ -3,6 +3,13 @@ name: Dependabot Auto-Merge (Solo Minor/Patch)
 on:
   pull_request_target:
     types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Opcional: nº de PR de Dependabot (vacío = solo comprobar que el workflow funciona)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -11,17 +18,18 @@ permissions:
 jobs:
   auto_merge_seguro:
     runs-on: ubuntu-24.04
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'dependabot[bot]'
     timeout-minutes: 5
     steps:
       - name: Leer metadatos de Dependabot
+        if: github.event_name == 'pull_request_target'
         id: metadata
         uses: dependabot/fetch-metadata@v3
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Habilitar auto-merge (squash) solo para minor/patch sin torch
-        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        if: github.event_name == 'pull_request_target' && (steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor')
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -34,3 +42,21 @@ jobs:
           fi
           echo "Auto-merge habilitado ($UPDATE_TYPE): $DEP_NAMES"
           gh pr merge --auto --squash "$PR_URL"
+
+      - name: Comprobación o auto-merge manual
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ inputs.pr_number }}
+        run: |
+          if [ -z "$PR_NUM" ]; then
+            echo "✓ Workflow Dependabot Auto-Merge válido y listo."
+            exit 0
+          fi
+          AUTOR=$(gh pr view "$PR_NUM" --json author -q '.author.login')
+          echo "Autor del PR #$PR_NUM: $AUTOR"
+          if [ "$AUTOR" != "dependabot" ] && [ "$AUTOR" != "dependabot[bot]" ] && [ "$AUTOR" != "app/dependabot" ]; then
+            echo "Este PR no es de Dependabot; se omite por seguridad."
+            exit 0
+          fi
+          gh pr merge --auto --squash "$PR_NUM"
