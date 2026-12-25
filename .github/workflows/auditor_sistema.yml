@@ -56,13 +56,20 @@ jobs:
 
       - name: Ejecutar Auditor Global del Sistema
         env:
+          PYTHONUNBUFFERED: "1"
           SHEET_ID: ${{ secrets.SHEET_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
           META_ACCOUNT_ID: ${{ secrets.META_ACCOUNT_ID || secrets.META_IG_ID }}
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -82,3 +89,35 @@ jobs:
           path: backup_sheets_snapshot.json.gz
           retention-days: 30
           if-no-files-found: ignore
+
+      - name: Ping Healthchecks (OK, opcional)
+        if: success()
+        env:
+          HC_URL: ${{ secrets.HC_AUDITOR_URL }}
+        run: |
+          if [ -n "$HC_URL" ]; then
+            curl -fsS -m 10 --retry 2 "$HC_URL" > /dev/null || true
+          fi
+
+      - name: Alerta de emergencia si cae el Auditor
+        if: failure()
+        env:
+          HC_URL: ${{ secrets.HC_AUDITOR_URL }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          MSG="🚨 Falló Auditor Global del Ecosistema en GitHub Actions: $RUN_URL"
+          if [ -n "$HC_URL" ]; then
+            curl -fsS -m 10 "$HC_URL/fail" > /dev/null || true
+          fi
+          if [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
+            curl -fsS -m 10 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+              -d chat_id="$TG_CHAT" \
+              --data-urlencode text="$MSG" > /dev/null || true
+          fi
+          if [ -n "$DISCORD_URL" ]; then
+            BODY=$(MSG="$MSG" python -c 'import json, os; print(json.dumps({"content": os.environ["MSG"]}))')
+            curl -fsS -m 10 -H "Content-Type: application/json" -d "$BODY" "$DISCORD_URL" > /dev/null || true
+          fi
