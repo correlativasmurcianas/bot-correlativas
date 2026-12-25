@@ -2,19 +2,22 @@ import base64
 import json
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 
-import requests
-from curl_cffi import requests as cffi_requests
-from google import genai
-from google.genai import types
-
 import ia_comite
+import requests
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 LICENCIAS_COMPATIBLES = {
-    "mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause", "isc", "mpl-2.0", "unlicense",
+    "mit",
+    "apache-2.0",
+    "bsd-2-clause",
+    "bsd-3-clause",
+    "isc",
+    "mpl-2.0",
+    "unlicense",
 }
 
 AREAS_BUSQUEDA_SEMANAL = [
@@ -40,6 +43,13 @@ AREAS_BUSQUEDA_SEMANAL = [
         ],
     },
     {
+        "area": "Búsqueda híbrida, RAG ligero, SQLite FTS5 y fuzzy en CPU",
+        "queries": [
+            "sqlite fts5 OR hybrid search rag python language:Python stars:>150",
+            "multilingual embedding OR fuzzy matching python language:Python stars:>150",
+        ],
+    },
+    {
         "area": "Remotion, gráficos documentales y seguridad/testing CI",
         "queries": [
             "remotion template OR documentary video language:TypeScript stars:>100",
@@ -47,6 +57,8 @@ AREAS_BUSQUEDA_SEMANAL = [
         ],
     },
 ]
+
+_HTTP = requests.Session()
 
 
 def _leer_archivo_seguro(rel: str, max_chars: int = 3000) -> str:
@@ -75,131 +87,70 @@ def _construir_contexto_sistema() -> str:
     )
 
 
-def _gh_headers(token: str) -> dict:
+def _gh_headers(token: str) -> dict[str, str]:
     h = {"Accept": "application/vnd.github+json"}
     if token:
         h["Authorization"] = f"Bearer {token}"
     return h
 
 
-def _extraer_json(txt: str) -> dict | None:
-    txt = re.sub(r"<think>[\s\S]*?</think>", "", str(txt or "")).strip()
-    txt = re.sub(r"^```json\s*|^```\s*|```\s*$", "", txt, flags=re.I | re.M).strip()
-    try:
-        d = json.loads(txt)
-        return d if isinstance(d, dict) else None
-    except Exception:
-        m = re.search(r"\{[\s\S]*\}", txt)
-        if m:
-            try:
-                d = json.loads(m.group())
-                return d if isinstance(d, dict) else None
-            except Exception:
-                pass
-    return None
-
-
-def _llamar_ia_json(prompt: str) -> dict | None:
-    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-    for mod in ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False)[:3]:
-        for k in gem_keys:
-            try:
-                client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=28_000))
-                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.0}
-                if "3.8" in mod or "4-" in mod:
-                    cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-                resp = client.models.generate_content(
-                    model=mod, contents=prompt,
-                    config=types.GenerateContentConfig(**cfg_kw),
-                )
-                d = _extraer_json(resp.text)
-                if d:
-                    return d
-            except Exception:
-                pass
-
-    groq_k = os.environ.get("GROQ_API_KEY", "").split(",")[0].strip()
-    if groq_k:
-        for mod_g in ia_comite.descubrir_modelos_groq(es_vision=False)[:3]:
-            try:
-                pay = {
-                    "model": mod_g, "temperature": 0.0, "max_tokens": 2400,
-                    "response_format": {"type": "json_object"},
-                    "messages": [{"role": "user", "content": prompt}],
-                }
-                if "qwen" in mod_g.lower():
-                    pay["reasoning_effort"] = "none"
-                r = cffi_requests.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {groq_k}", "Content-Type": "application/json"},
-                    json=pay, timeout=25,
-                )
-                if r.status_code == 200:
-                    d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
-                    if d:
-                        return d
-            except Exception:
-                pass
-
-    or_k = os.environ.get("OPENROUTER_API_KEY", "").split(",")[0].strip()
-    if or_k:
-        for mod_o in ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:2]:
-            try:
-                r = cffi_requests.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {or_k}", "Content-Type": "application/json"},
-                    json={"model": mod_o, "temperature": 0.0, "max_tokens": 2400, "messages": [{"role": "user", "content": prompt}]},
-                    timeout=25,
-                )
-                if r.status_code == 200:
-                    d = _extraer_json(r.json()["choices"][0]["message"].get("content") or "")
-                    if d:
-                        return d
-            except Exception:
-                pass
-    return None
+def _limpiar_readme(raw: str, max_chars: int = 3200) -> str:
+    sin_html_comments = re.sub(r"<!--[\s\S]*?-->", "", raw)
+    sin_imgs = re.sub(r"!\[[^\]]*\]\([^)]+\)|<img[^>]*>", "", sin_html_comments)
+    sin_badges = re.sub(r"\[\!\[[^\]]*\]\([^)]+\)\]\([^)]+\)", "", sin_imgs)
+    return re.sub(r"\s+\n", "\n", sin_badges).strip()[:max_chars]
 
 
 def _descargar_readme_repo(full_name: str, token: str) -> str:
     try:
-        r = requests.get(
+        r = _HTTP.get(
             f"https://api.github.com/repos/{full_name}/readme",
-            headers=_gh_headers(token), timeout=10,
+            headers=_gh_headers(token),
+            timeout=10,
         )
         if r.status_code == 200:
-            data = r.json()
-            b64 = str(data.get("content") or "").replace("\n", "")
+            b64 = str(r.json().get("content") or "").replace("\n", "")
             if b64:
                 raw = base64.b64decode(b64).decode("utf-8", errors="ignore")
-                limpio = re.sub(r"!\[[^\]]*\]\([^)]+\)|<img[^>]*>", "", raw)
-                return re.sub(r"\s+\n", "\n", limpio).strip()[:3200]
+                return _limpiar_readme(raw)
     except Exception:
         pass
     return ""
 
 
-def sondear_repos_github_y_evaluar(github_token: str, repos_ya_evaluados: set[str], ahora_dt: datetime) -> dict:
+def _a_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def sondear_repos_github_y_evaluar(
+    github_token: str,
+    repos_ya_evaluados: set[str],
+    ahora_dt: datetime,
+) -> dict:
     idx_area = ahora_dt.isocalendar()[1] % len(AREAS_BUSQUEDA_SEMANAL)
     bloque = AREAS_BUSQUEDA_SEMANAL[idx_area]
-    limite_fecha = (ahora_dt - timedelta(days=730)).replace(tzinfo=timezone.utc)
+    limite_fecha = _a_utc(ahora_dt) - timedelta(days=730)
 
-    candidatos = []
-    vistos = set(repos_ya_evaluados)
+    candidatos: list[dict] = []
+    vistos = {str(v).strip().lower().rstrip("/") for v in (repos_ya_evaluados or set()) if v}
     headers = _gh_headers(github_token)
 
     for q in bloque["queries"]:
         try:
-            r = requests.get(
+            r = _HTTP.get(
                 "https://api.github.com/search/repositories",
                 params={"q": q, "sort": "stars", "order": "desc", "per_page": 6},
-                headers=headers, timeout=12,
+                headers=headers,
+                timeout=12,
             )
             if r.status_code != 200:
                 continue
-            for item in (r.json().get("items") or []):
+            for item in r.json().get("items") or []:
                 full_name = str(item.get("full_name") or "").strip()
-                html_url = str(item.get("html_url") or "").strip()
-                lic_key = str(((item.get("license") or {}).get("key")) or "").lower()
+                html_url = str(item.get("html_url") or "").strip().rstrip("/")
+                lic_key = str((item.get("license") or {}).get("key") or "").lower()
                 if not full_name or not html_url:
                     continue
                 if full_name.lower() in vistos or html_url.lower() in vistos:
@@ -211,13 +162,16 @@ def sondear_repos_github_y_evaluar(github_token: str, repos_ya_evaluados: set[st
                 if int(item.get("stargazers_count") or 0) < 100:
                     continue
                 try:
-                    dt_push = datetime.strptime(item["pushed_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                    dt_push = datetime.strptime(
+                        item["pushed_at"], "%Y-%m-%dT%H:%M:%SZ"
+                    ).replace(tzinfo=timezone.utc)
                     if dt_push < limite_fecha:
                         continue
                 except Exception:
                     pass
 
                 vistos.add(full_name.lower())
+                vistos.add(html_url.lower())
                 readme_txt = _descargar_readme_repo(full_name, github_token)
                 candidatos.append({
                     "full_name": full_name,
@@ -278,18 +232,20 @@ DEVUELVE SOLO JSON:
   ]
 }}"""
 
-    res = _llamar_ia_json(prompt) or {}
-    urls_reales = {c["url"]: c for c in candidatos}
+    res = ia_comite.analizar_texto_multimotor(prompt, inicio=time.time(), max_seg=95) or {}
+    urls_reales = {c["url"].rstrip("/"): c for c in candidatos}
     archivos_validos_repo = {
-        f for f in os.listdir(ROOT)
+        f
+        for f in os.listdir(ROOT)
         if f.endswith(".py") or f in ("Dockerfile", "requirements.txt")
     } | {"remotion_tv/package.json"}
 
     props_ok = []
-    for p in (res.get("propuestas") if isinstance(res.get("propuestas"), list) else [])[:1]:
+    raw_props = res.get("propuestas")
+    for p in (raw_props if isinstance(raw_props, list) else [])[:1]:
         if not isinstance(p, dict):
             continue
-        u_repo = str(p.get("url_repo") or "").strip()
+        u_repo = str(p.get("url_repo") or "").strip().rstrip("/")
         if u_repo not in urls_reales:
             continue
         c_meta = urls_reales[u_repo]
@@ -302,12 +258,17 @@ DEVUELVE SOLO JSON:
         p["tipo"] = "RADAR_GITHUB"
         p["riesgo"] = "MEDIO"
         p["archivos"] = archs
-        p["que_falla"] = f"[{c_meta['full_name']} ⭐{c_meta['stars']} · {c_meta['licencia']}] {u_repo} — {p.get('que_falla', '')}"[:650]
+        p["que_falla"] = (
+            f"[{c_meta['full_name']} ⭐{c_meta['stars']} · {c_meta['licencia']}] "
+            f"{u_repo} — {p.get('que_falla', '')}"
+        )[:650]
         props_ok.append(p)
 
     return {
         "area": bloque["area"],
-        "resumen": str(res.get("resumen_evaluacion") or f"Evaluados {len(candidatos)} repos en {bloque['area']}.").strip()[:260],
+        "resumen": str(
+            res.get("resumen_evaluacion") or f"Evaluados {len(candidatos)} repos en {bloque['area']}."
+        ).strip()[:260],
         "propuestas": props_ok,
         "evaluados": [c["full_name"] for c in candidatos],
     }
