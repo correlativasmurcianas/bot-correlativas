@@ -1,4 +1,4 @@
-name: Archivo RAG Híbrido (SQLite FTS5)
+name: Archivo RAG Híbrido (SQLite FTS5 + Vectores)
 
 on:
   schedule:
@@ -88,11 +88,61 @@ jobs:
           fi
           python archivo_rag.py
 
-      - name: Guardar resultados RAG (14 días)
+      - name: Cifrar resultados RAG antes de subir (protección repo público)
+        if: always()
+        env:
+          BACKUP_ENC_KEY: ${{ secrets.BACKUP_ENC_KEY }}
+        run: |
+          if [ -d out_rag ] && [ -n "$(ls -A out_rag 2>/dev/null)" ]; then
+            if [ -n "$BACKUP_ENC_KEY" ] && command -v openssl >/dev/null 2>&1; then
+              tar -czf - out_rag | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+                -pass env:BACKUP_ENC_KEY \
+                -out out_rag.tar.gz.enc
+              rm -rf out_rag
+              echo "✓ out_rag cifrado con AES-256-PBKDF2 listo para Artifact."
+            else
+              rm -rf out_rag
+              echo "⚠️ [SEGURIDAD] Sin BACKUP_ENC_KEY: no se sube out_rag en claro a un repo público."
+            fi
+          fi
+
+      - name: Guardar resultados RAG cifrados (14 días)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: resultados-rag
-          path: out_rag/
+          name: resultados-rag-enc
+          path: out_rag.tar.gz.enc
           retention-days: 14
           if-no-files-found: ignore
+
+      - name: Ping Healthchecks (OK, opcional)
+        if: success()
+        env:
+          HC_URL: ${{ secrets.HC_RAG_URL }}
+        run: |
+          if [ -n "$HC_URL" ]; then
+            curl -fsS -m 10 --retry 2 "$HC_URL" > /dev/null || true
+          fi
+
+      - name: Alerta si falla RAG
+        if: failure()
+        env:
+          HC_URL: ${{ secrets.HC_RAG_URL }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          MSG="⚠️ Falló Archivo RAG Híbrido en GitHub Actions: $RUN_URL"
+          if [ -n "$HC_URL" ]; then
+            curl -fsS -m 10 "$HC_URL/fail" > /dev/null || true
+          fi
+          if [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
+            curl -fsS -m 10 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+              -d chat_id="$TG_CHAT" \
+              --data-urlencode text="$MSG" > /dev/null || true
+          fi
+          if [ -n "$DISCORD_URL" ]; then
+            BODY=$(MSG="$MSG" python -c 'import json, os; print(json.dumps({"content": os.environ["MSG"]}))')
+            curl -fsS -m 10 -H "Content-Type: application/json" -d "$BODY" "$DISCORD_URL" > /dev/null || true
+          fi
