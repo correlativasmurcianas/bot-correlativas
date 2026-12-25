@@ -2,6 +2,15 @@ name: Build Docker Base
 
 on:
   workflow_dispatch:
+    inputs:
+      rollback_to_prev:
+        description: "Rollback rápido: restaurar :prev como :latest sin reconstruir (true/false)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
   schedule:
     - cron: "0 1 * * 0"   # Domingos 02:00/03:00 ES
   push:
@@ -20,10 +29,13 @@ concurrency:
   group: build-docker-base
   cancel-in-progress: false
 
+env:
+  IMAGE_BASE: ghcr.io/correlativasmurcianas/correlativas-base
+
 jobs:
   build_and_push:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
@@ -38,11 +50,103 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Construir y publicar imagen base
+      - name: Rollback inmediato (:prev -> :latest)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.rollback_to_prev == 'true'
+        run: |
+          docker buildx imagetools inspect "${IMAGE_BASE}:prev" >/dev/null
+          docker buildx imagetools create -t "${IMAGE_BASE}:latest" "${IMAGE_BASE}:prev"
+          echo "✓ Rollback completado: :prev ahora es :latest"
+
+      - name: Guardar tag actual (:latest -> :prev) antes de construir
+        if: github.event.inputs.rollback_to_prev != 'true'
+        run: |
+          if docker buildx imagetools inspect "${IMAGE_BASE}:latest" >/dev/null 2>&1; then
+            docker buildx imagetools create -t "${IMAGE_BASE}:prev" "${IMAGE_BASE}:latest"
+            echo "✓ Backup de imagen anterior guardado en :prev"
+          else
+            echo "-> No existe :latest previo; primera publicación."
+          fi
+
+      - name: Construir y publicar candidata inmutable (:sha)
+        if: github.event.inputs.rollback_to_prev != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           push: true
-          tags: ghcr.io/correlativasmurcianas/correlativas-base:latest
+          tags: ${{ env.IMAGE_BASE }}:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Smoke test dentro de la imagen candidata (:sha)
+        if: github.event.inputs.rollback_to_prev != 'true'
+        run: |
+          set -e
+          CAND="${IMAGE_BASE}:sha-${{ github.sha }}"
+          docker run --rm \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$PWD:/work:ro" \
+            -w /work \
+            "$CAND" \
+            bash -euo pipefail -c '
+              echo "-> Verificando binarios CLI..."
+              ffmpeg -version | head -n 1
+              node -v
+              ruff --version
+              actionlint -version | head -n 1
+              tesseract --list-langs | grep -qx "spa"
+              test -d /opt/remotion_tv/node_modules
+
+              echo "-> Comprobando caché de modelos ONNX/MediaPipe..."
+              for f in dav2_small_fp16.onnx hand_landmarker.task real_esrgan_x2.onnx; do
+                if [ ! -s "/opt/models_cache/$f" ]; then
+                  echo "   [AVISO] Modelo ausente o vacío en caché: $f"
+                else
+                  echo "   ✓ $f ($(du -h "/opt/models_cache/$f" | cut -f1))"
+                fi
+              done
+
+              echo "-> Verificando imports críticos y SQLite FTS5..."
+              python -c "
+          import sqlite3, requests, curl_cffi, bs4, lxml, trafilatura, ddgs
+          import pymupdf, pypdfium2, img2pdf, PIL, numpy, cv2, pytesseract, mediapipe
+          import typst, segno, rapidfuzz
+          from google import genai
+          import googleapiclient, google.auth, groq, onnxruntime, gradio_client
+          import edge_tts, faster_whisper, yaml
+          conn = sqlite3.connect(\":memory:\")
+          conn.execute(\"CREATE VIRTUAL TABLE t USING fts5(x)\")
+          conn.execute(\"INSERT INTO t VALUES (\x27murcia\x27)\")
+          assert conn.execute(\"SELECT COUNT(*) FROM t WHERE t MATCH \x27murcia\x27\").fetchone()[0] == 1
+          print(\"   ✓ Todos los imports críticos + FTS5 OK\")
+          "
+
+              echo "-> Ejecutando tests_sistema.py..."
+              python tests_sistema.py
+            '
+
+      - name: Promover candidata verificada (:sha -> :latest)
+        if: github.event.inputs.rollback_to_prev != 'true'
+        run: |
+          docker buildx imagetools create \
+            -t "${IMAGE_BASE}:latest" \
+            "${IMAGE_BASE}:sha-${{ github.sha }}"
+          echo "✓ :latest promovido a sha-${{ github.sha }} tras pasar todos los smoke tests."
+
+      - name: Aviso si falla el build o smoke test (:latest sigue intacto)
+        if: failure()
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          MSG="⚠️ Build Docker Base falló (:latest NO fue modificado): $RUN_URL"
+          if [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
+            curl -fsS -m 10 -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+              -d chat_id="$TG_CHAT" \
+              --data-urlencode text="$MSG" > /dev/null || true
+          fi
+          if [ -n "$DISCORD_URL" ]; then
+            BODY=$(MSG="$MSG" python3 -c 'import json, os; print(json.dumps({"content": os.environ["MSG"]}))')
+            curl -fsS -m 10 -H "Content-Type: application/json" -d "$BODY" "$DISCORD_URL" > /dev/null || true
+          fi
