@@ -23,7 +23,7 @@ segno
 rapidfuzz
 
 # RAG híbrido local (vectores en CPU sin PyTorch)
-fastembed>=0.9.1,<1
+fastembed>=0.10.0,<1
 sqlite-vec>=0.1.9,<0.2
 
 # SDKs de Inteligencia Artificial y runtime CPU
