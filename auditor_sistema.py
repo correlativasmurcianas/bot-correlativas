@@ -204,7 +204,8 @@ def _descargar_extracto_error_run(run_id: int) -> str:
             if re.search(
                 r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|SyntaxError|"
                 r"TypeError|KeyError|AttributeError|ImportError|IndentationError|ZeroDivisionError|"
-                r"AssertionError|F821|F823|invalid-syntax|canceled|HTTP [45]\d\d|FAILED|GLIBC_)",
+                r"AssertionError|F821|F823|syntax-check|actionlint|invalid-syntax|canceled|"
+                r"HTTP [45]\d\d|FAILED|GLIBC_)",
                 lin,
                 re.I,
             )
@@ -240,7 +241,6 @@ def auditar_workflows_github(ahora_utc: datetime) -> dict:
             if wf_id in vistos_wf or str(run.get("status") or "").lower() != "completed":
                 continue
             conc = str(run.get("conclusion") or "").lower()
-            # No dejar que una ejecución skipped/neutral oculte un fallo real previo
             if conc not in ("success", "failure", "timed_out", "cancelled"):
                 continue
             vistos_wf.add(wf_id)
@@ -352,7 +352,6 @@ def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
     if err_r:
         alertas.append(f"Cola_Reels: {err_r} reel(s) con ERROR")
 
-    # Salud del Libro de Semana Santa
     rows_lc = _leer_rango("'Libro_Cola'!J2:J")
     err_lc = sum(1 for r in rows_lc if r and str(r[0]).strip().upper() == "ERROR")
     if err_lc >= 3:
@@ -364,7 +363,6 @@ def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
     if rev_lp >= 5:
         alertas.append(f"Libro_Paginas: {rev_lp} entradas por revisar pertenencia ({ap_lp} aprobadas)")
 
-    # Salud del Libro de Salzillo y permisos legales
     rows_sc = _leer_rango("'Salzillo_Libro_Capitulos'!G2:G")
     al_sc = sum(1 for r in rows_sc if r and str(r[0]).strip().upper() == "ALERTA")
     if al_sc:
@@ -375,7 +373,6 @@ def auditar_hojas_y_colas(ahora_es: datetime) -> list[str]:
     if err_sz >= 5:
         alertas.append(f"Salzillo_Indice: {err_sz} documentos en ERROR_IA_REINTENTAR")
 
-    # Repeticiones en Historias IG
     fotos_vistas, reps = set(), []
     for r in _leer_rango("'Historial_Historias_IG'!A2:D"):
         c0 = str(r[0] if len(r) > 0 else "").strip()
@@ -424,7 +421,14 @@ def auditar_proveedores_ia() -> str:
                 extra += " | Mistral=sin_saldo"
         except Exception:
             pass
-    return (resumen + extra)[:420]
+    tel_str = (
+        ia_comite.obtener_resumen_telemetria(top_n=6)
+        if hasattr(ia_comite, "obtener_resumen_telemetria")
+        else ""
+    )
+    if tel_str:
+        extra += f" | Tel: {tel_str}"
+    return (resumen + extra)[:650]
 
 
 def ejecutar_backup_sheet_7d() -> str:
@@ -520,6 +524,7 @@ def _sondear_pypi_clave() -> dict[str, str]:
     paquetes = [
         "google-genai", "groq", "opencv-python-headless", "mediapipe", "onnxruntime",
         "pymupdf", "curl-cffi", "edge-tts", "typst", "segno", "rapidfuzz", "faster-whisper",
+        "fastembed", "sqlite-vec",
     ]
     versiones: dict[str, str] = {}
     for pkg in paquetes:
@@ -583,12 +588,12 @@ def ejecutar_radar_tecnologico_semanal(ahora_es: datetime) -> str:
     ia_info = _sondear_modelos_ia_novedades()
 
     prompt = f"""Eres Arquitecto de I+D evaluando el RADAR TECNOLÓGICO SEMANAL.
-REGLAS: 1) NUNCA propongas subir `torch` > 2.14 en `salzillo.yml`. 2) NUNCA propongas tocar defaults de `historias.yml`. 3) Máx 2 propuestas reales de alto impacto.
+REGLAS: 1) NUNCA propongas subir `torch` > 2.14 en `salzillo.yml`. 2) NUNCA propongas tocar defaults de `historias.yml`. 3) NUNCA edites `requirements.txt` a mano (eso lo hace Dependabot). 4) Máx 2 propuestas reales de alto impacto.
 Meta API: {json.dumps(meta_info, ensure_ascii=False)}
 PyPI: {json.dumps(pypi_info, ensure_ascii=False)}
 Modelos IA: {json.dumps(ia_info, ensure_ascii=False)}
 Remotion: {json.dumps(rem_info, ensure_ascii=False)}
-SOLO JSON: {{"resumen_radar":"máx 260 car.","propuestas":[{{"tipo":"RADAR_TECH","titulo":"...","que_falla":"...","causa_raiz":"...","que_hara":"...","riesgo":"BAJO","garantias":"...","archivos":["requirements.txt"]}}]}}"""
+SOLO JSON: {{"resumen_radar":"máx 260 car.","propuestas":[{{"tipo":"RADAR_TECH","titulo":"...","que_falla":"...","causa_raiz":"...","que_hara":"...","riesgo":"BAJO","garantias":"...","archivos":["herramientas_lab.py"]}}]}}"""
 
     res = _llamar_ia_json_texto(prompt) or {}
     resumen_radar = str(res.get("resumen_radar") or "Stack vigente sin alertas críticas.").strip()[:260]
@@ -621,6 +626,7 @@ SOLO JSON: {{"resumen_radar":"máx 260 car.","propuestas":[{{"tipo":"RADAR_TECH"
         for p in (res.get("propuestas") or [])[:2]
         if isinstance(p, dict)
         and not ("salzillo" in json.dumps(p).lower() and "torch" in json.dumps(p).lower())
+        and "requirements.txt" not in [str(x).strip() for x in (p.get("archivos") or [])]
     ]
     if props:
         registrar_propuestas_en_sheet(props, "RADAR_TECNOLOGICO", ahora_es)
@@ -862,7 +868,7 @@ def main() -> None:
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v3.1 (AUTOCUIDADO TOTAL)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v3.2 (TELEMETRÍA + RADAR)")
     print("==========================================================")
 
     svc = _get_sheets_svc()
