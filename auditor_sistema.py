@@ -59,6 +59,46 @@ ARCHIVOS_PROHIBIDOS_LEGADO = {
     ".github/workflows/vigilante_publicador.yml",
 }
 
+_PATRON_RUIDO_LOG = re.compile(
+    r"(Node\.js 20 is deprecated|The following actions target Node\.js 20|"
+    r"GetPciBusId|Skipping pci_bus_id|DEP0040|punycode|"
+    r"Post job cleanup|Stop and remove container|Cleaning up orphan processes|"
+    r"Evaluate and set container options|##\[group\]Clean)",
+    re.I,
+)
+
+_PATRON_ERROR_LOG = re.compile(
+    r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|SyntaxError|"
+    r"TypeError|KeyError|AttributeError|ImportError|IndentationError|ZeroDivisionError|"
+    r"AssertionError|ResolutionImpossible|No matching distribution|F821|F823|"
+    r"syntax-check|actionlint|invalid-syntax|canceled|HTTP [45]\d\d|FAILED|GLIBC_|"
+    r"Process completed with exit code|Indica una consulta|❌|⛔)",
+    re.I,
+)
+
+_PATRON_ERROR_INPUT_HUMANO = re.compile(
+    r"(Indica una consulta en 'pregunta'|falta el input|empty input)",
+    re.I,
+)
+
+_PATRON_SECRETO = re.compile(
+    r"("
+    r"AIza[0-9A-Za-z\-_]{35}"
+    r"|ghp_[0-9A-Za-z]{36}"
+    r"|github_pat_[0-9A-Za-z_]{40,}"
+    r"|gsk_[0-9A-Za-z]{32,}"
+    r"|sk-or-[0-9A-Za-z\-_]{32,}"
+    r"|sk-[0-9A-Za-z\-_]{20,}"
+    r"|nvapi-[0-9A-Za-z\-_]{20,}"
+    r"|EAA[0-9A-Za-z]{40,}"
+    r"|\b\d{8,10}:[A-Za-z0-9_\-]{35}\b"
+    r"|https://discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_\-]+"
+    r"|Bearer\s+[A-Za-z0-9_.\-=]+"
+    r"|([?&]secret=)[^&\s\"']+"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
+    r")"
+)
+
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
 except Exception:
@@ -81,14 +121,19 @@ def _get_sheets_svc():
     return sheets_svc
 
 
-def _log_seguro(msg: object) -> str:
-    s = str(msg)
-    return s.replace(WEBAPP_SECRET, "***") if WEBAPP_SECRET else s
+def _sanear_secretos(msg: object) -> str:
+    s = str(msg or "")
+    if WEBAPP_SECRET:
+        s = s.replace(WEBAPP_SECRET, "***")
+    return _PATRON_SECRETO.sub(
+        lambda m: (m.group(2) + "***") if m.group(2) else "[SECRET_ENMASCARADO]",
+        s,
+    )
 
 
 def _avisar_seguro(titulo: str, cuerpo: str) -> None:
     try:
-        notificador.enviar_aviso(titulo, cuerpo)
+        notificador.enviar_aviso(titulo, _sanear_secretos(cuerpo))
     except Exception as e:
         print(f"   [Aviso notificador] {str(e)[:120]}")
 
@@ -114,6 +159,34 @@ def _gh_headers() -> dict[str, str]:
     if GITHUB_TOKEN:
         h["Authorization"] = f"Bearer {GITHUB_TOKEN}"
     return h
+
+
+def _extraer_lineas_error_reales(texto_log: str, max_chars: int = 1800) -> str:
+    lineas_crudas = str(texto_log or "").splitlines()
+    lineas = [lin for lin in lineas_crudas if lin.strip() and not _PATRON_RUIDO_LOG.search(lin)]
+    if not lineas:
+        lineas = lineas_crudas
+    indices: set[int] = set()
+    for i, lin in enumerate(lineas):
+        if _PATRON_ERROR_LOG.search(lin):
+            indices.add(i)
+            if "exit code" in lin.lower() or "process completed" in lin.lower():
+                for j in range(max(0, i - 3), i):
+                    indices.add(j)
+    sel = [lineas[i] for i in sorted(indices)] if indices else lineas[-20:]
+    return _sanear_secretos("\n".join(sel[-24:])[-max_chars:])
+
+
+def _es_propuesta_ruido_o_prohibida(p: dict) -> bool:
+    txt = json.dumps(p, ensure_ascii=False).lower()
+    archs = [str(x).strip() for x in (p.get("archivos") or [])]
+    if "requirements.txt" in archs:
+        return True
+    if "salzillo" in txt and "torch" in txt:
+        return True
+    if "node.js 20" in txt or "deprecación de node" in txt or "deprecacion de node" in txt:
+        return True
+    return False
 
 
 def asegurar_hojas_auditor() -> None:
@@ -197,22 +270,9 @@ def _descargar_extracto_error_run(run_id: int) -> str:
                 if s.get("conclusion") == "failure"
             ]
             return f"Paso fallido: {', '.join(pasos) or 'desconocido'}"
-        lineas = rl.text.splitlines()
-        claves = [
-            lin
-            for lin in lineas
-            if re.search(
-                r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|SyntaxError|"
-                r"TypeError|KeyError|AttributeError|ImportError|IndentationError|ZeroDivisionError|"
-                r"AssertionError|F821|F823|syntax-check|actionlint|invalid-syntax|canceled|"
-                r"HTTP [45]\d\d|FAILED|GLIBC_)",
-                lin,
-                re.I,
-            )
-        ]
-        return "\n".join(claves[-12:] if claves else lineas[-20:])[-1500:]
+        return _extraer_lineas_error_reales(rl.text, max_chars=1800)
     except Exception as e:
-        return f"(error leyendo log: {str(e)[:120]})"
+        return f"(error leyendo log: {_sanear_secretos(e)[:120]})"
 
 
 def auditar_workflows_github(ahora_utc: datetime) -> dict:
@@ -253,13 +313,17 @@ def auditar_workflows_github(ahora_utc: datetime) -> dict:
             if dt_r < hace_36h:
                 continue
             if conc in ("failure", "timed_out", "cancelled"):
+                extracto = _descargar_extracto_error_run(run["id"])
+                if _PATRON_ERROR_INPUT_HUMANO.search(extracto):
+                    print(f"   [Auditor] Ignorado fallo por input manual vacío en {wf_nom}.")
+                    continue
                 fallos.append({
                     "nombre": wf_nom,
                     "path": str(run.get("path") or ""),
                     "conclusion": conc,
                     "fecha_utc": run["created_at"],
                     "url": run.get("html_url", ""),
-                    "extracto": _descargar_extracto_error_run(run["id"]),
+                    "extracto": extracto,
                 })
     except Exception as e:
         fallos.append({"nombre": "GitHub API", "conclusion": "exception", "extracto": str(e)[:200]})
@@ -446,7 +510,7 @@ def ejecutar_backup_sheet_7d() -> str:
             return f"Aviso: {d.get('error', 'sin detalle')}"
         return f"HTTP {r.status_code}"
     except Exception as e:
-        return f"Error: {_log_seguro(e)[:90]}"
+        return f"Error: {_sanear_secretos(e)[:90]}"
 
 
 def exportar_backup_json_local(ahora_es: datetime) -> str:
@@ -588,7 +652,7 @@ def ejecutar_radar_tecnologico_semanal(ahora_es: datetime) -> str:
     ia_info = _sondear_modelos_ia_novedades()
 
     prompt = f"""Eres Arquitecto de I+D evaluando el RADAR TECNOLÓGICO SEMANAL.
-REGLAS: 1) NUNCA propongas subir `torch` > 2.14 en `salzillo.yml`. 2) NUNCA propongas tocar defaults de `historias.yml`. 3) NUNCA edites `requirements.txt` a mano (eso lo hace Dependabot). 4) Máx 2 propuestas reales de alto impacto.
+REGLAS: 1) NUNCA propongas subir `torch` > 2.14 en `salzillo.yml`. 2) NUNCA propongas tocar defaults de `historias.yml`. 3) NUNCA edites `requirements.txt` a mano (eso lo gestiona Dependabot automáticamente). 4) NUNCA propongas bajar versiones de acciones GitHub. 5) Máx 2 propuestas reales de alto impacto.
 Meta API: {json.dumps(meta_info, ensure_ascii=False)}
 PyPI: {json.dumps(pypi_info, ensure_ascii=False)}
 Modelos IA: {json.dumps(ia_info, ensure_ascii=False)}
@@ -624,9 +688,7 @@ SOLO JSON: {{"resumen_radar":"máx 260 car.","propuestas":[{{"tipo":"RADAR_TECH"
     props = [
         p
         for p in (res.get("propuestas") or [])[:2]
-        if isinstance(p, dict)
-        and not ("salzillo" in json.dumps(p).lower() and "torch" in json.dumps(p).lower())
-        and "requirements.txt" not in [str(x).strip() for x in (p.get("archivos") or [])]
+        if isinstance(p, dict) and not _es_propuesta_ruido_o_prohibida(p)
     ]
     if props:
         registrar_propuestas_en_sheet(props, "RADAR_TECNOLOGICO", ahora_es)
@@ -681,7 +743,10 @@ Archivos reales: {json.dumps(archivos_reales, ensure_ascii=False)}
 Workflows fallidos (36h): {json.dumps(wf_ctx, ensure_ascii=False)[:5500]}
 Alertas Sheets / Colas / Libros: {json.dumps(alertas_colas, ensure_ascii=False)}
 Salud IAs: {salud_ias}
-NO inventes archivos ni pidas tocar reglas de otros workflows.
+REGLAS ESTRICTAS:
+- NO inventes archivos ni pidas tocar reglas de otros workflows.
+- NUNCA atribuyas un fallo a advertencias de deprecación de Node.js 20 ni a warnings de onnxruntime/punycode.
+- NUNCA propongas bajar versiones de acciones GitHub (ej. @v7 -> @v5) ni editar requirements.txt a mano (eso lo gestiona Dependabot).
 SOLO JSON: {{"estado":"ALERTA"|"CRITICO","titulo_corto":"...","resumen_1_linea":"...","explicacion_detallada_markdown":"...","propuestas_estructuradas":[{{"tipo":"CORRECCION_BUG","titulo":"...","que_falla":"...","causa_raiz":"...","que_hara":"...","riesgo":"BAJO","garantias":"...","archivos":["..."]}}]}}"""
 
     res = _llamar_ia_json_texto(prompt)
@@ -690,9 +755,12 @@ SOLO JSON: {{"estado":"ALERTA"|"CRITICO","titulo_corto":"...","resumen_1_linea":
         props_limpias = []
         raw_props = res.get("propuestas_estructuradas")
         for p in raw_props if isinstance(raw_props, list) else []:
-            if isinstance(p, dict):
-                p["archivos"] = [str(a).strip() for a in (p.get("archivos") or []) if str(a).strip() in permitidos]
-                props_limpias.append(p)
+            if not isinstance(p, dict):
+                continue
+            p["archivos"] = [str(a).strip() for a in (p.get("archivos") or []) if str(a).strip() in permitidos]
+            if not p["archivos"] or _es_propuesta_ruido_o_prohibida(p):
+                continue
+            props_limpias.append(p)
         return {
             "estado": str(res.get("estado") or "ALERTA").upper(),
             "resumen": str(res.get("resumen_1_linea") or "")[:320],
@@ -727,8 +795,8 @@ def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datet
     }
     nuevas, fecha_str = [], ahora_es.strftime("%d/%m/%Y %H:%M")
     for idx, p in enumerate(propuestas):
-        tit = str(p.get("titulo") or "").strip()[:95]
-        if not tit or tit.lower() in activos_tit:
+        tit = _sanear_secretos(str(p.get("titulo") or "")).strip()[:95]
+        if not tit or tit.lower() in activos_tit or _es_propuesta_ruido_o_prohibida(p):
             continue
         activos_tit.add(tit.lower())
         raw_arch = p.get("archivos")
@@ -747,9 +815,9 @@ def registrar_propuestas_en_sheet(propuestas: list, origen: str, ahora_es: datet
             origen,
             str(p.get("tipo") or "CORRECCION_BUG").upper(),
             tit,
-            str(p.get("que_falla") or "")[:650],
-            str(p.get("causa_raiz") or "")[:450],
-            str(p.get("que_hara") or "")[:650],
+            _sanear_secretos(p.get("que_falla") or "")[:650],
+            _sanear_secretos(p.get("causa_raiz") or "")[:450],
+            _sanear_secretos(p.get("que_hara") or "")[:650],
             str(p.get("riesgo") or "BAJO").upper(),
             str(p.get("garantias") or "Validado en rama lab/* con tests_sistema.py")[:400],
             ", ".join(archs_list)[:220],
@@ -813,6 +881,7 @@ def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list) -> s
             and tipo in ("CORRECCION_BUG", "RADAR_TECH", "RADAR_GITHUB")
             and origen in ("AUDITOR_SISTEMA", "RADAR_TECNOLOGICO", "WATCHDOG_AUTO")
             and archs
+            and "requirements.txt" not in archs
             and not any(a in ARCHIVOS_PROHIBIDOS_LEGADO for a in archs)
         ):
             candidata = str(r[0]).strip()
@@ -853,7 +922,7 @@ def gestionar_issue_github(estado: str, resumen: str, cuerpo_md: str) -> None:
             headers=_gh_headers(),
             json={
                 "title": f"[AUDITOR] {resumen[:72]}",
-                "body": cuerpo_md + "\n\n---\n*Generado por `auditor_sistema.py`.*",
+                "body": _sanear_secretos(cuerpo_md) + "\n\n---\n*Generado por `auditor_sistema.py`.*",
             },
             timeout=15,
         )
@@ -868,7 +937,7 @@ def main() -> None:
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v3.2 (TELEMETRÍA + RADAR)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v3.3 (FILTRO REAL LOGS)")
     print("==========================================================")
 
     svc = _get_sheets_svc()
