@@ -4,25 +4,17 @@ import re
 import sys
 import time
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import ia_comite
+import meta_api
 import requests
 from curl_cffi import requests as cffi_requests
-from google import genai
-from google.genai import types
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-
-import meta_api
-
-try:
-    import ia_comite
-    MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
-except Exception:
-    ia_comite = None
-    MODELOS_GEMINI = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+from googleapiclient.http import MediaIoBaseDownload
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
@@ -48,7 +40,7 @@ KW_ARCHIVO = re.compile(
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
 except Exception:
-    TZ_ES = timezone(timedelta(hours=1)) if False else timezone.utc
+    TZ_ES = timezone(timedelta(hours=1))
 
 SA_KEY_JSON = json.loads(SA_KEY_RAW)
 creds = service_account.Credentials.from_service_account_info(
@@ -66,34 +58,6 @@ def _sheets_exec(req):
                 time.sleep(10 * (intento + 1))
                 continue
             raise
-
-
-def _norm(txt: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn").lower().strip()
-
-
-def _clave_cof(txt: str) -> str:
-    t = _norm(txt)
-    for k, pats in (
-        ("amparo", ("amparo", "san nicolas")),
-        ("fe", ("capuchin", "cofradia de la fe")),
-        ("caridad", ("caridad",)),
-        ("esperanza", ("esperanza", "san pedro")),
-        ("perdon", ("perdon", "antolin")),
-        ("salud", ("cristo de la salud", "cofradia de la salud")),
-        ("yacente", ("yacente", "soledad", "san juan de dios")),
-        ("rescate", ("rescate", "san juan")),
-        ("sangre", ("sangre", "colorao")),
-        ("refugio", ("refugio", "silencio")),
-        ("jesus", ("cofradia de jesus", "salzillo", "nazareno", "moraos")),
-        ("misericordia", ("misericordia", "san esteban")),
-        ("servitas", ("servitas", "angustias")),
-        ("sepulcro", ("sepulcro", "entierro")),
-        ("resucitado", ("resucitado", "resurreccion")),
-    ):
-        if any(p in t for p in pats):
-            return k
-    return ""
 
 
 def _sanear_celda_sheet(val) -> str:
@@ -152,7 +116,7 @@ def asegurar_pestanas():
 def leer_hoja(nombre: str) -> list[list]:
     try:
         return _sheets_exec(sheets_svc.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1:R"
+            spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1:N"
         )).get("values", [])
     except Exception:
         return []
@@ -176,9 +140,9 @@ def llamar_ia_respuesta(comentario: str, caption_post: str, usuario: str) -> str
         client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=15_000))
         for mod in MODELOS_GEMINI:
             try:
-                r = client.models.generate_content(model=mod, contents=prompt)
-                if r.text and r.text.strip():
-                    d = ia_comite._extraer_json(r.text) if ia_comite else None
+                resp = client.models.generate_content(model=mod, contents=prompt)
+                if resp.text and resp.text.strip():
+                    d = ia_comite._extraer_json(resp.text) if ia_comite else None
                     txt_r = (d.get("respuesta") if isinstance(d, dict) else r.text) or ""
                     if str(txt_r).strip():
                         return str(txt_r).strip().replace('"', "")[:240]
@@ -188,7 +152,6 @@ def llamar_ia_respuesta(comentario: str, caption_post: str, usuario: str) -> str
 
 
 def _buscar_original_en_drive_por_folder(folder_id: str) -> tuple[str | None, str | None, bool]:
-    """Devuelve (url, nombre, hubo_error_red)."""
     if not DRIVE_UPLOAD_URL or not folder_id:
         return None, None, False
     fid = folder_id.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in folder_id else folder_id
@@ -219,20 +182,12 @@ def buscar_url_archivo_post(
     hist_stories_rows: list,
     post_url: str = "",
 ) -> tuple[str | None, str | None, str]:
-    """
-    Búsqueda de precisión 4 niveles (cero envíos falsos):
-    1) Programadas_IG exacto -> Drive folder -> archivo original.
-    2) Cola_Reels exacto -> Original_File_Id o Drive folder.
-    3) Historial_Historias_IG (si responde a Story de Fototeca FOTO_ID).
-    4) Hemeroteca solo si cofradía coincide, año + >=4 palabras (score>=8) y SIN empates.
-    """
     if not DRIVE_UPLOAD_URL:
         return None, None, "SIN_WEBAPP"
 
     cap_norm = re.sub(r"\s+", " ", (caption or "").lower())[:70]
     hubo_err_red = False
 
-    # Nivel 1: Programadas_IG
     for r in prog_rows[1:]:
         res_ig = str(r[9] if len(r) > 9 else "")
         cap_r = re.sub(r"\s+", " ", str(r[7] if len(r) > 7 else "").lower())[:70]
@@ -244,7 +199,6 @@ def buscar_url_archivo_post(
                     return u, nom, "EXACTO_PROGRAMADAS"
                 hubo_err_red = hubo_err_red or err_red
 
-    # Nivel 2: Cola_Reels (Original_File_Id en Col J o folder_id en Col F)
     for r in cola_reels_rows[1:]:
         cap_c = re.sub(r"\s+", " ", str(r[6] if len(r) > 6 else "").lower())[:70]
         url_r = str(r[14] if len(r) > 14 else "")
@@ -261,7 +215,6 @@ def buscar_url_archivo_post(
                     return u, nom, "EXACTO_REELS_FOLDER"
                 hubo_err_red = hubo_err_red or err_red
 
-    # Nivel 3: Story de Fototeca inédita (si post_id es un ID de Story o coincide con texto de Story)
     for r in hist_stories_rows[1:]:
         id_st = str(r[0] if len(r) > 0 else "").strip()
         id_meta = str(r[7] if len(r) > 7 else "").strip()
@@ -269,11 +222,10 @@ def buscar_url_archivo_post(
             fid = id_st[5:].strip()
             return f"https://drive.google.com/file/d/{fid}/view", str(r[2] if len(r) > 2 else "fotografia_historica"), "EXACTO_STORY_FOTO"
 
-    # Nivel 4: Hemeroteca estricta (cofradía compatible + año + >=4 palabras + sin empate)
     cap_low = _norm(caption)
     cof_cap = _clave_cof(caption)
     anios_cap = set(re.findall(r"\b(1[789]\d{2}|20[0-2]\d)\b", cap_low))
-    pals_cap = {w for w in re.findall(r"[a-z]{5,}", cap_low) if w not in {"murcia", "semana", "santa", "archivo", "documento", "cofradia", "procesion", "comenta"}}
+    pals_cap = {w for w in re.findall(r"[a-záéíóúñ]{5,}", cap_low) if w not in {"murcia", "semana", "santa", "archivo", "documento", "cofradia", "procesion", "comenta"}}
 
     cands_hem = []
     for r in hem_rows[1:]:
@@ -287,7 +239,7 @@ def buscar_url_archivo_post(
         if anios_cap and not any(a in texto_fila or a in arch for a in anios_cap):
             continue
         score = sum(4 for a in anios_cap if a in texto_fila or a in arch)
-        score += len(pals_cap & {w for w in re.findall(r"[a-z]{5,}", texto_fila)})
+        score += len(pals_cap & {w for w in re.findall(r"[a-záéíóúñ]{5,}", texto_fila)})
         if cof_cap and cof_cap == cof_row:
             score += 3
         if score >= 8:
@@ -295,7 +247,6 @@ def buscar_url_archivo_post(
 
     cands_hem.sort(key=lambda x: x[0], reverse=True)
     if cands_hem:
-        # Bloquea empates dudosos para no enviar jamás el archivo equivocado
         if len(cands_hem) >= 2 and cands_hem[0][0] == cands_hem[1][0]:
             return None, None, "EMPATE_HEMEROTECA_INSEGURO"
         _, best_arch, best_url_hem = cands_hem[0]
@@ -480,7 +431,7 @@ def atender_mensajes_privados_dm(page_id: str, page_token: str, ya_ids: set, par
 
         dm_ok, dm_err = enviar_dm_privado(
             {"id": str(sender_igsid)},
-            f"¡Hola @{user}! Aquí tienes el documento histórico original ({nom_arch}) de la publicación que nos enviaste:\n\n{url_drive}",
+            f"¡Hola @{user}! Aquí tienes el documento histórico original ({nom_arch}) de @lascorrelativasmurcianas:\n\n{url_drive}",
             page_id, page_token,
         )
         if dm_ok:
@@ -607,7 +558,7 @@ def main():
                     _registrar_envio_dm(cid, post_id, user, url_drive, "BOT_5M_" + tipo, nom_arch or "", lat_seg, caption)
                     print(f"   ✓ [COMENTARIO->DM {lat_seg}s] @{user} -> {nom_arch} | {tipo}")
             else:
-                if len(re.findall(r"[A-Za-záéíóúñÁÉÍÓÚÑ]", txt)) < 3:
+                if len(re.findall(r"[A-Za-záéíóúüñÁÉÍÓÚÜÑ]", txt)) < 3:
                     continue
                 pub_txt = llamar_ia_respuesta(txt, caption, user)
                 ok_pub, _ = responder_comentario_publico(cid, pub_txt)
