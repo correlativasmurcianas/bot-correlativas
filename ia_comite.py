@@ -8,9 +8,18 @@ import os
 import re
 import time
 
-from google import genai
-from google.genai import types
-from PIL import Image, ImageOps
+try:
+    from google import genai
+    from google.genai import types
+except Exception:
+    genai = None
+    types = None
+
+try:
+    from PIL import Image, ImageOps
+except Exception:
+    Image = None
+    ImageOps = None
 
 try:
     import requests
@@ -64,7 +73,6 @@ _TEL_ATEXIT_REG = False
 _TEL_MAX_ENTRIES = 60
 _TEL_RETENCION_S = 30 * 86400
 
-# Sesgo suave a favor de proveedores con mayor holgura de cuota gratuita (protege OpenRouter 50/día)
 _CUOTA_BIAS: dict[str, float] = {
     "Groq": 8.0,
     "Z.AI": 7.0,
@@ -77,14 +85,13 @@ _CUOTA_BIAS: dict[str, float] = {
     "Gemini": 0.0,
 }
 
-# Cooldowns persistentes entre ejecuciones (segundos)
 _COOLDOWNS_PERSIST: dict[str, int] = {
-    "402": 86400,     # 24h sin saldo/cuota
-    "404": 43200,     # 12h modelo retirado
-    "429_day": 21600, # 6h cuota diaria agotada
-    "bad_json": 7200, # 2h si falla 3 veces seguidas (evita quemar tokens)
-    "429_min": 900,   # 15m si falla 3 veces seguidas
-    "net": 600,       # 10m si falla 3 veces seguidas
+    "402": 86400,
+    "404": 43200,
+    "429_day": 21600,
+    "bad_json": 7200,
+    "429_min": 900,
+    "net": 600,
 }
 
 
@@ -285,8 +292,8 @@ def obtener_resumen_telemetria(top_n: int = 8) -> str:
         if tot == 0:
             continue
         if ahora < float(st.get("cool") or 0):
-            rem_h = max(1, int((float(st["cool"]) - ahora) / 60))
-            pares.append((-1, f"{k}:COOL({st.get('err','')},{rem_h}m)"))
+            rem_m = max(1, int((float(st["cool"]) - ahora) / 60))
+            pares.append((-1, f"{k}:COOL({st.get('err', '')},{rem_m}m)"))
         else:
             pct = int(round(100.0 * ok / tot))
             lat = int(st.get("lat") or 0)
@@ -692,9 +699,14 @@ def __getattr__(name: str):
 
 
 def _obtener_cliente_gemini(k: str, forzar: bool = False):
+    if genai is None:
+        return None
     if forzar or k not in _CLIENTES_GEMINI:
         try:
-            _CLIENTES_GEMINI[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=34_000))
+            if types is not None:
+                _CLIENTES_GEMINI[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=34_000))
+            else:
+                _CLIENTES_GEMINI[k] = genai.Client(api_key=k)
         except Exception:
             _CLIENTES_GEMINI[k] = genai.Client(api_key=k)
     return _CLIENTES_GEMINI[k]
@@ -805,7 +817,7 @@ def _renderizar_portada_pdf_jpg(contenido_bytes: bytes, dpi: int = 160) -> bytes
 
 
 def _codificar_imagen_b64(img_b: bytes, max_px: int = 1350) -> str:
-    if not img_b:
+    if not img_b or Image is None or ImageOps is None:
         return ""
     try:
         with Image.open(io.BytesIO(img_b)) as raw_im:
@@ -828,7 +840,7 @@ def _preparar_b64_imagenes(
     max_px: int = 1350,
     max_pags: int = 3,
 ) -> list[str]:
-    if not contenido_bytes:
+    if not contenido_bytes or Image is None:
         return []
     if mime_type == "application/pdf":
         pags = _renderizar_paginas_pdf_jpg(contenido_bytes, dpi=150, max_pags=max_pags)
@@ -840,6 +852,27 @@ def _preparar_b64_imagenes(
 def _preparar_b64_imagen(contenido_bytes: bytes, mime_type: str, max_px: int = 1350) -> str:
     imgs = _preparar_b64_imagenes(contenido_bytes, mime_type, max_px=max_px, max_pags=1)
     return imgs[0] if imgs else ""
+
+
+def _llamar_gemini_rest_texto(k: str, mod: str, prompt: str, timeout_s: float) -> str:
+    """Fallback REST puro si google-genai no estuviera instalado en un runner ligero."""
+    if _HTTP_SESSION is None:
+        return ""
+    r = _HTTP_SESSION.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
+        headers={"x-goog-api-key": k, "Content-Type": "application/json"},
+        json={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+        },
+        timeout=(min(10.0, timeout_s), timeout_s),
+    )
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.text[:140]}")
+    data = _safe_json_response(r) or {}
+    cands = data.get("candidates") or []
+    parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+    return "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
 
 
 def _intentar_gemini_multimotor(
@@ -862,34 +895,43 @@ def _intentar_gemini_multimotor(
                 continue
             if time.time() < _GEMINI_COOLDOWN.get((idx_k, mod), 0):
                 continue
-            if _tiempo_restante(inicio, max_seg) <= 1.0:
+            restante = _tiempo_restante(inicio, max_seg)
+            if restante <= 1.0:
                 return None
             t_req = time.time()
             try:
-                client = _obtener_cliente_gemini(k)
-                cfg_kw: dict = {"response_mime_type": "application/json", "temperature": 0.0}
-                usa_think = _modelo_gemini_usa_thinking(mod)
-                if usa_think and hasattr(types, "ThinkingConfig"):
-                    cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-                try:
-                    resp = client.models.generate_content(
-                        model=mod,
-                        contents=contents_gemini,
-                        config=types.GenerateContentConfig(**cfg_kw),
-                    )
-                except Exception as e_t:
-                    msg_t = str(e_t).lower()
-                    if usa_think and any(x in msg_t for x in ("thinking", "400", "invalid", "unsupported")):
-                        cfg_kw.pop("thinking_config", None)
+                if genai is not None and types is not None:
+                    client = _obtener_cliente_gemini(k)
+                    cfg_kw: dict = {"response_mime_type": "application/json", "temperature": 0.0}
+                    usa_think = _modelo_gemini_usa_thinking(mod)
+                    if usa_think and hasattr(types, "ThinkingConfig"):
+                        cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+                    try:
                         resp = client.models.generate_content(
                             model=mod,
                             contents=contents_gemini,
                             config=types.GenerateContentConfig(**cfg_kw),
                         )
-                    else:
-                        raise
+                    except Exception as e_t:
+                        msg_t = str(e_t).lower()
+                        if usa_think and any(x in msg_t for x in ("thinking", "400", "invalid", "unsupported")):
+                            cfg_kw.pop("thinking_config", None)
+                            resp = client.models.generate_content(
+                                model=mod,
+                                contents=contents_gemini,
+                                config=types.GenerateContentConfig(**cfg_kw),
+                            )
+                        else:
+                            raise
+                    txt_resp = getattr(resp, "text", "") or ""
+                elif len(contents_gemini) == 1 and isinstance(contents_gemini[0], str):
+                    to_rest = 28.0 if restante == float("inf") else max(5.0, min(28.0, restante - 0.5))
+                    txt_resp = _llamar_gemini_rest_texto(k, mod, contents_gemini[0], to_rest)
+                else:
+                    return None
+
                 lat_ms = (time.time() - t_req) * 1000.0
-                datos = _extraer_json(getattr(resp, "text", "") or "")
+                datos = _extraer_json(txt_resp)
                 if isinstance(datos, dict):
                     _ULTIMO_PROVEEDOR = f"Gemini/{mod}"
                     _registrar_tel("Gemini", mod, "ok", lat_ms)
@@ -990,7 +1032,6 @@ def _intentar_externos_openai(
         ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["pixtral-12b-2409"] if es_vis else ["mistral-small-latest", "mistral-medium-latest"], True),
     ]
 
-    # Ordena dinámicamente por mejor puntuación histórica (salud + latencia + holgura cuota)
     proveedores.sort(
         key=lambda item: max((_score_modelo(item[0], m) for m in item[3]), default=-9999.0),
         reverse=True,
@@ -1169,11 +1210,11 @@ def analizar_documento_multimotor(
             return res_vis_rap
 
     contents_gemini = None
-    if datos_bytes and len(datos_bytes) <= MAX_INLINE_BYTES and not (preferir_texto_externo and tiene_texto):
+    if datos_bytes and len(datos_bytes) <= MAX_INLINE_BYTES and types is not None and not (preferir_texto_externo and tiene_texto):
         contents_gemini = [types.Part.from_bytes(data=datos_bytes, mime_type=mime_safe), prompt_final]
     elif tiene_texto:
         contents_gemini = [prompt_final]
-    elif datos_bytes:
+    elif datos_bytes and types is not None:
         img_fb = _renderizar_portada_pdf_jpg(datos_bytes, dpi=150)
         if img_fb and len(img_fb) <= MAX_INLINE_BYTES:
             contents_gemini = [types.Part.from_bytes(data=img_fb, mime_type="image/jpeg"), prompt_final]
