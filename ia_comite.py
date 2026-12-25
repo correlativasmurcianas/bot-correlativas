@@ -32,17 +32,22 @@ _GEMINI_EXCLUIR_RE = re.compile(
     r"customtools|latest|gemma|omni|antigravity|exp-|\b1\.0\b|\b1\.5\b|\b2\.0\b|\b2\.5\b|\b3\.[0-4]\b)"
 )
 
-_GEMINI_AGOTADOS = set()
-_GEMINI_AGOTADOS_PERM = set()
-_GEMINI_COOLDOWN = {}
-_GEMINI_MOD_AGOTADO = set()
-_CLIENTES_GEMINI = {}
-_PROVS_AGOTADOS = set()
-_PROVS_COOLDOWN = {}
-_CACHE_MODELOS = {}
+_GEMINI_AGOTADOS: set[tuple[int, str]] = set()
+_GEMINI_AGOTADOS_PERM: set[tuple[int, str]] = set()
+_GEMINI_KEYS_PERM_BAD: set[int] = set()
+_GEMINI_COOLDOWN: dict[tuple[int, str], float] = {}
+_GEMINI_MOD_AGOTADO: set[str] = set()
+_CLIENTES_GEMINI: dict[str, object] = {}
+_PROVS_AGOTADOS: set[tuple[str, str]] = set()
+_PROVS_COOLDOWN: dict[tuple[str, str], float] = {}
+_CACHE_MODELOS: dict[str, list[str]] = {}
+_CACHE_MODELOS_EXP: dict[str, float] = {}
 _ULTIMO_PROVEEDOR = ""
 
+_HTTP_SESSION = requests.Session() if requests is not None else None
+
 MAX_INLINE_BYTES = 18 * 1024 * 1024
+_DISCOVERY_FALLBACK_TTL = 600.0
 
 
 def obtener_ultimo_proveedor() -> str:
@@ -62,7 +67,11 @@ def _limpiar_cf_token(raw: str) -> str:
 
 
 def _cf_tokens() -> list[str]:
-    return [t for t in (_limpiar_cf_token(raw) for raw in os.environ.get("CF_API_TOKEN", "").split(",")) if len(t) > 8]
+    return [
+        t
+        for t in (_limpiar_cf_token(raw) for raw in os.environ.get("CF_API_TOKEN", "").split(","))
+        if len(t) > 8
+    ]
 
 
 def resumen_proveedores_activos() -> str:
@@ -81,6 +90,30 @@ def resumen_proveedores_activos() -> str:
     return " | ".join(f"{n}:{c}" for n, c in conteos if c > 0) or "NINGUNO"
 
 
+def _get_cache_modelos(key: str) -> list[str] | None:
+    if key not in _CACHE_MODELOS:
+        return None
+    exp = _CACHE_MODELOS_EXP.get(key)
+    if exp is not None and time.time() > exp:
+        return None
+    return _CACHE_MODELOS[key]
+
+
+def _set_cache_modelos(key: str, valor: list[str], ttl: float | None = None) -> list[str]:
+    _CACHE_MODELOS[key] = valor
+    if ttl is None:
+        _CACHE_MODELOS_EXP.pop(key, None)
+    else:
+        _CACHE_MODELOS_EXP[key] = time.time() + ttl
+    return valor
+
+
+def _tiempo_restante(inicio: float, max_seg: int) -> float:
+    if inicio <= 0 or max_seg <= 0:
+        return float("inf")
+    return max_seg - (time.time() - inicio)
+
+
 def _modelo_gemini_usa_thinking(modelo: str) -> bool:
     ml = str(modelo or "").lower()
     if "lite" in ml:
@@ -92,7 +125,7 @@ def _modelo_gemini_usa_thinking(modelo: str) -> bool:
 
 
 def _asegurar_respaldo_gemini(mods: list[str], rapido_primero: bool = False) -> list[str]:
-    out = []
+    out: list[str] = []
     fijos = (
         ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"]
         if rapido_primero
@@ -113,40 +146,56 @@ def _safe_json_response(resp) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _extraer_contenido_openai(resp) -> str:
+def _extraer_contenido_openai(resp) -> tuple[str, str]:
     data = _safe_json_response(resp)
     if not data:
-        return ""
+        return "", ""
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        return ""
+        return "", ""
+    finish_reason = str(choices[0].get("finish_reason") or "")
     msg = choices[0].get("message")
     if not isinstance(msg, dict):
-        return ""
+        return "", finish_reason
     content = msg.get("content")
     if isinstance(content, str):
-        return content.strip()
+        return content.strip(), finish_reason
     if isinstance(content, list):
-        return "\n".join(
+        txt = "\n".join(
             str(it.get("text") or "")
             for it in content
             if isinstance(it, dict) and it.get("type") == "text"
         ).strip()
-    return ""
+        return txt, finish_reason
+    return "", finish_reason
+
+
+def _prio_openrouter(mid: str) -> int:
+    ml = mid.lower()
+    for idx, pref in enumerate(
+        ("gemma-4", "qwen3.8", "qwen3", "deepseek", "llama-4", "mistral", "glm", "helium")
+    ):
+        if pref in ml:
+            return 100 - idx
+    return 10
 
 
 def descubrir_modelos_gemini_gratis(rapido_primero: bool = False) -> list[str]:
     cache_k = f"gem_{rapido_primero}"
-    if cache_k in _CACHE_MODELOS:
-        return _CACHE_MODELOS[cache_k]
+    cached = _get_cache_modelos(cache_k)
+    if cached is not None:
+        return cached
     base = _asegurar_respaldo_gemini([], rapido_primero=rapido_primero)
     keys = _split_keys("GEMINI_API_KEY")
-    if not keys or requests is None:
-        _CACHE_MODELOS[cache_k] = base
-        return base
+    if not keys or _HTTP_SESSION is None:
+        return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
     for k in keys:
         try:
-            r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={k}", timeout=6)
+            r = _HTTP_SESSION.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                headers={"x-goog-api-key": k},
+                timeout=6,
+            )
             if r.status_code != 200:
                 continue
             cands = []
@@ -155,7 +204,9 @@ def descubrir_modelos_gemini_gratis(rapido_primero: bool = False) -> list[str]:
                     continue
                 mid = str(m.get("name") or "").replace("models/", "").strip()
                 ml = mid.lower()
-                if not ml.startswith("gemini-") or "generateContent" not in (m.get("supportedGenerationMethods") or []):
+                if not ml.startswith("gemini-") or "generateContent" not in (
+                    m.get("supportedGenerationMethods") or []
+                ):
                     continue
                 if _GEMINI_EXCLUIR_RE.search(ml) or re.match(r"^gemini-(?:3\.7|3\.6|3\.5)-flash$", ml):
                     continue
@@ -166,31 +217,61 @@ def descubrir_modelos_gemini_gratis(rapido_primero: bool = False) -> list[str]:
                     continue
                 es_lite, es_helium, es_hydrogen = "lite" in ml, "helium" in ml, "hydrogen" in ml
                 if rapido_primero:
-                    prio = 95 if es_lite else (90 if es_helium else (82 if (es_sin_num and not es_hydrogen) else (75 if es_hydrogen else 60 + min(ver, 20.0))))
+                    prio = (
+                        95
+                        if es_lite
+                        else (
+                            90
+                            if es_helium
+                            else (
+                                82
+                                if (es_sin_num and not es_hydrogen)
+                                else (75 if es_hydrogen else 60 + min(ver, 20.0))
+                            )
+                        )
+                    )
                 else:
-                    prio = 95 if es_helium else (88 if (es_sin_num and not es_hydrogen) else (80 if es_hydrogen else (70 + min(ver, 20.0) if not es_lite else 50 + min(ver, 20.0))))
+                    prio = (
+                        95
+                        if es_helium
+                        else (
+                            88
+                            if (es_sin_num and not es_hydrogen)
+                            else (
+                                80
+                                if es_hydrogen
+                                else (70 + min(ver, 20.0) if not es_lite else 50 + min(ver, 20.0))
+                            )
+                        )
+                    )
                 if re.search(r"(?:preview|-\d{4}$)", ml):
                     prio -= 8
                 cands.append((prio, mid))
             cands.sort(key=lambda x: x[0], reverse=True)
-            _CACHE_MODELOS[cache_k] = _asegurar_respaldo_gemini([mid for _, mid in cands[:5]], rapido_primero=rapido_primero)[:6]
-            return _CACHE_MODELOS[cache_k]
+            out = _asegurar_respaldo_gemini(
+                [mid for _, mid in cands[:5]], rapido_primero=rapido_primero
+            )[:6]
+            return _set_cache_modelos(cache_k, out)
         except Exception:
             continue
-    _CACHE_MODELOS[cache_k] = base
-    return base
+    return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
 
 
 def descubrir_modelos_gemini_tts() -> list[str]:
-    if "gem_tts" in _CACHE_MODELOS:
-        return _CACHE_MODELOS["gem_tts"]
+    cached = _get_cache_modelos("gem_tts")
+    if cached is not None:
+        return cached
     base = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
     keys = _split_keys("GEMINI_API_KEY")
-    if not keys or requests is None:
-        return base
+    if not keys or _HTTP_SESSION is None:
+        return _set_cache_modelos("gem_tts", base, ttl=_DISCOVERY_FALLBACK_TTL)
     for k in keys:
         try:
-            r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={k}", timeout=6)
+            r = _HTTP_SESSION.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                headers={"x-goog-api-key": k},
+                timeout=6,
+            )
             if r.status_code != 200:
                 continue
             cands = []
@@ -204,33 +285,42 @@ def descubrir_modelos_gemini_tts() -> list[str]:
             vistos = [mid for _, mid in cands]
             out = vistos + [b for b in base if b not in vistos]
             if out:
-                _CACHE_MODELOS["gem_tts"] = out[:4]
-                return _CACHE_MODELOS["gem_tts"]
+                return _set_cache_modelos("gem_tts", out[:4])
         except Exception:
             continue
-    return base
+    return _set_cache_modelos("gem_tts", base, ttl=_DISCOVERY_FALLBACK_TTL)
 
 
 def descubrir_modelos_groq(es_vision: bool = False) -> list[str]:
     cache_k = f"groq_{es_vision}"
-    if cache_k in _CACHE_MODELOS:
-        return _CACHE_MODELOS[cache_k]
+    cached = _get_cache_modelos(cache_k)
+    if cached is not None:
+        return cached
     base = (
         ["qwen/qwen3.8-27b", "meta-llama/llama-4-scout-17b-16e-instruct"]
         if es_vision
         else ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
     )
     keys = _split_keys("GROQ_API_KEY")
-    if not keys or requests is None:
-        return base
+    if not keys or _HTTP_SESSION is None:
+        return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
     for tok in keys:
         try:
-            r = requests.get("https://api.groq.com/openai/v1/models", headers={"Authorization": f"Bearer {tok}"}, timeout=6)
+            r = _HTTP_SESSION.get(
+                "https://api.groq.com/openai/v1/models",
+                headers={"Authorization": f"Bearer {tok}"},
+                timeout=6,
+            )
             if r.status_code != 200:
                 continue
-            activos = {str(m.get("id") or "") for m in (_safe_json_response(r) or {}).get("data", []) if isinstance(m, dict) and m.get("active", True)}
+            activos = {
+                str(m.get("id") or "")
+                for m in (_safe_json_response(r) or {}).get("data", [])
+                if isinstance(m, dict) and m.get("active", True)
+            }
             nuevos = [
-                mid for mid in activos
+                mid
+                for mid in activos
                 if not any(x in mid.lower() for x in ("whisper", "guard", "tts", "orpheus", "embed", "rerank"))
                 and (
                     ("vision" in mid.lower() or "scout" in mid.lower() or "qwen3.8" in mid.lower() or "llama-4" in mid.lower())
@@ -240,74 +330,103 @@ def descubrir_modelos_groq(es_vision: bool = False) -> list[str]:
             ]
             out = [b for b in base if b in activos] + [n for n in sorted(nuevos, reverse=True) if n not in base]
             if out:
-                _CACHE_MODELOS[cache_k] = out[:4]
-                return _CACHE_MODELOS[cache_k]
+                return _set_cache_modelos(cache_k, out[:4])
         except Exception:
             continue
-    return base
+    return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
 
 
 def descubrir_modelos_openrouter_gratis(es_vision: bool = False) -> list[str]:
     cache_k = f"or_{es_vision}"
-    if cache_k in _CACHE_MODELOS:
-        return _CACHE_MODELOS[cache_k]
+    cached = _get_cache_modelos(cache_k)
+    if cached is not None:
+        return cached
     base = ["google/gemma-4-31b-it:free", "openrouter/free"] if es_vision else ["openrouter/free"]
-    if requests is None:
-        return base
+    if _HTTP_SESSION is None:
+        return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
     try:
-        r = requests.get("https://openrouter.ai/api/v1/models", timeout=7)
+        r = _HTTP_SESSION.get("https://openrouter.ai/api/v1/models", timeout=7)
         if r.status_code == 200:
-            out = []
+            out: list[str] = []
             for m in (_safe_json_response(r) or {}).get("data", []):
                 if not isinstance(m, dict):
                     continue
                 mid, pr = str(m.get("id") or ""), m.get("pricing") or {}
-                if not mid.endswith(":free") or str(pr.get("prompt", "1")) != "0" or str(pr.get("completion", "1")) != "0":
+                if (
+                    not mid.endswith(":free")
+                    or str(pr.get("prompt", "1")) != "0"
+                    or str(pr.get("completion", "1")) != "0"
+                ):
                     continue
                 if es_vision and "image" not in ((m.get("architecture") or {}).get("input_modalities") or []):
                     continue
                 if any(k in mid.lower() for k in ("gemma-4", "qwen3.8", "qwen3", "llama-4", "mistral", "deepseek", "helium", "glm")):
                     out.append(mid)
+            out.sort(key=_prio_openrouter, reverse=True)
             for b in base:
                 if b not in out:
                     out.append(b)
-            _CACHE_MODELOS[cache_k] = out[:4]
-            return _CACHE_MODELOS[cache_k]
+            return _set_cache_modelos(cache_k, out[:4])
     except Exception:
         pass
-    return base
+    return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
 
 
 def descubrir_modelos_nvidia() -> list[str]:
-    if "nvidia" in _CACHE_MODELOS:
-        return _CACHE_MODELOS["nvidia"]
+    cached = _get_cache_modelos("nvidia")
+    if cached is not None:
+        return cached
     base = ["google/gemma-4-31b-it"]
     keys = _split_keys("NVIDIA_API_KEY")
-    if not keys or requests is None:
-        return base
+    if not keys or _HTTP_SESSION is None:
+        return _set_cache_modelos("nvidia", base, ttl=_DISCOVERY_FALLBACK_TTL)
     for tok in keys:
         try:
-            r = requests.get("https://integrate.api.nvidia.com/v1/models", headers={"Authorization": f"Bearer {tok}"}, timeout=6)
+            r = _HTTP_SESSION.get(
+                "https://integrate.api.nvidia.com/v1/models",
+                headers={"Authorization": f"Bearer {tok}"},
+                timeout=6,
+            )
             if r.status_code != 200:
                 continue
             activos = []
             for m in (_safe_json_response(r) or {}).get("data", []):
                 mid = str(m.get("id") or "").strip() if isinstance(m, dict) else ""
                 ml = mid.lower()
-                if not mid or any(x in ml for x in ("embed", "rerank", "guard", "nemotron-parse", "cosmos", "reward", "whisper", "tts", "safety", "shield", "clip", "2-instruct")):
+                if not mid or any(
+                    x in ml
+                    for x in (
+                        "embed",
+                        "rerank",
+                        "guard",
+                        "nemotron-parse",
+                        "cosmos",
+                        "reward",
+                        "whisper",
+                        "tts",
+                        "safety",
+                        "shield",
+                        "clip",
+                        "2-instruct",
+                    )
+                ):
                     continue
                 if any(k in ml for k in ("gemma-4", "qwen", "llama-4", "llama-3.3", "deepseek", "mistral-large")):
                     activos.append(mid)
             if activos:
                 activos.sort(
-                    key=lambda s: ("gemma-4" in s.lower(), "qwen" in s.lower(), "mistral-large" in s.lower(), "llama-4" in s.lower()),
+                    key=lambda s: (
+                        "gemma-4" in s.lower(),
+                        "qwen" in s.lower(),
+                        "mistral-large" in s.lower(),
+                        "llama-4" in s.lower(),
+                    ),
                     reverse=True,
                 )
-                _CACHE_MODELOS["nvidia"] = activos[:3]
-                return _CACHE_MODELOS["nvidia"]
+                return _set_cache_modelos("nvidia", activos[:3])
         except Exception:
             continue
-    return base
+    return _set_cache_modelos("nvidia", base, ttl=_DISCOVERY_FALLBACK_TTL)
 
 
 def __getattr__(name: str):
@@ -352,24 +471,34 @@ def _sanear_saltos_en_json(s: str) -> str:
 
 
 def _extraer_json(texto: str):
-    txt = re.sub(r"^```json\s*|^```\s*|```\s*$", "", re.sub(r"<think>[\s\S]*?</think>", "", str(texto or "")), flags=re.I | re.M).strip()
+    txt = re.sub(
+        r"^```json\s*|^```\s*|```\s*$",
+        "",
+        re.sub(r"<think>[\s\S]*?</think>", "", str(texto or "")),
+        flags=re.I | re.M,
+    ).strip()
     if not txt:
         return None
-    try:
-        data = json.loads(txt)
-        return data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else (data if isinstance(data, dict) else None)
-    except Exception:
-        pass
-    m = re.search(r"\{[\s\S]*\}", txt)
-    if not m:
-        return None
-    cand = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F]", "", re.sub(r",\s*([}\]])", r"\1", m.group()))
-    for intento in (cand, _sanear_saltos_en_json(cand)):
+    limpio = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F]", "", txt)
+    for cand_base in (txt, limpio):
         try:
-            data = json.loads(intento)
-            return data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else (data if isinstance(data, dict) else None)
+            data = json.loads(cand_base)
+            if isinstance(data, list) and data and isinstance(data[0], dict):
+                return data[0]
+            if isinstance(data, dict):
+                return data
         except Exception:
-            continue
+            pass
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"\{", limpio):
+        frag = re.sub(r",\s*([}\]])", r"\1", limpio[m.start():])
+        for intento in (frag, _sanear_saltos_en_json(frag)):
+            try:
+                obj, _ = decoder.raw_decode(intento)
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                continue
     return None
 
 
@@ -398,21 +527,28 @@ def _extraer_texto_pdf_si_existe(contenido_bytes: bytes, mime_type: str) -> str:
     return txt[:14000] if len(txt) >= 160 else ""
 
 
-def _renderizar_portada_pdf_jpg(contenido_bytes: bytes, dpi: int = 160) -> bytes:
+def _renderizar_paginas_pdf_jpg(contenido_bytes: bytes, dpi: int = 155, max_pags: int = 3) -> list[bytes]:
     if pymupdf is None or not contenido_bytes or not contenido_bytes.startswith(b"%PDF"):
-        return b""
+        return []
     try:
         doc = pymupdf.open(stream=contenido_bytes, filetype="pdf")
         try:
-            return doc[0].get_pixmap(dpi=dpi, alpha=False).tobytes("jpeg")
+            return [
+                doc[i].get_pixmap(dpi=dpi, alpha=False).tobytes("jpeg")
+                for i in range(min(len(doc), max(1, max_pags)))
+            ]
         finally:
             doc.close()
     except Exception:
-        return b""
+        return []
 
 
-def _preparar_b64_imagen(contenido_bytes: bytes, mime_type: str, max_px: int = 1350) -> str:
-    img_b = _renderizar_portada_pdf_jpg(contenido_bytes, dpi=155) if mime_type == "application/pdf" else contenido_bytes
+def _renderizar_portada_pdf_jpg(contenido_bytes: bytes, dpi: int = 160) -> bytes:
+    pags = _renderizar_paginas_pdf_jpg(contenido_bytes, dpi=dpi, max_pags=1)
+    return pags[0] if pags else b""
+
+
+def _codificar_imagen_b64(img_b: bytes, max_px: int = 1350) -> str:
     if not img_b:
         return ""
     try:
@@ -430,6 +566,26 @@ def _preparar_b64_imagen(contenido_bytes: bytes, mime_type: str, max_px: int = 1
         return ""
 
 
+def _preparar_b64_imagenes(
+    contenido_bytes: bytes,
+    mime_type: str,
+    max_px: int = 1350,
+    max_pags: int = 3,
+) -> list[str]:
+    if not contenido_bytes:
+        return []
+    if mime_type == "application/pdf":
+        pags = _renderizar_paginas_pdf_jpg(contenido_bytes, dpi=150, max_pags=max_pags)
+        return [b for b in (_codificar_imagen_b64(p, max_px=max_px) for p in pags) if b]
+    b = _codificar_imagen_b64(contenido_bytes, max_px=max_px)
+    return [b] if b else []
+
+
+def _preparar_b64_imagen(contenido_bytes: bytes, mime_type: str, max_px: int = 1350) -> str:
+    imgs = _preparar_b64_imagenes(contenido_bytes, mime_type, max_px=max_px, max_pags=1)
+    return imgs[0] if imgs else ""
+
+
 def _intentar_gemini_multimotor(
     gemini_keys: list[str],
     modelos: list[str],
@@ -443,28 +599,34 @@ def _intentar_gemini_multimotor(
             continue
         fallos_429_mod = 0
         for idx_k, k in enumerate(gemini_keys):
+            if idx_k in _GEMINI_KEYS_PERM_BAD:
+                continue
             if (idx_k, mod) in _GEMINI_AGOTADOS_PERM or (idx_k, mod) in _GEMINI_AGOTADOS:
                 continue
             if time.time() < _GEMINI_COOLDOWN.get((idx_k, mod), 0):
                 continue
-            if inicio > 0 and (time.time() - inicio) > max_seg:
+            if _tiempo_restante(inicio, max_seg) <= 1.0:
                 return None
             try:
                 client = _obtener_cliente_gemini(k)
-                cfg_kw = {"response_mime_type": "application/json", "temperature": 0.0}
+                cfg_kw: dict = {"response_mime_type": "application/json", "temperature": 0.0}
                 usa_think = _modelo_gemini_usa_thinking(mod)
                 if usa_think and hasattr(types, "ThinkingConfig"):
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 try:
                     resp = client.models.generate_content(
-                        model=mod, contents=contents_gemini, config=types.GenerateContentConfig(**cfg_kw),
+                        model=mod,
+                        contents=contents_gemini,
+                        config=types.GenerateContentConfig(**cfg_kw),
                     )
                 except Exception as e_t:
                     msg_t = str(e_t).lower()
                     if usa_think and any(x in msg_t for x in ("thinking", "400", "invalid", "unsupported")):
                         cfg_kw.pop("thinking_config", None)
                         resp = client.models.generate_content(
-                            model=mod, contents=contents_gemini, config=types.GenerateContentConfig(**cfg_kw),
+                            model=mod,
+                            contents=contents_gemini,
+                            config=types.GenerateContentConfig(**cfg_kw),
                         )
                     else:
                         raise
@@ -476,6 +638,7 @@ def _intentar_gemini_multimotor(
             except Exception as e:
                 err, err_l = str(e), str(e).lower()
                 if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
+                    _GEMINI_KEYS_PERM_BAD.add(idx_k)
                     for m_all in modelos:
                         _GEMINI_AGOTADOS_PERM.add((idx_k, m_all))
                     print(f"   [ia_comite] Gemini key #{idx_k + 1} inválida (HTTP 401/403).")
@@ -495,7 +658,10 @@ def _intentar_gemini_multimotor(
                     else:
                         _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 65
                         print(f"   [ia_comite] Gemini/{mod} límite por minuto (cooldown 65s).")
-                elif any(c in err for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out", "timeout")):
+                elif any(
+                    c in err
+                    for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out", "timeout")
+                ):
                     _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 40
                     print(f"   [ia_comite] Gemini/{mod} saturado/timeout (cooldown 40s).")
                 elif "closed" in err_l:
@@ -505,20 +671,51 @@ def _intentar_gemini_multimotor(
     return None
 
 
-def _intentar_externos_openai(prompt: str, b64: str, solo_texto: bool, inicio: float, max_seg: int) -> dict | None:
+def _normalizar_lista_b64(b64: str | list[str]) -> list[str]:
+    if isinstance(b64, list):
+        return [x for x in b64 if x]
+    return [b64] if b64 else []
+
+
+def _construir_content_openai(prompt: str, imgs_b64: list[str], es_vis: bool):
+    if not es_vis:
+        return prompt
+    partes: list[dict] = [{"type": "text", "text": prompt}]
+    for b in imgs_b64:
+        partes.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}})
+    return partes
+
+
+def _retry_after_seg(resp, default_seg: int = 45) -> int:
+    try:
+        val = int(str(resp.headers.get("Retry-After") or "").strip())
+        return min(max(val, 15), 120)
+    except Exception:
+        return default_seg
+
+
+def _intentar_externos_openai(
+    prompt: str,
+    b64: str | list[str],
+    solo_texto: bool,
+    inicio: float,
+    max_seg: int,
+    max_tokens: int = 2400,
+) -> dict | None:
     """Cascada externa 100% gratuita sin tarjeta (Groq, Z.AI, SambaNova, NVIDIA, Cohere, Cloudflare, OpenRouter, Mistral)."""
     global _ULTIMO_PROVEEDOR
-    if requests is None:
+    if _HTTP_SESSION is None:
         return None
-    es_vis = (not solo_texto) and bool(b64)
-    if not solo_texto and not b64:
+    imgs_b64 = _normalizar_lista_b64(b64)
+    es_vis = (not solo_texto) and bool(imgs_b64)
+    if not solo_texto and not imgs_b64:
         return None
 
     cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
     proveedores = [
         ("Groq", "https://api.groq.com/openai/v1/chat/completions", _split_keys("GROQ_API_KEY"), descubrir_modelos_groq(es_vision=es_vis), True),
         ("Z.AI", "https://api.z.ai/api/paas/v4/chat/completions", _split_keys("ZAI_API_KEY"), ["glm-4.6v-flash"] if es_vis else ["glm-4.7-flash", "glm-4.5-flash"], True),
-        ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"] if not es_vis else [], False),
+        ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"] if not es_vis else [], True),
         ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), descubrir_modelos_nvidia() if not es_vis else ["google/gemma-4-31b-it"], False),
         ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-03-2025"] if not es_vis else ["command-a-vision-07-2025"], False),
         ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", _cf_tokens(), ["@cf/meta/llama-3.2-11b-vision-instruct"] if es_vis else ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], False),
@@ -526,59 +723,73 @@ def _intentar_externos_openai(prompt: str, b64: str, solo_texto: bool, inicio: f
         ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["pixtral-12b-2409"] if es_vis else ["mistral-small-latest", "mistral-medium-latest"], True),
     ]
 
-    read_to = 48 if es_vis else 28
+    max_read_to = 48 if es_vis else 28
     ahora = time.time()
     for prov, url, tokens, mods, use_j in proveedores:
         if not url or not tokens or not mods:
             continue
         for tok in tokens:
-            if inicio > 0 and (time.time() - inicio) > max_seg:
+            restante = _tiempo_restante(inicio, max_seg)
+            if restante <= 2.0:
                 return None
-            cred_id = (prov, hashlib.md5(tok.encode("utf-8")).hexdigest()[:8])
+            cred_id = (prov, hashlib.sha256(tok.encode("utf-8")).hexdigest()[:10])
             if cred_id in _PROVS_AGOTADOS or ahora < _PROVS_COOLDOWN.get(cred_id, 0):
                 continue
             for mod in mods:
-                if inicio > 0 and (time.time() - inicio) > max_seg:
+                restante = _tiempo_restante(inicio, max_seg)
+                if restante <= 2.0:
                     return None
+                read_to = max_read_to if restante == float("inf") else max(5.0, min(float(max_read_to), restante - 1.0))
+                conn_to = min(10.0, read_to)
                 try:
-                    content = (
-                        [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}]
-                        if es_vis else prompt
-                    )
-                    payload = {
+                    content = _construir_content_openai(prompt, imgs_b64, es_vis)
+                    payload: dict = {
                         "model": mod,
                         "temperature": 0.0,
-                        "max_tokens": 2400,
+                        "max_tokens": max_tokens,
                         "messages": [{"role": "user", "content": content}],
                     }
                     if use_j:
                         payload["response_format"] = {"type": "json_object"}
-                    if prov == "Groq" and es_vis and "qwen" in mod.lower():
-                        payload["reasoning_effort"] = "none"
+                    if prov == "Groq":
+                        ml = mod.lower()
+                        if "qwen" in ml and (es_vis or max_tokens <= 400):
+                            payload["reasoning_effort"] = "none"
+                        elif "gpt-oss" in ml and max_tokens <= 400:
+                            payload["reasoning_effort"] = "low"
 
                     hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
                     if prov == "OpenRouter":
                         hdrs["X-Title"] = "Las Correlativas Murcianas"
 
-                    r = requests.post(url, headers=hdrs, json=payload, timeout=(10, read_to))
-                    if r.status_code == 400 and ("response_format" in payload or "reasoning_effort" in payload):
+                    r = _HTTP_SESSION.post(url, headers=hdrs, json=payload, timeout=(conn_to, read_to))
+                    if r.status_code == 400 and (
+                        "response_format" in payload or "reasoning_effort" in payload or len(imgs_b64) > 1
+                    ):
                         payload.pop("response_format", None)
                         payload.pop("reasoning_effort", None)
-                        r = requests.post(url, headers=hdrs, json=payload, timeout=(10, read_to))
+                        if es_vis and len(imgs_b64) > 1:
+                            payload["messages"] = [
+                                {"role": "user", "content": _construir_content_openai(prompt, imgs_b64[:1], True)}
+                            ]
+                        r = _HTTP_SESSION.post(url, headers=hdrs, json=payload, timeout=(conn_to, read_to))
 
                     if r.status_code == 200:
-                        datos = _extraer_json(_extraer_contenido_openai(r))
+                        txt_out, finish_r = _extraer_contenido_openai(r)
+                        datos = _extraer_json(txt_out)
                         if isinstance(datos, dict):
                             _ULTIMO_PROVEEDOR = f"{prov}/{mod}"
                             return datos
-                        print(f"   [ia_comite] {prov}/{mod} HTTP 200 sin JSON válido.")
+                        mot = "truncado (length)" if finish_r == "length" else "sin JSON válido"
+                        print(f"   [ia_comite] {prov}/{mod} HTTP 200 {mot}.")
                     elif r.status_code in (401, 402, 403):
                         _PROVS_AGOTADOS.add(cred_id)
                         print(f"   [ia_comite] {prov} HTTP {r.status_code} (clave desactivada este run).")
                         break
                     elif r.status_code in (429, 500, 502, 503, 504):
-                        _PROVS_COOLDOWN[cred_id] = time.time() + 45
-                        print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code} (cooldown 45s).")
+                        espera = _retry_after_seg(r, 45) if r.status_code == 429 else 45
+                        _PROVS_COOLDOWN[cred_id] = time.time() + espera
+                        print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code} (cooldown {espera}s).")
                         break
                     else:
                         print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code}.")
@@ -589,15 +800,29 @@ def _intentar_externos_openai(prompt: str, b64: str, solo_texto: bool, inicio: f
     return None
 
 
-def analizar_texto_multimotor(prompt_texto: str, inicio: float = 0.0, max_seg: int = 120) -> dict | None:
+def analizar_texto_multimotor(
+    prompt_texto: str,
+    inicio: float = 0.0,
+    max_seg: int = 120,
+    max_tokens: int = 2400,
+) -> dict | None:
     global _ULTIMO_PROVEEDOR
     _ULTIMO_PROVEEDOR = ""
-    res_ext = _intentar_externos_openai(prompt_texto, "", solo_texto=True, inicio=inicio, max_seg=max_seg)
+    if inicio <= 0 and max_seg > 0:
+        inicio = time.time()
+
+    gemini_keys = _split_keys("GEMINI_API_KEY")
+    # Reserva ~45% del presupuesto de tiempo para Gemini si está configurado
+    max_seg_ext = max(8, int(max_seg * 0.55)) if (gemini_keys and max_seg > 0) else max_seg
+    res_ext = _intentar_externos_openai(
+        prompt_texto, "", solo_texto=True, inicio=inicio, max_seg=max_seg_ext, max_tokens=max_tokens
+    )
     if res_ext is not None:
         return res_ext
-    gemini_keys = _split_keys("GEMINI_API_KEY")
     if gemini_keys:
-        mods_gem = _asegurar_respaldo_gemini(descubrir_modelos_gemini_gratis(rapido_primero=True), rapido_primero=True)
+        mods_gem = _asegurar_respaldo_gemini(
+            descubrir_modelos_gemini_gratis(rapido_primero=True), rapido_primero=True
+        )
         return _intentar_gemini_multimotor(gemini_keys, mods_gem, [prompt_texto], inicio, max_seg)
     return None
 
@@ -610,9 +835,12 @@ def analizar_documento_multimotor(
     max_seg: int = 220,
     texto_extra: str = "",
     preferir_texto_externo: bool = False,
+    max_tokens: int = 2400,
 ) -> dict | None:
     global _ULTIMO_PROVEEDOR
     _ULTIMO_PROVEEDOR = ""
+    if inicio <= 0 and max_seg > 0:
+        inicio = time.time()
 
     datos_bytes = contenido_bytes or b""
     mime_safe = str(mime_type or "application/pdf").strip()
@@ -626,18 +854,25 @@ def analizar_documento_multimotor(
     if tiene_texto:
         prompt_final = f"{prompt_custom}\n\nTEXTO EXTRAÍDO / VENTANA DEL DOCUMENTO:\n\"\"\"\n{texto_ocr[:10000]}\n\"\"\""
 
+    gemini_keys = _split_keys("GEMINI_API_KEY")
     if preferir_texto_externo and tiene_texto:
-        res_ext = _intentar_externos_openai(prompt_final, "", solo_texto=True, inicio=inicio, max_seg=max_seg)
+        max_ext_pref = max(15, int(max_seg * 0.55)) if (gemini_keys and max_seg > 0) else max_seg
+        res_ext = _intentar_externos_openai(
+            prompt_final, "", solo_texto=True, inicio=inicio, max_seg=max_ext_pref, max_tokens=max_tokens
+        )
         if res_ext is not None:
             return res_ext
 
-    b64 = _preparar_b64_imagen(datos_bytes, mime_safe) if datos_bytes else ""
-    if not tiene_texto and b64 and (_split_keys("GROQ_API_KEY") or _split_keys("ZAI_API_KEY")):
-        res_vis_rap = _intentar_externos_openai(prompt_final, b64, solo_texto=False, inicio=inicio, max_seg=min(max_seg, 90))
+    # En PDFs escaneados sin capa de texto, renderizar hasta 3 páginas para visión externa
+    imgs_b64 = _preparar_b64_imagenes(datos_bytes, mime_safe, max_pags=(1 if tiene_texto else 3)) if datos_bytes else []
+    if not tiene_texto and imgs_b64 and (_split_keys("GROQ_API_KEY") or _split_keys("ZAI_API_KEY")):
+        max_vis_rap = min(max(15, int(max_seg * 0.45)), 90) if (gemini_keys and max_seg > 0) else min(max_seg, 90)
+        res_vis_rap = _intentar_externos_openai(
+            prompt_final, imgs_b64, solo_texto=False, inicio=inicio, max_seg=max_vis_rap, max_tokens=max_tokens
+        )
         if res_vis_rap is not None:
             return res_vis_rap
 
-    gemini_keys = _split_keys("GEMINI_API_KEY")
     contents_gemini = None
     if datos_bytes and len(datos_bytes) <= MAX_INLINE_BYTES and not (preferir_texto_externo and tiene_texto):
         contents_gemini = [types.Part.from_bytes(data=datos_bytes, mime_type=mime_safe), prompt_final]
@@ -649,17 +884,23 @@ def analizar_documento_multimotor(
             contents_gemini = [types.Part.from_bytes(data=img_fb, mime_type="image/jpeg"), prompt_final]
 
     if contents_gemini is not None and gemini_keys:
-        mods_gem = _asegurar_respaldo_gemini(descubrir_modelos_gemini_gratis(rapido_primero=False), rapido_primero=False)
+        mods_gem = _asegurar_respaldo_gemini(
+            descubrir_modelos_gemini_gratis(rapido_primero=False), rapido_primero=False
+        )
         res_g = _intentar_gemini_multimotor(gemini_keys, mods_gem, contents_gemini, inicio, max_seg)
         if res_g is not None:
             return res_g
 
     if tiene_texto and not preferir_texto_externo:
-        res_ext = _intentar_externos_openai(prompt_final, "", solo_texto=True, inicio=inicio, max_seg=max_seg)
+        res_ext = _intentar_externos_openai(
+            prompt_final, "", solo_texto=True, inicio=inicio, max_seg=max_seg, max_tokens=max_tokens
+        )
         if res_ext is not None:
             return res_ext
 
-    if b64:
-        return _intentar_externos_openai(prompt_final, b64, solo_texto=False, inicio=inicio, max_seg=max_seg)
+    if imgs_b64:
+        return _intentar_externos_openai(
+            prompt_final, imgs_b64, solo_texto=False, inicio=inicio, max_seg=max_seg, max_tokens=max_tokens
+        )
 
     return None
