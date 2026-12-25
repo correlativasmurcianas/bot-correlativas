@@ -19,12 +19,12 @@ on:
         required: false
         default: ''
       origen_filtro:
-        description: 'Filtrar fuente (opcional: vacío = todo)'
+        description: 'Filtrar fuente (TODAS = todo el archivo)'
         required: false
-        default: ''
+        default: 'TODAS'
         type: choice
         options:
-          - ''
+          - TODAS
           - HEMEROTECA
           - LIBRO_SS
           - SALZILLO_DOC
@@ -64,7 +64,7 @@ jobs:
           PYTHONUNBUFFERED: "1"
           MODO_RAG: ${{ github.event.inputs.modo_rag || 'indexar' }}
           PREGUNTA_RAG: ${{ github.event.inputs.pregunta || '' }}
-          ORIGEN_FILTRO: ${{ github.event.inputs.origen_filtro || '' }}
+          ORIGEN_FILTRO_RAW: ${{ github.event.inputs.origen_filtro || 'TODAS' }}
           TOP_K_RAG: ${{ github.event.inputs.top_k || '12' }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
@@ -80,7 +80,13 @@ jobs:
           SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
-        run: python archivo_rag.py
+        run: |
+          if [ "$ORIGEN_FILTRO_RAW" = "TODAS" ]; then
+            export ORIGEN_FILTRO=""
+          else
+            export ORIGEN_FILTRO="$ORIGEN_FILTRO_RAW"
+          fi
+          python archivo_rag.py
 
       - name: Guardar resultados RAG (14 días)
         if: always()
