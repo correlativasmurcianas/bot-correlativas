@@ -29,6 +29,16 @@ try:
 except ImportError:
     _rf_fuzz = None
 
+try:
+    import sqlite_vec
+    from fastembed import TextEmbedding
+
+    _VEC_OK = True
+except ImportError:
+    sqlite_vec = None
+    TextEmbedding = None
+    _VEC_OK = False
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -57,6 +67,13 @@ RAG_DB_NOMBRE = "indice_rag_archivo.db.gz"
 CACHE_OCR_NOMBRE = "cache_ocr_buscador.json.gz"
 TAB_RAG_RES = "RAG_Consultas"
 OUT_DIR = os.path.join(os.getcwd(), "out_rag")
+
+RAG_EMBED_MODEL = os.environ.get(
+    "RAG_EMBED_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+).strip()
+RAG_EMBED_DIM = _parse_int_seguro(os.environ.get("RAG_EMBED_DIM", "384"), 384, 64, 4096)
+RAG_MAX_NEW_EMBS = _parse_int_seguro(os.environ.get("RAG_MAX_NEW_EMBS", "2500"), 2500, 100, 20000)
+RAG_EMB_MAX_SEG = _parse_int_seguro(os.environ.get("RAG_EMB_MAX_SEG", "360"), 360, 30, 500)
 _RRF_K = 60.0
 
 _STOP_ES = {
@@ -74,6 +91,7 @@ except Exception:
     TZ_ES = timezone(timedelta(hours=1))
 
 _HTTP = requests.Session()
+_EMBEDDER_CACHE = None
 
 
 def _log_seguro(msg: object) -> str:
@@ -215,10 +233,52 @@ def _subir_gz_drive(data_bytes: bytes, nombre: str, old_fid: str) -> str:
     return old_fid
 
 
+def _obtener_embedder():
+    global _EMBEDDER_CACHE
+    if not _VEC_OK or TextEmbedding is None:
+        return None
+    if _EMBEDDER_CACHE is None:
+        kwargs: dict = {"model_name": RAG_EMBED_MODEL}
+        cache_dir = os.environ.get("FASTEMBED_CACHE_PATH", "").strip()
+        if not cache_dir and os.path.isdir("/opt/models_cache/fastembed") and os.access("/opt/models_cache/fastembed", os.R_OK):
+            cache_dir = "/opt/models_cache/fastembed"
+        if cache_dir:
+            kwargs["cache_dir"] = cache_dir
+        _EMBEDDER_CACHE = TextEmbedding(**kwargs)
+    return _EMBEDDER_CACHE
+
+
+def _cargar_sqlite_vec(conn: sqlite3.Connection) -> bool:
+    if not _VEC_OK or sqlite_vec is None:
+        return False
+    try:
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+        return True
+    except Exception as e:
+        print(f"   [Aviso sqlite-vec] No se pudo cargar extensión vectorial: {e}")
+        return False
+
+
+def _vec_to_blob(vec) -> bytes:
+    if hasattr(vec, "tolist"):
+        vals = [float(x) for x in vec.tolist()]
+    else:
+        vals = [float(x) for x in vec]
+    return sqlite_vec.serialize_float32(vals)
+
+
 def _init_sqlite_db(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.execute("PRAGMA journal_mode=OFF;")
     conn.execute("PRAGMA synchronous=OFF;")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS rag_info (
+            k TEXT PRIMARY KEY,
+            v TEXT
+        )
+    """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS chunks_meta (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -242,7 +302,41 @@ def _init_sqlite_db(db_path: str) -> sqlite3.Connection:
             tokenize='unicode61 remove_diacritics 2'
         )
     """)
+    if _cargar_sqlite_vec(conn):
+        conn.execute(
+            f"CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec USING vec0("
+            f"embedding float[{RAG_EMBED_DIM}] distance_metric=cosine)"
+        )
     return conn
+
+
+def _cargar_embeddings_previos(prev_db_path: str) -> dict[str, bytes]:
+    if not _VEC_OK or not prev_db_path or not os.path.exists(prev_db_path):
+        return {}
+    conn = sqlite3.connect(prev_db_path)
+    try:
+        if not _cargar_sqlite_vec(conn):
+            return {}
+        tablas = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')").fetchall()
+        }
+        if "rag_info" not in tablas or "chunks_vec" not in tablas or "chunks_meta" not in tablas:
+            return {}
+        info = dict(conn.execute("SELECT k, v FROM rag_info").fetchall())
+        if info.get("embed_model") != RAG_EMBED_MODEL or info.get("embed_dim") != str(RAG_EMBED_DIM):
+            print("   -> Modelo/dimensión de embeddings cambió; se recalcularán vectores.")
+            return {}
+        hash_por_id = dict(conn.execute("SELECT id, chunk_hash FROM chunks_meta").fetchall())
+        prev_map: dict[str, bytes] = {}
+        for rowid, blob in conn.execute("SELECT rowid, embedding FROM chunks_vec").fetchall():
+            h = hash_por_id.get(rowid)
+            if h and blob:
+                prev_map[h] = bytes(blob)
+        return prev_map
+    except Exception:
+        return {}
+    finally:
+        conn.close()
 
 
 def _insertar_chunk(
@@ -278,7 +372,58 @@ def _insertar_chunk(
     return agregados
 
 
-def construir_indice_rag(sheets_svc, drive_svc, db_path: str) -> dict:
+def _indexar_vectores_incremental(conn: sqlite3.Connection, prev_embs: dict[str, bytes]) -> dict:
+    if not _VEC_OK:
+        return {"activo": False, "reutilizados": 0, "nuevos": 0, "pendientes": 0}
+    tablas = {r[0] for r in conn.execute("SELECT name FROM sqlite_master").fetchall()}
+    if "chunks_vec" not in tablas:
+        return {"activo": False, "reutilizados": 0, "nuevos": 0, "pendientes": 0}
+
+    reutilizados = 0
+    faltantes: list[tuple[int, str]] = []
+    for rowid, chash, sig, ent, fec, txt in conn.execute(
+        "SELECT id, chunk_hash, signatura, entidad, fecha, texto_original FROM chunks_meta ORDER BY id"
+    ).fetchall():
+        blob = prev_embs.get(chash)
+        if blob is not None:
+            conn.execute("INSERT OR REPLACE INTO chunks_vec (rowid, embedding) VALUES (?, ?)", (rowid, blob))
+            reutilizados += 1
+        else:
+            texto_emb = f"{ent} | {sig} | {fec}\n{txt}"[:900]
+            faltantes.append((rowid, texto_emb))
+
+    nuevos = 0
+    pendientes = len(faltantes)
+    if faltantes:
+        try:
+            embedder = _obtener_embedder()
+        except Exception as e_emb:
+            print(f"   [Aviso fastembed] No se pudo cargar '{RAG_EMBED_MODEL}': {e_emb}")
+            embedder = None
+        if embedder is not None:
+            t_emb = time.time()
+            lote_lim = faltantes[:RAG_MAX_NEW_EMBS]
+            batch_size = 32
+            for ini in range(0, len(lote_lim), batch_size):
+                if (time.time() - t_emb) > RAG_EMB_MAX_SEG:
+                    break
+                sub = lote_lim[ini : ini + batch_size]
+                vecs = list(embedder.embed([t for _, t in sub], batch_size=batch_size))
+                for (rid, _), vec in zip(sub, vecs, strict=True):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO chunks_vec (rowid, embedding) VALUES (?, ?)",
+                        (rid, _vec_to_blob(vec)),
+                    )
+                    nuevos += 1
+            pendientes = max(0, len(faltantes) - nuevos)
+
+    conn.execute("INSERT OR REPLACE INTO rag_info (k, v) VALUES ('embed_model', ?)", (RAG_EMBED_MODEL,))
+    conn.execute("INSERT OR REPLACE INTO rag_info (k, v) VALUES ('embed_dim', ?)", (str(RAG_EMBED_DIM),))
+    return {"activo": True, "reutilizados": reutilizados, "nuevos": nuevos, "pendientes": pendientes}
+
+
+def construir_indice_rag(sheets_svc, drive_svc, db_path: str, prev_db_path: str = "") -> dict:
+    prev_embs = _cargar_embeddings_previos(prev_db_path) if prev_db_path else {}
     if os.path.exists(db_path):
         os.remove(db_path)
     conn = _init_sqlite_db(db_path)
@@ -400,9 +545,15 @@ def construir_indice_rag(sheets_svc, drive_svc, db_path: str) -> dict:
 
         conn.commit()
         conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')")
+        vec_stats = _indexar_vectores_incremental(conn, prev_embs)
         conn.commit()
         tot = conn.execute("SELECT COUNT(*) FROM chunks_meta").fetchone()[0]
-        return {"total_fragmentos": tot, "desglose": conteos, "ocr_fallo": ocr_fallo}
+        return {
+            "total_fragmentos": tot,
+            "desglose": conteos,
+            "vectores": vec_stats,
+            "ocr_fallo": ocr_fallo,
+        }
     finally:
         conn.close()
 
@@ -414,7 +565,6 @@ def _preparar_queries_fts5(pregunta: str) -> tuple[str, str, list[str]]:
         toks = re.findall(r"[a-z0-9]{2,}", norm_q)[:6]
     if not toks:
         return "", "", []
-    # Deduplicar preservando orden
     vistos: set[str] = set()
     toks_u = [t for t in toks if not (t in vistos or vistos.add(t))][:12]
     terminos_fts = [f'"{t}"*' if (len(t) >= 4 and not t.isdigit()) else f'"{t}"' for t in toks_u]
@@ -447,6 +597,60 @@ def _ejecutar_fts_match(
     try:
         return conn.execute(sql, params).fetchall()
     except sqlite3.OperationalError:
+        return []
+
+
+def _ejecutar_vec_match(
+    conn: sqlite3.Connection,
+    pregunta: str,
+    origen_filtro: str,
+    top_k: int,
+) -> list[tuple[float, tuple]]:
+    if not _VEC_OK:
+        return []
+    try:
+        tablas = {r[0] for r in conn.execute("SELECT name FROM sqlite_master").fetchall()}
+        if "chunks_vec" not in tablas or "rag_info" not in tablas:
+            return []
+        info = dict(conn.execute("SELECT k, v FROM rag_info").fetchall())
+        if info.get("embed_model") != RAG_EMBED_MODEL or info.get("embed_dim") != str(RAG_EMBED_DIM):
+            return []
+        n_vecs = conn.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0]
+        if n_vecs <= 0:
+            return []
+        embedder = _obtener_embedder()
+        if embedder is None:
+            return []
+        q_vec = next(iter(embedder.embed([pregunta[:900]])))
+        q_blob = _vec_to_blob(q_vec)
+        k_req = min(n_vecs, max(60, top_k * (8 if origen_filtro else 4)))
+        knn = conn.execute(
+            "SELECT rowid, distance FROM chunks_vec WHERE embedding MATCH ? AND k = ? ORDER BY distance",
+            (q_blob, k_req),
+        ).fetchall()
+        if not knn:
+            return []
+        dist_map = {int(rid): float(dist) for rid, dist in knn}
+        ids = list(dist_map.keys())
+        ph = ",".join("?" for _ in ids)
+        sql = (
+            f"SELECT id, origen, signatura, fecha, anio, entidad, drive_url, texto_original "
+            f"FROM chunks_meta WHERE id IN ({ph})"
+        )
+        params: list = list(ids)
+        if origen_filtro:
+            sql += " AND origen = ?"
+            params.append(origen_filtro)
+        meta_rows = {int(r[0]): r for r in conn.execute(sql, params).fetchall()}
+        out = []
+        for rid, dist in knn:
+            m = meta_rows.get(int(rid))
+            if m is not None:
+                sim = max(0.0, 1.0 - float(dist))
+                out.append((sim, (*m, 0.0)))
+        return out[: max(25, top_k * 3)]
+    except Exception as e_v:
+        print(f"   [Aviso búsqueda vectorial] {e_v}")
         return []
 
 
@@ -485,7 +689,7 @@ def consultar_rag_db(
     origen_filtro: str = "",
 ) -> list[dict]:
     expr_and, expr_or, toks = _preparar_queries_fts5(pregunta)
-    if not expr_or or not os.path.exists(db_path):
+    if not os.path.exists(db_path) or (not expr_or and not pregunta.strip()):
         return []
     origen_clean = "" if origen_filtro.upper() in ("", "TODAS", "TODOS", "ALL") else origen_filtro.upper()
     anios_q = {int(y) for y in re.findall(r"\b(1[5-9]\d{2}|20\d{2})\b", pregunta)}
@@ -493,27 +697,36 @@ def consultar_rag_db(
 
     conn = sqlite3.connect(db_path)
     try:
+        _cargar_sqlite_vec(conn)
         rows_and = _ejecutar_fts_match(conn, expr_and, origen_clean, lim_busq)
         rows_or = _ejecutar_fts_match(conn, expr_or, origen_clean, lim_busq)
+        rows_vec = _ejecutar_vec_match(conn, pregunta, origen_clean, top_k)
 
-        # Fusión RRF (AND tiene más peso de precisión que OR)
+        # Fusión RRF 3 vías: AND (1.8) + OR (1.0) + Vectores semánticos (1.5)
         rrf_scores: dict[int, float] = {}
         rows_map: dict[int, tuple] = {}
+        vec_sim_map: dict[int, float] = {}
+
         for rank, row in enumerate(rows_and, start=1):
-            rid = row[0]
+            rid = int(row[0])
             rows_map[rid] = row
             rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.8 / (_RRF_K + rank)
         for rank, row in enumerate(rows_or, start=1):
-            rid = row[0]
-            rows_map[rid] = row
+            rid = int(row[0])
+            rows_map.setdefault(rid, row)
             rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.0 / (_RRF_K + rank)
+        for rank, (sim, row) in enumerate(rows_vec, start=1):
+            rid = int(row[0])
+            rows_map.setdefault(rid, row)
+            vec_sim_map[rid] = sim
+            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.5 / (_RRF_K + rank)
 
         fuzzy_extra: dict[int, float] = {}
         if len(rows_map) < top_k:
             for sim, row in _fallback_fuzzy_sqlite(
                 conn, toks, origen_clean, set(rows_map.keys()), max(8, top_k - len(rows_map))
             ):
-                rid = row[0]
+                rid = int(row[0])
                 rows_map[rid] = row
                 fuzzy_extra[rid] = sim
     finally:
@@ -523,12 +736,18 @@ def consultar_rag_db(
     for rid, row in rows_map.items():
         _, orig, sig, fec, anio, ent, url, txt, b_score = row
         t_n = _norm(f"{sig} {ent} {fec} {txt}")
-        cobertura = sum(1 for t in toks if t in t_n) / max(1, len(toks))
+        cobertura = sum(1 for t in toks if t in t_n) / max(1, len(toks)) if toks else 0.0
         bonus_anio = 0.45 if (anios_q and anio in anios_q) else 0.0
         bm25_pos = max(0.0, -float(b_score))
         rrf_sc = rrf_scores.get(rid, 0.0) * 60.0
+        vec_sc = vec_sim_map.get(rid, 0.0) * 1.4
         fuz_sc = fuzzy_extra.get(rid, 0.0) * 1.2
-        sc_final = bm25_pos * 0.35 + rrf_sc * 1.1 + cobertura * 2.2 + bonus_anio + fuz_sc
+        sc_final = bm25_pos * 0.30 + rrf_sc * 1.1 + vec_sc + cobertura * 2.0 + bonus_anio + fuz_sc
+        canal = "+".join(
+            c
+            for c, cond in (("FTS", bm25_pos > 0 or rid in rrf_scores and rid not in vec_sim_map), ("VEC", rid in vec_sim_map), ("FUZ", rid in fuzzy_extra))
+            if cond
+        )
         scored.append((
             sc_final,
             {
@@ -539,13 +758,13 @@ def consultar_rag_db(
                 "entidad": ent,
                 "drive_url": url,
                 "texto": txt,
+                "canal": canal or "FTS",
                 "score": round(sc_final, 3),
             },
         ))
 
     scored.sort(key=lambda x: x[0], reverse=True)
 
-    # Diversidad suave: máx 3 fragmentos por (origen, signatura) en la primera pasada
     elegidos: list[dict] = []
     sobrantes: list[dict] = []
     cont_doc: dict[tuple[str, str], int] = {}
@@ -580,7 +799,7 @@ def responder_pregunta_rag(pregunta: str, fragmentos: list[dict]) -> str:
         f"FRAGMENTOS RECUPERADOS:\n{dossier[:14000]}\n\n"
         'SOLO JSON: {"respuesta":"Respuesta clara y rigurosa con citas [S#]","lagunas":"Qué falta por confirmar si procede"}'
     )
-    d = ia_comite.analizar_texto_multimotor(prompt, inicio=time.time(), max_seg=90)
+    d = ia_comite.analizar_texto_multimotor(prompt, inicio=time.time(), max_seg=90, max_tokens=900)
     if not isinstance(d, dict):
         return "Sin respuesta IA; los fragmentos literales han quedado guardados abajo."
     resp = str(d.get("respuesta") or "").strip()
@@ -631,8 +850,10 @@ def _guardar_consulta_sheet(sheets_svc, pregunta: str, respuesta: str, fragmento
 def main() -> int:
     t0 = time.time()
     os.makedirs(OUT_DIR, exist_ok=True)
+    modo_vec = f"ON ({RAG_EMBED_MODEL})" if _VEC_OK else "OFF (solo FTS5+RapidFuzz)"
     print("==========================================================")
-    print(f"  ARCHIVO RAG HÍBRIDO (FTS5 AND/OR + RRF) | Modo: {MODO_RAG}")
+    print(f"  ARCHIVO RAG v2 (FTS5 AND/OR + RRF + VEC) | Modo: {MODO_RAG}")
+    print(f"  Capa vectorial: {modo_vec}")
     print("==========================================================")
 
     sa_json = json.loads(SA_KEY_RAW)
@@ -649,8 +870,20 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         db_path = os.path.join(td, "archivo_rag.db")
         if MODO_RAG == "indexar":
-            old_fid = _buscar_drive_file_id(drive_svc, RAG_DB_NOMBRE)
-            stats = construir_indice_rag(sheets_svc, drive_svc, db_path)
+            prev_db_path = ""
+            if _VEC_OK:
+                raw_prev, old_fid, _ = _descargar_drive_archivo(drive_svc, RAG_DB_NOMBRE)
+                if raw_prev:
+                    prev_db_path = os.path.join(td, "prev_rag.db")
+                    try:
+                        with open(prev_db_path, "wb") as fp:
+                            fp.write(gzip.decompress(raw_prev))
+                    except Exception:
+                        prev_db_path = ""
+            else:
+                old_fid = _buscar_drive_file_id(drive_svc, RAG_DB_NOMBRE)
+
+            stats = construir_indice_rag(sheets_svc, drive_svc, db_path, prev_db_path=prev_db_path)
             if old_fid and (stats["ocr_fallo"] or stats["total_fragmentos"] < 10):
                 print(
                     "   ⚠️ Se conserva el índice anterior en Drive "
@@ -663,8 +896,8 @@ def main() -> int:
             with open(os.path.join(OUT_DIR, "rag_stats.json"), "w", encoding="utf-8") as fj:
                 json.dump(stats, fj, ensure_ascii=False, indent=2)
             print(
-                f"   ✓ Índice RAG construido y subido ({len(gz_b) // 1024} KB gzip): "
-                f"{stats['total_fragmentos']} fragmentos | {stats['desglose']}"
+                f"   ✓ Índice RAG v2 subido ({len(gz_b) // 1024} KB gzip): "
+                f"{stats['total_fragmentos']} fragmentos | {stats['desglose']} | vec={stats['vectores']}"
             )
             return 0
 
@@ -678,7 +911,7 @@ def main() -> int:
             stats = construir_indice_rag(sheets_svc, drive_svc, db_path)
             with open(db_path, "rb") as fb:
                 _subir_gz_drive(gzip.compress(fb.read()), RAG_DB_NOMBRE, "")
-            print(f"   ✓ Índice inicial creado: {stats['total_fragmentos']} fragmentos.")
+            print(f"   ✓ Índice inicial creado: {stats['total_fragmentos']} fragmentos | vec={stats['vectores']}.")
         else:
             with open(db_path, "wb") as fb:
                 fb.write(gzip.decompress(raw_gz))
@@ -688,7 +921,7 @@ def main() -> int:
         for i, h in enumerate(hits, start=1):
             resumen_h = h["texto"][:220].replace("\n", " ")
             print(
-                f"   [S{i}] ({h['origen']} | {h['fecha'] or 's/f'} | {h['signatura']} | score={h['score']}) {resumen_h}"
+                f"   [S{i}] ({h['origen']} | {h['canal']} | {h['fecha'] or 's/f'} | {h['signatura']} | score={h['score']}) {resumen_h}"
             )
             if h["drive_url"]:
                 print(f"        🔗 {h['drive_url']}")
