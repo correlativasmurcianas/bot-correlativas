@@ -8,7 +8,7 @@ on:
       modo_rag:
         description: 'Acción RAG'
         required: false
-        default: 'preguntar'
+        default: 'indexar'
         type: choice
         options:
           - indexar
@@ -57,12 +57,12 @@ jobs:
 
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Ejecutar Archivo RAG Híbrido
         env:
           PYTHONUNBUFFERED: "1"
-          MODO_RAG: ${{ github.event.inputs.modo_rag || 'indexar' }}
+          MODO_RAG_RAW: ${{ github.event.inputs.modo_rag || 'indexar' }}
           PREGUNTA_RAG: ${{ github.event.inputs.pregunta || '' }}
           ORIGEN_FILTRO_RAW: ${{ github.event.inputs.origen_filtro || 'TODAS' }}
           TOP_K_RAG: ${{ github.event.inputs.top_k || '12' }}
@@ -86,6 +86,12 @@ jobs:
           else
             export ORIGEN_FILTRO="$ORIGEN_FILTRO_RAW"
           fi
+          if [ "$MODO_RAG_RAW" != "indexar" ] && [ -z "$(printf '%s' "$PREGUNTA_RAG" | tr -d '[:space:]')" ]; then
+            echo "-> Sin texto en 'pregunta'; ejecutando MODO_RAG=indexar automáticamente."
+            export MODO_RAG="indexar"
+          else
+            export MODO_RAG="$MODO_RAG_RAW"
+          fi
           python archivo_rag.py
 
       - name: Cifrar resultados RAG antes de subir (protección repo público)
@@ -108,7 +114,7 @@ jobs:
 
       - name: Guardar resultados RAG cifrados (14 días)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: resultados-rag-enc
           path: out_rag.tar.gz.enc
