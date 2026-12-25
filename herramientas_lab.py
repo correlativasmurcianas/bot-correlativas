@@ -703,3 +703,61 @@ def renderizar_con_remotion_lab(
         p_json = os.path.join(remotion_dir, "props_lab.json")
         if os.path.exists(p_json):
             os.remove(p_json)
+
+
+def generar_diagrama_y_codigo_hydrogen(
+    descripcion_arquitectura: str,
+    tipo_diagrama: str = "mermaid",
+    lenguaje: str = "python",
+) -> dict:
+    """Invoca gemini-4-hydrogen vía API para generar un diagrama UML y un snippet de arquitectura."""
+    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
+    if genai is None or types is None or not gem_keys:
+        return {
+            "ok": False,
+            "modelo": "gemini-4-hydrogen",
+            "error": "Cliente google-genai o GEMINI_API_KEY no disponibles.",
+            "diagrama": "",
+            "codigo": "",
+        }
+
+    prompt = (
+        f"Actúa como arquitecto de software senior. A partir de la siguiente descripción:\n"
+        f"{descripcion_arquitectura}\n\n"
+        f"Genera:\n"
+        f"1) Un diagrama UML en formato {tipo_diagrama} claro y válido.\n"
+        f"2) Un snippet de código de arquitectura limpio y funcional en {lenguaje}.\n"
+        "Responde EXCLUSIVAMENTE en JSON válido con las claves exactas: "
+        "{\"diagrama\": \"...\", \"codigo\": \"...\"}"
+    )
+
+    ultimo_error = ""
+    for key in gem_keys[:2]:
+        try:
+            client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=30_000))
+            resp = client.models.generate_content(
+                model="gemini-4-hydrogen",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.2,
+                ),
+            )
+            data = json.loads((resp.text or "{}").strip())
+            if isinstance(data, dict):
+                return {
+                    "ok": True,
+                    "modelo": "gemini-4-hydrogen",
+                    "diagrama": str(data.get("diagrama") or ""),
+                    "codigo": str(data.get("codigo") or ""),
+                }
+        except Exception as exc:
+            ultimo_error = str(exc)
+
+    return {
+        "ok": False,
+        "modelo": "gemini-4-hydrogen",
+        "error": ultimo_error or "No se pudo obtener respuesta válida de gemini-4-hydrogen.",
+        "diagrama": "",
+        "codigo": "",
+    }
