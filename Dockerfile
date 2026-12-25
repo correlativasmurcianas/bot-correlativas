@@ -45,17 +45,17 @@ RUN cd /tmp \
     && mv /tmp/actionlint /usr/local/bin/actionlint \
     && rm -f /tmp/dl.sh || true
 
-# Dependencias Python completas del ecosistema
+# Dependencias Python unificadas en requirements.txt (fuente única de verdad)
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r /tmp/requirements.txt faster-whisper onnxruntime mediapipe gradio_client \
+    && pip install --no-cache-dir -r /tmp/requirements.txt \
     && rm -f /tmp/requirements.txt
 
 # Caché local de modelos ONNX y MediaPipe (evita descargarlos en cada ejecución)
 RUN mkdir -p /opt/models_cache \
-    && (curl -fsSL -o /opt/models_cache/dav2_small_fp16.onnx "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx" || rm -f /opt/models_cache/dav2_small_fp16.onnx) \
-    && (curl -fsSL -o /opt/models_cache/hand_landmarker.task "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task" || rm -f /opt/models_cache/hand_landmarker.task) \
-    && (curl -fsSL -o /opt/models_cache/real_esrgan_x2.onnx "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/main/real_esrgan_x2.onnx" || rm -f /opt/models_cache/real_esrgan_x2.onnx)
+    && (curl -fsSL --connect-timeout 10 --retry 2 -o /opt/models_cache/dav2_small_fp16.onnx "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx" || rm -f /opt/models_cache/dav2_small_fp16.onnx) \
+    && (curl -fsSL --connect-timeout 10 --retry 2 -o /opt/models_cache/hand_landmarker.task "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task" || rm -f /opt/models_cache/hand_landmarker.task) \
+    && (curl -fsSL --connect-timeout 10 --retry 2 -o /opt/models_cache/real_esrgan_x2.onnx "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/main/real_esrgan_x2.onnx" || rm -f /opt/models_cache/real_esrgan_x2.onnx)
 
 # Remotion + Chrome Headless Shell precompilados en /opt/remotion_tv
 COPY remotion_tv/package.json /opt/remotion_tv/package.json
