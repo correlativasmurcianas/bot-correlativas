@@ -81,10 +81,11 @@ updates:
     commit-message:
       prefix: "deps(docker)"
     ignore:
-      # Mantener rama Python 3.11 compatible con wheels de mediapipe/onnxruntime/pymupdf
+      # Mantener exactamente la rama Python 3.11 (bloquea 3.12, 3.13, 3.14, 3.15)
       - dependency-name: "*"
         update-types:
           - "version-update:semver-major"
+          - "version-update:semver-minor"
 
   - package-ecosystem: "github-actions"
     directory: "/"
