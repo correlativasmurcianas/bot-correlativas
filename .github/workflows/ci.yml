@@ -1,0 +1,29 @@
+name: CI Calidad y Seguridad
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Ruff (errores, imports, bugs y seguridad básica)
+        run: uvx ruff check . --select E9,F63,F7,F82,F401,B,S
+
+      - name: ty (verificación de tipos)
+        run: uvx ty check .
+
+      - name: Detección de secretos filtrados
+        uses: trufflesecurity/trufflehog@main
+        with:
+          extra_args: --only-verified
