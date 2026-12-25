@@ -1,11 +1,14 @@
 import ast
+import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 from datetime import datetime
 from unittest.mock import MagicMock, patch
+
 import yaml
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -54,7 +57,7 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
             funcs = {n.name for n in ast.parse(_leer_txt(fp)).body if isinstance(n, ast.FunctionDef)}
             for rq in reqs:
                 self.assertIn(rq, funcs, f"Falta {rq} en {fn}")
-    
+
     def test_sin_potencia_sobre_requests_en_py(self):
         py_files = [f for f in os.listdir(ROOT) if f.endswith(".py")]
         plugins_dir = os.path.join(ROOT, "modos_lab_plugins")
@@ -82,6 +85,26 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
                 self.assertIsInstance(data, dict, f"Workflow inválido: {fn}")
                 self.assertIn("jobs", data, f"Falta 'jobs' en {fn}")
 
+    def test_workflows_choice_sin_opciones_vacias(self):
+        wf_dir = os.path.join(ROOT, ".github", "workflows")
+        if not os.path.isdir(wf_dir):
+            self.skipTest("Sin carpeta .github/workflows")
+        for fn in os.listdir(wf_dir):
+            if not fn.endswith((".yml", ".yaml")):
+                continue
+            data = yaml.safe_load(_leer_txt(os.path.join(wf_dir, fn))) or {}
+            on_block = data.get("on") or data.get(True) or {}
+            if not isinstance(on_block, dict):
+                continue
+            inputs = (on_block.get("workflow_dispatch") or {}).get("inputs") or {}
+            for nom_in, cfg in inputs.items():
+                if isinstance(cfg, dict) and cfg.get("type") == "choice":
+                    for opt in cfg.get("options") or []:
+                        self.assertTrue(
+                            str(opt).strip() != "",
+                            f"{fn}: input '{nom_in}' tiene opción vacía en 'options' (falla actionlint)",
+                        )
+
     def test_workflows_no_usan_secrets_github_pat(self):
         wf_dir = os.path.join(ROOT, ".github", "workflows")
         if not os.path.isdir(wf_dir):
@@ -89,7 +112,11 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         for fn in os.listdir(wf_dir):
             if fn.endswith((".yml", ".yaml")):
                 txt = _leer_txt(os.path.join(wf_dir, fn))
-                self.assertNotIn("secrets.GITHUB_PAT", txt, f"{fn} usa secrets.GITHUB_PAT (prohibido por GitHub; usar secrets.GH_PAT)")
+                self.assertNotIn(
+                    "secrets.GITHUB_PAT",
+                    txt,
+                    f"{fn} usa secrets.GITHUB_PAT (prohibido por GitHub; usar secrets.GH_PAT)",
+                )
 
     def test_regla_salzillo_yml_cpu_y_torch_compatible(self):
         p = os.path.join(ROOT, ".github", "workflows", "salzillo.yml")
@@ -115,7 +142,12 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
             self.skipTest("salzillo_agentes.py no presente")
         tree = ast.parse(_leer_txt(p))
         funcs = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
-        for req in ("descifrar_folios_consejo_paleografico", "geolocalizar_propiedad_con_agentes", "generar_mapa_historico_html", "emparejar_texto_offline"):
+        for req in (
+            "descifrar_folios_consejo_paleografico",
+            "geolocalizar_propiedad_con_agentes",
+            "generar_mapa_historico_html",
+            "emparejar_texto_offline",
+        ):
             self.assertIn(req, funcs, f"Falta {req} en salzillo_agentes.py (¿archivo truncado?)")
 
     def test_ia_comite_conserva_ocr_y_autodescubrimiento(self):
@@ -181,10 +213,14 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         if not os.path.isfile(p_gs):
             self.skipTest("Code.gs no presente")
         txt = _leer_txt(p_gs)
-        hits = re.findall(r"registrarFalloSaturacionGemini_\(\s*mod\s*,\s*res\.codigo\s*,\s*geminiKeys\.length\s*\)", txt)
+        hits = re.findall(
+            r"registrarFalloSaturacionGemini_\(\s*mod\s*,\s*res\.codigo\s*,\s*geminiKeys\.length\s*\)",
+            txt,
+        )
         self.assertLessEqual(
-            len(hits), 1,
-            f"Se detectaron {len(hits)} llamadas copiadas literalmente con (mod, res.codigo, geminiKeys.length) en Code.gs; solo sintetizarJsonConRespaldo_ usa esos nombres",
+            len(hits),
+            1,
+            f"Se detectaron {len(hits)} llamadas copiadas literalmente en Code.gs",
         )
 
     def test_listas_archivos_prohibidos_sincronizadas(self):
@@ -207,16 +243,23 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         fp = os.path.join(ROOT, "comment_bot.py")
         if os.path.exists(fp):
             txt = _leer_txt(fp)
-            self.assertNotIn('range="\'Comentarios_Respondidos\'!A:F",\n                    valueInputOption="USER_ENTERED"', txt)
+            self.assertIsNone(
+                re.search(r"Comentarios_Respondidos[\s\S]{0,180}USER_ENTERED", txt),
+                "comment_bot.py no debe usar USER_ENTERED al escribir en Comentarios_Respondidos",
+            )
             self.assertIn("def _sanear_celda_sheet", txt)
 
     def test_apps_script_e_index_html_sin_errores(self):
         import auditor_appsscript
+
         p_gs = os.path.join(ROOT, "Code.gs")
         if os.path.isfile(p_gs):
             with open(p_gs, "r", encoding="utf-8", errors="ignore") as fg:
                 errs = auditor_appsscript.auditar_sintaxis_javascript_basica(fg.read(), "Code.gs")
-                self.assertFalse([e for e in errs if "delimitador" in e.lower() or "cierre" in e.lower()], f"Sintaxis rota en Code.gs: {errs}")
+                self.assertFalse(
+                    [e for e in errs if "delimitador" in e.lower() or "cierre" in e.lower()],
+                    f"Sintaxis rota en Code.gs: {errs}",
+                )
         p_html = os.path.join(ROOT, "Index.html")
         if os.path.isfile(p_html):
             with open(p_html, "r", encoding="utf-8", errors="ignore") as fh:
@@ -230,7 +273,11 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         with open(p, "r", encoding="utf-8") as fh:
             pkg = json.load(fh)
         deps = pkg.get("dependencies") or {}
-        self.assertEqual(deps.get("remotion"), deps.get("@remotion/cli"), "Versiones de remotion y @remotion/cli deben coincidir")
+        self.assertEqual(
+            deps.get("remotion"),
+            deps.get("@remotion/cli"),
+            "Versiones de remotion y @remotion/cli deben coincidir",
+        )
 
     def test_guardia_ast_lab_bloquea_exfiltracion_secretos(self):
         tree = ast.parse(_leer_txt(os.path.join(ROOT, "lab_modos.py")), filename="lab_modos.py")
@@ -270,7 +317,10 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
 class TestReglasStoryCurator(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        os.environ.setdefault("GCP_SA_KEY", '{"type":"service_account","project_id":"test","private_key_id":"1","private_key":"k","client_email":"t@t.iam.gserviceaccount.com","client_id":"1"}')
+        os.environ.setdefault(
+            "GCP_SA_KEY",
+            '{"type":"service_account","project_id":"test","private_key_id":"1","private_key":"k","client_email":"t@t.iam.gserviceaccount.com","client_id":"1"}',
+        )
         os.environ.setdefault("SHEET_ID", "test_sheet")
         g_mod = MagicMock()
         oauth2_mod = MagicMock()
@@ -300,6 +350,7 @@ class TestReglasStoryCurator(unittest.TestCase):
             if "story_curator" in sys.modules:
                 del sys.modules["story_curator"]
             import story_curator
+
             cls.sc = story_curator
 
     def test_alternancia_ignora_captura_24h(self):
@@ -331,7 +382,11 @@ class TestReglasStoryCurator(unittest.TestCase):
             ["ID", "Cof", "Fecha", "Hora", "ISO", "Fid", "JSON", "Cap", "Estado"],
             ["REEL_1", "🎬 REEL: Jesús", "12/12/2026", "20:30", "", "", '{"tipo":"REEL"}', "", "PROGRAMADO"],
         ]
-        mapa_si = {"Fecha decisión Story": "12/12/2026", "Publicar Story hoy (SI/NO)": "SI", "Motivo decisión Story hoy": "Refuerzo recomendado"}
+        mapa_si = {
+            "Fecha decisión Story": "12/12/2026",
+            "Publicar Story hoy (SI/NO)": "SI",
+            "Motivo decisión Story hoy": "Refuerzo recomendado",
+        }
         with patch.dict(os.environ, {"FORZAR_STORY": "false"}), \
              patch.object(self.sc, "leer_hoja", side_effect=[prog_con_reel_hoy, []]), \
              patch.object(self.sc, "_leer_mapa_auditoria", return_value=mapa_si):
@@ -347,6 +402,159 @@ class TestReglasStoryCurator(unittest.TestCase):
              patch.object(self.sc, "_leer_mapa_auditoria", return_value=mapa_si):
             ok, _ = self.sc.comprobar_autorizacion_especialistas_ig(ahora)
             self.assertFalse(ok)
+
+
+class TestRegresionesBugsCorregidos(unittest.TestCase):
+    def test_comment_bot_regresiones_clave_cof_drive_id_y_rango(self):
+        fp = os.path.join(ROOT, "comment_bot.py")
+        if not os.path.isfile(fp):
+            self.skipTest("comment_bot.py no presente")
+        txt = _leer_txt(fp)
+        self.assertNotIn("else r.text", txt, "Persiste la errata F821 'r.text' en comment_bot.py")
+        self.assertNotIn("A1:N", txt, "leer_hoja debe cubrir al menos hasta la columna O (r[14] de Cola_Reels)")
+
+        import comment_bot
+
+        self.assertEqual(comment_bot._clave_cof("Nuestro Padre Jesús del Rescate"), "rescate")
+        self.assertEqual(comment_bot._clave_cof("María Santísima de la Esperanza (Rescate)"), "rescate")
+        self.assertEqual(comment_bot._clave_cof("Cristo de la Esperanza"), "esperanza")
+        self.assertEqual(comment_bot._clave_cof("San Pedro Arrepentido de Salzillo"), "")
+        self.assertEqual(comment_bot._clave_cof("Los Salzillos"), "jesus")
+        self.assertEqual(comment_bot._clave_cof("Fe"), "fe")
+        self.assertEqual(comment_bot._clave_cof("Jesús"), "jesus")
+        self.assertEqual(comment_bot._clave_cof("General"), "")
+
+        self.assertEqual(comment_bot._extraer_drive_id_seguro("recorte_semana_santa_1954.pdf"), "")
+        self.assertEqual(
+            comment_bot._extraer_drive_id_seguro("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view"),
+            "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+        )
+        self.assertEqual(
+            comment_bot._extraer_drive_id_seguro("https://drive.google.com/open?id=1AbCdEfGhIjKlMnOpQrStUvWxYz"),
+            "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+        )
+        self.assertEqual(
+            comment_bot._extraer_drive_id_seguro("1AbCdEfGhIjKlMnOpQrStUvWxYz01234"),
+            "1AbCdEfGhIjKlMnOpQrStUvWxYz01234",
+        )
+
+    def test_ia_comite_extraer_json_multibloque_y_think(self):
+        if not os.path.isfile(os.path.join(ROOT, "ia_comite.py")):
+            self.skipTest("ia_comite.py no presente")
+        import ia_comite
+
+        raw = '<think>borrador {no json}</think>\nNota {x: 1}\n```json\n{"respuesta": "Hola Murcia",}\n```'
+        self.assertEqual(ia_comite._extraer_json(raw), {"respuesta": "Hola Murcia"})
+        txt_ia = _leer_txt(os.path.join(ROOT, "ia_comite.py"))
+        self.assertIn("if inicio <= 0 and max_seg > 0:", txt_ia)
+
+    def test_meta_api_token_invalido_y_deprecacion_sin_superior(self):
+        if not os.path.isfile(os.path.join(ROOT, "meta_api.py")):
+            self.skipTest("meta_api.py no presente")
+        import meta_api
+
+        resp_190 = MagicMock(
+            status_code=400,
+            text='{"error":{"code":190,"message":"Token expired"}}',
+            json=lambda: {"error": {"code": 190, "message": "Token expired"}},
+        )
+        with patch.object(meta_api, "_CACHE_VER_MEM", ""), \
+             patch.object(meta_api, "_CACHE_SHEET_ID", ""), \
+             patch.object(meta_api._HTTP, "get", return_value=resp_190) as m_get:
+            ver = meta_api.resolver_version_meta(account_id="123", token="tok_fake")
+            self.assertEqual(ver, "v27.0")
+            self.assertEqual(m_get.call_count, 1)
+
+        resp_depr = MagicMock(
+            status_code=400,
+            text='{"error":{"code":2635,"message":"API version deprecated"}}',
+            json=lambda: {"error": {"code": 2635, "message": "API version deprecated"}},
+        )
+        resp_unsup = MagicMock(
+            status_code=400,
+            text='{"error":{"code":100,"message":"Unsupported get request"}}',
+            json=lambda: {"error": {"code": 100, "message": "Unsupported get request"}},
+        )
+        with patch.object(meta_api, "_CACHE_VER_MEM", ""), \
+             patch.object(meta_api, "_CACHE_SHEET_ID", ""), \
+             patch.object(meta_api._HTTP, "get", side_effect=[resp_depr, resp_depr, resp_unsup, resp_unsup]):
+            ok, msg = meta_api.verificar_salud_token_meta(account_id="123", token="tok_fake")
+            self.assertFalse(ok)
+            self.assertIn("obsoleta", msg.lower())
+
+    def test_bot_hemerotecas_municipios_ambiguos_y_md5(self):
+        if not os.path.isfile(os.path.join(ROOT, "bot_hemerotecas_libros.py")):
+            self.skipTest("bot_hemerotecas_libros.py no presente")
+        import bot_hemerotecas_libros as hem
+
+        for valido in (
+            "Procesión con túnica blanca en Murcia",
+            "Por fortuna se salvó el trono",
+            "Una mula en la entrada en Jerusalén",
+            "La unión de cofradías de Murcia",
+            "En los ojos de la Virgen",
+        ):
+            self.assertFalse(hem.es_de_otro_municipio(valido), f"Falso descarte en: {valido}")
+
+        for ajeno in (
+            "Semana Santa de Lorca",
+            "Semana Santa de Cartagena",
+            "La Voz de Fortuna",
+            "Semana Santa de Mula",
+        ):
+            self.assertTrue(hem.es_de_otro_municipio(ajeno), f"No descartó municipio ajeno: {ajeno}")
+
+        u = "https://example.com/a.pdf"
+        self.assertEqual(
+            hem._hash_corto_estable(u),
+            hashlib.md5(u.encode("utf-8"), usedforsecurity=False).hexdigest()[:10],
+        )
+
+    def test_archivo_rag_fts5_hibrido_and_or_rrf_y_todas(self):
+        if not os.path.isfile(os.path.join(ROOT, "archivo_rag.py")):
+            self.skipTest("archivo_rag.py no presente")
+        import archivo_rag
+
+        self.assertEqual(archivo_rag._parse_int_seguro("abc", 12, 3, 25), 12)
+        self.assertEqual(archivo_rag._parse_int_seguro("99", 12, 3, 25), 25)
+
+        with tempfile.TemporaryDirectory() as td:
+            db_p = os.path.join(td, "test_rag.db")
+            conn = archivo_rag._init_sqlite_db(db_p)
+            for i in range(8):
+                archivo_rag._insertar_chunk(
+                    conn,
+                    "HEMEROTECA",
+                    f"doc_{i}",
+                    "01/04/1920",
+                    "General",
+                    "",
+                    f"Crónica de San Pedro y San Antolín número {i} en la calle San Francisco.",
+                )
+            archivo_rag._insertar_chunk(
+                conn,
+                "SALZILLO_DOC",
+                "Protocolo 1756",
+                "12/03/1756",
+                "San Pedro",
+                "",
+                "Encargo del enlienzado de San Pedro y el paso de las andanas de seda.",
+            )
+            archivo_rag._insertar_chunk(
+                conn,
+                "HEMEROTECA",
+                "doc_otro",
+                "02/04/1930",
+                "General",
+                "",
+                "Procesión de Semana Santa sin relación con este encargo.",
+            )
+            conn.commit()
+            conn.close()
+
+            hits = archivo_rag.consultar_rag_db(db_p, "enlienzado San Pedro", top_k=3, origen_filtro="TODAS")
+            self.assertGreaterEqual(len(hits), 1)
+            self.assertIn("enlienzado", hits[0]["texto"].lower())
 
 
 if __name__ == "__main__":
