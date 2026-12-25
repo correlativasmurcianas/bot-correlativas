@@ -79,7 +79,7 @@ jobs:
 
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Instalar Typst, Segno y RapidFuzz si faltan en la imagen
         run: python -c "import typst, segno, rapidfuzz" 2>/dev/null || pip install --no-cache-dir -q typst segno rapidfuzz
@@ -115,7 +115,7 @@ jobs:
 
       - name: Respaldo de PDFs, Cubiertas, Permisos y Marketing (14 días)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libro-murcia-salidas
           path: out_libro/

@@ -33,7 +33,7 @@ jobs:
     timeout-minutes: 18
     steps:
       - name: Checkout repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Ejecutar Auditoría IG
         env:

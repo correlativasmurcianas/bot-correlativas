@@ -38,7 +38,7 @@ jobs:
 
     steps:
       - name: Clonar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Enlazar Remotion preinstalado
         if: hashFiles('remotion_tv/package.json') != ''

@@ -53,16 +53,16 @@ jobs:
 
     steps:
       - name: Checkout repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Configurar Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
       - name: Cachear entorno editorial Typst
         id: cache-venv-salz-libro
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .venv
           key: salzillo-libro-venv-v1-${{ hashFiles('requirements.txt') }}
@@ -109,7 +109,7 @@ jobs:
 
       - name: Guardar PDFs, Cubierta, Planos SVG/PNG y Marketing (30 días)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: obra-salzillo-editorial
           path: out_libro_salzillo/

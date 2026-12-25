@@ -46,7 +46,7 @@ jobs:
 
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Buscar término en Sheets y Drive
         env:
@@ -64,7 +64,7 @@ jobs:
 
       - name: Guardar informe HTML de resultados (14 días)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: resultados-busqueda-archivos
           path: out_busqueda/

@@ -28,7 +28,7 @@ jobs:
 
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Generar Dossier PDF con recortes reales
         env:
@@ -50,7 +50,7 @@ jobs:
         run: python dossier_entrevista.py
 
       - name: Subir PDF como Artifact descargable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dossier-entrevista-podcast-pdf
           path: DOSSIER_ENTREVISTA_PODCAST_HD_*.pdf

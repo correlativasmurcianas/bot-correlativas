@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - name: Checkout repositorio con historial
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -102,7 +102,7 @@ jobs:
 
       - name: Guardar Snapshot Cifrado en Artifacts (Retención 30 días)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: backup-sheets-snapshot-enc
           path: backup_sheets_snapshot.json.gz.enc

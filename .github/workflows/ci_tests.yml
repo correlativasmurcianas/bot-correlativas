@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Enlazar Remotion preinstalado
         if: hashFiles('remotion_tv/package.json') != ''
@@ -62,7 +62,7 @@ jobs:
     timeout-minutes: 8
     steps:
       - name: Checkout con historial para escaneo de secretos
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -73,7 +73,7 @@ jobs:
           extra_args: --only-verified
 
       - name: Configurar uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
 
       - name: Verificación de tipos con ty (informativo)
         continue-on-error: true
