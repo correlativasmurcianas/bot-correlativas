@@ -80,49 +80,64 @@ jobs:
       - name: Smoke test dentro de la imagen candidata (:sha)
         if: github.event.inputs.rollback_to_prev != 'true'
         run: |
-          set -e
           CAND="${IMAGE_BASE}:sha-${{ github.sha }}"
-          docker run --rm \
+          docker run --rm -i \
             -e PYTHONDONTWRITEBYTECODE=1 \
             -v "$PWD:/work:ro" \
             -w /work \
             "$CAND" \
-            bash -euo pipefail -c '
-              echo "-> Verificando binarios CLI..."
-              ffmpeg -version | head -n 1
-              node -v
-              ruff --version
-              actionlint -version | head -n 1
-              tesseract --list-langs | grep -qx "spa"
-              test -d /opt/remotion_tv/node_modules
+            bash -euo pipefail <<'SMOKE'
+          echo "-> Verificando binarios CLI..."
+          ffmpeg -version | head -n 1
+          node -v
+          ruff --version
+          actionlint -version | head -n 1
+          tesseract --list-langs | grep -qx "spa"
+          test -d /opt/remotion_tv/node_modules
 
-              echo "-> Comprobando caché de modelos ONNX/MediaPipe..."
-              for f in dav2_small_fp16.onnx hand_landmarker.task real_esrgan_x2.onnx; do
-                if [ ! -s "/opt/models_cache/$f" ]; then
-                  echo "   [AVISO] Modelo ausente o vacío en caché: $f"
-                else
-                  echo "   ✓ $f ($(du -h "/opt/models_cache/$f" | cut -f1))"
-                fi
-              done
+          echo "-> Comprobando caché de modelos ONNX/MediaPipe/FastEmbed..."
+          for f in dav2_small_fp16.onnx hand_landmarker.task real_esrgan_x2.onnx; do
+            if [ ! -s "/opt/models_cache/$f" ]; then
+              echo "   [AVISO] Modelo ausente o vacío en caché: $f"
+            else
+              echo "   ✓ $f ($(du -h "/opt/models_cache/$f" | cut -f1))"
+            fi
+          done
+          if [ -d /opt/models_cache/fastembed ] && [ -n "$(ls -A /opt/models_cache/fastembed 2>/dev/null)" ]; then
+            echo "   ✓ fastembed cache ($(du -sh /opt/models_cache/fastembed | cut -f1))"
+          else
+            echo "   [AVISO] Caché fastembed vacía (se descargará en runtime)"
+          fi
 
-              echo "-> Verificando imports críticos y SQLite FTS5..."
-              python -c "
-          import sqlite3, requests, curl_cffi, bs4, lxml, trafilatura, ddgs
+          echo "-> Verificando imports críticos, FTS5 y sqlite-vec..."
+          python - <<'PY'
+          import sqlite3, sqlite_vec, fastembed
+          import requests, curl_cffi, bs4, lxml, trafilatura, ddgs
           import pymupdf, pypdfium2, img2pdf, PIL, numpy, cv2, pytesseract, mediapipe
           import typst, segno, rapidfuzz
           from google import genai
           import googleapiclient, google.auth, groq, onnxruntime, gradio_client
           import edge_tts, faster_whisper, yaml
-          conn = sqlite3.connect(\":memory:\")
-          conn.execute(\"CREATE VIRTUAL TABLE t USING fts5(x)\")
-          conn.execute(\"INSERT INTO t VALUES (\x27murcia\x27)\")
-          assert conn.execute(\"SELECT COUNT(*) FROM t WHERE t MATCH \x27murcia\x27\").fetchone()[0] == 1
-          print(\"   ✓ Todos los imports críticos + FTS5 OK\")
-          "
 
-              echo "-> Ejecutando tests_sistema.py..."
-              python tests_sistema.py
-            '
+          conn = sqlite3.connect(":memory:")
+          conn.enable_load_extension(True)
+          sqlite_vec.load(conn)
+          conn.enable_load_extension(False)
+
+          conn.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
+          conn.execute("INSERT INTO t VALUES ('murcia')")
+          assert conn.execute("SELECT COUNT(*) FROM t WHERE t MATCH 'murcia'").fetchone()[0] == 1
+
+          vec = sqlite_vec.serialize_float32([1.0, 0.0, 0.0, 0.0])
+          conn.execute("CREATE VIRTUAL TABLE v USING vec0(e float[4] distance_metric=cosine)")
+          conn.execute("INSERT INTO v(e) VALUES (?)", (vec,))
+          assert conn.execute("SELECT COUNT(*) FROM v WHERE e MATCH ? AND k = 1", (vec,)).fetchone()[0] == 1
+          print("   ✓ Todos los imports críticos + FTS5 + sqlite-vec OK")
+          PY
+
+          echo "-> Ejecutando tests_sistema.py..."
+          python tests_sistema.py
+          SMOKE
 
       - name: Promover candidata verificada (:sha -> :latest)
         if: github.event.inputs.rollback_to_prev != 'true'
