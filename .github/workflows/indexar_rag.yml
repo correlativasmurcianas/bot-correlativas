@@ -1,0 +1,92 @@
+name: Archivo RAG Híbrido (SQLite FTS5)
+
+on:
+  schedule:
+    - cron: '40 5 * * *'
+  workflow_dispatch:
+    inputs:
+      modo_rag:
+        description: 'Acción RAG'
+        required: false
+        default: 'preguntar'
+        type: choice
+        options:
+          - indexar
+          - buscar
+          - preguntar
+      pregunta:
+        description: 'Pregunta o búsqueda en lenguaje natural (ej: enlienzado San Pedro, andanas de seda)'
+        required: false
+        default: ''
+      origen_filtro:
+        description: 'Filtrar fuente (opcional: vacío = todo)'
+        required: false
+        default: ''
+        type: choice
+        options:
+          - ''
+          - HEMEROTECA
+          - LIBRO_SS
+          - SALZILLO_DOC
+          - SALZILLO_PROP
+          - SALZILLO_OBRA
+          - SALZILLO_CRUCE
+          - DRIVE_OCR
+      top_k:
+        description: 'Fragmentos a recuperar (3-25)'
+        required: false
+        default: '12'
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: archivo-rag-sqlite
+  cancel-in-progress: false
+
+jobs:
+  ejecutar_rag:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 10
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Ejecutar Archivo RAG Híbrido
+        env:
+          PYTHONUNBUFFERED: "1"
+          MODO_RAG: ${{ github.event.inputs.modo_rag || 'indexar' }}
+          PREGUNTA_RAG: ${{ github.event.inputs.pregunta || '' }}
+          ORIGEN_FILTRO: ${{ github.event.inputs.origen_filtro || '' }}
+          TOP_K_RAG: ${{ github.event.inputs.top_k || '12' }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+          WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+        run: python archivo_rag.py
+
+      - name: Guardar resultados RAG (14 días)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultados-rag
+          path: out_rag/
+          retention-days: 14
+          if-no-files-found: ignore
