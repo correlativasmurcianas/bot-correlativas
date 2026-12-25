@@ -1,4 +1,5 @@
 import ast
+import hashlib
 import importlib
 import io
 import json
@@ -10,18 +11,18 @@ import sys
 import tempfile
 import time
 import unicodedata
+
+import ia_comite
+import notificador
 import requests
 from curl_cffi import requests as cffi_requests
+from google import genai
+from google.genai import types
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
-from google import genai
-from google.genai import types
 from PIL import Image
-
-import ia_comite
-import notificador
 
 try:
     import pymupdf
@@ -34,14 +35,17 @@ if hasattr(sys.stdout, "reconfigure"):
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
-GITHUB_TOKEN = (os.environ.get("GITHUB_PAT") or os.environ.get("GH_PAT") or os.environ.get("GITHUB_TOKEN") or "").strip()
+GITHUB_TOKEN = (
+    os.environ.get("GITHUB_PAT")
+    or os.environ.get("GH_PAT")
+    or os.environ.get("GITHUB_TOKEN")
+    or ""
+).strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
-NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
-COHERE_API_KEY = os.environ.get("COHERE_API_KEY", "").strip()
-MODELOS_GEMINI_RESPALDO = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+MODELOS_GEMINI_RESPALDO = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
 
 MAX_CHARS_ARCHIVO_OBJ = 90000
 UMBRAL_MODO_PARCHES_CHARS = 12000
@@ -76,18 +80,53 @@ ARCHIVOS_PROHIBIDOS_AUTO = {
     ".github/workflows/vigilante_publicador.yml",
 }
 
-_PROVS_LAB_AGOTADOS = set()
-_GEMINI_LAB_AGOTADOS = set()
-_GEMINI_LAB_PERM = set()
-_GEMINI_LAB_COOLDOWN = {}
+_PROVS_LAB_AGOTADOS: set[tuple[str, str]] = set()
+_GEMINI_LAB_AGOTADOS: set[tuple[str, str]] = set()
+_GEMINI_LAB_PERM: set[tuple[str, str]] = set()
+_GEMINI_LAB_KEYS_BAD: set[str] = set()
+_GEMINI_LAB_COOLDOWN: dict[str, float] = {}
 
-SA_KEY_JSON = json.loads(SA_KEY_RAW)
-creds = service_account.Credentials.from_service_account_info(
-    SA_KEY_JSON,
-    scopes=["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive.readonly"],
-)
-sheets_svc = build("sheets", "v4", credentials=creds)
-drive_svc = build("drive", "v3", credentials=creds)
+_HTTP = requests.Session()
+sheets_svc = None
+drive_svc = None
+
+
+def _get_services():
+    global sheets_svc, drive_svc
+    if sheets_svc is None or drive_svc is None:
+        if not SA_KEY_RAW:
+            raise RuntimeError("Falta la variable de entorno GCP_SA_KEY.")
+        sa_key_json = json.loads(SA_KEY_RAW)
+        creds = service_account.Credentials.from_service_account_info(
+            sa_key_json,
+            scopes=[
+                "https://www.googleapis.com/auth/spreadsheets",
+                "https://www.googleapis.com/auth/drive.readonly",
+            ],
+        )
+        sheets_svc = build("sheets", "v4", credentials=creds)
+        drive_svc = build("drive", "v3", credentials=creds)
+    return sheets_svc, drive_svc
+
+
+def _log_seguro(msg: object) -> str:
+    s = str(msg)
+    return s.replace(WEBAPP_SECRET, "***") if WEBAPP_SECRET else s
+
+
+def _avisar_seguro(titulo: str, cuerpo: str) -> None:
+    try:
+        notificador.enviar_aviso(titulo, cuerpo)
+    except Exception as e:
+        print(f"   [Aviso notificador] {str(e)[:120]}")
+
+
+def _key_hash(tok: str) -> str:
+    return hashlib.sha256(tok.encode("utf-8")).hexdigest()[:10]
+
+
+def _split_keys(env_name: str) -> list[str]:
+    return [k.strip() for k in os.environ.get(env_name, "").split(",") if len(k.strip()) > 8]
 
 
 def _sheets_exec_lab(req):
@@ -101,9 +140,14 @@ def _sheets_exec_lab(req):
                 time.sleep(espera)
                 continue
             raise
+        except (requests.exceptions.RequestException, TimeoutError, OSError):
+            if intento < 2:
+                time.sleep(4 * (intento + 1))
+                continue
+            raise
 
 
-def _gh_headers() -> dict:
+def _gh_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
 
 
@@ -118,7 +162,7 @@ def _run(cmd: list[str], cwd: str = ROOT, check: bool = True) -> tuple[int, str]
 def _slug_modo(texto: str) -> str:
     norm = "".join(c for c in unicodedata.normalize("NFD", str(texto or "")) if unicodedata.category(c) != "Mn")
     slug = re.sub(r"[^a-z0-9]+", "_", norm.lower()).strip("_")
-    return (slug[:36].strip("_") or "modo_lab_custom")
+    return slug[:36].strip("_") or "modo_lab_custom"
 
 
 def _sanear_modo_id(raw: str, fallback: str = "MODO_LAB_CUSTOM") -> str:
@@ -153,8 +197,9 @@ def _leer_modo_id_de_plugin(ruta_plugin: str) -> str:
 
 def _es_modo_legado_activo() -> bool:
     try:
+        s_svc, _ = _get_services()
         rows = _sheets_exec_lab(
-            sheets_svc.spreadsheets().values().get(
+            s_svc.spreadsheets().values().get(
                 spreadsheetId=SHEET_ID, range=f"'{TAB_CONTROL_LEGADO}'!A2:G"
             )
         ).get("values", [])
@@ -166,8 +211,9 @@ def _es_modo_legado_activo() -> bool:
 
 
 def _buscar_fila_propuesta(id_prop: str) -> tuple[int | None, list | None]:
+    s_svc, _ = _get_services()
     rows = _sheets_exec_lab(
-        sheets_svc.spreadsheets().values().get(
+        s_svc.spreadsheets().values().get(
             spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:P"
         )
     ).get("values", [])
@@ -180,15 +226,16 @@ def _buscar_fila_propuesta(id_prop: str) -> tuple[int | None, list | None]:
 def _actualizar_propuesta(
     fila: int,
     estado: str,
-    pr_num: str = None,
-    pr_url: str = None,
-    merge_sha: str = None,
-    video_url: str = None,
-):
+    pr_num: str | None = None,
+    pr_url: str | None = None,
+    merge_sha: str | None = None,
+    video_url: str | None = None,
+) -> None:
     if not fila:
         return
+    s_svc, _ = _get_services()
     _sheets_exec_lab(
-        sheets_svc.spreadsheets().values().update(
+        s_svc.spreadsheets().values().update(
             spreadsheetId=SHEET_ID,
             range=f"'{TAB_PROPUESTAS}'!L{fila}",
             valueInputOption="RAW",
@@ -197,7 +244,7 @@ def _actualizar_propuesta(
     )
     if pr_num is not None or pr_url is not None:
         _sheets_exec_lab(
-            sheets_svc.spreadsheets().values().update(
+            s_svc.spreadsheets().values().update(
                 spreadsheetId=SHEET_ID,
                 range=f"'{TAB_PROPUESTAS}'!M{fila}:N{fila}",
                 valueInputOption="RAW",
@@ -206,7 +253,7 @@ def _actualizar_propuesta(
         )
     if merge_sha is not None:
         _sheets_exec_lab(
-            sheets_svc.spreadsheets().values().update(
+            s_svc.spreadsheets().values().update(
                 spreadsheetId=SHEET_ID,
                 range=f"'{TAB_PROPUESTAS}'!O{fila}",
                 valueInputOption="RAW",
@@ -215,7 +262,7 @@ def _actualizar_propuesta(
         )
     if video_url is not None:
         _sheets_exec_lab(
-            sheets_svc.spreadsheets().values().update(
+            s_svc.spreadsheets().values().update(
                 spreadsheetId=SHEET_ID,
                 range=f"'{TAB_PROPUESTAS}'!P{fila}",
                 valueInputOption="RAW",
@@ -224,7 +271,7 @@ def _actualizar_propuesta(
         )
 
 
-def _eliminar_demo_drive(url_o_id: str):
+def _eliminar_demo_drive(url_o_id: str) -> None:
     val = str(url_o_id or "").strip()
     if not val or not DRIVE_UPLOAD_URL or "http" not in val:
         return
@@ -232,28 +279,38 @@ def _eliminar_demo_drive(url_o_id: str):
         pay = {"accion": "eliminar_archivo", "url": val}
         if WEBAPP_SECRET:
             pay["secret"] = WEBAPP_SECRET
-        requests.post(DRIVE_UPLOAD_URL, json=pay, allow_redirects=True, timeout=20)
+        _HTTP.post(DRIVE_UPLOAD_URL, json=pay, allow_redirects=True, timeout=20)
         print(f"   🗑️ Autolimpieza Drive: borrado demo anterior ({val[:60]})")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [Aviso autolimpieza Drive] {_log_seguro(e)[:120]}")
 
 
 def _extraer_json(txt: str) -> dict | None:
-    txt = re.sub(r"<think>[\s\S]*?</think>", "", str(txt or "")).strip()
-    txt = re.sub(r"^```json\s*|^```\s*|```\s*$", "", txt, flags=re.I | re.M).strip()
-    if not txt:
+    limpio = re.sub(
+        r"^```json\s*|^```\s*|```\s*$",
+        "",
+        re.sub(r"<think>[\s\S]*?</think>", "", str(txt or "")),
+        flags=re.I | re.M,
+    ).strip()
+    if not limpio:
         return None
+    limpio = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F]", "", limpio)
     try:
-        d = json.loads(txt)
+        d = json.loads(limpio)
+        if isinstance(d, dict):
+            return d
     except Exception:
-        m = re.search(r"\{[\s\S]*\}", txt)
-        if not m:
-            return None
+        pass
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"\{", limpio):
+        frag = re.sub(r",\s*([}\]])", r"\1", limpio[m.start():])
         try:
-            d = json.loads(m.group())
+            obj, _ = decoder.raw_decode(frag)
+            if isinstance(obj, dict):
+                return obj
         except Exception:
-            return None
-    return d if isinstance(d, dict) else None
+            continue
+    return None
 
 
 def _respuesta_ia_valida(d: dict | None) -> bool:
@@ -315,7 +372,7 @@ def _llamar_openai_coder(
     max_tokens: int = 8192,
     max_prompt_chars: int = 0,
 ):
-    cred_key = (prov, token)
+    cred_key = (prov, _key_hash(token))
     if not token or cred_key in _PROVS_LAB_AGOTADOS:
         return None
     if max_prompt_chars > 0 and len(prompt) > max_prompt_chars:
@@ -324,7 +381,7 @@ def _llamar_openai_coder(
 
     for mod in modelos:
         try:
-            pay = {
+            pay: dict = {
                 "model": mod,
                 "temperature": 0.1,
                 "max_tokens": max_tokens,
@@ -335,12 +392,11 @@ def _llamar_openai_coder(
             if prov == "Groq" and "qwen" in mod.lower():
                 pay["reasoning_effort"] = "none"
 
-            r = cffi_requests.post(
-                url,
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                json=pay,
-                timeout=timeout_s,
-            )
+            hdrs = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+            if prov == "OpenRouter":
+                hdrs["X-Title"] = "Las Correlativas Murcianas Lab"
+
+            r = cffi_requests.post(url, headers=hdrs, json=pay, timeout=timeout_s)
             if r.status_code == 400 and (
                 "response_format" in pay
                 or "reasoning_effort" in pay
@@ -350,22 +406,12 @@ def _llamar_openai_coder(
                 pay.pop("reasoning_effort", None)
                 if pay.get("max_tokens", 0) > 8192:
                     pay["max_tokens"] = 8192
-                r = cffi_requests.post(
-                    url,
-                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                    json=pay,
-                    timeout=timeout_s,
-                )
+                r = cffi_requests.post(url, headers=hdrs, json=pay, timeout=timeout_s)
             if r.status_code == 400 and pay.get("max_tokens", 0) > 4096 and any(
                 w in str(getattr(r, "text", "")).lower() for w in ("token", "max_", "limit", "range")
             ):
                 pay["max_tokens"] = 4096
-                r = cffi_requests.post(
-                    url,
-                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                    json=pay,
-                    timeout=timeout_s,
-                )
+                r = cffi_requests.post(url, headers=hdrs, json=pay, timeout=timeout_s)
 
             if r.status_code == 200:
                 txt = _extraer_contenido_openai_seguro(r)
@@ -399,21 +445,26 @@ def _intentar_gemini_coder(
 ) -> dict | None:
     ahora = time.time()
     for mod in mods_gem:
-        if omitir_lite and "lite" in mod.lower():
+        ml = mod.lower()
+        if omitir_lite and "lite" in ml:
             continue
         if not ignorar_cooldown and ahora < _GEMINI_LAB_COOLDOWN.get(mod, 0):
             continue
         for k in gem_keys:
-            if (k, mod) in _GEMINI_LAB_PERM or (k, mod) in _GEMINI_LAB_AGOTADOS:
+            kh = _key_hash(k)
+            if kh in _GEMINI_LAB_KEYS_BAD or (kh, mod) in _GEMINI_LAB_PERM or (kh, mod) in _GEMINI_LAB_AGOTADOS:
                 continue
             try:
                 client = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=TIMEOUT_GEMINI_MS))
-                cfg_kw = {
+                cfg_kw: dict = {
                     "response_mime_type": "application/json",
                     "temperature": 0.1,
                     "max_output_tokens": max_output_tokens,
                 }
-                if any(v in mod for v in ("3.6", "3.7", "3.8", "4-")):
+                usa_think = "lite" not in ml and any(
+                    v in ml for v in ("helium", "hydrogen", "3.6", "3.7", "3.8", "4-")
+                )
+                if usa_think and hasattr(types, "ThinkingConfig"):
                     cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
                 try:
                     resp = client.models.generate_content(
@@ -449,29 +500,23 @@ def _intentar_gemini_coder(
                     f"   [Aviso Gemini {mod}] Respuesta sin JSON 'archivos'/'parches' válido "
                     f"(len={len(raw_txt)}, finish={fin}, cola={raw_txt[-140:]!r})"
                 )
-                break  # evita quemar las demás API keys con el mismo truncado o esquema inválido
+                break
             except Exception as e:
                 err = str(e)
                 print(f"   [Aviso Gemini {mod} en Lab] {err[:120]}")
                 if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
+                    _GEMINI_LAB_KEYS_BAD.add(kh)
                     for m_all in mods_gem:
-                        _GEMINI_LAB_PERM.add((k, m_all))
+                        _GEMINI_LAB_PERM.add((kh, m_all))
                 elif any(c in err for c in ("404", "410", "NOT_FOUND")):
-                    _GEMINI_LAB_PERM.add((k, mod))
+                    _GEMINI_LAB_PERM.add((kh, mod))
                 elif any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
-                    _GEMINI_LAB_AGOTADOS.add((k, mod))
+                    _GEMINI_LAB_AGOTADOS.add((kh, mod))
                 elif any(
                     c in err
                     for c in (
-                        "408",
-                        "500",
-                        "502",
-                        "503",
-                        "504",
-                        "UNAVAILABLE",
-                        "DEADLINE_EXCEEDED",
-                        "timed out",
-                        "timeout",
+                        "408", "500", "502", "503", "504",
+                        "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out", "timeout",
                     )
                 ):
                     _GEMINI_LAB_COOLDOWN[mod] = time.time() + 180
@@ -485,14 +530,14 @@ def _llamar_coder_ia(
     omitir_lite: bool = False,
     max_out: int = 8192,
 ) -> dict | None:
-    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
-    mods_gem = []
+    gem_keys = _split_keys("GEMINI_API_KEY")
+    mods_gem: list[str] = []
     for m in list(ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=False) or []) + list(MODELOS_GEMINI_RESPALDO):
         if m and m not in mods_gem:
             mods_gem.append(m)
 
     def _probar_externos() -> dict | None:
-        groq_keys = [k.strip() for k in os.environ.get("GROQ_API_KEY", "").split(",") if k.strip()]
+        groq_keys = _split_keys("GROQ_API_KEY")
         if groq_keys:
             modelos_groq = ia_comite.descubrir_modelos_groq(es_vision=False) or [
                 "openai/gpt-oss-120b",
@@ -514,59 +559,22 @@ def _llamar_coder_ia(
                 if d:
                     return d
 
-        cascada = []
-        if NVIDIA_API_KEY:
-            mods_nv = (
-                ia_comite.descubrir_modelos_nvidia()
-                if hasattr(ia_comite, "descubrir_modelos_nvidia")
-                else ["google/gemma-4-31b-it"]
-            )
-            cascada.append((
-                "NVIDIA",
-                "https://integrate.api.nvidia.com/v1/chat/completions",
-                NVIDIA_API_KEY,
-                mods_nv,
-                False,
-                TIMEOUT_OPENAI_S,
-            ))
-        if COHERE_API_KEY:
-            cascada.append((
-                "Cohere",
-                "https://api.cohere.ai/compatibility/v1/chat/completions",
-                COHERE_API_KEY,
-                ["command-a-03-2025"],
-                False,
-                TIMEOUT_OPENAI_S,
-            ))
-
-        for prov, url, tok, mods, j_mode, t_s in cascada:
-            d = _llamar_openai_coder(
-                prov,
-                url,
-                tok,
-                mods,
-                prompt,
-                json_mode=j_mode,
-                timeout_s=t_s,
-                max_tokens=max_out,
-            )
-            if d:
-                return d
-
-        or_keys = [k.strip() for k in os.environ.get("OPENROUTER_API_KEY", "").split(",") if k.strip()]
-        if or_keys:
-            mods_or = ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:4]
-            for ok_tok in or_keys:
-                d = _llamar_openai_coder(
-                    "OpenRouter",
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    ok_tok,
-                    mods_or,
-                    prompt,
-                    json_mode=False,
-                    timeout_s=TIMEOUT_OPENAI_S,
-                    max_tokens=max_out,
-                )
+        cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
+        cf_toks = ia_comite._cf_tokens() if hasattr(ia_comite, "_cf_tokens") else _split_keys("CF_API_TOKEN")
+        cascada = [
+            ("Z.AI", "https://api.z.ai/api/paas/v4/chat/completions", _split_keys("ZAI_API_KEY"), ["glm-4.7-flash", "glm-4.5-flash"], True, TIMEOUT_OPENAI_S),
+            ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"], True, TIMEOUT_OPENAI_S),
+            ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), ia_comite.descubrir_modelos_nvidia(), False, TIMEOUT_OPENAI_S),
+            ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-03-2025"], False, TIMEOUT_OPENAI_S),
+            ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", cf_toks, ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], False, TIMEOUT_OPENAI_S),
+            ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", _split_keys("OPENROUTER_API_KEY"), ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:4], False, TIMEOUT_OPENAI_S),
+            ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["mistral-small-latest", "mistral-medium-latest"], True, TIMEOUT_OPENAI_S),
+        ]
+        for prov, url, toks, mods, j_mode, t_s in cascada:
+            if not url or not toks or not mods:
+                continue
+            for tok in toks:
+                d = _llamar_openai_coder(prov, url, tok, mods, prompt, json_mode=j_mode, timeout_s=t_s, max_tokens=max_out)
                 if d:
                     return d
         return None
@@ -577,45 +585,25 @@ def _llamar_coder_ia(
         if d_ext:
             return d_ext
         if gem_keys:
-            d_gem = _intentar_gemini_coder(
-                gem_keys,
-                gem_probados,
-                prompt,
-                omitir_lite=omitir_lite,
-                max_output_tokens=max_out,
-            )
+            d_gem = _intentar_gemini_coder(gem_keys, gem_probados, prompt, omitir_lite=omitir_lite, max_output_tokens=max_out)
             if d_gem:
                 return d_gem
     else:
         if gem_keys:
-            d_gem = _intentar_gemini_coder(
-                gem_keys,
-                gem_probados,
-                prompt,
-                omitir_lite=omitir_lite,
-                max_output_tokens=max_out,
-            )
+            d_gem = _intentar_gemini_coder(gem_keys, gem_probados, prompt, omitir_lite=omitir_lite, max_output_tokens=max_out)
             if d_gem:
                 return d_gem
         d_ext = _probar_externos()
         if d_ext:
             return d_ext
 
-    # Solo probar respaldos fijos que NO estuvieran ya en gem_probados y respetando cooldown
     if gem_keys:
         cands_extra = [
             m for m in MODELOS_GEMINI_RESPALDO
             if m not in gem_probados and not (omitir_lite and "lite" in m.lower())
         ]
         if cands_extra:
-            return _intentar_gemini_coder(
-                gem_keys,
-                cands_extra,
-                prompt,
-                ignorar_cooldown=False,
-                omitir_lite=omitir_lite,
-                max_output_tokens=max_out,
-            )
+            return _intentar_gemini_coder(gem_keys, cands_extra, prompt, ignorar_cooldown=False, omitir_lite=omitir_lite, max_output_tokens=max_out)
     return None
 
 
@@ -640,6 +628,7 @@ def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
         "importlib",
         "pickle",
         "subprocess",
+        "builtins",
     }
     llamadas_prohibidas = {
         "eval",
@@ -675,19 +664,27 @@ def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
         if isinstance(node, ast.Import):
             for al in node.names:
                 root_m = al.name.split(".")[0]
-                if root_m in modulos_prohibidos and (root_m != "os" and (es_plugin or root_m != "subprocess")):
+                if root_m in modulos_prohibidos and (es_plugin or root_m != "subprocess"):
                     return False, f"Seguridad Lab: import prohibido '{al.name}' en {rel}"
         elif isinstance(node, ast.ImportFrom):
             root_m = (node.module or "").split(".")[0]
-            if root_m in modulos_prohibidos and (root_m != "os" and (es_plugin or root_m != "subprocess")):
+            if root_m in modulos_prohibidos and (es_plugin or root_m != "subprocess"):
                 return False, f"Seguridad Lab: import from prohibido '{node.module}' en {rel}"
+            for al in node.names:
+                if al.name == "*" or al.name in atributos_prohibidos or al.name in llamadas_prohibidas:
+                    return False, f"Seguridad Lab: import from prohibido '{node.module}.{al.name}' en {rel}"
         elif isinstance(node, ast.Attribute):
             if node.attr in atributos_prohibidos:
                 return False, f"Seguridad Lab: atributo prohibido '.{node.attr}' en {rel}"
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id in llamadas_prohibidas:
+        elif isinstance(node, ast.Call):
+            fn_name = ""
+            if isinstance(node.func, ast.Name):
+                fn_name = node.func.id
+            elif isinstance(node.func, ast.Attribute):
+                fn_name = node.func.attr
+            if isinstance(node.func, ast.Name) and node.func.id in llamadas_prohibidas:
                 return False, f"Seguridad Lab: llamada prohibida '{node.func.id}()' en {rel}"
-            if node.func.id == "open" and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            if fn_name == "open" and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                 ruta_op = node.args[0].value.lower()
                 if any(s in ruta_op for s in ("/proc/", "/etc/", "/root/", ".env")):
                     return False, f"Seguridad Lab: lectura prohibida '{ruta_op}' en {rel}"
@@ -713,7 +710,7 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
 
     if py_mods:
         try:
-            rc_rf, out_rf = _run(["ruff", "check", *py_mods, "--select", "E9,F63,F7,F82"], check=False)
+            rc_rf, out_rf = _run(["ruff", "check", *py_mods, "--select", "E9,F63,F7,F82,F823"], check=False)
             if rc_rf == 1:
                 return False, f"Ruff detectó fallo (import/nombre no definido):\n{out_rf[-1000:]}"
         except FileNotFoundError:
@@ -744,14 +741,12 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
         except FileNotFoundError:
             pass
 
-    json_mods = [r for r in rutas_modificadas if r.endswith(".json") and os.path.exists(os.path.join(ROOT, r))]
-    if json_mods:
-        for jr in json_mods:
-            try:
-                with open(os.path.join(ROOT, jr), "r", encoding="utf-8") as fj:
-                    json.load(fj)
-            except Exception as ej:
-                return False, f"JSON inválido en {jr}: {ej}"
+    for jr in [r for r in rutas_modificadas if r.endswith(".json") and os.path.exists(os.path.join(ROOT, r))]:
+        try:
+            with open(os.path.join(ROOT, jr), "r", encoding="utf-8") as fj:
+                json.load(fj)
+        except Exception as ej:
+            return False, f"JSON inválido en {jr}: {ej}"
 
     return True, "OK"
 
@@ -819,7 +814,8 @@ def _resolver_objetivos_edicion(tipo: str, tit: str, archivos_raw: list[str]) ->
     p_dir = os.path.join(ROOT, PLUGINS_DIR)
     if os.path.isdir(p_dir):
         plugins_existentes = sorted(
-            f"{PLUGINS_DIR}/{fn}" for fn in os.listdir(p_dir)
+            f"{PLUGINS_DIR}/{fn}"
+            for fn in os.listdir(p_dir)
             if fn.endswith(".py") and fn != "__init__.py"
         )
 
@@ -860,7 +856,7 @@ def _resolver_objetivos_edicion(tipo: str, tit: str, archivos_raw: list[str]) ->
     return validos[:2], ""
 
 
-def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[bool, str, str]:
+def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[bool, str, str, list[str]]:
     tipo = str(prop_row[3] if len(prop_row) > 3 else "NUEVO_MODO").upper()
     tit = str(prop_row[4] if len(prop_row) > 4 else "")
     que_falla = str(prop_row[5] if len(prop_row) > 5 else "")
@@ -873,17 +869,17 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
 
     archivos_obj, plugin_slug_obj = _resolver_objetivos_edicion(tipo, tit, archivos_raw)
     if not archivos_obj:
-        return False, plugin_slug_obj or "Sin archivos válidos.", ""
+        return False, plugin_slug_obj or "Sin archivos válidos.", "", []
 
     archivos_permitidos = set(archivos_obj)
-    contexto_archivos = {}
+    contexto_archivos: dict[str, str] = {}
     for a in archivos_obj[:2]:
         full_a = os.path.join(ROOT, a)
         if os.path.isfile(full_a):
             with open(full_a, "r", encoding="utf-8") as fh:
                 raw_a = fh.read()
             if len(raw_a) > MAX_CHARS_ARCHIVO_OBJ:
-                return False, f"Archivo demasiado grande para auto-edición segura ({a}: {len(raw_a)} car.).", ""
+                return False, f"Archivo demasiado grande para auto-edición segura ({a}: {len(raw_a)} car.).", "", []
             contexto_archivos[a] = raw_a
 
     plantilla_ref = ""
@@ -892,8 +888,11 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
         with open(ruta_plantilla, "r", encoding="utf-8") as fp:
             plantilla_ref = fp.read()[:12000]
 
-    with open(os.path.join(ROOT, "REGLAS_SISTEMA.md"), "r", encoding="utf-8") as fh_r:
-        reglas_txt = fh_r.read()[:2500]
+    reglas_txt = ""
+    ruta_reglas = os.path.join(ROOT, "REGLAS_SISTEMA.md")
+    if os.path.isfile(ruta_reglas):
+        with open(ruta_reglas, "r", encoding="utf-8") as fh_r:
+            reglas_txt = fh_r.read()[:2500]
 
     es_modo_video = tipo in ("NUEVO_MODO", "MEJORA_MODO") or bool(plugin_slug_obj)
     usar_parches = (
@@ -907,7 +906,7 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
     for intento_cod in range(3):
         if intento_cod > 0 and ultimo_error and "La IA no devolvió" in ultimo_error:
             if fallos_sin_respuesta >= 1:
-                break  # ya se probó toda la cascada de proveedores; evitar quemar cuota
+                break
             time.sleep(15)
 
         bloque_notas = f"INSTRUCCIONES / CRÍTICAS A CORREGIR DEL EDITOR O AUDITOR:\n{notas}\n" if notas else ""
@@ -921,7 +920,7 @@ def _generar_cambios_en_rama(prop_row: list, rama: str, notas: str) -> tuple[boo
             f"4. Adapta siempre el ritmo a la duración real de la locución del sandbox (NO fijes duraciones rígidas de 6s ni años fijos de ejemplo como 1971; usa los datos de la ficha recibida).\n"
             f"5. PROHIBIDO importar `requests`, `sys`, `subprocess`, `importlib`, `socket`, `urllib`, usar `getattr` o leer `os.environ` dentro del plugin."
             if es_modo_video
-            else "1. Modifica SOLO lo necesario para arreglar el problema sin eliminar funciones existentes (especialmente `main()`).\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82), Actionlint (si es YAML), ser JSON válido y pasar `tests_sistema.py`."
+            else "1. Modifica SOLO lo necesario para arreglar el problema sin eliminar funciones existentes (especialmente `main()`).\n2. Todo código debe compilar limpio, pasar Ruff (E9,F63,F7,F82,F823), Actionlint (si es YAML), ser JSON válido y pasar `tests_sistema.py`."
         )
 
         if usar_parches:
@@ -980,8 +979,8 @@ REQUISITOS ESTRICTOS:
             print(f"   [Intento {intento_cod + 1}/3] {ultimo_error}")
             continue
 
-        rutas_escritas = []
-        backups = {}
+        rutas_escritas: list[str] = []
+        backups: dict[str, str] = {}
         ruta_ml = os.path.join(ROOT, "modos_lab.py")
         backup_ml = ""
         if os.path.exists(ruta_ml):
@@ -1095,7 +1094,7 @@ REQUISITOS ESTRICTOS:
 
         ok, err_val = _validar_codigo_local(rutas_escritas, permitir_red_en_sistema=not es_modo_video)
         if ok:
-            return True, str(res.get("resumen_cambio") or tit), modo_creado
+            return True, str(res.get("resumen_cambio") or tit), modo_creado, sorted(set(rutas_escritas))
 
         ultimo_error = err_val
         print(f"   [Validación fallida intento {intento_cod + 1}/3] {err_val[:350]}")
@@ -1109,7 +1108,7 @@ REQUISITOS ESTRICTOS:
             with open(ruta_ml, "w", encoding="utf-8") as fw_ml:
                 fw_ml.write(backup_ml)
 
-    return False, ultimo_error or "No se pudo generar una solución válida tras 3 intentos.", ""
+    return False, ultimo_error or "No se pudo generar una solución válida tras 3 intentos.", "", []
 
 
 def _recargar_modulos_lab():
@@ -1123,11 +1122,13 @@ def _recargar_modulos_lab():
             except Exception:
                 sys.modules.pop(mod_name, None)
     import modos_lab
+
     importlib.reload(modos_lab)
     return modos_lab
 
 
 def _cargar_muestra_sandbox(rm) -> dict | None:
+    s_svc, d_svc = _get_services()
     fila_hem = 0
     if ID_REEL_BASE.startswith("HEM_FILA:"):
         try:
@@ -1136,7 +1137,7 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
             fila_hem = 0
 
     rows_h = _sheets_exec_lab(
-        sheets_svc.spreadsheets().values().get(
+        s_svc.spreadsheets().values().get(
             spreadsheetId=SHEET_ID, range="'Hemeroteca'!A2:M"
         )
     ).get("values", [])
@@ -1162,7 +1163,7 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
                 cands_alt.append((1 if len(r) > 11 and r[11] else 0, nota, idx_r, r))
         if cands_alt:
             cands_alt.sort(key=lambda x: (x[0], x[1]), reverse=True)
-            top_cands = [(c[2], c[3]) for c in cands_alt[:min(8, len(cands_alt))]]
+            top_cands = [(c[2], c[3]) for c in cands_alt[: min(8, len(cands_alt))]]
             random.shuffle(top_cands)
             candidatos_h.extend(top_cands[:3])
 
@@ -1185,10 +1186,10 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
             pass
 
         b_orig = rm.descargar_drive_por_id(orig_id)
-        if not b_orig and drive_svc and orig_id:
+        if not b_orig and d_svc and orig_id:
             try:
                 fh = io.BytesIO()
-                req = drive_svc.files().get_media(fileId=orig_id, supportsAllDrives=True)
+                req = d_svc.files().get_media(fileId=orig_id, supportsAllDrives=True)
                 dl = MediaIoBaseDownload(fh, req)
                 done = False
                 while not done:
@@ -1223,7 +1224,9 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
                 y1, x1, y2, x2 = [max(0, min(1000, int(round(v * esc)))) for v in vals_c]
                 if y2 > y1 + 30 and x2 > x1 + 30:
                     w_o, h_o = orig_img.size
-                    orig_img = orig_img.crop((int(x1 * w_o / 1000), int(y1 * h_o / 1000), int(x2 * w_o / 1000), int(y2 * h_o / 1000)))
+                    orig_img = orig_img.crop(
+                        (int(x1 * w_o / 1000), int(y1 * h_o / 1000), int(x2 * w_o / 1000), int(y2 * h_o / 1000))
+                    )
             except (ValueError, TypeError):
                 pass
 
@@ -1233,7 +1236,7 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
         ]
         logo_img = None
         rows_r = _sheets_exec_lab(
-            sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!K2:K")
+            s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!K2:K")
         ).get("values", [])
         for rr in reversed(rows_r):
             if rr and rr[0]:
@@ -1255,7 +1258,7 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
         }
 
     rows_c = _sheets_exec_lab(
-        sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!A2:R")
+        s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!A2:R")
     ).get("values", [])
     cand = None
     for r in reversed(rows_c):
@@ -1294,6 +1297,7 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
 def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: list) -> tuple[str, dict | None]:
     try:
         import reels_maker as rm
+
         tipo_prop = str(prop_row[3] if len(prop_row) > 3 else "").upper()
         modos_lab = _recargar_modulos_lab()
 
@@ -1349,6 +1353,7 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
             audit_res = None
             try:
                 import auditor_creativo as ac
+
                 tit = str(prop_row[4] if len(prop_row) > 4 else "")
                 que_hara = str(prop_row[7] if len(prop_row) > 7 else "")
                 nota_ctx = (
@@ -1384,7 +1389,14 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
         return "", None
 
 
-def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
+def _sync_rama_con_main() -> None:
+    rc_m, _ = _run(["git", "merge", "origin/main", "-m", "sync con main"], check=False)
+    if rc_m != 0:
+        _run(["git", "merge", "--abort"], check=False)
+        raise RuntimeError("Conflicto al sincronizar la rama lab con origin/main; abortado para revisión manual.")
+
+
+def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None:
     t_inicio = time.time()
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
     rama = f"lab/{slug}"
@@ -1410,6 +1422,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     resumen = "Re-render de prueba sobre rama existente."
     demo_url = ""
     audit_res = None
+    rutas_totales: set[str] = set()
 
     max_intentos_visuales = 1 if ((solo_demo and rc_b == 0 and not notas_act) or not es_modo_video) else 2
     for intento in range(max_intentos_visuales):
@@ -1417,16 +1430,17 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
             raise RuntimeError("Tiempo límite de seguridad alcanzado antes de finalizar reintentos.")
         if solo_demo and rc_b == 0 and not notas_act and intento == 0:
             _run(["git", "checkout", "-f", "-B", rama, f"origin/{rama}"])
-            _run(["git", "merge", "origin/main", "-m", "sync con main"], check=False)
+            _sync_rama_con_main()
         else:
             base_ref = f"origin/{rama}" if (rc_b == 0 and (notas_act or intento > 0)) else "origin/main"
             _run(["git", "checkout", "-f", "-B", rama, base_ref])
             if rc_b == 0:
-                _run(["git", "merge", "origin/main", "-m", "sync con main"], check=False)
-            ok, resumen, modo_creado = _generar_cambios_en_rama(row, rama, notas_act)
+                _sync_rama_con_main()
+            ok, resumen, modo_creado, rutas_iter = _generar_cambios_en_rama(row, rama, notas_act)
             if not ok:
                 _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {resumen[:160]}")
                 raise RuntimeError(resumen)
+            rutas_totales.update(rutas_iter)
 
         if es_modo_video:
             demo_url, audit_res = _renderizar_demo_y_reauditar(modo_creado, ID_PROPUESTA, row)
@@ -1445,23 +1459,9 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
                 + f"CORREGIR TRAS RE-AUDITORÍA DEL VÍDEO DEMO ({audit_res.get('nota_1_10', '-')}/10): {critica}"
             )
 
-    _run(["git", "add", "-A"])
-    _run(["git", "rm", "-rf", "--cached", "--ignore-unmatch", "remotion_tv/node_modules"], check=False)
-    _run(
-        [
-            "git",
-            "reset",
-            "-q",
-            "HEAD",
-            "--",
-            "remotion_tv/node_modules",
-            "remotion_tv/public/job",
-            "remotion_tv/public/job_lab",
-            "remotion_tv/props.json",
-            "remotion_tv/props_lab.json",
-        ],
-        check=False,
-    )
+    # Stagear únicamente las rutas validadas (nunca git add -A ciego)
+    if rutas_totales:
+        _run(["git", "add", "--", *sorted(rutas_totales)])
     rc_diff, _ = _run(["git", "diff", "--cached", "--quiet"], check=False)
     if rc_diff != 0:
         _run(["git", "commit", "-m", f"lab({ID_PROPUESTA}): {str(row[4] if len(row) > 4 else 'mejora')[:65]}"])
@@ -1481,7 +1481,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
     if not pr_num_actual:
         if not GITHUB_TOKEN:
             raise RuntimeError("Falta GITHUB_PAT/GH_PAT/GITHUB_TOKEN para crear el PR en GitHub.")
-        r_pr = requests.post(
+        r_pr = _HTTP.post(
             f"https://api.github.com/repos/{GITHUB_REPO}/pulls",
             headers=_gh_headers(),
             json={
@@ -1493,7 +1493,8 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
                     f"- **Resumen:** {resumen}\n"
                     f"- **Riesgo:** {row[8] if len(row) > 8 else 'BAJO'}\n"
                     f"- **Garantías:** {row[9] if len(row) > 9 else ''}\n"
-                    f"- **Tests (`tests_sistema.py` + `Ruff` + AST):** ✅ PASADOS"
+                    f"- **Archivos:** {', '.join(sorted(rutas_totales)) or '(sin cambios)'}\n"
+                    f"- **Tests (`tests_sistema.py` + `Ruff E9,F63,F7,F82,F823` + AST):** ✅ PASADOS"
                     f"{bloque_audit_pr}"
                 ),
             },
@@ -1505,7 +1506,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
             pr_url_actual = str(d_pr.get("html_url") or "")
         elif r_pr.status_code == 422:
             owner = GITHUB_REPO.split("/")[0]
-            r_ex = requests.get(
+            r_ex = _HTTP.get(
                 f"https://api.github.com/repos/{GITHUB_REPO}/pulls",
                 headers=_gh_headers(),
                 params={"head": f"{owner}:{rama}", "base": "main", "state": "open"},
@@ -1524,18 +1525,18 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False):
         raise RuntimeError("No se obtuvo número de PR tras la creación en GitHub.")
 
     _actualizar_propuesta(fila, "PR_ABIERTO", pr_num=pr_num_actual, pr_url=pr_url_actual, video_url=demo_url or "")
-    notificador.enviar_aviso(
+    _avisar_seguro(
         f"✅ PR #{pr_num_actual} listo para aprobar ({ID_PROPUESTA})",
         f"Título: {row[4] if len(row) > 4 else ID_PROPUESTA}\nPR: {pr_url_actual}\nDemo MP4: {demo_url or 'sin demo'}",
     )
     print(f"✓ PR listo (#{pr_num_actual} - {pr_url_actual}) | Demo MP4: {demo_url or 'sin demo'}")
 
 
-def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO"):
+def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO") -> None:
     pr_num = str(row[12] if len(row) > 12 else "").strip()
     if not pr_num:
         raise RuntimeError("No hay PR_Number en esta fila.")
-    r_m = requests.put(
+    r_m = _HTTP.put(
         f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{pr_num}/merge",
         headers=_gh_headers(),
         json={
@@ -1549,7 +1550,7 @@ def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO"):
     sha = str(r_m.json().get("sha") or "")
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
     try:
-        requests.delete(
+        _HTTP.delete(
             f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}",
             headers=_gh_headers(),
             timeout=15,
@@ -1561,7 +1562,7 @@ def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO"):
     print(f"✓ PR #{pr_num} fusionado en main (SHA: {sha}, estado: {estado_final}).")
 
 
-def accion_auto_reparar_seguro(fila: int, row: list):
+def accion_auto_reparar_seguro(fila: int, row: list) -> None:
     tipo = str(row[3] if len(row) > 3 else "").strip().upper()
     riesgo = str(row[8] if len(row) > 8 else "").strip().upper()
     archs = [a.strip() for a in str(row[10] if len(row) > 10 else "").split(",") if a.strip()]
@@ -1580,7 +1581,7 @@ def accion_auto_reparar_seguro(fila: int, row: list):
     print(f"✓ PR #{pr_num_act} validado y dejado en PR_ABIERTO para tu revisión con 1 clic.")
 
 
-def accion_auto_reparar_legado(fila: int, row: list):
+def accion_auto_reparar_legado(fila: int, row: list) -> None:
     if not _es_modo_legado_activo():
         raise RuntimeError("Seguridad: auto_reparar_legado rechazado porque Control_Legado NO está en LEGADO_ACTIVO.")
     riesgo = str(row[8] if len(row) > 8 else "").strip().upper()
@@ -1595,7 +1596,7 @@ def accion_auto_reparar_legado(fila: int, row: list):
     accion_aprobar_merge(fila, row_act, estado_final="APLICADO_AUTO_LEGADO")
 
 
-def accion_revertir_commit(fila: int, row: list):
+def accion_revertir_commit(fila: int, row: list) -> None:
     sha = MERGE_SHA or str(row[14] if len(row) > 14 else "").strip()
     if not sha:
         raise RuntimeError("No hay Merge_SHA para revertir.")
@@ -1615,30 +1616,37 @@ def accion_revertir_commit(fila: int, row: list):
     print(f"✓ Commit {sha} revertido limpiamente de main.")
 
 
-def accion_descartar_pr(fila: int, row: list):
+def accion_descartar_pr(fila: int, row: list) -> None:
     pr_num = str(row[12] if len(row) > 12 else "").strip()
     if pr_num and GITHUB_TOKEN:
-        requests.patch(
-            f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{pr_num}",
+        try:
+            _HTTP.patch(
+                f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{pr_num}",
+                headers=_gh_headers(),
+                json={"state": "closed"},
+                timeout=15,
+            )
+        except Exception as e:
+            print(f"   [Aviso cerrando PR] {str(e)[:100]}")
+    slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
+    try:
+        _HTTP.delete(
+            f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}",
             headers=_gh_headers(),
-            json={"state": "closed"},
             timeout=15,
         )
-    slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
-    requests.delete(
-        f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}",
-        headers=_gh_headers(),
-        timeout=15,
-    )
+    except Exception:
+        pass
     _eliminar_demo_drive(row[15] if len(row) > 15 else "")
     _actualizar_propuesta(fila, "DESCARTADO", video_url="")
     print(f"✓ Propuesta {ID_PROPUESTA} descartada y demo eliminada de Drive.")
 
 
-def accion_reintentar_fallidas(max_por_run: int = 3):
+def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
     global ID_PROPUESTA
+    s_svc, _ = _get_services()
     rows = _sheets_exec_lab(
-        sheets_svc.spreadsheets().values().get(
+        s_svc.spreadsheets().values().get(
             spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:P"
         )
     ).get("values", [])
@@ -1680,7 +1688,7 @@ def accion_reintentar_fallidas(max_por_run: int = 3):
         raise RuntimeError(f"Ninguna propuesta fallida pudo completarse ({err_cnt} error(es)).")
 
 
-def main():
+def main() -> None:
     print(f"=== LAB MODOS: {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
     if ACCION_LAB == "reintentar_fallidas":
         accion_reintentar_fallidas()
