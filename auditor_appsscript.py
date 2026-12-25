@@ -1,6 +1,8 @@
 import argparse
 import html.parser
 import os
+import json
+from datetime import timedelta
 import re
 import shutil
 import subprocess
@@ -215,6 +217,7 @@ def auditar_index_html(html_code: str, nombre_archivo: str = "Index.html") -> li
 
 
 def empaquetar_arquitectura_para_ai_studio(output_path: str = "contexto_arquitectura_global.xml") -> str:
+    import json  # Asegura disponibilidad local para serialización
     """
     Empaqueta todo el repositorio en formato XML estructurado y limpio de secretos,
     ideal para subirlo a Google AI Studio y auditar el sistema con contexto masivo.
