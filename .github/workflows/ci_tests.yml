@@ -1,4 +1,4 @@
-name: Guardián CI (Ruff + Actionlint + Tests Reglas)
+name: Guardián CI (Ruff + Actionlint + Seguridad + Tests Reglas)
 
 on:
   push:
@@ -13,11 +13,13 @@ concurrency:
 
 permissions:
   contents: read
-  packages: read
 
 jobs:
   verificar_ecosistema:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
     container:
       image: ghcr.io/correlativasmurcianas/correlativas-base:latest
       credentials:
@@ -35,8 +37,12 @@ jobs:
           mkdir -p .git/info
           grep -qxF 'remotion_tv/node_modules' .git/info/exclude || echo 'remotion_tv/node_modules' >> .git/info/exclude
 
-      - name: 1. Auditar Python con Ruff (sintaxis, imports y nombres no definidos)
-        run: ruff check . --select E9,F63,F7,F82
+      - name: 1. Auditar Python con Ruff (errores bloqueantes)
+        run: ruff check . --select E9,F63,F7,F82,F823
+
+      - name: 1b. Auditar Python con Ruff (calidad y seguridad, informativo)
+        continue-on-error: true
+        run: ruff check . --select F401,B,S --ignore S110,S112,S311,S603
 
       - name: 2. Auditar Workflows YAML con Actionlint
         run: actionlint -ignore 'SC2086' -ignore 'SC2012' -ignore 'SC2034'
@@ -50,3 +56,25 @@ jobs:
 
       - name: 5. Ejecutar Tests de Reglas de Negocio
         run: python tests_sistema.py
+
+  seguridad_y_tipos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Checkout con historial para escaneo de secretos
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detectar secretos filtrados (TruffleHog)
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          extra_args: --only-verified
+
+      - name: Configurar uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Verificación de tipos con ty (informativo)
+        continue-on-error: true
+        run: uvx ty check .
