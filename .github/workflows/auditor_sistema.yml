@@ -81,12 +81,31 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python auditor_sistema.py
 
-      - name: Guardar Snapshot Sheets en Artifacts (Retención 30 días)
+      - name: Cifrar Snapshot Sheets antes de subir (protección repo público)
+        if: always()
+        env:
+          BACKUP_ENC_KEY: ${{ secrets.BACKUP_ENC_KEY }}
+        run: |
+          if [ -f backup_sheets_snapshot.json.gz ]; then
+            if [ -n "$BACKUP_ENC_KEY" ] && command -v openssl >/dev/null 2>&1; then
+              openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+                -pass env:BACKUP_ENC_KEY \
+                -in backup_sheets_snapshot.json.gz \
+                -out backup_sheets_snapshot.json.gz.enc
+              rm -f backup_sheets_snapshot.json.gz
+              echo "✓ Snapshot cifrado con AES-256-PBKDF2 listo para Artifact."
+            else
+              rm -f backup_sheets_snapshot.json.gz
+              echo "⚠️ [SEGURIDAD] Sin BACKUP_ENC_KEY: no se sube snapshot en claro a un repo público."
+            fi
+          fi
+
+      - name: Guardar Snapshot Cifrado en Artifacts (Retención 30 días)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: backup-sheets-snapshot
-          path: backup_sheets_snapshot.json.gz
+          name: backup-sheets-snapshot-enc
+          path: backup_sheets_snapshot.json.gz.enc
           retention-days: 30
           if-no-files-found: ignore
 
