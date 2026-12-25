@@ -1,5 +1,6 @@
 import ast
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -294,6 +295,7 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         self.assertFalse(auditar("modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')")[0])
         self.assertFalse(auditar("modos_lab_plugins/test.py", "import subprocess\nsubprocess.run(['env'])")[0])
         self.assertFalse(auditar("modos_lab_plugins/test.py", "import os\nx = getattr(os, 'environ')")[0])
+        self.assertFalse(auditar("modos_lab_plugins/test.py", "from os import environ")[0])
         self.assertFalse(auditar("modos_lab_plugins/test.py", "import requests\nrequests.get('https://example.com')")[0])
         self.assertFalse(auditar("modos_lab_plugins/test.py", "f = open('/etc/passwd')")[0])
         self.assertTrue(auditar("modos_lab_plugins/test.py", "import os\np = os.path.join('a', 'b')")[0])
@@ -448,6 +450,30 @@ class TestRegresionesBugsCorregidos(unittest.TestCase):
         txt_ia = _leer_txt(os.path.join(ROOT, "ia_comite.py"))
         self.assertIn("if inicio <= 0 and max_seg > 0:", txt_ia)
 
+    def test_ia_comite_importable_sin_pil_pymupdf_ni_genai(self):
+        if not os.path.isfile(os.path.join(ROOT, "ia_comite.py")):
+            self.skipTest("ia_comite.py no presente")
+        bloqueados = {
+            "PIL": None,
+            "PIL.Image": None,
+            "PIL.ImageOps": None,
+            "pymupdf": None,
+            "google": None,
+            "google.genai": None,
+            "google.genai.types": None,
+        }
+        prev = sys.modules.get("ia_comite")
+        try:
+            with patch.dict(sys.modules, bloqueados):
+                sys.modules.pop("ia_comite", None)
+                mod_ia = importlib.import_module("ia_comite")
+                self.assertEqual(mod_ia._codificar_imagen_b64(b"123"), "")
+                self.assertEqual(mod_ia.extraer_texto_pdf_completo(b"%PDF-1.4"), "")
+        finally:
+            sys.modules.pop("ia_comite", None)
+            if prev is not None:
+                sys.modules["ia_comite"] = prev
+
     def test_meta_api_token_invalido_y_deprecacion_sin_superior(self):
         if not os.path.isfile(os.path.join(ROOT, "meta_api.py")):
             self.skipTest("meta_api.py no presente")
@@ -555,6 +581,43 @@ class TestRegresionesBugsCorregidos(unittest.TestCase):
             hits = archivo_rag.consultar_rag_db(db_p, "enlienzado San Pedro", top_k=3, origen_filtro="TODAS")
             self.assertGreaterEqual(len(hits), 1)
             self.assertIn("enlienzado", hits[0]["texto"].lower())
+
+    def test_auditor_y_watchdog_filtran_ruido_node20_y_conservan_error_real(self):
+        if not os.path.isfile(os.path.join(ROOT, "auditor_sistema.py")) or not os.path.isfile(
+            os.path.join(ROOT, "watchdog_autofix.py")
+        ):
+            self.skipTest("auditor_sistema.py o watchdog_autofix.py no presentes")
+        import auditor_sistema as aud
+        import watchdog_autofix as wd
+
+        log_fake = "\n".join([
+            "2026-12-25 GetPciBusId Skipping pci_bus_id",
+            "❌ Indica una consulta en 'pregunta'.",
+            "Process completed with exit code 1.",
+            "##[warning]Node.js 20 is deprecated. The following actions target Node.js 20...",
+        ])
+        extracto = aud._extraer_lineas_error_reales(log_fake)
+        self.assertNotIn("Node.js 20", extracto)
+        self.assertNotIn("GetPciBusId", extracto)
+        self.assertIn("Indica una consulta", extracto)
+        self.assertIsNotNone(aud._PATRON_ERROR_INPUT_HUMANO.search(extracto))
+
+        self.assertTrue(aud._es_propuesta_ruido_o_prohibida({"archivos": ["requirements.txt"]}))
+        self.assertTrue(
+            aud._es_propuesta_ruido_o_prohibida(
+                {"titulo": "Deprecación de Node.js 20", "archivos": [".github/workflows/indexar_rag.yml"]}
+            )
+        )
+        self.assertFalse(
+            aud._es_propuesta_ruido_o_prohibida({"titulo": "Fix bug real", "archivos": ["comment_bot.py"]})
+        )
+
+        self.assertIsNotNone(wd._PATRON_RUIDO_LOG.search("##[warning]Node.js 20 is deprecated"))
+        self.assertIsNotNone(wd._PATRON_LOG_ERROR.search("❌ Indica una consulta en 'pregunta'."))
+        fake_ai = "AIza" + "0" * 35
+        saneado = wd._sanear_secretos(f"https://x?secret=mi_clave_123 {fake_ai}")
+        self.assertNotIn("mi_clave_123", saneado)
+        self.assertNotIn(fake_ai, saneado)
 
 
 if __name__ == "__main__":
