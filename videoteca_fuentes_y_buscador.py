@@ -12,12 +12,13 @@ de `libro_agentes.ORDEN_COFRADIAS`:
     Filmoteca Regional de Murcia 'Francisco Rabal'.
 - Orden estricto: más antiguo -> más nuevo. Cero tokens IA.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 """
 
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
@@ -206,6 +207,32 @@ def _extraer_int(valor: object, default: int = 0) -> int:
     return int(m.group(0)) if m is not None else default
 
 
+def _extraer_duracion_s(valor: object, default: int = 0) -> int:
+    """Convierte duraciones en segundos (int/float/str) o formato HH:MM:SS / MM:SS."""
+    if isinstance(valor, bool):
+        return default
+    if isinstance(valor, (int, float)):
+        return max(0, int(round(valor)))
+    txt = str(valor or "").strip()
+    if not txt:
+        return default
+    if ":" in txt:
+        partes = txt.split(":")
+        if 2 <= len(partes) <= 3:
+            try:
+                nums = [float(p) for p in partes]
+                total = 0.0
+                for n in nums:
+                    total = total * 60.0 + n
+                return max(0, int(round(total)))
+            except ValueError:
+                return default
+    try:
+        return max(0, int(round(float(txt))))
+    except ValueError:
+        return _extraer_int(txt, default=default)
+
+
 def _extraer_anio(texto: str, fallback: int = 9999) -> int:
     m = re.search(r"\b(189\d|19\d{2}|20[0-2]\d)\b", texto)
     return int(m.group(1)) if m is not None else fallback
@@ -245,11 +272,12 @@ def _es_murcia_capital_relevante(titulo: str, descripcion: str) -> bool:
     todo = _limpiar(f"{titulo} {descripcion}")
     if not any(k in todo for k in ("murcia", "salzillo", "colorao", "colorados")):
         return False
-    todo_eval = re.sub(r"diocesis de cartagena|obispado de cartagena|region de murcia", " ", todo)
+    pat_ambito = r"diocesis de cartagena|obispado de cartagena|region de murcia"
+    todo_eval = re.sub(pat_ambito, " ", todo)
     tiene_otro = any(re.search(rf"\b{re.escape(m)}\b", todo_eval) for m in OTROS_MUNICIPIOS_EXCLUIR)
     if not tiene_otro:
         return True
-    tit_eval = re.sub(r"region de murcia|diocesis de cartagena", " ", _limpiar(titulo))
+    tit_eval = re.sub(pat_ambito, " ", _limpiar(titulo))
     if any(re.search(rf"\b{re.escape(m)}\b", tit_eval) for m in ("sevilla", "malaga", "zamora", "valladolid", "cartagena", "lorca")):
         return False
     return any(marc in todo_eval for marc in MARCADORES_MURCIA_CAPITAL)
@@ -284,18 +312,18 @@ def consultar_tamano_remoto_bytes(url: str, timeout_s: float = 10.0) -> tuple[in
     """Pre-chequeo HEAD antes de descargar en /tmp: (bytes | None, soporta_rangos)."""
     if not url_publica_segura(url):
         return None, False
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310
         url,
         headers={"User-Agent": "LasCorrelativasMurcianas-Videoteca/1.1 (+research)"},
         method="HEAD",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
             cl = str(resp.headers.get("Content-Length") or "").strip()
             ar = str(resp.headers.get("Accept-Ranges") or "").lower()
             size = int(cl) if cl.isdigit() else None
             return size, ("bytes" in ar)
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
         return None, False
 
 
@@ -369,8 +397,8 @@ class BuscadorVideotecas:
 
             fecha_raw = _extraer_str(item.get("broadcastDate")) or _extraer_str(item.get("publicationDate"))
             anio = _extraer_anio(f"{fecha_raw} {titulo}")
-            dur_ms = _extraer_int(item.get("duration"))
-            dur_s = dur_ms // 1000 if dur_ms > 10000 else dur_ms
+            dur_raw = _extraer_duracion_s(item.get("duration"))
+            dur_s = dur_raw // 1000 if dur_raw > 10000 else dur_raw
             url_html = _extraer_str(item.get("htmlUrl")) or f"https://www.rtve.es/v/{vid}"
 
             fuente_tag = "rtve_noticias_murcia" if "noticias de murcia" in _limpiar(prog_title) else (
@@ -452,7 +480,7 @@ class BuscadorVideotecas:
                     cofradia_key=_clasificar_cofradia_video(f"{titulo} {desc}"),
                     tipo_suceso=tipo_suc,
                     score_suceso=sc_suc,
-                    url_ficha=f"https://archive.org/details/{ident}",
+                    url_ficha=f"https://archive.org/details/{urllib.parse.quote(ident, safe='')}",
                     url_descarga_directa=dl_url,
                     licencia_raw=lic or "sin_especificar",
                     derechos_video=derechos,
@@ -465,7 +493,8 @@ class BuscadorVideotecas:
 
     def resolver_mp4_internet_archive(self, identifier: str) -> tuple[str, int, str]:
         """Resuelve el archivo MP4/WebM real vía Metadata API oficial."""
-        body = self._get(f"https://archive.org/metadata/{urllib.parse.quote(identifier)}", {})
+        id_enc = urllib.parse.quote(identifier, safe="")
+        body = self._get(f"https://archive.org/metadata/{id_enc}", {})
         if body is None:
             return "", 0, ""
         files = body.get("files")
@@ -480,9 +509,9 @@ class BuscadorVideotecas:
                 continue
             w = _extraer_int(fobj.get("width"))
             h = _extraer_int(fobj.get("height"))
-            dur = _extraer_int(fobj.get("length"))
+            dur = _extraer_duracion_s(fobj.get("length"))
             peso = 3 if name.lower().endswith(".mp4") else 1
-            dl_url = f"https://archive.org/download/{identifier}/{urllib.parse.quote(name)}"
+            dl_url = f"https://archive.org/download/{id_enc}/{urllib.parse.quote(name, safe='/')}"
             cands.append((peso * 10000 + w, dl_url, dur, f"{w}x{h}" if (w > 0 and h > 0) else ""))
         if not cands:
             return "", 0, ""
@@ -529,11 +558,11 @@ class BuscadorVideotecas:
             extmeta = ii.get("extmetadata")
             ext_d = extmeta if isinstance(extmeta, dict) else {}
 
-            def _mv(k: str) -> str:
-                entry = ext_d.get(k)
+            def _mv(k: str, _ext: dict[str, object] = ext_d) -> str:
+                entry = _ext.get(k)
                 return _extraer_str(entry.get("value")) if isinstance(entry, dict) else ""
 
-            desc = re.sub(r"<[^>]+>", " ", _mv("ImageDescription"))
+            desc = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", _mv("ImageDescription")))).strip()
             if not self._aceptar_ambito(titulo_raw, desc):
                 continue
             lic = _mv("LicenseShortName") or _mv("LicenseUrl")
@@ -541,7 +570,7 @@ class BuscadorVideotecas:
             anio = _extraer_anio(f"{fecha_raw} {titulo_raw}")
             w = _extraer_int(ii.get("width"))
             h = _extraer_int(ii.get("height"))
-            dur = _extraer_int(ii.get("duration"))
+            dur = _extraer_duracion_s(ii.get("duration"))
             u_dir = _extraer_str(ii.get("url"))
             u_desc = _extraer_str(ii.get("descriptionurl"))
             derechos = ld.clasificar_derechos_video("wikimedia_commons", lic)
@@ -606,6 +635,10 @@ class BuscadorVideotecas:
             rights = _extraer_str(item.get("rights"))
             u_ficha = _extraer_str(item.get("guid")) or f"https://www.europeana.eu/item{eid}"
             shown = _extraer_str(item.get("edmIsShownBy"))
+            try:
+                shown_path = urllib.parse.urlsplit(shown).path.lower()
+            except ValueError:
+                shown_path = ""
             derechos = ld.clasificar_derechos_video("europeana", rights)
             tipo_suc, sc_suc = _puntuar_suceso_video(titulo, desc, eje_origen)
             salida.append(
@@ -622,7 +655,7 @@ class BuscadorVideotecas:
                     score_suceso=sc_suc,
                     url_ficha=u_ficha,
                     url_descarga_directa=(
-                        shown if (ld.permite_monetizacion_video(derechos) and shown.lower().endswith((".mp4", ".webm"))) else ""
+                        shown if (ld.permite_monetizacion_video(derechos) and shown_path.endswith((".mp4", ".webm"))) else ""
                     ),
                     licencia_raw=rights or "sin_especificar",
                     derechos_video=derechos,
@@ -678,7 +711,7 @@ class BuscadorVideotecas:
                     url_descarga_directa=u_dl if ld.permite_monetizacion_video(derechos) else "",
                     licencia_raw=lic,
                     derechos_video=derechos,
-                    duracion_s=_extraer_int(item.get("duracion_s")),
+                    duracion_s=_extraer_duracion_s(item.get("duracion_s")),
                     resolucion=_extraer_str(item.get("resolucion")),
                     es_murcia_capital=_es_murcia_capital_relevante(titulo, desc),
                 )
