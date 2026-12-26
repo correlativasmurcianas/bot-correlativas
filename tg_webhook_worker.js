@@ -7,9 +7,16 @@ export default {
       if (!env.TG_WEBHOOK_SECRET || secHdr !== env.TG_WEBHOOK_SECRET) {
         return new Response("Forbidden", { status: 403 });
       }
-      const upd = await request.json();
-      const cb = upd.callback_query;
-      const msg = upd.message;
+
+      let upd;
+      try {
+        upd = await request.json();
+      } catch {
+        return new Response("Bad Request", { status: 400 });
+      }
+
+      const cb = upd?.callback_query;
+      const msg = upd?.message;
       const chatId = cb?.message?.chat?.id ?? msg?.chat?.id;
       if (String(chatId || "") !== String(env.TELEGRAM_CHAT_ID || "")) {
         if (cb?.id) {
@@ -64,7 +71,10 @@ export default {
               "User-Agent": "Correlativas-TG-Worker",
               "Content-Type": "application/json",
             },
-            body: JSON.stringify({ ref: "main", inputs: { modo: "solo_telegram_y_publicar", dry_run: false } }),
+            body: JSON.stringify({
+              ref: "main",
+              inputs: { modo: "solo_telegram_y_publicar", dry_run: "false" },
+            }),
           }
         ));
       }
@@ -87,8 +97,13 @@ export default {
     }
 
     if (url.pathname === "/ack" && request.method === "POST") {
-      const body = await request.json();
-      for (const k of (body.keys || [])) {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return new Response("Bad Request", { status: 400 });
+      }
+      for (const k of (body?.keys || [])) {
         await env.TG_UPDATES.delete(String(k));
       }
       return Response.json({ ok: true });
