@@ -7,6 +7,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -143,16 +144,21 @@ def _gh_headers() -> dict[str, str]:
 
 
 def _run(cmd: list[str], cwd: str = ROOT, check: bool = True, timeout_s: int = 120) -> tuple[int, str]:
+    cmd_exec = list(cmd)
+    if cmd_exec and not os.path.isabs(cmd_exec[0]):
+        res_bin = shutil.which(cmd_exec[0])
+        if res_bin:
+            cmd_exec[0] = res_bin
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
+        p = subprocess.run(cmd_exec, cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
         out = (p.stdout or "") + "\n" + (p.stderr or "")
         if check and p.returncode != 0:
             raise RuntimeError(f"Comando {' '.join(cmd)} falló:\n{out[-1200:]}")
         return p.returncode, out
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         msg = f"TIMEOUT ({timeout_s}s) en comando: {' '.join(cmd)}"
         if check:
-            raise RuntimeError(msg)
+            raise RuntimeError(msg) from exc
         return 124, msg
 
 
@@ -1233,7 +1239,7 @@ def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
 
 
 def main() -> None:
-    print(f"=== LAB MODOS v4.2 (TY + FAIL-CLOSED): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
+    print(f"=== LAB MODOS v4.3 (TY + RUFF-S): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
     if ACCION_LAB == "reintentar_fallidas":
         accion_reintentar_fallidas()
         return
