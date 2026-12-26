@@ -1,32 +1,57 @@
+"""Archivo 1/5 — Buscador multi-archivo de lagunas y cruce hemerográfico (Salzillo).
+
+Reemplazo completo y retrocompatible con `salzillo_bot.py` y `salzillo_libro_builder.py`.
+Cero tokens IA. Protegido contra SSRF, OOM, WAF/timeouts (circuit breaker por dominio),
+consultas duplicadas y crashes de PyMuPDF (`tobytes`).
+
+Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+"""
+
+from __future__ import annotations
+
 import hashlib
+import ipaddress
 import re
 import time
 import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime
-from urllib.parse import quote, urljoin
+from typing import Any
+from urllib.parse import quote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
+pymupdf: Any = None
 try:
-    import pymupdf
-except Exception:
-    pymupdf = None
+    import pymupdf as _pymupdf
 
-try:
-    from rapidfuzz import fuzz as rf_fuzz
+    pymupdf = _pymupdf
 except Exception:
-    rf_fuzz = None
+    pass
 
+rf_fuzz: Any = None
 try:
-    from ddgs import DDGS
-except Exception:
-    DDGS = None
+    from rapidfuzz import fuzz as _rf_fuzz
 
-try:
-    import trafilatura
+    rf_fuzz = _rf_fuzz
 except Exception:
-    trafilatura = None
+    pass
+
+DDGS: Any = None
+try:
+    from ddgs import DDGS as _DDGS
+
+    DDGS = _DDGS
+except Exception:
+    pass
+
+trafilatura: Any = None
+try:
+    import trafilatura as _trafilatura
+
+    trafilatura = _trafilatura
+except Exception:
+    pass
 
 TAB_LAGUNAS = "Salzillo_Lagunas"
 TAB_HEM_CRUCE = "Salzillo_Hemeroteca_Cruce"
@@ -35,70 +60,149 @@ ANIO_MIN = 1698
 ANIO_MAX = 1835
 ANIO_MAX_EXT = 1945
 
-DOMINIOS_ABIERTOS_FIABLES = (
-    "regmurcia.com", "archivogeneral.carm.es", "digitum.um.es", "dialnet.unirioja.es",
-    "prensahistorica.mcu.es", "bvpb.mcu.es", "hispana.mcu.es", "hemerotecadigital.bne.es",
-    "bdh.bne.es", "pares.mcu.es", "ceres.mcu.es", "museosalzillo.es",
-    "archivodemurcia.es", "bibliotecaregional.carm.es", "cervantesvirtual.com",
-    "redalyc.org", "scielo.es",
+MAX_DOWNLOAD_BYTES = 40_000_000
+_CARM_FORM_TTL_S = 1800.0
+_DOMAIN_COOLDOWN_S = 600.0
+_MAX_FALLOS_DOMINIO = 2
+
+DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
+    "regmurcia.com",
+    "archivogeneral.carm.es",
+    "digitum.um.es",
+    "dialnet.unirioja.es",
+    "prensahistorica.mcu.es",
+    "bvpb.mcu.es",
+    "hispana.mcu.es",
+    "hemerotecadigital.bne.es",
+    "bdh.bne.es",
+    "pares.mcu.es",
+    "ceres.mcu.es",
+    "museosalzillo.es",
+    "archivodemurcia.es",
+    "bibliotecaregional.carm.es",
+    "cervantesvirtual.com",
+    "redalyc.org",
+    "scielo.es",
 )
 
-HITOS_RASTREO_BUSQUEDA = [
-    (1698, 1707, "ORIGEN_FAMILIA", "Nicolás Salzillo e Isabel Alcaraz: llegada a Murcia, dote y bautismo de Francisco (1707)", [
-        "(nicolas AND (salzillo OR zarzillo OR sarcillo OR salcillo))",
-        '("Isabel Alcaraz" OR alcaraz) AND (salzillo OR zarzillo OR sarcillo)',
-        '(nicolas AND (capua OR napoles OR escultor) AND murcia)',
-    ]),
-    (1708, 1727, "ORIGEN_FAMILIA", "Taller de Nicolás, muerte/testamento (1727) y hermanos (Patricio, José Antonio, Inés, Francisca, Dionisio)", [
-        "(salzillo OR zarzillo OR sarcillo) AND (testamento OR dote OR particion OR almoneda)",
-        '(patricio OR "Jose Antonio" OR ines OR francisca OR dionisio) AND (salzillo OR zarzillo OR salcillo)',
-        '(nicolas AND (escultor OR san_miguel OR 1727))',
-    ]),
-    (1728, 1745, "VIDA_PERSONAL", "Asunción del taller por Francisco, matrimonio con Juana Taibilla/Taivilla/Vallejos e hijas", [
-        "juana AND (taibilla OR taivilla OR taybilla OR tayuilla OR vallejo OR vallejos)",
-        "(francisco OR salzillo OR zarzillo) AND (dote OR arras OR capitulaciones OR matrimonio)",
-        "(salzillo OR zarzillo) AND (dorotea OR josefa OR teresa OR thomas)",
-    ]),
-    (1746, 1765, "PATRIMONIO_SEDA", "Expansión patrimonial, morerales, compras de hoja de morera y barracas con andanas de cría de seda", [
-        "(salzillo OR zarzillo OR salcillo) AND (seda OR morera OR moreral OR andana OR simiente OR barraca)",
-        "(salzillo OR zarzillo OR salcillo) AND (urdienca OR cobatillas OR arboleja OR belchi OR churra)",
-    ]),
-    (1760, 1783, "TALLER_DISCIPULOS", "Aprendices, oficiales, Roque López y cartas de aprendizaje del obrador", [
-        '("Roque Lopez" OR aprendiz OR aprendizaje OR oficial) AND (salzillo OR zarzillo OR escultor)',
-        "(salzillo OR zarzillo) AND (jesús OR agustin OR riquelme OR belen OR agonia OR librilla OR orihuela)",
-    ]),
-    (1778, 1785, "VIDA_PERSONAL", "Últimos años, enfermedad, testamento, codicilo, entierro en Capuchinas e inventario post-mortem (1783)", [
-        "(salzillo OR zarzillo OR salcillo) AND (testamento OR codicilo OR inventario OR particion OR defuncion OR entierro)",
-        "(salzillo OR zarzillo) AND (capuchinas OR san_pedro OR 1783)",
-    ]),
-    (1784, 1835, "PATRIMONIO_SEDA", "Herederos de Francisco Salzillo y Juana Vallejos, ventas, particiones y destino del taller", [
-        "(herederos AND (salzillo OR zarzillo OR salcillo))",
-        "(salzillo OR zarzillo OR salcillo) AND (almoneda OR tasacion OR venta OR particion)",
-    ]),
+HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
+    (
+        1698,
+        1707,
+        "ORIGEN_FAMILIA",
+        "Nicolás Salzillo e Isabel Alcaraz: llegada a Murcia, dote y bautismo de Francisco (1707)",
+        [
+            "(nicolas AND (salzillo OR zarzillo OR sarcillo OR salcillo))",
+            '("Isabel Alcaraz" OR alcaraz) AND (salzillo OR zarzillo OR sarcillo)',
+            "(nicolas AND (capua OR napoles OR escultor) AND murcia)",
+        ],
+    ),
+    (
+        1708,
+        1727,
+        "ORIGEN_FAMILIA",
+        "Taller de Nicolás, muerte/testamento (1727) y hermanos (Patricio, José Antonio, Inés, Francisca, Dionisio)",
+        [
+            "(salzillo OR zarzillo OR sarcillo) AND (testamento OR dote OR particion OR almoneda)",
+            '(patricio OR "Jose Antonio" OR ines OR francisca OR dionisio) AND (salzillo OR zarzillo OR salcillo)',
+            "(nicolas AND (escultor OR san_miguel OR 1727))",
+        ],
+    ),
+    (
+        1728,
+        1745,
+        "VIDA_PERSONAL",
+        "Asunción del taller por Francisco, matrimonio con Juana Taibilla/Taivilla/Vallejos e hijas",
+        [
+            "juana AND (taibilla OR taivilla OR taybilla OR tayuilla OR vallejo OR vallejos)",
+            "(francisco OR salzillo OR zarzillo) AND (dote OR arras OR capitulaciones OR matrimonio)",
+            "(salzillo OR zarzillo) AND (dorotea OR josefa OR teresa OR thomas)",
+        ],
+    ),
+    (
+        1746,
+        1765,
+        "PATRIMONIO_SEDA",
+        "Expansión patrimonial, morerales, compras de hoja de morera y barracas con andanas de cría de seda",
+        [
+            "(salzillo OR zarzillo OR salcillo) AND (seda OR morera OR moreral OR andana OR simiente OR barraca)",
+            "(salzillo OR zarzillo OR salcillo) AND (urdienca OR cobatillas OR arboleja OR belchi OR churra)",
+        ],
+    ),
+    (
+        1760,
+        1783,
+        "TALLER_DISCIPULOS",
+        "Aprendices, oficiales, Roque López y cartas de aprendizaje del obrador",
+        [
+            '("Roque Lopez" OR aprendiz OR aprendizaje OR oficial) AND (salzillo OR zarzillo OR escultor)',
+            "(salzillo OR zarzillo) AND (jesús OR agustin OR riquelme OR belen OR agonia OR librilla OR orihuela)",
+        ],
+    ),
+    (
+        1778,
+        1785,
+        "VIDA_PERSONAL",
+        "Últimos años, enfermedad, testamento, codicilo, entierro en Capuchinas e inventario post-mortem (1783)",
+        [
+            "(salzillo OR zarzillo OR salcillo) AND (testamento OR codicilo OR inventario OR particion OR defuncion OR entierro)",
+            "(salzillo OR zarzillo) AND (capuchinas OR san_pedro OR 1783)",
+        ],
+    ),
+    (
+        1784,
+        1835,
+        "PATRIMONIO_SEDA",
+        "Herederos de Francisco Salzillo y Juana Vallejos, ventas, particiones y destino del taller",
+        [
+            "(herederos AND (salzillo OR zarzillo OR salcillo))",
+            "(salzillo OR zarzillo OR salcillo) AND (almoneda OR tasacion OR venta OR particion)",
+        ],
+    ),
 ]
 
-CONSULTAS_AMPLIADAS_SALZILLO_CARM = [
-    ("salzillo OR zarzillo OR sarcillo OR salcillo OR saltillo OR salsillo OR zarcillo OR sarzillo OR salzilo OR salrillo", "Variantes Salzillo"),
+CONSULTAS_AMPLIADAS_SALZILLO_CARM: list[tuple[str, str]] = [
+    (
+        "salzillo OR zarzillo OR sarcillo OR salcillo OR saltillo OR salsillo OR zarcillo OR sarzillo OR salzilo OR salrillo",
+        "Variantes Salzillo",
+    ),
     ("Francisco AND (salzillo OR zarzillo OR salcillo OR zarcillo OR sarcillo)", "Francisco Salzillo"),
     ("Nicolas AND (salzillo OR zarzillo OR salcillo OR zarcillo OR sarcillo)", "Nicolás Salzillo"),
     ("(Isabel AND Alcaraz) OR (alcaraz AND (salzillo OR zarzillo OR sarcillo))", "Isabel Alcaraz / Origen"),
-    ('(Patricio OR "Jose Antonio" OR Ines OR Francisca OR Dionisio) AND (salzillo OR zarzillo OR salcillo OR sarcillo)', "Hermanos Salzillo"),
+    (
+        '(Patricio OR "Jose Antonio" OR Ines OR Francisca OR Dionisio) AND (salzillo OR zarzillo OR salcillo OR sarcillo)',
+        "Hermanos Salzillo",
+    ),
     ("Juana AND (taibilla OR taivilla OR taybilla OR tayuilla OR vallejo OR vallejos)", "Juana Taibilla/Vallejos"),
     ('("Roque Lopez" OR aprendizaje OR aprendiz) AND (salzillo OR zarzillo OR salcillo)', "Roque López / Aprendices"),
-    ("(salzillo OR zarzillo OR salcillo) AND (seda OR morera OR moreral OR andana OR simiente OR lienzo OR vestir OR tunica)", "Seda / Vestimenta Taller"),
+    (
+        "(salzillo OR zarzillo OR salcillo) AND (seda OR morera OR moreral OR andana OR simiente OR lienzo OR vestir OR tunica)",
+        "Seda / Vestimenta Taller",
+    ),
     ("alcance_con: sal*illo", "alcance:sal*illo"),
     ("titulo_completo: sal*illo", "titulo:sal*illo"),
 ]
 
-_SERIES_MODERNAS_EXC = ("iax,", "educacion_", "dip,", "gob,", "jef,", "aiss,", "trg,", "pol,", "aud,", "fis,", "mil,", "jus,", "jta,")
-_PALABRAS_BASURA = (
-    "tribunal de responsabilidades", "causa general", "sobreseido", "sentencia recaida",
-    "juzgado de instruccion", "ayuda para el buscador", "expediente personal",
-    "reemplazo", "quintas", "falange", "auxilio social", "prision provincial",
+_SERIES_MODERNAS_EXC: tuple[str, ...] = (
+    "iax,", "educacion_", "dip,", "gob,", "jef,", "aiss,", "trg,", "pol,", "aud,", "fis,", "mil,", "jus,", "jta,",
+)
+_PALABRAS_BASURA: tuple[str, ...] = (
+    "tribunal de responsabilidades",
+    "causa general",
+    "sobreseido",
+    "sentencia recaida",
+    "juzgado de instruccion",
+    "ayuda para el buscador",
+    "expediente personal",
+    "reemplazo",
+    "quintas",
+    "falange",
+    "auxilio social",
+    "prision provincial",
     "boletin oficial de la provincia",
 )
 
-_KEYWORDS_MATERIAL_HEMEROTECA = (
+_KEYWORDS_MATERIAL_HEMEROTECA: tuple[str, ...] = (
     "enlienz", "lienzo", "tela natural", "de vestir", "maniqui", "talla completa", "talla entera",
     "tunica", "manto", "seda", "terciopelo", "brocado", "raso", "estofado", "encarnad", "policrom",
     "peana", "dorado", "peluca", "restaur", "1936", "1937", "1938", "1939", "1940", "guerra",
@@ -109,7 +213,7 @@ _KEYWORDS_MATERIAL_HEMEROTECA = (
     "belen", "indalecio", "columna", "librilla", "orihuela", "almeria",
 )
 
-_ALIAS_OBRAS_SALZILLO = (
+_ALIAS_OBRAS_SALZILLO: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("oracion en el huerto", ("oracion en el huerto", "angel del huerto", "palmera del huerto", "apostoles durmientes")),
     ("prendimiento", ("prendimiento", "beso de judas", "malco")),
     ("flagelacion", ("flagelacion", "los azotes", "sayones")),
@@ -128,48 +232,232 @@ _ALIAS_OBRAS_SALZILLO = (
     ("purisima", ("purisima concepcion",)),
 )
 
-_ACTORES_IGNORAR = {
-    "don", "dona", "herederos", "heredero", "viuda", "convento", "monasterio", "iglesia",
-    "parroquia", "cofradia", "hermandad", "cabildo", "ayuntamiento", "ciudad", "murcia",
-    "vendedor", "comprador", "arrendador", "arrendatario", "otorgante", "beneficiario",
-    "ilegible", "francisco", "salzillo", "zarzillo", "sarcillo", "salcillo", "zarcillo",
-    "joseph", "jose", "antonio", "maria", "juana", "nicolas", "luis", "thomas", "manuel",
-    "diego", "pedro", "juan", "andres", "rodrigo", "agustin", "jacinto", "sebastian",
-    "vecino", "vecina", "escrito", "maestro", "fabriquero", "senor", "senora", "nuestra",
-}
+_ACTORES_IGNORAR: frozenset[str] = frozenset(
+    {
+        "don", "dona", "herederos", "heredero", "viuda", "convento", "monasterio", "iglesia",
+        "parroquia", "cofradia", "hermandad", "cabildo", "ayuntamiento", "ciudad", "murcia",
+        "vendedor", "comprador", "arrendador", "arrendatario", "otorgante", "beneficiario",
+        "ilegible", "francisco", "salzillo", "zarzillo", "sarcillo", "salcillo", "zarcillo",
+        "joseph", "jose", "antonio", "maria", "juana", "nicolas", "luis", "thomas", "manuel",
+        "diego", "pedro", "juan", "andres", "rodrigo", "agustin", "jacinto", "sebastian",
+        "vecino", "vecina", "escrito", "maestro", "fabriquero", "senor", "senora", "nuestra",
+    }
+)
 
-_CARM_FORM_CACHE = None
+_CARM_FORM_CACHE: dict[str, str] | None = None
+_CARM_FORM_TS: float = 0.0
+_DOMAIN_FAILS: dict[str, int] = {}
+_DOMAIN_COOLDOWN: dict[str, float] = {}
+_QUERIES_EJECUTADAS: set[str] = set()
+_CIRCUIT_STATS: dict[str, int] = {"http_ok": 0, "http_skip_cb": 0, "dedup_query": 0, "ssrf_block": 0}
+
+
+def reset_estado_red_ram() -> None:
+    """Limpia circuit breakers y cachés en RAM (útil entre tests o turnos)."""
+    global _CARM_FORM_CACHE, _CARM_FORM_TS
+    _CARM_FORM_CACHE = None
+    _CARM_FORM_TS = 0.0
+    _DOMAIN_FAILS.clear()
+    _DOMAIN_COOLDOWN.clear()
+    _QUERIES_EJECUTADAS.clear()
+    for k in list(_CIRCUIT_STATS.keys()):
+        _CIRCUIT_STATS[k] = 0
+
+
+def obtener_resumen_circuitos() -> dict[str, object]:
+    """Telemetría compacta de red y ahorro de llamadas."""
+    ahora = time.time()
+    en_cb = sorted(d for d, exp in _DOMAIN_COOLDOWN.items() if ahora < exp)
+    return {
+        "http_ok": _CIRCUIT_STATS["http_ok"],
+        "http_skip_cb": _CIRCUIT_STATS["http_skip_cb"],
+        "dedup_query": _CIRCUIT_STATS["dedup_query"],
+        "ssrf_block": _CIRCUIT_STATS["ssrf_block"],
+        "dominios_en_cooldown": en_cb,
+    }
 
 
 def _limpiar(txt: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn").lower().strip()
+    return "".join(
+        c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn"
+    ).lower().strip()
+
+
+def _safe_int(valor: object, default: int = 0) -> int:
+    if isinstance(valor, bool):
+        return default
+    if isinstance(valor, (int, float)):
+        return int(valor)
+    s = str(valor or "").strip()
+    m = re.search(r"-?\d+", s)
+    return int(m.group(0)) if m is not None else default
+
+
+def _dominio_de_url(url: str) -> str:
+    try:
+        return (urlparse(url).hostname or "").lower().strip()
+    except ValueError:
+        return ""
+
+
+def _url_externa_segura(url: str) -> bool:
+    """Protección SSRF: solo permite HTTP/HTTPS hacia hosts públicos."""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower().strip()
+    if not host or host in ("localhost", "0.0.0.0") or host.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved)
+
+
+def _http_en_cooldown(url: str) -> bool:
+    dom = _dominio_de_url(url)
+    if not dom:
+        return True
+    exp = _DOMAIN_COOLDOWN.get(dom, 0.0)
+    if time.time() < exp:
+        _CIRCUIT_STATS["http_skip_cb"] += 1
+        return True
+    return False
+
+
+def _registrar_fallo_dominio(url: str, status_code: int = 0) -> None:
+    dom = _dominio_de_url(url)
+    if not dom:
+        return
+    # WAF / bloqueo duro: pausa inmediata del dominio en este turno.
+    if status_code in (401, 403):
+        _DOMAIN_COOLDOWN[dom] = time.time() + _DOMAIN_COOLDOWN_S
+        return
+    fallos = _DOMAIN_FAILS.get(dom, 0) + 1
+    _DOMAIN_FAILS[dom] = fallos
+    if fallos >= _MAX_FALLOS_DOMINIO:
+        _DOMAIN_COOLDOWN[dom] = time.time() + _DOMAIN_COOLDOWN_S
+
+
+def _registrar_ok_dominio(url: str) -> None:
+    dom = _dominio_de_url(url)
+    if dom:
+        _DOMAIN_FAILS.pop(dom, None)
+    _CIRCUIT_STATS["http_ok"] += 1
+
+
+def _http_get_seguro(
+    s: Any,
+    url: str,
+    *,
+    params: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: tuple[float, float] | float = (8.0, 18.0),
+    max_reintentos: int = 2,
+) -> Any | None:
+    """GET resiliente con guardia SSRF, circuit breaker y backoff solo en 429/502/503/504."""
+    if not _url_externa_segura(url):
+        _CIRCUIT_STATS["ssrf_block"] += 1
+        return None
+    if _http_en_cooldown(url):
+        return None
+
+    for intento in range(max_reintentos):
+        try:
+            r = s.get(url, params=params, headers=headers, timeout=timeout)
+            status = int(getattr(r, "status_code", 0) or 0)
+            if status == 200:
+                cl_raw = str((getattr(r, "headers", None) or {}).get("content-length") or "").strip()
+                if cl_raw.isdigit() and int(cl_raw) > MAX_DOWNLOAD_BYTES:
+                    return None
+                _registrar_ok_dominio(url)
+                return r
+            if status in (401, 403):
+                _registrar_fallo_dominio(url, status)
+                return None
+            if status in (404, 410):
+                return None
+            if status in (429, 502, 503, 504) and intento + 1 < max_reintentos:
+                retry_hdr = str((getattr(r, "headers", None) or {}).get("Retry-After") or "").strip()
+                espera = float(retry_hdr) if retry_hdr.isdigit() else 2.0 * (intento + 1)
+                time.sleep(min(espera, 10.0))
+                continue
+            _registrar_fallo_dominio(url, status)
+            return None
+        except Exception:
+            if intento + 1 < max_reintentos:
+                time.sleep(1.5 * (intento + 1))
+                continue
+            _registrar_fallo_dominio(url, 0)
+            return None
+    return None
+
+
+def _http_post_seguro(
+    s: Any,
+    url: str,
+    *,
+    data: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: tuple[float, float] | float = (10.0, 22.0),
+) -> Any | None:
+    if not _url_externa_segura(url):
+        _CIRCUIT_STATS["ssrf_block"] += 1
+        return None
+    if _http_en_cooldown(url):
+        return None
+    try:
+        r = s.post(url, data=data, headers=headers, timeout=timeout)
+        status = int(getattr(r, "status_code", 0) or 0)
+        if status == 200:
+            _registrar_ok_dominio(url)
+            return r
+        _registrar_fallo_dominio(url, status)
+    except Exception:
+        _registrar_fallo_dominio(url, 0)
+    return None
 
 
 def _url_carm_busqueda(query: str, solo_imagenes: bool = False) -> str:
     radio = "con_imagenes" if solo_imagenes else "todos"
-    return f"https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo?campo_busqueda={quote(query)}&filtro_radio={radio}&idses=0&pagina=1&num_docs_pagina=50"
+    return (
+        "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo"
+        f"?campo_busqueda={quote(query)}&filtro_radio={radio}&idses=0&pagina=1&num_docs_pagina=50"
+    )
 
 
-def _descubrir_campos_carm(s) -> dict:
-    global _CARM_FORM_CACHE
-    if _CARM_FORM_CACHE is not None:
-        return _CARM_FORM_CACHE
-    info = {"url": "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo", "desde_key": "", "hasta_key": "", "docs_key": "num_docs_pagina", "radio_key": "filtro_radio", "radio_img_val": "con_imagenes"}
-    try:
-        r = s.get(info["url"], timeout=14)
-        if r.status_code == 200:
-            for inp in BeautifulSoup(r.text, "html.parser").find_all(["input", "select"]):
-                name = (inp.get("name") or "").strip()
-                nl = name.lower()
-                if any(k in nl for k in ("desde", "fecha_ini", "fec_ini", "fecha1")):
-                    info["desde_key"] = name
-                elif any(k in nl for k in ("hasta", "fecha_fin", "fec_fin", "fecha2")):
-                    info["hasta_key"] = name
-                elif "num_docs" in nl:
-                    info["docs_key"] = name
-    except Exception:
-        pass
-    _CARM_FORM_CACHE = info
+def _descubrir_campos_carm(s: Any) -> dict[str, str]:
+    """Descubre dinámicamente campos del buscador CARM con TTL de 30 min."""
+    global _CARM_FORM_CACHE, _CARM_FORM_TS
+    if _CARM_FORM_CACHE is not None and (time.time() - _CARM_FORM_TS) < _CARM_FORM_TTL_S:
+        return dict(_CARM_FORM_CACHE)
+
+    info: dict[str, str] = {
+        "url": "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo",
+        "desde_key": "",
+        "hasta_key": "",
+        "docs_key": "num_docs_pagina",
+        "radio_key": "filtro_radio",
+        "radio_img_val": "con_imagenes",
+    }
+    r = _http_get_seguro(s, info["url"], timeout=(8.0, 14.0), max_reintentos=1)
+    if r is not None:
+        html_txt = str(getattr(r, "text", "") or "")
+        for inp in BeautifulSoup(html_txt, "html.parser").find_all(["input", "select"]):
+            name = str(inp.get("name") or "").strip()
+            nl = name.lower()
+            if any(k in nl for k in ("desde", "fecha_ini", "fec_ini", "fecha1")):
+                info["desde_key"] = name
+            elif any(k in nl for k in ("hasta", "fecha_fin", "fec_fin", "fecha2")):
+                info["hasta_key"] = name
+            elif "num_docs" in nl:
+                info["docs_key"] = name
+    _CARM_FORM_CACHE = dict(info)
+    _CARM_FORM_TS = time.time()
     return info
 
 
@@ -178,7 +466,12 @@ def _es_basura_carm(txt: str) -> bool:
     if any(p in t for p in _SERIES_MODERNAS_EXC) or any(p in t for p in _PALABRAS_BASURA):
         return True
     sin_sig = re.sub(r"\b(?:NOT|CAJ|LEG|IAX|PLANERO|HACIENDA|DOC|EXP)[,_/ -]*\d+[^\s|;]*", " ", txt, flags=re.I)
-    return bool(re.search(r"\b(18[4-9]\d|19\d{2}|20[0-2]\d)\b", sin_sig))
+    if re.search(r"\b(18[4-9]\d|19\d{2}|20[0-2]\d)\b", sin_sig):
+        if not any(v in t for v in ("salzillo", "zarzillo", "sarcillo", "salcillo")):
+            return True
+        if any(w in t for w in ("juzgado", "tribunal", "causa", "reemplazo", "sobreseido", "policia")):
+            return True
+    return False
 
 
 def _extraer_anio_carm(txt: str) -> int:
@@ -186,99 +479,155 @@ def _extraer_anio_carm(txt: str) -> int:
         return 0
     limpio = re.sub(r"\b(?:NOT|CAJ|LEG|IAX|PLANERO|HACIENDA|DOC|EXP)[,_/ -]*\d+[^\s|;]*", " ", txt, flags=re.I)
     m_f = re.search(r"\b\d{1,2}[/-]\d{1,2}[/-](169\d|17\d{2}|18[0-3]\d)\b", limpio)
-    if m_f:
+    if m_f is not None:
         return int(m_f.group(1))
     m_y = re.search(r"\b(169[89]|17\d{2}|18[0-3]\d)\b", limpio)
-    return int(m_y.group(1)) if m_y else 0
+    return int(m_y.group(1)) if m_y is not None else 0
 
 
 def _extraer_anio_flexible(txt: str, default: int = 1780) -> int:
     m = re.search(r"\b(169[89]|17\d{2}|18\d{2}|19[0-4]\d)\b", str(txt or ""))
-    return int(m.group(1)) if m else default
+    return int(m.group(1)) if m is not None else default
 
 
-def _enviar_formulario_html(s, url_form: str, termino: str, campos_preferidos: tuple[str, ...] = ()) -> tuple[str, str]:
-    try:
-        r0 = s.get(url_form, timeout=(8, 16))
-        if r0.status_code != 200 or len(r0.text) < 400:
-            return "", url_form
-        soup = BeautifulSoup(r0.text, "html.parser")
-        form_elegido = None
-        for fm in soup.find_all("form"):
-            if any((i.get("type") or "text").lower() in ("text", "search") for i in fm.find_all(["input", "select"])):
-                form_elegido = fm
+def _enviar_formulario_html(
+    s: Any,
+    url_form: str,
+    termino: str,
+    campos_preferidos: tuple[str, ...] = (),
+) -> tuple[str, str]:
+    r0 = _http_get_seguro(s, url_form, timeout=(8.0, 16.0), max_reintentos=1)
+    if r0 is None:
+        return "", url_form
+    txt0 = str(getattr(r0, "text", "") or "")
+    if len(txt0) < 400:
+        return "", url_form
+
+    base_r0 = str(getattr(r0, "url", url_form))
+    soup = BeautifulSoup(txt0, "html.parser")
+    form_elegido: Any = None
+    for fm in soup.find_all("form"):
+        if any(
+            str(i.get("type") or "text").lower() in ("text", "search")
+            for i in fm.find_all(["input", "select"])
+        ):
+            form_elegido = fm
+            break
+    if form_elegido is None:
+        return txt0, base_r0
+
+    action = urljoin(base_r0, str(form_elegido.get("action") or url_form))
+    method = str(form_elegido.get("method") or "get").lower()
+    payload: dict[str, str] = {}
+    campo_texto = ""
+
+    for el in form_elegido.find_all(["input", "select"]):
+        nom = str(el.get("name") or "").strip()
+        if not nom:
+            continue
+        if el.name == "select":
+            opts = el.find_all("option")
+            sel = next((o for o in opts if o.has_attr("selected")), opts[0] if opts else None)
+            if sel is None:
+                payload[nom] = ""
+            elif sel.has_attr("value"):
+                payload[nom] = str(sel.get("value") or "")
+            else:
+                payload[nom] = str(sel.get_text(strip=True))
+            continue
+        tp = str(el.get("type") or "text").lower()
+        if tp in ("submit", "button", "reset", "image", "file"):
+            continue
+        if tp in ("checkbox", "radio"):
+            if el.has_attr("checked"):
+                payload[nom] = str(el.get("value") or "on")
+            continue
+        payload[nom] = str(el.get("value") or "")
+        if tp in ("text", "search") and not campo_texto:
+            if not campos_preferidos or any(cp in nom.lower() for cp in campos_preferidos):
+                campo_texto = nom
+
+    if not campo_texto:
+        for el in form_elegido.find_all("input"):
+            if str(el.get("type") or "text").lower() in ("text", "search") and el.get("name"):
+                campo_texto = str(el["name"]).strip()
                 break
-        if form_elegido is None:
-            return r0.text, str(getattr(r0, "url", url_form))
+    if not campo_texto:
+        return txt0, action
 
-        action = urljoin(str(getattr(r0, "url", url_form)), form_elegido.get("action") or url_form)
-        method = str(form_elegido.get("method") or "get").lower()
-        payload, campo_texto = {}, ""
-
-        for el in form_elegido.find_all(["input", "select"]):
-            nom = (el.get("name") or "").strip()
-            if not nom:
-                continue
-            if el.name == "select":
-                opts = el.find_all("option")
-                sel = next((o for o in opts if o.has_attr("selected")), opts[0] if opts else None)
-                payload[nom] = (sel.get("value") if (sel and sel.has_attr("value")) else (sel.get_text(strip=True) if sel else ""))
-                continue
-            tp = (el.get("type") or "text").lower()
-            if tp in ("submit", "button", "reset", "image", "file"):
-                continue
-            if tp in ("checkbox", "radio"):
-                if el.has_attr("checked"):
-                    payload[nom] = el.get("value") or "on"
-                continue
-            payload[nom] = el.get("value") or ""
-            if tp in ("text", "search") and not campo_texto:
-                if not campos_preferidos or any(cp in nom.lower() for cp in campos_preferidos):
-                    campo_texto = nom
-
-        if not campo_texto:
-            for el in form_elegido.find_all("input"):
-                if (el.get("type") or "text").lower() in ("text", "search") and el.get("name"):
-                    campo_texto = el["name"].strip()
-                    break
-        if not campo_texto:
-            return r0.text, action
-
-        payload[campo_texto] = termino
-        hdrs = {"Referer": str(getattr(r0, "url", url_form))}
-        r1 = s.post(action, data=payload, headers=hdrs, timeout=(10, 22)) if method == "post" else s.get(action, params=payload, headers=hdrs, timeout=(10, 22))
-        if r1.status_code == 200:
-            return r1.text, str(getattr(r1, "url", action))
-    except Exception:
-        pass
-    return "", url_form
+    payload[campo_texto] = termino
+    hdrs = {"Referer": base_r0}
+    if method == "post":
+        r1 = _http_post_seguro(s, action, data=payload, headers=hdrs, timeout=(10.0, 22.0))
+    else:
+        r1 = _http_get_seguro(s, action, params=payload, headers=hdrs, timeout=(10.0, 22.0), max_reintentos=1)
+    if r1 is None:
+        return "", action
+    return str(getattr(r1, "text", "") or ""), str(getattr(r1, "url", action))
 
 
-def asegurar_pestanas_lagunas(sheets_svc, sheet_id: str, sheets_exec_fn) -> dict:
+def asegurar_pestanas_lagunas(sheets_svc: Any, sheet_id: str, sheets_exec_fn: Any) -> dict[str, int]:
+    """Crea (si faltan) Salzillo_Lagunas y Salzillo_Hemeroteca_Cruce."""
     meta = sheets_exec_fn(sheets_svc.spreadsheets().get(spreadsheetId=sheet_id))
-    ids = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
-    esquemas = {
-        TAB_LAGUNAS: ["ID_Laguna", "Eje_Biografico", "Anio_Inicio", "Anio_Fin", "Prioridad", "Motivo_Laguna", "Query_Sugerida", "Fuente_Archivo", "URL_Consulta", "Resultados_Encontrados", "Estado", "Fecha_Deteccion"],
-        TAB_HEM_CRUCE: ["ID_Cruce", "Origen_Pestana", "Fila_Origen", "Anio", "Fecha", "Periodico_Fuente", "Archivo_Signatura", "Obra_Salzillo_Match", "Score_Match", "Etiquetas_Materiales", "Resumen_Extracto", "Cita_Literal", "URL_Drive", "Estado_Validacion"],
+    ids: dict[str, int] = {
+        str(s["properties"]["title"]): int(s["properties"]["sheetId"])
+        for s in (meta.get("sheets", []) if isinstance(meta, dict) else [])
+        if isinstance(s, dict) and isinstance(s.get("properties"), dict)
+    }
+    esquemas: dict[str, list[str]] = {
+        TAB_LAGUNAS: [
+            "ID_Laguna", "Eje_Biografico", "Anio_Inicio", "Anio_Fin", "Prioridad",
+            "Motivo_Laguna", "Query_Sugerida", "Fuente_Archivo", "URL_Consulta",
+            "Resultados_Encontrados", "Estado", "Fecha_Deteccion",
+        ],
+        TAB_HEM_CRUCE: [
+            "ID_Cruce", "Origen_Pestana", "Fila_Origen", "Anio", "Fecha",
+            "Periodico_Fuente", "Archivo_Signatura", "Obra_Salzillo_Match",
+            "Score_Match", "Etiquetas_Materiales", "Resumen_Extracto",
+            "Cita_Literal", "URL_Drive", "Estado_Validacion",
+        ],
     }
     for nom, cols in esquemas.items():
         if nom not in ids:
-            resp = sheets_exec_fn(sheets_svc.spreadsheets().batchUpdate(spreadsheetId=sheet_id, body={"requests": [{"addSheet": {"properties": {"title": nom}}}]}))
-            ids[nom] = resp["replies"][0]["addSheet"]["properties"]["sheetId"]
-            sheets_exec_fn(sheets_svc.spreadsheets().values().update(spreadsheetId=sheet_id, range=f"'{nom}'!A1", valueInputOption="RAW", body={"values": [cols]}))
+            resp = sheets_exec_fn(
+                sheets_svc.spreadsheets().batchUpdate(
+                    spreadsheetId=sheet_id,
+                    body={"requests": [{"addSheet": {"properties": {"title": nom}}}]},
+                )
+            )
+            ids[nom] = int(resp["replies"][0]["addSheet"]["properties"]["sheetId"])
+            sheets_exec_fn(
+                sheets_svc.spreadsheets().values().update(
+                    spreadsheetId=sheet_id,
+                    range=f"'{nom}'!A1",
+                    valueInputOption="RAW",
+                    body={"values": [cols]},
+                )
+            )
     return ids
 
 
-def _extraer_protocolos_vecinos(docs_rows: list, props_rows: list, obras_rows: list) -> list[tuple[int, str]]:
-    cajas = {}
-    for r, idx_a, idx_s in (*[(x, 1, 3) for x in (docs_rows or [])], *[(x, 0, 2) for x in (props_rows or [])], *[(x, 0, 2) for x in (obras_rows or [])]):
+def _extraer_protocolos_vecinos(
+    docs_rows: list[list[Any]],
+    props_rows: list[list[Any]],
+    obras_rows: list[list[Any]],
+) -> list[tuple[int, str]]:
+    cajas: dict[int, int] = {}
+    tuplas: list[tuple[list[Any], int, int]] = []
+    tuplas.extend((x, 1, 3) for x in (docs_rows or []))
+    tuplas.extend((x, 0, 2) for x in (props_rows or []))
+    tuplas.extend((x, 0, 2) for x in (obras_rows or []))
+
+    for r, idx_a, idx_s in tuplas:
         if len(r) <= max(idx_a, idx_s):
             continue
-        anio = int(r[idx_a]) if str(r[idx_a]).isdigit() else 0
+        anio = _safe_int(r[idx_a], 0)
         m = re.search(r"\bNOT,(\d{3,5})\b", str(r[idx_s] or ""), re.I)
-        if m and ANIO_MIN <= anio <= ANIO_MAX:
+        if m is not None and ANIO_MIN <= anio <= ANIO_MAX:
             cajas[int(m.group(1))] = anio
-    vecinos, vistos = [], set(cajas.keys())
+
+    vecinos: list[tuple[int, str]] = []
+    vistos: set[int] = set(cajas.keys())
     for delta in (-1, 1, -2, 2, -3, 3):
         for num, anio in sorted(cajas.items()):
             cand = num + delta
@@ -290,13 +639,26 @@ def _extraer_protocolos_vecinos(docs_rows: list, props_rows: list, obras_rows: l
     return vecinos
 
 
-def _extraer_red_actores_desde_corpus(docs_rows: list, props_rows: list, obras_rows: list) -> list[tuple[str, str]]:
-    conteo = {}
+def _extraer_red_actores_desde_corpus(
+    docs_rows: list[list[Any]],
+    props_rows: list[list[Any]],
+    obras_rows: list[list[Any]],
+) -> list[tuple[str, str]]:
+    conteo: dict[str, int] = {}
 
-    def _contar(texto: str, peso: int = 1):
-        for m in re.finditer(r"\b([A-ZÁÉÍÓÚÑ][a-záéíóúñ]{4,}(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{4,})?)\b", str(texto or "")):
+    def _contar(texto: object, peso: int = 1) -> None:
+        for m in re.finditer(
+            r"\b([A-ZÁÉÍÓÚÑ][a-záéíóúñ]{4,}(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{4,})?)\b",
+            str(texto or ""),
+        ):
             toks = [_limpiar(t) for t in m.group(1).strip().split()]
-            if all(t in _ACTORES_IGNORAR for t in toks) or any(t in ("salzillo", "zarzillo", "sarcillo", "salcillo", "murcia", "convento", "parroquia", "calle", "plaza", "pago", "partido", "acequia", "senora", "senor") for t in toks):
+            if all(t in _ACTORES_IGNORAR for t in toks) or any(
+                t in (
+                    "salzillo", "zarzillo", "sarcillo", "salcillo", "murcia", "convento",
+                    "parroquia", "calle", "plaza", "pago", "partido", "acequia", "senora", "senor",
+                )
+                for t in toks
+            ):
                 continue
             norm = " ".join(toks)
             if len(norm) >= 5:
@@ -314,8 +676,11 @@ def _extraer_red_actores_desde_corpus(docs_rows: list, props_rows: list, obras_r
         if len(r) >= 6:
             _contar(r[5], peso=2)
 
-    prioritarios = ("taibilla", "taivilla", "vallejos", "alcaraz", "dufau", "villandera", "riquelme", "roque lopez", "pedrinan", "pereniguez", "martinez ros", "blanes")
-    top = []
+    prioritarios = (
+        "taibilla", "taivilla", "vallejos", "alcaraz", "dufau", "villandera",
+        "riquelme", "roque lopez", "pedrinan", "pereniguez", "martinez ros", "blanes",
+    )
+    top: list[tuple[str, str]] = []
     for nom, sc in sorted(conteo.items(), key=lambda x: x[1], reverse=True):
         if sc >= 2 or any(p in nom for p in prioritarios):
             top.append((nom, f'"{nom}" AND (salzillo OR zarzillo OR sarcillo OR salcillo OR escultor OR moreral OR seda)'))
@@ -324,40 +689,116 @@ def _extraer_red_actores_desde_corpus(docs_rows: list, props_rows: list, obras_r
     return top
 
 
-def analizar_lagunas_cronologicas(docs_rows: list, props_rows: list, obras_rows: list, indice_rows: list) -> list[dict]:
-    por_anio = {}
+def analizar_lagunas_cronologicas(
+    docs_rows: list[list[Any]],
+    props_rows: list[list[Any]],
+    obras_rows: list[list[Any]],
+    indice_rows: list[list[Any]],
+) -> list[dict[str, Any]]:
+    """Detecta huecos temporales (incluido cierre hasta 1785) evitando duplicar pendientes."""
+    por_anio: dict[int, int] = {}
     for r in docs_rows or []:
-        if len(r) >= 2 and str(r[1]).isdigit():
-            y = int(r[1])
+        if len(r) >= 2:
+            y = _safe_int(r[1], 0)
             if ANIO_MIN <= y <= ANIO_MAX:
                 por_anio[y] = por_anio.get(y, 0) + 1
 
+    # Contabiliza años que ya tienen registros pendientes en Salzillo_Indice para priorizar mejor.
+    pend_por_anio: dict[int, int] = {}
+    for ri in indice_rows or []:
+        if len(ri) >= 8 and str(ri[7]).strip().upper() in ("PENDIENTE", "ERROR_IA_REINTENTAR"):
+            yi = _safe_int(ri[1], 0)
+            if ANIO_MIN <= yi <= ANIO_MAX:
+                pend_por_anio[yi] = pend_por_anio.get(yi, 0) + 1
+
     hoy = datetime.now().strftime("%Y-%m-%d %H:%M")
-    lagunas = []
+    lagunas: list[dict[str, Any]] = []
+    ids_vistos: set[str] = set()
 
-    def _add(eje, a_ini, a_fin, prio, motivo, query, fuente="AGRM_CARM", url_q="", estado="PENDIENTE"):
+    def _add(
+        eje: str,
+        a_ini: int,
+        a_fin: int,
+        prio: str,
+        motivo: str,
+        query: str,
+        fuente: str = "AGRM_CARM",
+        url_q: str = "",
+        estado: str = "PENDIENTE",
+    ) -> None:
         lid = "LAG_" + hashlib.md5(f"{eje}|{a_ini}|{a_fin}|{fuente}|{query[:65]}".encode("utf-8")).hexdigest()[:10].upper()
-        if any(x["id_laguna"] == lid for x in lagunas):
+        if lid in ids_vistos:
             return
-        lagunas.append({"id_laguna": lid, "eje": eje, "anio_ini": a_ini, "anio_fin": a_fin, "prioridad": prio, "motivo": motivo, "query": query, "fuente": fuente, "url_consulta": url_q, "resultados": 0, "estado": estado, "fecha": hoy})
+        ids_vistos.add(lid)
+        lagunas.append(
+            {
+                "id_laguna": lid,
+                "eje": eje,
+                "anio_ini": a_ini,
+                "anio_fin": a_fin,
+                "prioridad": prio,
+                "motivo": motivo,
+                "query": query,
+                "fuente": fuente,
+                "url_consulta": url_q,
+                "resultados": 0,
+                "estado": estado,
+                "fecha": hoy,
+            }
+        )
 
-    hueco_ini = None
+    hueco_ini: int | None = None
     for y in range(1698, 1786):
         if y not in por_anio:
             if hueco_ini is None:
                 hueco_ini = y
-        else:
-            if hueco_ini is not None and (y - hueco_ini) >= 2:
+        elif hueco_ini is not None:
+            if (y - hueco_ini) >= 2:
                 a_fin = y - 1
+                en_cola = sum(pend_por_anio.get(yy, 0) for yy in range(hueco_ini, a_fin + 1))
+                extra = f" ({en_cola} ya en cola)" if en_cola > 0 else ""
                 q = "(salzillo OR zarzillo OR sarcillo OR salcillo OR zarcillo)"
-                _add("HUECO_TEMPORAL", hueco_ini, a_fin, "ALTA" if (1707 <= hueco_ini <= 1784) else "MEDIA", f"Sin documento verificado entre {hueco_ini} y {a_fin} ({a_fin - hueco_ini + 1} años).", q, "AGRM_CARM", _url_carm_busqueda(q, solo_imagenes=False))
+                _add(
+                    "HUECO_TEMPORAL",
+                    hueco_ini,
+                    a_fin,
+                    "ALTA" if (1707 <= hueco_ini <= 1784) else "MEDIA",
+                    f"Sin documento verificado entre {hueco_ini} y {a_fin} ({a_fin - hueco_ini + 1} años){extra}.",
+                    q,
+                    "AGRM_CARM",
+                    _url_carm_busqueda(q, solo_imagenes=False),
+                )
             hueco_ini = None
+    # Cierre del hueco final si alcanza 1785.
+    if hueco_ini is not None and (1785 - hueco_ini + 1) >= 2:
+        en_cola = sum(pend_por_anio.get(yy, 0) for yy in range(hueco_ini, 1786))
+        extra = f" ({en_cola} ya en cola)" if en_cola > 0 else ""
+        q = "(salzillo OR zarzillo OR sarcillo OR salcillo OR zarcillo)"
+        _add(
+            "HUECO_TEMPORAL",
+            hueco_ini,
+            1785,
+            "ALTA",
+            f"Sin documento verificado entre {hueco_ini} y 1785 ({1785 - hueco_ini + 1} años){extra}.",
+            q,
+            "AGRM_CARM",
+            _url_carm_busqueda(q, solo_imagenes=False),
+        )
 
     for a_ini, a_fin, eje, desc, queries in HITOS_RASTREO_BUSQUEDA:
         n_docs = sum(por_anio.get(y, 0) for y in range(a_ini, a_fin + 1))
         if n_docs < 3:
             for q in queries:
-                _add(eje, a_ini, a_fin, "ALTA", f"Cobertura baja ({n_docs} doc/s): {desc}", q, "AGRM_CARM", _url_carm_busqueda(q, solo_imagenes=False))
+                _add(
+                    eje,
+                    a_ini,
+                    a_fin,
+                    "ALTA",
+                    f"Cobertura baja ({n_docs} doc/s): {desc}",
+                    q,
+                    "AGRM_CARM",
+                    _url_carm_busqueda(q, solo_imagenes=False),
+                )
 
     _add("CARMESI_AUTOMATICO", ANIO_MIN, 1900, "ALTA", "Partidas bautismo/defunción y documentos Murcia en Proyecto Carmesí.", "Salzillo", "CARMESI", "https://www.regmurcia.com/servlet/s.Sl?METHOD=FRMSENCILLA2&sit=c,373,m,139,serv,Carmesi")
     _add("AMM_ARCHIVO", ANIO_MIN, 1945, "ALTA", "Actas capitulares, padrones y fondos en Archivo Municipal de Murcia.", "Salzillo", "AMM_ARCHIVO", "https://www.archivodemurcia.es/p_pandora4/results.vm?o=&w=Salzillo&f=&l=25&t=%2Bcreation&s=0&c=1&lang=es&view=archivo")
@@ -394,66 +835,100 @@ def analizar_lagunas_cronologicas(docs_rows: list, props_rows: list, obras_rows:
     return lagunas
 
 
-def _buscar_carm_paginado(s, query: str, eje: str, anio_ini: int, anio_fin: int, claves_ya: set, url_fallback: str, max_paginas: int = 5, es_sonda_ref_id: bool = False, solo_imagenes: bool = True) -> list[dict]:
-    encontrados = []
+def _buscar_carm_paginado(
+    s: Any,
+    query: str,
+    eje: str,
+    anio_ini: int,
+    anio_fin: int,
+    claves_ya: set[str],
+    url_fallback: str,
+    max_paginas: int = 5,
+    es_sonda_ref_id: bool = False,
+    solo_imagenes: bool = True,
+) -> list[dict[str, Any]]:
+    dedup_k = f"CARM|{query}|{anio_ini}|{anio_fin}|{int(solo_imagenes)}"
+    if dedup_k in _QUERIES_EJECUTADAS:
+        _CIRCUIT_STATS["dedup_query"] += 1
+        return []
+    _QUERIES_EJECUTADAS.add(dedup_k)
+
+    encontrados: list[dict[str, Any]] = []
     busc = _descubrir_campos_carm(s)
     for pag in range(1, max_paginas + 1):
-        try:
-            params = {"campo_busqueda": query, busc["radio_key"]: (busc["radio_img_val"] if solo_imagenes else "todos"), "idses": "0", "pagina": str(pag), busc["docs_key"]: "100"}
-            if not es_sonda_ref_id and busc["desde_key"] and ANIO_MIN <= anio_ini <= ANIO_MAX:
-                params[busc["desde_key"]] = str(anio_ini)
-            if not es_sonda_ref_id and busc["hasta_key"] and ANIO_MIN <= anio_fin <= ANIO_MAX:
-                params[busc["hasta_key"]] = str(anio_fin)
+        params: dict[str, str] = {
+            "campo_busqueda": query,
+            busc["radio_key"]: busc["radio_img_val"] if solo_imagenes else "todos",
+            "idses": "0",
+            "pagina": str(pag),
+            busc["docs_key"]: "100",
+        }
+        if not es_sonda_ref_id and busc["desde_key"] and ANIO_MIN <= anio_ini <= ANIO_MAX:
+            params[busc["desde_key"]] = str(anio_ini)
+        if not es_sonda_ref_id and busc["hasta_key"] and ANIO_MIN <= anio_fin <= ANIO_MAX:
+            params[busc["hasta_key"]] = str(anio_fin)
 
-            r = s.get(busc["url"], params=params, timeout=(8, 18))
-            if r.status_code != 200:
-                break
-            trs = BeautifulSoup(r.text, "html.parser").find_all("tr")
-            for tr in trs:
-                celdas = [re.sub(r"\s+", " ", td.get_text(" ", strip=True)) for td in tr.find_all("td") if td.get_text(strip=True)]
-                if not celdas:
+        r = _http_get_seguro(s, busc["url"], params=params, timeout=(8.0, 18.0), max_reintentos=2)
+        if r is None:
+            break
+        trs = BeautifulSoup(str(getattr(r, "text", "") or ""), "html.parser").find_all("tr")
+        for tr in trs:
+            celdas = [re.sub(r"\s+", " ", td.get_text(" ", strip=True)) for td in tr.find_all("td") if td.get_text(strip=True)]
+            if not celdas:
+                continue
+            txt = " | ".join(celdas)[:560]
+            anio = _extraer_anio_carm(txt)
+            if anio == 0 or not (ANIO_MIN <= anio <= ANIO_MAX):
+                continue
+            if eje == "HUECO_TEMPORAL" and not (anio_ini <= anio <= anio_fin):
+                continue
+            if es_sonda_ref_id:
+                tl = _limpiar(txt)
+                if not any(
+                    k in tl
+                    for k in ("salz", "zarz", "sarc", "salc", "escult", "retabl", "imagen", "taib", "taiv", "vallej", "moreral", "seda", "alcaraz")
+                ):
                     continue
-                txt = " | ".join(celdas)[:560]
-                anio = _extraer_anio_carm(txt)
-                if anio == 0 or not (ANIO_MIN <= anio <= ANIO_MAX):
-                    continue
-                if eje == "HUECO_TEMPORAL" and not (anio_ini <= anio <= anio_fin):
-                    continue
-                if es_sonda_ref_id:
-                    tl = _limpiar(txt)
-                    if not any(k in tl for k in ("salz", "zarz", "sarc", "salc", "escult", "retabl", "imagen", "taib", "taiv", "vallej", "moreral", "seda", "alcaraz")):
-                        continue
-                img = tr.find("img", src=re.compile(r"archivoconsulta\.carm\.es/.*\.jpe?g", re.I))
-                if solo_imagenes and not img:
-                    continue
-                m_sig = re.search(r"\b(NOT,\d+[^\s|;]*|HACIENDA,\d+[^\s|;]*|CAJ,\d+[^\s|;]*|LEG,\d+[^\s|;]*|[A-Z]{2,8},\d+[^\s|;]*)", txt)
-                sig = m_sig.group(1) if m_sig else re.sub(r"\W+", "_", txt[:36])
-                det_url = ""
-                for a in tr.find_all("a", href=True):
-                    h = a["href"].strip()
-                    if h and not h.lower().startswith("javascript:") and h != "#":
-                        det_url = h if h.startswith("http") else f"https://archivo.carm.es/ArchivoGeneral/{h.lstrip('/')}"
-                        break
-                m_id = re.search(r"[?&]id=(\d+)", det_url)
-                clave = f"CARM:{sig}:{anio}:{m_id.group(1) if m_id else hashlib.md5(txt.encode('utf-8')).hexdigest()[:8]}"
-                if clave in claves_ya:
-                    continue
-                claves_ya.add(clave)
-                encontrados.append({"clave_doc": clave, "anio": anio, "signatura": sig, "grafia": f"LAGUNA:{eje}", "titulo_catalogo": txt, "url_fuente": det_url or url_fallback, "img_url": img["src"].strip() if img else ""})
-            if len(trs) < 18:
-                break
-        except Exception:
+            img = tr.find("img", src=re.compile(r"archivoconsulta\.carm\.es/.*\.jpe?g", re.I))
+            if solo_imagenes and img is None:
+                continue
+            m_sig = re.search(r"\b(NOT,\d+[^\s|;]*|HACIENDA,\d+[^\s|;]*|CAJ,\d+[^\s|;]*|LEG,\d+[^\s|;]*|[A-Z]{2,8},\d+[^\s|;]*)", txt)
+            sig = m_sig.group(1) if m_sig is not None else re.sub(r"\W+", "_", txt[:36])
+            det_url = ""
+            for a in tr.find_all("a", href=True):
+                h = str(a["href"]).strip()
+                if h and not h.lower().startswith("javascript:") and h != "#":
+                    det_url = h if h.startswith("http") else f"https://archivo.carm.es/ArchivoGeneral/{h.lstrip('/')}"
+                    break
+            m_id = re.search(r"[?&]id=(\d+)", det_url)
+            sufijo_id = m_id.group(1) if m_id is not None else hashlib.md5(txt.encode("utf-8")).hexdigest()[:8]
+            clave = f"CARM:{sig}:{anio}:{sufijo_id}"
+            if clave in claves_ya:
+                continue
+            claves_ya.add(clave)
+            encontrados.append(
+                {
+                    "clave_doc": clave,
+                    "anio": anio,
+                    "signatura": sig,
+                    "grafia": f"LAGUNA:{eje}",
+                    "titulo_catalogo": txt,
+                    "url_fuente": det_url or url_fallback,
+                    "img_url": str(img["src"]).strip() if img is not None else "",
+                }
+            )
+        if len(trs) < 18:
             break
     return encontrados
 
 
-def _buscar_carmesi(s, query: str, url_form: str, claves_ya: set) -> list[dict]:
+def _buscar_carmesi(s: Any, query: str, url_form: str, claves_ya: set[str]) -> list[dict[str, Any]]:
     html_res, base_u = _enviar_formulario_html(s, url_form, query)
     if not html_res:
         return []
-    out = []
+    out: list[dict[str, Any]] = []
     for a in BeautifulSoup(html_res, "html.parser").find_all("a", href=True):
-        href, txt = a["href"].strip(), re.sub(r"\s+", " ", a.get_text(" ", strip=True))
+        href, txt = str(a["href"]).strip(), re.sub(r"\s+", " ", a.get_text(" ", strip=True))
         if len(txt) < 10 or "METHOD=" not in href or not any(k in _limpiar(txt) for k in ("salz", "salc", "zarz", "alcaraz", "taib", "taiv")):
             continue
         full_u = urljoin(base_u, href)
@@ -462,120 +937,183 @@ def _buscar_carmesi(s, query: str, url_form: str, claves_ya: set) -> list[dict]:
         if clave in claves_ya:
             continue
         claves_ya.add(clave)
-        out.append({"clave_doc": clave, "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(txt, 1780)), "signatura": f"CARMESI_{h_id}", "grafia": "LAGUNA:CARMESI", "titulo_catalogo": txt[:400], "url_fuente": full_u, "img_url": "EXT_CARMESI"})
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(txt, 1780)),
+                "signatura": f"CARMESI_{h_id}",
+                "grafia": "LAGUNA:CARMESI",
+                "titulo_catalogo": txt[:400],
+                "url_fuente": full_u,
+                "img_url": "EXT_CARMESI",
+            }
+        )
         if len(out) >= 12:
             break
     return out
 
 
-def _buscar_amm_pandora4(s, url_res: str, eje: str, claves_ya: set) -> list[dict]:
-    out = []
-    try:
-        r = s.get(url_res, timeout=(8, 16))
-        if r.status_code != 200 or len(r.text) < 400:
-            return []
-        for a in BeautifulSoup(r.text, "html.parser").find_all("a", href=True):
-            href, txt = a["href"].strip(), re.sub(r"\s+", " ", a.get_text(" ", strip=True))
-            if ("viewer.vm" not in href and "results.vm?q=" not in href) or len(txt) < 6:
-                continue
-            full_u = urljoin(url_res, href)
-            m_id = re.search(r"id=(\d+)", full_u) or re.search(r"parent[:%3A]+(\d+)", full_u)
-            oid = m_id.group(1) if m_id else hashlib.md5(full_u.encode("utf-8")).hexdigest()[:8]
-            clave = f"AMM:{oid}"
-            if clave in claves_ya:
-                continue
-            claves_ya.add(clave)
-            out.append({"clave_doc": clave, "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(txt, 1880 if "HEMEROTECA" in eje else 1770)), "signatura": f"AMM_{oid}", "grafia": f"LAGUNA:{eje}", "titulo_catalogo": f"Archivo Municipal Murcia: {txt[:360]}", "url_fuente": full_u, "img_url": "EXT_AMM"})
-            if len(out) >= 12:
-                break
-    except Exception:
-        pass
+def _buscar_amm_pandora4(s: Any, url_res: str, eje: str, claves_ya: set[str]) -> list[dict[str, Any]]:
+    r = _http_get_seguro(s, url_res, timeout=(8.0, 16.0), max_reintentos=1)
+    if r is None:
+        return []
+    txt_r = str(getattr(r, "text", "") or "")
+    if len(txt_r) < 400:
+        return []
+    out: list[dict[str, Any]] = []
+    for a in BeautifulSoup(txt_r, "html.parser").find_all("a", href=True):
+        href, txt = str(a["href"]).strip(), re.sub(r"\s+", " ", a.get_text(" ", strip=True))
+        if ("viewer.vm" not in href and "results.vm?q=" not in href) or len(txt) < 6:
+            continue
+        full_u = urljoin(url_res, href)
+        m_id = re.search(r"id=(\d+)", full_u) or re.search(r"parent[:%3A]+(\d+)", full_u)
+        oid = m_id.group(1) if m_id is not None else hashlib.md5(full_u.encode("utf-8")).hexdigest()[:8]
+        clave = f"AMM:{oid}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(txt, 1880 if "HEMEROTECA" in eje else 1770)),
+                "signatura": f"AMM_{oid}",
+                "grafia": f"LAGUNA:{eje}",
+                "titulo_catalogo": f"Archivo Municipal Murcia: {txt[:360]}",
+                "url_fuente": full_u,
+                "img_url": "EXT_AMM",
+            }
+        )
+        if len(out) >= 12:
+            break
     return out
 
 
-def _buscar_pares(s, query: str, url_form: str, claves_ya: set) -> list[dict]:
+def _buscar_pares(s: Any, query: str, url_form: str, claves_ya: set[str]) -> list[dict[str, Any]]:
     html_res, base_u = _enviar_formulario_html(s, url_form, query, campos_preferidos=("texto", "busqueda", "all"))
     if not html_res:
         return []
-    out = []
+    out: list[dict[str, Any]] = []
     for a in BeautifulSoup(html_res, "html.parser").find_all("a", href=True):
-        href = a["href"].strip()
+        href = str(a["href"]).strip()
         if "/catalogo/show/" not in href:
             continue
         full_u = urljoin(base_u, href)
         m_id = re.search(r"/show/(\d+)", full_u)
-        if not m_id:
+        if m_id is None:
             continue
         pid, clave = m_id.group(1), f"PARES:{m_id.group(1)}"
         if clave in claves_ya:
             continue
         claves_ya.add(clave)
-        ptxt = re.sub(r"\s+", " ", (a.find_parent(["li", "div", "tr"]) or a).get_text(" ", strip=True))
+        parent = a.find_parent(["li", "div", "tr"]) or a
+        ptxt = re.sub(r"\s+", " ", parent.get_text(" ", strip=True))
         m_sig = re.search(r"Signatura:\s*([^|.\n]+)", ptxt, re.I)
-        out.append({"clave_doc": clave, "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(ptxt, 1760)), "signatura": m_sig.group(1).strip()[:45] if m_sig else f"PARES_{pid}", "grafia": "LAGUNA:PARES", "titulo_catalogo": ptxt[:400], "url_fuente": full_u, "img_url": "EXT_PARES"})
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(ptxt, 1760)),
+                "signatura": m_sig.group(1).strip()[:45] if m_sig is not None else f"PARES_{pid}",
+                "grafia": "LAGUNA:PARES",
+                "titulo_catalogo": ptxt[:400],
+                "url_fuente": full_u,
+                "img_url": "EXT_PARES",
+            }
+        )
         if len(out) >= 12:
             break
     return out
 
 
-def _buscar_hispana_sru(s, query: str, claves_ya: set) -> list[dict]:
-    out = []
+def _buscar_hispana_sru(s: Any, query: str, claves_ya: set[str]) -> list[dict[str, Any]]:
+    r = _http_get_seguro(
+        s,
+        "https://hispana.mcu.es/i18n/sru/sru.cmd",
+        params={"version": "1.1", "operation": "searchRetrieve", "query": query, "maximumRecords": "25"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    txt_xml = str(getattr(r, "text", "") or "")
+    if "<" not in txt_xml:
+        return []
     try:
-        r = s.get("https://hispana.mcu.es/i18n/sru/sru.cmd", params={"version": "1.1", "operation": "searchRetrieve", "query": query, "maximumRecords": "25"}, timeout=(8, 16))
-        if r.status_code != 200 or "<" not in r.text:
-            return []
-        for rec in ET.fromstring(r.text).iter():
-            if not rec.tag.lower().endswith("recorddata"):
+        root = ET.fromstring(txt_xml)
+    except ET.ParseError:
+        return []
+
+    out: list[dict[str, Any]] = []
+    for rec in root.iter():
+        if not rec.tag.lower().endswith("recorddata"):
+            continue
+        tit = fec = id_url = ""
+        for el in rec.iter():
+            tl, val = el.tag.lower(), (el.text or "").strip()
+            if not val:
                 continue
-            tit = fec = id_url = ""
-            for el in rec.iter():
-                tl, val = el.tag.lower(), (el.text or "").strip()
-                if not val:
-                    continue
-                if tl.endswith("title") and not tit:
-                    tit = val
-                elif tl.endswith("date") and not fec:
-                    fec = val
-                elif tl.endswith("identifier") and val.startswith("http") and not id_url:
-                    id_url = val
-            if not tit or not id_url:
-                continue
-            h_id = hashlib.md5(id_url.encode("utf-8")).hexdigest()[:8]
-            clave = f"HISPANA:{h_id}"
-            if clave in claves_ya:
-                continue
-            claves_ya.add(clave)
-            out.append({"clave_doc": clave, "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(f"{fec} {tit}", 1900)), "signatura": f"HISPANA_{h_id}", "grafia": "LAGUNA:HISPANA_SRU", "titulo_catalogo": f"{tit[:320]} ({fec})" if fec else tit[:380], "url_fuente": id_url, "img_url": "EXT_DIGIBIB"})
-    except Exception:
-        pass
+            if tl.endswith("title") and not tit:
+                tit = val
+            elif tl.endswith("date") and not fec:
+                fec = val
+            elif tl.endswith("identifier") and val.startswith("http") and not id_url:
+                id_url = val
+        if not tit or not id_url:
+            continue
+        h_id = hashlib.md5(id_url.encode("utf-8")).hexdigest()[:8]
+        clave = f"HISPANA:{h_id}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(f"{fec} {tit}", 1900)),
+                "signatura": f"HISPANA_{h_id}",
+                "grafia": "LAGUNA:HISPANA_SRU",
+                "titulo_catalogo": f"{tit[:320]} ({fec})" if fec else tit[:380],
+                "url_fuente": id_url,
+                "img_url": "EXT_DIGIBIB",
+            }
+        )
     return out
 
 
-def _buscar_digibib(s, url_form: str, prefijo: str, query: str, claves_ya: set) -> list[dict]:
+def _buscar_digibib(s: Any, url_form: str, prefijo: str, query: str, claves_ya: set[str]) -> list[dict[str, Any]]:
     html_res, base_u = _enviar_formulario_html(s, url_form, query, campos_preferidos=("campo", "texto", "general", "busq"))
     if not html_res:
         return []
-    out = []
+    out: list[dict[str, Any]] = []
     for a in BeautifulSoup(html_res, "html.parser").find_all("a", href=True):
-        href = a["href"].strip()
+        href = str(a["href"]).strip()
         if "registro.do" not in href and "grupo.do" not in href:
             continue
         full_u = urljoin(base_u, href)
         m_id = re.search(r"(?:id|path)=(\d+)", full_u)
-        rid = m_id.group(1) if m_id else hashlib.md5(full_u.encode("utf-8")).hexdigest()[:8]
+        rid = m_id.group(1) if m_id is not None else hashlib.md5(full_u.encode("utf-8")).hexdigest()[:8]
         clave = f"{prefijo}:{rid}"
         if clave in claves_ya:
             continue
         claves_ya.add(clave)
-        txt = re.sub(r"\s+", " ", (a.find_parent(["li", "div", "tr"]) or a).get_text(" ", strip=True)) or a.get_text(" ", strip=True)
-        out.append({"clave_doc": clave, "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(txt, 1900)), "signatura": f"{prefijo}_{rid}", "grafia": f"LAGUNA:{prefijo}", "titulo_catalogo": txt[:400], "url_fuente": full_u, "img_url": "EXT_DIGIBIB"})
+        parent = a.find_parent(["li", "div", "tr"]) or a
+        txt = re.sub(r"\s+", " ", parent.get_text(" ", strip=True)) or str(a.get_text(" ", strip=True))
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(txt, 1900)),
+                "signatura": f"{prefijo}_{rid}",
+                "grafia": f"LAGUNA:{prefijo}",
+                "titulo_catalogo": txt[:400],
+                "url_fuente": full_u,
+                "img_url": "EXT_DIGIBIB",
+            }
+        )
         if len(out) >= 12:
             break
     return out
 
 
-def _buscar_bne_sparql_y_bdh(s, claves_ya: set) -> list[dict]:
-    out = []
+def _buscar_bne_sparql_y_bdh(s: Any, claves_ya: set[str]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
     sparql = """
     PREFIX dcterms: <http://purl.org/dc/terms/>
     PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -585,26 +1123,51 @@ def _buscar_bne_sparql_y_bdh(s, claves_ya: set) -> list[dict]:
       OPTIONAL { ?s dcterms:issued ?date }
     } LIMIT 20
     """
-    try:
-        r = s.get("https://datos.bne.es/sparql", params={"query": sparql}, headers={"Accept": "application/sparql-results+json"}, timeout=(8, 16))
-        if r.status_code == 200 and r.text.strip().startswith("{"):
-            for b in r.json().get("results", {}).get("bindings", []):
-                uri, lbl, fec = (b.get("s") or {}).get("value") or "", (b.get("label") or {}).get("value") or "", (b.get("date") or {}).get("value") or ""
-                if not uri or not lbl:
-                    continue
-                bid = uri.rstrip("/").split("/")[-1]
-                clave = f"BNE:{bid}"
-                if clave in claves_ya:
-                    continue
-                claves_ya.add(clave)
-                out.append({"clave_doc": clave, "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(f"{fec} {lbl}", 1900)), "signatura": f"BNE_{bid}", "grafia": "LAGUNA:BNE_SPARQL", "titulo_catalogo": f"BNE: {lbl[:350]} ({fec})" if fec else f"BNE: {lbl[:370]}", "url_fuente": uri, "img_url": "EXT_BNE"})
-    except Exception:
-        pass
+    r = _http_get_seguro(
+        s,
+        "https://datos.bne.es/sparql",
+        params={"query": sparql},
+        headers={"Accept": "application/sparql-results+json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is not None and str(getattr(r, "text", "") or "").strip().startswith("{"):
+        try:
+            data = r.json()
+            bindings = ((data.get("results") or {}).get("bindings") or []) if isinstance(data, dict) else []
+        except Exception:
+            bindings = []
+        for b in bindings if isinstance(bindings, list) else []:
+            if not isinstance(b, dict):
+                continue
+            uri = str((b.get("s") or {}).get("value") or "")
+            lbl = str((b.get("label") or {}).get("value") or "")
+            fec = str((b.get("date") or {}).get("value") or "")
+            if not uri or not lbl:
+                continue
+            bid = uri.rstrip("/").split("/")[-1]
+            clave = f"BNE:{bid}"
+            if clave in claves_ya:
+                continue
+            claves_ya.add(clave)
+            out.append(
+                {
+                    "clave_doc": clave,
+                    "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(f"{fec} {lbl}", 1900)),
+                    "signatura": f"BNE_{bid}",
+                    "grafia": "LAGUNA:BNE_SPARQL",
+                    "titulo_catalogo": f"BNE: {lbl[:350]} ({fec})" if fec else f"BNE: {lbl[:370]}",
+                    "url_fuente": uri,
+                    "img_url": "EXT_BNE",
+                }
+            )
 
-    html_bdh, base_bdh = _enviar_formulario_html(s, "https://bdh.bne.es/bnesearch/Inicio.do", "Salzillo", campos_preferidos=("field1val", "val", "text"))
+    html_bdh, base_bdh = _enviar_formulario_html(
+        s, "https://bdh.bne.es/bnesearch/Inicio.do", "Salzillo", campos_preferidos=("field1val", "val", "text")
+    )
     if html_bdh:
         for a in BeautifulSoup(html_bdh, "html.parser").find_all("a", href=True):
-            href = a["href"].strip()
+            href = str(a["href"]).strip()
             if "detalle/" not in href.lower() and "bdh-rd" not in href.lower():
                 continue
             full_u = urljoin(base_bdh, href)
@@ -614,22 +1177,33 @@ def _buscar_bne_sparql_y_bdh(s, claves_ya: set) -> list[dict]:
                 continue
             claves_ya.add(clave)
             txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
-            out.append({"clave_doc": clave, "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(txt, 1890)), "signatura": f"BDH_{bid}", "grafia": "LAGUNA:BDH", "titulo_catalogo": txt[:380] or "Registro BDH Salzillo", "url_fuente": full_u, "img_url": "EXT_BNE"})
+            out.append(
+                {
+                    "clave_doc": clave,
+                    "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(txt, 1890)),
+                    "signatura": f"BDH_{bid}",
+                    "grafia": "LAGUNA:BDH",
+                    "titulo_catalogo": txt[:380] or "Registro BDH Salzillo",
+                    "url_fuente": full_u,
+                    "img_url": "EXT_BNE",
+                }
+            )
             if len(out) >= 16:
                 break
     return out
 
 
-def _buscar_ceres_museos(s, query: str, url_form: str, claves_ya: set) -> list[dict]:
+def _buscar_ceres_museos(s: Any, query: str, url_form: str, claves_ya: set[str]) -> list[dict[str, Any]]:
     html_res, base_u = _enviar_formulario_html(s, url_form, query, campos_preferidos=("texto", "autor", "busq"))
     if not html_res:
         return []
-    out = []
+    out: list[dict[str, Any]] = []
     for a in BeautifulSoup(html_res, "html.parser").find_all("a", href=True):
-        href = a["href"].strip()
+        href = str(a["href"]).strip()
         if not any(k in href for k in ("Result", "Viewer", "Ficha", "Object")):
             continue
-        txt = re.sub(r"\s+", " ", (a.find_parent(["tr", "div", "li"]) or a).get_text(" ", strip=True))
+        parent = a.find_parent(["tr", "div", "li"]) or a
+        txt = re.sub(r"\s+", " ", parent.get_text(" ", strip=True))
         if "salzillo" not in _limpiar(txt) and "salcillo" not in _limpiar(txt):
             continue
         full_u = urljoin(base_u, href)
@@ -638,16 +1212,29 @@ def _buscar_ceres_museos(s, query: str, url_form: str, claves_ya: set) -> list[d
         if clave in claves_ya:
             continue
         claves_ya.add(clave)
-        out.append({"clave_doc": clave, "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(txt, 1760)), "signatura": f"CERES_{cid}", "grafia": "LAGUNA:CERES", "titulo_catalogo": txt[:400], "url_fuente": full_u, "img_url": "EXT_CERES"})
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(txt, 1760)),
+                "signatura": f"CERES_{cid}",
+                "grafia": "LAGUNA:CERES",
+                "titulo_catalogo": txt[:400],
+                "url_fuente": full_u,
+                "img_url": "EXT_CERES",
+            }
+        )
         if len(out) >= 12:
             break
     return out
 
 
-def _investigar_web_abierta_y_extraer_signaturas(s, query_web: str, max_hits: int = 6) -> tuple[list[str], list[str]]:
+def _investigar_web_abierta_y_extraer_signaturas(
+    s: Any, query_web: str, max_hits: int = 6
+) -> tuple[list[str], list[str]]:
     if DDGS is None:
         return [], []
-    sigs_halladas, urls_fiables = set(), []
+    sigs_halladas: set[str] = set()
+    urls_fiables: list[str] = []
     try:
         with DDGS() as ddgs:
             resultados = list(ddgs.text(query_web, max_results=max_hits))
@@ -655,148 +1242,250 @@ def _investigar_web_abierta_y_extraer_signaturas(s, query_web: str, max_hits: in
         return [], []
 
     for res in resultados:
-        url, snippet = str(res.get("href") or res.get("url") or "").strip(), f"{res.get('title', '')} {res.get('body', '')}"
-        if not url:
+        if not isinstance(res, dict):
+            continue
+        url = str(res.get("href") or res.get("url") or "").strip()
+        snippet = f"{res.get('title', '')} {res.get('body', '')}"
+        if not url or not _url_externa_segura(url):
             continue
         for m in re.finditer(r"\b(NOT|HACIENDA|CAJ|LEG)[,\s]+(\d{3,5})\b", snippet, re.I):
             sigs_halladas.add(f"{m.group(1).upper()},{m.group(2)}")
         for m2 in re.finditer(r"\bAHPM\s*(?:leg\.?|prot\.?|caja)?\s*(\d{3,5})\b", snippet, re.I):
             sigs_halladas.add(f"NOT,{m2.group(1)}")
-        if any(dom in url.lower() for dom in DOMINIOS_ABIERTOS_FIABLES):
+        if any(dom in url.lower() for dom in DOMINIOS_ABIERTOS_FIABLES) and url not in urls_fiables:
             urls_fiables.append(url)
 
     if trafilatura is not None:
         for u in urls_fiables[:2]:
-            try:
-                r = s.get(u, timeout=(6, 12))
-                if r.status_code != 200 or len(r.text) < 400:
-                    continue
-                txt = trafilatura.extract(r.text, include_comments=False, include_tables=False) or ""
-                for m in re.finditer(r"\b(NOT|HACIENDA|CAJ|LEG)[,\s]+(\d{3,5})\b", txt, re.I):
-                    sigs_halladas.add(f"{m.group(1).upper()},{m.group(2)}")
-                for m2 in re.finditer(r"\bAHPM\s*(?:leg\.?|prot\.?|caja)?\s*(\d{3,5})\b", txt, re.I):
-                    sigs_halladas.add(f"NOT,{m2.group(1)}")
-            except Exception:
+            r = _http_get_seguro(s, u, timeout=(6.0, 12.0), max_reintentos=1)
+            if r is None:
                 continue
+            html_u = str(getattr(r, "text", "") or "")
+            if len(html_u) < 400:
+                continue
+            txt = str(trafilatura.extract(html_u, include_comments=False, include_tables=False) or "")
+            for m in re.finditer(r"\b(NOT|HACIENDA|CAJ|LEG)[,\s]+(\d{3,5})\b", txt, re.I):
+                sigs_halladas.add(f"{m.group(1).upper()},{m.group(2)}")
+            for m2 in re.finditer(r"\bAHPM\s*(?:leg\.?|prot\.?|caja)?\s*(\d{3,5})\b", txt, re.I):
+                sigs_halladas.add(f"NOT,{m2.group(1)}")
     return sorted(sigs_halladas)[:12], urls_fiables[:3]
 
 
-def descargar_documento_externo(s, doc: dict, max_paginas: int = 16) -> tuple[bytes | None, str, str, list[bytes], str]:
-    clave, url = str(doc.get("clave_doc") or ""), str(doc.get("url_fuente") or "").strip()
-    if not url.startswith("http"):
-        return None, "", "", [], ""
+def _detectar_filetype_imagen(raw: bytes) -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        return "webp"
+    return "jpeg"
+
+
+def _unir_imagenes_pdf_seguro(imgs_bin: list[bytes]) -> bytes:
+    """Une imágenes (JPEG/PNG/WebP) en PDF usando `pd.tobytes(deflate=True)`."""
+    if pymupdf is None or not imgs_bin:
+        return b""
+    pd = pymupdf.open()
     try:
-        r = s.get(url, timeout=(10, 24))
-        if r.status_code != 200:
-            return None, "", "", [], ""
-        ct = (r.headers.get("content-type") or "").lower()
-
-        if "pdf" in ct or r.content.startswith(b"%PDF-"):
-            imgs, txt_pdf = [], ""
-            if pymupdf is not None:
-                pd = pymupdf.open(stream=r.content, filetype="pdf")
+        for img_b in imgs_bin:
+            if not img_b or len(img_b) < 200:
+                continue
+            ft = _detectar_filetype_imagen(img_b)
+            try:
+                img_d = pymupdf.open(stream=img_b, filetype=ft)
                 try:
-                    imgs = [pd[i].get_pixmap(dpi=190, alpha=False).tobytes("jpeg") for i in range(min(len(pd), max_paginas))]
-                    joined = "\n\n".join((pd[i].get_text("text") or "").strip() for i in range(min(len(pd), max_paginas)) if (pd[i].get_text("text") or "").strip())
-                    if len(joined) >= 350:
-                        txt_pdf = joined[:28000]
+                    rect = img_d[0].rect
+                    pg = pd.new_page(width=rect.width, height=rect.height)
+                    pg.insert_image(rect, stream=img_b)
                 finally:
-                    pd.close()
-            return r.content, "pdf", "application/pdf", imgs, txt_pdf
-
-        if "image" in ct:
-            ext = "png" if "png" in ct else "jpg"
-            return r.content, ext, f"image/{ext}", [r.content], ""
-
-        soup = BeautifulSoup(r.text, "html.parser")
-        pdf_cands, img_cands = [], []
-        for a in soup.find_all("a", href=True):
-            h, al, full = a["href"].strip(), (a.get_text(" ", strip=True) + " " + a["href"]).lower(), urljoin(url, a["href"].strip())
-            if ".pdf" in h.lower() or "ver documento pdf" in al or "descargar pdf" in al or "formato=pdf" in h.lower():
-                if full not in pdf_cands:
-                    pdf_cands.append(full)
-            elif "ViewImage.do" in h or "object-miniature" in h or "pages/Viewer?img=" in h:
-                if full not in img_cands:
-                    img_cands.append(full)
-
-        for im_tag in soup.find_all("img", src=True):
-            src = im_tag["src"].strip()
-            if any(k in src for k in ("ViewImage.do", "pages/Viewer", "paginas/", "visor", "image", "VERIMAGEN")) and "logo" not in src.lower():
-                full_i = urljoin(url, src)
-                if full_i not in img_cands:
-                    img_cands.append(full_i)
-
-        for u_p in pdf_cands[:2]:
-            try:
-                rp = s.get(u_p, headers={"Referer": url}, timeout=(10, 28))
-                if rp.status_code == 200 and rp.content.startswith(b"%PDF-") and pymupdf is not None:
-                    pd = pymupdf.open(stream=rp.content, filetype="pdf")
-                    try:
-                        imgs = [pd[i].get_pixmap(dpi=190, alpha=False).tobytes("jpeg") for i in range(min(len(pd), max_paginas))]
-                        joined = "\n\n".join((pd[i].get_text("text") or "").strip() for i in range(min(len(pd), max_paginas)) if (pd[i].get_text("text") or "").strip())
-                        txt_pdf = joined[:28000] if len(joined) >= 350 else ""
-                    finally:
-                        pd.close()
-                    return rp.content, "pdf", "application/pdf", imgs, txt_pdf
+                    img_d.close()
             except Exception:
                 continue
+        if len(pd) == 0:
+            return b""
+        return bytes(pd.tobytes(deflate=True))
+    finally:
+        pd.close()
 
-        imgs_bin = []
-        for u_i in img_cands[:max_paginas]:
+
+def descargar_documento_externo(
+    s: Any, doc: dict[str, Any], max_paginas: int = 16
+) -> tuple[bytes | None, str, str, list[bytes], str]:
+    """Descarga y normaliza documento externo con validación SSRF, tamaño y formato."""
+    clave = str(doc.get("clave_doc") or "")
+    url = str(doc.get("url_fuente") or "").strip()
+    if not _url_externa_segura(url):
+        return None, "", "", [], ""
+
+    r = _http_get_seguro(s, url, timeout=(10.0, 24.0), max_reintentos=2)
+    if r is None:
+        return None, "", "", [], ""
+
+    content = bytes(getattr(r, "content", b"") or b"")
+    if not content or len(content) > MAX_DOWNLOAD_BYTES:
+        return None, "", "", [], ""
+    ct = str((getattr(r, "headers", None) or {}).get("content-type") or "").lower()
+
+    if "pdf" in ct or content.startswith(b"%PDF-"):
+        imgs: list[bytes] = []
+        txt_pdf = ""
+        if pymupdf is not None:
+            pd = pymupdf.open(stream=content, filetype="pdf")
             try:
-                ri = s.get(u_i, headers={"Referer": url}, timeout=(8, 18))
-                if ri.status_code == 200 and len(ri.content) > 2000 and "html" not in (ri.headers.get("content-type") or "").lower():
-                    imgs_bin.append(ri.content)
-            except Exception:
-                continue
-        if imgs_bin:
-            if len(imgs_bin) == 1:
-                return imgs_bin[0], "jpg", "image/jpeg", imgs_bin, ""
-            if pymupdf is not None:
-                pd = pymupdf.open()
-                for jb in imgs_bin:
-                    try:
-                        img_d = pymupdf.open(stream=jb, filetype="jpeg")
-                        rect = img_d[0].rect
-                        pg = pd.new_page(width=rect.width, height=rect.height)
-                        pg.insert_image(rect, stream=jb)
-                        img_d.close()
-                    except Exception:
-                        pass
-                pdf_b = pd.to_bytes(deflate=True)
+                imgs = [
+                    bytes(pd[i].get_pixmap(dpi=190, alpha=False).tobytes("jpeg"))
+                    for i in range(min(len(pd), max_paginas))
+                ]
+                joined = "\n\n".join(
+                    (pd[i].get_text("text") or "").strip()
+                    for i in range(min(len(pd), max_paginas))
+                    if (pd[i].get_text("text") or "").strip()
+                )
+                if len(joined) >= 350:
+                    txt_pdf = joined[:28000]
+            finally:
                 pd.close()
-                return pdf_b, "pdf", "application/pdf", imgs_bin, ""
+        return content, "pdf", "application/pdf", imgs, txt_pdf
 
-        txt_pag = (trafilatura.extract(r.text) if trafilatura is not None else soup.get_text("\n", strip=True)) or ""
-        txt_pag = txt_pag.strip()
-        if ("salzillo" in _limpiar(txt_pag) or "salcillo" in _limpiar(txt_pag)) and len(txt_pag) >= 280:
-            return txt_pag.encode("utf-8"), "txt", "text/plain", [], f"=== REGISTRO EXTERNO ({clave}) | {url} ===\n{txt_pag[:24000]}"
-    except Exception:
-        pass
+    if "image" in ct and not content[:64].lstrip().lower().startswith((b"<!doctype", b"<html")):
+        ext = "png" if "png" in ct else ("webp" if "webp" in ct else "jpg")
+        mime = "image/jpeg" if ext == "jpg" else f"image/{ext}"
+        return content, ext, mime, [content], ""
+
+    html_txt = str(getattr(r, "text", "") or "")
+    soup = BeautifulSoup(html_txt, "html.parser")
+    pdf_cands: list[str] = []
+    img_cands: list[str] = []
+    for a in soup.find_all("a", href=True):
+        h = str(a["href"]).strip()
+        al = f"{a.get_text(' ', strip=True)} {h}".lower()
+        full = urljoin(url, h)
+        if not _url_externa_segura(full):
+            continue
+        if ".pdf" in h.lower() or "ver documento pdf" in al or "descargar pdf" in al or "formato=pdf" in h.lower():
+            if full not in pdf_cands:
+                pdf_cands.append(full)
+        elif "ViewImage.do" in h or "object-miniature" in h or "pages/Viewer?img=" in h:
+            if full not in img_cands:
+                img_cands.append(full)
+
+    for im_tag in soup.find_all("img", src=True):
+        src = str(im_tag["src"]).strip()
+        if any(k in src for k in ("ViewImage.do", "pages/Viewer", "paginas/", "visor", "image", "VERIMAGEN")) and "logo" not in src.lower():
+            full_i = urljoin(url, src)
+            if _url_externa_segura(full_i) and full_i not in img_cands:
+                img_cands.append(full_i)
+
+    for u_p in pdf_cands[:2]:
+        rp = _http_get_seguro(s, u_p, headers={"Referer": url}, timeout=(10.0, 28.0), max_reintentos=1)
+        if rp is None:
+            continue
+        pb = bytes(getattr(rp, "content", b"") or b"")
+        if not pb.startswith(b"%PDF-") or len(pb) > MAX_DOWNLOAD_BYTES:
+            continue
+        imgs_p: list[bytes] = []
+        txt_p = ""
+        if pymupdf is not None:
+            pd = pymupdf.open(stream=pb, filetype="pdf")
+            try:
+                imgs_p = [
+                    bytes(pd[i].get_pixmap(dpi=190, alpha=False).tobytes("jpeg"))
+                    for i in range(min(len(pd), max_paginas))
+                ]
+                joined = "\n\n".join(
+                    (pd[i].get_text("text") or "").strip()
+                    for i in range(min(len(pd), max_paginas))
+                    if (pd[i].get_text("text") or "").strip()
+                )
+                txt_p = joined[:28000] if len(joined) >= 350 else ""
+            finally:
+                pd.close()
+        return pb, "pdf", "application/pdf", imgs_p, txt_p
+
+    imgs_bin: list[bytes] = []
+    for u_i in img_cands[:max_paginas]:
+        ri = _http_get_seguro(s, u_i, headers={"Referer": url}, timeout=(8.0, 18.0), max_reintentos=1)
+        if ri is None:
+            continue
+        ib = bytes(getattr(ri, "content", b"") or b"")
+        ct_i = str((getattr(ri, "headers", None) or {}).get("content-type") or "").lower()
+        if len(ib) > 2000 and "html" not in ct_i and not ib[:64].lstrip().lower().startswith((b"<!doctype", b"<html")):
+            imgs_bin.append(ib)
+    if imgs_bin:
+        if len(imgs_bin) == 1:
+            ft = _detectar_filetype_imagen(imgs_bin[0])
+            ext_u = "jpg" if ft == "jpeg" else ft
+            return imgs_bin[0], ext_u, f"image/{ft}", imgs_bin, ""
+        pdf_b = _unir_imagenes_pdf_seguro(imgs_bin)
+        if pdf_b:
+            return pdf_b, "pdf", "application/pdf", imgs_bin, ""
+
+    txt_pag = (
+        str(trafilatura.extract(html_txt) or "")
+        if trafilatura is not None
+        else soup.get_text("\n", strip=True)
+    ).strip()
+    if ("salzillo" in _limpiar(txt_pag) or "salcillo" in _limpiar(txt_pag)) and len(txt_pag) >= 280:
+        return (
+            txt_pag.encode("utf-8"),
+            "txt",
+            "text/plain",
+            [],
+            f"=== REGISTRO EXTERNO ({clave}) | {url} ===\n{txt_pag[:24000]}",
+        )
     return None, "", "", [], ""
 
 
-def ejecutar_busquedas_lagunas_abiertas(s, lagunas: list[dict], claves_indice_ya: set, inicio: float, max_seg_busqueda: int = 320) -> tuple[list[dict], list[dict]]:
-    nuevos_indice, sigs_web_a_sondear = [], set()
+def ejecutar_busquedas_lagunas_abiertas(
+    s: Any,
+    lagunas: list[dict[str, Any]],
+    claves_indice_ya: set[str],
+    inicio: float,
+    max_seg_busqueda: int = 320,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Ejecuta búsquedas de lagunas respetando presupuesto de tiempo y circuit breakers."""
+    nuevos_indice: list[dict[str, Any]] = []
+    sigs_web_a_sondear: set[str] = set()
 
     for lag in lagunas:
         if (time.time() - inicio) > max_seg_busqueda:
             lag["estado"] = lag.get("estado") or "PENDIENTE_TIEMPO"
             continue
-        fuente = lag["fuente"]
+        fuente = str(lag["fuente"])
 
         if fuente == "AGRM_CARM":
             es_sonda = lag["eje"] in ("PROTOCOLO_VECINO", "RED_ACTORES")
-            hall = _buscar_carm_paginado(s, lag["query"], lag["eje"], lag["anio_ini"], lag["anio_fin"], claves_indice_ya, lag["url_consulta"], max_paginas=(1 if es_sonda else 5), es_sonda_ref_id=(lag["eje"] == "PROTOCOLO_VECINO"), solo_imagenes=True)
+            hall = _buscar_carm_paginado(
+                s,
+                str(lag["query"]),
+                str(lag["eje"]),
+                int(lag["anio_ini"]),
+                int(lag["anio_fin"]),
+                claves_indice_ya,
+                str(lag["url_consulta"]),
+                max_paginas=1 if es_sonda else 5,
+                es_sonda_ref_id=(lag["eje"] == "PROTOCOLO_VECINO"),
+                solo_imagenes=True,
+            )
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             if hall:
                 lag["estado"] = "ENCONTRADOS_CARM"
             elif lag["prioridad"] == "ALTA":
-                hall_cat = _buscar_carm_paginado(s, lag["query"], lag["eje"], lag["anio_ini"], lag["anio_fin"], set(claves_indice_ya), lag["url_consulta"], max_paginas=2, es_sonda_ref_id=False, solo_imagenes=False)
+                hall_cat = _buscar_carm_paginado(
+                    s,
+                    str(lag["query"]),
+                    str(lag["eje"]),
+                    int(lag["anio_ini"]),
+                    int(lag["anio_fin"]),
+                    set(claves_indice_ya),
+                    str(lag["url_consulta"]),
+                    max_paginas=2,
+                    es_sonda_ref_id=False,
+                    solo_imagenes=False,
+                )
                 if hall_cat:
                     lag["resultados"] = len(hall_cat)
-                    lag["motivo"] = (lag["motivo"] + f" | En catálogo SIN digitalizar: {', '.join(x['signatura'] for x in hall_cat[:5])}")[:450]
+                    sigs_prev = ", ".join(str(x["signatura"]) for x in hall_cat[:5])
+                    lag["motivo"] = (str(lag["motivo"]) + f" | En catálogo SIN digitalizar: {sigs_prev}")[:450]
                     lag["estado"] = "EXISTE_SIN_DIGITALIZAR"
                 else:
                     lag["estado"] = "REVISADO_SIN_NUEVOS"
@@ -804,31 +1493,31 @@ def ejecutar_busquedas_lagunas_abiertas(s, lagunas: list[dict], claves_indice_ya
                 lag["estado"] = "REVISADO_SIN_NUEVOS"
 
         elif fuente == "CARMESI":
-            hall = _buscar_carmesi(s, lag["query"], lag["url_consulta"], claves_indice_ya)
+            hall = _buscar_carmesi(s, str(lag["query"]), str(lag["url_consulta"]), claves_indice_ya)
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_CARMESI" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente in ("AMM_ARCHIVO", "AMM_HEMEROTECA"):
-            hall = _buscar_amm_pandora4(s, lag["url_consulta"], fuente, claves_indice_ya)
+            hall = _buscar_amm_pandora4(s, str(lag["url_consulta"]), fuente, claves_indice_ya)
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_AMM" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente == "PARES":
-            hall = _buscar_pares(s, lag["query"], lag["url_consulta"], claves_indice_ya)
+            hall = _buscar_pares(s, str(lag["query"]), str(lag["url_consulta"]), claves_indice_ya)
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_PARES" if hall else "SIN_RESPUESTA_O_WAF"
 
         elif fuente == "HISPANA_SRU":
-            hall = _buscar_hispana_sru(s, lag["query"], claves_indice_ya)
+            hall = _buscar_hispana_sru(s, str(lag["query"]), claves_indice_ya)
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_HISPANA" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente in ("BVPB", "BVPH"):
-            hall = _buscar_digibib(s, lag["url_consulta"], fuente, lag["query"], claves_indice_ya)
+            hall = _buscar_digibib(s, str(lag["url_consulta"]), fuente, str(lag["query"]), claves_indice_ya)
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = f"ENCONTRADOS_{fuente}" if hall else "REVISADO_SIN_NUEVOS"
@@ -840,65 +1529,118 @@ def ejecutar_busquedas_lagunas_abiertas(s, lagunas: list[dict], claves_indice_ya
             lag["estado"] = "ENCONTRADOS_BNE" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente == "CERES":
-            hall = _buscar_ceres_museos(s, lag["query"], lag["url_consulta"], claves_indice_ya)
+            hall = _buscar_ceres_museos(s, str(lag["query"]), str(lag["url_consulta"]), claves_indice_ya)
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_CERES" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente == "DIGITUM_UM":
-            try:
-                ru = s.get("https://digitum.um.es/digitum_server/api/discover/search/objects", params={"query": lag["query"], "size": "15"}, headers={"Accept": "application/json"}, timeout=(8, 12))
+            ru = _http_get_seguro(
+                s,
+                "https://digitum.um.es/digitum_server/api/discover/search/objects",
+                params={"query": str(lag["query"]), "size": "15"},
+                headers={"Accept": "application/json"},
+                timeout=(8.0, 12.0),
+                max_reintentos=1,
+            )
+            if ru is not None and "json" in str((getattr(ru, "headers", None) or {}).get("content-type") or "").lower():
                 encontrados = 0
-                if ru.status_code == 200 and "json" in (ru.headers.get("content-type") or "").lower():
-                    for obj in ru.json().get("_embedded", {}).get("searchResult", {}).get("_embedded", {}).get("objects", []):
-                        it = obj.get("_embedded", {}).get("indexableObject", {})
-                        uuid, nom = it.get("uuid"), str(it.get("name") or "").strip()
-                        if uuid and nom and "salzillo" in _limpiar(nom):
-                            clave = f"UM:{uuid}"
-                            if clave not in claves_indice_ya:
-                                claves_indice_ya.add(clave)
-                                nuevos_indice.append({"clave_doc": clave, "anio": 1750, "signatura": f"DIGITUM_{uuid[:8]}", "grafia": f"LAGUNA:{lag['eje']}", "titulo_catalogo": nom[:400], "url_fuente": f"https://digitum.um.es/digitum/handle/10201/{uuid}", "img_url": "DIGITUM_PDF"})
-                                encontrados += 1
-                    lag["resultados"] = encontrados
-                    lag["estado"] = "ENCONTRADOS_UM" if encontrados else "REVISADO_SIN_NUEVOS"
-                else:
-                    lag["estado"] = "CONSULTA_MANUAL_WEB"
-            except Exception:
+                try:
+                    data_um = ru.json()
+                    objs = (
+                        ((data_um.get("_embedded") or {}).get("searchResult") or {})
+                        .get("_embedded", {})
+                        .get("objects", [])
+                    )
+                except Exception:
+                    objs = []
+                for obj in objs if isinstance(objs, list) else []:
+                    if not isinstance(obj, dict):
+                        continue
+                    it = (obj.get("_embedded") or {}).get("indexableObject") or {}
+                    uuid, nom = it.get("uuid"), str(it.get("name") or "").strip()
+                    if uuid and nom and "salzillo" in _limpiar(nom):
+                        clave = f"UM:{uuid}"
+                        if clave not in claves_indice_ya:
+                            claves_indice_ya.add(clave)
+                            nuevos_indice.append(
+                                {
+                                    "clave_doc": clave,
+                                    "anio": 1750,
+                                    "signatura": f"DIGITUM_{str(uuid)[:8]}",
+                                    "grafia": f"LAGUNA:{lag['eje']}",
+                                    "titulo_catalogo": nom[:400],
+                                    "url_fuente": f"https://digitum.um.es/digitum/handle/10201/{uuid}",
+                                    "img_url": "DIGITUM_PDF",
+                                }
+                            )
+                            encontrados += 1
+                lag["resultados"] = encontrados
+                lag["estado"] = "ENCONTRADOS_UM" if encontrados else "REVISADO_SIN_NUEVOS"
+            else:
                 lag["estado"] = "CONSULTA_MANUAL_WEB"
 
         elif fuente == "WEB_ABIERTA":
-            sigs_w, urls_w = _investigar_web_abierta_y_extraer_signaturas(s, lag["query"], max_hits=6)
+            sigs_w, urls_w = _investigar_web_abierta_y_extraer_signaturas(s, str(lag["query"]), max_hits=6)
             sigs_web_a_sondear.update(sigs_w)
             if urls_w:
                 lag["url_consulta"] = urls_w[0]
             lag["resultados"] = len(sigs_w)
-            lag["estado"] = "SIGNATURAS_EXTRAIDAS" if sigs_w else ("ENLACES_WEB_HALLADOS" if urls_w else ("REVISADO_SIN_SIGNATURAS" if DDGS is not None else "SIN_DDGS"))
+            lag["estado"] = (
+                "SIGNATURAS_EXTRAIDAS"
+                if sigs_w
+                else ("ENLACES_WEB_HALLADOS" if urls_w else ("REVISADO_SIN_SIGNATURAS" if DDGS is not None else "SIN_DDGS"))
+            )
             if sigs_w:
-                lag["motivo"] = (lag["motivo"] + f" | Signaturas detectadas: {', '.join(sigs_w[:8])}")[:450]
-            time.sleep(0.8)
+                lag["motivo"] = (str(lag["motivo"]) + f" | Signaturas detectadas: {', '.join(sigs_w[:8])}")[:450]
+            time.sleep(0.6)
 
     if sigs_web_a_sondear and (time.time() - inicio) < max_seg_busqueda + 25:
         for sig_w in sorted(sigs_web_a_sondear)[:16]:
             if (time.time() - inicio) > max_seg_busqueda + 35:
                 break
             q_ref = f"ref_id: {sig_w}*"
-            hall_w = _buscar_carm_paginado(s, q_ref, "WEB_SIGNATURA_VERIFICADA", ANIO_MIN, ANIO_MAX, claves_indice_ya, _url_carm_busqueda(q_ref, False), max_paginas=1, es_sonda_ref_id=True, solo_imagenes=True)
+            hall_w = _buscar_carm_paginado(
+                s,
+                q_ref,
+                "WEB_SIGNATURA_VERIFICADA",
+                ANIO_MIN,
+                ANIO_MAX,
+                claves_indice_ya,
+                _url_carm_busqueda(q_ref, False),
+                max_paginas=1,
+                es_sonda_ref_id=True,
+                solo_imagenes=True,
+            )
             if hall_w:
                 nuevos_indice.extend(hall_w)
                 print(f"   ✓ [Web→CARM] {sig_w} devolvió {len(hall_w)} documento(s) digitalizado(s).")
 
+    print(f"   [Red Lagunas] {obtener_resumen_circuitos()}")
     return lagunas, nuevos_indice
 
 
-def cruce_solo_lectura_hemeroteca_y_libro(sheets_svc, sheet_id: str, sheets_exec_fn, obras_rows: list) -> list[list]:
-    """Cruce amplio (0 tokens IA): captura menciones directas a Salzillo Y también a sus pasos/obras clave aunque el OCR omita el apellido."""
-    def _leer(rango: str) -> list[list]:
+def cruce_solo_lectura_hemeroteca_y_libro(
+    sheets_svc: Any,
+    sheet_id: str,
+    sheets_exec_fn: Any,
+    obras_rows: list[list[Any]],
+) -> list[list[Any]]:
+    """Cruce amplio (0 tokens IA) de Hemeroteca, Libro_Paginas y Libro_Fotos con obras de Salzillo."""
+
+    def _leer(rango: str) -> list[list[Any]]:
         try:
-            return sheets_exec_fn(sheets_svc.spreadsheets().values().get(spreadsheetId=sheet_id, range=rango)).get("values", [])
+            resp = sheets_exec_fn(sheets_svc.spreadsheets().values().get(spreadsheetId=sheet_id, range=rango))
+            vals = resp.get("values", []) if isinstance(resp, dict) else []
+            return [x for x in vals if isinstance(x, list)]
         except Exception:
             return []
 
-    obras_ref = [(str(r[0]), str(r[4] or "").strip(), _limpiar(str(r[4] or ""))) for r in (obras_rows or []) if len(r) >= 5 and str(r[4] or "").strip() and str(r[4] or "").lower() != "[ilegible]"]
+    obras_ref: list[tuple[str, str, str]] = [
+        (str(r[0]), str(r[4] or "").strip(), _limpiar(str(r[4] or "")))
+        for r in (obras_rows or [])
+        if len(r) >= 5 and str(r[4] or "").strip() and str(r[4] or "").lower() != "[ilegible]"
+    ]
 
     def _emparejar_obra(txt_norm: str) -> tuple[str, int]:
         mejor_nom, mejor_sc = "", 0
@@ -912,7 +1654,10 @@ def cruce_solo_lectura_hemeroteca_y_libro(sheets_svc, sheet_id: str, sheets_exec
             return mejor_nom, mejor_sc
         for nom_can, alias_tuple in _ALIAS_OBRAS_SALZILLO:
             if any(a in txt_norm for a in alias_tuple):
-                if any(k in txt_norm for k in ("salzill", "salcill", "zarzill", "sarcill", "moraos", "cofradia de jesus", "iglesia de jesus", "museo salzillo", "servitas", "angustias", "san miguel", "riquelme", "librilla", "indalecio")):
+                if any(
+                    k in txt_norm
+                    for k in ("salzill", "salcill", "zarzill", "sarcill", "moraos", "cofradia de jesus", "iglesia de jesus", "museo salzillo", "servitas", "angustias", "san miguel", "riquelme", "librilla", "indalecio")
+                ):
                     return f"[Salzillo] {nom_can.title()}", 80
         if any(k in txt_norm for k in ("salzill", "salcill", "zarzill", "sarcill")):
             return "Salzillo (mención general)", 70
@@ -924,9 +1669,12 @@ def cruce_solo_lectura_hemeroteca_y_libro(sheets_svc, sheet_id: str, sheets_exec
     def _es_relevante_salzillo(txt_norm: str) -> bool:
         if any(k in txt_norm for k in ("salzill", "salcill", "zarzill", "sarcill", "roque lopez")):
             return True
-        return any(any(a in txt_norm for a in al_tup) for _, al_tup in _ALIAS_OBRAS_SALZILLO[:10]) and any(x in txt_norm for x in ("jesus", "moraos", "servitas", "angustias", "enlienz", "restaur", "1936", "accidente", "rotura", "ala", "palmera"))
+        return any(any(a in txt_norm for a in al_tup) for _, al_tup in _ALIAS_OBRAS_SALZILLO[:10]) and any(
+            x in txt_norm for x in ("jesus", "moraos", "servitas", "angustias", "enlienz", "restaur", "1936", "accidente", "rotura", "ala", "palmera")
+        )
 
-    salidas, vistos = [], set()
+    salidas: list[list[Any]] = []
+    vistos: set[str] = set()
 
     for idx, r in enumerate(_leer("'Libro_Paginas'!A2:W"), start=2):
         if len(r) < 9 or str(r[19] if len(r) > 19 else "").upper() == "DESCARTADA_LIBRO":
@@ -939,39 +1687,64 @@ def cruce_solo_lectura_hemeroteca_y_libro(sheets_svc, sheet_id: str, sheets_exec
         if eid in vistos:
             continue
         vistos.add(eid)
-        salidas.append([eid, "Libro_Paginas", idx, r[6] if len(r) > 6 else "", r[5] if len(r) > 5 else "", r[13] if len(r) > 13 else "", r[14] if len(r) > 14 else "", obra_m, sc, ", ".join(_tags_materiales(norm)), str(r[8])[:850], str(r[9] if len(r) > 9 else "")[:400], r[16] if len(r) > 16 else "", "PENDIENTE_CURAR"])
+        salidas.append(
+            [
+                eid, "Libro_Paginas", idx, r[6] if len(r) > 6 else "", r[5] if len(r) > 5 else "",
+                r[13] if len(r) > 13 else "", r[14] if len(r) > 14 else "", obra_m, sc,
+                ", ".join(_tags_materiales(norm)), str(r[8])[:850],
+                str(r[9] if len(r) > 9 else "")[:400], r[16] if len(r) > 16 else "", "PENDIENTE_CURAR",
+            ]
+        )
 
     hem = _leer("'Hemeroteca'!A1:M")
     if len(hem) > 1:
         for idx, r in enumerate(hem[1:], start=2):
-            if len(r) < 5 or "descartad" in _limpiar(r[7] if len(r) > 7 else ""):
+            if len(r) < 5 or "descartad" in _limpiar(str(r[7] if len(r) > 7 else "")):
                 continue
             norm = _limpiar(" ".join(str(r[i] if len(r) > i else "") for i in (0, 3, 4, 5, 11)))
             if not _es_relevante_salzillo(norm):
                 continue
             arch = str(r[0] or "")
-            clave_ded = _limpiar(re.sub(r"^\d+-", "", arch)) + "|" + _limpiar(r[3] if len(r) > 3 else "")
+            clave_ded = _limpiar(re.sub(r"^\d+-", "", arch)) + "|" + _limpiar(str(r[3] if len(r) > 3 else ""))
             if clave_ded in vistos:
                 continue
             vistos.add(clave_ded)
             obra_m, sc = _emparejar_obra(norm)
             fecha_s = str(r[1] if len(r) > 1 else "")
-            m_y = re.search(r"\b(17\d{2}|18\d{2}|19\d{2}|20\d{2})\b", fecha_s + " " + arch)
+            m_y = re.search(r"\b(17\d{2}|18\d{2}|19\d{2}|20\d{2})\b", f"{fecha_s} {arch}")
             lit = str(r[11] if len(r) > 11 else "")
             citas = " | ".join(re.findall(r"«[^»]{10,220}»", lit)[:3])
             res_txt = " — ".join(filter(None, [str(r[4] if len(r) > 4 else ""), str(r[5] if len(r) > 5 else ""), lit[:500]]))
-            salidas.append([f"CRU_HEM_{idx}", "Hemeroteca", idx, m_y.group(1) if m_y else "", fecha_s, r[2] if len(r) > 2 else "", arch, obra_m, sc, ", ".join(_tags_materiales(norm)), res_txt[:850], citas[:400], r[9] if len(r) > 9 else "", "PENDIENTE_CURAR"])
+            salidas.append(
+                [
+                    f"CRU_HEM_{idx}", "Hemeroteca", idx, m_y.group(1) if m_y is not None else "",
+                    fecha_s, r[2] if len(r) > 2 else "", arch, obra_m, sc,
+                    ", ".join(_tags_materiales(norm)), res_txt[:850], citas[:400],
+                    r[9] if len(r) > 9 else "", "PENDIENTE_CURAR",
+                ]
+            )
 
     for idx, r in enumerate(_leer("'Libro_Fotos'!A2:N"), start=2):
         if len(r) < 9 or str(r[8] or "").upper() == "RECHAZADA":
             continue
         norm = _limpiar(f"{r[2]} {r[4]} {r[5]} {r[10] if len(r) > 10 else ''}")
-        if not any(k in norm for k in ("salzill", "salcill", "zarzill", "jesus", "angustias", "oracion", "prendimiento", "flagelacion", "veronica", "caida", "dolorosa", "san juan", "belen")) or "san juan de dios" in norm or "yacente" in norm:
+        if (
+            not any(k in norm for k in ("salzill", "salcill", "zarzill", "jesus", "angustias", "oracion", "prendimiento", "flagelacion", "veronica", "caida", "dolorosa", "san juan", "belen"))
+            or "san juan de dios" in norm
+            or "yacente" in norm
+        ):
             continue
         obra_m, sc = _emparejar_obra(norm)
-        if sc < 72:
+        if sc < 70:
             continue
-        salidas.append([f"CRU_FOT_{r[0]}", "Libro_Fotos", idx, str(r[6] if len(r) > 6 else ""), str(r[6] if len(r) > 6 else ""), "Fototeca Drive", str(r[2] or ""), obra_m, sc, "fotografia_historica", str(r[5] or r[2])[:350], str(r[10] if len(r) > 10 else "")[:240], str(r[3] or ""), "PENDIENTE_CURAR"])
+        salidas.append(
+            [
+                f"CRU_FOT_{r[0]}", "Libro_Fotos", idx, str(r[6] if len(r) > 6 else ""),
+                str(r[6] if len(r) > 6 else ""), "Fototeca Drive", str(r[2] or ""),
+                obra_m, sc, "fotografia_historica", str(r[5] or r[2])[:350],
+                str(r[10] if len(r) > 10 else "")[:240], str(r[3] or ""), "PENDIENTE_CURAR",
+            ]
+        )
 
-    salidas.sort(key=lambda x: (-(1 if x[9] else 0), -int(x[8] or 0), str(x[3] or "9999")))
+    salidas.sort(key=lambda x: (-(1 if x[9] else 0), -_safe_int(x[8], 0), str(x[3] or "9999")))
     return salidas
