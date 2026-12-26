@@ -211,6 +211,13 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
     origen = html.escape(str(row["origen_id"])[:80])
     preview_url = str(row["preview_url"] or "").strip()
 
+    es_video = bool(payload.get("es_video")) or preview_url.lower().endswith(".mp4")
+    tipo_pieza = (
+        "🎬 VÍDEO / REEL"
+        if es_video
+        else ("🧵 HILO DE TEXTO/FOTO" if str(row["plataforma"]).lower() in ("threads", "x") else "📸 POST FOTO + TEXTO (NO es vídeo)")
+    )
+
     hook = html.escape(str(payload.get("hook") or payload.get("titulo_linea_1") or "")[:180])
     raw_copy = str(
         payload.get("copy_completo") or payload.get("texto_completo") or payload.get("descripcion") or ""
@@ -220,6 +227,7 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
 
     cabecera: list[str] = [
         f"📣 <b>REVISIÓN [{plat}]</b> · <code>{aid}</code>",
+        f"<b>Formato:</b> {tipo_pieza}",
         f"<b>Fecha/Hora óptima (ES):</b> {slot_es}",
         f"<b>Motivo horario:</b> {motivo_slot}",
         f"<b>Auditor:</b> {score:.1f}/10 · <b>Derechos:</b> {derechos}",
@@ -235,7 +243,6 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
     if preview_url and url_publica_segura(preview_url):
         pie = f'\n\n🔗 <a href="{html.escape(preview_url, quote=True)}">Abrir vista previa / recurso</a>'
 
-    # Recorta solo el cuerpo en texto plano antes de escapar para no partir tags HTML.
     base_len = len("\n".join(cabecera)) + len(pie) + 40
     presupuesto_copy = max(0, min(1800, 3900 - base_len))
     copy_seguro = ""
@@ -319,9 +326,37 @@ def _parsear_directivas_edicion(texto: str, payload_actual: dict[str, object]) -
             notas_extra.append(l_strip)
 
     if not hubo_estructurado and notas_extra:
-        # Texto libre: se guarda como instrucción de reajuste o nota de copy.
         nuevo["instruccion_editor"] = " | ".join(notas_extra)
     return nuevo, nuevo_slot_utc, nuevo_slot_es, " | ".join(notas_extra)
+
+
+def _worker_json_call(
+    url: str,
+    secret: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, object] | None = None,
+) -> dict[str, object] | None:
+    """Comunica con el Cloudflare Worker opcional del webhook de Telegram."""
+    if not url or not url_publica_segura(url):
+        return None
+    headers = {"Accept": "application/json"}
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    data_b: bytes | None = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data_b = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data_b, headers=headers, method=method)  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=15.0) as resp:  # noqa: S310
+            if int(resp.status) >= 400:
+                return None
+            raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
+            dec: object = json.loads(raw) if raw.strip() else {}
+            return dec if isinstance(dec, dict) else None
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+        return None
 
 
 class TelegramAprobacionHub:
@@ -389,10 +424,34 @@ class TelegramAprobacionHub:
         return enviados
 
     def sincronizar_respuestas_telegram(self) -> dict[str, int]:
-        """Lee clics Aceptar/Modificar/Rechazar y textos de modificación vía getUpdates."""
+        """Lee clics/ediciones desde el Worker (si existe) o vía getUpdates."""
         resumen: dict[str, int] = {"aprobadas": 0, "rechazadas": 0, "solicitadas_mod": 0, "modificadas": 0}
         if not self._token or not self._chat_id:
             return resumen
+
+        worker_base = os.environ.get("TG_WORKER_URL", "").strip().rstrip("/")
+        worker_sec = os.environ.get("TG_WEBHOOK_SECRET", "").strip()
+        if worker_base:
+            data_w = _worker_json_call(f"{worker_base}/updates", worker_sec, method="GET")
+            if data_w is not None and isinstance(data_w.get("updates"), list):
+                ack_keys: list[str] = []
+                for item in data_w["updates"]:
+                    if not isinstance(item, dict):
+                        continue
+                    k_w = str(item.get("key") or "")
+                    upd_w = item.get("update")
+                    if isinstance(upd_w, dict):
+                        self._despachar_update(upd_w, resumen)
+                        if k_w:
+                            ack_keys.append(k_w)
+                if ack_keys:
+                    _worker_json_call(
+                        f"{worker_base}/ack",
+                        worker_sec,
+                        method="POST",
+                        payload={"keys": ack_keys},
+                    )
+                return resumen
 
         offset_raw = _leer_estado_cache(self._conn, _OFFSET_CACHE_KEY, "0")
         offset = int(offset_raw) if offset_raw.isdigit() else 0
@@ -418,19 +477,20 @@ class TelegramAprobacionHub:
             raw_uid = upd.get("update_id")
             if isinstance(raw_uid, int):
                 max_uid = max(max_uid, raw_uid)
-
-            cb = upd.get("callback_query")
-            if isinstance(cb, dict):
-                self._procesar_callback(cb, resumen)
-                continue
-
-            msg = upd.get("message")
-            if isinstance(msg, dict):
-                self._procesar_mensaje_edicion(msg, resumen)
+            self._despachar_update(upd, resumen)
 
         if max_uid >= offset:
             _guardar_estado_cache(self._conn, _OFFSET_CACHE_KEY, str(max_uid + 1))
         return resumen
+
+    def _despachar_update(self, upd: dict[str, object], resumen: dict[str, int]) -> None:
+        cb = upd.get("callback_query")
+        if isinstance(cb, dict):
+            self._procesar_callback(cb, resumen)
+            return
+        msg = upd.get("message")
+        if isinstance(msg, dict):
+            self._procesar_mensaje_edicion(msg, resumen)
 
     def _procesar_callback(self, cb: dict[str, object], resumen: dict[str, int]) -> None:
         cb_id = str(cb.get("id") or "")
@@ -526,23 +586,24 @@ class TelegramAprobacionHub:
             resumen["solicitadas_mod"] += 1
             if cb_id:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Envía tu modificación."})
-            self._call(
-                "sendMessage",
-                {
-                    "chat_id": self._chat_id,
-                    "parse_mode": "HTML",
-                    "text": (
-                        f"✏️ <b>Modificar</b> <code>{html.escape(aid)}</code> ({html.escape(str(row['titulo']))})\n\n"
-                        "Responde con cualquiera de estas líneas (o texto libre):\n"
-                        "<code>HORA: 2026-12-28 20:15</code>\n"
-                        "<code>TITULO: Nuevo título</code>\n"
-                        "<code>HOOK: Nuevo gancho</code>\n"
-                        "<code>COPY: Nuevo texto completo</code>\n"
-                        "<code>NOTAS: Indicaciones para el agente</code>"
-                    ),
-                    "reply_markup": {"force_reply": True, "selective": True},
-                },
-            )
+            if not os.environ.get("TG_WORKER_URL", "").strip():
+                self._call(
+                    "sendMessage",
+                    {
+                        "chat_id": self._chat_id,
+                        "parse_mode": "HTML",
+                        "text": (
+                            f"✏️ <b>Modificar</b> <code>{html.escape(aid)}</code> ({html.escape(str(row['titulo']))})\n\n"
+                            "Responde con cualquiera de estas líneas (o texto libre):\n"
+                            "<code>HORA: 2026-12-28 20:15</code>\n"
+                            "<code>TITULO: Nuevo título</code>\n"
+                            "<code>HOOK: Nuevo gancho</code>\n"
+                            "<code>COPY: Nuevo texto completo</code>\n"
+                            "<code>NOTAS: Indicaciones para el agente</code>"
+                        ),
+                        "reply_markup": {"force_reply": True, "selective": True},
+                    },
+                )
 
     def _procesar_mensaje_edicion(self, msg: dict[str, object], resumen: dict[str, int]) -> None:
         chat_obj = msg.get("chat")
@@ -553,11 +614,16 @@ class TelegramAprobacionHub:
         if not texto:
             return
 
-        # Permite indicar ID explícito en la respuesta o usar el último botón MODIFICAR pulsado.
         aid = ""
         m_id = re.search(r"\b([a-z0-9]{2,6}_[a-f0-9]{12})\b", texto)
         if m_id is not None:
             aid = m_id.group(1)
+        if not aid:
+            reply_obj = msg.get("reply_to_message")
+            if isinstance(reply_obj, dict):
+                m_rep = re.search(r"\b([a-z0-9]{2,6}_[a-f0-9]{12})\b", str(reply_obj.get("text") or ""))
+                if m_rep is not None:
+                    aid = m_rep.group(1)
         if not aid:
             aid = _leer_estado_cache(self._conn, _PENDING_EDIT_CACHE_KEY, "")
         if not aid:
