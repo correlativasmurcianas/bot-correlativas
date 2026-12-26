@@ -30,6 +30,8 @@ from zoneinfo import ZoneInfo
 from ecosistema_contratos import (
     CTAS_POR_PLATAFORMA,
     LLMRouterProtocol,
+    PALETA_COFRADIAS_MURCIA,
+    PaletaCofradia,
     Plataforma,
     crear_router_ia_comite,
     derechos_permite_imagen,
@@ -74,6 +76,27 @@ _PATRONES_SLOP_LOCAL: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bmarc[oó]\s+un\s+antes\s+y\s+un\s+despu[eé]s\b", re.IGNORECASE),
     re.compile(r"\bsin\s+lugar\s+a\s+dudas\b", re.IGNORECASE),
     re.compile(r"\bpiedra\s+angular\b", re.IGNORECASE),
+)
+
+_REGEX_MARCADORES_SEMANA_SANTA = re.compile(
+    r"\b(?:semana\s+santa|cofrad[ií]a|archicofrad[ií]a|hermandad|procesi[oó]n|procesional|"
+    r"nazaren[oa]s?|penitent\w*|paso|trono|salzillo|colora[do]s?|moraos?|"
+    r"viernes\s+de\s+dolores|s[aá]bado\s+de\s+pasi[oó]n|domingo\s+de\s+ramos|"
+    r"lunes\s+santo|martes\s+santo|mi[eé]rcoles\s+santo|jueves\s+santo|viernes\s+santo|"
+    r"s[aá]bado\s+santo|resurrecci[oó]n|cristo\s+del|virgen\s+de\s+las\s+angustias|"
+    r"santo\s+sepulcro|dolorosa|ver[oó]nica|oraci[oó]n\s+en\s+el\s+huerto)\b",
+    re.IGNORECASE,
+)
+
+_REGEX_OCR_SOSPECHOSO = re.compile(
+    r"(?:\b(?:una|dos|tres|cuatro|cinco|seis|varias)\s+unidades\b|\[ilegible\]|\?\?\?)",
+    re.IGNORECASE,
+)
+
+_REGEX_CTA_CLAVE = re.compile(
+    r"(?:comenta\s+archivo|suscr[ií]bete\s+(?:para|al)|toca\s+el\s+enlace\s+de\s+la\s+bio|"
+    r"sigue\s+el\s+hilo\s+para\s+ver|abre\s+el\s+hilo\s+completo)",
+    re.IGNORECASE,
 )
 
 NOTA_MINIMA_AUDITOR_PLATAFORMA = 7.0
@@ -128,6 +151,51 @@ def _cargar_anti_slop_es() -> object | None:
         return importlib.import_module("anti_slop_es")
     except Exception:
         return None
+
+
+def _limpiar_espacios_unicode(texto: str) -> str:
+    limpio = texto.replace("\u202f", " ").replace("\u00a0", " ")
+    return re.sub(r"[ \t]{2,}", " ", limpio).strip()
+
+
+def _es_contexto_cofrade(pieza: PiezaBaseFuente) -> bool:
+    """Distinguir noticias de Semana Santa/Cofradías de fiestas parroquiales generales."""
+    cuerpo = f"{pieza.titulo} {pieza.texto_base}"
+    if _REGEX_MARCADORES_SEMANA_SANTA.search(cuerpo):
+        return True
+    cof = pieza.cofradia_o_tema.strip().lower()
+    return any(
+        k in cof
+        for k in (
+            "colorao", "salzillo", "moraos", "servitas", "sepulcro",
+            "yacente", "resucitado", "rescate", "sangre", "misericordia",
+            "esperanza", "perdon", "perdón", "caridad", "amparo", "refugio",
+        )
+    ) and any(tok in cuerpo.lower() for tok in ("cofrad", "hermandad", "procesi", "trono", "paso", "titular", "cristo", "virgen"))
+
+
+def _resolver_paleta_segura(pieza: PiezaBaseFuente) -> tuple[PaletaCofradia, bool]:
+    """Evita mapear fiestas patronales (ej. San Nicolás en diciembre) a Cristo del Amparo."""
+    es_cofrade = _es_contexto_cofrade(pieza)
+    if not es_cofrade:
+        return PALETA_COFRADIAS_MURCIA["otros"], False
+    paleta = obtener_paleta_cofradia(pieza.cofradia_o_tema)
+    if paleta.key == "otros":
+        paleta = obtener_paleta_cofradia(f"{pieza.titulo} {pieza.texto_base[:350]}")
+    return paleta, True
+
+
+def _hay_texto_duplicado(texto: str) -> bool:
+    """Detecta párrafos o frases largas repetidas (como CTA duplicada)."""
+    parrafos = [
+        re.sub(r"\s+", " ", p).strip().lower()
+        for p in texto.splitlines()
+        if len(p.strip()) >= 28
+    ]
+    if len(parrafos) != len(set(parrafos)):
+        return True
+    hits_cta = _REGEX_CTA_CLAVE.findall(texto)
+    return len(hits_cta) > 1
 
 
 def mediana_bayesiana(valores: list[float], mediana_global: float, c_peso: int = 3) -> float:
@@ -388,24 +456,31 @@ def especialista_marketing_plataforma(
     pieza: PiezaBaseFuente,
     plataforma: Plataforma,
 ) -> dict[str, object]:
-    """Agente 4: SEO por entidades, atribución UTM y ángulo de difusión sin invención."""
-    paleta = obtener_paleta_cofradia(pieza.cofradia_o_tema)
+    """Agente 4: SEO por entidades, atribución UTM y ángulo de difusión sin falsas cofradías."""
+    paleta, es_cofrade = _resolver_paleta_segura(pieza)
     url_utm = _construir_url_utm(pieza.url_catalogo, plataforma, pieza.origen_id, paleta.key)
-    tags_base = ["#Murcia", "#SemanaSantaMurcia", "#HistoriaDeMurcia", "#ArchivoMurciano"]
-    slug_tag = "#" + re.sub(r"[^A-Za-z0-9]", "", paleta.nombre.title())[:24]
-    if len(slug_tag) > 4 and slug_tag not in tags_base:
-        tags_base.append(slug_tag)
-    if "salzillo" in f"{pieza.cofradia_o_tema} {pieza.titulo}".lower():
+    tags_base = ["#Murcia", "#HistoriaDeMurcia", "#ArchivoMurciano"]
+    if es_cofrade:
+        tags_base.insert(1, "#SemanaSantaMurcia")
+        if paleta.key != "otros":
+            slug_tag = "#" + re.sub(r"[^A-Za-z0-9]", "", paleta.nombre.title())[:24]
+            if len(slug_tag) > 4 and slug_tag not in tags_base:
+                tags_base.append(slug_tag)
+    else:
+        tags_base.append("#PatrimonioMurcia")
+
+    if "salzillo" in f"{pieza.cofradia_o_tema} {pieza.titulo} {pieza.texto_base}".lower():
         tags_base.append("#FranciscoSalzillo")
 
+    etiqueta_tema = paleta.nombre if (es_cofrade and paleta.key != "otros") else "Patrimonio de Murcia"
     if plataforma == Plataforma.FACEBOOK:
-        angulo = f"Memoria local Murcia (35-65+): {paleta.nombre} · {paleta.sede} · enfocado a Compartir en grupos."
+        angulo = f"Memoria local Murcia (35-65+): {etiqueta_tema} · enfocado a Compartir en grupos."
     elif plataforma in (Plataforma.YOUTUBE_SHORTS, Plataforma.YOUTUBE_LONG):
-        angulo = f"YouTube Search SEO: {paleta.nombre} · {pieza.fecha_doc or 'Archivo'} · retención documental."
+        angulo = f"YouTube Search SEO: {etiqueta_tema} · {pieza.fecha_doc or 'Archivo'} · retención documental."
     elif plataforma == Plataforma.TIKTOK:
-        angulo = f"Retención rápida 0-1,5s + SEO entidades ({paleta.nombre}, Murcia, {pieza.fecha_doc})."
+        angulo = f"Retención rápida 0-1,5s + SEO entidades ({etiqueta_tema}, Murcia, {pieza.fecha_doc})."
     else:
-        angulo = f"Debate patrimonial en hilo documentado sobre {paleta.nombre} ({pieza.fuente_documental})."
+        angulo = f"Debate patrimonial en hilo documentado sobre {etiqueta_tema} ({pieza.fuente_documental})."
 
     return {
         "angulo_marketing": angulo,
@@ -413,7 +488,43 @@ def especialista_marketing_plataforma(
         "cta": CTAS_POR_PLATAFORMA[plataforma],
         "url_utm": url_utm,
         "color_cofradia_hex": paleta.tunica_hex,
+        "es_contexto_semana_santa": es_cofrade,
     }
+
+
+def _componer_copy_sin_duplicar_cta(
+    hook: str,
+    cuerpo: str,
+    pregunta: str,
+    cta: str,
+    url_utm: str,
+    tags_str: str,
+) -> str:
+    hook_l = _limpiar_espacios_unicode(hook)
+    cuerpo_l = _limpiar_espacios_unicode(cuerpo)
+    pregunta_l = _limpiar_espacios_unicode(pregunta)
+    cta_l = _limpiar_espacios_unicode(cta)
+
+    # Evita repetir el hook si la IA lo incluyó al principio del cuerpo.
+    if hook_l and cuerpo_l.lower().startswith(hook_l.lower()):
+        hook_l = ""
+
+    cuerpo_norm = re.sub(r"\s+", " ", cuerpo_l).lower()
+    incluir_cta = bool(cta_l) and (
+        cta_l.lower() not in cuerpo_norm and not _REGEX_CTA_CLAVE.search(cuerpo_norm)
+    )
+    if pregunta_l and pregunta_l.lower() in cuerpo_norm:
+        pregunta_l = ""
+
+    partes = [
+        hook_l,
+        cuerpo_l,
+        pregunta_l,
+        cta_l if incluir_cta else "",
+        f"Más en: {url_utm}" if url_utm else "",
+        tags_str,
+    ]
+    return "\n\n".join(p for p in partes if p)
 
 
 def estratega_adaptar_pieza(
@@ -424,20 +535,21 @@ def estratega_adaptar_pieza(
     llm_router: LLMRouterProtocol | None = None,
     notas_editor: str = "",
 ) -> dict[str, object]:
-    """Agente 2: Reescribe creativamente para esa plataforma en fuente cerrada."""
+    """Agente 2: Reescribe creativamente para esa plataforma en fuente cerrada sin duplicar CTA."""
     router = llm_router if llm_router is not None else crear_router_ia_comite()
     cta = str(marketing_info.get("cta") or CTAS_POR_PLATAFORMA[plataforma])
     tags = marketing_info.get("hashtags")
-    tags_str = " ".join(str(t) for t in tags) if isinstance(tags, list) else "#Murcia #SemanaSantaMurcia"
+    tags_str = " ".join(str(t) for t in tags) if isinstance(tags, list) else "#Murcia #ArchivoMurciano"
     url_utm = str(marketing_info.get("url_utm") or "")
 
     guia_red: dict[Plataforma, str] = {
         Plataforma.FACEBOOK: (
-            "Público 35-65+ de Murcia. Primera línea nostálgica o de memoria local (<=95 car.), "
-            "2-3 párrafos pausados con el hecho documental exacto y pregunta abierta final para debate y Compartir."
+            "Público 35-65+ de Murcia. Primera línea nostálgica o de memoria local (<=95 car.) en `hook`, "
+            "2-3 párrafos pausados en `copy_cuerpo` con el hecho documental exacto y pregunta abierta final. "
+            "NO repitas el `hook` ni la CTA dentro de `copy_cuerpo` (se añaden aparte)."
         ),
         Plataforma.YOUTUBE_SHORTS: (
-            "Hook directo de búsqueda en título (<=90 car.) + descripción SEO breve + llamada a suscribirse."
+            "Hook directo de búsqueda en título (<=90 car.) + descripción SEO breve."
         ),
         Plataforma.YOUTUBE_LONG: (
             "Enfoque documental narrativo estructurado para compilación 16:9."
@@ -460,7 +572,9 @@ def estratega_adaptar_pieza(
         prompt_sis = (
             f"Eres el Estratega Especialista de {plataforma.value.upper()} en @lascorrelativasmurcianas.\n"
             f"OBJETIVO: {guia_red[plataforma]}\n"
-            "REGLA INQUEBRANTABLE: CERO INVENCIÓN. Usa exclusivamente datos de la FUENTE CERRADA."
+            "REGLA INQUEBRANTABLE: CERO INVENCIÓN. Usa exclusivamente datos de la FUENTE CERRADA. "
+            "No copies expresiones raras de OCR sin sentido (si un dato no es claro, omítelo). "
+            "NO incluyas la CTA dentro de `copy_cuerpo`."
         )
         prompt_usr = json.dumps(
             {
@@ -469,7 +583,6 @@ def estratega_adaptar_pieza(
                 "fecha_doc": pieza.fecha_doc,
                 "fuente": pieza.fuente_documental,
                 "texto_base": pieza.texto_base[:2200],
-                "cta": cta,
                 "notas_editor": notas_editor,
                 "formato_salida_json": {"titulo": "...", "hook": "...", "copy_cuerpo": "..."},
             },
@@ -477,12 +590,12 @@ def estratega_adaptar_pieza(
         )
         try:
             ia_res = router.generar_json(prompt_sis, prompt_usr, tarea="general", max_tokens=1000)
-            tit_ia = str(ia_res.get("titulo") or pieza.titulo).strip()
-            hook_ia = str(ia_res.get("hook") or tit_ia[:90]).strip()
-            cpo_ia = str(ia_res.get("copy_cuerpo") or "").strip()
+            tit_ia = _limpiar_espacios_unicode(str(ia_res.get("titulo") or pieza.titulo))
+            hook_ia = _limpiar_espacios_unicode(str(ia_res.get("hook") or tit_ia[:90]))
+            cpo_ia = _limpiar_espacios_unicode(str(ia_res.get("copy_cuerpo") or ""))
             if cpo_ia:
-                copy_full = "\n\n".join(
-                    p for p in (hook_ia, cpo_ia, cta, f"Más en: {url_utm}" if url_utm else "", tags_str) if p
+                copy_full = _componer_copy_sin_duplicar_cta(
+                    hook_ia, cpo_ia, "", cta, url_utm, tags_str
                 )
                 return {
                     "titulo": tit_ia[:140],
@@ -504,7 +617,7 @@ def estratega_adaptar_pieza(
         hook_fb = f"{pieza.titulo[:88]} ({pieza.fecha_doc or 'Archivo de Murcia'})"
 
     pregunta = (
-        "¿Conocías este episodio de nuestra Semana Santa? Cuéntanos en comentarios."
+        "¿Conocías este episodio de la historia de Murcia? Cuéntanos en comentarios."
         if plataforma in (Plataforma.FACEBOOK, Plataforma.THREADS, Plataforma.X)
         else ""
     )
@@ -512,8 +625,8 @@ def estratega_adaptar_pieza(
         f"{resumen_limpio}\n\nFuente documental: {pieza.fuente_documental}"
         + (f" ({pieza.fecha_doc})." if pieza.fecha_doc else ".")
     )
-    copy_full = "\n\n".join(
-        p for p in (hook_fb, cuerpo_fb, pregunta, cta, f"Archivo: {url_utm}" if url_utm else "", tags_str) if p
+    copy_full = _componer_copy_sin_duplicar_cta(
+        hook_fb, cuerpo_fb, pregunta, cta, url_utm, tags_str
     )
     return {
         "titulo": pieza.titulo[:140],
@@ -531,7 +644,7 @@ def auditar_pieza_plataforma(
     *,
     llm_router: LLMRouterProtocol | None = None,
 ) -> ResultadoAuditoriaPlataforma:
-    """Agente 3: Auditor fail-closed por plataforma (derechos, duración, anti-slop y rigor)."""
+    """Agente 3: Auditor fail-closed por plataforma (derechos, duración, duplicados, OCR y rigor)."""
     alertas: list[str] = []
     score = 10.0
 
@@ -564,7 +677,14 @@ def auditar_pieza_plataforma(
         alertas.append(f"Hook TikTok demasiado largo ({len(hook)} > 55 car.).")
         score -= 2.0
 
-    # 3. Auditoría humana anti-slop (anti_slop_es.py si existe + detector local).
+    # 3. Calidad editorial: duplicados, artefactos de OCR y muletillas IA.
+    if _hay_texto_duplicado(copy_full):
+        alertas.append("Párrafo o CTA duplicada en el copy.")
+        score -= 2.5
+    if _REGEX_OCR_SOSPECHOSO.search(copy_full):
+        alertas.append("Posible artefacto/error de transcripción OCR ('unidades', '[ilegible]', etc.).")
+        score -= 2.5
+
     for pat in _PATRONES_SLOP_LOCAL:
         if pat.search(copy_full):
             alertas.append(f"Muletilla IA detectada: {pat.pattern}")
@@ -583,16 +703,20 @@ def auditar_pieza_plataforma(
             except Exception:
                 pass
 
-    # 4. Verificación IA de no-invención (si hay router y sin bloqueos críticos previos).
-    if llm_router is not None and score >= 6.0:
+    # 4. Verificación IA exigente de no-invención (sin regalar 10.0 sin auditoría IA).
+    if llm_router is None:
+        score = min(score, 8.5)
+    elif score >= 6.0:
         try:
             vered = llm_router.generar_json(
-                f"Auditor riguroso de {plataforma.value} en fuente cerrada. Penaliza si hay invención.",
+                f"Auditor editorial estricto de {plataforma.value} en FUENTE CERRADA. "
+                "Penaliza cualquier invención, dato raro de OCR (como 'dos unidades'), "
+                "frase repetida o hashtag ajeno al documento (no metas Semana Santa si es una fiesta patronal).",
                 json.dumps(
                     {
                         "fuente_real": pieza.texto_base[:1400],
                         "copy_generado": copy_full[:1400],
-                        "salida": {"aprobado": True, "nota_1_10": 8.5, "motivo": "..."},
+                        "salida": {"aprobado": True, "nota_1_10": 8.0, "motivo": "..."},
                     },
                     ensure_ascii=False,
                 ),
@@ -606,7 +730,7 @@ def auditar_pieza_plataforma(
             if isinstance(raw_n, (int, float)) and not isinstance(raw_n, bool):
                 score = min(score, float(raw_n))
         except RuntimeError:
-            pass
+            score = min(score, 8.0)
 
     score_fin = round(max(0.0, min(score, 10.0)), 2)
     aprobado = score_fin >= NOTA_MINIMA_AUDITOR_PLATAFORMA and not any("Derechos" in a for a in alertas)
