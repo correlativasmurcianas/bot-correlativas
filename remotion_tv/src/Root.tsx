@@ -3,6 +3,11 @@ import { Composition } from 'remotion';
 import { DocumentalTV, DocumentalTVProps } from './DocumentalTV';
 import { CineHuerta, CineHuertaProps } from './CineHuerta';
 import { LabEditorial, LabEditorialProps } from './LabEditorial';
+import {
+  CuriosidadesCofrades,
+  CuriosidadesCofradesProps,
+  defaultCuriosidadesProps,
+} from './CuriosidadesCofrades';
 
 const defaultDocProps: DocumentalTVProps = {
   durationInFrames: 900,
@@ -93,6 +98,18 @@ export const RemotionRoot: React.FC = () => {
         width={1080}
         height={1920}
         defaultProps={defaultLabProps}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
+        })}
+      />
+      <Composition
+        id="CuriosidadesCofrades"
+        component={CuriosidadesCofrades}
+        durationInFrames={900}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={defaultCuriosidadesProps}
         calculateMetadata={({ props }) => ({
           durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
         })}
