@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import ia_comite
@@ -15,7 +17,7 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-if hasattr(sys.stdout, "reconfigure"):
+if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
 
 
@@ -63,9 +65,10 @@ ARCHIVOS_PROHIBIDOS = {
 
 PATRONES_TRANSITORIOS = re.compile(
     r"(429|HTTP 50[0234]|500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|"
-    r"504 Gateway|DEADLINE_EXCEEDED|timed out|ReadTimeout|socket\.timeout|ConnectionError|"
-    r"ConnectionResetError|ECONNRESET|RemoteDisconnected|RemoteProtocolError|SSLError|"
-    r"ServerError|Temporary failure in name resolution|RESOURCE_EXHAUSTED|UNAVAILABLE|"
+    r"504 Gateway|DEADLINE_EXCEEDED|timed out|ReadTimeout|ETIMEDOUT|socket\.timeout|"
+    r"ConnectionError|ConnectionResetError|ECONNRESET|EAI_AGAIN|BrokenPipeError|"
+    r"RemoteDisconnected|RemoteProtocolError|SSLError|ServerError|"
+    r"Temporary failure in name resolution|RESOURCE_EXHAUSTED|UNAVAILABLE|"
     r"TLS connect error|rate limit exceeded|Could not resolve host|2207076)",
     re.I,
 )
@@ -82,8 +85,9 @@ _PATRON_LOG_ERROR = re.compile(
     r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|SyntaxError|"
     r"TypeError|KeyError|AttributeError|ImportError|IndentationError|ZeroDivisionError|"
     r"AssertionError|ResolutionImpossible|No matching distribution|F821|F823|"
-    r"error TS\d{4}|TimeoutError|TIMEOUT|syntax-check|actionlint|E: |Err:|HTTP [45]\d\d|"
-    r"FAILED|GLIBC_|Process completed with exit code|exit code|Indica una consulta|❌|⛔)",
+    r"error TS\d{4}|error\[|TimeoutError|TIMEOUT|syntax-check|actionlint|E: |Err:|"
+    r"HTTP [45]\d\d|FAILED|GLIBC_|Process completed with exit code|exit code|"
+    r"Indica una consulta|❌|⛔)",
     re.I,
 )
 
@@ -123,7 +127,7 @@ def _sanear_secretos(texto: object) -> str:
     if WEBAPP_SECRET:
         s = s.replace(WEBAPP_SECRET, "***")
     return _PATRON_SECRETO.sub(
-        lambda m: (m.group(2) + "***") if m.group(2) else "[SECRET_ENMASCARADO]",
+        lambda m: (str(m.group(2)) + "***") if m.group(2) else "[SECRET_ENMASCARADO]",
         s,
     )
 
@@ -142,7 +146,7 @@ def _gh_headers() -> dict[str, str]:
     return h
 
 
-def _sheets_exec(req):
+def _sheets_exec(req: Any) -> Any:
     for intento in range(3):
         try:
             return req.execute()
@@ -156,9 +160,10 @@ def _sheets_exec(req):
                 time.sleep(4 * (intento + 1))
                 continue
             raise
+    return {}
 
 
-def _sheets_client():
+def _sheets_client() -> Any:
     if not SA_KEY_RAW or not SHEET_ID:
         return None
     sa = json.loads(SA_KEY_RAW)
@@ -172,6 +177,14 @@ def _norm_rel(ruta: str) -> str:
     return re.sub(r"^(?:\./)+", "", str(ruta or "").strip().replace("\\", "/"))
 
 
+def _normalizar_lista_archivos(raw: object) -> list[str]:
+    if isinstance(raw, list):
+        return [_norm_rel(str(x)) for x in raw if str(x).strip()]
+    if isinstance(raw, str) and raw.strip():
+        return [_norm_rel(x) for x in raw.split(",") if x.strip()]
+    return []
+
+
 def _es_workflow_interno_ignorable(wf_name: str, wf_path: str) -> bool:
     n = str(wf_name or "").lower()
     p = _norm_rel(wf_path).lower()
@@ -180,24 +193,34 @@ def _es_workflow_interno_ignorable(wf_name: str, wf_path: str) -> bool:
     return any(t in n for t in ("watchdog", "laboratorio de modos", "lab modos", "lab_modos"))
 
 
-def _obtener_run_objetivo() -> dict | None:
+def _obtener_run_objetivo() -> dict[str, Any] | None:
     if FAILED_RUN_ID:
         r = _HTTP.get(
             f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs/{FAILED_RUN_ID}",
             headers=_gh_headers(),
             timeout=15,
         )
-        return r.json() if r.status_code == 200 else None
+        if r.status_code == 200:
+            data = r.json()
+            return data if isinstance(data, dict) else None
+        return None
 
+    # status=completed detecta tanto 'failure' como 'timed_out'
     r = _HTTP.get(
         f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs",
-        params={"status": "failure", "per_page": 10},
+        params={"status": "completed", "per_page": 25},
         headers=_gh_headers(),
         timeout=15,
     )
     if r.status_code == 200:
-        for run in r.json().get("workflow_runs", []):
-            if _es_workflow_interno_ignorable(run.get("name", ""), run.get("path", "")):
+        data = r.json()
+        runs = data.get("workflow_runs", []) if isinstance(data, dict) else []
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            if str(run.get("conclusion") or "").lower() not in ("failure", "timed_out"):
+                continue
+            if _es_workflow_interno_ignorable(str(run.get("name") or ""), str(run.get("path") or "")):
                 continue
             return run
     return None
@@ -211,12 +234,20 @@ def _descargar_log_fallido(run_id: int) -> tuple[str, str, str]:
     )
     if rj.status_code != 200:
         return "", "", f"(jobs HTTP {rj.status_code})"
-    jobs = rj.json().get("jobs", [])
-    fallidos = [j for j in jobs if j.get("conclusion") in ("failure", "timed_out")]
+    jobs_data = rj.json()
+    jobs = jobs_data.get("jobs", []) if isinstance(jobs_data, dict) else []
+    fallidos = [
+        j for j in jobs
+        if isinstance(j, dict) and j.get("conclusion") in ("failure", "timed_out")
+    ]
     if not fallidos:
         return "", "", "(sin job fallido)"
     job = fallidos[0]
-    pasos = [s.get("name", "") for s in job.get("steps", []) if s.get("conclusion") == "failure"]
+    pasos = [
+        str(s.get("name") or "")
+        for s in (job.get("steps") or [])
+        if isinstance(s, dict) and s.get("conclusion") == "failure"
+    ]
     paso_txt = ", ".join(pasos) or "desconocido"
 
     rl = _HTTP.get(
@@ -226,9 +257,11 @@ def _descargar_log_fallido(run_id: int) -> tuple[str, str, str]:
         timeout=25,
     )
     if rl.status_code != 200:
-        return job.get("name", ""), paso_txt, f"Paso fallido: {paso_txt}"
+        return str(job.get("name") or ""), paso_txt, f"Paso fallido: {paso_txt}"
 
-    lineas_crudas = rl.text.splitlines()
+    # Evitar picos de RAM en logs gigantes de Remotion / FFmpeg
+    texto_tail = rl.text[-250_000:]
+    lineas_crudas = texto_tail.splitlines()
     lineas = [lin for lin in lineas_crudas if lin.strip() and not _PATRON_RUIDO_LOG.search(lin)]
     if not lineas:
         lineas = lineas_crudas
@@ -240,14 +273,19 @@ def _descargar_log_fallido(run_id: int) -> tuple[str, str, str]:
                 for j in range(max(0, i - 3), i):
                     indices.add(j)
     sel = [lineas[i] for i in sorted(indices)] if indices else lineas[-40:]
-    return job.get("name", ""), paso_txt, _sanear_secretos("\n".join(sel[-35:])[-3500:])
+    return str(job.get("name") or ""), paso_txt, _sanear_secretos("\n".join(sel[-35:])[-3500:])
 
 
 def _extraer_contexto_codigo_traceback(extracto: str) -> str:
-    """Extrae líneas reales alrededor del error tanto en Tracebacks Python como en TypeScript/Remotion."""
+    """Extrae líneas reales alrededor del fallo en Tracebacks Python, ty y TypeScript/Remotion."""
     py_matches = re.findall(r'File "([^"]+\.py)", line (\d+)', extracto)
-    ts_matches = re.findall(r"([A-Za-z0-9_./\\-]+\.(?:ts|tsx))[\(:](\d+)[,:]\d+", extracto)
-    todos = py_matches[-2:] + ts_matches[-2:]
+    ty_matches = re.findall(r"-->\s*([A-Za-z0-9_./\\-]+\.py):(\d+):\d+", extracto)
+    ts_matches = [
+        (m_arch, m_lin)
+        for m_arch, m_lin in re.findall(r"([A-Za-z0-9_./\\-]+\.(?:ts|tsx))[\(:](\d+)[,:]\d+", extracto)
+        if not m_arch.lower().startswith(("http", "//"))
+    ]
+    todos = (py_matches + ty_matches)[-2:] + ts_matches[-2:]
     if not todos:
         return ""
     root_real = os.path.realpath(ROOT)
@@ -267,7 +305,7 @@ def _extraer_contexto_codigo_traceback(extracto: str) -> str:
             nombre_base,
             os.path.join("modos_lab_plugins", nombre_base),
         ]
-        ruta_real = None
+        ruta_real: str | None = None
         for cand in rel_posibles:
             p_abs = os.path.realpath(os.path.join(ROOT, cand))
             if p_abs.startswith(root_real + os.sep) and os.path.isfile(p_abs):
@@ -295,9 +333,21 @@ def _listar_archivos_repo() -> list[str]:
     rem_src = os.path.join(ROOT, "remotion_tv", "src")
     return sorted(
         [f for f in os.listdir(ROOT) if f.endswith(".py")]
-        + ([f"modos_lab_plugins/{f}" for f in os.listdir(plugins_dir) if f.endswith(".py")] if os.path.isdir(plugins_dir) else [])
-        + ([f".github/workflows/{f}" for f in os.listdir(wf_dir) if f.endswith((".yml", ".yaml"))] if os.path.isdir(wf_dir) else [])
-        + ([f"remotion_tv/src/{f}" for f in os.listdir(rem_src) if f.endswith((".ts", ".tsx"))] if os.path.isdir(rem_src) else [])
+        + (
+            [f"modos_lab_plugins/{f}" for f in os.listdir(plugins_dir) if f.endswith(".py")]
+            if os.path.isdir(plugins_dir)
+            else []
+        )
+        + (
+            [f".github/workflows/{f}" for f in os.listdir(wf_dir) if f.endswith((".yml", ".yaml"))]
+            if os.path.isdir(wf_dir)
+            else []
+        )
+        + (
+            [f"remotion_tv/src/{f}" for f in os.listdir(rem_src) if f.endswith((".ts", ".tsx"))]
+            if os.path.isdir(rem_src)
+            else []
+        )
     )
 
 
@@ -307,13 +357,13 @@ def main() -> None:
         print("No se encontró ningún workflow fallido que revisar.")
         return
 
-    run_id = run["id"]
+    run_id = int(run["id"])
     wf_name = FAILED_WF_NAME or str(run.get("name") or "Workflow")
     wf_path = _norm_rel(str(run.get("path") or ""))
     branch = FAILED_HEAD_BRANCH or str(run.get("head_branch") or "main")
-    attempt = max(FAILED_RUN_ATTEMPT, int(run.get("run_attempt") or 1))
+    attempt = max(FAILED_RUN_ATTEMPT, _parse_int_positivo(run.get("run_attempt"), 1))
 
-    print(f"=== WATCHDOG v2: {wf_name} (run={run_id}, rama={branch}, intento={attempt}) ===")
+    print(f"=== WATCHDOG v2.1: {wf_name} (run={run_id}, rama={branch}, intento={attempt}) ===")
 
     if branch.startswith(("lab/", "autofix/", "auto-update/")):
         print("Rama experimental o auto-update; ignorado para evitar bucles.")
@@ -362,11 +412,16 @@ Extracto del log:
 REGLAS: NUNCA culpes a Node.js 20 deprecated ni warnings de onnxruntime/punycode. NUNCA bajes versiones de acciones ni edites requirements.txt.
 SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","causa_raiz":"...","que_hara":"...","riesgo":"BAJO","archivos":["{wf_path or 'archivo.py'}"]}}"""
 
-    diag = ia_comite.analizar_texto_multimotor(
-        prompt, inicio=time.time(), max_seg=85, max_tokens=1100,
-        tarea="auditar", nivel_razonamiento="LOW",
+    diag_raw = ia_comite.analizar_texto_multimotor(
+        prompt,
+        inicio=time.time(),
+        max_seg=85,
+        max_tokens=1100,
+        tarea="auditar",
+        nivel_razonamiento="LOW",
         claves_requeridas=("titulo", "que_falla", "archivos"),
-    ) or {
+    )
+    diag: dict[str, Any] = diag_raw if isinstance(diag_raw, dict) else {
         "titulo": f"Fix {wf_name}: fallo en {paso_txt}"[:70],
         "que_falla": f"{wf_name} falló en '{paso_txt}': {extracto[:220]}",
         "causa_raiz": extracto[:280],
@@ -378,22 +433,37 @@ SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","
     diag_txt = json.dumps(diag, ensure_ascii=False).lower()
     if "node.js 20" in diag_txt or "deprecación de node" in diag_txt or "deprecacion de node" in diag_txt:
         print("-> Descartado por culpar a advertencia cosmética de Node.js 20.")
-        _avisar_seguro(f"⚠️ Watchdog: fallo real por revisar en {wf_name}", f"Paso: {paso_txt}\nExtracto:\n{extracto[:300]}")
+        _avisar_seguro(
+            f"⚠️ Watchdog: fallo real por revisar en {wf_name}",
+            f"Paso: {paso_txt}\nExtracto:\n{extracto[:300]}",
+        )
         return
 
-    archs = [a_n for a_n in (_norm_rel(str(a)) for a in (diag.get("archivos") or [])) if a_n in archivos_set]
+    archs = [a_n for a_n in _normalizar_lista_archivos(diag.get("archivos")) if a_n in archivos_set]
     if not archs and wf_path in archivos_set:
         archs = [wf_path]
 
     svc = _sheets_client()
-    if not svc:
+    if svc is None:
         print("Sin acceso a Sheets; diagnóstico:", _sanear_secretos(json.dumps(diag, ensure_ascii=False)))
         return
 
-    rows = _sheets_exec(svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:L")).get("values", [])
+    rows_resp = _sheets_exec(
+        svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:L"
+        )
+    )
+    rows = rows_resp.get("values", []) if isinstance(rows_resp, dict) else []
+
+    pid = f"WD_{run_id}"
+    pids_existentes: set[str] = set()
     activos_tit: set[str] = set()
     activos_arch: set[str] = set()
     for r in rows:
+        if not isinstance(r, list) or not r:
+            continue
+        if r[0]:
+            pids_existentes.add(str(r[0]).strip())
         est = str(r[11] if len(r) > 11 else "").strip().upper()
         if est in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO", "REVISION_MANUAL"):
             if len(r) > 4 and r[4]:
@@ -404,12 +474,15 @@ SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","
                     if a_n:
                         activos_arch.add(a_n)
 
+    if pid in pids_existentes:
+        print(f"Propuesta '{pid}' ya registrada previamente.")
+        return
+
     tit = _sanear_secretos(str(diag.get("titulo") or f"Fix {wf_name}"))[:75]
     if tit.lower() in activos_tit or (archs and all(a in activos_arch for a in archs)):
         print(f"Propuesta equivalente ya activa en '{TAB_PROPUESTAS}': {tit}")
         return
 
-    pid = f"WD_{run_id}"
     ahora_es = datetime.now(timezone.utc).astimezone(TZ_ES).strftime("%d/%m/%Y %H:%M")
     riesgo = str(diag.get("riesgo") or "BAJO").upper()
     if riesgo not in ("BAJO", "MEDIO", "ALTO"):
@@ -436,7 +509,7 @@ SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","
                 "values": [[
                     pid, ahora_es, "WATCHDOG_AUTO", "CORRECCION_BUG", tit,
                     que_falla_s, causa_s, que_hara_s, riesgo,
-                    "Validado en rama lab/* con Ruff (E9,F63,F7,F82,F823) + tsc + Actionlint + tests_sistema.py",
+                    "Validado en rama lab/* con Ruff + ty + tsc + Actionlint + tests_sistema.py",
                     ", ".join(archs)[:220], estado_inicial, "", "", "", "",
                 ]]
             },
@@ -461,10 +534,16 @@ SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","
             )
             print(f"-> Auto-reparación segura disparada (HTTP {r_d.status_code}).")
             if r_d.status_code not in (200, 204):
-                _avisar_seguro(f"⚠️ Watchdog no pudo lanzar auto-reparación ({pid})", f"WF: {wf_name} | HTTP {r_d.status_code}\n{que_falla_s[:220]}")
+                _avisar_seguro(
+                    f"⚠️ Watchdog no pudo lanzar auto-reparación ({pid})",
+                    f"WF: {wf_name} | HTTP {r_d.status_code}\n{que_falla_s[:220]}",
+                )
         except Exception as e_d:
             print(f"   [Aviso dispatch lab_modos] {str(e_d)[:120]}")
-            _avisar_seguro(f"⚠️ Watchdog no pudo lanzar auto-reparación ({pid})", f"WF: {wf_name}\nExcepción: {str(e_d)[:160]}")
+            _avisar_seguro(
+                f"⚠️ Watchdog no pudo lanzar auto-reparación ({pid})",
+                f"WF: {wf_name}\nExcepción: {str(e_d)[:160]}",
+            )
 
 
 if __name__ == "__main__":
