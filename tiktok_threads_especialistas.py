@@ -7,7 +7,7 @@ Incluye:
 - Generador de hilos patrimoniales Threads (<=500) / X (<=280) con control estricto de derechos.
 - Publicador encadenado Threads Graph API (`reply_to_id`) SOLO tras `Aceptar` en Telegram.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ import re
 import sqlite3
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -87,20 +86,23 @@ class UrllibPostJsonTransport:
         if headers:
             req_headers.update(headers)
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+        req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")  # noqa: S310
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
                 raw = resp.read(2_000_000).decode("utf-8", errors="replace")
                 dec: object = json.loads(raw) if raw.strip() else {}
                 return {"status": int(resp.status), "body": dec if isinstance(dec, dict) else {"data": dec}}
         except urllib.error.HTTPError as exc:
-            raw_err = exc.read(32768).decode("utf-8", errors="replace")
+            try:
+                raw_err = exc.read(32768).decode("utf-8", errors="replace")
+            except OSError:
+                raw_err = ""
             try:
                 dec_e: object = json.loads(raw_err)
                 return {"status": int(exc.code), "body": dec_e if isinstance(dec_e, dict) else {"error": redactar_secretos(raw_err)}}
             except json.JSONDecodeError:
                 return {"status": int(exc.code), "body": {"error": redactar_secretos(raw_err)}}
-        except (urllib.error.URLError, TimeoutError, OSError) as exc_net:
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc_net:
             return {"status": 0, "body": {"error": redactar_secretos(str(exc_net))}}
 
 
@@ -194,8 +196,14 @@ def _extraer_int(valor: object) -> int:
         return int(valor)
     if isinstance(valor, (int, float)):
         return int(valor)
-    if isinstance(valor, str) and valor.strip().isdigit():
-        return int(valor.strip())
+    if isinstance(valor, str):
+        txt = valor.strip()
+        if txt.isdigit():
+            return int(txt)
+        try:
+            return int(float(txt))
+        except ValueError:
+            return 0
     return 0
 
 
@@ -248,7 +256,7 @@ def ejecutar_auditoria_tiktok(
         {"max_count": 20},
         headers={"Authorization": f"Bearer {tiktok_access_token.strip()}"},
     )
-    if resp["status"] >= 400:
+    if resp["status"] == 0 or resp["status"] >= 400:
         raise RuntimeError(f"Error TikTok Video List ({resp['status']}): {redactar_secretos(str(resp['body']))}")
 
     data_obj = resp["body"].get("data")
@@ -403,7 +411,7 @@ def publicar_aprobadas_tiktok(
         if dry_run:
             resultados.append({"aprobacion_id": aid, "estado": "dry_run_listo", "privacy": priv_segura})
             continue
-        if not video_url.startswith("https://"):
+        if not video_url.startswith("https://") or not url_publica_segura(video_url):
             resultados.append(
                 {
                     "aprobacion_id": aid,
@@ -432,8 +440,10 @@ def publicar_aprobadas_tiktok(
             headers={"Authorization": f"Bearer {tiktok_access_token.strip()}"},
         )
         data_r = resp["body"].get("data")
+        err_r = resp["body"].get("error")
+        err_code = str(err_r.get("code") or "ok") if isinstance(err_r, dict) else "ok"
         pub_id = str(data_r.get("publish_id") or "") if isinstance(data_r, dict) else ""
-        if resp["status"] == 200 and pub_id:
+        if resp["status"] == 200 and err_code == "ok" and pub_id:
             marcar_publicada(conn, aid, url_publicada=f"tiktok_publish_id:{pub_id}")
             resultados.append({"aprobacion_id": aid, "estado": "publicada", "publish_id": pub_id, "privacy": priv_segura})
         else:
@@ -523,7 +533,7 @@ def ejecutar_auditoria_threads(
         f"{THREADS_API_BASE}/me/threads",
         {"fields": "id,text,timestamp,permalink", "limit": "25", "access_token": tok},
     )
-    if resp["status"] >= 400:
+    if resp["status"] == 0 or resp["status"] >= 400:
         raise RuntimeError(f"Error Threads API ({resp['status']}): {redactar_secretos(str(resp['body']))}")
     items = resp["body"].get("data")
     metricas: list[MetricaThreads] = []
@@ -546,7 +556,7 @@ def ejecutar_auditoria_threads(
                 {"metric": "views,likes,replies,reposts,quotes", "access_token": tok},
             )
             vals_m: dict[str, int] = {}
-            ins_data = ins["body"].get("data") if ins["status"] < 400 else []
+            ins_data = ins["body"].get("data") if 0 < ins["status"] < 400 else []
             for entry in ins_data if isinstance(ins_data, list) else []:
                 if not isinstance(entry, dict):
                     continue
@@ -668,7 +678,8 @@ def publicar_aprobadas_threads(
         error_hilo = ""
         for p_dict in posts:
             txt = str(p_dict.get("texto") or "")[:500]
-            img_u = str(p_dict.get("imagen_url") or "")
+            raw_img = str(p_dict.get("imagen_url") or "").strip()
+            img_u = raw_img if (raw_img.startswith("https://") and url_publica_segura(raw_img)) else ""
             create_payload: dict[str, object] = {
                 "media_type": "IMAGE" if img_u else "TEXT",
                 "text": txt,
@@ -681,7 +692,7 @@ def publicar_aprobadas_threads(
 
             r_create = tr.post_json(f"{THREADS_API_BASE}/{uid}/threads", create_payload)
             creation_id = str(r_create["body"].get("id") or "")
-            if r_create["status"] >= 400 or not creation_id:
+            if r_create["status"] == 0 or r_create["status"] >= 400 or not creation_id:
                 error_hilo = redactar_secretos(str(r_create["body"]))[:220]
                 break
 
@@ -693,7 +704,7 @@ def publicar_aprobadas_threads(
                 {"creation_id": creation_id, "access_token": tok},
             )
             pub_id = str(r_pub["body"].get("id") or "")
-            if r_pub["status"] >= 400 or not pub_id:
+            if r_pub["status"] == 0 or r_pub["status"] >= 400 or not pub_id:
                 error_hilo = redactar_secretos(str(r_pub["body"]))[:220]
                 break
             if not primer_id:
@@ -701,7 +712,14 @@ def publicar_aprobadas_threads(
             prev_published_id = pub_id
 
         if error_hilo or not primer_id:
-            resultados.append({"aprobacion_id": aid, "estado": "error", "error": error_hilo or "Fallo publicando hilo"})
+            err_entry: dict[str, object] = {
+                "aprobacion_id": aid,
+                "estado": "error",
+                "error": error_hilo or "Fallo publicando hilo",
+            }
+            if primer_id:
+                err_entry["thread_id_parcial"] = primer_id
+            resultados.append(err_entry)
         else:
             marcar_publicada(conn, aid, url_publicada=f"https://www.threads.net/post/{primer_id}")
             resultados.append({"aprobacion_id": aid, "estado": "publicada", "thread_id": primer_id, "posts_publicados": len(posts)})
