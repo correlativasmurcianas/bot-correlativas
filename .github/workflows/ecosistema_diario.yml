@@ -29,6 +29,7 @@ concurrency:
 
 permissions:
   contents: read
+  packages: read
   pages: write
   id-token: write
 
@@ -43,7 +44,7 @@ jobs:
     timeout-minutes: 30
     env:
       MODO_EXEC: ${{ github.event.inputs.modo || 'completo' }}
-      DRY_RUN_FLAG: ${{ github.event.inputs.dry_run && '--dry-run' || '' }}
+      DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == true && '--dry-run' || '' }}
       SHEET_ID: ${{ secrets.SHEET_ID }}
       GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
       DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
@@ -87,7 +88,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Restaurar base SQLite del ecosistema
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: estado/ecosistema.db
           key: ecosistema-db-${{ github.run_id }}
@@ -125,8 +126,10 @@ jobs:
       - name: Auditores Independientes por Plataforma (FB / YT / TikTok / Threads)
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_auditorias'
         run: |
+          SYNC_FB=""
+          if [ -z "$DRY_RUN_FLAG" ]; then SYNC_FB="--sincronizar-sheets"; fi
           if [ -n "$META_ACCESS_TOKEN" ] && [ -n "${META_PAGE_ID}${FB_PAGE_ID}" ]; then
-            python auditor_facebook_v2.py --db estado/ecosistema.db --sincronizar-sheets
+            python auditor_facebook_v2.py --db estado/ecosistema.db $SYNC_FB
           fi
           if [ -n "$YOUTUBE_OAUTH_ACCESS_TOKEN" ]; then
             python youtube_especialista_y_docs.py --db estado/ecosistema.db --modo auditar
@@ -154,13 +157,12 @@ jobs:
           if [ -n "$META_ACCESS_TOKEN" ] && [ -n "${META_PAGE_ID}${FB_PAGE_ID}" ]; then
             python fb_publicador_aprobado.py --db estado/ecosistema.db --modo publicar $DRY_RUN_FLAG
           fi
-          if [ -n "$YOUTUBE_OAUTH_REFRESH_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
-            python youtube_especialista_y_docs.py --db estado/ecosistema.db --modo publicar $DRY_RUN_FLAG
+          # Un solo publicador por plataforma (evita dobles ejecuciones sobre la misma cola).
+          if [ -n "$YOUTUBE_CLIENT_ID" ] && [ -n "$YOUTUBE_CLIENT_SECRET" ] && [ -n "$YOUTUBE_OAUTH_REFRESH_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
             python youtube_publicador_api.py --db estado/ecosistema.db $DRY_RUN_FLAG
           fi
           if [ -n "$TIKTOK_ACCESS_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
             python tiktok_threads_especialistas.py --db estado/ecosistema.db --red tiktok --modo publicar $DRY_RUN_FLAG
-            python tiktok_publicador_api.py --db estado/ecosistema.db $DRY_RUN_FLAG
           fi
           if [ -n "$THREADS_ACCESS_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
             python tiktok_threads_especialistas.py --db estado/ecosistema.db --red threads --modo publicar $DRY_RUN_FLAG
@@ -170,14 +172,21 @@ jobs:
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel'
         run: |
           SYNC_FLAG=""
-          if [ -n "$SHEET_ID" ] && [ -n "$GCP_SA_KEY" ]; then SYNC_FLAG="--sync-sheets"; fi
+          if [ -z "$DRY_RUN_FLAG" ] && [ -n "$SHEET_ID" ] && [ -n "$GCP_SA_KEY" ]; then SYNC_FLAG="--sync-sheets"; fi
           python monetizacion_funnel.py --db estado/ecosistema.db $SYNC_FLAG
           python landing_generador_static.py --salida-dir docs
 
-      - name: Consolidar SQLite WAL y subir artefactos
+      - name: Consolidar SQLite WAL
         if: always()
         run: |
           python -c "import sqlite3, pathlib; p=pathlib.Path('estado/ecosistema.db'); c=sqlite3.connect(p) if p.exists() else None; c and (c.execute('PRAGMA wal_checkpoint(TRUNCATE);'), c.close())"
+
+      - name: Guardar base SQLite del ecosistema (incluso si hay error)
+        if: always() && hashFiles('estado/ecosistema.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: estado/ecosistema.db
+          key: ecosistema-db-${{ github.run_id }}
 
       - name: Subir artefacto estado/
         if: always()
@@ -188,14 +197,14 @@ jobs:
           retention-days: 14
 
       - name: Empaquetar sitio estático para GitHub Pages
-        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel'
+        if: (env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel') && env.DRY_RUN_FLAG == ''
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs/
 
   deploy_pages:
     needs: orquestador_ecosistema
-    if: success() && (github.event.inputs.modo == 'completo' || github.event.inputs.modo == 'solo_landing_y_funnel' || github.event_name == 'schedule')
+    if: success() && (github.event.inputs.dry_run != true) && (github.event.inputs.modo == 'completo' || github.event.inputs.modo == 'solo_landing_y_funnel' || github.event_name == 'schedule')
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
