@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import html as html_lib
 import io
 import json
 import os
@@ -11,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -52,7 +52,7 @@ WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_ACCESS_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
 
-RUBRICA_VER = "v4.2"
+RUBRICA_VER = "v4.3"
 DEADLINE_JOB_S = 540
 TAB_CREATIVO = "Auditoria_Creativa_Reels"
 TAB_PROPUESTAS = "Propuestas_Mejora"
@@ -77,6 +77,10 @@ if SA_KEY_RAW:
     drive_svc = build("drive", "v3", credentials=creds, cache_discovery=False)
 else:
     SA_KEY_JSON = {}
+
+
+def _bin(nombre: str) -> str:
+    return shutil.which(nombre) or nombre
 
 
 def _sheets_exec(req: Any) -> Any:
@@ -308,11 +312,12 @@ def _detectar_cortes_reales(mp4_path: str, dur_s: float) -> tuple[int, float]:
 
 
 def _medir_silencios_seg(mp4_path: str, dur_s: float) -> tuple[float, float]:
-    if not shutil.which("ffmpeg"):
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
         return 0.0, 0.0
     try:
         p = subprocess.run(
-            ["ffmpeg", "-i", mp4_path, "-af", "silencedetect=noise=-38dB:d=0.6", "-f", "null", "-"],
+            [ffmpeg_bin, "-i", mp4_path, "-af", "silencedetect=noise=-38dB:d=0.6", "-f", "null", "-"],
             capture_output=True, text=True, timeout=25,
         )
         durs = [float(x) for x in re.findall(r"silence_duration:\s*([\d.]+)", p.stderr or "")]
@@ -344,19 +349,21 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict[str, Any]:
 
         vol_mean_db: float | None = None
         vol_max_db: float | None = None
-        try:
-            pv = subprocess.run(
-                ["ffmpeg", "-i", mp4_path, "-af", "volumedetect", "-f", "null", "-"],
-                capture_output=True, text=True, timeout=25,
-            )
-            mm = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", pv.stderr or "")
-            mx = re.search(r"max_volume:\s*([-\d.]+)\s*dB", pv.stderr or "")
-            if mm:
-                vol_mean_db = float(mm.group(1))
-            if mx:
-                vol_max_db = float(mx.group(1))
-        except Exception:
-            pass
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            try:
+                pv = subprocess.run(
+                    [ffmpeg_bin, "-i", mp4_path, "-af", "volumedetect", "-f", "null", "-"],
+                    capture_output=True, text=True, timeout=25,
+                )
+                mm = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", pv.stderr or "")
+                mx = re.search(r"max_volume:\s*([-\d.]+)\s*dB", pv.stderr or "")
+                if mm:
+                    vol_mean_db = float(mm.group(1))
+                if mx:
+                    vol_max_db = float(mx.group(1))
+            except Exception:
+                pass
 
         cap = cv2.VideoCapture(mp4_path)
         try:
@@ -575,14 +582,15 @@ def _normalizar_youtube_url(url: str) -> str:
 
 
 def _descargar_clip_referencia_ytdlp(url: str, max_dur_s: int = 75, max_bytes: int = 16_000_000) -> bytes:
-    if not url or not shutil.which("yt-dlp"):
+    yt_bin = shutil.which("yt-dlp")
+    if not url or not yt_bin:
         return b""
     with tempfile.TemporaryDirectory() as td:
         out_tmpl = os.path.join(td, "ref.%(ext)s")
         try:
             subprocess.run(
                 [
-                    "yt-dlp", "--no-playlist", "--quiet", "--no-warnings",
+                    yt_bin, "--no-playlist", "--quiet", "--no-warnings",
                     "--match-filter", f"duration <= {max_dur_s}",
                     "-f", "mp4[height<=640]/worst[ext=mp4]/worst",
                     "-o", out_tmpl, url,
@@ -675,6 +683,22 @@ def _descubrir_reels_ig_oficiales(t_inicio: float) -> tuple[list[dict[str, Any]]
     return ig_datos, obs_ig
 
 
+def _parsear_feed_youtube_sin_xml(xml_txt: str) -> list[tuple[int, str, str]]:
+    """Extrae entradas de Atom YouTube sin usar xml.etree (inmune a ataques XXE / S314)."""
+    entradas: list[tuple[int, str, str]] = []
+    for bloque in re.findall(r"<entry\b[^>]*>([\s\S]*?)</entry>", xml_txt or "", re.I):
+        m_lk = re.search(r'<link[^>]+href=["\']([^"\']+)["\']', bloque, re.I)
+        m_tit = re.search(r"<title[^>]*>([\s\S]*?)</title>", bloque, re.I)
+        m_st = re.search(r'media:statistics[^>]+views=["\'](\d+)["\']', bloque, re.I)
+        u = _normalizar_youtube_url(m_lk.group(1) if m_lk else "")
+        if not u:
+            continue
+        tit = html_lib.unescape(re.sub(r"<[^>]+>", "", m_tit.group(1))).strip() if m_tit else ""
+        views = int(m_st.group(1)) if m_st else 0
+        entradas.append((views, u, tit))
+    return entradas
+
+
 def _descubrir_youtube_rss_y_busqueda() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     yt_cands: list[dict[str, Any]] = []
     web_items: list[dict[str, Any]] = []
@@ -683,17 +707,7 @@ def _descubrir_youtube_rss_y_busqueda() -> tuple[list[dict[str, Any]], list[dict
         try:
             rf = requests.get(f"https://www.youtube.com/feeds/videos.xml?channel_id={ch_id}", timeout=12)
             if rf.status_code == 200:
-                root = ET.fromstring(rf.text)
-                ns = {"atom": "http://www.w3.org/2005/Atom", "media": "http://search.yahoo.com/mrss/"}
-                entradas: list[tuple[int, str, str]] = []
-                for ent in root.findall("atom:entry", ns):
-                    lk = ent.find("atom:link", ns)
-                    tit = ent.findtext("atom:title", default="", namespaces=ns)
-                    st = ent.find(".//media:statistics", ns)
-                    views = int(st.attrib.get("views", "0")) if st is not None else 0
-                    u = _normalizar_youtube_url(lk.attrib.get("href", "") if lk is not None else "")
-                    if u:
-                        entradas.append((views, u, tit))
+                entradas = _parsear_feed_youtube_sin_xml(rf.text)
                 for views, u, tit in sorted(entradas, reverse=True)[:2]:
                     if u not in vistos:
                         vistos.add(u)
@@ -1108,7 +1122,7 @@ SOLO JSON: {{"tendencias_adaptadas":[{{"tendencia_viral":"...","tipo_evidencia":
 def main() -> int:
     t_inicio = time.time()
     print("==========================================================")
-    print(f"  AUDITOR CREATIVO DE REELS {RUBRICA_VER} (COMITÉ REAL + TY)")
+    print(f"  AUDITOR CREATIVO DE REELS {RUBRICA_VER} (COMITÉ + RUFF-S)")
     print("==========================================================")
     _asegurar_pestanas()
     fecha_str = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
