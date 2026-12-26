@@ -60,12 +60,12 @@ PLUGINS_DIR = "modos_lab_plugins"
 PLANTILLA_LIMPIA_PLUGIN = "prensa_macro_doc.py"
 CARPETA_SANDBOX = "LAB_SANDBOX_PRUEBAS"
 
+# NO modificar sin sincronizar exactamente con auditor_sistema.py y watchdog_autofix.py (tests_sistema.py)
 ARCHIVOS_PROHIBIDOS_AUTO = {
     "REGLAS_SISTEMA.md",
     "tests_sistema.py",
     "watchdog_autofix.py",
     "lab_modos.py",
-    "modos_lab.py",
     "Code.gs",
     "Index.html",
     ".github/workflows/historias.yml",
@@ -96,6 +96,11 @@ def _get_services():
         sheets_svc = build("sheets", "v4", credentials=creds, cache_discovery=False)
         drive_svc = build("drive", "v3", credentials=creds, cache_discovery=False)
     return sheets_svc, drive_svc
+
+
+def _leer_archivo_utf8(rel: str) -> str:
+    with open(os.path.join(ROOT, rel), "r", encoding="utf-8") as fh:
+        return fh.read()
 
 
 def _log_seguro(msg: object) -> str:
@@ -133,7 +138,6 @@ def _gh_headers() -> dict[str, str]:
 
 
 def _run(cmd: list[str], cwd: str = ROOT, check: bool = True, timeout_s: int = 120) -> tuple[int, str]:
-    """Ejecución de subprocesos con timeout estricto (cero cuelgues en GitHub Actions)."""
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
         out = (p.stdout or "") + "\n" + (p.stderr or "")
@@ -312,7 +316,7 @@ def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
     except SyntaxError as se:
         return False, f"SyntaxError en {rel} línea {se.lineno}: {se.msg}"
 
-    es_plugin = rel.startswith(f"{PLUGINS_DIR}/")
+    es_plugin = rel.startswith(f"{PLUGINS_DIR}/") or rel == "modos_lab.py"
     modulos_prohibidos = {
         "socket", "shutil", "pathlib", "requests", "urllib", "http",
         "curl_cffi", "ctypes", "importlib", "pickle", "subprocess", "builtins",
@@ -364,12 +368,11 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
         if rel.endswith(".py") and os.path.exists(p):
             py_mods.append(rel)
             try:
-                with open(p, "r", encoding="utf-8") as fh:
-                    src = fh.read()
+                src = _leer_archivo_utf8(rel)
                 ast.parse(src, filename=rel)
             except SyntaxError as se:
                 return False, f"SyntaxError en {rel} línea {se.lineno}: {se.msg}"
-            if not permitir_red_en_sistema or rel.startswith(f"{PLUGINS_DIR}/"):
+            if not permitir_red_en_sistema or rel.startswith(f"{PLUGINS_DIR}/") or rel == "modos_lab.py":
                 ok_seg, err_seg = _auditar_seguridad_ast_lab(rel, src)
                 if not ok_seg:
                     return False, err_seg
@@ -410,8 +413,7 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
         try:
             import yaml
             for yr in yml_mods:
-                with open(os.path.join(ROOT, yr), "r", encoding="utf-8") as fy:
-                    yaml.safe_load(fy)
+                yaml.safe_load(_leer_archivo_utf8(yr))
         except Exception as ey:
             return False, f"YAML inválido en {yml_mods}: {ey}"
         try:
@@ -426,8 +428,7 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
 
     for jr in [r for r in rutas_modificadas if r.endswith(".json") and os.path.exists(os.path.join(ROOT, r))]:
         try:
-            with open(os.path.join(ROOT, jr), "r", encoding="utf-8") as fj:
-                json.load(fj)
+            json.loads(_leer_archivo_utf8(jr))
         except Exception as ej:
             return False, f"JSON inválido en {jr}: {ej}"
 
@@ -444,11 +445,10 @@ def _resolver_objetivos_edicion(tipo: str, tit: str, archivos_raw: list[str]) ->
             if fn.endswith(".py") and not fn.startswith("_")
         )
 
-    prohibidos = [a for a in archivos_raw if a in ARCHIVOS_PROHIBIDOS_AUTO]
-    if prohibidos:
+    prohibidos = [a for a in archivos_raw if a in ARCHIVOS_PROHIBIDOS_AUTO or a == "modos_lab.py"]
+    if prohibidos and any(a in ARCHIVOS_PROHIBIDOS_AUTO for a in prohibidos):
         return [], f"Archivos protegidos ({', '.join(prohibidos)}): requieren revisión manual."
 
-    # Priorizar edición REAL de Remotion TSX cuando se propone un nuevo lenguaje visual
     if any(a.startswith("remotion_tv/") for a in archivos_raw):
         objs = [a for a in archivos_raw if a.startswith("remotion_tv/") and a.endswith((".ts", ".tsx"))]
         if objs:
@@ -478,7 +478,7 @@ def _resolver_objetivos_edicion(tipo: str, tit: str, archivos_raw: list[str]) ->
             return [plugins_existentes[0]], os.path.splitext(os.path.basename(plugins_existentes[0]))[0]
         return [f"{PLUGINS_DIR}/{PLANTILLA_LIMPIA_PLUGIN}"], os.path.splitext(PLANTILLA_LIMPIA_PLUGIN)[0]
 
-    validos = [a for a in archivos_raw if os.path.isfile(os.path.join(ROOT, a)) and a not in ARCHIVOS_PROHIBIDOS_AUTO]
+    validos = [a for a in archivos_raw if os.path.isfile(os.path.join(ROOT, a)) and a not in ARCHIVOS_PROHIBIDOS_AUTO and a != "modos_lab.py"]
     if not validos:
         return [], f"No hay archivos válidos para editar ({', '.join(archivos_raw)})."
     return validos[:2], ""
@@ -516,15 +516,12 @@ def _generar_cambios_en_rama(
     archivos_permitidos = set(archivos_obj)
     contexto_archivos: dict[str, str] = {}
     for a in archivos_obj[:2]:
-        full_a = os.path.join(ROOT, a)
-        if os.path.isfile(full_a):
-            with open(full_a, "r", encoding="utf-8") as fh:
-                raw_a = fh.read()
+        if os.path.isfile(os.path.join(ROOT, a)):
+            raw_a = _leer_archivo_utf8(a)
             if len(raw_a) > MAX_CHARS_ARCHIVO_OBJ:
                 return False, f"Archivo demasiado grande ({a}: {len(raw_a)} car.).", "", []
             contexto_archivos[a] = raw_a
 
-    # Plantilla LIMPIA oficial (nunca hemeroteca_lupa_viva rota)
     plantilla_ref = ""
     ruta_plantilla = os.path.join(ROOT, PLUGINS_DIR, PLANTILLA_LIMPIA_PLUGIN)
     if plugin_slug_obj and tipo == "NUEVO_MODO" and os.path.isfile(ruta_plantilla):
@@ -559,7 +556,7 @@ def _generar_cambios_en_rama(
         elif es_tsx:
             reglas_dom = (
                 "1. Usa SOLO imports ya instalados (`react`, `remotion`, `roughjs`).\n"
-                "2. Mantén 100% retrocompatibilidad de `LabEditorialProps`, zonas seguras IG 2026 (y>=248, hero<=1148, right>=148 en subtítulos), apertura nítida en frame 0 (cero blur inicial) y `safeInterp`.\n"
+                "2. Mantén 100% retrocompatibilidad de `LabEditorialProps`, zonas seguras IG 2026 (y>=248, hero<=1148, right>=148 en subtítulos), apertura nítida en frame 0 y `safeInterp`.\n"
                 "3. Debe pasar `npx tsc --noEmit` y `npx remotion compositions src/index.ts`."
             )
         else:
@@ -570,7 +567,7 @@ def _generar_cambios_en_rama(
 
         if usar_parches:
             esquema_salida = (
-                f"DEVUELVE SOLO JSON con PARCHES EXACTOS (ahorra tokens, NO devuelvas el archivo entero):\n"
+                f"DEVUELVE SOLO JSON con PARCHES EXACTOS (ahorra tokens):\n"
                 f'{{"modo_lab_id":"...","resumen_cambio":"...","parches":{{"{archivos_obj[0]}":[{{"buscar":"fragmento único exacto","reemplazar":"fragmento nuevo"}}]}}}}'
             )
         else:
@@ -612,7 +609,13 @@ def _generar_cambios_en_rama(
         if isinstance(res.get("parches"), dict) and res["parches"]:
             for rel, lista_parches in res["parches"].items():
                 rel_norm = re.sub(r"^(?:\./)+", "", str(rel or "").strip().replace("\\", "/"))
-                if rel_norm not in archivos_permitidos or rel_norm in ARCHIVOS_PROHIBIDOS_AUTO or ".." in rel_norm or rel_norm.startswith("/"):
+                if (
+                    rel_norm not in archivos_permitidos
+                    or rel_norm in ARCHIVOS_PROHIBIDOS_AUTO
+                    or rel_norm == "modos_lab.py"
+                    or ".." in rel_norm
+                    or rel_norm.startswith("/")
+                ):
                     continue
                 if rel_norm not in contexto_archivos:
                     error_parche = f"No hay base para parchear '{rel_norm}'."
@@ -633,12 +636,17 @@ def _generar_cambios_en_rama(
         else:
             for rel, cont in res["archivos"].items():
                 rel_norm = re.sub(r"^(?:\./)+", "", str(rel or "").strip().replace("\\", "/"))
-                if rel_norm not in archivos_permitidos or rel_norm in ARCHIVOS_PROHIBIDOS_AUTO or ".." in rel_norm or rel_norm.startswith("/"):
+                if (
+                    rel_norm not in archivos_permitidos
+                    or rel_norm in ARCHIVOS_PROHIBIDOS_AUTO
+                    or rel_norm == "modos_lab.py"
+                    or ".." in rel_norm
+                    or rel_norm.startswith("/")
+                ):
                     continue
                 full_p = os.path.join(ROOT, rel_norm)
                 if os.path.exists(full_p):
-                    with open(full_p, "r", encoding="utf-8") as fh_b:
-                        backups[rel_norm] = fh_b.read()
+                    backups[rel_norm] = _leer_archivo_utf8(rel_norm)
                 os.makedirs(os.path.dirname(full_p) or ROOT, exist_ok=True)
                 texto_archivo = json.dumps(cont, indent=2, ensure_ascii=False) + "\n" if isinstance(cont, (dict, list)) else str(cont)
                 with open(full_p, "w", encoding="utf-8") as fw:
@@ -650,7 +658,7 @@ def _generar_cambios_en_rama(
             continue
 
         hubo_cambio = any(
-            (rel not in backups) or open(os.path.join(ROOT, rel), "r", encoding="utf-8").read() != backups[rel]
+            (rel not in backups) or _leer_archivo_utf8(rel) != backups[rel]
             for rel in rutas_escritas
         )
         if not hubo_cambio:
@@ -697,10 +705,7 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
         except Exception:
             fila_hem = 0
 
-    rows_h = _sheets_exec_lab(
-        s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!A2:M")
-    ).get("values", [])
-
+    rows_h = _sheets_exec_lab(s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!A2:M")).get("values", [])
     candidatos_h = []
     if fila_hem >= 2 and (fila_hem - 2) < len(rows_h):
         candidatos_h.append((fila_hem, rows_h[fila_hem - 2]))
@@ -745,8 +750,7 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
         if not b_orig and d_svc and orig_id:
             try:
                 fh = io.BytesIO()
-                req = d_svc.files().get_media(fileId=orig_id, supportsAllDrives=True)
-                dl = MediaIoBaseDownload(fh, req)
+                dl = MediaIoBaseDownload(fh, d_svc.files().get_media(fileId=orig_id, supportsAllDrives=True))
                 done = False
                 while not done:
                     _, done = dl.next_chunk()
@@ -832,7 +836,6 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
 
 
 def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: list) -> tuple[str, dict]:
-    """FAIL-CLOSED ABSOLUTO: devuelve SIEMPRE un dict audit_res explícito (jamás None)."""
     try:
         import auditor_creativo as ac
         import reels_maker as rm
@@ -842,7 +845,7 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
 
         if modo_objetivo and modos_lab.soporta_modo(modo_objetivo):
             modo_run = modo_objetivo
-        elif tipo_prop == "NUEVO_MODO" and not any("remotion_tv" in str(x) for x in [prop_row[10] if len(prop_row) > 10 else ""]):
+        elif tipo_prop == "NUEVO_MODO" and "remotion_tv" not in str(prop_row[10] if len(prop_row) > 10 else ""):
             msg_err = (
                 f"El nuevo modo '{modo_objetivo}' no fue autodescubierto por modos_lab.py "
                 f"(disponibles: {list(modos_lab.MODOS_DISPONIBLES_LAB.keys())} | errores: {modos_lab.obtener_errores_carga()})."
@@ -851,12 +854,12 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
             return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": msg_err}
         else:
             if not modos_lab.MODOS_DISPONIBLES_LAB:
-                return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": "No hay ningún modo registrado en modos_lab.py."}
+                return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": "Sin modos registrados en modos_lab.py."}
             modo_run = next(iter(modos_lab.MODOS_DISPONIBLES_LAB.keys()))
 
         muestra = _cargar_muestra_sandbox(rm)
         if not muestra:
-            return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": "FAIL-CLOSED: No se pudo cargar muestra real de Hemeroteca/Cola_Reels."}
+            return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": "FAIL-CLOSED: Sin muestra real de Hemeroteca/Cola_Reels."}
 
         print(f"   -> Sandbox renderizando modo [{modo_run}] sobre: {muestra['origen_sandbox']}")
         with tempfile.TemporaryDirectory() as tmp_d:
@@ -875,7 +878,7 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
                 marcha, m_start, out_mp4,
             )
             if not os.path.exists(out_mp4) or os.path.getsize(out_mp4) < 30_000:
-                return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": "FAIL-CLOSED: El render no produjo un MP4 válido."}
+                return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": "FAIL-CLOSED: Render no produjo MP4 válido."}
 
             with open(out_mp4, "rb") as fm:
                 mp4_bytes = fm.read()
@@ -912,11 +915,25 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
         return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": msg}
 
 
+def _comentar_pr_existente(pr_num: str, texto_md: str) -> None:
+    if not pr_num or not GITHUB_TOKEN:
+        return
+    try:
+        _HTTP.post(
+            f"https://api.github.com/repos/{GITHUB_REPO}/issues/{pr_num}/comments",
+            headers=_gh_headers(),
+            json={"body": texto_md},
+            timeout=15,
+        )
+    except Exception as e:
+        print(f"   [Aviso comentario PR #{pr_num}] {str(e)[:100]}")
+
+
 def _sync_rama_con_main() -> None:
     rc_m, _ = _run(["git", "merge", "origin/main", "-m", "sync con main"], check=False, timeout_s=60)
     if rc_m != 0:
         _run(["git", "merge", "--abort"], check=False, timeout_s=30)
-        raise RuntimeError("Conflicto al sincronizar la rama lab con origin/main; abortado para revisión manual.")
+        raise RuntimeError("Conflicto al sincronizar rama lab con origin/main.")
 
 
 def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None:
@@ -931,7 +948,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
     notas_act = NOTAS_EDITOR
     if not notas_act:
         prev_p = str(row[15] if len(row) > 15 else "").strip()
-        if prev_p.startswith(("Error:", "Rechazado re-auditoría", "FAIL-CLOSED")):
+        if prev_p.startswith(("Error:", "Rechazado", "FAIL-CLOSED")):
             notas_act = f"CORREGIR FALLO ANTERIOR: {prev_p}"
 
     _actualizar_propuesta(fila, "PROBANDO", video_url="")
@@ -950,7 +967,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
     max_intentos_visuales = 1 if ((solo_demo and rc_b == 0 and not notas_act) or not es_modo_video) else 2
     for intento in range(max_intentos_visuales):
         if (time.time() - t_inicio) > MAX_TIEMPO_JOB_S:
-            raise RuntimeError("Tiempo límite global alcanzado antes de finalizar reintentos.")
+            raise RuntimeError("Tiempo límite global alcanzado.")
         if solo_demo and rc_b == 0 and not notas_act and intento == 0:
             _run(["git", "checkout", "-f", "-B", rama, f"origin/{rama}"], timeout_s=30)
             _sync_rama_con_main()
@@ -969,11 +986,10 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
             demo_url, audit_res = _renderizar_demo_y_reauditar(modo_creado, ID_PROPUESTA, row)
             if isinstance(audit_res, dict) and audit_res.get("aprobado", False):
                 break
-            critica = str((audit_res or {}).get("diagnostico_duro") or "El vídeo demo no superó la re-auditoría fail-closed.")
+            critica = str((audit_res or {}).get("diagnostico_duro") or "Demo no superó re-auditoría fail-closed.")
             if intento + 1 >= max_intentos_visuales or (audit_res or {}).get("pendiente_vision"):
                 _actualizar_propuesta(
-                    fila,
-                    "ERROR_PR",
+                    fila, "ERROR_PR",
                     video_url=f"Rechazado ({(audit_res or {}).get('nota_1_10', '-')}/10): {critica[:120]}",
                 )
                 raise RuntimeError(f"Demo bloqueada (fail-closed): {critica}")
@@ -1008,8 +1024,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
             headers=_gh_headers(),
             json={
                 "title": f"[LAB] {row[4] if len(row) > 4 else ID_PROPUESTA}",
-                "head": rama,
-                "base": "main",
+                "head": rama, "base": "main",
                 "body": (
                     f"### Propuesta `{ID_PROPUESTA}`\n\n"
                     f"- **Resumen:** {resumen}\n"
@@ -1042,6 +1057,11 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
                 raise RuntimeError(f"GitHub rechazó PR (HTTP 422): {r_pr.text[:250]}")
         else:
             raise RuntimeError(f"Error creando PR (HTTP {r_pr.status_code}): {r_pr.text[:250]}")
+    else:
+        _comentar_pr_existente(
+            pr_num_actual,
+            f"🔄 **Actualización automática `{ID_PROPUESTA}`**\n- **Resumen:** {resumen}\n- **Demo MP4:** {demo_url or 'sin demo'}{bloque_audit_pr}",
+        )
 
     if not pr_num_actual:
         raise RuntimeError("No se obtuvo número de PR tras creación en GitHub.")
@@ -1161,7 +1181,7 @@ def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
         and (not ID_PROPUESTA or str(r[0]).strip() == ID_PROPUESTA)
     ]
     if not fallidas:
-        print("✓ No hay propuestas en estado ERROR_PR para reintentar.")
+        print("✓ No hay propuestas ERROR_PR para reintentar.")
         return
 
     print(f"-> Encontradas {len(fallidas)} propuesta(s) ERROR_PR. Reintentando hasta {max_por_run}...")
@@ -1189,7 +1209,7 @@ def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
 
 
 def main() -> None:
-    print(f"=== LAB MODOS v4 (FAIL-CLOSED): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
+    print(f"=== LAB MODOS v4.1 (FAIL-CLOSED): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
     if ACCION_LAB == "reintentar_fallidas":
         accion_reintentar_fallidas()
         return
