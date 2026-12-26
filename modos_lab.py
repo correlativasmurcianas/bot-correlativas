@@ -5,13 +5,13 @@ import inspect
 import os
 import pkgutil
 import sys
+from typing import Any
 
 _PLUGINS_PKG = "modos_lab_plugins"
 _PLUGINS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), _PLUGINS_PKG)
 
-# Poblados dinámicamente por autodescubrimiento (cero regex, cero registro manual)
-MODOS_DISPONIBLES_LAB: dict[str, dict] = {}
-_PLUGINS_LAB: dict[str, object] = {}
+MODOS_DISPONIBLES_LAB: dict[str, dict[str, Any]] = {}
+_PLUGINS_LAB: dict[str, Any] = {}
 _ERRORES_CARGA_PLUGINS: dict[str, str] = {}
 
 
@@ -19,8 +19,8 @@ def _normalizar_modo(modo: str) -> str:
     return (modo or "").strip().upper()
 
 
-def _validar_plugin(mod, slug: str) -> tuple[bool, str]:
-    modo_id = _normalizar_modo(getattr(mod, "MODO_ID", ""))
+def _validar_plugin(mod: Any, slug: str) -> tuple[bool, str]:
+    modo_id = _normalizar_modo(str(getattr(mod, "MODO_ID", "")))
     meta = getattr(mod, "MODO_META", None)
     construir = getattr(mod, "construir", None)
     if not modo_id or len(modo_id) < 4:
@@ -38,7 +38,7 @@ def _validar_plugin(mod, slug: str) -> tuple[bool, str]:
     return True, "OK"
 
 
-def recargar_plugins() -> dict[str, dict]:
+def recargar_plugins() -> dict[str, dict[str, Any]]:
     """Escanea modos_lab_plugins/*.py, valida cada plugin y reconstruye el registro oficial."""
     MODOS_DISPONIBLES_LAB.clear()
     _PLUGINS_LAB.clear()
@@ -48,17 +48,17 @@ def recargar_plugins() -> dict[str, dict]:
     if not os.path.isdir(_PLUGINS_DIR):
         return MODOS_DISPONIBLES_LAB
 
-    # Asegurar que el paquete existe aunque falte __init__.py
-    descubiertos: list[tuple[int, str, str, dict, object]] = []
+    descubiertos: list[tuple[int, str, str, dict[str, Any], Any]] = []
     for _, mod_name, is_pkg in sorted(pkgutil.iter_modules([_PLUGINS_DIR])):
         if is_pkg or mod_name.startswith("_"):
             continue
         full_name = f"{_PLUGINS_PKG}.{mod_name}"
         try:
-            if full_name in sys.modules:
-                mod = importlib.reload(sys.modules[full_name])
-            else:
-                mod = importlib.import_module(full_name)
+            mod: Any = (
+                importlib.reload(sys.modules[full_name])
+                if full_name in sys.modules
+                else importlib.import_module(full_name)
+            )
         except Exception as exc:
             _ERRORES_CARGA_PLUGINS[mod_name] = f"Error importando {full_name}: {exc}"
             continue
@@ -68,19 +68,18 @@ def recargar_plugins() -> dict[str, dict]:
             _ERRORES_CARGA_PLUGINS[mod_name] = msg
             continue
 
-        modo_id = _normalizar_modo(getattr(mod, "MODO_ID"))
-        meta = dict(getattr(mod, "MODO_META"))
+        modo_id = _normalizar_modo(str(mod.MODO_ID))
+        meta = dict(mod.MODO_META)
         prio = int(meta.get("prioridad", 50) or 50)
-        info = {
+        info: dict[str, Any] = {
             "nombre": str(meta.get("nombre") or modo_id)[:64],
             "descripcion": str(meta.get("descripcion") or "")[:240],
             "plugin": mod_name,
             "estilo": str(meta.get("estilo") or "prensa_macro"),
             "prioridad": prio,
         }
-        descubiertos.append((prio, modo_id, mod_name, info, getattr(mod, "construir")))
+        descubiertos.append((prio, modo_id, mod_name, info, mod.construir))
 
-    # Orden estable por prioridad (menor = aparece antes en botones UI) y nombre
     descubiertos.sort(key=lambda item: (item[0], item[1]))
     for _, modo_id, mod_name, info, fn in descubiertos:
         if modo_id in _PLUGINS_LAB:
@@ -92,7 +91,7 @@ def recargar_plugins() -> dict[str, dict]:
     return MODOS_DISPONIBLES_LAB
 
 
-def listar_modos_lab() -> list[dict]:
+def listar_modos_lab() -> list[dict[str, Any]]:
     if not MODOS_DISPONIBLES_LAB:
         recargar_plugins()
     return [
@@ -116,8 +115,7 @@ def obtener_errores_carga() -> dict[str, str]:
     return dict(_ERRORES_CARGA_PLUGINS)
 
 
-def verificar_salud_plugins() -> dict:
-    """Diagnostica plugins rotos o estilos visuales duplicados (anti-clon)."""
+def verificar_salud_plugins() -> dict[str, Any]:
     if not MODOS_DISPONIBLES_LAB:
         recargar_plugins()
     estilos_map: dict[str, list[str]] = {}
@@ -140,7 +138,7 @@ def soporta_modo(modo: str) -> bool:
     return m in MODOS_DISPONIBLES_LAB and m in _PLUGINS_LAB
 
 
-def ejecutar_modo_lab(modo: str, *args, **kwargs):
+def ejecutar_modo_lab(modo: str, *args: Any, **kwargs: Any) -> Any:
     m = _normalizar_modo(modo)
     if not _PLUGINS_LAB:
         recargar_plugins()
@@ -151,5 +149,4 @@ def ejecutar_modo_lab(modo: str, *args, **kwargs):
     return fn(*args, **kwargs)
 
 
-# Carga automática inicial al importar modos_lab
 recargar_plugins()
