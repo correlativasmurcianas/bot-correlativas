@@ -44,7 +44,7 @@ jobs:
     timeout-minutes: 30
     env:
       MODO_EXEC: ${{ github.event.inputs.modo || 'completo' }}
-      DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == true && '--dry-run' || '' }}
+      DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
       SHEET_ID: ${{ secrets.SHEET_ID }}
       GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
       DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
@@ -98,7 +98,7 @@ jobs:
       - name: QA Fail-Closed (Ruff + Ty + Tests)
         run: |
           mkdir -p estado docs
-          NUEVOS_PY="ecosistema_contratos.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py repurpose_omnicanal.py youtube_especialista_y_docs.py youtube_publicador_api.py tiktok_threads_especialistas.py tiktok_publicador_api.py monetizacion_funnel.py landing_generador_static.py"
+          NUEVOS_PY="ecosistema_contratos.py ecosistema_preparador.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py repurpose_omnicanal.py youtube_especialista_y_docs.py youtube_publicador_api.py tiktok_threads_especialistas.py tiktok_publicador_api.py monetizacion_funnel.py landing_generador_static.py"
           PRESENTES=""
           for f in $NUEVOS_PY tests_ecosistema_completo.py; do
             if [ -f "$f" ]; then PRESENTES="$PRESENTES $f"; fi
@@ -151,6 +151,11 @@ jobs:
             python videoteca_editor_identificador.py --db estado/ecosistema.db --limit-videos 2 $SUBIR_FLAG
           fi
 
+      - name: Preparar nuevas propuestas (Sheets + Videoteca -> Agentes IA -> Telegram)
+        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
+        run: |
+          python ecosistema_preparador.py --db estado/ecosistema.db --max-por-plataforma 2 $DRY_RUN_FLAG
+
       - name: Publicar SOLO piezas Aceptadas en Telegram y en su Ventana Óptima
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
         run: |
@@ -158,7 +163,7 @@ jobs:
             python fb_publicador_aprobado.py --db estado/ecosistema.db --modo publicar $DRY_RUN_FLAG
           fi
           # Un solo publicador por plataforma (evita dobles ejecuciones sobre la misma cola).
-          if [ -n "$YOUTUBE_CLIENT_ID" ] && [ -n "$YOUTUBE_CLIENT_SECRET" ] && [ -n "$YOUTUBE_OAUTH_REFRESH_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
+          if { [ -n "$YOUTUBE_CLIENT_ID" ] && [ -n "$YOUTUBE_CLIENT_SECRET" ] && [ -n "$YOUTUBE_OAUTH_REFRESH_TOKEN" ]; } || [ -n "$DRY_RUN_FLAG" ]; then
             python youtube_publicador_api.py --db estado/ecosistema.db $DRY_RUN_FLAG
           fi
           if [ -n "$TIKTOK_ACCESS_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
@@ -204,7 +209,7 @@ jobs:
 
   deploy_pages:
     needs: orquestador_ecosistema
-    if: success() && (github.event.inputs.dry_run != true) && (github.event.inputs.modo == 'completo' || github.event.inputs.modo == 'solo_landing_y_funnel' || github.event_name == 'schedule')
+    if: success() && github.event.inputs.dry_run != 'true' && (github.event.inputs.modo == 'completo' || github.event.inputs.modo == 'solo_landing_y_funnel' || github.event_name == 'schedule')
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
