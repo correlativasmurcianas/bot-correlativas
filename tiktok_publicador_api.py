@@ -1,4 +1,4 @@
-"""Archivo Nuevo #23 — Publicador automatizado para TikTok (Content Posting API v2).
+"""Archivo — Publicador automatizado para TikTok (Content Posting API v2).
 
 Sube de forma autónoma vídeos verticales programados aprobados en Telegram.
 Respeta el nivel de privacidad configurable (`TIKTOK_PRIVACY_LEVEL`, por defecto 'SELF_ONLY'
@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +51,6 @@ def publicar_cola_tiktok(
         return []
 
     tr = transport or UrllibJsonTransport()
-    tok = tiktok_access_token.strip()
     priv_segura = (
         privacy_level
         if privacy_level in ("SELF_ONLY", "PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS")
@@ -79,12 +79,6 @@ def publicar_cola_tiktok(
             )
             continue
 
-        # Llamada POST oficial a Content Posting API v2 de TikTok.
-        resp = tr.get_json(  # Nota: usamos get_json adaptado o peticion POST directa
-            f"{TIKTOK_API_BASE}/post/publish/video/init/",
-            {},  # Se maneja payload con post de abajo
-        )
-        # Implementación robusta con urllib POST para TikTok v2:
         try:
             import urllib.request
             pay_dict = {
@@ -106,7 +100,7 @@ def publicar_cola_tiktok(
                 f"{TIKTOK_API_BASE}/post/publish/video/init/",
                 data=data_bytes,
                 headers={
-                    "Authorization": f"Bearer {tok}",
+                    "Authorization": f"Bearer {tiktok_access_token.strip()}",
                     "Content-Type": "application/json; charset=UTF-8",
                 },
                 method="POST",
