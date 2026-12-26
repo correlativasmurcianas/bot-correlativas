@@ -6,7 +6,7 @@ Ubicación: raíz del repositorio (NUNCA dentro de `modos_lab_plugins/`).
 Compatible con:
 - Python 3.12+
 - Astral ty 1.0 (sin `Any` ni `# type: ignore`)
-- ruff check --select E9,F63,F7,F82,F823
+- ruff check --select E9,F63,F7,F82,F823,F401,B,S
 - tests_sistema.py (cero side effects al importar, 100% stdlib)
 """
 
@@ -25,11 +25,12 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
+from http.client import HTTPMessage
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import IO, Protocol, TypedDict
 
 # =============================================================================
 # 1. CONSTANTES META GRAPH API v27.0 (Nov 2026) Y DERECHOS
@@ -457,6 +458,20 @@ def hash_estable(texto: str, longitud: int = 16) -> str:
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()[: max(8, min(longitud, 64))]
 
 
+def _ip_es_publica(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Evalúa si una dirección IP es pública (incluyendo mapeo IPv4-en-IPv6)."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
 def url_publica_segura(url: str) -> bool:
     """Protección SSRF: solo permite HTTP/HTTPS hacia hosts públicos."""
     try:
@@ -466,21 +481,45 @@ def url_publica_segura(url: str) -> bool:
     if parsed.scheme.lower() not in ("http", "https"):
         return False
     host = (parsed.hostname or "").lower().strip()
-    if not host or host in ("localhost", "0.0.0.0") or host.endswith(".local"):
+    if not host or host in ("localhost", "0.0.0.0") or host.endswith(".local"):  # noqa: S104
         return False
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return True
-    return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved)
+    return _ip_es_publica(ip)
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Bloquea redirecciones HTTP hacia hosts internos o esquemas no HTTP(S)."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if not url_publica_segura(newurl):
+            raise urllib.error.URLError("Redirección bloqueada por política SSRF")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def crear_opener_seguro() -> urllib.request.OpenerDirector:
+    """Construye un OpenerDirector stdlib que revalida SSRF en cada redirección."""
+    return urllib.request.build_opener(_SafeRedirectHandler())
 
 
 def validar_peticion_meta_v27(url: str, params: dict[str, str]) -> None:
     """Guardrail fail-closed contra sintaxis y métricas prohibidas en Graph v27.0."""
-    if f"/{META_GRAPH_VERSION}/" not in url and not url.endswith(f"/{META_GRAPH_VERSION}"):
-        raise ValueError(f"URL fuera de Meta Graph {META_GRAPH_VERSION}: {redactar_secretos(url)}")
     parsed = urllib.parse.urlsplit(url)
-    if parsed.path.rstrip("/") == f"/{META_GRAPH_VERSION}" and ("ids" in params or "batch" in params):
+    path_norm = parsed.path.rstrip("/")
+    version_prefix = f"/{META_GRAPH_VERSION}"
+    if path_norm != version_prefix and not path_norm.startswith(f"{version_prefix}/"):
+        raise ValueError(f"URL fuera de Meta Graph {META_GRAPH_VERSION}: {redactar_secretos(url)}")
+    if path_norm == version_prefix and ("ids" in params or "batch" in params):
         raise ValueError("Batch/multi-ID raíz prohibido en Meta Graph v27.0.")
     for key in params:
         if key.lower() in META_V27_PARAMS_PROHIBIDOS:
@@ -524,11 +563,12 @@ def descubrir_modos_plugins_lab(plugins_dir: Path = Path("modos_lab_plugins")) -
 
 
 class UrllibJsonTransport:
-    """Transporte HTTP JSON stdlib con SSRF guard, Retry-After y backoff."""
+    """Transporte HTTP JSON stdlib con SSRF guard (incl. redirects), Retry-After y backoff."""
 
     def __init__(self, max_reintentos: int = 3, backoff_base_s: float = 1.5) -> None:
         self._max_reintentos = max(1, min(max_reintentos, 5))
         self._backoff_base_s = max(0.2, backoff_base_s)
+        self._opener = crear_opener_seguro()
 
     def get_json(
         self,
@@ -540,7 +580,10 @@ class UrllibJsonTransport:
         if not url_publica_segura(url):
             return {"status": 0, "body": {"error": {"message": "URL bloqueada por política SSRF"}}}
         query = urllib.parse.urlencode(params)
-        full_url = f"{url}?{query}" if query else url
+        sep = "&" if "?" in url else "?"
+        full_url = f"{url}{sep}{query}" if query else url
+        if not url_publica_segura(full_url):
+            return {"status": 0, "body": {"error": {"message": "URL bloqueada por política SSRF"}}}
         req_headers = {"Accept": "application/json", "User-Agent": "LasCorrelativasBot/2.1"}
         if headers:
             req_headers.update(headers)
@@ -549,9 +592,9 @@ class UrllibJsonTransport:
         ultimo_body: dict[str, object] = {"error": {"message": "sin respuesta"}}
 
         for intento in range(self._max_reintentos):
-            req = urllib.request.Request(full_url, headers=req_headers, method="GET")
+            req = urllib.request.Request(full_url, headers=req_headers, method="GET")  # noqa: S310
             try:
-                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                with self._opener.open(req, timeout=timeout_s) as resp:
                     raw_bytes = resp.read(_MAX_HTTP_JSON_BYTES + 1)
                     if len(raw_bytes) > _MAX_HTTP_JSON_BYTES:
                         return {"status": 413, "body": {"error": {"message": "Respuesta JSON excede límite seguro"}}}
