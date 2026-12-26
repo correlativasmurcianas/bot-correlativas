@@ -6,7 +6,7 @@ Incluye:
 - Ensamblado documental 16:9 (8-15 min) con capítulos 00:00, SRT y ducking `sidechaincompress` -14 LUFS.
 - Subida oficial YouTube Data API v3 SOLO tras tu `Aceptar` en Telegram.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -191,7 +191,7 @@ class YouTubeMetricsClient:
             },
             headers=self._headers(),
         )
-        if resp["status"] >= 400:
+        if resp["status"] == 0 or resp["status"] >= 400:
             raise RuntimeError(f"Error YT Data API ({resp['status']}): {redactar_secretos(str(resp['body']))}")
         items = resp["body"].get("items")
         if not isinstance(items, list):
@@ -220,7 +220,7 @@ class YouTubeMetricsClient:
             {"part": "contentDetails,statistics", "id": ",".join(ids)},
             headers=self._headers(),
         )
-        det_items = det["body"].get("items") if det["status"] < 400 else []
+        det_items = det["body"].get("items") if 0 < det["status"] < 400 else []
         salida: list[dict[str, object]] = []
         for d in det_items if isinstance(det_items, list) else []:
             if not isinstance(d, dict):
@@ -262,7 +262,7 @@ class YouTubeMetricsClient:
             headers=self._headers(),
         )
         por_video: dict[str, dict[str, float]] = {}
-        if resp["status"] >= 400:
+        if resp["status"] == 0 or resp["status"] >= 400:
             return por_video
         rows = resp["body"].get("rows")
         if not isinstance(rows, list):
@@ -600,7 +600,10 @@ def preparar_documental_largo_y_enviar_telegram(
         lista_concat, salida_mp4, banda_sonora_mp3=banda_sonora_mp3
     )
     if ejecutar_ffmpeg and shutil.which("ffmpeg") is not None:
-        proc = subprocess.run(cmd_ffmpeg, capture_output=True, text=True, check=False, timeout=600)
+        try:
+            proc = subprocess.run(cmd_ffmpeg, capture_output=True, text=True, check=False, timeout=600)
+        except (subprocess.TimeoutExpired, OSError) as exc_ff:
+            raise RuntimeError(f"Error ejecutando FFmpeg documental 16:9: {exc_ff}") from exc_ff
         if proc.returncode != 0:
             raise RuntimeError(f"Error ensamblando documental 16:9: {(proc.stderr or '')[-400:]}")
 
@@ -638,6 +641,26 @@ def preparar_documental_largo_y_enviar_telegram(
     res_tg["video_salida"] = str(salida_mp4)
     res_tg["comando_ffmpeg"] = list(cmd_ffmpeg)
 
+    if bool(res_tg.get("encolada_telegram")):
+        aid = str(res_tg["aprobacion_id"])
+        row = conn.execute(
+            "SELECT payload_json FROM telegram_aprobaciones WHERE aprobacion_id = ?",
+            (aid,),
+        ).fetchone()
+        if row is not None:
+            try:
+                dec: object = json.loads(str(row["payload_json"]))
+                pd = dec if isinstance(dec, dict) else {}
+            except json.JSONDecodeError:
+                pd = {}
+            pd["video_salida"] = str(salida_mp4)
+            pd["archivo_srt"] = str(srt_path)
+            conn.execute(
+                "UPDATE telegram_aprobaciones SET payload_json = ? WHERE aprobacion_id = ?",
+                (json.dumps(pd, ensure_ascii=False), aid),
+            )
+            conn.commit()
+
     if tg_hub is not None and bool(res_tg.get("encolada_telegram")):
         tg_hub.enviar_pendientes_revision(max_envios=1)
     return res_tg
@@ -663,7 +686,7 @@ def _construir_servicio_youtube_oauth() -> Any | None:
         creds = creds_mod.Credentials(
             token=None,
             refresh_token=rtok,
-            token_uri="https://oauth2.googleapis.com/token",
+            token_uri="https://oauth2.googleapis.com/token",  # noqa: S106
             client_id=cid,
             client_secret=csec,
             scopes=["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.force-ssl"],
@@ -705,7 +728,7 @@ def publicar_aprobadas_youtube(
         pd = payload if isinstance(payload, dict) else {}
         titulo = _limpiar_titulo_yt(str(pd.get("titulo") or item.get("titulo") or ""), max_len=100)
         desc = str(pd.get("copy_completo") or "")[:4900]
-        video_path = str(item.get("preview_url") or "")
+        video_path = str(item.get("preview_url") or pd.get("video_salida") or "")
         tags_raw = pd.get("hashtags")
         tags = [str(t).lstrip("#") for t in tags_raw] if isinstance(tags_raw, list) else ["Murcia", "Salzillo"]
 
@@ -744,10 +767,13 @@ def publicar_aprobadas_youtube(
             while resp_up is None:
                 _, resp_up = req.next_chunk()
             vid_id = str((resp_up or {}).get("id") or "")
-            url_yt = f"https://www.youtube.com/watch?v={vid_id}" if vid_id else ""
+            if not vid_id:
+                resultados.append({"aprobacion_id": aid, "estado": "error", "error": "YouTube API no devolvió videoId."})
+                continue
+            url_yt = f"https://www.youtube.com/watch?v={vid_id}"
 
             url_utm = str(pd.get("url_utm") or "")
-            if vid_id and url_utm:
+            if url_utm:
                 try:
                     yt_svc.commentThreads().insert(
                         part="snippet",
