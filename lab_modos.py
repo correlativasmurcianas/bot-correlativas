@@ -64,6 +64,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 PLUGINS_DIR = "modos_lab_plugins"
 PLANTILLA_LIMPIA_PLUGIN = "prensa_macro_doc.py"
 CARPETA_SANDBOX = "LAB_SANDBOX_PRUEBAS"
+PREFIJO_NO_APLICA = "NO_APLICA_ARCHIVOS:"
 
 # NO modificar sin sincronizar exactamente con auditor_sistema.py y watchdog_autofix.py (tests_sistema.py)
 ARCHIVOS_PROHIBIDOS_AUTO = {
@@ -83,6 +84,25 @@ ARCHIVOS_PROHIBIDOS_AUTO = {
 _HTTP = requests.Session()
 sheets_svc: Any = None
 drive_svc: Any = None
+
+
+class PropuestaNoAplicableError(RuntimeError):
+    """Propuesta RADAR_* que apunta a archivos inexistentes en este repositorio."""
+
+
+def _normalizar_lista_archivos(raw: object) -> list[str]:
+    salida: list[str] = []
+    for item in str(raw or "").split(","):
+        limpio = re.sub(r"^(?:\./)+", "", item.strip().replace("\\", "/"))
+        if limpio and limpio not in salida:
+            salida.append(limpio)
+    return salida
+
+
+def _es_ruta_local_segura(rel: str) -> bool:
+    if not rel or rel.startswith("/") or ".." in rel.split("/"):
+        return False
+    return os.path.isfile(os.path.join(ROOT, rel))
 
 
 def _get_services() -> tuple[Any, Any]:
@@ -492,10 +512,13 @@ def _resolver_objetivos_edicion(tipo: str, tit: str, archivos_raw: list[str]) ->
 
     validos = [
         a for a in archivos_raw
-        if os.path.isfile(os.path.join(ROOT, a)) and a not in ARCHIVOS_PROHIBIDOS_AUTO and a != "modos_lab.py"
+        if _es_ruta_local_segura(a) and a not in ARCHIVOS_PROHIBIDOS_AUTO and a != "modos_lab.py"
     ]
     if not validos:
-        return [], f"No hay archivos válidos para editar ({', '.join(archivos_raw)})."
+        lista_txt = ", ".join(archivos_raw) if archivos_raw else "(vacío)"
+        if tipo in ("RADAR_TECH", "RADAR_GITHUB"):
+            return [], f"{PREFIJO_NO_APLICA} No existen en este repo ({lista_txt})."
+        return [], f"No hay archivos válidos para editar ({lista_txt})."
     return validos[:2], ""
 
 
@@ -518,11 +541,9 @@ def _generar_cambios_en_rama(
     tit = str(prop_row[4] if len(prop_row) > 4 else "")
     que_falla = str(prop_row[5] if len(prop_row) > 5 else "")
     que_hara = str(prop_row[7] if len(prop_row) > 7 else "")
-    archivos_raw = [
-        re.sub(r"^(?:\./)+", "", x.strip().replace("\\", "/"))
-        for x in str(prop_row[10] if len(prop_row) > 10 else "remotion_tv/src/LabEditorial.tsx").split(",")
-        if x.strip()
-    ]
+    archivos_raw = _normalizar_lista_archivos(
+        prop_row[10] if len(prop_row) > 10 else "remotion_tv/src/LabEditorial.tsx"
+    )
 
     archivos_obj, plugin_slug_obj = _resolver_objetivos_edicion(tipo, tit, archivos_raw)
     if not archivos_obj:
@@ -531,7 +552,7 @@ def _generar_cambios_en_rama(
     archivos_permitidos = set(archivos_obj)
     contexto_archivos: dict[str, str] = {}
     for a in archivos_obj[:2]:
-        if os.path.isfile(os.path.join(ROOT, a)):
+        if _es_ruta_local_segura(a):
             raw_a = _leer_archivo_utf8(a)
             if len(raw_a) > MAX_CHARS_ARCHIVO_OBJ:
                 return False, f"Archivo demasiado grande ({a}: {len(raw_a)} car.).", "", []
@@ -967,6 +988,13 @@ def _sync_rama_con_main() -> None:
         raise RuntimeError("Conflicto al sincronizar rama lab con origin/main.")
 
 
+def _descartar_por_no_aplica(fila: int, detalle: str) -> None:
+    motivo = detalle.removeprefix(PREFIJO_NO_APLICA).strip()
+    nota = f"No aplica: {motivo}"[:160]
+    _actualizar_propuesta(fila, "DESCARTADO", video_url=nota)
+    print(f"   ℹ️ Propuesta {ID_PROPUESTA} cerrada como DESCARTADO (no reintentable): {nota}")
+
+
 def accion_crear_o_probar(fila: int, row: list[Any], solo_demo: bool = False) -> None:
     t_inicio = time.time()
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
@@ -974,7 +1002,18 @@ def accion_crear_o_probar(fila: int, row: list[Any], solo_demo: bool = False) ->
     pr_num_actual = str(row[12] if len(row) > 12 else "").strip()
     pr_url_actual = str(row[13] if len(row) > 13 else "").strip()
     tipo = str(row[3] if len(row) > 3 else "").upper()
+    tit_prop = str(row[4] if len(row) > 4 else "")
+    archivos_raw = _normalizar_lista_archivos(
+        row[10] if len(row) > 10 else "remotion_tv/src/LabEditorial.tsx"
+    )
     es_modo_video = tipo in ("NUEVO_MODO", "MEJORA_MODO")
+
+    # Pre-chequeo rápido: evita git fetch/checkout si una propuesta RADAR_* apunta fuera del repo.
+    if not solo_demo:
+        objetivos_pre, msg_pre = _resolver_objetivos_edicion(tipo, tit_prop, archivos_raw)
+        if not objetivos_pre and msg_pre.startswith(PREFIJO_NO_APLICA):
+            _descartar_por_no_aplica(fila, msg_pre)
+            raise PropuestaNoAplicableError(msg_pre)
 
     notas_act = NOTAS_EDITOR
     if not notas_act:
@@ -1009,6 +1048,9 @@ def accion_crear_o_probar(fila: int, row: list[Any], solo_demo: bool = False) ->
                 _sync_rama_con_main()
             ok, resumen, modo_creado, rutas_iter = _generar_cambios_en_rama(row, rama, notas_act, t_inicio)
             if not ok:
+                if resumen.startswith(PREFIJO_NO_APLICA):
+                    _descartar_por_no_aplica(fila, resumen)
+                    raise PropuestaNoAplicableError(resumen)
                 _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {resumen[:160]}")
                 raise RuntimeError(resumen)
             rutas_totales.update(rutas_iter)
@@ -1129,7 +1171,7 @@ def accion_aprobar_merge(fila: int, row: list[Any], estado_final: str = "APLICAD
 def accion_auto_reparar_seguro(fila: int, row: list[Any]) -> None:
     tipo = str(row[3] if len(row) > 3 else "").strip().upper()
     riesgo = str(row[8] if len(row) > 8 else "").strip().upper()
-    archs = [a.strip() for a in str(row[10] if len(row) > 10 else "").split(",") if a.strip()]
+    archs = _normalizar_lista_archivos(row[10] if len(row) > 10 else "")
     if tipo not in ("CORRECCION_BUG", "RADAR_TECH", "RADAR_GITHUB"):
         raise RuntimeError(f"Seguridad: auto_reparar_seguro no admite '{tipo}'.")
     if riesgo != "BAJO":
@@ -1137,7 +1179,16 @@ def accion_auto_reparar_seguro(fila: int, row: list[Any]) -> None:
     if not archs or any(a in ARCHIVOS_PROHIBIDOS_AUTO or a == "modos_lab.py" for a in archs):
         raise RuntimeError(f"Seguridad: archivos protegidos en {archs}.")
 
-    accion_crear_o_probar(fila, row, solo_demo=False)
+    # Evita fallo rojo en proposals RADAR_* con archivos ajenos al repositorio.
+    if tipo in ("RADAR_TECH", "RADAR_GITHUB") and not any(_es_ruta_local_segura(a) for a in archs):
+        _descartar_por_no_aplica(fila, f"{PREFIJO_NO_APLICA} Ninguno existe en este repo ({', '.join(archs)}).")
+        return
+
+    try:
+        accion_crear_o_probar(fila, row, solo_demo=False)
+    except PropuestaNoAplicableError:
+        return
+
     _, row_act = _buscar_fila_propuesta(ID_PROPUESTA)
     pr_num_act = str(row_act[12] if row_act and len(row_act) > 12 else "").strip()
     if row_act is None or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO" or not pr_num_act:
@@ -1152,7 +1203,11 @@ def accion_auto_reparar_legado(fila: int, row: list[Any]) -> None:
     if riesgo != "BAJO":
         raise RuntimeError(f"Seguridad: solo admite Riesgo BAJO (recibido: {riesgo}).")
 
-    accion_crear_o_probar(fila, row, solo_demo=False)
+    try:
+        accion_crear_o_probar(fila, row, solo_demo=False)
+    except PropuestaNoAplicableError:
+        return
+
     _, row_act = _buscar_fila_propuesta(ID_PROPUESTA)
     pr_num_act = str(row_act[12] if row_act and len(row_act) > 12 else "").strip()
     if row_act is None or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO" or not pr_num_act:
@@ -1215,7 +1270,7 @@ def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
         return
 
     print(f"-> Encontradas {len(fallidas)} propuesta(s) ERROR_PR. Reintentando hasta {max_por_run}...")
-    ok_cnt, err_cnt = 0, 0
+    ok_cnt, desc_cnt, err_cnt = 0, 0, 0
     seleccionadas = fallidas[:max_por_run]
     for pos, (fila_f, row_f) in enumerate(seleccionadas):
         pid = str(row_f[0]).strip()
@@ -1224,6 +1279,8 @@ def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
         try:
             accion_crear_o_probar(fila_f, row_f, solo_demo=False)
             ok_cnt += 1
+        except PropuestaNoAplicableError:
+            desc_cnt += 1
         except Exception as e_f:
             err_cnt += 1
             print(f"   ❌ Falló reintento de {pid}: {str(e_f)[:200]}")
@@ -1233,13 +1290,13 @@ def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
         if pos + 1 < len(seleccionadas):
             time.sleep(5)
 
-    print(f"\n-> Resumen reintentos: {ok_cnt} OK | {err_cnt} con error.")
-    if ok_cnt == 0 and err_cnt > 0:
+    print(f"\n-> Resumen reintentos: {ok_cnt} OK | {desc_cnt} descartadas (no aplica) | {err_cnt} con error.")
+    if ok_cnt == 0 and desc_cnt == 0 and err_cnt > 0:
         raise RuntimeError(f"Ninguna propuesta fallida pudo completarse ({err_cnt} error(es)).")
 
 
 def main() -> None:
-    print(f"=== LAB MODOS v4.3 (TY + RUFF-S): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
+    print(f"=== LAB MODOS v4.4 (TY + RUFF-S + RADAR-GUARD): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
     if ACCION_LAB == "reintentar_fallidas":
         accion_reintentar_fallidas()
         return
@@ -1265,6 +1322,8 @@ def main() -> None:
             accion_descartar_pr(fila, row)
         else:
             raise RuntimeError(f"Acción desconocida: {ACCION_LAB}")
+    except PropuestaNoAplicableError:
+        return
     except Exception as e:
         _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {str(e)[:160]}")
         raise
