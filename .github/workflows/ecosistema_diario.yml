@@ -51,6 +51,8 @@ jobs:
       WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      TG_WORKER_URL: ${{ vars.TG_WORKER_URL }}
+      TG_WEBHOOK_SECRET: ${{ secrets.TG_WEBHOOK_SECRET }}
       META_IG_ID: ${{ secrets.META_IG_ID }}
       META_PAGE_ID: ${{ secrets.META_PAGE_ID }}
       FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
