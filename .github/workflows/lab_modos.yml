@@ -85,8 +85,14 @@ jobs:
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -97,8 +103,6 @@ jobs:
           NOTA_RAPIDA: ${{ github.event.inputs.nota_rapida }}
           ID_REEL_BASE: ${{ github.event.inputs.id_reel_base }}
           MERGE_SHA: ${{ github.event.inputs.merge_sha }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
         run: |
           if [ -z "$NOTAS_EDITOR" ] && [ -n "$NOTA_RAPIDA" ] && [ "$NOTA_RAPIDA" != "Ninguna" ]; then
             export NOTAS_EDITOR="$NOTA_RAPIDA"
