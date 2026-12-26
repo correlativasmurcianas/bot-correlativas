@@ -16,6 +16,9 @@ on:
       - "Auditoría Diaria Instagram"
       - "Bot Comentarios y Envío Archivo DM"
       - "Modo Legado (Dead Man's Switch)"
+      - "Ecosistema Omnicanal, Videoteca y Monetización"
+      - "Vigilante Publicador Instagram"
+      - "Auto-Update Stack (Remotion + Video Tools)"
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -42,10 +45,10 @@ jobs:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Python 3.11
+      - name: Configurar Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Instalar librerías mínimas (sin apt)
         run: pip install -q requests google-auth google-api-python-client google-genai
