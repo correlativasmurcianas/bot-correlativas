@@ -29,6 +29,11 @@ import salzillo_agentes
 import salzillo_buscador_lagunas as sbl
 import salzillo_grafologia as sg
 
+try:
+    import salzillo_catastro_cache as scc
+except Exception:
+    scc = None
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -533,6 +538,13 @@ def resolver_equivalencia_calle_historica_web(ubicacion_txt: str, parroquia_txt:
 def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
     if not _coord_valida_murcia(lat_s, lon_s):
         return ""
+    if scc is not None:
+        try:
+            geo_cached = scc.obtener_parcela_catastro_wfs_cacheado(lat_s, lon_s)
+            if geo_cached:
+                return geo_cached
+        except Exception:
+            pass
     try:
         lat, lon, d = salzillo_agentes.parse_coord(lat_s), salzillo_agentes.parse_coord(lon_s), 0.00018
         r = requests.get("https://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx", params={"service": "WFS", "version": "2.0.0", "request": "GetFeature", "TYPENAMES": "CP.CadastralParcel", "SRSNAME": "EPSG:4326", "BBOX": f"{lat - d},{lon - d},{lat + d},{lon + d},EPSG:4326", "COUNT": "1"}, timeout=10)
@@ -1460,7 +1472,7 @@ def _guardar_registro_y_derivados(sheet_ids: dict, doc: dict, analisis: dict, tr
 def main():
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v7.6 (REANÁLISIS + MULTI-ARCHIVO)")
+    print("  BOT INVESTIGADOR SALZILLO v7.7 (CATASTRO CACHE + MULTI-ARCHIVO)")
     print(f"  Modo: {MODO_EJECUCION} | HTR: {_encontrar_modelo_kraken() or 'Solo Vision'} | MaxDocs: {MAX_DOCS_TURNO} | MaxSeg: {MAX_SEGUNDOS_TURNO}s")
     print("==========================================================")
 
@@ -1732,7 +1744,7 @@ def main():
             pass
 
     _regenerar_y_subir_mapa_historico(callejero)
-    print(f"\n[FIN TURNO SALZILLO v7.6] Guardados: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v7.7] Guardados: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
