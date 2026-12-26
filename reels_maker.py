@@ -16,10 +16,10 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
-import wave
 from datetime import date, datetime, timedelta
 from typing import Any
+import urllib.parse
+import wave
 
 import cv2
 import edge_tts
@@ -80,6 +80,10 @@ HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 ACCION_REELS = os.environ.get("ACCION_REELS", "generar_reels").strip().lower()
 SOLO_EPOCA = os.environ.get("SOLO_EPOCA", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
+
+
+def _bin(nombre: str) -> str:
+    return shutil.which(nombre) or nombre
 
 
 def _limpiar_cf_token(raw: str) -> str:
@@ -384,7 +388,7 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
             p_out = p_in + ".small.mp4"
             subprocess.run(
                 [
-                    "ffmpeg", "-y", "-i", p_in,
+                    _bin("ffmpeg"), "-y", "-i", p_in,
                     "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0",
                     "-pix_fmt", "yuv420p", "-crf", "21", "-maxrate", "3500k", "-bufsize", "7000k",
                     "-c:a", "copy", "-movflags", "+faststart", p_out,
@@ -565,8 +569,9 @@ def _formato_tiempo_ass(s: float) -> str:
 
 
 def obtener_duracion_audio(path_audio: str) -> float:
+    ffprobe_bin = _bin("ffprobe")
     out = subprocess.check_output(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path_audio],
+        [ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path_audio],
         timeout=20,
     )
     return float(out.decode().strip())
@@ -584,7 +589,7 @@ def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str) -> str:
             wf.setframerate(24000)
             wf.writeframes(audio_bytes)
     subprocess.run(
-        ["ffmpeg", "-y", "-i", path_wav, "-ar", "48000", "-ac", "2", "-b:a", "128k", path_mp3],
+        [_bin("ffmpeg"), "-y", "-i", path_wav, "-ar", "48000", "-ac", "2", "-b:a", "128k", path_mp3],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
     )
     return path_wav
@@ -623,7 +628,7 @@ def _sintetizar_piper_offline(texto: str, path_mp3: str) -> bool:
     wav_p = path_mp3 + ".piper.wav"
     try:
         subprocess.run([piper_bin, "--model", modelo_p, "--output_file", wav_p], input=texto.encode("utf-8"), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
-        subprocess.run(["ffmpeg", "-y", "-i", wav_p, "-ar", "48000", "-ac", "2", "-b:a", "128k", path_mp3], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+        subprocess.run([_bin("ffmpeg"), "-y", "-i", wav_p, "-ar", "48000", "-ac", "2", "-b:a", "128k", path_mp3], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
         return os.path.exists(path_mp3) and os.path.getsize(path_mp3) > 2000
     except Exception:
         return False
@@ -693,13 +698,13 @@ def _alinear_guion_con_timestamps(
         span, tot_w, ct = max(1.0, duracion - 0.1), (sum(pesos) or 1.0), 0.04
         for iw in range(n):
             dw = span * (pesos[iw] / tot_w)
-            wt[iw] = (ct, ct + dw)
+            wt.append((ct, ct + dw))
             ct += dw
 
     bloques: list[tuple[float, float, str]] = []
     gw: list[str] = []
     gt: list[tuple[float, float]] = []
-    for w, (ws, we) in zip(orig_words, wt):
+    for w, (ws, we) in zip(orig_words, wt, strict=True):
         gw.append(w)
         gt.append((ws, we))
         if len(gw) >= 5 or len(" ".join(gw)) >= 34 or (w.endswith((".", ",", ";", ":", "!", "?")) and len(gw) >= 2):
@@ -722,7 +727,9 @@ async def _sintetizar_edge_tts(texto: str, path_mp3: str) -> list[tuple[float, f
             if ch_k.get("type") == "audio":
                 f_out.write(ch_k["data"])
             elif ch_k.get("type") in ("WordBoundary", "SentenceBoundary"):
-                off, dur, txt = ch_k.get("offset", 0) / 10_000_000.0, ch_k.get("duration", 0) / 10_000_000.0, (ch_k.get("text") or "").strip()
+                off = float(ch_k.get("offset", 0) or 0) / 10_000_000.0
+                dur = float(ch_k.get("duration", 0) or 0) / 10_000_000.0
+                txt = str(ch_k.get("text") or "").strip()
                 if txt:
                     evs.append((off, off + max(dur, 0.15), txt))
     return evs
@@ -853,19 +860,21 @@ def construir_clip_mixto_1x1(tmp_dir: str, lam_img: Image.Image, es_portada: boo
     lam_img.convert("RGB").resize((1080, 1080), Image.Resampling.LANCZOS).save(png_path, quality=95)
     zp = f"z='1.0+0.16*(on/{frames})':x='(iw-iw/zoom)*0.45':y='(ih-ih/zoom)*0.22'" if es_portada else f"z='1.0+0.24*(on/{frames})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.48'"
     vf = f"scale=2160:2160,zoompan={zp}:d={frames}:s=1080x1080:fps=30,format=yuv420p"
+    ffmpeg_bin = _bin("ffmpeg")
     if path_voz_mp3 and os.path.exists(path_voz_mp3):
         inputs = ["-loop", "1", "-i", png_path, "-i", path_voz_mp3] + (["-ss", str(audio_start), "-i", audio_path] if audio_path else [])
         af = _construir_filtro_audio_mezcla(1, 2 if audio_path else None, dur)
-        subprocess.run(["ffmpeg", "-y", *inputs, "-filter_complex", f"[0:v]{vf}[vout];{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        subprocess.run([ffmpeg_bin, "-y", *inputs, "-filter_complex", f"[0:v]{vf}[vout];{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
     else:
         inputs = ["-loop", "1", "-i", png_path] + (["-ss", str(audio_start), "-i", audio_path] if audio_path else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
-        subprocess.run(["ffmpeg", "-y", *inputs, "-vf", vf, "-t", f"{dur:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        subprocess.run([ffmpeg_bin, "-y", *inputs, "-vf", vf, "-t", f"{dur:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
 
 
 def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list[Image.Image], logo_img: Image.Image | None, escudo_img: Image.Image | None, cofradia: str, periodico: str, fecha_doc: str, path_mp3: str, path_srt: str, dur_audio: float, audio_marcha: str, marcha_start: int, out_mp4: str) -> None:
     n, dur_total, trans_dur = len(lamina_imgs), min(88.0, max(dur_audio + 2.2, 16.0)), (0.40 if len(lamina_imgs) > 1 else 0.0)
     frames_clip = max(66, int(math.ceil((dur_total + (n - 1) * trans_dur) * 30.0 / n)) + 2)
     dur_clip, clips = frames_clip / 30.0, []
+    ffmpeg_bin = _bin("ffmpeg")
     for idx, lam in enumerate(lamina_imgs):
         overlay = Image.new("RGBA", (1080, 1920), "#F4EFE6")
         draw = ImageDraw.Draw(overlay)
@@ -883,7 +892,7 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list[Image.Image], logo_i
         zp = f"z='1.0+0.18*(on/{frames_clip})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.22'" if idx == 0 else f"z='1.13':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*(0.14+0.68*(on/{frames_clip}))'"
         clip_p = os.path.join(tmp_dir, f"clip_{idx:02d}.mp4")
         vf = f"[0:v]scale=1896:1808,zoompan={zp}:d={frames_clip}:s=948x904:fps=30,vignette=PI/7[slide];color=c=#F4EFE6:s=1080x1920:d={dur_clip:.3f}:r=30[base];[base][slide]overlay=66:368[ws];[ws][1:v]overlay=0:0,format=yuv420p[v]"
-        subprocess.run(["ffmpeg", "-y", "-loop", "1", "-i", sl_p, "-i", ov_p, "-filter_complex", vf, "-map", "[v]", "-t", f"{dur_clip:.3f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", clip_p], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        subprocess.run([ffmpeg_bin, "-y", "-loop", "1", "-i", sl_p, "-i", ov_p, "-filter_complex", vf, "-map", "[v]", "-t", f"{dur_clip:.3f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", clip_p], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         clips.append(clip_p)
 
     srt_esc = path_srt.replace("\\", "/").replace(":", "\\:")
@@ -900,7 +909,7 @@ def construir_reel_carrusel(tmp_dir: str, lamina_imgs: list[Image.Image], logo_i
         filter_v = ";".join(partes)
     af = _construir_filtro_audio_mezcla(len(clips), len(clips) + 1 if audio_marcha else None, dur_total)
     subprocess.run(
-        ["ffmpeg", "-y", *inputs, "-filter_complex", f"{filter_v};{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4],
+        [ffmpeg_bin, "-y", *inputs, "-filter_complex", f"{filter_v};{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240,
     )
 
@@ -928,8 +937,9 @@ def construir_reel_periodico(tmp_dir: str, orig_img: Image.Image, logo_img: Imag
     vf = f"[0:v]scale=2844:2712,zoompan=z='1.0+0.60*(on/{total_frames})':x='(iw-iw/zoom)*(0.5+0.12*sin(on/90))':y='(ih-ih/zoom)*(0.12+0.65*(on/{total_frames}))':d={total_frames}:s=948x904:fps=30[paper];color=c=#F4EFE6:s=1080x1920:d={dur_total + 0.2:.2f}:r=30[base];[base][paper]overlay=66:368[wp];[wp][1:v]overlay=0:0,subtitles='{srt_esc}':force_style='{estilo}'[vout]"
     inputs = ["-loop", "1", "-i", orig_p, "-i", ov_p, "-i", path_mp3] + (["-ss", str(marcha_start), "-i", audio_marcha] if audio_marcha else [])
     af = _construir_filtro_audio_mezcla(2, 3 if audio_marcha else None, dur_total)
+    ffmpeg_bin = _bin("ffmpeg")
     subprocess.run(
-        ["ffmpeg", "-y", *inputs, "-filter_complex", f"{vf};{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4],
+        [ffmpeg_bin, "-y", *inputs, "-filter_complex", f"{vf};{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240,
     )
 
@@ -957,9 +967,9 @@ def _queries_cortas_limpias(ent: str, q: str) -> list[str]:
     raw, cl = re.sub(r"\s+", " ", (q or ent or "")).strip(), _palabras_clave_distintivas(ent)
     q_list = [(" ".join(cl[:3]) + " Murcia")] if cl else []
     if raw:
-        rm = raw if "murcia" in raw.lower() else f"{raw} Murcia"
-        if rm not in q_list:
-            q_list.append(rm)
+        rm_val = raw if "murcia" in raw.lower() else f"{raw} Murcia"
+        if rm_val not in q_list:
+            q_list.append(rm_val)
     return q_list[:3]
 
 
@@ -1144,6 +1154,7 @@ def _llamar_hf_space_wan_i2v(room_pil: Image.Image, prompt_mov: str, tmp_dir: st
         return ""
     in_png = os.path.join(tmp_dir, f"wan_in_{epoca_id}.png")
     room_pil.convert("RGB").resize((576, 1024), Image.Resampling.LANCZOS).save(in_png, format="PNG")
+    ffmpeg_bin = _bin("ffmpeg")
     for sp in ("r3gm/wan2-2-fp8da-aoti-preview", "prithivMLmods/Wan2.2-Fast"):
         try:
             sig = inspect.signature(GradioClient.__init__)
@@ -1170,7 +1181,7 @@ def _llamar_hf_space_wan_i2v(room_pil: Image.Image, prompt_mov: str, tmp_dir: st
                     vp = vp.get("path") or vp.get("url") or ""
                 if isinstance(vp, str) and os.path.exists(vp):
                     loop_mp4 = os.path.join(tmp_dir, f"wan_loop_{epoca_id}.mp4")
-                    subprocess.run(["ffmpeg", "-y", "-i", vp, "-filter_complex", "[0:v]fps=30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,split[f][r];[r]reverse,trim=start_frame=1,setpts=PTS-STARTPTS[rr];[f][rr]concat=n=2:v=1:a=0,format=yuv420p[vout]", "-map", "[vout]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", loop_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+                    subprocess.run([ffmpeg_bin, "-y", "-i", vp, "-filter_complex", "[0:v]fps=30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,split[f][r];[r]reverse,trim=start_frame=1,setpts=PTS-STARTPTS[rr];[f][rr]concat=n=2:v=1:a=0,format=yuv420p[vout]", "-map", "[vout]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", loop_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
                     if os.path.exists(loop_mp4):
                         return loop_mp4
         except Exception:
@@ -1290,8 +1301,9 @@ def construir_reel_cronica_huerta(tmp_dir: str, orig_img: Image.Image | None, la
         + f"[2:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,volume=0.09[keys];"
         + (f"[3:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_st:.2f}:d=2.2,volume=0.20[mar_pre];[mar_pre][voz_sc]sidechaincompress=threshold=0.035:ratio=3.5:attack=25:release=380[mar];[voz][keys][mar]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.89:attack=5:release=50:level=0[aout]" if audio_marcha else "[voz][keys]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.89:attack=5:release=50:level=0[aout]")
     )
+    ffmpeg_bin = _bin("ffmpeg")
     proc = subprocess.Popen(
-        ["ffmpeg", "-y", *inputs_ff, "-filter_complex", f"[0:v]ass='{ass_esc}'[vout];{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "2200k", "-bufsize", "4400k", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4],
+        [ffmpeg_bin, "-y", *inputs_ff, "-filter_complex", f"[0:v]ass='{ass_esc}'[vout];{af}", "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "2200k", "-bufsize", "4400k", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     f_type, f_hook, f_pie = ev.cargar_fuente(ev.FONT_MONO, 24), ev.cargar_fuente(ev.FONT_SERIF_BOLD, 34), ev.cargar_fuente(ev.FONT_SERIF_ITALIC, 20)
@@ -1443,14 +1455,16 @@ def construir_reel_documental_tv(tmp_dir: str, orig_img: Image.Image | None, lam
         json.dump({"durationInFrames": total_frames, "cofradia": cofradia, "periodico": periodico, "fechaDoc": fecha_doc, "anio": anio_doc, "epocaNombre": epoca.get("nombre", ""), "titular": titular_portada, "logoSrc": logo_src, "escudoSrc": escudo_src, "origSrc": orig_src, "estudioSrc": estudio_src, "ambienteImgSrc": estudio_src, "ambienteVideoSrc": "", "ambienteFrames": 150, "torreSrc": torre_src, "escenas": escenas, "subtitulos": _leer_bloques_srt(path_srt)}, fp, ensure_ascii=False)
     raw_mp4 = os.path.join(tmp_dir, "remotion_raw.mp4")
     cpus = max(1, min(4, os.cpu_count() or 2))
+    npx_bin = _bin("npx")
+    ffmpeg_bin = _bin("ffmpeg")
     try:
         subprocess.run(
-            ["npx", "remotion", "render", "src/index.ts", "DocumentalTV", raw_mp4, "--props=./props.json", f"--concurrency={cpus}", "--offthreadvideo-cache-size-in-bytes=536870912", "--codec=h264", "--crf=20"],
+            [npx_bin, "remotion", "render", "src/index.ts", "DocumentalTV", raw_mp4, "--props=./props.json", f"--concurrency={cpus}", "--offthreadvideo-cache-size-in-bytes=536870912", "--codec=h264", "--crf=20"],
             cwd=remotion_dir, check=True, timeout=300,
         )
         inputs = ["-i", raw_mp4, "-i", path_mp3] + (["-ss", str(marcha_start), "-i", audio_marcha] if audio_marcha else [])
         subprocess.run(
-            ["ffmpeg", "-y", *inputs, "-filter_complex", _construir_filtro_audio_mezcla(1, 2 if audio_marcha else None, dur_total), "-map", "0:v", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4],
+            [ffmpeg_bin, "-y", *inputs, "-filter_complex", _construir_filtro_audio_mezcla(1, 2 if audio_marcha else None, dur_total), "-map", "0:v", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
         )
     finally:
@@ -1746,7 +1760,7 @@ def main() -> None:
             except Exception as e:
                 print(f"   [ERROR] Fila {idx}: {e}")
                 actualizar_fila_reel(idx, f"ERROR: {str(e)[:120]}")
-    print(f"-> Fábrica de Reels v5.1 finalizada. Trabajos procesados: {procesados}")
+    print(f"-> Fábrica de Reels v5.2 finalizada. Trabajos procesados: {procesados}")
 
 
 if __name__ == "__main__":
