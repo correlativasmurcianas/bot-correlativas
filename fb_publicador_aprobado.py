@@ -6,7 +6,7 @@ Integra:
 - Aprobación obligatoria en Telegram (`telegram_aprobacion_hub`).
 - Tu `facebook_mirror.py` real para Reels en 3 fases + álbumes/enlaces Graph v27.0.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -227,7 +227,9 @@ def piezas_desde_videoteca_clips(conn: sqlite3.Connection, url_catalogo_base: st
         FROM videoteca_clips c
         JOIN videoteca_indice v ON v.video_key = c.video_key
         WHERE c.estado = 'PENDIENTE_REVISION'
-        ORDER BY c.anio_verificado ASC, c.calidad_score DESC
+        ORDER BY CASE WHEN c.anio_verificado = '' THEN 1 ELSE 0 END ASC,
+                 c.anio_verificado ASC,
+                 c.calidad_score DESC
         LIMIT 10
         """
     ).fetchall()
@@ -256,29 +258,32 @@ def piezas_desde_videoteca_clips(conn: sqlite3.Connection, url_catalogo_base: st
 
 
 def _post_meta_v27_form(url: str, form_data: dict[str, str], timeout_s: float = 35.0) -> tuple[int, dict[str, object]]:
-    validar_peticion_meta_v27(url, {})
+    validar_peticion_meta_v27(url, form_data)
     if not url_publica_segura(url):
         return 0, {"error": {"message": "URL bloqueada por política SSRF"}}
     encoded = urllib.parse.urlencode(form_data).encode("utf-8")
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310
         url,
         data=encoded,
         headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
             raw = resp.read().decode("utf-8", errors="replace")
             dec: object = json.loads(raw) if raw.strip() else {}
             return int(resp.status), dec if isinstance(dec, dict) else {"raw": raw}
     except urllib.error.HTTPError as exc:
-        raw_err = exc.read(16384).decode("utf-8", errors="replace")
+        try:
+            raw_err = exc.read(16384).decode("utf-8", errors="replace")
+        except OSError:
+            raw_err = ""
         try:
             dec_err: object = json.loads(raw_err)
             return int(exc.code), dec_err if isinstance(dec_err, dict) else {"error": {"message": redactar_secretos(raw_err)}}
         except json.JSONDecodeError:
             return int(exc.code), {"error": {"message": redactar_secretos(raw_err)}}
-    except (urllib.error.URLError, TimeoutError, OSError) as exc_net:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc_net:
         return 0, {"error": {"message": redactar_secretos(str(exc_net))}}
 
 
@@ -412,6 +417,8 @@ def reprocesar_modificadas_fb(
             derechos_uso=str(r["derechos_uso"]),
             es_video=bool(payload_old.get("es_video", False)),
             preview_url=str(r["preview_url"] or ""),
+            imagen_url=str(payload_old.get("imagen_url") or ""),
+            url_catalogo=str(payload_old.get("url_catalogo") or ""),
         )
         # Reevaluación con notas del editor.
         from agentes_especialistas_plataforma import (
@@ -497,6 +504,10 @@ def publicar_aprobadas_facebook(
             resultados.append({"aprobacion_id": aid, "estado": "dry_run_listo", "slot": item["slot_propuesto_madrid"]})
             continue
 
+        if not page_id or not page_token:
+            resultados.append({"aprobacion_id": aid, "estado": "reintentar", "error": "Faltan credenciales de página FB."})
+            continue
+
         es_reel = preview_u.lower().endswith(".mp4") or (
             str(payload_d.get("origen_pestana") or "") in ("Cola_Reels", "videoteca_clips") and bool(preview_u)
         )
@@ -505,17 +516,20 @@ def publicar_aprobadas_facebook(
             if fb_mirror is None:
                 res_pub = {"ok": False, "error": "facebook_mirror.py no disponible."}
             else:
-                video_dl = _url_descarga_drive_directa(preview_u)
                 local_path = preview_u if Path(preview_u).is_file() else ""
-                res_pub = fb_mirror.publicar_reel_facebook(
-                    caption=copy_full,
-                    mp4_path=local_path,
-                    video_url="" if local_path else video_dl,
-                    page_id=page_id,
-                    page_token=page_token,
-                    video_state="PUBLISHED",
-                    esperar_estado=True,
-                )
+                video_dl = "" if local_path else _url_descarga_drive_directa(preview_u)
+                if not local_path and (not video_dl or not url_publica_segura(video_dl)):
+                    res_pub = {"ok": False, "error": "URL de vídeo bloqueada por política SSRF o inválida."}
+                else:
+                    res_pub = fb_mirror.publicar_reel_facebook(
+                        caption=copy_full,
+                        mp4_path=local_path,
+                        video_url=video_dl,
+                        page_id=page_id,
+                        page_token=page_token,
+                        video_state="PUBLISHED",
+                        esperar_estado=True,
+                    )
         else:
             imgs = (
                 [_url_descarga_drive_directa(preview_u)]
