@@ -13,6 +13,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import cv2
@@ -31,12 +32,15 @@ import ia_comite
 import meta_api
 import notificador
 
+DDGS: Any = None
 try:
-    from ddgs import DDGS
-except Exception:
-    DDGS = None
+    from ddgs import DDGS as _DDGS
 
-if hasattr(sys.stdout, "reconfigure"):
+    DDGS = _DDGS
+except Exception:
+    pass
+
+if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
 
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
@@ -48,7 +52,7 @@ WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_ACCESS_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
 
-RUBRICA_VER = "v4.1"
+RUBRICA_VER = "v4.2"
 DEADLINE_JOB_S = 540
 TAB_CREATIVO = "Auditoria_Creativa_Reels"
 TAB_PROPUESTAS = "Propuestas_Mejora"
@@ -61,6 +65,8 @@ try:
 except Exception:
     TZ_ES = timezone(timedelta(hours=1))
 
+sheets_svc: Any = None
+drive_svc: Any = None
 if SA_KEY_RAW:
     SA_KEY_JSON = json.loads(SA_KEY_RAW)
     creds = service_account.Credentials.from_service_account_info(
@@ -71,12 +77,9 @@ if SA_KEY_RAW:
     drive_svc = build("drive", "v3", credentials=creds, cache_discovery=False)
 else:
     SA_KEY_JSON = {}
-    creds = None
-    sheets_svc = None
-    drive_svc = None
 
 
-def _sheets_exec(req):
+def _sheets_exec(req: Any) -> Any:
     for intento in range(4):
         try:
             return req.execute()
@@ -85,9 +88,10 @@ def _sheets_exec(req):
                 time.sleep(8 * (intento + 1))
                 continue
             raise
+    return {}
 
 
-def _parse_nota_1_10(val, default: int = 0) -> int:
+def _parse_nota_1_10(val: object, default: int = 0) -> int:
     if isinstance(val, bool):
         return default
     if isinstance(val, (int, float)):
@@ -101,7 +105,7 @@ def _parse_nota_1_10(val, default: int = 0) -> int:
         return default
 
 
-def _parse_bool(val, default: bool = False) -> bool:
+def _parse_bool(val: object, default: bool = False) -> bool:
     if isinstance(val, bool):
         return val
     if isinstance(val, (int, float)):
@@ -114,9 +118,9 @@ def _parse_bool(val, default: bool = False) -> bool:
     return default
 
 
-def _parse_float_seguro(val, default: float | None = None) -> float | None:
+def _parse_float_seguro(val: object, default: float | None = None) -> float | None:
     try:
-        s = str(val).strip()
+        s = str(val if val is not None else "").strip()
         if not s or s.lower() in ("-inf", "inf", "nan"):
             return default
         return round(float(s), 2)
@@ -124,11 +128,24 @@ def _parse_float_seguro(val, default: float | None = None) -> float | None:
         return default
 
 
-def _asegurar_pestanas():
-    if not sheets_svc:
+def _normalizar_lista_archivos(raw: object) -> list[str]:
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    if isinstance(raw, str) and raw.strip():
+        return [x.strip() for x in raw.split(",") if x.strip()]
+    return ["remotion_tv/src/LabEditorial.tsx"]
+
+
+def _asegurar_pestanas() -> None:
+    if sheets_svc is None:
         return
     meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
-    existentes = {s["properties"]["title"] for s in meta.get("sheets", [])}
+    sheets_raw = meta.get("sheets", []) if isinstance(meta, dict) else []
+    existentes = {
+        str(s["properties"]["title"])
+        for s in sheets_raw
+        if isinstance(s, dict) and isinstance(s.get("properties"), dict) and s["properties"].get("title")
+    }
     esquemas = {
         TAB_CREATIVO: ("A1:K1", [[
             "Fecha_ES", "Modo", "ID_Reel_Muestra", "Nota_1_10",
@@ -159,25 +176,25 @@ def _asegurar_pestanas():
             ))
 
 
-def _leer_rango(rango: str) -> list[list]:
-    if not sheets_svc:
+def _leer_rango(rango: str) -> list[list[Any]]:
+    if sheets_svc is None:
         return []
     try:
-        return _sheets_exec(sheets_svc.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID, range=rango
-        )).get("values", [])
+        resp = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=rango))
+        vals = resp.get("values", []) if isinstance(resp, dict) else []
+        return vals if isinstance(vals, list) else []
     except Exception:
         return []
 
 
 def _leer_config_sistema(clave: str) -> str:
     for r in _leer_rango("'Config_Sistema'!A2:B60"):
-        if len(r) >= 2 and str(r[0]).strip() == clave:
+        if isinstance(r, list) and len(r) >= 2 and str(r[0]).strip() == clave:
             return str(r[1]).strip()
     return ""
 
 
-def _leer_feedback_ig_auto() -> dict:
+def _leer_feedback_ig_auto() -> dict[str, str]:
     rows = _leer_rango(f"'{TAB_FEEDBACK_AUTO}'!A1:L2")
     if len(rows) < 2:
         return {}
@@ -188,7 +205,7 @@ def _descargar_drive(file_id: str) -> bytes:
     fid = (file_id or "").strip()
     if not fid:
         return b""
-    if drive_svc:
+    if drive_svc is not None:
         try:
             with io.BytesIO() as fh:
                 downloader = MediaIoBaseDownload(fh, drive_svc.files().get_media(fileId=fid, supportsAllDrives=True))
@@ -210,7 +227,7 @@ def _descargar_drive(file_id: str) -> bytes:
             try:
                 r = s.get(u, timeout=35)
                 if r.status_code == 200 and len(r.content) > 15_000 and "text/html" not in (r.headers.get("content-type") or "").lower():
-                    return r.content
+                    return bytes(r.content)
             except Exception:
                 pass
     finally:
@@ -225,7 +242,7 @@ def _subir_tira_drive(jpg_bytes: bytes, nombre: str) -> str:
     if not DRIVE_UPLOAD_URL or not jpg_bytes:
         return ""
     try:
-        payload = {
+        payload: dict[str, str] = {
             "folderId": "LAB_SANDBOX_PRUEBAS",
             "fileName": nombre,
             "mimeType": "image/jpeg",
@@ -236,7 +253,8 @@ def _subir_tira_drive(jpg_bytes: bytes, nombre: str) -> str:
         r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=True, timeout=35)
         if r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
-            return str(d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else ""))
+            if isinstance(d, dict):
+                return str(d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else ""))
     except Exception:
         pass
     return ""
@@ -262,15 +280,15 @@ def _detectar_cortes_reales(mp4_path: str, dur_s: float) -> tuple[int, float]:
 
     cap = cv2.VideoCapture(mp4_path)
     try:
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
         step = max(1, int(round(fps * 0.25)))
-        prev_hist = None
+        prev_hist: np.ndarray | None = None
         cortes = 0
         last_cut_t = -99.0
         idx = 0
         while True:
             ok, fr = cap.read()
-            if not ok:
+            if not ok or fr is None:
                 break
             if idx % step == 0:
                 t_s = idx / max(1.0, fps)
@@ -314,7 +332,7 @@ def _es_modo_con_manos(modo: str) -> bool:
     return any(k in m for k in ("MANO", "RODILLO", "ESCRIT", "MESA_REAL", "CALIGRAF"))
 
 
-def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
+def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict[str, Any]:
     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
         tf.write(mp4_bytes)
         mp4_path = tf.name
@@ -324,7 +342,8 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
         tp_db = _parse_float_seguro(ebu.get("input_tp"))
         lra_lu = _parse_float_seguro(ebu.get("input_lra"))
 
-        vol_mean_db, vol_max_db = None, None
+        vol_mean_db: float | None = None
+        vol_max_db: float | None = None
         try:
             pv = subprocess.run(
                 ["ffmpeg", "-i", mp4_path, "-af", "volumedetect", "-f", "null", "-"],
@@ -341,7 +360,7 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
 
         cap = cv2.VideoCapture(mp4_path)
         try:
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
             n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
@@ -349,17 +368,21 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict:
             if n_frames < 10 or w < 100 or h < 100:
                 return {"ok": False, "error": "Vídeo sin fotogramas o resolución inválida."}
 
-            def _leer_idx(idx_f: int):
+            def _leer_idx(idx_f: int) -> np.ndarray | None:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, min(n_frames - 1, idx_f)))
                 ok, fr = cap.read()
-                return fr if ok else None
+                return fr if ok and fr is not None else None
 
             max_t = max(0.2, dur - 0.15)
             pts = [
                 min(max_t, t)
                 for t in (0.12, 0.75, 1.50, 2.40, max(2.8, dur * 0.36), max(3.2, dur * 0.56), max(3.6, dur * 0.78), max(4.0, dur - 1.1))
             ]
-            frames_tira, manos_hits, movs_glob, movs_manos, dhashes = [], 0, [], [], []
+            frames_tira: list[tuple[float, np.ndarray]] = []
+            manos_hits = 0
+            movs_glob: list[float] = []
+            movs_manos: list[float] = []
+            dhashes: list[int] = []
             evaluar_manos = _es_modo_con_manos(modo)
 
             for t_s in pts:
@@ -453,7 +476,7 @@ def construir_inventario_herramientas_reales() -> str:
     return json.dumps(hl.obtener_capacidades_reales_lab(), ensure_ascii=False, indent=2)
 
 
-def _buscar_auditoria_previa_reciente(modo: str, id_reel: str, horas: int = 36) -> dict | None:
+def _buscar_auditoria_previa_reciente(modo: str, id_reel: str, horas: int = 36) -> dict[str, Any] | None:
     limite = datetime.now(TZ_ES) - timedelta(hours=horas)
     for r in reversed(_leer_rango(f"'{TAB_CREATIVO}'!A2:K")):
         if len(r) >= 10 and str(r[1]).strip().upper() == modo.upper() and str(r[2]).strip() == id_reel:
@@ -475,8 +498,8 @@ def _buscar_auditoria_previa_reciente(modo: str, id_reel: str, horas: int = 36) 
     return None
 
 
-def recopilar_muestras_por_modo() -> list[dict]:
-    elegidos = {}
+def recopilar_muestras_por_modo() -> list[dict[str, str]]:
+    elegidos: dict[str, dict[str, str]] = {}
     for r in reversed(_leer_rango("'Cola_Reels'!A2:R")):
         if len(r) < 14:
             continue
@@ -491,7 +514,8 @@ def recopilar_muestras_por_modo() -> list[dict]:
         vid_id = vid_raw
         if vid_raw.startswith("{"):
             try:
-                vid_id = str(json.loads(vid_raw).get("vidFirst") or "")
+                parsed = json.loads(vid_raw)
+                vid_id = str(parsed.get("vidFirst") or "") if isinstance(parsed, dict) else ""
             except Exception:
                 vid_id = ""
         if not vid_id:
@@ -505,8 +529,8 @@ def recopilar_muestras_por_modo() -> list[dict]:
     return list(elegidos.values())
 
 
-def recopilar_metricas_ig_por_formato() -> dict:
-    resumen = {}
+def recopilar_metricas_ig_por_formato() -> dict[str, dict[str, Any]]:
+    resumen: dict[str, dict[str, Any]] = {}
     for r in _leer_rango("'Metricas_Posts_IG'!A2:AB"):
         if len(r) < 24:
             continue
@@ -528,17 +552,17 @@ def recopilar_metricas_ig_por_formato() -> dict:
             d["dms"] += int(r[24])
         if len(r) > 26 and str(r[26]).isdigit():
             d["follows"] += int(r[26])
-    out = {}
+    out: dict[str, dict[str, Any]] = {}
     for k, v in resumen.items():
-        n = max(1, v["n"])
+        n = max(1, int(v["n"]))
         tot_r = sum(v["reach"]) or 1.0
         out[k] = {
-            "posts": v["n"], "media_views": round(sum(v["views"]) / n),
+            "posts": n, "media_views": round(sum(v["views"]) / n),
             "media_reach": round(sum(v["reach"]) / n),
             "shares_por_1k_reach": round((sum(v["shares"]) * 1000.0) / tot_r, 2),
             "saves_por_1k_reach": round((sum(v["saved"]) * 1000.0) / tot_r, 2),
-            "dms_por_1k_reach": round((v["dms"] * 1000.0) / tot_r, 2),
-            "follows_por_1k_reach": round((v["follows"] * 1000.0) / tot_r, 2),
+            "dms_por_1k_reach": round((int(v["dms"]) * 1000.0) / tot_r, 2),
+            "follows_por_1k_reach": round((int(v["follows"]) * 1000.0) / tot_r, 2),
             "avg_watch_seg": round(sum(v["watch_s"]) / len(v["watch_s"]), 1) if v["watch_s"] else "-",
             "skip_rate_3s_pct": round(sum(v["skip"]) / len(v["skip"]), 1) if v["skip"] else "-",
         }
@@ -575,14 +599,15 @@ def _descargar_clip_referencia_ytdlp(url: str, max_dur_s: int = 75, max_bytes: i
     return b""
 
 
-def _descubrir_reels_ig_oficiales(t_inicio: float) -> tuple[list[dict], list[dict]]:
+def _descubrir_reels_ig_oficiales(t_inicio: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if not META_IG_ID or not META_ACCESS_TOKEN:
         return [], []
     handles = [c.strip().lstrip("@") for c in _leer_config_sistema("CUENTAS_REFERENCIA_IG").split(",") if c.strip()]
     if not handles:
         return [], []
     ver = meta_api.resolver_version_meta(META_IG_ID, META_ACCESS_TOKEN, sheets_svc=sheets_svc, sheet_id=SHEET_ID)
-    ig_datos, obs_ig = [], []
+    ig_datos: list[dict[str, Any]] = []
+    obs_ig: list[dict[str, Any]] = []
     for h_user in handles[:4]:
         if (time.time() - t_inicio) > DEADLINE_JOB_S - 110:
             break
@@ -591,27 +616,23 @@ def _descubrir_reels_ig_oficiales(t_inicio: float) -> tuple[list[dict], list[dic
                 f"business_discovery.username({h_user})"
                 "{{username,followers_count,media.limit(8){{id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,like_count,comments_count,view_count,timestamp}}}}"
             )
-            r = requests.get(
-                meta_api.meta_url(META_IG_ID, ver),
-                params={"fields": fields, "access_token": META_ACCESS_TOKEN},
-                timeout=18,
-            )
-            data_j = r.json() if "json" in (r.headers.get("content-type") or "").lower() else {}
+            r = requests.get(meta_api.meta_url(META_IG_ID, ver), params={"fields": fields, "access_token": META_ACCESS_TOKEN}, timeout=18)
+            raw_j = r.json() if "json" in (r.headers.get("content-type") or "").lower() else {}
+            data_j = raw_j if isinstance(raw_j, dict) else {}
             if meta_api.es_error_version_obsoleta(data_j):
                 ver = meta_api.resolver_version_meta(META_IG_ID, META_ACCESS_TOKEN, sheets_svc=sheets_svc, sheet_id=SHEET_ID, forzar_probe=True)
-                r = requests.get(
-                    meta_api.meta_url(META_IG_ID, ver),
-                    params={"fields": fields, "access_token": META_ACCESS_TOKEN},
-                    timeout=18,
-                )
-                data_j = r.json() if "json" in (r.headers.get("content-type") or "").lower() else {}
+                r = requests.get(meta_api.meta_url(META_IG_ID, ver), params={"fields": fields, "access_token": META_ACCESS_TOKEN}, timeout=18)
+                raw_j = r.json() if "json" in (r.headers.get("content-type") or "").lower() else {}
+                data_j = raw_j if isinstance(raw_j, dict) else {}
             if r.status_code != 200 or "error" in data_j:
                 print(f"   [Radar IG @{h_user}] HTTP {r.status_code}: {str(data_j)[:140]}")
                 continue
-            bd = data_j.get("business_discovery") or {}
-            fols = max(1, int(bd.get("followers_count") or 0))
-            medias = (bd.get("media") or {}).get("data") or []
-            reels = [m for m in medias if m.get("media_product_type") == "REELS" or m.get("media_type") == "VIDEO"]
+            bd = data_j.get("business_discovery")
+            bd_d = bd if isinstance(bd, dict) else {}
+            fols = max(1, int(bd_d.get("followers_count") or 0))
+            media_obj = bd_d.get("media")
+            medias = media_obj.get("data") if isinstance(media_obj, dict) and isinstance(media_obj.get("data"), list) else []
+            reels = [m for m in medias if isinstance(m, dict) and (m.get("media_product_type") == "REELS" or m.get("media_type") == "VIDEO")]
             reels.sort(key=lambda x: (int(x.get("view_count") or x.get("like_count") or 0) / float(fols)), reverse=True)
             for m in reels[:2]:
                 perm = str(m.get("permalink") or "")
@@ -644,7 +665,7 @@ def _descubrir_reels_ig_oficiales(t_inicio: float) -> tuple[list[dict], list[dic
                                 tarea="auditar", nivel_razonamiento="LOW",
                                 claves_requeridas=("hook_0_2s", "mecanismo_retencion"),
                             )
-                            if dg:
+                            if isinstance(dg, dict):
                                 dg["url_real"], dg["outlier_ratio"], dg["verificado"] = perm, outlier, "MP4_IG_VISTO"
                                 obs_ig.append(dg)
                     except Exception as e_dl:
@@ -654,15 +675,17 @@ def _descubrir_reels_ig_oficiales(t_inicio: float) -> tuple[list[dict], list[dic
     return ig_datos, obs_ig
 
 
-def _descubrir_youtube_rss_y_busqueda() -> tuple[list[dict], list[dict]]:
-    yt_cands, web_items, vistos = [], [], set()
+def _descubrir_youtube_rss_y_busqueda() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    yt_cands: list[dict[str, Any]] = []
+    web_items: list[dict[str, Any]] = []
+    vistos: set[str] = set()
     for ch_id in [c.strip() for c in _leer_config_sistema("CANALES_REFERENCIA_YT").split(",") if c.strip().startswith("UC")][:4]:
         try:
             rf = requests.get(f"https://www.youtube.com/feeds/videos.xml?channel_id={ch_id}", timeout=12)
             if rf.status_code == 200:
                 root = ET.fromstring(rf.text)
                 ns = {"atom": "http://www.w3.org/2005/Atom", "media": "http://search.yahoo.com/mrss/"}
-                entradas = []
+                entradas: list[tuple[int, str, str]] = []
                 for ent in root.findall("atom:entry", ns):
                     lk = ent.find("atom:link", ns)
                     tit = ent.findtext("atom:title", default="", namespaces=ns)
@@ -686,30 +709,34 @@ def _descubrir_youtube_rss_y_busqueda() -> tuple[list[dict], list[dict]]:
         ):
             try:
                 for it in list(DDGS().text(q, max_results=3)):
+                    if not isinstance(it, dict):
+                        continue
                     u = str(it.get("href") or it.get("url") or "").strip()
                     u_yt = _normalizar_youtube_url(u)
                     if u_yt and u_yt not in vistos:
                         vistos.add(u_yt)
                         yt_cands.append({"url": u_yt, "views": 0, "titulo": str(it.get("title") or "")})
                     if u.startswith("http"):
-                        web_items.append({"url": u, "titulo": it.get("title", ""), "resumen": it.get("body", "")[:160], "fuente": "DDG"})
+                        web_items.append({"url": u, "titulo": str(it.get("title", "")), "resumen": str(it.get("body", ""))[:160], "fuente": "DDG"})
             except Exception:
                 pass
-    yt_cands.sort(key=lambda x: x["views"], reverse=True)
+    yt_cands.sort(key=lambda x: int(x.get("views") or 0), reverse=True)
     return yt_cands[:4], web_items[:8]
 
 
-def buscar_y_ver_tendencias_reels_reales(t_inicio: float | None = None) -> dict:
+def buscar_y_ver_tendencias_reels_reales(t_inicio: float | None = None) -> dict[str, Any]:
     t0 = t_inicio if t_inicio is not None else time.time()
     ig_datos, obs_ig = _descubrir_reels_ig_oficiales(t0)
     yt_cands, web_items = _descubrir_youtube_rss_y_busqueda()
-    obs_yt = []
+    obs_yt: list[dict[str, Any]] = []
     for it_yt in yt_cands:
         if len(obs_ig) + len(obs_yt) >= 3 or (time.time() - t0) > DEADLINE_JOB_S - 95:
             break
-        yt_u = it_yt["url"]
+        yt_u = str(it_yt["url"])
         raw_yt = _descargar_clip_referencia_ytdlp(yt_u)
-        tele_ref, proxy_yt, tira_yt = {}, b"", b""
+        tele_ref: dict[str, Any] = {}
+        proxy_yt = b""
+        tira_yt = b""
         if raw_yt:
             ins_ref = inspeccionar_mp4_real(raw_yt, "REF_YT")
             if ins_ref.get("ok"):
@@ -717,7 +744,7 @@ def buscar_y_ver_tendencias_reels_reales(t_inicio: float | None = None) -> dict:
                     "dur_s": ins_ref["duracion_s"], "cortes_10s": ins_ref["cortes_por_10s"],
                     "lufs": ins_ref.get("lufs_i"), "silencio_pct": ins_ref.get("silencio_pct"),
                 }
-                tira_yt = ins_ref.get("tira_jpg") or b""
+                tira_yt = bytes(ins_ref.get("tira_jpg") or b"")
             proxy_yt = hl.generar_proxy_analisis_mp4(raw_yt)
 
         p_yt = (
@@ -732,14 +759,14 @@ def buscar_y_ver_tendencias_reels_reales(t_inicio: float | None = None) -> dict:
             tarea="auditar", nivel_razonamiento="LOW",
             claves_requeridas=("hook_0_2s", "mecanismo_retencion"),
         )
-        if dg_yt:
+        if isinstance(dg_yt, dict):
             dg_yt["url_real"], dg_yt["telemetria_real"] = yt_u, tele_ref
             dg_yt["verificado"] = "MP4_YT_VISTO" if proxy_yt else "URL_YT_VISTA"
             obs_yt.append(dg_yt)
     return {"videos_vistos": obs_ig + obs_yt, "ig_metricas_reales": ig_datos, "web_items": web_items}
 
 
-def _detectar_redundancia_dhash(it: dict, otras_inspecciones: list[dict]) -> tuple[str, float]:
+def _detectar_redundancia_dhash(it: dict[str, Any], otras_inspecciones: list[dict[str, Any]]) -> tuple[str, float]:
     h_self = int(it.get("dhash_medio") or 0)
     if not h_self:
         return "ninguno", 0.0
@@ -757,12 +784,13 @@ def _detectar_redundancia_dhash(it: dict, otras_inspecciones: list[dict]) -> tup
 
 
 def auditar_video_comite_real(
-    it: dict, metricas_ig: dict, aud_txt: str, otras_inspecciones: list[dict]
-) -> dict | None:
+    it: dict[str, Any], metricas_ig: dict[str, Any], aud_txt: str, otras_inspecciones: list[dict[str, Any]]
+) -> dict[str, Any] | None:
     t0 = time.time()
-    mp4_bytes = it.get("mp4_bytes") or b""
+    mp4_bytes = bytes(it.get("mp4_bytes") or b"")
     proxy = hl.generar_proxy_analisis_mp4(mp4_bytes) if mp4_bytes else b""
-    met_modo = metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {}))
+    modo_str = str(it.get("modo") or "")
+    met_modo = metricas_ig.get(f"REEL_{modo_str}", metricas_ig.get(modo_str, {}))
     red_modo, red_sim = _detectar_redundancia_dhash(it, otras_inspecciones)
 
     tele = {
@@ -775,24 +803,25 @@ def auditar_video_comite_real(
         "silencio_pct": it.get("silencio_pct"),
         "redundante_dhash": f"{red_modo} ({red_sim})" if red_modo != "ninguno" else "no",
     }
-    estilos_disp = hl.obtener_capacidades_reales_lab().get("estilos_remotion_reales") or []
+    estilos_disp = list(hl.obtener_capacidades_reales_lab().get("estilos_remotion_reales") or [])
+    tira_bytes = bytes(it.get("tira_jpg") or b"")
 
-    def _ag_montador():
+    def _ag_montador() -> dict[str, Any] | None:
         p = (
-            f"Agente 1 — MONTADOR SENIOR REELS ({it['modo']} · {it['cofradia']}).\n"
+            f"Agente 1 — MONTADOR SENIOR REELS ({modo_str} · {it.get('cofradia', '')}).\n"
             f"Telemetría real: {json.dumps(tele)}\n"
             "Juzga SOLO: hook 0-2s (¿arranca nítido?), ritmo de cortes (ideal ≥2.0/10s), variedad visual y subtítulos.\n"
             'SOLO JSON: {"nota":6,"hallazgo":"...","accion":"..."}'
         )
         return ia_comite.analizar_video_multimotor(
-            p, mp4_bytes=proxy, tira_jpg=it.get("tira_jpg") or b"",
+            p, mp4_bytes=proxy, tira_jpg=tira_bytes,
             max_seg=80, max_tokens=650, tarea="auditar", nivel_razonamiento="LOW",
             claves_requeridas=("nota", "hallazgo"),
         )
 
-    def _ag_divulgador():
+    def _ag_divulgador() -> dict[str, Any] | None:
         p = (
-            f"Agente 2 — DIVULGADOR HISTÓRICO & RETENCIÓN ({it['modo']} · {it['cofradia']}).\n"
+            f"Agente 2 — DIVULGADOR HISTÓRICO & RETENCIÓN ({modo_str} · {it.get('cofradia', '')}).\n"
             f"Métricas IG del modo: {json.dumps(met_modo, ensure_ascii=False)}\n"
             f"Telemetría: dur={tele['dur_s']}s, cortes/10s={tele['cortes_10s']}, hook_delta={it.get('hook_3s_delta')}.\n"
             f"Sugiere mejor estilo de {estilos_disp}.\n"
@@ -803,9 +832,9 @@ def auditar_video_comite_real(
             claves_requeridas=("nota", "hallazgo"),
         )
 
-    def _ag_audio():
+    def _ag_audio() -> dict[str, Any] | None:
         p = (
-            f"Agente 3 — INGENIERO DE AUDIO BROADCAST ({it['modo']}).\n"
+            f"Agente 3 — INGENIERO DE AUDIO BROADCAST ({modo_str}).\n"
             f"LUFS={tele['lufs_i']} (objetivo -16 a -12), TruePeak={tele['true_peak_db']}dBTP (≤ -0.5), "
             f"LRA={tele['lra_lu']}, vol_medio={it.get('vol_medio_db')}dB, silencio={tele['silencio_pct']}%.\n"
             'SOLO JSON: {"nota":7,"hallazgo":"..."}'
@@ -815,9 +844,9 @@ def auditar_video_comite_real(
             claves_requeridas=("nota", "hallazgo"),
         )
 
-    def _ag_growth():
+    def _ag_growth() -> dict[str, Any] | None:
         p = (
-            f"Agente 4 — IG GROWTH, SEO & ANTI-CLON ({it['modo']}).\n"
+            f"Agente 4 — IG GROWTH, SEO & ANTI-CLON ({modo_str}).\n"
             f"Métricas IG: {json.dumps(met_modo, ensure_ascii=False)} | Alerta UI inferior: {tele['alerta_safe_bottom']} | "
             f"Redundancia dHash: {tele['redundante_dhash']}.\n"
             f"Audiencia IG: {aud_txt[:400]}\n"
@@ -828,7 +857,7 @@ def auditar_video_comite_real(
             claves_requeridas=("nota", "hallazgo"),
         )
 
-    res_ags = {}
+    res_ags: dict[str, dict[str, Any] | None] = {}
     with ThreadPoolExecutor(max_workers=4) as ex:
         futs = {
             ex.submit(_ag_montador): "montador",
@@ -849,29 +878,37 @@ def auditar_video_comite_real(
 
     sin_vision_real = res_ags.get("montador") is None
     pesos = {"montador": 0.40, "divulgador": 0.25, "audio": 0.15, "growth": 0.20}
-    num = sum(_parse_nota_1_10(res_ags[k].get("nota"), 0) * w_p for k, w_p in pesos.items() if isinstance(res_ags.get(k), dict))
-    den = sum(w_p for k, w_p in pesos.items() if isinstance(res_ags.get(k), dict))
+    num = 0.0
+    den = 0.0
+    partes_diag = [f"[{RUBRICA_VER}] ({round(time.time() - t0, 1)}s)"]
+    if sin_vision_real:
+        partes_diag.append("sin_vision_real")
+
+    etiquetas = {"montador": "MONT", "divulgador": "DIV", "audio": "AUD", "growth": "IG"}
+    for k, w_p in pesos.items():
+        ag_res = res_ags.get(k)
+        if isinstance(ag_res, dict):
+            nota_k = _parse_nota_1_10(ag_res.get("nota"), 0)
+            num += nota_k * w_p
+            den += w_p
+            partes_diag.append(f"{etiquetas[k]}:{nota_k}/10 {str(ag_res.get('hallazgo') or '')[:165]}")
+
     nota_final = 0 if sin_vision_real else (int(round(num / den)) if den > 0 else 0)
     if nota_final > 0 and tele["apertura_borrosa"]:
         nota_final = max(1, nota_final - 2)
     if nota_final > 0 and tele["alerta_safe_bottom"]:
         nota_final = max(1, nota_final - 1)
-
-    partes_diag = [f"[{RUBRICA_VER}] ({round(time.time() - t0, 1)}s)"]
-    if sin_vision_real:
-        partes_diag.append("sin_vision_real")
-    for k, lbl in (("montador", "MONT"), ("divulgador", "DIV"), ("audio", "AUD"), ("growth", "IG")):
-        if isinstance(res_ags.get(k), dict):
-            partes_diag.append(f"{lbl}:{_parse_nota_1_10(res_ags[k].get('nota'), 0)}/10 {str(res_ags[k].get('hallazgo') or '')[:165]}")
     if tele["apertura_borrosa"]:
         partes_diag.append("ALERTA:apertura_borrosa")
     if tele["alerta_safe_bottom"]:
         partes_diag.append("ALERTA:safe_zone_inferior")
 
-    red_final = red_modo if red_modo != "ninguno" else str((res_ags.get("growth") or {}).get("redundante_con") or "ninguno")
-    est_sug = str((res_ags.get("divulgador") or {}).get("estilo_sugerido") or "prensa_macro")
+    ag_growth = res_ags.get("growth")
+    ag_div = res_ags.get("divulgador")
+    red_final = red_modo if red_modo != "ninguno" else str((ag_growth.get("redundante_con") if isinstance(ag_growth, dict) else None) or "ninguno")
+    est_sug = str((ag_div.get("estilo_sugerido") if isinstance(ag_div, dict) else None) or "prensa_macro")
     return {
-        "modo": it["modo"],
+        "modo": modo_str,
         "nota_1_10": nota_final,
         "pendiente_vision": sin_vision_real,
         "redundante_con": red_final,
@@ -881,8 +918,11 @@ def auditar_video_comite_real(
 
 
 def auditar_video_nativo_gemini(
-    it: dict, metricas_ig: dict, aud_txt: str, otras_inspecciones: list[dict] | None = None
-) -> dict | None:
+    it: dict[str, Any],
+    metricas_ig: dict[str, Any],
+    aud_txt: str,
+    otras_inspecciones: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
     """Alias oficial requerido por tests_sistema.py y llamadores heredados."""
     return auditar_video_comite_real(it, metricas_ig, aud_txt, otras_inspecciones or [it])
 
@@ -894,27 +934,30 @@ def reauditar_video_demo_lab(
     titulo_propuesta: str,
     que_hara: str,
     dhash_referencia: list[int] | None = None,
-) -> dict:
+) -> dict[str, Any]:
     met = inspeccionar_mp4_real(mp4_bytes, modo)
     if not met.get("ok"):
-        return {"aprobado": False, "nota_1_10": 1, "diagnostico_duro": met.get("error") or "MP4 demo inválido."}
+        return {"aprobado": False, "nota_1_10": 1, "diagnostico_duro": str(met.get("error") or "MP4 demo inválido.")}
 
-    fallos_duros = []
-    if met["duracion_s"] < 5.0:
+    fallos_duros: list[str] = []
+    if float(met["duracion_s"]) < 5.0:
         fallos_duros.append(f"duración corta ({met['duracion_s']}s < 5s)")
-    if met["mov_global"] < 0.018:
+    if float(met["mov_global"]) < 0.018:
         fallos_duros.append(f"imagen congelada (mov_global={met['mov_global']})")
     if met.get("apertura_borrosa"):
         fallos_duros.append(f"apertura borrosa (nitidez_f0={met['nitidez_f0']} << f2={met['nitidez_f2']})")
-    if met.get("lufs_i") is not None and (met["lufs_i"] < -23.0 or met["lufs_i"] > -9.5):
-        fallos_duros.append(f"loudness fuera de norma ({met['lufs_i']} LUFS)")
-    if met.get("true_peak_db") is not None and met["true_peak_db"] >= -0.1:
-        fallos_duros.append(f"clipping audio ({met['true_peak_db']} dBTP)")
-    if met.get("vol_max_db") is not None and met["vol_max_db"] < -55.0:
-        fallos_duros.append(f"audio mudo (vol_max={met['vol_max_db']}dB)")
-    if met.get("silencio_pct", 0.0) > 35.0:
+    lufs_i = met.get("lufs_i")
+    if isinstance(lufs_i, (int, float)) and (lufs_i < -23.0 or lufs_i > -9.5):
+        fallos_duros.append(f"loudness fuera de norma ({lufs_i} LUFS)")
+    tp_db = met.get("true_peak_db")
+    if isinstance(tp_db, (int, float)) and tp_db >= -0.1:
+        fallos_duros.append(f"clipping audio ({tp_db} dBTP)")
+    vol_max = met.get("vol_max_db")
+    if isinstance(vol_max, (int, float)) and vol_max < -55.0:
+        fallos_duros.append(f"audio mudo (vol_max={vol_max}dB)")
+    if float(met.get("silencio_pct") or 0.0) > 35.0:
         fallos_duros.append(f"exceso de silencios ({met['silencio_pct']}%)")
-    if met.get("similitud_interna", 0.0) > 0.96:
+    if float(met.get("similitud_interna") or 0.0) > 0.96:
         fallos_duros.append(f"vídeo estático (sim_interna={met['similitud_interna']})")
 
     if dhash_referencia and met.get("dhash_medio"):
@@ -929,7 +972,7 @@ def reauditar_video_demo_lab(
             "aprobado": False, "nota_1_10": 3,
             "duracion_s": met["duracion_s"], "mov_global": met["mov_global"],
             "mov_manos": met["mov_manos"], "vol_medio_db": met.get("vol_medio_db"),
-            "lufs_i": met.get("lufs_i"), "cortes_por_10s": met.get("cortes_por_10s"),
+            "lufs_i": lufs_i, "cortes_por_10s": met.get("cortes_por_10s"),
             "diagnostico_duro": "Fallo técnico duro: " + "; ".join(fallos_duros),
         }
 
@@ -939,13 +982,13 @@ def reauditar_video_demo_lab(
         f"- Modo: {modo} | Cofradía: {cofradia} | Propuesta: {titulo_propuesta}\n"
         f"- Objetivo: {que_hara[:1100]}\n"
         f"- Telemetría real: dur={met['duracion_s']}s | cortes/10s={met['cortes_por_10s']} | "
-        f"mov={met['mov_global']} | nitidez_f0={met['nitidez_f0']} | LUFS={met.get('lufs_i')} | "
-        f"TP={met.get('true_peak_db')}dBTP | silencio={met.get('silencio_pct')}% | safe_bottom_alert={met.get('alerta_safe_bottom')}.\n"
+        f"mov={met['mov_global']} | nitidez_f0={met['nitidez_f0']} | LUFS={lufs_i} | "
+        f"TP={tp_db}dBTP | silencio={met.get('silencio_pct')}% | safe_bottom_alert={met.get('alerta_safe_bottom')}.\n"
         "Penaliza encuadres cortados, texto ilegible, aspecto estático o invasión de zona inferior IG.\n"
         'SOLO JSON: {"nota_1_10":7,"cumple_objetivo":true,"diagnostico_duro":"..."}'
     )
     dg = ia_comite.analizar_video_multimotor(
-        prompt_demo, mp4_bytes=proxy, tira_jpg=met.get("tira_jpg") or b"",
+        prompt_demo, mp4_bytes=proxy, tira_jpg=bytes(met.get("tira_jpg") or b""),
         max_seg=100, max_tokens=700, tarea="auditar", nivel_razonamiento="LOW",
         claves_requeridas=("nota_1_10", "diagnostico_duro"),
     )
@@ -956,7 +999,7 @@ def reauditar_video_demo_lab(
             "aprobado": bool(nota >= 6 and cumple and not met.get("alerta_safe_bottom")),
             "nota_1_10": nota, "duracion_s": met["duracion_s"],
             "mov_global": met["mov_global"], "mov_manos": met["mov_manos"],
-            "vol_medio_db": met.get("vol_medio_db"), "lufs_i": met.get("lufs_i"),
+            "vol_medio_db": met.get("vol_medio_db"), "lufs_i": lufs_i,
             "cortes_por_10s": met.get("cortes_por_10s"), "dhash_medio": met.get("dhash_medio"),
             "diagnostico_duro": str(dg.get("diagnostico_duro") or ""),
         }
@@ -965,29 +1008,31 @@ def reauditar_video_demo_lab(
         "aprobado": False, "pendiente_vision": True, "nota_1_10": 0,
         "duracion_s": met["duracion_s"], "mov_global": met["mov_global"],
         "mov_manos": met["mov_manos"], "vol_medio_db": met.get("vol_medio_db"),
-        "lufs_i": met.get("lufs_i"), "cortes_por_10s": met.get("cortes_por_10s"),
+        "lufs_i": lufs_i, "cortes_por_10s": met.get("cortes_por_10s"),
         "diagnostico_duro": (
             f"FAIL-CLOSED: Telemetría OK (dur={met['duracion_s']}s, cortes/10s={met['cortes_por_10s']}, "
-            f"LUFS={met.get('lufs_i')}), pero ninguna IA visual respondió."
+            f"LUFS={lufs_i}), pero ninguna IA visual respondió."
         ),
     }
 
 
 def leer_feedback_humano_para_creativo() -> str:
-    lineas = []
+    lineas: list[str] = []
     for r in _leer_rango(f"'{TAB_PROPUESTAS}'!D2:L"):
         if len(r) >= 9 and str(r[8]).strip().upper() == "DESCARTADO":
-            lineas.append(f"- [RECHAZADA] {r[1]}: {r[2][:120]}")
+            lineas.append(f"- [RECHAZADA] {r[1]}: {str(r[2])[:120]}")
     for r in _leer_rango("'Memoria_Editorial_Humana'!C2:K"):
         if len(r) >= 9 and str(r[0]).upper() in ("FEEDBACK_LAB", "DESCARTE_REEL", "EDICION_LOCUCION") and str(r[7] or "").strip():
             lineas.append(f"- [{r[0]}] {r[7]}")
     return "\n".join(lineas[-12:])
 
 
-def _sanear_propuestas(raw_props) -> list[dict]:
+def _sanear_propuestas(raw_props: object) -> list[dict[str, Any]]:
     if isinstance(raw_props, dict):
-        raw_props = [raw_props]
-    elif not isinstance(raw_props, list):
+        items: list[Any] = [raw_props]
+    elif isinstance(raw_props, list):
+        items = raw_props
+    else:
         return []
     return [
         {
@@ -998,21 +1043,24 @@ def _sanear_propuestas(raw_props) -> list[dict]:
             "que_hara": str(it.get("que_hara") or "").strip()[:1100],
             "riesgo": str(it.get("riesgo") or "BAJO").upper(),
             "garantias": str(it.get("garantias") or "Aislado en rama lab + fail-closed QA")[:400],
-            "archivos": it.get("archivos") or ["remotion_tv/src/LabEditorial.tsx"],
+            "archivos": _normalizar_lista_archivos(it.get("archivos")),
             "especificacion_tecnica": str(it.get("especificacion_tecnica") or "")[:500],
         }
-        for it in raw_props if isinstance(it, dict)
+        for it in items if isinstance(it, dict)
     ]
 
 
 def generar_propuestas_y_tendencias(
-    diagnosticos: list[dict], inspecciones: list[dict], metricas_ig: dict, inteligencia_externa: dict
-) -> tuple[list[dict], list[dict]]:
+    diagnosticos: list[dict[str, Any]],
+    inspecciones: list[dict[str, Any]],
+    metricas_ig: dict[str, Any],
+    inteligencia_externa: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     feedback_h = leer_feedback_humano_para_creativo()
     fb_ig_auto = _leer_feedback_ig_auto()
-    videos_vistos = inteligencia_externa.get("videos_vistos") or []
-    ig_reales = inteligencia_externa.get("ig_metricas_reales") or []
-    web_items = inteligencia_externa.get("web_items") or []
+    videos_vistos = list(inteligencia_externa.get("videos_vistos") or [])
+    ig_reales = list(inteligencia_externa.get("ig_metricas_reales") or [])
+    web_items = list(inteligencia_externa.get("web_items") or [])
     hay_fuentes = bool(videos_vistos or ig_reales or web_items)
 
     prompt = f"""Director Creativo Jefe de '@lascorrelativasmurcianas' (documental histórico museográfico de Murcia, cero neones).
@@ -1038,10 +1086,11 @@ SOLO JSON: {{"tendencias_adaptadas":[{{"tendencia_viral":"...","tipo_evidencia":
     urls_validas = {
         str(x.get("url_real") or x.get("permalink") or x.get("url") or "").strip()
         for x in (videos_vistos + ig_reales + web_items)
+        if isinstance(x, dict)
     } - {""}
-    out_t = []
-    if hay_fuentes:
-        for t in (d.get("tendencias_adaptadas") or [])[:4]:
+    out_t: list[dict[str, Any]] = []
+    if hay_fuentes and isinstance(d.get("tendencias_adaptadas"), list):
+        for t in d["tendencias_adaptadas"][:4]:
             if not isinstance(t, dict):
                 continue
             u_f = str(t.get("url_fuente") or "").strip()
@@ -1049,8 +1098,8 @@ SOLO JSON: {{"tendencias_adaptadas":[{{"tendencia_viral":"...","tipo_evidencia":
                 u_f = next(iter(urls_validas), "")
             t["url_fuente"] = u_f
             t["tipo_evidencia"] = (
-                "VIDEO_VISTO" if any(x.get("url_real") == u_f for x in videos_vistos)
-                else ("META_API_IG" if any(x.get("permalink") == u_f for x in ig_reales) else "ARTICULO_WEB")
+                "VIDEO_VISTO" if any(isinstance(x, dict) and x.get("url_real") == u_f for x in videos_vistos)
+                else ("META_API_IG" if any(isinstance(x, dict) and x.get("permalink") == u_f for x in ig_reales) else "ARTICULO_WEB")
             )
             out_t.append(t)
     return _sanear_propuestas(d.get("propuestas")), out_t
@@ -1059,7 +1108,7 @@ SOLO JSON: {{"tendencias_adaptadas":[{{"tendencia_viral":"...","tipo_evidencia":
 def main() -> int:
     t_inicio = time.time()
     print("==========================================================")
-    print(f"  AUDITOR CREATIVO DE REELS {RUBRICA_VER} (COMITÉ REAL + FAIL-CLOSED)")
+    print(f"  AUDITOR CREATIVO DE REELS {RUBRICA_VER} (COMITÉ REAL + TY)")
     print("==========================================================")
     _asegurar_pestanas()
     fecha_str = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
@@ -1070,9 +1119,9 @@ def main() -> int:
         return 0
 
     metricas_ig = recopilar_metricas_ig_por_formato()
-    aud_txt = "\n".join(" | ".join(r[:4]) for r in _leer_rango("'Auditoria_IG'!A1:D42") if r)
+    aud_txt = "\n".join(" | ".join(str(c) for c in r[:4]) for r in _leer_rango("'Auditoria_IG'!A1:D42") if r)
 
-    inspecciones = []
+    inspecciones: list[dict[str, Any]] = []
     for m in muestras:
         if (time.time() - t_inicio) > DEADLINE_JOB_S - 180:
             break
@@ -1082,50 +1131,50 @@ def main() -> int:
         met = inspeccionar_mp4_real(b_mp4, m["modo"])
         if not met.get("ok"):
             continue
-        tira_url = _subir_tira_drive(met["tira_jpg"], f"audit_frames_{m['modo'].lower()}_{int(time.time())}.jpg")
-        inspecciones.append(dict(m, **met, tira_url=tira_url))
+        tira_url = _subir_tira_drive(bytes(met["tira_jpg"]), f"audit_frames_{m['modo'].lower()}_{int(time.time())}.jpg")
+        inspecciones.append({**m, **met, "tira_url": tira_url})
 
     if not inspecciones:
         return 0
 
-    diag_list = []
+    diag_list: list[dict[str, Any]] = []
     for it in inspecciones:
         if (time.time() - t_inicio) > DEADLINE_JOB_S - 120:
             print("   [Aviso] Presupuesto de tiempo alcanzado; pasando a consolidación.")
             break
-        dg = _buscar_auditoria_previa_reciente(it["modo"], it["id_reel"], horas=36)
+        dg = _buscar_auditoria_previa_reciente(str(it["modo"]), str(it["id_reel"]), horas=36)
         if dg:
             print(f"-> [{it['modo']}] Reutilizando auditoría {RUBRICA_VER} ({dg.get('nota_1_10')}/10).")
         else:
             print(f"-> Auditando [{it['modo']}] ({it['id_reel']}) [dur={it['duracion_s']}s | cortes/10s={it['cortes_por_10s']} | LUFS={it.get('lufs_i')}]...")
             dg = auditar_video_comite_real(it, metricas_ig, aud_txt, inspecciones)
             if dg:
-                print(f"   ✓ [{it['modo']}]: {dg.get('nota_1_10')}/10 | {dg.get('diagnostico_duro', '')[:110]}...")
+                print(f"   ✓ [{it['modo']}]: {dg.get('nota_1_10')}/10 | {str(dg.get('diagnostico_duro', ''))[:110]}...")
         if dg:
             diag_list.append(dg)
 
-    diag_map = {str(d.get("modo") or "").upper(): d for d in diag_list}
+    diag_map: dict[str, dict[str, Any]] = {str(d.get("modo") or "").upper(): d for d in diag_list}
     filas_crea = [
         [
             fecha_str, it["modo"], it["id_reel"],
-            (diag_map.get(it["modo"], {}).get("nota_1_10") or "-") if not diag_map.get(it["modo"], {}).get("pendiente_vision") else "PENDIENTE_VISION",
+            "PENDIENTE_VISION" if diag_map.get(str(it["modo"]), {}).get("pendiente_vision") else (diag_map.get(str(it["modo"]), {}).get("nota_1_10") or "-"),
             it["mov_global"], it["mov_manos"], it["manos_detectadas_frames"],
-            json.dumps(metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(it["modo"], {})), ensure_ascii=False),
-            diag_map.get(it["modo"], {}).get("redundante_con", "-"),
-            str(diag_map.get(it["modo"], {}).get("diagnostico_duro") or f"[{RUBRICA_VER}] sin_vision_real | dur={it['duracion_s']}s cortes/10s={it['cortes_por_10s']} LUFS={it.get('lufs_i')}")[:950],
+            json.dumps(metricas_ig.get(f"REEL_{it['modo']}", metricas_ig.get(str(it["modo"]), {})), ensure_ascii=False),
+            diag_map.get(str(it["modo"]), {}).get("redundante_con", "-"),
+            str(diag_map.get(str(it["modo"]), {}).get("diagnostico_duro") or f"[{RUBRICA_VER}] sin_vision_real | dur={it['duracion_s']}s cortes/10s={it['cortes_por_10s']} LUFS={it.get('lufs_i')}")[:950],
             it.get("tira_url", ""),
         ]
         for it in inspecciones
     ]
-    if filas_crea and sheets_svc:
+    if filas_crea and sheets_svc is not None:
         _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_CREATIVO}'!A:K", valueInputOption="RAW", body={"values": filas_crea}))
 
     inteligencia_ext = buscar_y_ver_tendencias_reels_reales(t_inicio=t_inicio)
     propuestas, tendencias_adaptadas = generar_propuestas_y_tendencias(diag_list, inspecciones, metricas_ig, inteligencia_ext)
 
-    if tendencias_adaptadas and sheets_svc:
+    if tendencias_adaptadas and sheets_svc is not None:
         t_vistas = {str(r[2]).strip().lower() for r in _leer_rango(f"'{TAB_TENDENCIAS}'!A2:C") if len(r) >= 3}
-        nuevas_t = []
+        nuevas_t: list[list[str]] = []
         for idx_t, t_it in enumerate(tendencias_adaptadas[:4]):
             nom_t = str(t_it.get("tendencia_viral") or "").strip()[:120]
             if not nom_t or nom_t.lower() in t_vistas:
@@ -1147,7 +1196,7 @@ def main() -> int:
         for r in _leer_rango(f"'{TAB_PROPUESTAS}'!A2:L")
         if len(r) >= 12 and str(r[11]).strip().upper() in ("PROPUESTA", "CREANDO_PR", "PR_ABIERTO", "PROBANDO")
     }
-    nuevas_props = []
+    nuevas_props: list[list[str]] = []
     for idx, p in enumerate(propuestas):
         tit = str(p.get("titulo") or "").strip()[:95]
         if not tit or tit.lower() in activos_tit:
@@ -1157,16 +1206,17 @@ def main() -> int:
         spec = str(p.get("especificacion_tecnica") or "")
         if spec and spec not in que_hara:
             que_hara = f"{que_hara}\n[SPEC]: {spec}"
+        archs_lista = _normalizar_lista_archivos(p.get("archivos"))
         nuevas_props.append([
             f"LAB_{int(time.time())}_{idx}", fecha_str, "AUDITOR_CREATIVO",
             str(p.get("tipo") or "NUEVO_MODO").upper(), tit,
             str(p.get("que_falla") or "")[:650], str(p.get("causa_raiz") or "")[:450],
             que_hara[:1100], str(p.get("riesgo") or "BAJO").upper(),
             str(p.get("garantias") or "Aislado en rama lab + fail-closed QA")[:400],
-            ", ".join(str(x) for x in (p.get("archivos") or ["remotion_tv/src/LabEditorial.tsx"]))[:220],
+            ", ".join(archs_lista)[:220],
             "PROPUESTA", "", "", "", "",
         ])
-    if nuevas_props and sheets_svc:
+    if nuevas_props and sheets_svc is not None:
         _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A:P", valueInputOption="RAW", body={"values": nuevas_props}))
         notificador.enviar_aviso(
             f"🎬 Nuevas propuestas creativas {RUBRICA_VER}",
