@@ -1,11 +1,17 @@
+from __future__ import annotations
+
 import re
+
 from PIL import Image
+
 import herramientas_lab as hl
 
 MODO_ID = "VOX_NEWSPAPER_POP_OUT"
 MODO_META = {
-    "nombre": "📰 Vox Newspaper Pop-Out",
-    "descripcion": "Animación estilo documental Vox con rack-focus sobre el documento de prensa, efecto pop-out 3D y subrayado dinámico Rough.js adaptado a la locución.",
+    "nombre": "📜 Dossier Citas Claro (NYT/Vox)",
+    "descripcion": "Fondo pergamino editorial luminoso con plana alineada al píxel, subrayado Rough.js exacto y tarjetas de cita tipográfica gigante.",
+    "estilo": "dossier_citas",
+    "prioridad": 30,
 }
 
 
@@ -29,22 +35,22 @@ def construir(
     out_mp4: str,
     **kwargs,
 ):
-    citas = []
+    citas: list[str] = []
     for lt in (laminas_texto or []):
-        cuerpo = str((lt or {}).get("cuerpo") or "")
-        m = re.search(r"«([^»]{8,120})»", cuerpo)
+        cuerpo = str((lt or {}).get("cuerpo") or "").strip()
+        m = re.search(r"[«\"]([^»\"]{10,130})[»\"]", cuerpo)
         if m:
-            citas.append(m.group(1))
+            citas.append(m.group(1).strip())
         elif cuerpo:
-            frases = [f.strip() for f in cuerpo.split(".") if len(f.strip()) >= 15]
+            frases = [f.strip() for f in re.split(r"[.!?\n]+", cuerpo) if len(f.strip()) >= 16]
             if frases:
-                citas.append(frases[0][:100])
+                citas.append(frases[0][:120])
 
-    duracion_real = float(dur_audio) if dur_audio and dur_audio > 0 else 6.0
+    duracion_real = max(float(dur_audio or 0.0), 12.0)
 
     return hl.renderizar_con_remotion_lab(
         tmp_dir=tmp_dir,
-        estilo="prensa_macro",
+        estilo="dossier_citas",
         orig_img=orig_img,
         lamina_imgs=lamina_imgs,
         logo_img=logo_img,
@@ -61,3 +67,6 @@ def construir(
         out_mp4=out_mp4,
         citas_resaltar=citas,
     )
+
+
+construir_vox_newspaper_pop_out = construir
