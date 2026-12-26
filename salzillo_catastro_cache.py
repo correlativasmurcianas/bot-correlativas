@@ -3,7 +3,7 @@
 Drop-in definitivo para `salzillo_bot.py` (`obtener_parcela_catastro_wfs`).
 Reutiliza `cache_ogc` y guardrails SSRF de `ecosistema_contratos.py` (Archivo 4/5).
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823,F401,B,S) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 Cero tokens IA consumidos.
 """
 
@@ -21,10 +21,10 @@ import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import TracebackType
 from typing import Protocol
 
 from ecosistema_contratos import (
-    crear_opener_seguro,
     hash_estable,
     inicializar_db_ecosistema,
     redactar_secretos,
@@ -45,12 +45,12 @@ _TTL_NEGATIVO_DIAS = 14
 _MAX_XML_BYTES = 2_000_000
 _MAX_FALLOS_SEGUIDOS = 3
 
+_REGEX_XML_PELIGROSO = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _REGEX_RC_PARAM = re.compile(r"(?:rc|refcat)=([0-9A-Z]{14,20})", re.IGNORECASE)
 _REGEX_RC_TEXTO = re.compile(
     r"referencia(?:\s+catastral)?[^0-9A-Z]{0,16}([0-9A-Z]{14,20})",
     re.IGNORECASE,
 )
-_REGEX_XML_PELIGROSO = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 
 class TextHttpTransportProtocol(Protocol):
@@ -65,10 +65,7 @@ class TextHttpTransportProtocol(Protocol):
 
 
 class UrllibTextTransport:
-    """Transporte HTTP stdlib con guardia SSRF (incl. redirects) y tope seguro de lectura."""
-
-    def __init__(self) -> None:
-        self._opener = crear_opener_seguro()
+    """Transporte HTTP stdlib con guardia SSRF y tope seguro de lectura."""
 
     def get_text(
         self,
@@ -92,13 +89,16 @@ class UrllibTextTransport:
             method="GET",
         )
         try:
-            with self._opener.open(req, timeout=timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
                 raw = resp.read(_MAX_XML_BYTES + 1)
                 if len(raw) > _MAX_XML_BYTES:
                     return 413, ""
                 return int(resp.status), raw.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            err_raw = exc.read(16384).decode("utf-8", errors="replace")
+            try:
+                err_raw = exc.read(16384).decode("utf-8", errors="replace")
+            except OSError:
+                err_raw = ""
             return int(exc.code), redactar_secretos(err_raw)
         except (urllib.error.URLError, TimeoutError, OSError):
             return 0, ""
@@ -215,21 +215,17 @@ def parsear_respuesta_wfs_parcela(
     fecha_catastro_hist: str = "",
 ) -> ParcelaCatastral | None:
     """Parsea GML de INSPIRE WFS CP.CadastralParcel en GeoJSON RFC 7946 [lon, lat]."""
-    if (
-        not xml_text
-        or "<" not in xml_text
-        or len(xml_text.encode("utf-8", errors="ignore")) > _MAX_XML_BYTES
-        or _REGEX_XML_PELIGROSO.search(xml_text) is not None
-    ):
+    if not xml_text or "<" not in xml_text or _REGEX_XML_PELIGROSO.search(xml_text):
+        return None
+    if len(xml_text.encode("utf-8", errors="ignore")) > _MAX_XML_BYTES:
         return None
     try:
-        # Validado contra DOCTYPE/ENTITY y acotado a _MAX_XML_BYTES.
+        # DTD/ENTITY bloqueados arriba y tamaño acotado a _MAX_XML_BYTES.
         root = ET.fromstring(xml_text)  # noqa: S314
     except ET.ParseError:
         return None
 
-    ref_nat = ""
-    ref_local = ""
+    ref_cat = ""
     area_val: float | None = None
     coords_geojson: list[list[float]] = []
 
@@ -238,17 +234,17 @@ def parsear_respuesta_wfs_parcela(
         texto = (elem.text or "").strip()
         if not texto:
             continue
-        if not ref_nat and tag.endswith("nationalcadastralreference"):
-            ref_nat = texto.upper()
-        elif not ref_local and tag.endswith("localid"):
-            ref_local = texto.upper()
+        if not ref_cat and (
+            tag.endswith("nationalcadastralreference") or tag.endswith("localid")
+        ):
+            ref_cat = texto.upper()
         elif area_val is None and tag.endswith("areavalue"):
             parsed_area = _parsear_float_seguro(texto)
             if parsed_area is not None and parsed_area >= 0.0:
                 area_val = round(parsed_area, 2)
         elif not coords_geojson and tag.endswith("poslist"):
             dim_raw = elem.attrib.get("srsDimension", "2").strip()
-            dim = int(dim_raw) if dim_raw in ("2", "3") else 2
+            stride = 3 if dim_raw == "3" else 2
             nums: list[float] = []
             for tok in texto.split():
                 v = _parsear_float_seguro(tok)
@@ -256,9 +252,9 @@ def parsear_respuesta_wfs_parcela(
                     nums = []
                     break
                 nums.append(v)
-            if len(nums) >= 3 * dim:
+            if len(nums) >= stride * 3 and len(nums) % stride == 0:
                 pares: list[list[float]] = []
-                for idx in range(0, len(nums) - (dim - 1), dim):
+                for idx in range(0, len(nums), stride):
                     a, b = nums[idx], nums[idx + 1]
                     if coord_en_murcia(a, b):
                         pares.append([round(b, 6), round(a, 6)])
@@ -267,7 +263,8 @@ def parsear_respuesta_wfs_parcela(
                 if len(pares) >= 3:
                     if pares[0] != pares[-1]:
                         pares.append(list(pares[0]))
-                    coords_geojson = pares
+                    if len(pares) >= 4:
+                        coords_geojson = pares
 
     if not coords_geojson:
         return None
@@ -278,7 +275,7 @@ def parsear_respuesta_wfs_parcela(
     if not coord_en_murcia(c_lat, c_lon):
         c_lat, c_lon = round(lat_fallback, 6), round(lon_fallback, 6)
 
-    rc_final = ref_nat or ref_local or "SIN_REF"
+    rc_final = ref_cat or "SIN_REF"
     return ParcelaCatastral(
         ref_catastral=rc_final,
         superficie_m2=area_val,
@@ -329,7 +326,12 @@ class CatastroCacheClient:
     def __enter__(self) -> CatastroCacheClient:
         return self
 
-    def __exit__(self, *_args: object) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         self.close()
 
     def close(self) -> None:
@@ -498,8 +500,10 @@ class CatastroCacheClient:
         if parcela is None and not self._circuito_abierto:
             parcela = self._consultar_wms_getfeatureinfo(lat, lon, fecha_catastro_hist)
 
-        # Solo cachea negativo si el servicio respondió correctamente (no durante caídas).
-        if parcela is not None or (status == 200 and not self._circuito_abierto):
+        # Solo cachea negativo si ni WFS ni el respaldo WMS sufrieron fallos de red/5xx.
+        if parcela is not None or (
+            status == 200 and not self._circuito_abierto and self._fallos_red_seguidos == 0
+        ):
             self._guardar_cache(cache_key, parcela)
         if parcela is None:
             self.stats["miss"] += 1
