@@ -13,6 +13,7 @@ import tempfile
 import time
 import wave
 from datetime import date, datetime, timedelta, timezone
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import edge_tts
@@ -28,12 +29,15 @@ from PIL import Image, ImageDraw, ImageFont
 
 import meta_api
 
+anti_slop_es: Any = None
 try:
-    import anti_slop_es
-except Exception:
-    anti_slop_es = None
+    import anti_slop_es as _anti_slop_es
 
-if hasattr(sys.stdout, "reconfigure"):
+    anti_slop_es = _anti_slop_es
+except Exception:
+    pass
+
+if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
 
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
@@ -51,11 +55,13 @@ META_GRAPH_VERSION = os.environ.get("META_GRAPH_VERSION", "v27.0").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 GEMINI_KEYS = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
 
+ia_comite: Any = None
 try:
-    import ia_comite
+    import ia_comite as _ia_comite
+
+    ia_comite = _ia_comite
     MODELOS_GEMINI_TTS = ia_comite.descubrir_modelos_gemini_tts()
 except Exception:
-    ia_comite = None
     MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
@@ -80,15 +86,20 @@ try:
 except Exception:
     TZ_ES = timezone(timedelta(hours=1))
 
-SA_KEY_JSON = json.loads(SA_KEY_RAW)
-creds = service_account.Credentials.from_service_account_info(
-    SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
-)
-sheets_svc = build("sheets", "v4", credentials=creds, cache_discovery=False)
-drive_svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+sheets_svc: Any = None
+drive_svc: Any = None
+if SA_KEY_RAW:
+    SA_KEY_JSON = json.loads(SA_KEY_RAW)
+    creds = service_account.Credentials.from_service_account_info(
+        SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
+    )
+    sheets_svc = build("sheets", "v4", credentials=creds, cache_discovery=False)
+    drive_svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+else:
+    SA_KEY_JSON = {}
 
 
-def _sheets_exec(req):
+def _sheets_exec(req: Any) -> Any:
     for intento in range(4):
         try:
             return req.execute()
@@ -97,6 +108,7 @@ def _sheets_exec(req):
                 time.sleep(8 * (intento + 1))
                 continue
             raise
+    return {}
 
 
 def calcular_domingo_resurreccion(anio: int) -> date:
@@ -136,7 +148,7 @@ def contexto_temporal_y_liturgico(caption: str, post_fecha_es: str, ahora_es: da
     return "\n".join(l for l in lineas if l)
 
 
-def cargar_fuente(path: str, size: int):
+def cargar_fuente(path: str, size: int) -> Any:
     for p in (path, FONT_FALLBACK):
         if os.path.exists(p):
             try:
@@ -146,23 +158,37 @@ def cargar_fuente(path: str, size: int):
     return ImageFont.load_default()
 
 
-def asegurar_pestana(nombre: str, cabecera: list[str]):
+def asegurar_pestana(nombre: str, cabecera: list[str]) -> None:
+    if sheets_svc is None:
+        return
     meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
-    if nombre not in {s["properties"]["title"] for s in meta.get("sheets", [])}:
+    sheets_raw = meta.get("sheets", []) if isinstance(meta, dict) else []
+    existentes = {
+        str(s["properties"]["title"])
+        for s in sheets_raw
+        if isinstance(s, dict) and isinstance(s.get("properties"), dict) and s["properties"].get("title")
+    }
+    if nombre not in existentes:
         _sheets_exec(sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre}}}]}))
         _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1", valueInputOption="RAW", body={"values": [cabecera]}))
 
 
-def leer_hoja(nombre: str) -> list[list]:
+def leer_hoja(nombre: str) -> list[list[Any]]:
+    if sheets_svc is None:
+        return []
     try:
-        return _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1:Z")).get("values", [])
+        resp = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{nombre}'!A1:AC"))
+        vals = resp.get("values", []) if isinstance(resp, dict) else []
+        return vals if isinstance(vals, list) else []
     except Exception:
         return []
 
 
-def _leer_mapa_auditoria() -> dict:
-    mapa = {}
+def _leer_mapa_auditoria() -> dict[str, str]:
+    mapa: dict[str, str] = {}
     for r in leer_hoja("Auditoria_IG"):
+        if not isinstance(r, list):
+            continue
         if len(r) >= 2 and r[0]:
             mapa[str(r[0]).strip()] = str(r[1]).strip()
         if len(r) >= 4 and r[2]:
@@ -170,7 +196,7 @@ def _leer_mapa_auditoria() -> dict:
     return mapa
 
 
-def llamar_ia_json(prompt: str, tarea: str = "general", claves_requeridas: tuple[str, ...] = ()):
+def llamar_ia_json(prompt: str, tarea: str = "general", claves_requeridas: tuple[str, ...] = ()) -> dict[str, Any] | None:
     if ia_comite is not None:
         d = ia_comite.analizar_texto_multimotor(
             prompt,
@@ -189,7 +215,7 @@ def _sanear_palabros_murcia(texto: str) -> str:
     if not texto:
         return texto
     if anti_slop_es is not None:
-        return anti_slop_es.limpiar_tics_seguros_es(texto, depurar_murcia=True)
+        return str(anti_slop_es.limpiar_tics_seguros_es(texto, depurar_murcia=True))
     for pat, rep in (
         (r"\bcabos?\s+de\s+varas?\b", "cabo de andas"),
         (r"\bcapataz\b", "cabo de andas"),
@@ -214,14 +240,14 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
     hoy_norm, ayer_norm = f"{ahora_es.day}/{ahora_es.month}/{ahora_es.year}", f"{ayer_es.day}/{ayer_es.month}/{ayer_es.year}"
     mapa = _leer_mapa_auditoria()
 
-    posts_hoy = []
+    posts_hoy: list[str] = []
     for r in leer_hoja("Programadas_IG")[1:]:
-        if len(r) < 9:
+        if not isinstance(r, list) or len(r) < 9:
             continue
         est = str(r[8]).strip().upper()
         if est not in ("PROGRAMADO", "PUBLICADO", "PUBLICADO_DIRECTO", "EN_PROCESO", "REINTENTO_1", "REINTENTO_2"):
             continue
-        f_norm = _normalizar_fecha_dmy(r[2])
+        f_norm = _normalizar_fecha_dmy(str(r[2]))
         es_story = ("STORY" in str(r[1]).upper() or '"STORY"' in str(r[6]).upper())
         if es_story and f_norm in (hoy_norm, ayer_norm):
             return False, f"Bloqueo anti-saturación: ya hubo Story el {r[2]} ({r[1]})."
@@ -230,13 +256,15 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
 
     hist_rows = leer_hoja("Historial_Historias_IG")
     for r in hist_rows[1:]:
-        if len(r) >= 2 and str(r[0]).strip() != "STORY_IG" and _normalizar_fecha_dmy(r[1]) in (hoy_norm, ayer_norm):
+        if isinstance(r, list) and len(r) >= 2 and str(r[0]).strip() != "STORY_IG" and _normalizar_fecha_dmy(str(r[1])) in (hoy_norm, ayer_norm):
             return False, f"Ya se registró una Story el {r[1]}."
 
-    if _normalizar_fecha_dmy(mapa.get("Fecha decisión Story", "")) == hoy_norm and mapa.get("Publicar Story hoy (SI/NO)") in ("SI", "NO"):
+    # Compatible tanto con Auditoria_IG antiguo ('Fecha decisión Story') como v5 ('Actualizado (ES)')
+    fec_dec_raw = mapa.get("Fecha decisión Story") or mapa.get("Actualizado (ES)", "")
+    if _normalizar_fecha_dmy(fec_dec_raw) == hoy_norm and mapa.get("Publicar Story hoy (SI/NO)") in ("SI", "NO"):
         return (mapa["Publicar Story hoy (SI/NO)"] == "SI"), mapa.get("Motivo decisión Story hoy", "Decisión de Auditoria_IG.")
 
-    ult_stories = [f"{r[1] if len(r) > 1 else ''}: {r[2] if len(r) > 2 else ''}" for r in hist_rows[1:][-5:]]
+    ult_stories = [f"{r[1] if len(r) > 1 else ''}: {r[2] if len(r) > 2 else ''}" for r in hist_rows[1:][-5:] if isinstance(r, list)]
     dec = llamar_ia_json(
         f"Director de Estrategia @lascorrelativasmurcianas. Hoy {ahora_es.strftime('%A %d/%m/%Y %H:%M')}.\n"
         f"Auditoría: {mapa.get('Resumen ejecutivo', '-')}\nMuro hoy: {json.dumps(posts_hoy, ensure_ascii=False)}\n"
@@ -245,7 +273,7 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
         tarea="clasificar",
         claves_requeridas=("publicar_hoy",),
     )
-    if dec and "publicar_hoy" in dec:
+    if isinstance(dec, dict) and "publicar_hoy" in dec:
         return bool(dec["publicar_hoy"]), str(dec.get("motivo") or "Evaluación estratégica.")
     return True, "Autorizada: sin Story ayer ni hoy."
 
@@ -286,16 +314,19 @@ def _recortar_logo_circular(img_pil: Image.Image, size: int = 86) -> Image.Image
 
 
 def _obtener_logo_corporativo_pil() -> Image.Image | None:
+    if drive_svc is None:
+        return None
     for q in (
         "(name = 'logo_corporativo_fijo.jpeg' or name = 'logo_corporativo_fijo.png' or name = 'logo.png') and trashed = false",
         "(name contains 'logo_corporativo' or name contains 'extra_logo') and trashed = false",
     ):
         try:
-            files = drive_svc.files().list(
+            resp = drive_svc.files().list(
                 q=q, pageSize=3, fields="files(id, name)", includeItemsFromAllDrives=True, supportsAllDrives=True
-            ).execute().get("files") or []
-            if files:
-                b = descargar_drive_por_id(files[0]["id"])
+            ).execute()
+            files = resp.get("files") if isinstance(resp, dict) else []
+            if isinstance(files, list) and files and isinstance(files[0], dict):
+                b = descargar_drive_por_id(str(files[0].get("id") or ""))
                 if b:
                     with Image.open(io.BytesIO(b)) as im:
                         return im.convert("RGBA")
@@ -307,17 +338,18 @@ def _obtener_logo_corporativo_pil() -> Image.Image | None:
 def descargar_drive_por_id(file_id: str) -> bytes:
     if not file_id:
         return b""
-    try:
-        with io.BytesIO() as fh:
-            dl = MediaIoBaseDownload(fh, drive_svc.files().get_media(fileId=file_id, supportsAllDrives=True))
-            done = False
-            while not done:
-                _, done = dl.next_chunk()
-            data = fh.getvalue()
-            if data and len(data) > 300:
-                return data
-    except Exception:
-        pass
+    if drive_svc is not None:
+        try:
+            with io.BytesIO() as fh:
+                dl = MediaIoBaseDownload(fh, drive_svc.files().get_media(fileId=file_id, supportsAllDrives=True))
+                done = False
+                while not done:
+                    _, done = dl.next_chunk()
+                data = fh.getvalue()
+                if data and len(data) > 300:
+                    return data
+        except Exception:
+            pass
     s = cffi_requests.Session(impersonate="chrome")
     try:
         for url in (
@@ -328,7 +360,7 @@ def descargar_drive_por_id(file_id: str) -> bytes:
             try:
                 r = s.get(url, timeout=25)
                 if r.status_code == 200 and len(r.content) > 300 and "text/html" not in (r.headers.get("content-type") or "").lower():
-                    return r.content
+                    return bytes(r.content)
             except Exception:
                 pass
     finally:
@@ -339,10 +371,13 @@ def descargar_drive_por_id(file_id: str) -> bytes:
     return b""
 
 
-def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[dict]:
-    out, excl = [], ("logo", "escudo", "marca", "watermark", "lcm", "cover", "portada")
+def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set[str]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    excl = ("logo", "escudo", "marca", "watermark", "lcm", "cover", "portada")
+    if drive_svc is None:
+        return out
     try:
-        pt = None
+        pt: str | None = None
         while True:
             r = drive_svc.files().list(
                 q=f"'{folder_id}' in parents and trashed = false",
@@ -350,14 +385,17 @@ def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set) -> list[d
                 fields="nextPageToken, files(id, name, mimeType)",
                 includeItemsFromAllDrives=True, supportsAllDrives=True,
             ).execute()
-            for f in r.get("files", []):
+            files = r.get("files", []) if isinstance(r, dict) else []
+            for f in files if isinstance(files, list) else []:
+                if not isinstance(f, dict):
+                    continue
                 fid, nom = str(f.get("id") or "").strip(), str(f.get("name") or "").strip()
                 nom_l, mime = nom.lower(), str(f.get("mimeType") or "").lower()
                 if any(p in nom_l for p in excl):
                     continue
                 if ("image" in mime or os.path.splitext(nom_l)[1] in (".jpg", ".jpeg", ".png", ".webp", ".jfif")) and fid.lower() not in ids_usados and nom_l not in ids_usados:
                     out.append({"id": fid, "nombre": nom, "mime": mime})
-            pt = r.get("nextPageToken")
+            pt = r.get("nextPageToken") if isinstance(r, dict) else None
             if not pt or len(out) >= 100:
                 break
     except Exception as e:
@@ -378,7 +416,7 @@ def _analizar_contexto_foto_vision(img_pil: Image.Image) -> str:
                 max_seg=40, max_tokens=200, tarea="extraer", nivel_razonamiento="MINIMAL", claves_requeridas=("subtitulo",),
             )
             if isinstance(d, dict) and str(d.get("subtitulo") or "").strip():
-                txt = re.sub(r"[*_#\[\]\"]", "", str(d["subtitulo"])).strip()
+                txt = _sanear_palabros_murcia(re.sub(r"[*_#\[\]\"]", "", str(d["subtitulo"])).strip())
                 if txt and len(txt) <= 50 and "no puedo" not in txt.lower():
                     return txt
     except Exception:
@@ -394,7 +432,6 @@ def construir_story_fotografia_inedita_mp4(
     out_mp4: str,
     subtitulo_contexto: str = "Archivo Histórico de Murcia",
 ) -> str:
-    """Story Fototeca con zonas seguras IG reales (y: 255..1625)."""
     W, H, fps, duracion = 1080, 1920, 30, 15.0
     frames_total = int(round(duracion * fps))
     src = img_pil.convert("RGB")
@@ -432,15 +469,15 @@ def construir_story_fotografia_inedita_mp4(
     f_pie = cargar_fuente(FONT_SERIF_BOLD, 22)
     f_pie_sub = cargar_fuente(FONT_SERIF_ITALIC, 18)
 
-    # Zona segura IG Stories: todo el texto y logo dentro de y: 255..1625
     draw.rectangle([(36, 36), (W - 36, H - 36)], outline=(212, 175, 55, 115), width=2)
     draw.text((W // 2, 266), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 245), font=f_top, anchor="mm")
     draw.line([(300, 290), (780, 290)], fill=(212, 175, 55, 165), width=2)
     draw.text((W // 2 + 3, 344), "Imágenes de nuestro pasado", fill=(0, 0, 0, 220), font=f_titulo, anchor="mm")
     draw.text((W // 2, 341), "Imágenes de nuestro pasado", fill=(245, 240, 230, 255), font=f_titulo, anchor="mm")
     if subtitulo_contexto:
-        draw.text((W // 2 + 1, 396), subtitulo_contexto[:45], fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
-        draw.text((W // 2, 395), subtitulo_contexto[:45], fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
+        sub_s = _sanear_palabros_murcia(subtitulo_contexto)[:45]
+        draw.text((W // 2 + 1, 396), sub_s, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
+        draw.text((W // 2, 395), sub_s, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
 
     logo_img = _obtener_logo_corporativo_pil()
     bx1, by1 = (W - 540) // 2, 1500
@@ -469,7 +506,7 @@ def construir_story_fotografia_inedita_mp4(
             "ffmpeg", "-y", "-loop", "1", "-i", bg_path, "-i", ov_path, "-ss", str(marcha_start), "-i", audio_marcha,
             "-filter_complex", f"{vf};{af}", "-map", "[vout]", "-map", "[aout]",
             "-t", f"{duracion:.2f}", "-r", str(fps),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k",
             "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4,
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
@@ -477,71 +514,86 @@ def construir_story_fotografia_inedita_mp4(
     return out_mp4
 
 
-def elegir_post_y_hora_con_agentes():
+def elegir_post_y_hora_con_agentes() -> dict[str, str]:
     metricas = leer_hoja("Metricas_Posts_IG")
     if len(metricas) <= 1:
         raise RuntimeError("No hay datos en 'Metricas_Posts_IG'.")
-    aud_resumen = "\n".join(" | ".join(r[:4]) for r in leer_hoja("Auditoria_IG")[:22])
+    aud_resumen = "\n".join(" | ".join(str(c) for c in r[:4]) for r in leer_hoja("Auditoria_IG")[:22] if isinstance(r, list))
     asegurar_pestana("Historial_Historias_IG", ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia", "Views_Story", "Reach_Story", "Shares_Story", "ID_Story_Meta"])
-    recientes_ids = {r[0] for r in leer_hoja("Historial_Historias_IG")[1:][-12:] if r}
+    recientes_ids = {str(r[0]) for r in leer_hoja("Historial_Historias_IG")[1:][-12:] if isinstance(r, list) and r}
     candidatos = [
         {
-            "id": r[0], "fecha": r[1] if len(r) > 1 else "", "formato": r[4] if len(r) > 4 else "",
+            "id": str(r[0]), "fecha": str(r[1] if len(r) > 1 else ""),
+            "subformato": str(r[23] if len(r) > 23 else (r[4] if len(r) > 4 else "")),
             "views": r[5] if len(r) > 5 else "0", "reach": r[6] if len(r) > 6 else "0",
             "saved": r[7] if len(r) > 7 else "0", "shares": r[8] if len(r) > 8 else "0",
-            "tasa_guardado_pct": r[12] if len(r) > 12 else "0", "gancho": r[17] if len(r) > 17 else "",
+            "dms": r[24] if len(r) > 24 else "0", "follows": r[26] if len(r) > 26 else "0",
+            "tasa_guardado_pct": r[12] if len(r) > 12 else "0", "gancho": str(r[17] if len(r) > 17 else "")[:95],
         }
-        for r in metricas[1:] if r and r[0] and r[0] not in recientes_ids
-    ] or [{"id": r[0], "fecha": r[1], "tasa_guardado_pct": r[12], "gancho": r[17]} for r in metricas[1:] if r and r[0]]
+        for r in metricas[1:] if isinstance(r, list) and r and r[0] and str(r[0]) not in recientes_ids
+    ] or [{"id": str(r[0]), "fecha": str(r[1] if len(r) > 1 else ""), "tasa_guardado_pct": r[12] if len(r) > 12 else "0", "gancho": str(r[17] if len(r) > 17 else "")[:95]} for r in metricas[1:] if isinstance(r, list) and r and r[0]]
 
     ahora_es = datetime.now(TZ_ES)
     dec = llamar_ia_json(
         f"Director de Estrategia @lascorrelativasmurcianas. Hoy {ahora_es.strftime('%A %d/%m/%Y %H:%M')}.\n"
+        f"Prioriza posts que generen FOLLOWS, DMs ARCHIVO y GUARDADOS.\n"
         f"AUDITORÍA:\n{aud_resumen}\nCANDIDATAS:\n{json.dumps(candidatos[:30], ensure_ascii=False)}\n"
         'SOLO JSON: {"post_id":"...","estrategia":"...","hora_es":"HH:MM","etiqueta_superior":"MAX 4 PALABRAS"}',
         tarea="estrategia", claves_requeridas=("post_id", "hora_es"),
     )
-    if not dec or not dec.get("post_id"):
+    if not isinstance(dec, dict) or not dec.get("post_id"):
         mejor = sorted(candidatos, key=lambda x: float(str(x.get("tasa_guardado_pct", 0)).replace(",", ".") or 0), reverse=True)[0]
-        dec = {"post_id": mejor["id"], "estrategia": "Rescate por Tasa de Guardados", "hora_es": "20:30", "etiqueta_superior": "ARCHIVO HISTÓRICO"}
-    return dec
+        return {"post_id": str(mejor["id"]), "estrategia": "Rescate por Tasa de Guardados", "hora_es": "20:30", "etiqueta_superior": "ARCHIVO HISTÓRICO"}
+    return {
+        "post_id": str(dec.get("post_id") or ""),
+        "estrategia": str(dec.get("estrategia") or "Rescate estratégico"),
+        "hora_es": str(dec.get("hora_es") or "20:30"),
+        "etiqueta_superior": str(dec.get("etiqueta_superior") or "ARCHIVO HISTÓRICO"),
+    }
 
 
 def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str, str]:
     global META_GRAPH_VERSION
     META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID)
-    r = cffi_requests.get(
+    raw = cffi_requests.get(
         meta_api.meta_url(post_id, META_GRAPH_VERSION),
         params={"fields": "id,caption,timestamp,media_type,media_url,thumbnail_url,children{media_type,media_url,thumbnail_url}", "access_token": META_TOKEN},
         timeout=20,
     ).json()
+    r: dict[str, Any] = raw if isinstance(raw, dict) else {"error": {"message": "Respuesta Meta inválida"}}
     if meta_api.es_error_version_obsoleta(r):
         META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID, forzar_probe=True)
-        r = cffi_requests.get(
+        raw2 = cffi_requests.get(
             meta_api.meta_url(post_id, META_GRAPH_VERSION),
             params={"fields": "id,caption,timestamp,media_type,media_url,thumbnail_url,children{media_type,media_url,thumbnail_url}", "access_token": META_TOKEN},
             timeout=20,
         ).json()
+        r = raw2 if isinstance(raw2, dict) else {"error": {"message": "Respuesta Meta inválida"}}
     if "error" in r:
         raise RuntimeError(f"Error leyendo post {post_id}: {r['error']}")
-    caption, post_fecha_es = (r.get("caption") or "").strip(), ""
+
+    caption = str(r.get("caption") or "").strip()
+    post_fecha_es = ""
     if r.get("timestamp"):
         try:
-            post_fecha_es = datetime.strptime(r["timestamp"], "%Y-%m-%dT%H:%M:%S%z").astimezone(TZ_ES).strftime("%d/%m/%Y")
+            post_fecha_es = datetime.strptime(str(r["timestamp"]), "%Y-%m-%dT%H:%M:%S%z").astimezone(TZ_ES).strftime("%d/%m/%Y")
         except Exception:
             pass
-    urls_img = []
-    if r.get("children") and r["children"].get("data"):
-        hijos = r["children"]["data"]
+    urls_img: list[str] = []
+    children_obj = r.get("children")
+    hijos = children_obj.get("data") if isinstance(children_obj, dict) else None
+    if isinstance(hijos, list) and hijos:
         for i in dict.fromkeys([0] + ([1] if len(hijos) >= 3 else []) + ([len(hijos) // 2] if len(hijos) >= 5 else []) + ([len(hijos) - 1] if len(hijos) >= 2 else [])):
-            u = hijos[i].get("thumbnail_url") if hijos[i].get("media_type") == "VIDEO" else hijos[i].get("media_url")
-            if u:
-                urls_img.append(u)
+            it = hijos[i]
+            if isinstance(it, dict):
+                u = it.get("thumbnail_url") if it.get("media_type") == "VIDEO" else it.get("media_url")
+                if u:
+                    urls_img.append(str(u))
     else:
         u = r.get("thumbnail_url") if r.get("media_type") == "VIDEO" else r.get("media_url")
         if u:
-            urls_img.append(u)
-    imagenes = []
+            urls_img.append(str(u))
+    imagenes: list[Image.Image] = []
     for u in urls_img[:4]:
         resp = requests.get(u, timeout=20)
         if resp.status_code == 200 and len(resp.content) > 2000:
@@ -552,7 +604,7 @@ def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str, str]
     return imagenes, caption, post_fecha_es
 
 
-def redactar_y_verificar_guion_cliffhanger(caption_post: str, post_fecha_es: str, ahora_es: datetime) -> dict:
+def redactar_y_verificar_guion_cliffhanger(caption_post: str, post_fecha_es: str, ahora_es: datetime) -> dict[str, Any]:
     ctx_temp, mapa_aud = contexto_temporal_y_liturgico(caption_post, post_fecha_es, ahora_es), _leer_mapa_auditoria()
     ganchos_top = mapa_aud.get("Qué funciona en tus Top 5", "") + "\n" + mapa_aud.get("5 Ganchos listos para usar", "")
     d = llamar_ia_json(
@@ -577,7 +629,7 @@ SOLO JSON: {{"profundidad":"BREVE_IMPACTO|CRONICA_RICA","titular_historia":"..."
         'SOLO JSON: {"aprobado":true,"motivo":"...","titular_corregido":"...","datos_pantalla_corregidos":["..."],"locucion_corregida":"..."}',
         tarea="auditar", claves_requeridas=("aprobado",),
     )
-    if ver and ver.get("aprobado") is False and ver.get("locucion_corregida"):
+    if isinstance(ver, dict) and ver.get("aprobado") is False and ver.get("locucion_corregida"):
         d["titular_historia"] = ver.get("titular_corregido") or d["titular_historia"]
         if isinstance(ver.get("datos_pantalla_corregidos"), list) and ver["datos_pantalla_corregidos"]:
             d["datos_pantalla"] = ver["datos_pantalla_corregidos"]
@@ -586,7 +638,8 @@ SOLO JSON: {{"profundidad":"BREVE_IMPACTO|CRONICA_RICA","titular_historia":"..."
     loc = _sanear_palabros_murcia(re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", str(d.get("locucion", "")))).strip())
     tit = _sanear_palabros_murcia(re.sub(r"[*_#\[\]]", "", str(d.get("titular_historia", "Hallazgo en nuestro archivo"))).strip())
     sub = _sanear_palabros_murcia(re.sub(r"[*_#\[\]]", "", str(d.get("subtitulo_historia", "Archivo de Murcia"))).strip())
-    datos_p = [_sanear_palabros_murcia(re.sub(r"[*_#\[\]]", "", str(x)).strip()) for x in (d.get("datos_pantalla") or []) if str(x).strip()]
+    raw_datos = d.get("datos_pantalla")
+    datos_p = [_sanear_palabros_murcia(re.sub(r"[*_#\[\]]", "", str(x)).strip()) for x in (raw_datos if isinstance(raw_datos, list) else []) if str(x).strip()]
     return {
         "profundidad": str(d.get("profundidad") or "CRONICA_RICA").upper(),
         "titular_historia": tit,
@@ -609,7 +662,7 @@ def obtener_duracion_audio(path_audio: str) -> float:
     return float(out.decode().strip())
 
 
-def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str):
+def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str) -> None:
     path_wav = path_mp3 + ".src.wav"
     if audio_bytes.startswith(b"RIFF"):
         with open(path_wav, "wb") as fw:
@@ -657,17 +710,17 @@ def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> bool:
     return False
 
 
-async def _sintetizar_edge_tts(texto: str, path_mp3: str):
+async def _sintetizar_edge_tts(texto: str, path_mp3: str) -> list[tuple[float, float, str]]:
     comm = edge_tts.Communicate(texto, VOZ_NARRACION_RESPALDO, rate="-2%", pitch="-6Hz", boundary="WordBoundary")
-    eventos = []
+    eventos: list[tuple[float, float, str]] = []
     with open(path_mp3, "wb") as f_out:
         async for chunk in comm.stream():
             if chunk.get("type") == "audio":
                 f_out.write(chunk["data"])
             elif chunk.get("type") in ("WordBoundary", "SentenceBoundary"):
-                off = chunk.get("offset", 0) / 10_000_000.0
-                dur = chunk.get("duration", 0) / 10_000_000.0
-                txt = (chunk.get("text") or "").strip()
+                off = float(chunk.get("offset", 0) or 0) / 10_000_000.0
+                dur = float(chunk.get("duration", 0) or 0) / 10_000_000.0
+                txt = str(chunk.get("text") or "").strip()
                 if txt:
                     eventos.append((off, off + max(dur, 0.14), txt))
     return eventos
@@ -679,7 +732,7 @@ def generar_voz_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
         ok_gemini = _sintetizar_gemini_tts(texto, path_mp3)
     except Exception:
         pass
-    eventos = []
+    eventos: list[tuple[float, float, str]] = []
     if ok_gemini:
         duracion = obtener_duracion_audio(path_mp3)
         palabras = [w for w in texto.split() if w.strip()]
@@ -696,7 +749,8 @@ def generar_voz_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
         eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
         duracion = obtener_duracion_audio(path_mp3)
 
-    bloques, grupo = [], []
+    bloques: list[tuple[float, float, str]] = []
+    grupo: list[tuple[float, float, str]] = []
     for ev in eventos:
         grupo.append(ev)
         if len(grupo) >= 4 or ev[2].endswith((".", ",", ";", ":", "!", "?")):
@@ -711,7 +765,7 @@ def generar_voz_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
     return duracion
 
 
-def envolver_texto(draw: ImageDraw.ImageDraw, texto: str, fuente, max_w: int, max_lineas: int = 2) -> list[str]:
+def envolver_texto(draw: ImageDraw.ImageDraw, texto: str, fuente: Any, max_w: int, max_lineas: int = 2) -> list[str]:
     lineas, actual = [], ""
     for p in (texto or "").split():
         prueba = f"{actual} {p}".strip()
@@ -747,7 +801,6 @@ def _preparar_fondo_fullbleed(img_pil: Image.Image) -> Image.Image:
 
 
 def _dibujar_capa_editorial_fullbleed(etiqueta: str, titular: str, subtitulo: str, dato_escena: str, slide_idx: int, total_slides: int) -> Image.Image:
-    """Capa editorial Story dentro de zonas seguras IG (y: 255..1625)."""
     W, H = 1080, 1920
     ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(ov)
@@ -789,7 +842,7 @@ def _dibujar_capa_editorial_fullbleed(etiqueta: str, titular: str, subtitulo: st
     return ov
 
 
-def construir_story_pro_mp4(tmp_dir, imagenes, etiqueta, titular, subtitulo, datos_pantalla, path_voz, path_srt, dur_voz, audio_marcha, marcha_start, out_mp4):
+def construir_story_pro_mp4(tmp_dir: str, imagenes: list[Image.Image], etiqueta: str, titular: str, subtitulo: str, datos_pantalla: list[str], path_voz: str, path_srt: str, dur_voz: float, audio_marcha: str, marcha_start: int, out_mp4: str) -> None:
     dur_total, n = min(38.0, max(14.5, dur_voz + 1.8)), len(imagenes)
     trans_dur = 0.45 if n > 1 else 0.0
     dur_clip = max(3.0, (dur_total + (n - 1) * trans_dur) / n)
@@ -810,14 +863,13 @@ def construir_story_pro_mp4(tmp_dir, imagenes, etiqueta, titular, subtitulo, dat
                 "ffmpeg", "-y", "-loop", "1", "-i", bg_p, "-i", ov_p,
                 "-filter_complex", f"[0:v]scale=1620:2880,zoompan={zp}:d={frames_clip}:s=1080x1920:fps=30[bg];[bg][1:v]overlay=0:0,format=yuv420p[v]",
                 "-map", "[v]", "-t", f"{dur_clip:.3f}", "-r", "30",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", clip_p,
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", clip_p,
             ],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
         )
         clips.append(clip_p)
 
     srt_esc = path_srt.replace("\\", "/").replace(":", "\\:")
-    # MarginV=340 coloca los subtítulos claramente por encima de la caja CTA y fuera de la barra responder
     estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F4EFE6,BackColour=&H99160B0A,BorderStyle=4,Outline=0,Shadow=0,MarginV=340,Alignment=2"
     inputs = [x for c in clips for x in ("-i", c)] + ["-i", path_voz, "-ss", str(marcha_start), "-i", audio_marcha]
     if len(clips) == 1:
@@ -842,17 +894,17 @@ def construir_story_pro_mp4(tmp_dir, imagenes, etiqueta, titular, subtitulo, dat
         [
             "ffmpeg", "-y", *inputs, "-filter_complex", f"{filter_v};{filter_a}",
             "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k",
             "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4,
         ],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
     )
 
 
-def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
+def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict[str, Any]:
     if not DRIVE_UPLOAD_URL:
         raise RuntimeError("Falta DRIVE_UPLOAD_URL en GitHub Secrets.")
-    payload = {
+    payload: dict[str, str] = {
         "folderId": DRIVE_FOLDER_ID or "HISTORIAS_IG",
         "fileName": filename,
         "mimeType": "video/mp4",
@@ -865,17 +917,23 @@ def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict:
             time.sleep(1.2 + intento)
             recho = requests.get(r.headers["Location"], timeout=20)
             if recho.status_code == 200 and recho.text.strip().startswith("{"):
-                return recho.json()
+                d = recho.json()
+                if isinstance(d, dict):
+                    return d
     elif r.status_code == 200 and r.text.strip().startswith("{"):
-        return r.json()
+        d = r.json()
+        if isinstance(d, dict):
+            return d
     time.sleep(2.0)
     rf = requests.get(
         DRIVE_UPLOAD_URL,
         params={"buscarArchivo": filename, "folderId": DRIVE_FOLDER_ID or "", **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})},
         timeout=20,
     )
-    if rf.status_code == 200 and rf.text.strip().startswith("{") and rf.json().get("id"):
-        return rf.json()
+    if rf.status_code == 200 and rf.text.strip().startswith("{"):
+        df = rf.json()
+        if isinstance(df, dict) and df.get("id"):
+            return df
     raise RuntimeError(f"Error subiendo Story a Drive (HTTP {r.status_code}).")
 
 
@@ -888,6 +946,8 @@ def determinar_turno_story() -> str:
     if len(hist_rows) <= 1:
         return "FOTOTECA"
     for r in reversed(hist_rows[1:]):
+        if not isinstance(r, list):
+            continue
         c0 = str(r[0] if len(r) > 0 else "").strip()
         c3 = str(r[3] if len(r) > 3 else "").strip().upper()
         if c0 == "STORY_IG" or "CAPTURA" in c3:
@@ -896,9 +956,9 @@ def determinar_turno_story() -> str:
     return "FOTOTECA"
 
 
-def main():
+def main() -> None:
     print("==================================================")
-    print("  CURADOR DE HISTORIAS DUAL v4 (SAFE ZONES + -14 LUFS)")
+    print("  CURADOR DE HISTORIAS DUAL v4.1 (TY + SAFE ZONES)")
     print("==================================================")
     ahora_check = datetime.now(TZ_ES)
     autorizado, motivo_aut = comprobar_autorizacion_especialistas_ig(ahora_check)
@@ -911,8 +971,10 @@ def main():
     asegurar_pestana("Historial_Historias_IG", ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia", "Views_Story", "Reach_Story", "Shares_Story", "ID_Story_Meta"])
     asegurar_pestana("Programadas_IG", ["ID_Publicacion", "Cofradia", "Fecha_Programada", "Hora_Programada", "Timestamp_ISO", "Drive_Folder_Id", "File_IDs_JSON", "Caption", "Estado", "Resultado_IG", "Colaboradores", "Bloqueado", "Resultado_FB", "Limpieza_Drive"])
 
-    fotos_ya_usadas = set()
+    fotos_ya_usadas: set[str] = set()
     for r in leer_hoja("Historial_Historias_IG")[1:]:
+        if not isinstance(r, list):
+            continue
         if len(r) >= 1 and r[0]:
             c0 = str(r[0]).strip()
             fotos_ya_usadas.add(c0.lower())
@@ -951,7 +1013,7 @@ def main():
                 out_mp4 = os.path.join(tmp_dir, nombre_mp4)
                 construir_story_fotografia_inedita_mp4(tmp_dir, img_pil, audio_marcha, start_sec, out_mp4, subtitulo_contexto=subtitulo)
                 with open(out_mp4, "rb") as f_vid:
-                    file_id = subir_story_drive(f_vid.read(), nombre_mp4).get("id", "")
+                    file_id = str(subir_story_drive(f_vid.read(), nombre_mp4).get("id", ""))
             if not file_id:
                 raise RuntimeError("Sin File ID tras subir Story de Fototeca.")
             _sheets_exec(sheets_svc.spreadsheets().values().append(
@@ -987,7 +1049,7 @@ def main():
             path_voz, path_srt, dur_voz, audio_marcha, start_sec, out_mp4,
         )
         with open(out_mp4, "rb") as f:
-            file_id = subir_story_drive(f.read(), nombre_mp4).get("id", "")
+            file_id = str(subir_story_drive(f.read(), nombre_mp4).get("id", ""))
     if not file_id:
         raise RuntimeError("Sin File ID tras subir Story.")
 
