@@ -189,7 +189,7 @@ def _leer_tel_sheets(svc: Any, sheet_id: str) -> tuple[int | None, dict[str, dic
     resp = (
         svc.spreadsheets()
         .values()
-        .get(spreadsheetId=sheet_id, range=f"'{_TEL_TAB}'!A2:B60")
+        .get(spreadsheetId=sheet_id, range=f"'{_TEL_TAB}'!A2:B200")
         .execute()
     )
     rows = resp.get("values", []) if isinstance(resp, dict) else []
