@@ -211,10 +211,40 @@ jobs:
     needs: orquestador_ecosistema
     if: success() && github.event.inputs.dry_run != 'true' && (github.event.inputs.modo == 'completo' || github.event.inputs.modo == 'solo_landing_y_funnel' || github.event_name == 'schedule')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Configurar y habilitar GitHub Pages
+        id: pages_config
+        uses: actions/configure-pages@v5
+        continue-on-error: true
+        with:
+          enablement: true
+
+      - name: Asegurar checkout para inicializar gh-pages si falla la configuración
+        if: steps.pages_config.outcome == 'failure'
+        uses: actions/checkout@v4
+
+      - name: Crear rama gh-pages con carpeta docs si no existe
+        if: steps.pages_config.outcome == 'failure'
+        run: |
+          if ! git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git checkout --orphan gh-pages
+            git reset --hard
+            mkdir -p docs
+            echo "<!doctype html><html><head><meta charset='utf-8'><title>GitHub Pages</title></head><body></body></html>" > docs/index.html
+            git add docs/
+            git commit -m "chore: inicializar rama gh-pages con carpeta docs"
+            git push origin gh-pages
+          fi
+
       - name: Desplegar en GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
