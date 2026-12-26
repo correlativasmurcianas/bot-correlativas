@@ -1,0 +1,112 @@
+name: Auto-Update Stack (Remotion + Video Tools)
+
+on:
+  schedule:
+    - cron: "15 5 * * 1" # Cada lunes 05:15 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test deps
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install --upgrade yt-dlp pyscenedetect ruff
+
+      - name: Update Remotion & @remotion/* pinned exact (sin ^)
+        id: remotion_upd
+        working-directory: remotion_tv
+        run: |
+          set -euo pipefail
+          LATEST="$(npm view remotion version)"
+          echo "latest_remotion=${LATEST}" >> "$GITHUB_OUTPUT"
+          echo "Versión más reciente de Remotion: ${LATEST}"
+
+          node -e '
+            const fs = require("fs");
+            const latest = process.argv[1];
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const wantedCore = [
+              "remotion",
+              "@remotion/cli",
+              "@remotion/transitions",
+              "@remotion/google-fonts",
+              "@remotion/captions",
+              "@remotion/noise"
+            ];
+            pkg.dependencies = pkg.dependencies || {};
+            for (const dep of Object.keys(pkg.dependencies)) {
+              if (dep === "remotion" || dep.startsWith("@remotion/")) {
+                pkg.dependencies[dep] = latest;
+              }
+            }
+            for (const dep of Object.keys(pkg.devDependencies || {})) {
+              if (dep === "remotion" || dep.startsWith("@remotion/")) {
+                pkg.devDependencies[dep] = latest;
+              }
+            }
+            for (const dep of wantedCore) {
+              if (!pkg.dependencies[dep] && !(pkg.devDependencies && pkg.devDependencies[dep])) {
+                pkg.dependencies[dep] = latest;
+              }
+            }
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          ' "${LATEST}"
+
+          npm install --no-audit --no-fund
+          npx tsc --noEmit
+          npx remotion compositions src/index.ts
+
+      - name: Run Python system tests & syntax gate
+        run: |
+          set -euo pipefail
+          if [ -f tests_sistema.py ]; then
+            python tests_sistema.py
+          fi
+          ruff check herramientas_lab.py ia_comite.py --select E9,F63,F7,F82,F823
+
+      - name: Create PR if stack updated cleanly
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo "Todo el stack ya está al día."
+            exit 0
+          fi
+          BRANCH="auto-update/remotion-${{ steps.remotion_upd.outputs.latest_remotion }}"
+          git config user.name "Correlativas Auto-Updater"
+          git config user.email "updater@correlativas.local"
+          git checkout -B "${BRANCH}"
+          git add remotion_tv/package.json remotion_tv/package-lock.json
+          git commit -m "chore(auto-update): Remotion & @remotion/* -> ${{ steps.remotion_upd.outputs.latest_remotion }}"
+          git push -f origin "${BRANCH}"
+          gh pr create \
+            --base main \
+            --head "${BRANCH}" \
+            --title "chore(auto-update): Remotion ${{ steps.remotion_upd.outputs.latest_remotion }} + smoke checks OK" \
+            --body "Actualización automática verificada: npm install exact-pin + tsc --noEmit + remotion compositions + tests_sistema.py ✅" \
+            || echo "El PR para ${BRANCH} ya existe y ha sido actualizado."
