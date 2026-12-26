@@ -2,7 +2,7 @@ name: Auto-Update Stack (Remotion + Video Tools)
 
 on:
   schedule:
-    - cron: "15 5 * * 1" # Cada lunes 05:15 UTC
+    - cron: "15 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   update-stack:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
 
     steps:
@@ -30,13 +30,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Python test deps
+      - name: Install Python & lint deps
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          pip install --upgrade yt-dlp pyscenedetect ruff
+          pip install --upgrade yt-dlp pyscenedetect ruff pyyaml
 
-      - name: Update Remotion & @remotion/* pinned exact (sin ^)
+      - name: Update Remotion exact-pinned versions (sin ^) & check TS
         id: remotion_upd
         working-directory: remotion_tv
         run: |
@@ -49,28 +50,12 @@ jobs:
             const fs = require("fs");
             const latest = process.argv[1];
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const wantedCore = [
-              "remotion",
-              "@remotion/cli",
-              "@remotion/transitions",
-              "@remotion/google-fonts",
-              "@remotion/captions",
-              "@remotion/noise"
-            ];
-            pkg.dependencies = pkg.dependencies || {};
-            for (const dep of Object.keys(pkg.dependencies)) {
-              if (dep === "remotion" || dep.startsWith("@remotion/")) {
-                pkg.dependencies[dep] = latest;
-              }
-            }
-            for (const dep of Object.keys(pkg.devDependencies || {})) {
-              if (dep === "remotion" || dep.startsWith("@remotion/")) {
-                pkg.devDependencies[dep] = latest;
-              }
-            }
-            for (const dep of wantedCore) {
-              if (!pkg.dependencies[dep] && !(pkg.devDependencies && pkg.devDependencies[dep])) {
-                pkg.dependencies[dep] = latest;
+            for (const sec of ["dependencies", "devDependencies"]) {
+              if (!pkg[sec]) continue;
+              for (const dep of Object.keys(pkg[sec])) {
+                if (dep === "remotion" || dep.startsWith("@remotion/")) {
+                  pkg[sec][dep] = latest;
+                }
               }
             }
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
@@ -80,33 +65,38 @@ jobs:
           npx tsc --noEmit
           npx remotion compositions src/index.ts
 
-      - name: Run Python system tests & syntax gate
+      - name: Run CI quality gate (Ruff + AppsScript + Tests)
         run: |
           set -euo pipefail
+          ruff check . --select E9,F63,F7,F82,F823
+          ruff check . --select F401,B,S --ignore S110,S112,S311,S603
+          if [ -f auditor_appsscript.py ]; then
+            python auditor_appsscript.py --check
+          fi
           if [ -f tests_sistema.py ]; then
             python tests_sistema.py
           fi
-          ruff check herramientas_lab.py ia_comite.py --select E9,F63,F7,F82,F823
 
       - name: Create PR if stack updated cleanly
         env:
           GH_TOKEN: ${{ github.token }}
+          LATEST_REMOTION: ${{ steps.remotion_upd.outputs.latest_remotion }}
         run: |
           set -euo pipefail
           if git diff --quiet; then
             echo "Todo el stack ya está al día."
             exit 0
           fi
-          BRANCH="auto-update/remotion-${{ steps.remotion_upd.outputs.latest_remotion }}"
+          BRANCH="auto-update/remotion-${LATEST_REMOTION}"
           git config user.name "Correlativas Auto-Updater"
           git config user.email "updater@correlativas.local"
           git checkout -B "${BRANCH}"
           git add remotion_tv/package.json remotion_tv/package-lock.json
-          git commit -m "chore(auto-update): Remotion & @remotion/* -> ${{ steps.remotion_upd.outputs.latest_remotion }}"
+          git commit -m "chore(auto-update): Remotion -> ${LATEST_REMOTION}"
           git push -f origin "${BRANCH}"
           gh pr create \
             --base main \
             --head "${BRANCH}" \
-            --title "chore(auto-update): Remotion ${{ steps.remotion_upd.outputs.latest_remotion }} + smoke checks OK" \
-            --body "Actualización automática verificada: npm install exact-pin + tsc --noEmit + remotion compositions + tests_sistema.py ✅" \
+            --title "chore(auto-update): Remotion ${LATEST_REMOTION} + CI checks OK" \
+            --body "Actualización automática verificada: exact-pin + tsc --noEmit + remotion compositions + ruff + tests_sistema.py ✅. Nota: tras hacer merge, reconstruye tu imagen Docker correlativas-base si actualiza caché de /opt/remotion_tv." \
             || echo "El PR para ${BRANCH} ya existe y ha sido actualizado."
