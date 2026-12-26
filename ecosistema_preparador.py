@@ -151,8 +151,11 @@ def _detectar_plataformas_activas(cli_plataformas: str) -> list[str]:
         return [p for p in pedidas if p in _PLATAFORMAS_SOPORTADAS]
 
     activas: list[str] = []
-    if os.environ.get("META_ACCESS_TOKEN", "").strip() and (
-        os.environ.get("META_PAGE_ID", "").strip() or os.environ.get("FB_PAGE_ID", "").strip()
+    if (
+        os.environ.get("META_ACCESS_TOKEN", "").strip()
+        or os.environ.get("FB_PAGE_TOKEN", "").strip()
+        or os.environ.get("META_PAGE_ID", "").strip()
+        or os.environ.get("FB_PAGE_ID", "").strip()
     ):
         activas.append("facebook")
     if (
