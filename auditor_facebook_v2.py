@@ -2,11 +2,12 @@
 
 Equivalente independiente de `auditor_ig.py` v5.2 para Facebook:
 - No usa métricas retiradas en v27.0 (ni `page_impressions_unique` ni `impressions`).
+- Autodescubre Page ID y Page Token desde META_ACCESS_TOKEN (/me/accounts y /me).
 - Aprende sus propios días y horas óptimos en `slot_bandit_plataforma` (Europe/Madrid).
 - Usa medianas bayesianas + UCB 80/20 por formato (Reel, Álbum, Enlace).
 - Mina comentarios reales y disparadores `ARCHIVO` hacia Pilar 6.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -156,7 +157,7 @@ def _inferir_formato_fb(post_obj: dict[str, object]) -> str:
 def resolver_page_id_y_token_fb(
     transport: HttpTransportProtocol | None = None,
 ) -> tuple[str, str]:
-    """Reutiliza el esquema exacto de credenciales de `facebook_mirror.py`."""
+    """Resuelve Page ID y Page Token desde env, /me/accounts o /me (token directo de Página)."""
     pid = (
         os.environ.get("META_PAGE_ID")
         or os.environ.get("FB_PAGE_ID")
@@ -176,6 +177,7 @@ def resolver_page_id_y_token_fb(
     seed_tok = (os.environ.get("META_ACCESS_TOKEN") or ptok).strip()
     if not seed_tok:
         return pid, ptok
+
     tr = transport or UrllibJsonTransport()
     if pid:
         url = f"{META_GRAPH_BASE_URL}/{pid}"
@@ -184,19 +186,42 @@ def resolver_page_id_y_token_fb(
         r = tr.get_json(url, params)
         if r["status"] == 200 and isinstance(r["body"].get("access_token"), str):
             return pid, str(r["body"]["access_token"])
+
     url_acc = f"{META_GRAPH_BASE_URL}/me/accounts"
     params_acc = {"fields": "id,name,access_token", "limit": "25", "access_token": seed_tok}
     validar_peticion_meta_v27(url_acc, params_acc)
     r_acc = tr.get_json(url_acc, params_acc)
     if r_acc["status"] == 200:
         data = r_acc["body"].get("data")
-        if isinstance(data, list) and data and isinstance(data[0], dict):
-            elegida = next(
-                (pg for pg in data if isinstance(pg, dict) and str(pg.get("id") or "") == pid),
-                data[0],
+        paginas = [pg for pg in data if isinstance(pg, dict)] if isinstance(data, list) else []
+        if paginas:
+            elegida = (
+                next((pg for pg in paginas if pid and str(pg.get("id") or "") == pid), None)
+                or next(
+                    (
+                        pg
+                        for pg in paginas
+                        if any(k in str(pg.get("name") or "").lower() for k in ("correlativa", "murcia"))
+                    ),
+                    paginas[0],
+                )
             )
-            if isinstance(elegida, dict) and isinstance(elegida.get("access_token"), str):
-                return str(elegida.get("id") or pid), str(elegida["access_token"])
+            pg_id = str(elegida.get("id") or pid).strip()
+            pg_tok = str(elegida.get("access_token") or seed_tok).strip()
+            if pg_id:
+                return pg_id, pg_tok
+
+    # Respaldo: si seed_tok ya es un Page Access Token directo, /me devuelve 'category'.
+    url_me = f"{META_GRAPH_BASE_URL}/me"
+    params_me = {"fields": "id,name,category", "access_token": seed_tok}
+    validar_peticion_meta_v27(url_me, params_me)
+    r_me = tr.get_json(url_me, params_me)
+    if r_me["status"] == 200:
+        me_id = str(r_me["body"].get("id") or "").strip()
+        me_cat = str(r_me["body"].get("category") or "").strip()
+        if me_id and me_cat:
+            return me_id, seed_tok
+
     return pid, seed_tok
 
 
@@ -225,13 +250,13 @@ class FacebookV27Client:
             f"{self._page_id}/insights",
             {"metric": ",".join(METRICAS_PAGINA_FB_V27), "period": "days_28"},
         )
-        if resp["status"] >= 400:
+        if resp["status"] == 0 or resp["status"] >= 400:
             resp = self._get(
                 f"{self._page_id}/insights",
                 {"metric": "page_media_view,page_post_engagements,page_follows", "period": "day"},
             )
         salida: dict[str, int] = {k: 0 for k in METRICAS_PAGINA_FB_V27}
-        if resp["status"] >= 400:
+        if resp["status"] == 0 or resp["status"] >= 400:
             return salida
         raw_data = resp["body"].get("data")
         if not isinstance(raw_data, list):
@@ -257,7 +282,7 @@ class FacebookV27Client:
                 "limit": str(max(1, min(limit, 50))),
             },
         )
-        if resp["status"] >= 400:
+        if resp["status"] == 0 or resp["status"] >= 400:
             msg = redactar_secretos(str(resp["body"]))
             raise RuntimeError(f"Error listando posts FB v27.0 ({resp['status']}): {msg}")
         data = resp["body"].get("data")
@@ -265,7 +290,7 @@ class FacebookV27Client:
 
     def obtener_views_post(self, post_id: str) -> int:
         resp = self._get(f"{post_id}/insights", {"metric": "post_media_view"})
-        if resp["status"] >= 400:
+        if resp["status"] == 0 or resp["status"] >= 400:
             return 0
         data = resp["body"].get("data")
         if isinstance(data, list) and data and isinstance(data[0], dict):
@@ -279,7 +304,7 @@ class FacebookV27Client:
             f"{post_id}/comments",
             {"fields": "id,from,message,created_time,like_count", "limit": str(max(1, min(limit, 100)))},
         )
-        if resp["status"] >= 400:
+        if resp["status"] == 0 or resp["status"] >= 400:
             return []
         data = resp["body"].get("data")
         return [c for c in data if isinstance(c, dict)] if isinstance(data, list) else []
@@ -590,7 +615,10 @@ def main() -> int:
     args = _construir_parser().parse_args()
     page_id, page_token = resolver_page_id_y_token_fb()
     if not page_id or not page_token:
-        raise SystemExit("Faltan META_PAGE_ID/FB_PAGE_ID y/o META_ACCESS_TOKEN/FB_PAGE_TOKEN.")
+        raise SystemExit(
+            f"No se pudo resolver la Página de Facebook (page_id_ok={bool(page_id)}, token_ok={bool(page_token)}). "
+            "Revisa permisos pages_show_list / pages_read_engagement de META_ACCESS_TOKEN."
+        )
 
     res = ejecutar_auditoria_facebook(
         db_path=Path(args.db),
@@ -605,6 +633,7 @@ def main() -> int:
         json.dumps(
             {
                 "ok": True,
+                "page_id_resuelto": page_id,
                 "formato_lider": res["formato_lider"],
                 "posts_maduros": res["posts_maduros"],
                 "nuevos_leads_archivo": res["nuevos_leads_archivo"],
