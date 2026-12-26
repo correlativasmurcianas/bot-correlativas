@@ -67,7 +67,6 @@ def _resolver_paleta(cofradia_raw: str) -> tuple[str, dict[str, str]]:
 
 
 def _extraer_numero_contador(texto: str) -> tuple[int | None, str]:
-    # Busca números como "100 vecinos", "9 pasos", "50 años"
     m_num = re.search(r"\b(\d{1,4})\s+([a-zA-ZáéíóúÁÉÍÓÚñÑ]{3,15})\b", texto)
     if m_num:
         val = int(m_num.group(1))
@@ -88,7 +87,7 @@ def _determinar_icono(texto: str) -> str:
     return "general"
 
 
-def _generar_curiosidades(
+def _extraer_curiosidades(
     cofradia: str,
     periodico: str,
     fecha_doc: str,
@@ -97,7 +96,6 @@ def _generar_curiosidades(
 ) -> list[dict[str, Any]]:
     curiosidades: list[dict[str, Any]] = []
 
-    # 1. Si vienen láminas estructuradas desde Sheets / Cola_Reels
     for idx, lt in enumerate(laminas_texto or [], start=1):
         if not isinstance(lt, dict):
             continue
@@ -109,7 +107,6 @@ def _generar_curiosidades(
         num_cnt, unid_cnt = _extraer_numero_contador(cpo)
         icono = _determinar_icono(f"{tit} {cpo}")
 
-        # Genera badge conciso
         badge = ""
         m_hora = re.search(r"\b(\d{1,2}:\d{2})\b", cpo)
         if m_hora:
@@ -131,7 +128,6 @@ def _generar_curiosidades(
         if len(curiosidades) >= 5:
             break
 
-    # 2. Fallback si no hay láminas o solo hay 1: dividir locución en oraciones
     if len(curiosidades) < 2 and texto_locucion:
         oraciones = [
             s.strip()
@@ -152,7 +148,6 @@ def _generar_curiosidades(
                 "iconoTipo": icono,
             })
 
-    # 3. Garantía mínima: al menos 3 items bien formados
     if not curiosidades:
         curiosidades = [
             {
@@ -221,7 +216,6 @@ def construir(
         audio_marcha=audio_marcha,
         marcha_start=marcha_start,
         out_mp4=out_mp4,
-        # Argumentos para el nuevo modo CuriosidadesCofrades
         composicion_id="CuriosidadesCofrades",
         cofradiaKey=cof_key,
         colorTunica=paleta["tunica"],
