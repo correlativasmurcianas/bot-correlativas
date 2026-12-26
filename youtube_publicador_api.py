@@ -3,7 +3,7 @@
 Sube de forma autónoma Shorts y Documentales Largos 16:9 (8-15 min) aprobados
 en Telegram, añade capítulos automáticos, sube subtítulos .srt e inserta comentario fijado con UTM.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 Cero tokens IA consumidos.
 """
 
@@ -14,8 +14,9 @@ import importlib
 import importlib.util
 import json
 import os
+import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +51,7 @@ def _construir_servicio_youtube_oauth() -> Any | None:
         creds = creds_mod.Credentials(
             token=None,
             refresh_token=rtok,
-            token_uri="https://oauth2.googleapis.com/token",
+            token_uri="https://oauth2.googleapis.com/token",  # noqa: S106
             client_id=cid,
             client_secret=csec,
             scopes=[
@@ -61,6 +62,25 @@ def _construir_servicio_youtube_oauth() -> Any | None:
         return disc_mod.build("youtube", "v3", credentials=creds, cache_discovery=False)
     except Exception:
         return None
+
+
+def _limpiar_tags_youtube(tags_raw: object) -> list[str]:
+    if not isinstance(tags_raw, list):
+        return ["Murcia", "Salzillo", "Semana Santa"]
+    salida: list[str] = []
+    vistos: set[str] = set()
+    for raw in tags_raw:
+        limpio = re.sub(r"\s+", " ", str(raw).lstrip("#")).strip()[:30]
+        if not limpio:
+            continue
+        clave = limpio.lower()
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        salida.append(limpio)
+        if len(salida) >= 12:
+            break
+    return salida or ["Murcia", "Salzillo", "Semana Santa"]
 
 
 def publicar_cola_youtube(
@@ -89,15 +109,11 @@ def publicar_cola_youtube(
         aid = str(item["aprobacion_id"])
         payload = item.get("payload")
         pd = payload if isinstance(payload, dict) else {}
-        titulo = str(pd.get("titulo") or item.get("titulo") or "")[:100]
+        titulo = re.sub(r"\s+", " ", str(pd.get("titulo") or item.get("titulo") or "")).strip()[:100]
         desc = str(pd.get("copy_completo") or pd.get("descripcion") or "")[:4900]
         video_path = str(item.get("preview_url") or pd.get("video_salida") or "")
-        tags_raw = pd.get("hashtags")
-        tags = (
-            [str(t).lstrip("#") for t in tags_raw]
-            if isinstance(tags_raw, list)
-            else ["Murcia", "Salzillo", "Semana Santa"]
-        )
+        srt_path = str(pd.get("archivo_srt") or "").strip()
+        tags = _limpiar_tags_youtube(pd.get("hashtags"))
 
         if dry_run:
             resultados.append({"aprobacion_id": aid, "estado": "dry_run_listo", "privacy": privacy_def})
@@ -124,7 +140,7 @@ def publicar_cola_youtube(
                     "snippet": {
                         "title": titulo,
                         "description": desc,
-                        "tags": tags[:12],
+                        "tags": tags,
                         "categoryId": "27",  # Educación
                         "defaultLanguage": "es",
                         "defaultAudioLanguage": "es",
@@ -141,10 +157,35 @@ def publicar_cola_youtube(
                 _, resp_up = req.next_chunk()
 
             vid_id = str((resp_up or {}).get("id") or "")
-            url_yt = f"https://www.youtube.com/watch?v={vid_id}" if vid_id else ""
+            if not vid_id:
+                resultados.append(
+                    {"aprobacion_id": aid, "estado": "error", "error": "YouTube API no devolvió videoId."}
+                )
+                continue
+            url_yt = f"https://www.youtube.com/watch?v={vid_id}"
+
+            if srt_path and Path(srt_path).is_file():
+                try:
+                    srt_media = http_mod.MediaFileUpload(
+                        srt_path, mimetype="application/x-subrip", resumable=False
+                    )
+                    yt_svc.captions().insert(
+                        part="snippet",
+                        body={
+                            "snippet": {
+                                "videoId": vid_id,
+                                "language": "es",
+                                "name": "Español",
+                                "isDraft": False,
+                            }
+                        },
+                        media_body=srt_media,
+                    ).execute()
+                except Exception:
+                    pass
 
             url_utm = str(pd.get("url_utm") or "")
-            if vid_id and url_utm:
+            if url_utm:
                 try:
                     yt_svc.commentThreads().insert(
                         part="snippet",
@@ -186,6 +227,10 @@ def main() -> int:
     args = _construir_parser().parse_args()
     conn = inicializar_db_ecosistema(Path(args.db))
     try:
+        tg_tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        if tg_tok and tg_chat:
+            TelegramAprobacionHub(conn, tg_tok, tg_chat).sincronizar_respuestas_telegram()
         res = publicar_cola_youtube(conn, dry_run=bool(args.dry_run))
     finally:
         conn.close()
