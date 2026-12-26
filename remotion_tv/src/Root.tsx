@@ -104,14 +104,14 @@ export const RemotionRoot: React.FC = () => {
       />
       <Composition
         id="CuriosidadesCofrades"
-        component={CuriosidadesCofrades}
+        component={CuriosidadesCofrades as any}
         durationInFrames={900}
         fps={30}
         width={1080}
         height={1920}
         defaultProps={defaultCuriosidadesProps}
         calculateMetadata={({ props }) => ({
-          durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
+          durationInFrames: Math.max(150, Number((props as any).durationInFrames) || 900),
         })}
       />
     </>
