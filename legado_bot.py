@@ -16,6 +16,7 @@ import requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image
 
 import ia_comite
@@ -347,7 +348,6 @@ def decidir_plan_segun_auditoria_ig(
     ]).upper()
     modo_reel = next((m for m in modos_disp if m in fmt_raw), "")
 
-    # Asignación 80/20 Bandit: 20% exploración de modos nuevos del Lab para descubrir ganadores
     modos_lab_ids = [str(m.get("id") or "").upper() for m in modos_lab.listar_modos_lab() if isinstance(m, dict) and m.get("id")]
     if modos_lab_ids and random.random() < 0.20:
         candidatos_exp = [m for m in modos_lab_ids if m != modo_reel] or modos_lab_ids
