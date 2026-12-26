@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -44,6 +46,7 @@ FAILED_RUN_ATTEMPT = _parse_int_positivo(os.environ.get("FAILED_RUN_ATTEMPT", "1
 TAB_PROPUESTAS = "Propuestas_Mejora"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
+# NO modificar sin sincronizar exactamente con lab_modos.py y auditor_sistema.py (tests_sistema.py)
 ARCHIVOS_PROHIBIDOS = {
     "REGLAS_SISTEMA.md",
     "tests_sistema.py",
@@ -63,7 +66,7 @@ PATRONES_TRANSITORIOS = re.compile(
     r"504 Gateway|DEADLINE_EXCEEDED|timed out|ReadTimeout|socket\.timeout|ConnectionError|"
     r"ConnectionResetError|ECONNRESET|RemoteDisconnected|RemoteProtocolError|SSLError|"
     r"ServerError|Temporary failure in name resolution|RESOURCE_EXHAUSTED|UNAVAILABLE|"
-    r"TLS connect error|rate limit exceeded|Could not resolve host)",
+    r"TLS connect error|rate limit exceeded|Could not resolve host|2207076)",
     re.I,
 )
 
@@ -79,8 +82,8 @@ _PATRON_LOG_ERROR = re.compile(
     r"(Traceback|Error:|Exception:|ModuleNotFoundError|NameError|SyntaxError|"
     r"TypeError|KeyError|AttributeError|ImportError|IndentationError|ZeroDivisionError|"
     r"AssertionError|ResolutionImpossible|No matching distribution|F821|F823|"
-    r"syntax-check|actionlint|E: |Err:|HTTP [45]\d\d|FAILED|GLIBC_|"
-    r"Process completed with exit code|exit code|Indica una consulta|❌|⛔)",
+    r"error TS\d{4}|TimeoutError|TIMEOUT|syntax-check|actionlint|E: |Err:|HTTP [45]\d\d|"
+    r"FAILED|GLIBC_|Process completed with exit code|exit code|Indica una consulta|❌|⛔)",
     re.I,
 )
 
@@ -162,7 +165,7 @@ def _sheets_client():
     creds = service_account.Credentials.from_service_account_info(
         sa, scopes=["https://www.googleapis.com/auth/spreadsheets"]
     )
-    return build("sheets", "v4", credentials=creds)
+    return build("sheets", "v4", credentials=creds, cache_discovery=False)
 
 
 def _norm_rel(ruta: str) -> str:
@@ -241,18 +244,26 @@ def _descargar_log_fallido(run_id: int) -> tuple[str, str, str]:
 
 
 def _extraer_contexto_codigo_traceback(extracto: str) -> str:
-    """Extrae las líneas reales de código alrededor del error citado en el Traceback."""
-    matches = re.findall(r'File "([^"]+\.py)", line (\d+)', extracto)
-    if not matches:
+    """Extrae líneas reales alrededor del error tanto en Tracebacks Python como en TypeScript/Remotion."""
+    py_matches = re.findall(r'File "([^"]+\.py)", line (\d+)', extracto)
+    ts_matches = re.findall(r"([A-Za-z0-9_./\\-]+\.(?:ts|tsx))[\(:](\d+)[,:]\d+", extracto)
+    todos = py_matches[-2:] + ts_matches[-2:]
+    if not todos:
         return ""
     root_real = os.path.realpath(ROOT)
     bloques: list[str] = []
     vistos: set[str] = set()
-    for archivo_match, linea_str in matches[-2:]:
-        linea_num = int(linea_str)
+    for archivo_match, linea_str in todos:
+        try:
+            linea_num = int(linea_str)
+        except ValueError:
+            continue
         nombre_base = os.path.basename(archivo_match)
+        rel_norm = _norm_rel(archivo_match.lstrip("/"))
         rel_posibles = [
-            _norm_rel(archivo_match.lstrip("/")),
+            rel_norm,
+            os.path.join("remotion_tv", rel_norm),
+            os.path.join("remotion_tv", "src", nombre_base),
             nombre_base,
             os.path.join("modos_lab_plugins", nombre_base),
         ]
@@ -268,11 +279,9 @@ def _extraer_contexto_codigo_traceback(extracto: str) -> str:
         try:
             with open(ruta_real, "r", encoding="utf-8", errors="ignore") as fh:
                 lineas_arch = fh.read().splitlines()
-            ini = max(0, linea_num - 25)
-            fin = min(len(lineas_arch), linea_num + 25)
-            contexto = _sanear_secretos(
-                "\n".join(f"{i + 1:4d}: {lineas_arch[i]}" for i in range(ini, fin))
-            )
+            ini = max(0, linea_num - 22)
+            fin = min(len(lineas_arch), linea_num + 22)
+            contexto = _sanear_secretos("\n".join(f"{i + 1:4d}: {lineas_arch[i]}" for i in range(ini, fin)))
             rel_mostrada = os.path.relpath(ruta_real, ROOT).replace("\\", "/")
             bloques.append(f"--- CÓDIGO REAL EN {rel_mostrada} (Líneas {ini + 1}-{fin}) ---\n{contexto}")
         except Exception:
@@ -286,21 +295,9 @@ def _listar_archivos_repo() -> list[str]:
     rem_src = os.path.join(ROOT, "remotion_tv", "src")
     return sorted(
         [f for f in os.listdir(ROOT) if f.endswith(".py")]
-        + (
-            [f"modos_lab_plugins/{f}" for f in os.listdir(plugins_dir) if f.endswith(".py")]
-            if os.path.isdir(plugins_dir)
-            else []
-        )
-        + (
-            [f".github/workflows/{f}" for f in os.listdir(wf_dir) if f.endswith((".yml", ".yaml"))]
-            if os.path.isdir(wf_dir)
-            else []
-        )
-        + (
-            [f"remotion_tv/src/{f}" for f in os.listdir(rem_src) if f.endswith((".ts", ".tsx"))]
-            if os.path.isdir(rem_src)
-            else []
-        )
+        + ([f"modos_lab_plugins/{f}" for f in os.listdir(plugins_dir) if f.endswith(".py")] if os.path.isdir(plugins_dir) else [])
+        + ([f".github/workflows/{f}" for f in os.listdir(wf_dir) if f.endswith((".yml", ".yaml"))] if os.path.isdir(wf_dir) else [])
+        + ([f"remotion_tv/src/{f}" for f in os.listdir(rem_src) if f.endswith((".ts", ".tsx"))] if os.path.isdir(rem_src) else [])
     )
 
 
@@ -316,21 +313,21 @@ def main() -> None:
     branch = FAILED_HEAD_BRANCH or str(run.get("head_branch") or "main")
     attempt = max(FAILED_RUN_ATTEMPT, int(run.get("run_attempt") or 1))
 
-    print(f"=== WATCHDOG: {wf_name} (run={run_id}, rama={branch}, intento={attempt}) ===")
+    print(f"=== WATCHDOG v2: {wf_name} (run={run_id}, rama={branch}, intento={attempt}) ===")
 
-    if branch.startswith(("lab/", "autofix/")):
-        print("Rama experimental; ignorado para evitar bucles.")
+    if branch.startswith(("lab/", "autofix/", "auto-update/")):
+        print("Rama experimental o auto-update; ignorado para evitar bucles.")
         return
 
     if _es_workflow_interno_ignorable(wf_name, wf_path):
-        print(f"Workflow interno protegido ({wf_name} / {wf_path}); no se re-dispara propuesta para evitar bucles.")
+        print(f"Workflow interno protegido ({wf_name} / {wf_path}); omitiendo para evitar bucles.")
         return
 
     job_name, paso_txt, extracto = _descargar_log_fallido(run_id)
     print(f"Job: {job_name} | Paso: {paso_txt}")
 
     if _PATRON_ERROR_INPUT_HUMANO.search(extracto):
-        print("-> Fallo por input manual vacío (no es un bug de código); omitiendo propuesta.")
+        print("-> Fallo por input manual vacío; omitiendo propuesta.")
         return
 
     if attempt == 1 and PATRONES_TRANSITORIOS.search(extracto) and "packages.microsoft.com" not in extracto:
@@ -343,9 +340,9 @@ def main() -> None:
             if r_re.status_code in (200, 201):
                 print(f"-> Fallo transitorio detectado. Reintento lanzado (HTTP {r_re.status_code}).")
                 return
-            print(f"   [Aviso rerun-failed-jobs] HTTP {r_re.status_code}; continuando con diagnóstico.")
+            print(f"   [Aviso rerun-failed-jobs] HTTP {r_re.status_code}; continuando.")
         except Exception as e_re:
-            print(f"   [Aviso rerun-failed-jobs] {str(e_re)[:100]}; continuando con diagnóstico.")
+            print(f"   [Aviso rerun-failed-jobs] {str(e_re)[:100]}; continuando.")
 
     archivos_repo = _listar_archivos_repo()
     archivos_set = set(archivos_repo)
@@ -355,28 +352,21 @@ def main() -> None:
     prompt = f"""Analiza este fallo REAL de GitHub Actions y propón el arreglo mínimo exacto.
 Workflow fallido: {wf_name} ({wf_path})
 Paso fallido: {paso_txt}
-Archivos reales del repo: {json.dumps(archivos_repo)}
+Archivos reales: {json.dumps(archivos_repo)}
 
-Extracto del log del fallo:
+Extracto del log:
 \"\"\"
 {extracto}
 \"\"\"{bloque_codigo}
 
-REGLAS ESTRICTAS:
-- NUNCA atribuyas el fallo a advertencias de deprecación de Node.js 20 ni a avisos de onnxruntime/punycode.
-- NUNCA propongas bajar versiones de acciones GitHub (ej. @v7 -> @v5) ni editar requirements.txt a mano (eso lo gestiona Dependabot).
+REGLAS: NUNCA culpes a Node.js 20 deprecated ni warnings de onnxruntime/punycode. NUNCA bajes versiones de acciones ni edites requirements.txt.
+SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","causa_raiz":"...","que_hara":"...","riesgo":"BAJO","archivos":["{wf_path or 'archivo.py'}"]}}"""
 
-DEVUELVE SOLO JSON:
-{{
-  "titulo": "Fix {wf_name}: motivo breve (máx 70 car.)",
-  "que_falla": "Resumen claro del error (máx 300 car.)",
-  "causa_raiz": "Causa técnica exacta basada en el código real (máx 300 car.)",
-  "que_hara": "Cambio concreto que se aplicará en el archivo (máx 400 car.)",
-  "riesgo": "BAJO" | "MEDIO" | "ALTO",
-  "archivos": ["{wf_path or 'archivo.py'}"]
-}}"""
-
-    diag = ia_comite.analizar_texto_multimotor(prompt, inicio=time.time(), max_seg=90) or {
+    diag = ia_comite.analizar_texto_multimotor(
+        prompt, inicio=time.time(), max_seg=85, max_tokens=1100,
+        tarea="auditar", nivel_razonamiento="LOW",
+        claves_requeridas=("titulo", "que_falla", "archivos"),
+    ) or {
         "titulo": f"Fix {wf_name}: fallo en {paso_txt}"[:70],
         "que_falla": f"{wf_name} falló en '{paso_txt}': {extracto[:220]}",
         "causa_raiz": extracto[:280],
@@ -387,18 +377,11 @@ DEVUELVE SOLO JSON:
 
     diag_txt = json.dumps(diag, ensure_ascii=False).lower()
     if "node.js 20" in diag_txt or "deprecación de node" in diag_txt or "deprecacion de node" in diag_txt:
-        print("-> Diagnóstico descartado por culpar a advertencia cosmética de Node.js 20.")
-        _avisar_seguro(
-            f"⚠️ Watchdog: fallo real por revisar en {wf_name}",
-            f"Paso: {paso_txt}\nExtracto:\n{extracto[:300]}",
-        )
+        print("-> Descartado por culpar a advertencia cosmética de Node.js 20.")
+        _avisar_seguro(f"⚠️ Watchdog: fallo real por revisar en {wf_name}", f"Paso: {paso_txt}\nExtracto:\n{extracto[:300]}")
         return
 
-    archs = [
-        a_n
-        for a_n in (_norm_rel(str(a)) for a in (diag.get("archivos") or []))
-        if a_n in archivos_set
-    ]
+    archs = [a_n for a_n in (_norm_rel(str(a)) for a in (diag.get("archivos") or [])) if a_n in archivos_set]
     if not archs and wf_path in archivos_set:
         archs = [wf_path]
 
@@ -407,12 +390,7 @@ DEVUELVE SOLO JSON:
         print("Sin acceso a Sheets; diagnóstico:", _sanear_secretos(json.dumps(diag, ensure_ascii=False)))
         return
 
-    rows = _sheets_exec(
-        svc.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:L"
-        )
-    ).get("values", [])
-
+    rows = _sheets_exec(svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:L")).get("values", [])
     activos_tit: set[str] = set()
     activos_arch: set[str] = set()
     for r in rows:
@@ -437,7 +415,12 @@ DEVUELVE SOLO JSON:
     if riesgo not in ("BAJO", "MEDIO", "ALTO"):
         riesgo = "MEDIO"
 
-    es_protegido = not archs or "requirements.txt" in archs or any(a in ARCHIVOS_PROHIBIDOS for a in archs)
+    es_protegido = (
+        not archs
+        or "requirements.txt" in archs
+        or "modos_lab.py" in archs
+        or any(a in ARCHIVOS_PROHIBIDOS for a in archs)
+    )
     estado_inicial = "REVISION_MANUAL" if es_protegido else "PROPUESTA"
 
     que_falla_s = _sanear_secretos(diag.get("que_falla") or "")[:600]
@@ -453,7 +436,7 @@ DEVUELVE SOLO JSON:
                 "values": [[
                     pid, ahora_es, "WATCHDOG_AUTO", "CORRECCION_BUG", tit,
                     que_falla_s, causa_s, que_hara_s, riesgo,
-                    "Validado en rama lab/* con Ruff (E9,F63,F7,F82,F823) + Actionlint + tests_sistema.py",
+                    "Validado en rama lab/* con Ruff (E9,F63,F7,F82,F823) + tsc + Actionlint + tests_sistema.py",
                     ", ".join(archs)[:220], estado_inicial, "", "", "", "",
                 ]]
             },
@@ -476,18 +459,12 @@ DEVUELVE SOLO JSON:
                 json={"ref": "main", "inputs": {"accion": "auto_reparar_seguro", "id_propuesta": pid}},
                 timeout=15,
             )
-            print(f"-> Auto-reparación segura disparada en lab_modos.yml (HTTP {r_d.status_code}).")
+            print(f"-> Auto-reparación segura disparada (HTTP {r_d.status_code}).")
             if r_d.status_code not in (200, 204):
-                _avisar_seguro(
-                    f"⚠️ Watchdog no pudo lanzar auto-reparación ({pid})",
-                    f"Workflow: {wf_name} | HTTP {r_d.status_code}\nError: {que_falla_s[:220]}",
-                )
+                _avisar_seguro(f"⚠️ Watchdog no pudo lanzar auto-reparación ({pid})", f"WF: {wf_name} | HTTP {r_d.status_code}\n{que_falla_s[:220]}")
         except Exception as e_d:
             print(f"   [Aviso dispatch lab_modos] {str(e_d)[:120]}")
-            _avisar_seguro(
-                f"⚠️ Watchdog no pudo lanzar auto-reparación ({pid})",
-                f"Workflow: {wf_name}\nExcepción: {str(e_d)[:160]}",
-            )
+            _avisar_seguro(f"⚠️ Watchdog no pudo lanzar auto-reparación ({pid})", f"WF: {wf_name}\nExcepción: {str(e_d)[:160]}")
 
 
 if __name__ == "__main__":
