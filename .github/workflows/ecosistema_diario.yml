@@ -1,0 +1,204 @@
+name: Ecosistema Omnicanal, Videoteca y Monetización
+
+on:
+  schedule:
+    # 09:15, 13:15, 18:15 y 21:15 hora peninsular aprox. (UTC)
+    - cron: "15 8,12,17,20 * * *"
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "Modo de ejecución"
+        required: true
+        default: "completo"
+        type: choice
+        options:
+          - completo
+          - solo_telegram_y_publicar
+          - solo_videoteca
+          - solo_auditorias
+          - solo_landing_y_funnel
+      dry_run:
+        description: "Simular sin publicar ni subir a Drive"
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: ecosistema-omnicanal-diario
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  orquestador_ecosistema:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 30
+    env:
+      MODO_EXEC: ${{ github.event.inputs.modo || 'completo' }}
+      DRY_RUN_FLAG: ${{ github.event.inputs.dry_run && '--dry-run' || '' }}
+      SHEET_ID: ${{ secrets.SHEET_ID }}
+      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+      DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+      WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      META_IG_ID: ${{ secrets.META_IG_ID }}
+      META_PAGE_ID: ${{ secrets.META_PAGE_ID }}
+      FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+      META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+      FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+      SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+      COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+      EUROPEANA_API_KEY: ${{ secrets.EUROPEANA_API_KEY }}
+      YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+      YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+      YOUTUBE_OAUTH_ACCESS_TOKEN: ${{ secrets.YOUTUBE_OAUTH_ACCESS_TOKEN }}
+      YOUTUBE_OAUTH_REFRESH_TOKEN: ${{ secrets.YOUTUBE_OAUTH_REFRESH_TOKEN }}
+      YOUTUBE_PRIVACY_DEFAULT: ${{ vars.YOUTUBE_PRIVACY_DEFAULT || 'private' }}
+      TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+      TIKTOK_PRIVACY_LEVEL: ${{ vars.TIKTOK_PRIVACY_LEVEL || 'SELF_ONLY' }}
+      THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
+      THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+      LANDING_BASE_URL: ${{ vars.LANDING_BASE_URL }}
+      ARCHIVO_FORM_ENDPOINT: ${{ secrets.ARCHIVO_FORM_ENDPOINT }}
+      STRIPE_LINK_LIBRO1_FISICO: ${{ secrets.STRIPE_LINK_LIBRO1_FISICO }}
+      STRIPE_LINK_LIBRO1_PDF: ${{ secrets.STRIPE_LINK_LIBRO1_PDF }}
+      STRIPE_LINK_LIBRO2_FISICO: ${{ secrets.STRIPE_LINK_LIBRO2_FISICO }}
+      STRIPE_LINK_LIBRO2_PDF: ${{ secrets.STRIPE_LINK_LIBRO2_PDF }}
+      KOFI_PAGE_URL: ${{ secrets.KOFI_PAGE_URL }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restaurar base SQLite del ecosistema
+        uses: actions/cache@v4
+        with:
+          path: estado/ecosistema.db
+          key: ecosistema-db-${{ github.run_id }}
+          restore-keys: |
+            ecosistema-db-
+
+      - name: QA Fail-Closed (Ruff + Ty + Tests)
+        run: |
+          mkdir -p estado docs
+          NUEVOS_PY="ecosistema_contratos.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py repurpose_omnicanal.py youtube_especialista_y_docs.py tiktok_threads_especialistas.py monetizacion_funnel.py landing_generador_static.py"
+          PRESENTES=""
+          for f in $NUEVOS_PY tests_ecosistema_completo.py; do
+            if [ -f "$f" ]; then PRESENTES="$PRESENTES $f"; fi
+          done
+          if [ -n "$PRESENTES" ]; then
+            if command -v ruff >/dev/null 2>&1; then
+              ruff check $PRESENTES --select E9,F63,F7,F82,F823
+            fi
+            if command -v ty >/dev/null 2>&1; then
+              ty check $PRESENTES
+            fi
+          fi
+          if [ -f tests_sistema.py ]; then
+            python tests_sistema.py
+          fi
+          if [ -f tests_ecosistema_completo.py ]; then
+            python -m unittest -v tests_ecosistema_completo.py
+          fi
+
+      - name: Sincronizar aprobaciones Telegram (Aceptar / Modificar / Rechazar)
+        if: env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        run: |
+          python telegram_aprobacion_hub.py --db estado/ecosistema.db --max-envios 5
+
+      - name: Auditores Independientes por Plataforma (FB / YT / TikTok / Threads)
+        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_auditorias'
+        run: |
+          if [ -n "$META_ACCESS_TOKEN" ] && [ -n "${META_PAGE_ID}${FB_PAGE_ID}" ]; then
+            python auditor_facebook_v2.py --db estado/ecosistema.db --sincronizar-sheets
+          fi
+          if [ -n "$YOUTUBE_OAUTH_ACCESS_TOKEN" ]; then
+            python youtube_especialista_y_docs.py --db estado/ecosistema.db --modo auditar
+          fi
+          if [ -n "$TIKTOK_ACCESS_TOKEN" ]; then
+            python tiktok_threads_especialistas.py --db estado/ecosistema.db --red tiktok --modo auditar
+          fi
+          if [ -n "$THREADS_ACCESS_TOKEN" ]; then
+            python tiktok_threads_especialistas.py --db estado/ecosistema.db --red threads --modo auditar
+          fi
+
+      - name: Videoteca Histórica (Buscador 0-tokens + Corte efímero en /tmp)
+        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_videoteca'
+        run: |
+          python videoteca_fuentes_y_buscador.py --db estado/ecosistema.db
+          if [ -z "$DRY_RUN_FLAG" ]; then
+            SUBIR_FLAG=""
+            if [ -n "$DRIVE_UPLOAD_URL" ]; then SUBIR_FLAG="--subir-drive"; fi
+            python videoteca_editor_identificador.py --db estado/ecosistema.db --limit-videos 2 $SUBIR_FLAG
+          fi
+
+      - name: Publicar SOLO piezas Aceptadas en Telegram y en su Ventana Óptima
+        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
+        run: |
+          if [ -n "$META_ACCESS_TOKEN" ] && [ -n "${META_PAGE_ID}${FB_PAGE_ID}" ]; then
+            python fb_publicador_aprobado.py --db estado/ecosistema.db --modo publicar $DRY_RUN_FLAG
+          fi
+          if [ -n "$YOUTUBE_OAUTH_REFRESH_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
+            python youtube_especialista_y_docs.py --db estado/ecosistema.db --modo publicar $DRY_RUN_FLAG
+          fi
+          if [ -n "$TIKTOK_ACCESS_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
+            python tiktok_threads_especialistas.py --db estado/ecosistema.db --red tiktok --modo publicar $DRY_RUN_FLAG
+          fi
+          if [ -n "$THREADS_ACCESS_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
+            python tiktok_threads_especialistas.py --db estado/ecosistema.db --red threads --modo publicar $DRY_RUN_FLAG
+          fi
+
+      - name: Embudo Monetización ARCHIVO y Landing Estática
+        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel'
+        run: |
+          SYNC_FLAG=""
+          if [ -n "$SHEET_ID" ] && [ -n "$GCP_SA_KEY" ]; then SYNC_FLAG="--sync-sheets"; fi
+          python monetizacion_funnel.py --db estado/ecosistema.db $SYNC_FLAG
+          python landing_generador_static.py --salida-dir docs
+
+      - name: Consolidar SQLite WAL y subir artefactos
+        if: always()
+        run: |
+          python -c "import sqlite3, pathlib; p=pathlib.Path('estado/ecosistema.db'); c=sqlite3.connect(p) if p.exists() else None; c and (c.execute('PRAGMA wal_checkpoint(TRUNCATE);'), c.close())"
+
+      - name: Subir artefacto estado/
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: estado-ecosistema-${{ github.run_number }}
+          path: estado/
+          retention-days: 14
+
+      - name: Empaquetar sitio estático para GitHub Pages
+        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/
+
+  deploy_pages:
+    needs: orquestador_ecosistema
+    if: success() && (github.event.inputs.modo == 'completo' || github.event.inputs.modo == 'solo_landing_y_funnel' || github.event_name == 'schedule')
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Desplegar en GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
