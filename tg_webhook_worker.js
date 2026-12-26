@@ -6,6 +6,18 @@ export default {
     const expectedChatId = String(env.TELEGRAM_CHAT_ID || "").trim();
     const ghPat = (env.GH_PAT || "").trim();
 
+    // Comprobador visual para ver desde el navegador qué variables están vivas
+    if (url.pathname === "/status") {
+      return Response.json({
+        status: "online",
+        has_secret: Boolean(expectedSecret),
+        has_bot_token: Boolean(botToken),
+        has_chat_id: Boolean(expectedChatId),
+        has_gh_pat: Boolean(ghPat),
+        has_kv: Boolean(env.TG_UPDATES),
+      });
+    }
+
     if (url.pathname === "/webhook" && request.method === "POST") {
       const secHdr = (request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "").trim();
       if (!expectedSecret || secHdr !== expectedSecret) {
@@ -114,7 +126,7 @@ export default {
           try {
             updates.push({ key: k.name, update: JSON.parse(raw) });
           } catch {
-            // Ignorar entradas no parseables
+            // Ignorar entradas dañadas
           }
         }
       }
