@@ -1,0 +1,4 @@
+name = "correlativas-tg-webhook"
+main = "tg_webhook_worker.js"
+compatibility_date = "2026-12-26"
+workers_dev = true
