@@ -197,7 +197,6 @@ def llamar_ia_texto(
 
 
 def consultar_cuota_publicacion_ig() -> str:
-    """Consulta cuota viva real de Meta en ventana móvil de 24h."""
     r = meta_get(f"{META_IG_ID}/content_publishing_limit", {"fields": "quota_usage,config"})
     if "error" in r:
         return f"No disponible ({str(r['error'].get('message', ''))[:60]})"
@@ -208,8 +207,7 @@ def consultar_cuota_publicacion_ig() -> str:
     usado = int(row.get("quota_usage") or 0)
     total = int((row.get("config") or {}).get("quota_total") or 50)
     libre = max(0, total - usado)
-    aviso = " ⚠️ BAJA" if libre < 5 else ""
-    return f"{usado}/{total} usados ({libre} libres en 24h){aviso}"
+    return f"{usado}/{total} usados ({libre} libres en 24h)" + (" ⚠️ BAJA" if libre < 5 else "")
 
 
 def obtener_colaboradores_reales_meta(media_id: str) -> list[dict]:
@@ -290,20 +288,22 @@ def extraer_metricas_cuenta_28d():
     }
 
     r_reach = meta_get(f"{META_IG_ID}/insights", {"metric": "reach", "period": "day", "since": hace_28d, "until": ahora})
-    for item in r_reach.get("data", []):
-        if item.get("name") == "reach":
-            resumen["alcance_28d"] = sum(v.get("value", 0) for v in item.get("values", []))
+    if "error" not in r_reach:
+        for item in r_reach.get("data", []):
+            if item.get("name") == "reach":
+                resumen["alcance_28d"] = sum(v.get("value", 0) for v in item.get("values", []))
 
     r_tot = meta_get(
         f"{META_IG_ID}/insights",
         {"metric": "views,accounts_engaged", "metric_type": "total_value", "period": "day", "since": hace_28d, "until": ahora},
     )
-    for item in r_tot.get("data", []):
-        n, tv = item.get("name"), (item.get("total_value") or {}).get("value", 0)
-        if n == "views":
-            resumen["views_28d"] = tv
-        elif n == "accounts_engaged":
-            resumen["cuentas_interactuaron_28d"] = tv
+    if "error" not in r_tot:
+        for item in r_tot.get("data", []):
+            n, tv = item.get("name"), (item.get("total_value") or {}).get("value", 0)
+            if n == "views":
+                resumen["views_28d"] = tv
+            elif n == "accounts_engaged":
+                resumen["cuentas_interactuaron_28d"] = tv
 
     for m_name, dest_key in (
         ("profile_links_taps", "profile_links_taps_28d"),
@@ -329,6 +329,8 @@ def extraer_metricas_cuenta_28d():
             f"{META_IG_ID}/insights",
             {"metric": "follows_and_unfollows", "metric_type": "total_value", "breakdown": "follow_type", "period": "day", "since": hace_28d, "until": until_fu},
         )
+        if "error" in r_fu:
+            continue
         altas, bajas = 0, 0
         for item in r_fu.get("data", []):
             for bd in (item.get("total_value") or {}).get("breakdowns", []):
@@ -351,6 +353,8 @@ def extraer_metricas_cuenta_28d():
             f"{META_IG_ID}/insights",
             {"metric": met_ft, "metric_type": "total_value", "breakdown": "follow_type", "period": "day", "since": hace_28d, "until": ahora},
         )
+        if "error" in r_ft:
+            continue
         for item in r_ft.get("data", []):
             for bd in (item.get("total_value") or {}).get("breakdowns", []):
                 for res in bd.get("results", []):
@@ -368,18 +372,21 @@ def extraer_metricas_cuenta_28d():
         f"{META_IG_ID}/insights",
         {"metric": "views", "metric_type": "total_value", "breakdown": "media_product_type", "period": "day", "since": hace_28d, "until": ahora},
     )
-    for item in r_fmt.get("data", []):
-        for bd in (item.get("total_value") or {}).get("breakdowns", []):
-            for res in bd.get("results", []):
-                dims = res.get("dimension_values") or []
-                if dims:
-                    resumen["views_por_formato"][str(dims[0])] = int(res.get("value") or 0)
+    if "error" not in r_fmt:
+        for item in r_fmt.get("data", []):
+            for bd in (item.get("total_value") or {}).get("breakdowns", []):
+                for res in bd.get("results", []):
+                    dims = res.get("dimension_values") or []
+                    if dims:
+                        resumen["views_por_formato"][str(dims[0])] = int(res.get("value") or 0)
 
     for bd_dim, dest_list in (("city", "top_ciudades"), ("age", "top_edades")):
         r_dem = meta_get(
             f"{META_IG_ID}/insights",
             {"metric": "follower_demographics", "period": "lifetime", "metric_type": "total_value", "timeframe": "this_month", "breakdown": bd_dim},
         )
+        if "error" in r_dem:
+            continue
         pares = []
         for item in r_dem.get("data", []):
             for bd in (item.get("total_value") or {}).get("breakdowns", []):
@@ -396,7 +403,7 @@ def extraer_metricas_cuenta_28d():
         r_on = meta_get(f"{META_IG_ID}/insights", {"metric": "online_followers", "period": "lifetime"})
 
     horas_sum, horas_cnt, por_dia_hora = {}, {}, {}
-    for item in r_on.get("data", []):
+    for item in (r_on.get("data") or []):
         for val_entry in (item.get("values") or []):
             v_dict = val_entry.get("value")
             if not isinstance(v_dict, dict):
@@ -444,6 +451,12 @@ def construir_cruce_sheets_y_dms() -> tuple[dict, dict, dict]:
                 try:
                     j_v = json.loads(vid_raw)
                     dur_real = float(j_v.get("duracion_s") or j_v.get("duration_s") or 0.0)
+                except Exception:
+                    dur_real = 0.0
+            # Lectura exacta de duracion_real_s escrita por reels_maker.py en col Q
+            if dur_real <= 0 and len(rc) > 16 and str(rc[16]).strip().startswith("{"):
+                try:
+                    dur_real = float(json.loads(rc[16]).get("duracion_real_s") or 0.0)
                 except Exception:
                     dur_real = 0.0
             dur_est = dur_real if dur_real > 3.0 else (round(max(12.0, (len(loc_c.split()) / 2.55) + 1.8), 1) if len(loc_c.split()) >= 8 else 0.0)
@@ -503,8 +516,7 @@ def _descargar_miniatura(u: str) -> Image.Image | None:
     return None
 
 
-def _recorte_3x4_centro(im: Image.Image, tw: int = 300, th: int = 400) -> Image.Image:
-    """Recorta exactamente igual que el perfil de Instagram (3:4 vertical)."""
+def _recorte_3x4_centro(im: Image.Image, tw: int = 280, th: int = 373) -> Image.Image:
     w, h = im.size
     ratio_obj = tw / float(th)
     if (w / float(max(1, h))) > ratio_obj:
@@ -519,7 +531,6 @@ def _recorte_3x4_centro(im: Image.Image, tw: int = 300, th: int = 400) -> Image.
 
 
 def _construir_grid_3x3_perfil(posts_recientes: list[dict]) -> tuple[bytes, int]:
-    """Genera el escaparate 3x3 real en recorte 3:4 tal como lo ve un visitante nuevo."""
     cw, ch = 280, 373
     lienzo = Image.new("RGB", (cw * 3 + 12, ch * 3 + 12), (245, 245, 245))
     cargadas = 0
@@ -565,7 +576,7 @@ def _construir_collage_top_vs_peores(top_posts: list[dict], bottom_posts: list[d
             else:
                 draw.rectangle([x_off + 8, y_off + 32, x_off + cel_w - 8, y_off + cel_h - 8], outline=(100, 100, 100))
                 draw.text((x_off + 80, y_off + 200), "CDN EXPIRADA", fill=(180, 180, 180))
-            lbl = f"{pref}#{idx+1} | {p.get('subformato','')[:12]} | R:{p.get('reach',0)} S/1k:{p.get('saves_1k',0)}"
+            lbl = f"{pref}#{idx + 1} | {p.get('subformato', '')[:12]} | R:{p.get('reach', 0)} S/1k:{p.get('saves_1k', 0)}"
             draw.rectangle([x_off, y_off, x_off + cel_w, y_off + 24], fill=(10, 10, 10))
             draw.text((x_off + 6, y_off + 5), lbl[:44], fill=(255, 220, 140))
 
@@ -608,7 +619,7 @@ def registrar_y_leer_tendencia_7d(hoy_solo_fecha: str, seguidores: int, cuenta_2
 def registrar_experimentos_ig(posts_maduros: list[dict], fecha_es: str) -> str:
     asegurar_pestana(PESTANA_EXPERIMENTOS)
     cab = [
-        "ID_Post", "Fecha_Auditoria", "Subformato", "Duracion_Est_S", "AvgWatch_S",
+        "ID_Post", "Fecha_Auditoria", "Subformato", "Duracion_Real_o_Est_S", "AvgWatch_S",
         "Retencion_Rel_%", "Skip_Rate_3s", "Shares_1K", "Saves_1K", "Follows_1K",
         "DMs_1K", "Hook_L1_Chars", "Tiene_Collab", "Score_Humano", "Score_Norm",
     ]
@@ -876,7 +887,7 @@ def main():
     t0 = time.time()
     global META_GRAPH_VERSION
     print("==========================================================")
-    print("  AUDITORÍA PROFUNDA IG v5 (GRID 3x3 + EMBUDO + MEDIANAS)")
+    print("  AUDITORÍA PROFUNDA IG v5.1 (GRID 3x3 + EMBUDO + MEDIANAS)")
     print("==========================================================")
 
     META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID)
@@ -941,7 +952,6 @@ def main():
     fols_1k_glob = round((tot_fols_m * 1000.0) / tot_reach_m, 2)
     conv_vis_fol_glob = round((tot_fols_m * 100.0) / tot_prof_vis_m, 1) if tot_prof_vis_m > 0 else 0.0
 
-    # Separar posts orgánicos vs collabs (vital con 400 seguidores para no distorsionar medianas!)
     sin_collab = [p for p in posts_maduros if not p["tiene_collab"]] or posts_maduros
     con_collab = [p for p in posts_maduros if p["tiene_collab"]]
     med_reach_nc = round(statistics.median([p["reach"] for p in sin_collab]), 1)
@@ -955,7 +965,6 @@ def main():
     prom_tasa_guard = round(sum(p["tasa_guardado"] for p in posts_con_reach) / len(posts_con_reach), 2) if posts_con_reach else 0.0
     prom_tasa_vir = round(sum(p["tasa_viralidad"] for p in posts_con_reach) / len(posts_con_reach), 2) if posts_con_reach else 0.0
 
-    # Rankings basados en mediana de posts SIN collab (resistente a picos aislados en 400 seguidores)
     scores_org = [p["score_norm"] for p in sin_collab]
     mediana_glob = statistics.median(scores_org) if scores_org else 50.0
     por_dia, por_hora, por_subfmt = {}, {}, {}
@@ -972,7 +981,6 @@ def main():
     ranking_horas = sorted([(h, len(v), _bayes_med(v, 3)) for h, v in por_hora.items()], key=lambda x: x[2], reverse=True)
     ranking_subformatos = sorted([(sf, len(v), _bayes_med(v, 2)) for sf, v in por_subfmt.items()], key=lambda x: x[2], reverse=True)
 
-    # Minería de comentarios reales en los últimos 18 posts con comentarios
     comentarios_pool = []
     posts_con_com = [p for p in posts_procesados[:18] if p["comments"] > 0]
     with ThreadPoolExecutor(max_workers=4) as ex_c:
@@ -1003,12 +1011,10 @@ def main():
     grid_jpg, n_grid = _construir_grid_3x3_perfil(posts_procesados[:9])
 
     resumen_datos = {
-        "cuenta": f"@{username}", "seguidores": seguidores, "tendencia_7d": tendencia_7d,
-        "cuota_24h": cuota_pub_str,
+        "cuenta": f"@{username}", "seguidores": seguidores, "tendencia_7d": tendencia_7d, "cuota_24h": cuota_pub_str,
         "embudo": {"reach_total": tot_reach_m, "visitas_perfil": tot_prof_vis_m, "follows": tot_fols_m, "conv_visita_a_seguidor_%": conv_vis_fol_glob, "dms_1k": dms_1k_glob, "follows_1k": fols_1k_glob},
         "28d": {k: cuenta_28d[k] for k in ("alcance_28d", "views_28d", "viewers_28d", "active_followers_ultimo", "neto_seguidores_28d", "reach_no_seg_pct", "reposts_28d", "curva_horaria_audiencia_es", "views_por_formato")},
-        "collabs_medianas": efecto_collab,
-        "dias_mediana": ranking_dias, "horas_mediana": ranking_horas,
+        "collabs_medianas": efecto_collab, "dias_mediana": ranking_dias, "horas_mediana": ranking_horas,
         "subfmt_mediana": ranking_subformatos, "bandit_80_20": bandit_ucb_txt,
     }
 
@@ -1038,7 +1044,7 @@ def main():
         return llamar_ia_texto(
             f"Especialista Conversión IG + Minería de Audiencia (@lascorrelativasmurcianas).\n"
             f"Bio:'{bio}' | Seg:{seguidores} | Neto28d:{cuenta_28d['neto_seguidores_28d']:+d} | Conv visita->seg:{conv_vis_fol_glob}% | DMs/1K:{dms_1k_glob} | Follows/1K:{fols_1k_glob} | {efecto_collab}.\n"
-            f"Comentarios reales audiencia ({len(comentarios_pool)}): {json.dumps(comentarios_pool, ensure_ascii=False)[:1500]}\n"
+            f"Comentarios reales ({len(comentarios_pool)}): {json.dumps(comentarios_pool, ensure_ascii=False)[:1500]}\n"
             'SOLO JSON: {"diagnostico_conversion":"...","mejora_bio_sugerida":"...","temas_y_preguntas_audiencia":["..."]}',
             etiqueta_agente="Agente 4 (Conv+Coments)", tarea="auditar", nivel_razonamiento="LOW",
             claves_requeridas=("diagnostico_conversion", "mejora_bio_sugerida"), max_tokens=750,
@@ -1049,7 +1055,7 @@ def main():
             return None
         return llamar_ia_texto(
             f"Director de Escaparate IG (Perfil 3x3 en recorte 3:4 real). Bio:'{bio}' | Seg:{seguidores} | Conv visita->seg:{conv_vis_fol_glob}%.\n"
-            "Evalúa las últimas 9 portadas juntas: legibilidad móvil en miniatura, coherencia de marca, variedad visual y recortes cortados.\n"
+            "Evalúa las últimas 9 portadas juntas: legibilidad móvil, coherencia de marca, variedad visual y recortes cortados.\n"
             'SOLO JSON: {"nota_escaparate":7,"diagnostico_grid_3x3":"...","ajuste_portadas":"..."}',
             etiqueta_agente="Agente 5 (Grid 3x3)", img_jpg=grid_jpg,
             tarea="auditar", nivel_razonamiento="LOW",
@@ -1057,14 +1063,8 @@ def main():
         )
 
     with ThreadPoolExecutor(max_workers=4) as ex_ag:
-        f1 = ex_ag.submit(_run_ag1)
-        f2 = ex_ag.submit(_run_ag2)
-        f4 = ex_ag.submit(_run_ag4)
-        f5 = ex_ag.submit(_run_ag5_grid)
-        inf_algoritmo = f1.result()
-        inf_copy = f2.result()
-        inf_conversion = f4.result()
-        inf_grid = f5.result()
+        f1, f2, f4, f5 = ex_ag.submit(_run_ag1), ex_ag.submit(_run_ag2), ex_ag.submit(_run_ag4), ex_ag.submit(_run_ag5_grid)
+        inf_algoritmo, inf_copy, inf_conversion, inf_grid = f1.result(), f2.result(), f4.result(), f5.result()
 
     inf_algoritmo = inf_algoritmo or {
         "nota_salud_cuenta": 7, "cuello_botella": f"Reach no seguidores {cuenta_28d['reach_no_seg_pct']}%, conv visita→seg {conv_vis_fol_glob}%.",
@@ -1126,7 +1126,7 @@ def main():
     franja_test = str(inf_algoritmo.get("franja_test_alternativa") or "")
 
     filas_aud = [
-        ["AUDITORÍA ESPECIALIZADA DE INSTAGRAM v5", f"@{username}", "Actualizado (ES)", ahora_es],
+        ["AUDITORÍA ESPECIALIZADA DE INSTAGRAM v5.1", f"@{username}", "Actualizado (ES)", ahora_es],
         ["Publicar Story hoy (SI/NO)", "SI" if inf_estratega.get("publicar_story_hoy") else "NO", "Cuota Publicación API 24h", cuota_pub_str],
         ["Motivo decisión Story hoy", inf_estratega.get("motivo_story_hoy", ""), "Frecuencia Stories recomendada", inf_estratega.get("frecuencia_stories_recomendada", "")],
         ["Seguidores", seguidores, "Posts Auditados (>=30h)", f"{n} (de {len(posts_procesados)})"],
@@ -1173,7 +1173,7 @@ def main():
     ]
 
     escribir_hoja(PESTANA_AUDITORIA, filas_aud)
-    print(f"-> Auditoría IG v5 OK en {round(time.time() - t0, 1)}s | Cuota: {cuota_pub_str} | Visita→Seg: {conv_vis_fol_glob}% | Grid3x3: {n_grid}/9")
+    print(f"-> Auditoría IG v5.1 OK en {round(time.time() - t0, 1)}s | Cuota: {cuota_pub_str} | Visita→Seg: {conv_vis_fol_glob}% | Grid3x3: {n_grid}/9")
 
 
 if __name__ == "__main__":
