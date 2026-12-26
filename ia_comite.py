@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import atexit
 import base64
 import copy
@@ -6,7 +8,10 @@ import io
 import json
 import os
 import re
+import tempfile
+import threading
 import time
+from typing import Callable
 
 try:
     from google import genai
@@ -31,6 +36,7 @@ try:
 except Exception:
     pymupdf = None
 
+# gemini-helium (dic 2026): nivel gratuito, >40% menos tokens de salida que gemini-4-hydrogen
 MODELOS_GEMINI_RESPALDO_FIJO = [
     "gemini-helium",
     "gemini-4-hydrogen",
@@ -38,34 +44,39 @@ MODELOS_GEMINI_RESPALDO_FIJO = [
 ]
 
 _GEMINI_EXCLUIR_RE = re.compile(
-    r"(?:pro|ultra|argon|carbon|neon|tts|image|imagen|veo|embed|decision|aqa|"
+    r"(?:pro|ultra|argon|carbon|neon|titanium|tts|image|imagen|veo|embed|decision|aqa|"
     r"robotics|computer|research|live|audio|nano|transcribe|lyria|learnlm|"
     r"customtools|latest|gemma|omni|antigravity|exp-|\b1\.0\b|\b1\.5\b|\b2\.0\b|\b2\.5\b|\b3\.[0-4]\b)"
 )
+
+_LOCK = threading.RLock()
+_TLS = threading.local()
 
 _GEMINI_AGOTADOS: set[tuple[int, str]] = set()
 _GEMINI_AGOTADOS_PERM: set[tuple[int, str]] = set()
 _GEMINI_KEYS_PERM_BAD: set[int] = set()
 _GEMINI_COOLDOWN: dict[tuple[int, str], float] = {}
 _GEMINI_MOD_AGOTADO: set[str] = set()
-_CLIENTES_GEMINI: dict[str, object] = {}
+_CLIENTES_GEMINI: dict[tuple[str, int], object] = {}
+
 _PROVS_AGOTADOS: set[tuple[str, str]] = set()
 _PROVS_COOLDOWN: dict[tuple[str, str], float] = {}
 _CACHE_MODELOS: dict[str, list[str]] = {}
 _CACHE_MODELOS_EXP: dict[str, float] = {}
 _PROMPT_CACHE: dict[str, dict] = {}
-_ULTIMO_PROVEEDOR = ""
+_ULTIMO_PROVEEDOR_GLOBAL = ""
 
 _HTTP_SESSION = requests.Session() if requests is not None else None
 
 MAX_INLINE_BYTES = 18 * 1024 * 1024
 _DISCOVERY_FALLBACK_TTL = 600.0
-_MAX_PROMPT_CACHE = 64
+_MAX_PROMPT_CACHE = 96
 
-# Telemetría persistente y privada en Config_Sistema (Google Sheets)
+# Telemetría persistente y merge-on-write en Config_Sistema (Google Sheets)
 _TEL_KEY = "IA_TELEMETRIA_JSON"
 _TEL_TAB = "Config_Sistema"
 _TEL_DATA: dict[str, dict] = {}
+_TEL_DELTAS: dict[str, dict] = {}
 _TEL_LOADED = False
 _TEL_DIRTY = False
 _TEL_ROW_IDX: int | None = None
@@ -75,14 +86,14 @@ _TEL_RETENCION_S = 30 * 86400
 
 _CUOTA_BIAS: dict[str, float] = {
     "Groq": 8.0,
-    "Z.AI": 7.0,
+    "Z.AI": 7.5,
     "Cloudflare": 6.0,
-    "SambaNova": 5.0,
+    "SambaNova": 5.5,
     "NVIDIA": 5.0,
     "Cohere": 3.0,
     "Mistral": 2.0,
-    "OpenRouter": 0.0,
-    "Gemini": 0.0,
+    "OpenRouter": 0.5,
+    "Gemini": 1.0,
 }
 
 _COOLDOWNS_PERSIST: dict[str, int] = {
@@ -94,9 +105,44 @@ _COOLDOWNS_PERSIST: dict[str, int] = {
     "net": 600,
 }
 
+_THINKING_POR_TAREA: dict[str, str] = {
+    "extraer": "MINIMAL",
+    "clasificar": "MINIMAL",
+    "auditar": "LOW",
+    "general": "LOW",
+    "estrategia": "MEDIUM",
+    "programar": "MEDIUM",
+    "debug": "HIGH",
+}
+
+
+def _set_ultimo_proveedor(prov: str) -> None:
+    global _ULTIMO_PROVEEDOR_GLOBAL
+    _TLS.ultimo_proveedor = prov
+    with _LOCK:
+        _ULTIMO_PROVEEDOR_GLOBAL = prov
+
 
 def obtener_ultimo_proveedor() -> str:
-    return _ULTIMO_PROVEEDOR
+    val = getattr(_TLS, "ultimo_proveedor", "")
+    if val:
+        return str(val)
+    with _LOCK:
+        return _ULTIMO_PROVEEDOR_GLOBAL
+
+
+def reset_cache_ram() -> None:
+    """Limpia cachés en RAM y estados de cooldown locales (útil para tests y recargas)."""
+    with _LOCK:
+        _PROMPT_CACHE.clear()
+        _CACHE_MODELOS.clear()
+        _CACHE_MODELOS_EXP.clear()
+        _GEMINI_AGOTADOS.clear()
+        _GEMINI_COOLDOWN.clear()
+        _GEMINI_MOD_AGOTADO.clear()
+        _PROVS_COOLDOWN.clear()
+        _CLIENTES_GEMINI.clear()
+    _set_ultimo_proveedor("")
 
 
 def _sheet_id_limpio() -> str:
@@ -116,49 +162,62 @@ def _build_sheets_tel():
         from googleapiclient.discovery import build
 
         creds = service_account.Credentials.from_service_account_info(
-            json.loads(sa_raw), scopes=["https://www.googleapis.com/auth/spreadsheets"]
+            json.loads(sa_raw),
+            scopes=["https://www.googleapis.com/auth/spreadsheets"],
         )
-        return build("sheets", "v4", credentials=creds), sheet_id
+        return build("sheets", "v4", credentials=creds, cache_discovery=False), sheet_id
     except Exception:
         return None, ""
 
 
+def _leer_tel_sheets(svc, sheet_id: str) -> tuple[int | None, dict[str, dict]]:
+    rows = (
+        svc.spreadsheets()
+        .values()
+        .get(spreadsheetId=sheet_id, range=f"'{_TEL_TAB}'!A2:B60")
+        .execute()
+        .get("values", [])
+    )
+    for idx, r in enumerate(rows, start=2):
+        if len(r) >= 2 and str(r[0]).strip() == _TEL_KEY:
+            try:
+                parsed = json.loads(str(r[1] or "{}"))
+                if isinstance(parsed, dict):
+                    return idx, {str(k): v for k, v in parsed.items() if isinstance(v, dict)}
+            except Exception:
+                return idx, {}
+    return None, {}
+
+
 def _cargar_telemetria_si_aplica() -> None:
     global _TEL_LOADED, _TEL_ROW_IDX, _TEL_ATEXIT_REG, _TEL_DATA
-    if _TEL_LOADED:
-        return
-    _TEL_LOADED = True
+    with _LOCK:
+        if _TEL_LOADED:
+            return
+        _TEL_LOADED = True
+        if not _TEL_ATEXIT_REG:
+            atexit.register(_volcar_telemetria_si_dirty)
+            _TEL_ATEXIT_REG = True
     svc, sheet_id = _build_sheets_tel()
     if svc is None:
         return
     try:
-        rows = (
-            svc.spreadsheets()
-            .values()
-            .get(spreadsheetId=sheet_id, range=f"'{_TEL_TAB}'!A2:B60")
-            .execute()
-            .get("values", [])
-        )
-        for idx, r in enumerate(rows, start=2):
-            if len(r) >= 2 and str(r[0]).strip() == _TEL_KEY:
-                _TEL_ROW_IDX = idx
-                parsed = json.loads(str(r[1] or "{}"))
-                if isinstance(parsed, dict):
-                    _TEL_DATA = {str(k): v for k, v in parsed.items() if isinstance(v, dict)}
-                break
+        row_idx, data = _leer_tel_sheets(svc, sheet_id)
+        with _LOCK:
+            _TEL_ROW_IDX = row_idx
+            for k, v in data.items():
+                if k not in _TEL_DATA:
+                    _TEL_DATA[k] = v
     except Exception:
         pass
-    if not _TEL_ATEXIT_REG:
-        atexit.register(_volcar_telemetria_si_dirty)
-        _TEL_ATEXIT_REG = True
 
 
-def _compactar_telemetria() -> dict[str, dict]:
+def _compactar_telemetria(mapa: dict[str, dict]) -> dict[str, dict]:
     ahora = time.time()
     vivos = {
         k: v
-        for k, v in _TEL_DATA.items()
-        if (ahora - float(v.get("ts") or 0)) <= _TEL_RETENCION_S
+        for k, v in mapa.items()
+        if isinstance(v, dict) and (ahora - float(v.get("ts") or 0)) <= _TEL_RETENCION_S
     }
     if len(vivos) > _TEL_MAX_ENTRIES:
         ordenados = sorted(vivos.items(), key=lambda kv: float(kv[1].get("ts") or 0), reverse=True)
@@ -166,24 +225,58 @@ def _compactar_telemetria() -> dict[str, dict]:
     return vivos
 
 
+def _merge_tel(remoto: dict[str, dict], deltas: dict[str, dict]) -> dict[str, dict]:
+    """Fusiona deltas locales sobre el estado remoto para evitar pisadas entre workflows paralelos."""
+    merged = copy.deepcopy(remoto)
+    for k, d in deltas.items():
+        st = merged.setdefault(
+            k,
+            {"ok": 0, "bad": 0, "e429": 0, "e402": 0, "e404": 0, "enet": 0, "sb": 0, "s4": 0, "sn": 0, "lat": 0, "cool": 0, "ts": 0, "err": ""},
+        )
+        for campo in ("ok", "bad", "e429", "e402", "e404", "enet"):
+            st[campo] = int(st.get(campo) or 0) + int(d.get(campo) or 0)
+        if int(d.get("ts") or 0) >= int(st.get("ts") or 0):
+            st["ts"] = int(d.get("ts") or st.get("ts") or 0)
+            st["sb"] = int(d.get("sb") or 0)
+            st["s4"] = int(d.get("s4") or 0)
+            st["sn"] = int(d.get("sn") or 0)
+            st["cool"] = int(d.get("cool") or 0)
+            st["err"] = str(d.get("err") or "")
+            if int(d.get("lat") or 0) > 0:
+                old_lat = float(st.get("lat") or 0)
+                new_lat = float(d["lat"])
+                st["lat"] = int(new_lat if old_lat <= 0 else (old_lat * 0.65 + new_lat * 0.35))
+    return _compactar_telemetria(merged)
+
+
 def _volcar_telemetria_si_dirty() -> None:
-    global _TEL_DIRTY
-    if not _TEL_DIRTY:
-        return
+    global _TEL_DIRTY, _TEL_ROW_IDX
+    with _LOCK:
+        if not _TEL_DIRTY or not _TEL_DELTAS:
+            return
+        deltas_snap = copy.deepcopy(_TEL_DELTAS)
     svc, sheet_id = _build_sheets_tel()
     if svc is None:
         return
     try:
-        payload = json.dumps(_compactar_telemetria(), separators=(",", ":"), ensure_ascii=True)
+        row_idx, remoto = _leer_tel_sheets(svc, sheet_id)
+        fusionado = _merge_tel(remoto, deltas_snap)
+        payload = json.dumps(fusionado, separators=(",", ":"), ensure_ascii=True)
         if len(payload) > 45000:
-            return
-        if _TEL_ROW_IDX is not None:
+            # Podar a los 30 más recientes si rozamos el límite de celda de Sheets
+            top30 = dict(sorted(fusionado.items(), key=lambda kv: float(kv[1].get("ts") or 0), reverse=True)[:30])
+            payload = json.dumps(top30, separators=(",", ":"), ensure_ascii=True)
+            if len(payload) > 45000:
+                return
+        if row_idx is not None:
             svc.spreadsheets().values().update(
                 spreadsheetId=sheet_id,
-                range=f"'{_TEL_TAB}'!B{_TEL_ROW_IDX}",
+                range=f"'{_TEL_TAB}'!B{row_idx}",
                 valueInputOption="RAW",
                 body={"values": [[payload]]},
             ).execute()
+            with _LOCK:
+                _TEL_ROW_IDX = row_idx
         else:
             meta = svc.spreadsheets().get(spreadsheetId=sheet_id).execute()
             tabs = {s["properties"]["title"] for s in meta.get("sheets", [])}
@@ -193,9 +286,11 @@ def _volcar_telemetria_si_dirty() -> None:
                 spreadsheetId=sheet_id,
                 range=f"'{_TEL_TAB}'!A:C",
                 valueInputOption="RAW",
-                body={"values": [[_TEL_KEY, payload, "Telemetria persistente auto-optimizable (ia_comite.py)"]]},
+                body={"values": [[_TEL_KEY, payload, "Telemetria persistente merge-on-write (ia_comite.py)"]]},
             ).execute()
-        _TEL_DIRTY = False
+        with _LOCK:
+            _TEL_DELTAS.clear()
+            _TEL_DIRTY = False
     except Exception:
         pass
 
@@ -205,88 +300,117 @@ def _registrar_tel(prov: str, mod: str, resultado: str, lat_ms: float = 0.0) -> 
     _cargar_telemetria_si_aplica()
     k = f"{prov}/{mod}"[:90]
     ahora = int(time.time())
-    st = _TEL_DATA.setdefault(
-        k,
-        {"ok": 0, "bad": 0, "e429": 0, "e402": 0, "e404": 0, "enet": 0, "sb": 0, "s4": 0, "sn": 0, "lat": 0, "cool": 0, "ts": ahora, "err": ""},
-    )
-    st["ts"] = ahora
-    if resultado == "ok":
-        st["ok"] = int(st.get("ok") or 0) + 1
-        st["sb"] = 0
-        st["s4"] = 0
-        st["sn"] = 0
-        st["cool"] = 0
-        st["err"] = ""
-        if lat_ms > 0:
-            old_lat = float(st.get("lat") or 0)
-            st["lat"] = int(lat_ms if old_lat <= 0 else (old_lat * 0.7 + lat_ms * 0.3))
-    elif resultado == "bad_json":
-        st["bad"] = int(st.get("bad") or 0) + 1
-        st["sb"] = int(st.get("sb") or 0) + 1
-        st["err"] = "bad_json"
-        if st["sb"] >= 3:
-            st["cool"] = ahora + _COOLDOWNS_PERSIST["bad_json"]
-    elif resultado == "402":
-        st["e402"] = int(st.get("e402") or 0) + 1
-        st["cool"] = ahora + _COOLDOWNS_PERSIST["402"]
-        st["err"] = "402"
-    elif resultado == "404":
-        st["e404"] = int(st.get("e404") or 0) + 1
-        st["cool"] = ahora + _COOLDOWNS_PERSIST["404"]
-        st["err"] = "404"
-    elif resultado == "429_day":
-        st["e429"] = int(st.get("e429") or 0) + 1
-        st["cool"] = ahora + _COOLDOWNS_PERSIST["429_day"]
-        st["err"] = "429_day"
-    elif resultado == "429_min":
-        st["e429"] = int(st.get("e429") or 0) + 1
-        st["s4"] = int(st.get("s4") or 0) + 1
-        st["err"] = "429_min"
-        if st["s4"] >= 3:
-            st["cool"] = ahora + _COOLDOWNS_PERSIST["429_min"]
-    elif resultado == "net":
-        st["enet"] = int(st.get("enet") or 0) + 1
-        st["sn"] = int(st.get("sn") or 0) + 1
-        st["err"] = "net"
-        if st["sn"] >= 3:
-            st["cool"] = ahora + _COOLDOWNS_PERSIST["net"]
-    _TEL_DIRTY = True
+    with _LOCK:
+        st = _TEL_DATA.setdefault(
+            k,
+            {"ok": 0, "bad": 0, "e429": 0, "e402": 0, "e404": 0, "enet": 0, "sb": 0, "s4": 0, "sn": 0, "lat": 0, "cool": 0, "ts": ahora, "err": ""},
+        )
+        dl = _TEL_DELTAS.setdefault(
+            k,
+            {"ok": 0, "bad": 0, "e429": 0, "e402": 0, "e404": 0, "enet": 0, "sb": 0, "s4": 0, "sn": 0, "lat": 0, "cool": 0, "ts": ahora, "err": ""},
+        )
+        st["ts"] = ahora
+        dl["ts"] = ahora
+        if resultado == "ok":
+            st["ok"] = int(st.get("ok") or 0) + 1
+            dl["ok"] = int(dl.get("ok") or 0) + 1
+            st["sb"] = st["s4"] = st["sn"] = st["cool"] = 0
+            dl["sb"] = dl["s4"] = dl["sn"] = dl["cool"] = 0
+            st["err"] = dl["err"] = ""
+            if lat_ms > 0:
+                old_lat = float(st.get("lat") or 0)
+                st["lat"] = int(lat_ms if old_lat <= 0 else (old_lat * 0.7 + lat_ms * 0.3))
+                dl["lat"] = int(lat_ms)
+        elif resultado == "bad_json":
+            st["bad"] = int(st.get("bad") or 0) + 1
+            dl["bad"] = int(dl.get("bad") or 0) + 1
+            st["sb"] = int(st.get("sb") or 0) + 1
+            st["err"] = "bad_json"
+            if st["sb"] >= 3:
+                st["cool"] = ahora + _COOLDOWNS_PERSIST["bad_json"]
+            dl["sb"], dl["cool"], dl["err"] = st["sb"], st["cool"], st["err"]
+        elif resultado == "402":
+            st["e402"] = int(st.get("e402") or 0) + 1
+            dl["e402"] = int(dl.get("e402") or 0) + 1
+            st["cool"] = dl["cool"] = ahora + _COOLDOWNS_PERSIST["402"]
+            st["err"] = dl["err"] = "402"
+        elif resultado == "404":
+            st["e404"] = int(st.get("e404") or 0) + 1
+            dl["e404"] = int(dl.get("e404") or 0) + 1
+            st["cool"] = dl["cool"] = ahora + _COOLDOWNS_PERSIST["404"]
+            st["err"] = dl["err"] = "404"
+        elif resultado == "429_day":
+            st["e429"] = int(st.get("e429") or 0) + 1
+            dl["e429"] = int(dl.get("e429") or 0) + 1
+            st["cool"] = dl["cool"] = ahora + _COOLDOWNS_PERSIST["429_day"]
+            st["err"] = dl["err"] = "429_day"
+        elif resultado == "429_min":
+            st["e429"] = int(st.get("e429") or 0) + 1
+            dl["e429"] = int(dl.get("e429") or 0) + 1
+            st["s4"] = int(st.get("s4") or 0) + 1
+            st["err"] = "429_min"
+            if st["s4"] >= 3:
+                st["cool"] = ahora + _COOLDOWNS_PERSIST["429_min"]
+            dl["s4"], dl["cool"], dl["err"] = st["s4"], st["cool"], st["err"]
+        elif resultado == "net":
+            st["enet"] = int(st.get("enet") or 0) + 1
+            dl["enet"] = int(dl.get("enet") or 0) + 1
+            st["sn"] = int(st.get("sn") or 0) + 1
+            st["err"] = "net"
+            if st["sn"] >= 3:
+                st["cool"] = ahora + _COOLDOWNS_PERSIST["net"]
+            dl["sn"], dl["cool"], dl["err"] = st["sn"], st["cool"], st["err"]
+        _TEL_DIRTY = True
 
 
 def _en_cooldown_persistente(prov: str, mod: str) -> bool:
     _cargar_telemetria_si_aplica()
-    st = _TEL_DATA.get(f"{prov}/{mod}"[:90])
-    if not st:
-        return False
-    return time.time() < float(st.get("cool") or 0)
+    with _LOCK:
+        st = _TEL_DATA.get(f"{prov}/{mod}"[:90])
+        if not st:
+            return False
+        return time.time() < float(st.get("cool") or 0)
 
 
-def _score_modelo(prov: str, mod: str) -> float:
+def _score_modelo(prov: str, mod: str, tarea: str = "general") -> float:
     _cargar_telemetria_si_aplica()
     bias = _CUOTA_BIAS.get(prov, 0.0)
-    st = _TEL_DATA.get(f"{prov}/{mod}"[:90])
-    if not st:
-        return 70.0 + bias
-    if time.time() < float(st.get("cool") or 0):
-        return -1000.0 + bias
-    ok = float(st.get("ok") or 0)
-    bad = float(st.get("bad") or 0)
-    fallos_duros = float(st.get("e429") or 0) * 0.5 + float(st.get("enet") or 0) * 0.4 + float(st.get("e402") or 0)
+    ml = mod.lower()
+    if tarea == "programar":
+        if "helium" in ml or "hydrogen" in ml or "gpt-oss-120b" in ml or "glm-4.7" in ml:
+            bias += 8.0
+        elif "lite" in ml or "20b" in ml:
+            bias -= 8.0
+    elif tarea in ("extraer", "clasificar"):
+        if "helium" in ml or "lite" in ml or "gpt-oss-20b" in ml:
+            bias += 6.0
+    with _LOCK:
+        st = _TEL_DATA.get(f"{prov}/{mod}"[:90])
+        if not st:
+            return 70.0 + bias
+        if time.time() < float(st.get("cool") or 0):
+            return -1000.0 + bias
+        ok = float(st.get("ok") or 0)
+        bad = float(st.get("bad") or 0)
+        fallos_duros = float(st.get("e429") or 0) * 0.5 + float(st.get("enet") or 0) * 0.4 + float(st.get("e402") or 0)
+        lat = float(st.get("lat") or 0)
     total = ok + bad + fallos_duros
     tasa_ok = (ok + 2.0) / (total + 3.0)
     tasa_bad = bad / max(1.0, ok + bad)
-    lat_pen = min(float(st.get("lat") or 0) / 300.0, 22.0)
+    lat_pen = min(lat / 300.0, 22.0)
     return tasa_ok * 100.0 - tasa_bad * 45.0 - lat_pen + bias
 
 
 def obtener_resumen_telemetria(top_n: int = 8) -> str:
     """Devuelve resumen compacto de salud/latencia de modelos para auditor_sistema.py."""
     _cargar_telemetria_si_aplica()
-    if not _TEL_DATA:
+    with _LOCK:
+        snap = copy.deepcopy(_TEL_DATA)
+    if not snap:
         return "Sin telemetría histórica aún"
     ahora = time.time()
     pares = []
-    for k, st in _TEL_DATA.items():
+    for k, st in snap.items():
         ok = int(st.get("ok") or 0)
         tot = ok + int(st.get("bad") or 0) + int(st.get("e429") or 0) + int(st.get("enet") or 0) + int(st.get("e402") or 0)
         if tot == 0:
@@ -300,6 +424,20 @@ def obtener_resumen_telemetria(top_n: int = 8) -> str:
             pares.append((pct * 100 - min(lat // 50, 99), f"{k}:{pct}%/{lat}ms"))
     pares.sort(key=lambda x: x[0], reverse=True)
     return " | ".join(txt for _, txt in pares[:top_n]) or "Sin muestras"
+
+
+def obtener_estado_circuitos() -> dict[str, int]:
+    """Resumen rápido de claves/modelos pausados en esta ejecución."""
+    ahora = time.time()
+    with _LOCK:
+        return {
+            "gemini_keys_invalidas": len(_GEMINI_KEYS_PERM_BAD),
+            "gemini_modelos_agotados": len(_GEMINI_MOD_AGOTADO),
+            "gemini_cooldowns_activos": sum(1 for v in _GEMINI_COOLDOWN.values() if ahora < v),
+            "externos_agotados": len(_PROVS_AGOTADOS),
+            "externos_cooldowns_activos": sum(1 for v in _PROVS_COOLDOWN.values() if ahora < v),
+            "cache_ram_items": len(_PROMPT_CACHE),
+        }
 
 
 def _split_keys(env_name: str) -> list[str]:
@@ -339,45 +477,56 @@ def resumen_proveedores_activos() -> str:
 
 
 def _get_cache_modelos(key: str) -> list[str] | None:
-    if key not in _CACHE_MODELOS:
-        return None
-    exp = _CACHE_MODELOS_EXP.get(key)
-    if exp is not None and time.time() > exp:
-        return None
-    return _CACHE_MODELOS[key]
+    with _LOCK:
+        if key not in _CACHE_MODELOS:
+            return None
+        exp = _CACHE_MODELOS_EXP.get(key)
+        if exp is not None and time.time() > exp:
+            return None
+        return list(_CACHE_MODELOS[key])
 
 
 def _set_cache_modelos(key: str, valor: list[str], ttl: float | None = None) -> list[str]:
-    _CACHE_MODELOS[key] = valor
-    if ttl is None:
-        _CACHE_MODELOS_EXP.pop(key, None)
-    else:
-        _CACHE_MODELOS_EXP[key] = time.time() + ttl
-    return valor
+    with _LOCK:
+        _CACHE_MODELOS[key] = list(valor)
+        if ttl is None:
+            _CACHE_MODELOS_EXP.pop(key, None)
+        else:
+            _CACHE_MODELOS_EXP[key] = time.time() + ttl
+    return list(valor)
 
 
 def _cache_get_prompt(cache_k: str) -> dict | None:
-    hit = _PROMPT_CACHE.get(cache_k)
-    return copy.deepcopy(hit) if hit is not None else None
+    with _LOCK:
+        hit = _PROMPT_CACHE.get(cache_k)
+        return copy.deepcopy(hit) if hit is not None else None
 
 
 def _cache_set_prompt(cache_k: str, data: dict) -> None:
-    if len(_PROMPT_CACHE) >= _MAX_PROMPT_CACHE:
-        primera = next(iter(_PROMPT_CACHE))
-        _PROMPT_CACHE.pop(primera, None)
-    _PROMPT_CACHE[cache_k] = copy.deepcopy(data)
+    with _LOCK:
+        if len(_PROMPT_CACHE) >= _MAX_PROMPT_CACHE:
+            primera = next(iter(_PROMPT_CACHE))
+            _PROMPT_CACHE.pop(primera, None)
+        _PROMPT_CACHE[cache_k] = copy.deepcopy(data)
 
 
-def _hash_prompt_cache(modo: str, prompt: str, imgs_b64: list[str] | None = None) -> str:
+def _hash_prompt_cache(
+    modo: str,
+    prompt: str,
+    imgs_b64: list[str] | None = None,
+    max_tokens: int = 2400,
+    claves_requeridas: tuple[str, ...] = (),
+    tarea: str = "general",
+) -> str:
+    """Hash SHA-256 sin colisión de cabeceras JPEG ni diferencias de esquema/tokens."""
     h = hashlib.sha256()
     h.update(modo.encode("utf-8"))
-    h.update(b"|")
+    h.update(f"|t={tarea}|mt={max_tokens}|rk={','.join(sorted(claves_requeridas))}|".encode("utf-8"))
     h.update(re.sub(r"\s+", " ", prompt.strip()).encode("utf-8"))
     if imgs_b64:
         for b in imgs_b64:
-            h.update(b"|")
-            h.update(str(len(b)).encode("ascii"))
-            h.update(b[:128].encode("ascii", errors="ignore"))
+            h.update(b"|img:")
+            h.update(hashlib.sha256(b.encode("ascii", errors="ignore")).digest())
     return h.hexdigest()
 
 
@@ -387,20 +536,41 @@ def _tiempo_restante(inicio: float, max_seg: int) -> float:
     return max_seg - (time.time() - inicio)
 
 
-def _modelo_gemini_usa_thinking(modelo: str) -> bool:
+def _es_gemini_4_o_sin_temp(modelo: str) -> bool:
+    """Evita enviar temperature donde Gemini Helium/Hydrogen/4 lo ignoran o avisan."""
+    ml = str(modelo or "").lower()
+    return any(x in ml for x in ("helium", "hydrogen", "gemini-4", "gemini-3.8"))
+
+
+def _resolver_thinking_level_gemini(modelo: str, tarea: str = "general", nivel_explicito: str = "auto") -> str | None:
     ml = str(modelo or "").lower()
     if "lite" in ml:
-        return False
-    return (
+        return None
+    es_soportado = (
         any(v in ml for v in ("helium", "hydrogen", "3.8", "4-", "3.7", "3.6"))
         or not bool(re.search(r"gemini-\d", ml))
     )
+    if not es_soportado:
+        return None
+
+    raw = (nivel_explicito or "auto").strip().upper()
+    if raw == "AUTO":
+        nivel = _THINKING_POR_TAREA.get(tarea, "LOW")
+    else:
+        nivel = raw
+    if nivel not in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"):
+        nivel = "LOW"
+
+    # MINIMAL solo está soportado en gemini-helium (en gemini-4-hydrogen y 3.8-flash devuelve 400)
+    if nivel == "MINIMAL" and "helium" not in ml:
+        nivel = "LOW"
+    return nivel
 
 
 def _asegurar_respaldo_gemini(mods: list[str], rapido_primero: bool = False) -> list[str]:
     out: list[str] = []
     fijos = (
-        ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"]
+        ["gemini-helium", "gemini-3.5-flash-lite", "gemini-4-hydrogen"]
         if rapido_primero
         else list(MODELOS_GEMINI_RESPALDO_FIJO)
     )
@@ -446,7 +616,7 @@ def _extraer_contenido_openai(resp) -> tuple[str, str]:
 def _prio_openrouter(mid: str) -> int:
     ml = mid.lower()
     for idx, pref in enumerate(
-        ("gemma-4", "qwen3.8", "qwen3", "deepseek", "llama-4", "mistral", "glm", "helium")
+        ("helium", "gemma-4", "qwen3.8", "qwen3", "deepseek", "llama-4", "mistral", "glm")
     ):
         if pref in ml:
             return 100 - idx
@@ -490,29 +660,30 @@ def descubrir_modelos_gemini_gratis(rapido_primero: bool = False) -> list[str]:
                     continue
                 es_lite, es_helium, es_hydrogen = "lite" in ml, "helium" in ml, "hydrogen" in ml
                 if rapido_primero:
+                    # Helium con MINIMAL/LOW supera a Hydrogen y Flash-Lite en tokens/calidad
                     prio = (
-                        95
-                        if es_lite
+                        98
+                        if es_helium
                         else (
-                            90
-                            if es_helium
+                            94
+                            if es_lite
                             else (
-                                82
-                                if (es_sin_num and not es_hydrogen)
-                                else (75 if es_hydrogen else 60 + min(ver, 20.0))
+                                88
+                                if es_hydrogen
+                                else (84 if es_sin_num else 60 + min(ver, 20.0))
                             )
                         )
                     )
                 else:
                     prio = (
-                        95
+                        98
                         if es_helium
                         else (
-                            88
-                            if (es_sin_num and not es_hydrogen)
+                            92
+                            if es_hydrogen
                             else (
-                                80
-                                if es_hydrogen
+                                85
+                                if es_sin_num
                                 else (70 + min(ver, 20.0) if not es_lite else 50 + min(ver, 20.0))
                             )
                         )
@@ -698,18 +869,25 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _obtener_cliente_gemini(k: str, forzar: bool = False):
+def _obtener_cliente_gemini(k: str, timeout_ms: int = 34_000, forzar: bool = False):
     if genai is None:
         return None
-    if forzar or k not in _CLIENTES_GEMINI:
-        try:
-            if types is not None:
-                _CLIENTES_GEMINI[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=34_000))
-            else:
-                _CLIENTES_GEMINI[k] = genai.Client(api_key=k)
-        except Exception:
-            _CLIENTES_GEMINI[k] = genai.Client(api_key=k)
-    return _CLIENTES_GEMINI[k]
+    # Agrupamos en buckets de 15s para reutilizar sesiones sin congelar timeouts cortos/largos
+    bucket_ms = int(max(15_000, min(120_000, ((int(timeout_ms) + 14_999) // 15_000) * 15_000)))
+    ck = (k, bucket_ms)
+    with _LOCK:
+        if forzar or ck not in _CLIENTES_GEMINI:
+            try:
+                if types is not None:
+                    _CLIENTES_GEMINI[ck] = genai.Client(
+                        api_key=k,
+                        http_options=types.HttpOptions(timeout=bucket_ms),
+                    )
+                else:
+                    _CLIENTES_GEMINI[ck] = genai.Client(api_key=k)
+            except Exception:
+                _CLIENTES_GEMINI[ck] = genai.Client(api_key=k)
+        return _CLIENTES_GEMINI[ck]
 
 
 def _sanear_saltos_en_json(s: str) -> str:
@@ -768,6 +946,24 @@ def _extraer_json(texto: str):
             except Exception:
                 continue
     return None
+
+
+def _cumple_esquema(
+    datos: object,
+    claves_requeridas: tuple[str, ...] = (),
+    validador: Callable[[dict], bool] | None = None,
+) -> bool:
+    if not isinstance(datos, dict):
+        return False
+    for rk in claves_requeridas:
+        if rk not in datos or datos[rk] is None:
+            return False
+    if validador is not None:
+        try:
+            return bool(validador(datos))
+        except Exception:
+            return False
+    return True
 
 
 def extraer_texto_pdf_completo(contenido_bytes: bytes, max_pags: int = 8) -> str:
@@ -854,17 +1050,20 @@ def _preparar_b64_imagen(contenido_bytes: bytes, mime_type: str, max_px: int = 1
     return imgs[0] if imgs else ""
 
 
-def _llamar_gemini_rest_texto(k: str, mod: str, prompt: str, timeout_s: float) -> str:
+def _llamar_gemini_rest_texto(k: str, mod: str, prompt: str, timeout_s: float, max_tokens: int = 2400) -> str:
     """Fallback REST puro si google-genai no estuviera instalado en un runner ligero."""
     if _HTTP_SESSION is None:
         return ""
+    gen_cfg: dict = {
+        "responseMimeType": "application/json",
+        "maxOutputTokens": max_tokens,
+    }
+    if not _es_gemini_4_o_sin_temp(mod):
+        gen_cfg["temperature"] = 0.0
     r = _HTTP_SESSION.post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent",
         headers={"x-goog-api-key": k, "Content-Type": "application/json"},
-        json={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
-        },
+        json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen_cfg},
         timeout=(min(10.0, timeout_s), timeout_s),
     )
     if r.status_code != 200:
@@ -875,108 +1074,144 @@ def _llamar_gemini_rest_texto(k: str, mod: str, prompt: str, timeout_s: float) -
     return "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
 
 
+def _construir_cfg_gemini(mod: str, tarea: str, nivel_razonamiento: str, max_tokens: int) -> dict:
+    cfg_kw: dict = {
+        "response_mime_type": "application/json",
+        "max_output_tokens": int(max(256, max_tokens)),
+    }
+    if not _es_gemini_4_o_sin_temp(mod):
+        cfg_kw["temperature"] = 0.0
+    think = _resolver_thinking_level_gemini(mod, tarea=tarea, nivel_explicito=nivel_razonamiento)
+    if think and types is not None and hasattr(types, "ThinkingConfig"):
+        cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level=think)
+    return cfg_kw
+
+
+def _manejar_error_gemini(e: Exception, idx_k: int, mod: str, modelos: list[str], num_keys: int) -> str:
+    """Actualiza cooldowns/circuit-breakers de forma thread-safe y devuelve 'break_mod' | 'next_key'."""
+    err, err_l = str(e), str(e).lower()
+    with _LOCK:
+        if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
+            _GEMINI_KEYS_PERM_BAD.add(idx_k)
+            for m_all in modelos:
+                _GEMINI_AGOTADOS_PERM.add((idx_k, m_all))
+            if "402" in err:
+                _registrar_tel("Gemini", mod, "402")
+            print(f"   [ia_comite] Gemini key #{idx_k + 1} inválida (HTTP 401/403).")
+            return "next_key"
+        if any(c in err for c in ("404", "410", "NOT_FOUND")):
+            _GEMINI_AGOTADOS_PERM.add((idx_k, mod))
+            _GEMINI_MOD_AGOTADO.add(mod)
+            _registrar_tel("Gemini", mod, "404")
+            print(f"   [ia_comite] Gemini/{mod} no disponible (404), saltando.")
+            return "break_mod"
+        if any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
+            if any(x in err_l for x in ("perday", "per_day", "daily", "limit: 0", "exceeded your current quota")):
+                _GEMINI_AGOTADOS.add((idx_k, mod))
+                agotadas = sum(1 for i in range(num_keys) if (i, mod) in _GEMINI_AGOTADOS or i in _GEMINI_KEYS_PERM_BAD)
+                if agotadas >= num_keys:
+                    _GEMINI_MOD_AGOTADO.add(mod)
+                    _registrar_tel("Gemini", mod, "429_day")
+                    print(f"   [ia_comite] Gemini/{mod} sin cuota diaria; pausado 6h.")
+                    return "break_mod"
+                return "next_key"
+            _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 65
+            _registrar_tel("Gemini", mod, "429_min")
+            print(f"   [ia_comite] Gemini/{mod} límite por minuto (cooldown 65s).")
+            return "next_key"
+        if any(c in err for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out", "timeout")):
+            _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 40
+            _registrar_tel("Gemini", mod, "net")
+            print(f"   [ia_comite] Gemini/{mod} saturado/timeout (cooldown 40s).")
+            return "next_key"
+    print(f"   [ia_comite] Gemini/{mod}: {err[:120]}")
+    return "next_key"
+
+
+def _invocar_gemini_con_fallback_cfg(client, mod: str, contents: list, cfg_kw: dict):
+    try:
+        return client.models.generate_content(
+            model=mod,
+            contents=contents,
+            config=types.GenerateContentConfig(**cfg_kw),
+        )
+    except Exception as e_t:
+        msg_t = str(e_t).lower()
+        if ("400" in msg_t or "invalid" in msg_t or "unsupported" in msg_t) and (
+            "thinking_config" in cfg_kw or cfg_kw.get("max_output_tokens", 0) > 8192
+        ):
+            cfg_fb = dict(cfg_kw)
+            if "thinking" in msg_t or "minimal" in msg_t:
+                cfg_fb.pop("thinking_config", None)
+            if cfg_fb.get("max_output_tokens", 0) > 8192:
+                cfg_fb["max_output_tokens"] = 8192
+            if cfg_fb != cfg_kw:
+                return client.models.generate_content(
+                    model=mod,
+                    contents=contents,
+                    config=types.GenerateContentConfig(**cfg_fb),
+                )
+        raise
+
+
 def _intentar_gemini_multimotor(
     gemini_keys: list[str],
     modelos: list[str],
     contents_gemini: list,
     inicio: float,
     max_seg: int,
+    max_tokens: int = 2400,
+    tarea: str = "general",
+    nivel_razonamiento: str = "auto",
+    claves_requeridas: tuple[str, ...] = (),
+    validador: Callable[[dict], bool] | None = None,
 ) -> dict | None:
-    global _ULTIMO_PROVEEDOR
-    modelos_ord = sorted(modelos, key=lambda m: _score_modelo("Gemini", m), reverse=True)
+    modelos_ord = sorted(modelos, key=lambda m: _score_modelo("Gemini", m, tarea=tarea), reverse=True)
     for mod in modelos_ord:
-        if mod in _GEMINI_MOD_AGOTADO or _en_cooldown_persistente("Gemini", mod):
+        with _LOCK:
+            if mod in _GEMINI_MOD_AGOTADO:
+                continue
+        if _en_cooldown_persistente("Gemini", mod):
             continue
-        fallos_429_mod = 0
         for idx_k, k in enumerate(gemini_keys):
-            if idx_k in _GEMINI_KEYS_PERM_BAD:
-                continue
-            if (idx_k, mod) in _GEMINI_AGOTADOS_PERM or (idx_k, mod) in _GEMINI_AGOTADOS:
-                continue
-            if time.time() < _GEMINI_COOLDOWN.get((idx_k, mod), 0):
-                continue
+            with _LOCK:
+                if (
+                    idx_k in _GEMINI_KEYS_PERM_BAD
+                    or (idx_k, mod) in _GEMINI_AGOTADOS_PERM
+                    or (idx_k, mod) in _GEMINI_AGOTADOS
+                    or time.time() < _GEMINI_COOLDOWN.get((idx_k, mod), 0)
+                ):
+                    continue
             restante = _tiempo_restante(inicio, max_seg)
-            if restante <= 1.0:
+            if restante <= 1.5:
                 return None
+            req_timeout_s = 32.0 if restante == float("inf") else max(6.0, min(90.0 if tarea == "programar" else 42.0, restante - 1.0))
             t_req = time.time()
             try:
                 if genai is not None and types is not None:
-                    client = _obtener_cliente_gemini(k)
-                    cfg_kw: dict = {"response_mime_type": "application/json", "temperature": 0.0}
-                    usa_think = _modelo_gemini_usa_thinking(mod)
-                    if usa_think and hasattr(types, "ThinkingConfig"):
-                        cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-                    try:
-                        resp = client.models.generate_content(
-                            model=mod,
-                            contents=contents_gemini,
-                            config=types.GenerateContentConfig(**cfg_kw),
-                        )
-                    except Exception as e_t:
-                        msg_t = str(e_t).lower()
-                        if usa_think and any(x in msg_t for x in ("thinking", "400", "invalid", "unsupported")):
-                            cfg_kw.pop("thinking_config", None)
-                            resp = client.models.generate_content(
-                                model=mod,
-                                contents=contents_gemini,
-                                config=types.GenerateContentConfig(**cfg_kw),
-                            )
-                        else:
-                            raise
+                    client = _obtener_cliente_gemini(k, timeout_ms=int(req_timeout_s * 1000))
+                    cfg_kw = _construir_cfg_gemini(mod, tarea=tarea, nivel_razonamiento=nivel_razonamiento, max_tokens=max_tokens)
+                    resp = _invocar_gemini_con_fallback_cfg(client, mod, contents_gemini, cfg_kw)
                     txt_resp = getattr(resp, "text", "") or ""
                 elif len(contents_gemini) == 1 and isinstance(contents_gemini[0], str):
-                    to_rest = 28.0 if restante == float("inf") else max(5.0, min(28.0, restante - 0.5))
-                    txt_resp = _llamar_gemini_rest_texto(k, mod, contents_gemini[0], to_rest)
+                    txt_resp = _llamar_gemini_rest_texto(k, mod, contents_gemini[0], req_timeout_s, max_tokens=max_tokens)
                 else:
                     return None
 
                 lat_ms = (time.time() - t_req) * 1000.0
                 datos = _extraer_json(txt_resp)
-                if isinstance(datos, dict):
-                    _ULTIMO_PROVEEDOR = f"Gemini/{mod}"
+                if _cumple_esquema(datos, claves_requeridas=claves_requeridas, validador=validador):
+                    _set_ultimo_proveedor(f"Gemini/{mod}")
                     _registrar_tel("Gemini", mod, "ok", lat_ms)
                     return datos
                 _registrar_tel("Gemini", mod, "bad_json", lat_ms)
-                print(f"   [ia_comite] Gemini/{mod} sin JSON válido.")
+                print(f"   [ia_comite] Gemini/{mod} JSON inválido o incompleto (len={len(txt_resp)}).")
             except Exception as e:
-                err, err_l = str(e), str(e).lower()
-                if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
-                    _GEMINI_KEYS_PERM_BAD.add(idx_k)
-                    for m_all in modelos:
-                        _GEMINI_AGOTADOS_PERM.add((idx_k, m_all))
-                    if "402" in err:
-                        _registrar_tel("Gemini", mod, "402")
-                    print(f"   [ia_comite] Gemini key #{idx_k + 1} inválida (HTTP 401/403).")
-                elif any(c in err for c in ("404", "410", "NOT_FOUND")):
-                    _GEMINI_AGOTADOS_PERM.add((idx_k, mod))
-                    _GEMINI_MOD_AGOTADO.add(mod)
-                    _registrar_tel("Gemini", mod, "404")
-                    print(f"   [ia_comite] Gemini/{mod} no disponible (404), saltando.")
+                if "closed" in str(e).lower():
+                    _obtener_cliente_gemini(k, timeout_ms=int(req_timeout_s * 1000), forzar=True)
+                    continue
+                if _manejar_error_gemini(e, idx_k, mod, modelos_ord, len(gemini_keys)) == "break_mod":
                     break
-                elif any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
-                    if any(x in err_l for x in ("perday", "per_day", "daily", "limit: 0", "exceeded your current quota")):
-                        _GEMINI_AGOTADOS.add((idx_k, mod))
-                        fallos_429_mod += 1
-                        if fallos_429_mod >= len(gemini_keys):
-                            _GEMINI_MOD_AGOTADO.add(mod)
-                            _registrar_tel("Gemini", mod, "429_day")
-                            print(f"   [ia_comite] Gemini/{mod} sin cuota diaria; pausado 6h.")
-                            break
-                    else:
-                        _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 65
-                        _registrar_tel("Gemini", mod, "429_min")
-                        print(f"   [ia_comite] Gemini/{mod} límite por minuto (cooldown 65s).")
-                elif any(
-                    c in err
-                    for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out", "timeout")
-                ):
-                    _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 40
-                    _registrar_tel("Gemini", mod, "net")
-                    print(f"   [ia_comite] Gemini/{mod} saturado/timeout (cooldown 40s).")
-                elif "closed" in err_l:
-                    _obtener_cliente_gemini(k, forzar=True)
-                else:
-                    print(f"   [ia_comite] Gemini/{mod}: {err[:100]}")
     return None
 
 
@@ -1010,9 +1245,12 @@ def _intentar_externos_openai(
     inicio: float,
     max_seg: int,
     max_tokens: int = 2400,
+    tarea: str = "general",
+    claves_requeridas: tuple[str, ...] = (),
+    validador: Callable[[dict], bool] | None = None,
+    max_prompt_chars_groq: int = 18_000,
 ) -> dict | None:
-    """Cascada externa auto-optimizable 100% gratuita (Groq, Z.AI, SambaNova, NVIDIA, Cohere, Cloudflare, OpenRouter, Mistral)."""
-    global _ULTIMO_PROVEEDOR
+    """Cascada externa 100% gratuita y auto-optimizable con validación de esquema y presupuesto de tiempo."""
     if _HTTP_SESSION is None:
         return None
     imgs_b64 = _normalizar_lista_b64(b64)
@@ -1033,23 +1271,26 @@ def _intentar_externos_openai(
     ]
 
     proveedores.sort(
-        key=lambda item: max((_score_modelo(item[0], m) for m in item[3]), default=-9999.0),
+        key=lambda item: max((_score_modelo(item[0], m, tarea=tarea) for m in item[3]), default=-9999.0),
         reverse=True,
     )
 
-    max_read_to = 48 if es_vis else 28
+    max_read_to = 65 if tarea == "programar" else (48 if es_vis else 28)
     ahora = time.time()
     for prov, url, tokens, mods, use_j in proveedores:
         if not url or not tokens or not mods:
             continue
-        mods_ord = sorted(mods, key=lambda m: _score_modelo(prov, m), reverse=True)
+        if prov == "Groq" and max_prompt_chars_groq > 0 and len(prompt) > max_prompt_chars_groq:
+            continue
+        mods_ord = sorted(mods, key=lambda m: _score_modelo(prov, m, tarea=tarea), reverse=True)
         for tok in tokens:
             restante = _tiempo_restante(inicio, max_seg)
             if restante <= 2.0:
                 return None
             cred_id = (prov, hashlib.sha256(tok.encode("utf-8")).hexdigest()[:10])
-            if cred_id in _PROVS_AGOTADOS or ahora < _PROVS_COOLDOWN.get(cred_id, 0):
-                continue
+            with _LOCK:
+                if cred_id in _PROVS_AGOTADOS or ahora < _PROVS_COOLDOWN.get(cred_id, 0):
+                    continue
             for mod in mods_ord:
                 if _en_cooldown_persistente(prov, mod):
                     continue
@@ -1061,19 +1302,20 @@ def _intentar_externos_openai(
                 t_req = time.time()
                 try:
                     content = _construir_content_openai(prompt, imgs_b64, es_vis)
+                    eff_tokens = min(max_tokens, 4096) if prov == "Groq" else max_tokens
                     payload: dict = {
                         "model": mod,
-                        "temperature": 0.0,
-                        "max_tokens": max_tokens,
+                        "temperature": 0.0 if tarea != "programar" else 0.1,
+                        "max_tokens": eff_tokens,
                         "messages": [{"role": "user", "content": content}],
                     }
                     if use_j:
                         payload["response_format"] = {"type": "json_object"}
                     if prov == "Groq":
                         ml = mod.lower()
-                        if "qwen" in ml and (es_vis or max_tokens <= 400):
+                        if "qwen" in ml and (es_vis or eff_tokens <= 600 or tarea in ("extraer", "clasificar")):
                             payload["reasoning_effort"] = "none"
-                        elif "gpt-oss" in ml and max_tokens <= 400:
+                        elif "gpt-oss" in ml and (eff_tokens <= 600 or tarea in ("extraer", "clasificar")):
                             payload["reasoning_effort"] = "low"
 
                     hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
@@ -1082,10 +1324,15 @@ def _intentar_externos_openai(
 
                     r = _HTTP_SESSION.post(url, headers=hdrs, json=payload, timeout=(conn_to, read_to))
                     if r.status_code == 400 and (
-                        "response_format" in payload or "reasoning_effort" in payload or len(imgs_b64) > 1
+                        "response_format" in payload
+                        or "reasoning_effort" in payload
+                        or len(imgs_b64) > 1
+                        or payload.get("max_tokens", 0) > 8192
                     ):
                         payload.pop("response_format", None)
                         payload.pop("reasoning_effort", None)
+                        if payload.get("max_tokens", 0) > 8192:
+                            payload["max_tokens"] = 8192
                         if es_vis and len(imgs_b64) > 1:
                             payload["messages"] = [
                                 {"role": "user", "content": _construir_content_openai(prompt, imgs_b64[:1], True)}
@@ -1096,15 +1343,16 @@ def _intentar_externos_openai(
                     if r.status_code == 200:
                         txt_out, finish_r = _extraer_contenido_openai(r)
                         datos = _extraer_json(txt_out)
-                        if isinstance(datos, dict):
-                            _ULTIMO_PROVEEDOR = f"{prov}/{mod}"
+                        if _cumple_esquema(datos, claves_requeridas=claves_requeridas, validador=validador):
+                            _set_ultimo_proveedor(f"{prov}/{mod}")
                             _registrar_tel(prov, mod, "ok", lat_ms)
                             return datos
                         _registrar_tel(prov, mod, "bad_json", lat_ms)
-                        mot = "truncado (length)" if finish_r == "length" else "sin JSON válido"
+                        mot = "truncado (length)" if finish_r == "length" else "JSON inválido/incompleto"
                         print(f"   [ia_comite] {prov}/{mod} HTTP 200 {mot}.")
                     elif r.status_code in (401, 402, 403):
-                        _PROVS_AGOTADOS.add(cred_id)
+                        with _LOCK:
+                            _PROVS_AGOTADOS.add(cred_id)
                         if r.status_code == 402:
                             _registrar_tel(prov, mod, "402")
                         print(f"   [ia_comite] {prov} HTTP {r.status_code} (clave desactivada).")
@@ -1112,16 +1360,21 @@ def _intentar_externos_openai(
                     elif r.status_code in (404, 410):
                         _registrar_tel(prov, mod, "404")
                         print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code} (pausado 12h).")
+                    elif r.status_code == 413 or (r.status_code == 429 and "request too large" in str(getattr(r, "text", "")).lower()):
+                        print(f"   [ia_comite] {prov}/{mod} prompt demasiado largo (413/TPM).")
+                        break
                     elif r.status_code in (429, 500, 502, 503, 504):
                         espera = _retry_after_seg(r, 45) if r.status_code == 429 else 45
-                        _PROVS_COOLDOWN[cred_id] = time.time() + espera
+                        with _LOCK:
+                            _PROVS_COOLDOWN[cred_id] = time.time() + espera
                         _registrar_tel(prov, mod, "429_min" if r.status_code == 429 else "net")
                         print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code} (cooldown {espera}s).")
                         break
                     else:
                         print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code}.")
                 except Exception as e_ext:
-                    _PROVS_COOLDOWN[cred_id] = time.time() + 30
+                    with _LOCK:
+                        _PROVS_COOLDOWN[cred_id] = time.time() + 30
                     _registrar_tel(prov, mod, "net")
                     print(f"   [ia_comite] {prov}/{mod} error: {str(e_ext)[:90]}")
                     break
@@ -1133,35 +1386,132 @@ def analizar_texto_multimotor(
     inicio: float = 0.0,
     max_seg: int = 120,
     max_tokens: int = 2400,
+    tarea: str = "general",
+    nivel_razonamiento: str = "auto",
+    claves_requeridas: tuple[str, ...] | list[str] = (),
+    validador: Callable[[dict], bool] | None = None,
+    preferir_gemini: bool = False,
 ) -> dict | None:
-    global _ULTIMO_PROVEEDOR
-    _ULTIMO_PROVEEDOR = ""
+    _set_ultimo_proveedor("")
+    if inicio <= 0 and max_seg > 0:
+        inicio = time.time()
+    rk = tuple(claves_requeridas or ())
+
+    # Solo cacheamos en RAM cuando no hay validador custom arbitrario
+    ck = _hash_prompt_cache("txt", prompt_texto, max_tokens=max_tokens, claves_requeridas=rk, tarea=tarea)
+    if validador is None:
+        cached = _cache_get_prompt(ck)
+        if cached is not None and _cumple_esquema(cached, claves_requeridas=rk):
+            _set_ultimo_proveedor("CACHE_RAM")
+            return cached
+
+    gemini_keys = _split_keys("GEMINI_API_KEY")
+
+    def _run_gem() -> dict | None:
+        if not gemini_keys:
+            return None
+        rapido = tarea in ("extraer", "clasificar", "general")
+        mods_gem = _asegurar_respaldo_gemini(descubrir_modelos_gemini_gratis(rapido_primero=rapido), rapido_primero=rapido)
+        return _intentar_gemini_multimotor(
+            gemini_keys,
+            mods_gem,
+            [prompt_texto],
+            inicio,
+            max_seg,
+            max_tokens=max_tokens,
+            tarea=tarea,
+            nivel_razonamiento=nivel_razonamiento,
+            claves_requeridas=rk,
+            validador=validador,
+        )
+
+    def _run_ext(limite_seg: int) -> dict | None:
+        return _intentar_externos_openai(
+            prompt_texto,
+            "",
+            solo_texto=True,
+            inicio=inicio,
+            max_seg=limite_seg,
+            max_tokens=max_tokens,
+            tarea=tarea,
+            claves_requeridas=rk,
+            validador=validador,
+        )
+
+    if preferir_gemini and gemini_keys:
+        res = _run_gem()
+        if res is None:
+            res = _run_ext(max_seg)
+    else:
+        max_seg_ext = max(8, int(max_seg * 0.55)) if (gemini_keys and max_seg > 0) else max_seg
+        res = _run_ext(max_seg_ext)
+        if res is None:
+            res = _run_gem()
+
+    if res is not None and validador is None:
+        _cache_set_prompt(ck, res)
+    return res
+
+
+def generar_codigo_multimotor(
+    prompt_codigo: str,
+    inicio: float = 0.0,
+    max_seg: int = 180,
+    max_tokens: int = 8192,
+    preferir_externos: bool = False,
+    omitir_lite: bool = True,
+    validador: Callable[[dict], bool] | None = None,
+) -> dict | None:
+    """Cascada unificada de ingeniería de código (reutiliza caché de modelos y telemetría)."""
+    _set_ultimo_proveedor("")
     if inicio <= 0 and max_seg > 0:
         inicio = time.time()
 
-    ck = _hash_prompt_cache("txt", prompt_texto)
-    cached = _cache_get_prompt(ck)
-    if cached is not None:
-        _ULTIMO_PROVEEDOR = "CACHE_RAM"
-        return cached
+    def _val_cod(d: dict) -> bool:
+        ok_base = (
+            (isinstance(d.get("archivos"), dict) and len(d["archivos"]) > 0)
+            or (isinstance(d.get("parches"), dict) and len(d["parches"]) > 0)
+        )
+        return ok_base and (True if validador is None else bool(validador(d)))
 
     gemini_keys = _split_keys("GEMINI_API_KEY")
-    max_seg_ext = max(8, int(max_seg * 0.55)) if (gemini_keys and max_seg > 0) else max_seg
-    res_ext = _intentar_externos_openai(
-        prompt_texto, "", solo_texto=True, inicio=inicio, max_seg=max_seg_ext, max_tokens=max_tokens
-    )
-    if res_ext is not None:
-        _cache_set_prompt(ck, res_ext)
-        return res_ext
-    if gemini_keys:
-        mods_gem = _asegurar_respaldo_gemini(
-            descubrir_modelos_gemini_gratis(rapido_primero=True), rapido_primero=True
+    mods_gem = _asegurar_respaldo_gemini(descubrir_modelos_gemini_gratis(rapido_primero=False), rapido_primero=False)
+    if omitir_lite:
+        mods_gem = [m for m in mods_gem if "lite" not in m.lower()] or mods_gem[:2]
+
+    def _run_gem() -> dict | None:
+        if not gemini_keys:
+            return None
+        return _intentar_gemini_multimotor(
+            gemini_keys,
+            mods_gem,
+            [prompt_codigo],
+            inicio,
+            max_seg,
+            max_tokens=max_tokens,
+            tarea="programar",
+            nivel_razonamiento="MEDIUM",
+            validador=_val_cod,
         )
-        res_g = _intentar_gemini_multimotor(gemini_keys, mods_gem, [prompt_texto], inicio, max_seg)
-        if res_g is not None:
-            _cache_set_prompt(ck, res_g)
-        return res_g
-    return None
+
+    def _run_ext(limite_seg: int) -> dict | None:
+        return _intentar_externos_openai(
+            prompt_codigo,
+            "",
+            solo_texto=True,
+            inicio=inicio,
+            max_seg=limite_seg,
+            max_tokens=max_tokens,
+            tarea="programar",
+            validador=_val_cod,
+            max_prompt_chars_groq=18_000,
+        )
+
+    if preferir_externos:
+        res = _run_ext(max(20, int(max_seg * 0.50)) if gemini_keys else max_seg)
+        return res if res is not None else _run_gem()
+    res = _run_gem()
+    return res if res is not None else _run_ext(max_seg)
 
 
 def analizar_documento_multimotor(
@@ -1173,11 +1523,15 @@ def analizar_documento_multimotor(
     texto_extra: str = "",
     preferir_texto_externo: bool = False,
     max_tokens: int = 2400,
+    tarea: str = "auditar",
+    nivel_razonamiento: str = "auto",
+    claves_requeridas: tuple[str, ...] | list[str] = (),
+    validador: Callable[[dict], bool] | None = None,
 ) -> dict | None:
-    global _ULTIMO_PROVEEDOR
-    _ULTIMO_PROVEEDOR = ""
+    _set_ultimo_proveedor("")
     if inicio <= 0 and max_seg > 0:
         inicio = time.time()
+    rk = tuple(claves_requeridas or ())
 
     datos_bytes = contenido_bytes or b""
     mime_safe = str(mime_type or "application/pdf").strip()
@@ -1195,7 +1549,8 @@ def analizar_documento_multimotor(
     if preferir_texto_externo and tiene_texto:
         max_ext_pref = max(15, int(max_seg * 0.55)) if (gemini_keys and max_seg > 0) else max_seg
         res_ext = _intentar_externos_openai(
-            prompt_final, "", solo_texto=True, inicio=inicio, max_seg=max_ext_pref, max_tokens=max_tokens
+            prompt_final, "", solo_texto=True, inicio=inicio, max_seg=max_ext_pref,
+            max_tokens=max_tokens, tarea=tarea, claves_requeridas=rk, validador=validador,
         )
         if res_ext is not None:
             return res_ext
@@ -1204,7 +1559,8 @@ def analizar_documento_multimotor(
     if not tiene_texto and imgs_b64 and (_split_keys("GROQ_API_KEY") or _split_keys("ZAI_API_KEY")):
         max_vis_rap = min(max(15, int(max_seg * 0.45)), 90) if (gemini_keys and max_seg > 0) else min(max_seg, 90)
         res_vis_rap = _intentar_externos_openai(
-            prompt_final, imgs_b64, solo_texto=False, inicio=inicio, max_seg=max_vis_rap, max_tokens=max_tokens
+            prompt_final, imgs_b64, solo_texto=False, inicio=inicio, max_seg=max_vis_rap,
+            max_tokens=max_tokens, tarea=tarea, claves_requeridas=rk, validador=validador,
         )
         if res_vis_rap is not None:
             return res_vis_rap
@@ -1220,23 +1576,159 @@ def analizar_documento_multimotor(
             contents_gemini = [types.Part.from_bytes(data=img_fb, mime_type="image/jpeg"), prompt_final]
 
     if contents_gemini is not None and gemini_keys:
-        mods_gem = _asegurar_respaldo_gemini(
-            descubrir_modelos_gemini_gratis(rapido_primero=False), rapido_primero=False
+        mods_gem = _asegurar_respaldo_gemini(descubrir_modelos_gemini_gratis(rapido_primero=False), rapido_primero=False)
+        res_g = _intentar_gemini_multimotor(
+            gemini_keys, mods_gem, contents_gemini, inicio, max_seg,
+            max_tokens=max_tokens, tarea=tarea, nivel_razonamiento=nivel_razonamiento,
+            claves_requeridas=rk, validador=validador,
         )
-        res_g = _intentar_gemini_multimotor(gemini_keys, mods_gem, contents_gemini, inicio, max_seg)
         if res_g is not None:
             return res_g
 
     if tiene_texto and not preferir_texto_externo:
         res_ext = _intentar_externos_openai(
-            prompt_final, "", solo_texto=True, inicio=inicio, max_seg=max_seg, max_tokens=max_tokens
+            prompt_final, "", solo_texto=True, inicio=inicio, max_seg=max_seg,
+            max_tokens=max_tokens, tarea=tarea, claves_requeridas=rk, validador=validador,
         )
         if res_ext is not None:
             return res_ext
 
     if imgs_b64:
         return _intentar_externos_openai(
-            prompt_final, imgs_b64, solo_texto=False, inicio=inicio, max_seg=max_seg, max_tokens=max_tokens
+            prompt_final, imgs_b64, solo_texto=False, inicio=inicio, max_seg=max_seg,
+            max_tokens=max_tokens, tarea=tarea, claves_requeridas=rk, validador=validador,
         )
+    return None
 
+
+def analizar_video_multimotor(
+    prompt_video: str,
+    mp4_bytes: bytes = b"",
+    youtube_url: str = "",
+    tira_jpg: bytes = b"",
+    inicio: float = 0.0,
+    max_seg: int = 160,
+    max_tokens: int = 2200,
+    tarea: str = "auditar",
+    nivel_razonamiento: str = "LOW",
+    claves_requeridas: tuple[str, ...] | list[str] = (),
+    validador: Callable[[dict], bool] | None = None,
+) -> dict | None:
+    """
+    Analizador de vídeo optimizado:
+    - Sube el MP4 UNA SOLA VEZ por clave de Gemini y lo reutiliza entre modelos.
+    - Aplica thinking_level LOW en Helium/Hydrogen (evita el HIGH por defecto).
+    - Respeta un presupuesto estricto de tiempo (jamás quema el runner).
+    - Respaldo automático con tira de fotogramas vía cascada visual gratuita.
+    """
+    _set_ultimo_proveedor("")
+    if inicio <= 0 and max_seg > 0:
+        inicio = time.time()
+    rk = tuple(claves_requeridas or ())
+
+    gemini_keys = _split_keys("GEMINI_API_KEY")
+    if gemini_keys and genai is not None and types is not None and (mp4_bytes or youtube_url):
+        mods_gem = _asegurar_respaldo_gemini(
+            descubrir_modelos_gemini_gratis(rapido_primero=False), rapido_primero=False
+        )
+        mods_ord = sorted(mods_gem, key=lambda m: _score_modelo("Gemini", m, tarea=tarea), reverse=True)[:4]
+        tmp_path = None
+        try:
+            if mp4_bytes:
+                with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+                    tf.write(mp4_bytes)
+                    tmp_path = tf.name
+
+            # Invertimos el bucle (clave -> modelos) para subir el MP4 1 sola vez por proyecto/clave
+            for idx_k, k in enumerate(gemini_keys):
+                with _LOCK:
+                    if idx_k in _GEMINI_KEYS_PERM_BAD:
+                        continue
+                restante = _tiempo_restante(inicio, max_seg)
+                if restante <= 8.0:
+                    break
+                req_to_ms = int(max(12_000, min(90_000, restante * 1000)))
+                client = _obtener_cliente_gemini(k, timeout_ms=req_to_ms)
+                uploaded_file = None
+                try:
+                    if youtube_url and not mp4_bytes:
+                        part_v = types.Part.from_uri(file_uri=youtube_url, mime_type="video/mp4")
+                    else:
+                        uploaded_file = client.files.upload(file=tmp_path)
+                        max_espera = min(32.0, max(6.0, _tiempo_restante(inicio, max_seg) * 0.35))
+                        t_poll = time.time()
+                        while getattr(getattr(uploaded_file, "state", None), "name", "") == "PROCESSING":
+                            if (time.time() - t_poll) >= max_espera:
+                                raise TimeoutError("Gemini Files API PROCESSING excedió presupuesto.")
+                            time.sleep(2)
+                            uploaded_file = client.files.get(name=uploaded_file.name)
+                        if getattr(getattr(uploaded_file, "state", None), "name", "") == "FAILED":
+                            raise RuntimeError("Gemini Files API devolvió estado FAILED.")
+                        part_v = uploaded_file
+
+                    for mod in mods_ord:
+                        with _LOCK:
+                            if (
+                                mod in _GEMINI_MOD_AGOTADO
+                                or (idx_k, mod) in _GEMINI_AGOTADOS_PERM
+                                or (idx_k, mod) in _GEMINI_AGOTADOS
+                                or time.time() < _GEMINI_COOLDOWN.get((idx_k, mod), 0)
+                            ):
+                                continue
+                        if _en_cooldown_persistente("Gemini", mod):
+                            continue
+                        if _tiempo_restante(inicio, max_seg) <= 5.0:
+                            break
+                        t_req = time.time()
+                        try:
+                            cfg_kw = _construir_cfg_gemini(mod, tarea=tarea, nivel_razonamiento=nivel_razonamiento, max_tokens=max_tokens)
+                            resp = _invocar_gemini_con_fallback_cfg(client, mod, [part_v, prompt_video], cfg_kw)
+                            lat_ms = (time.time() - t_req) * 1000.0
+                            datos = _extraer_json(getattr(resp, "text", "") or "")
+                            if _cumple_esquema(datos, claves_requeridas=rk, validador=validador):
+                                _set_ultimo_proveedor(f"GeminiVideo/{mod}")
+                                _registrar_tel("Gemini", mod, "ok", lat_ms)
+                                return datos
+                            _registrar_tel("Gemini", mod, "bad_json", lat_ms)
+                        except Exception as e_m:
+                            accion = _manejar_error_gemini(e_m, idx_k, mod, mods_ord, len(gemini_keys))
+                            if idx_k in _GEMINI_KEYS_PERM_BAD:
+                                break
+                            if accion == "break_mod":
+                                continue
+                except Exception as e_up:
+                    print(f"   [ia_comite] Upload/Vídeo Gemini key #{idx_k + 1}: {str(e_up)[:120]}")
+                finally:
+                    if uploaded_file is not None:
+                        try:
+                            client.files.delete(name=uploaded_file.name)
+                        except Exception:
+                            pass
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+
+    # Respaldo multimodal con tira de fotogramas (solo si hay presupuesto y tira)
+    if tira_jpg and _tiempo_restante(inicio, max_seg) > 8.0:
+        prompt_tira = (
+            prompt_video
+            + "\nNOTA: Estás analizando una tira de fotogramas clave secuenciales del vídeo "
+            "(inicio 0-2s en alta densidad, desarrollo, punto medio y cierre). "
+            "Evalúa encuadre 9:16, zonas seguras IG, nitidez, legibilidad, variedad de planos y posibles defectos."
+        )
+        return analizar_documento_multimotor(
+            tira_jpg,
+            "image/jpeg",
+            prompt_tira,
+            inicio=inicio,
+            max_seg=max_seg,
+            max_tokens=max_tokens,
+            tarea=tarea,
+            nivel_razonamiento=nivel_razonamiento,
+            claves_requeridas=rk,
+            validador=validador,
+        )
     return None
