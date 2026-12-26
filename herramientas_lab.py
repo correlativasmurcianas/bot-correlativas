@@ -102,6 +102,7 @@ def _leer_estilos_remotion_reales(remotion_dir: str = "remotion_tv") -> list[str
             "expediente_censurado",
             "duelo_titulares",
             "cronologia_acelerada",
+            "curiosidades_cofradia",
         ]
     try:
         with open(tsx, "r", encoding="utf-8") as fh:
@@ -121,6 +122,7 @@ def _leer_estilos_remotion_reales(remotion_dir: str = "remotion_tv") -> list[str
         "expediente_censurado",
         "duelo_titulares",
         "cronologia_acelerada",
+        "curiosidades_cofradia",
     ]
 
 
@@ -1227,6 +1229,10 @@ def renderizar_con_remotion_lab(
     dur_total = min(88.0, max(dur_base + 1.8, 12.0))
     total_frames = int(math.ceil(dur_total * 30))
 
+    composicion_id = str(
+        kwargs.get("composicion_id") or kwargs.get("composition_id") or "LabEditorial"
+    ).strip()
+
     job_dir = os.path.join(remotion_dir, "public", "job_lab")
     if os.path.exists(job_dir):
         shutil.rmtree(job_dir, ignore_errors=True)
@@ -1320,10 +1326,11 @@ def renderizar_con_remotion_lab(
             else (max(1800, anio - 28) if anio > 1830 else 1910)
         )
 
-        props = {
+        props: dict[str, Any] = {
             "durationInFrames": total_frames,
             "estilo": estilo or "prensa_macro",
             "cofradia": cofradia,
+            "cofradiaNombre": cofradia,
             "periodico": periodico,
             "fechaDoc": fecha_doc,
             "anio": anio,
@@ -1346,12 +1353,18 @@ def renderizar_con_remotion_lab(
             "anioInicio": anio_ini_final,
             "mostrarGuiaSafeZone": bool(kwargs.get("mostrar_guia_safe_zone", False)),
         }
+
+        # Passthrough de props personalizadas (CuriosidadesCofrades y futuros modos)
+        for k_ext, v_ext in kwargs.items():
+            if k_ext not in props and k_ext not in ("composicion_id", "composition_id"):
+                props[k_ext] = v_ext
+
         with open(props_path, "w", encoding="utf-8") as fp:
             json.dump(props, fp, ensure_ascii=False)
 
         raw_mp4 = os.path.join(tmp_dir, "remotion_lab_raw.mp4")
         cmd_remotion = [
-            _bin("npx"), "remotion", "render", "src/index.ts", "LabEditorial", raw_mp4,
+            _bin("npx"), "remotion", "render", "src/index.ts", composicion_id, raw_mp4,
             "--props=./props_lab.json",
             *_resolver_flags_remotion(),
         ]
@@ -1365,6 +1378,9 @@ def renderizar_con_remotion_lab(
             marcas_sello = [1.15]
         elif estilo == "comparativa_archivo":
             marcas_sello = [0.08]
+        elif estilo == "curiosidades_cofradia" or composicion_id == "CuriosidadesCofrades":
+            marcas_sello = [round(dur_total * 0.14, 2), round(dur_total * 0.86, 2)]
+
         generar_sfx_cinematograficos_wav(
             sfx_wav, dur_total=dur_total, marcas_whoosh=marcas_corte,
             golpe_inicio=True, marcas_sello=marcas_sello,
