@@ -128,7 +128,7 @@ jobs:
         run: |
           SYNC_FB=""
           if [ -z "$DRY_RUN_FLAG" ]; then SYNC_FB="--sincronizar-sheets"; fi
-          if [ -n "$META_ACCESS_TOKEN" ] && [ -n "${META_PAGE_ID}${FB_PAGE_ID}" ]; then
+          if [ -n "${META_ACCESS_TOKEN}${FB_PAGE_TOKEN}" ]; then
             python auditor_facebook_v2.py --db estado/ecosistema.db $SYNC_FB
           fi
           if [ -n "$YOUTUBE_OAUTH_ACCESS_TOKEN" ]; then
@@ -159,7 +159,7 @@ jobs:
       - name: Publicar SOLO piezas Aceptadas en Telegram y en su Ventana Óptima
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
         run: |
-          if [ -n "$META_ACCESS_TOKEN" ] && [ -n "${META_PAGE_ID}${FB_PAGE_ID}" ]; then
+          if [ -n "${META_ACCESS_TOKEN}${FB_PAGE_TOKEN}" ]; then
             python fb_publicador_aprobado.py --db estado/ecosistema.db --modo publicar $DRY_RUN_FLAG
           fi
           # Un solo publicador por plataforma (evita dobles ejecuciones sobre la misma cola).
