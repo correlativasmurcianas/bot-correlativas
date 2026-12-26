@@ -7,7 +7,7 @@ autónoma para Facebook, YouTube Shorts, YouTube Largo, TikTok y Threads.
 Nada se publica solo: toda pieza aprobada por los 4 agentes entra a
 `telegram_aprobacion_hub.py` para tu `Aceptar / Modificar / Rechazar`.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import re
 import sqlite3
 import statistics
 import urllib.parse
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -213,7 +213,10 @@ class BanditHorariosPlataforma:
 
     def registrar_recompensa_slot(self, fecha_pub_utc: datetime, recompensa_0_1: float) -> None:
         """Actualiza día+hora real de esa plataforma con métricas propias (acotado 0..1)."""
-        r = max(0.0, min(float(recompensa_0_1), 1.0))
+        r_raw = float(recompensa_0_1)
+        if not math.isfinite(r_raw):
+            return
+        r = max(0.0, min(r_raw, 1.0))
         dt_es = fecha_pub_utc.astimezone(TZ_MADRID)
         weekday = dt_es.weekday()
         hora_bucket = min(22, max(9, dt_es.hour))
@@ -267,7 +270,10 @@ class BanditHorariosPlataforma:
         ocupados_ts: list[float] = []
         for ro in rows_ocup:
             try:
-                ocupados_ts.append(datetime.fromisoformat(str(ro["slot_propuesto_utc"])).timestamp())
+                dt_o = datetime.fromisoformat(str(ro["slot_propuesto_utc"]).replace("Z", "+00:00"))
+                if dt_o.tzinfo is None:
+                    dt_o = dt_o.replace(tzinfo=timezone.utc)
+                ocupados_ts.append(dt_o.timestamp())
             except ValueError:
                 continue
 
@@ -570,9 +576,9 @@ def auditar_pieza_plataforma(
             try:
                 res_as: object = fn_aud(copy_full, contexto=plataforma.value)
                 if isinstance(res_as, dict):
-                    nota_as = int(str(res_as.get("score") or 8))
-                    if nota_as < 6:
-                        alertas.append(f"anti_slop_es penalizó redacción ({nota_as}/10).")
+                    nota_as = float(str(res_as.get("score") or 8))
+                    if nota_as < 6.0:
+                        alertas.append(f"anti_slop_es penalizó redacción ({nota_as:.1f}/10).")
                         score -= 2.0
             except Exception:
                 pass
@@ -597,7 +603,7 @@ def auditar_pieza_plataforma(
                 alertas.append(str(vered.get("motivo") or "Auditor IA rechazó el borrador."))
                 score = min(score, 5.5)
             raw_n = vered.get("nota_1_10")
-            if isinstance(raw_n, (int, float)):
+            if isinstance(raw_n, (int, float)) and not isinstance(raw_n, bool):
                 score = min(score, float(raw_n))
         except RuntimeError:
             pass
@@ -648,6 +654,10 @@ def evaluar_y_enviar_a_telegram(
         "cofradia_o_tema": pieza.cofradia_o_tema,
         "fecha_doc": pieza.fecha_doc,
         "fuente_documental": pieza.fuente_documental,
+        "es_video": pieza.es_video,
+        "duracion_s": pieza.duracion_s,
+        "imagen_url": pieza.imagen_url,
+        "url_catalogo": pieza.url_catalogo,
         "titulo": adaptacion["titulo"],
         "hook": adaptacion["hook"],
         "copy_cuerpo": adaptacion["copy_cuerpo"],
