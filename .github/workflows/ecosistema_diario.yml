@@ -97,7 +97,7 @@ jobs:
       - name: QA Fail-Closed (Ruff + Ty + Tests)
         run: |
           mkdir -p estado docs
-          NUEVOS_PY="ecosistema_contratos.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py repurpose_omnicanal.py youtube_especialista_y_docs.py tiktok_threads_especialistas.py monetizacion_funnel.py landing_generador_static.py"
+          NUEVOS_PY="ecosistema_contratos.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py repurpose_omnicanal.py youtube_especialista_y_docs.py youtube_publicador_api.py tiktok_threads_especialistas.py tiktok_publicador_api.py monetizacion_funnel.py landing_generador_static.py"
           PRESENTES=""
           for f in $NUEVOS_PY tests_ecosistema_completo.py; do
             if [ -f "$f" ]; then PRESENTES="$PRESENTES $f"; fi
@@ -156,9 +156,11 @@ jobs:
           fi
           if [ -n "$YOUTUBE_OAUTH_REFRESH_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
             python youtube_especialista_y_docs.py --db estado/ecosistema.db --modo publicar $DRY_RUN_FLAG
+            python youtube_publicador_api.py --db estado/ecosistema.db $DRY_RUN_FLAG
           fi
           if [ -n "$TIKTOK_ACCESS_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
             python tiktok_threads_especialistas.py --db estado/ecosistema.db --red tiktok --modo publicar $DRY_RUN_FLAG
+            python tiktok_publicador_api.py --db estado/ecosistema.db $DRY_RUN_FLAG
           fi
           if [ -n "$THREADS_ACCESS_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
             python tiktok_threads_especialistas.py --db estado/ecosistema.db --red threads --modo publicar $DRY_RUN_FLAG
