@@ -8,7 +8,7 @@ on:
 jobs:
   vigilar-cola:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 10
     steps:
       - name: Despertar activador de Apps Script
         env:
@@ -55,3 +55,31 @@ jobs:
 
           echo "::error::Falló tras 3 intentos al invocar DRIVE_UPLOAD_URL (último curl_exit=${rc}, HTTP=${http_code:-000})"
           exit 1
+
+      - name: Checkout repo para espejo de Reels en Facebook
+        if: success()
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        if: success()
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Espejar Reels publicados en IG hacia Página espejo de Facebook
+        if: success()
+        continue-on-error: true
+        env:
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          META_IG_ID: ${{ secrets.META_IG_ID }}
+          META_PAGE_ID: ${{ secrets.META_PAGE_ID }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_GRAPH_VERSION: v27.0
+        run: |
+          if [ -z "${META_PAGE_ID}" ] || [ -z "${META_ACCESS_TOKEN}" ] || [ -z "${SHEET_ID}" ] || [ -z "${GCP_SA_KEY}" ]; then
+            echo "Espejo FB omitido: faltan secrets opcionales."
+            exit 0
+          fi
+          pip install --quiet requests curl_cffi google-api-python-client google-auth
+          python publicador_legado.py --solo-espejo-fb-reels
