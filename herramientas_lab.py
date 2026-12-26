@@ -83,7 +83,15 @@ def _ruta_modelo_cache(nombre_archivo: str) -> str:
 def _leer_estilos_remotion_reales(remotion_dir: str = "remotion_tv") -> list[str]:
     tsx = os.path.join(remotion_dir, "src", "LabEditorial.tsx")
     if not os.path.isfile(tsx):
-        return ["prensa_macro", "cronica_3d", "comparativa_archivo", "dossier_citas"]
+        return [
+            "prensa_macro",
+            "cronica_3d",
+            "comparativa_archivo",
+            "dossier_citas",
+            "expediente_censurado",
+            "duelo_titulares",
+            "cronologia_acelerada",
+        ]
     try:
         with open(tsx, "r", encoding="utf-8") as fh:
             src = fh.read()
@@ -125,6 +133,10 @@ def obtener_capacidades_reales_lab() -> dict:
             "whisperx": _tiene_modulo("whisperx"),
             "faster_whisper": _tiene_modulo("faster_whisper"),
             "fallback_silabico_srt": True,
+        },
+        "deteccion_escenas": {
+            "pyscenedetect": _tiene_modulo("scenedetect"),
+            "fallback_hist_opencv": True,
         },
         "vision_25d_onnx": {
             "onnxruntime": ort is not None,
@@ -216,7 +228,6 @@ def generar_proxy_analisis_mp4(
         if os.path.exists(p_out) and os.path.getsize(p_out) > 10_000:
             with open(p_out, "rb") as fh:
                 datos = fh.read()
-            # Solo devolver proxy si realmente pesa menos
             return datos if len(datos) < len(mp4_bytes) else mp4_bytes
     except Exception:
         pass
@@ -384,16 +395,13 @@ def localizar_cajas_palabras_ocr(
     h, w = rgb.shape[:2]
     tokens_obj = _tokens_objetivo_limpios(citas_objetivo)
 
-    # 1. PaddleOCR automático si está instalado
     p_cands = _localizar_cajas_paddleocr(rgb, tokens_obj)
     if p_cands:
         return p_cands
 
-    # 2. Tesseract con enderezado y matching estricto sin falsos positivos
     if pytesseract is not None and shutil.which("tesseract"):
         try:
             gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-            # Limitar escala OCR para evitar timeouts en escaneos de 6000px
             scale = 1.0
             if max(h, w) > 2200:
                 scale = 2200.0 / max(h, w)
@@ -426,7 +434,6 @@ def localizar_cajas_palabras_ocr(
                 key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
                 x, y, bw, bh = int(data["left"][i]), int(data["top"][i]), int(data["width"][i]), int(data["height"][i])
                 x1, y1, x2, y2 = _proyectar_caja_inversa(x, y, bw, bh, M_inv, gw, gh)
-                # Devolver al espacio de imagen original
                 if scale != 1.0:
                     x1, y1 = int(x1 / scale), int(y1 / scale)
                     x2, y2 = int(x2 / scale), int(y2 / scale)
@@ -515,10 +522,7 @@ def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
 def localizar_y_extraer_fotos_periodico(
     orig_pil: Image.Image, cofradia: str = "", titular: str = ""
 ) -> list[dict]:
-    """
-    Pre-filtro OpenCV (20ms, 0 tokens) + verificación visual vía ia_comite
-    (sin bypass de claves ni timeouts de 132s en páginas de puro texto).
-    """
+    """Pre-filtro OpenCV (20ms, 0 tokens) + verificación visual vía ia_comite."""
     rgb = np.array(orig_pil.convert("RGB"))
     h, w = rgb.shape[:2]
     cands_cv = _candidatos_fotos_opencv(rgb)
@@ -557,7 +561,6 @@ def localizar_y_extraer_fotos_periodico(
                 except Exception:
                     pass
     elif d is None:
-        # Solo si no hay API visual disponible, usar mejor candidato OpenCV
         cajas_norm = cands_cv[:1]
 
     fotos_out = []
@@ -791,7 +794,6 @@ def renderizar_clip_foto_25d(
     cx0, cy0 = (tw - out_w) // 2, (th - out_h) // 2
     crop_arr = arr_base[cy0:cy0 + out_h, cx0:cx0 + out_w]
 
-    # Auto-upgrade silencioso: BiRefNet-lite -> Depth Anything V2 -> estudio_vivo
     mask_bi = _estimar_mascara_birefnet_si_existe(crop_arr)
     if mask_bi is not None and 0.08 < float(np.mean(mask_bi > 0.5)) < 0.85:
         fg_bin = (mask_bi > 0.45).astype(np.uint8) * 255
@@ -805,10 +807,12 @@ def renderizar_clip_foto_25d(
         fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
         fg_alpha = (cv2.GaussianBlur(fg_bin.astype(np.float32) / 255.0, (25, 25), 0))[:, :, None]
 
-    # Inpaint a media escala -> ~4x más rápido en CPU con bokeh prácticamente idéntico
     hw, hh = max(64, out_w // 2), max(64, out_h // 2)
     small_arr = cv2.resize(crop_arr, (hw, hh), interpolation=cv2.INTER_AREA)
-    small_mask = cv2.dilate(cv2.resize((fg_bin > 128).astype(np.uint8), (hw, hh), interpolation=cv2.INTER_NEAREST), np.ones((13, 13), np.uint8))
+    small_mask = cv2.dilate(
+        cv2.resize((fg_bin > 128).astype(np.uint8), (hw, hh), interpolation=cv2.INTER_NEAREST),
+        np.ones((13, 13), np.uint8),
+    )
     bg_small = cv2.inpaint(small_arr, small_mask, 5, cv2.INPAINT_TELEA)
     bg_clean = cv2.resize(bg_small, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
     bg_bokeh = cv2.GaussianBlur(bg_clean, (5, 5), 0)
@@ -834,9 +838,7 @@ def renderizar_clip_foto_25d(
             bg_fr = _transformar_plano_rigido(bg_bokeh, 1.01 + 0.04 * prog, dx=-10.0 * (ease - 0.5), dy=4.0 * (ease - 0.5))
             fg_fr = _transformar_plano_rigido(crop_arr, 1.03 + 0.08 * prog, dx=16.0 * (ease - 0.5), dy=-6.0 * (ease - 0.5))
             alpha_fr = _transformar_plano_rigido(fg_alpha_3, 1.03 + 0.08 * prog, dx=16.0 * (ease - 0.5), dy=-6.0 * (ease - 0.5))[:, :, 0:1]
-
             comp = bg_fr.astype(np.float32) * (1.0 - alpha_fr) + fg_fr.astype(np.float32) * alpha_fr
-            # Arranca nítido (sin blur en frame 0!)
             if proc.stdin:
                 proc.stdin.write(np.clip(comp, 0, 255).astype(np.uint8).tobytes())
         if proc.stdin:
@@ -879,7 +881,6 @@ def leer_bloques_srt(path_srt: str) -> list[dict]:
 
 
 def _interpolar_palabras_srt(bloques_srt: list[dict]) -> list[dict]:
-    """Reparte tiempos de cada subtítulo según peso silábico/puntuación (0ms CPU, siempre activo)."""
     palabras: list[dict] = []
     for b in (bloques_srt or []):
         tokens = [t for t in str(b.get("text") or "").split() if t.strip()]
@@ -900,11 +901,7 @@ def _interpolar_palabras_srt(bloques_srt: list[dict]) -> list[dict]:
         cursor = ini
         for t, w_p in zip(tokens, pesos):
             d_w = dur * (w_p / tot)
-            palabras.append({
-                "start": round(cursor, 3),
-                "end": round(cursor + d_w, 3),
-                "text": t,
-            })
+            palabras.append({"start": round(cursor, 3), "end": round(cursor + d_w, 3), "text": t})
             cursor += d_w
     return palabras
 
@@ -915,11 +912,7 @@ def extraer_palabras_sincronizadas(
     bloques_srt: list[dict] | None = None,
     timeout_s: int = 45,
 ) -> list[dict]:
-    """
-    Alineación palabra a palabra para subtítulos cinéticos:
-    1) Si faster_whisper está instalado y activado (LAB_USE_WHISPER=1), usa tiempos acústicos reales.
-    2) Respaldo ultrarrápido ponderado desde SRT.
-    """
+    """Usa faster-whisper cuando LAB_USE_WHISPER=1; fallback ponderado SRT."""
     usar_whisper = os.environ.get("LAB_USE_WHISPER", "0").strip() == "1"
     if usar_whisper and path_mp3 and os.path.exists(path_mp3) and _tiene_modulo("faster_whisper"):
         try:
@@ -944,7 +937,6 @@ def extraer_palabras_sincronizadas(
                 return out_w
         except Exception:
             pass
-
     bloques = bloques_srt if bloques_srt is not None else leer_bloques_srt(path_srt)
     return _interpolar_palabras_srt(bloques)
 
@@ -952,12 +944,14 @@ def extraer_palabras_sincronizadas(
 def calcular_marcas_corte_inteligentes(
     bloques_srt: list[dict], dur_total: float, min_cortes: int = 3, max_cortes: int = 7
 ) -> list[float]:
-    """Calcula tiempos de corte alineados a pausas naturales (ritmo ~3.0-4.5s por plano)."""
     n_objetivo = max(min_cortes, min(max_cortes, int(round(dur_total / 4.0))))
     if n_objetivo <= 1:
         return []
     ideales = [(dur_total * i) / float(n_objetivo) for i in range(1, n_objetivo)]
-    fronteras = [float(b["start"]) for b in (bloques_srt or []) if 1.6 < float(b.get("start") or 0.0) < dur_total - 1.5]
+    fronteras = [
+        float(b["start"]) for b in (bloques_srt or [])
+        if 1.6 < float(b.get("start") or 0.0) < dur_total - 1.5
+    ]
     marcas: list[float] = []
     for ideal in ideales:
         snap = min(fronteras, key=lambda x: abs(x - ideal)) if fronteras else ideal
@@ -983,7 +977,7 @@ def generar_sfx_cinematograficos_wav(
     golpe_inicio: bool = True,
     marcas_sello: list[float] | None = None,
 ):
-    """Sintetizador SFX broadcast ligero (0 dependencias externas): golpe, paper-whoosh y sello."""
+    """Sintetizador SFX broadcast ligero (golpe 0.0s, paper-whoosh en cortes y sello)."""
     sr = 48000
     n_samples = max(sr, int(round(dur_total * sr)))
     buf = np.zeros(n_samples, dtype=np.float32)
@@ -997,11 +991,9 @@ def generar_sfx_cinematograficos_wav(
         boom = np.sin(2.0 * math.pi * np.cumsum(freq) / sr) * env
         _mezclar_pulso(buf, 0.0, boom, ganancia=0.38, sr=sr)
 
-    # Paper-whoosh suave en cada cambio de plano/beat
     if marcas_whoosh:
         dur_w = int(0.28 * sr)
         ruido_base = rng.standard_normal(dur_w).astype(np.float32)
-        # Paso-banda simple por media móvil + diferencia (textura de folio)
         k_smooth = np.ones(18, dtype=np.float32) / 18.0
         suave = np.convolve(ruido_base, k_smooth, mode="same")
         k_low = np.ones(95, dtype=np.float32) / 95.0
@@ -1014,7 +1006,6 @@ def generar_sfx_cinematograficos_wav(
             if 0.6 <= float(t_w) <= dur_total - 0.5:
                 _mezclar_pulso(buf, max(0.0, float(t_w) - 0.12), whoosh, ganancia=0.22, sr=sr)
 
-    # Golpe seco de sello notarial (desclasificación / VS)
     if marcas_sello:
         dur_s = int(0.18 * sr)
         ts_s = np.arange(dur_s, dtype=np.float32) / sr
@@ -1049,7 +1040,7 @@ def construir_filtro_audio_sidechain_broadcast(
     dur_total: float,
     loudnorm_params: dict | None = None,
 ) -> str:
-    """Sidechain limpio con arranque de voz casi instantáneo (40ms, cero retraso muerto)."""
+    """Sidechain limpio con arranque de voz casi instantáneo (40ms)."""
     cadenas = [
         f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
         f"adelay=40|40,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,"
@@ -1074,7 +1065,9 @@ def construir_filtro_audio_sidechain_broadcast(
         )
         entradas.append("[sfx]")
 
-    if loudnorm_params and all(k in loudnorm_params for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")):
+    if loudnorm_params and all(
+        k in loudnorm_params for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")
+    ):
         ln = (
             f"loudnorm=I=-14:TP=-1.5:LRA=7:"
             f"measured_I={loudnorm_params['input_i']}:"
@@ -1140,7 +1133,6 @@ def _medir_pass1_mix_audio(inputs_audio: list[str], af_pass1: str, dur_total: fl
 def _resolver_flags_remotion() -> list[str]:
     cpus = max(1, os.cpu_count() or 2)
     conc = max(1, min(4, cpus))
-    # Cap de 512MB evita OOM en runners gratuitos de GitHub Actions
     return [
         f"--concurrency={conc}",
         "--offthreadvideo-cache-size-in-bytes=536870912",
@@ -1158,7 +1150,7 @@ def renderizar_fotogramas_qa_remotion(
     composition_id: str = "LabEditorial",
     timeout_s: int = 90,
 ) -> list[str]:
-    """Renderiza stills QA ultrarrápidos (npx remotion still) para validar safe zones y anti-clon."""
+    """Renderiza stills QA ultrarrápidos (npx remotion still)."""
     os.makedirs(out_dir, exist_ok=True)
     salidas = []
     t0 = time.time()
@@ -1227,14 +1219,15 @@ def renderizar_con_remotion_lab(
     hook_titulo: str = "",
     mito_texto: str = "",
     cta_texto: str = "",
+    anio_inicio: int | None = None,
     timeout_render_s: int = 300,
     **kwargs,
 ):
     """
     Motor unificado Remotion Lab v2:
-    - Acepta video_archivo y **kwargs (compatibilidad total con hemeroteca_lupa_viva.py y plugins futuros).
+    - Acepta video_archivo, anio_inicio y **kwargs.
     - SFX reales sincronizados a cortes y sellos.
-    - Mastering EBU R128 de 2 pasadas real (-14 LUFS, -1.5 dBTP).
+    - Mastering EBU R128 de 2 pasadas (-14 LUFS, -1.5 dBTP).
     - Timeouts estrictos en Remotion y FFmpeg.
     """
     remotion_dir = os.path.abspath("remotion_tv")
@@ -1270,7 +1263,6 @@ def renderizar_con_remotion_lab(
         if doc_base is not None:
             doc_rgb = doc_base.convert("RGB")
             orig_aspect = round(doc_rgb.width / max(1, doc_rgb.height), 4)
-            # Redimensionar escaneos gigantes (>2200px) acelera Chromium sin perder nitidez en 1080p
             if max(doc_rgb.size) > 2200:
                 doc_save = doc_rgb.copy()
                 doc_save.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
@@ -1334,6 +1326,11 @@ def renderizar_con_remotion_lab(
         marcas_corte = calcular_marcas_corte_inteligentes(bloques_srt, dur_total)
         anio = ev.extraer_anio_documento(fecha_doc, cofradia, laminas_texto)
         hook_auto, mito_auto = _extraer_hook_y_mito(cofradia, titular, laminas_texto, anio)
+        anio_ini_final = (
+            int(anio_inicio)
+            if (anio_inicio is not None and int(anio_inicio) > 1600)
+            else (max(1800, anio - 28) if anio > 1830 else 1910)
+        )
 
         props = {
             "durationInFrames": total_frames,
@@ -1358,7 +1355,7 @@ def renderizar_con_remotion_lab(
             "mitoTexto": mito_texto or mito_auto,
             "ctaTexto": cta_texto or "Comenta «ARCHIVO» para el documento completo",
             "marcasCorte": marcas_corte,
-            "anioInicio": max(1800, anio - 28) if anio > 1830 else 1910,
+            "anioInicio": anio_ini_final,
             "mostrarGuiaSafeZone": bool(kwargs.get("mostrar_guia_safe_zone", False)),
         }
         with open(props_path, "w", encoding="utf-8") as fp:
@@ -1372,7 +1369,6 @@ def renderizar_con_remotion_lab(
         ]
         subprocess.run(cmd_remotion, cwd=remotion_dir, check=True, timeout=timeout_render_s)
 
-        # Generar SFX reales sincronizados a los cortes y revelaciones
         sfx_wav = os.path.join(tmp_dir, "sfx_lab.wav")
         marcas_sello = []
         if estilo == "expediente_censurado":
@@ -1389,7 +1385,6 @@ def renderizar_con_remotion_lab(
             marcas_sello=marcas_sello,
         )
 
-        # Pass 1 & 2 EBU R128 broadcast real (-14 LUFS, -1.5 dBTP)
         inputs_all = ["-i", raw_mp4, "-i", path_mp3]
         inputs_audio_p1 = ["-i", path_mp3]
         idx_m_all = idx_m_p1 = None
