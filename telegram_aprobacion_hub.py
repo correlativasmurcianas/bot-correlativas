@@ -1,0 +1,682 @@
+"""Archivo Nuevo #8 — Hub de aprobación humana por Telegram antes de publicar.
+
+Reutiliza tus secrets reales `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` (como `notificador.py`).
+Ninguna publicación fuera de Instagram sale sin tu `Aceptar` explícito en Telegram.
+
+Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Cero tokens IA consumidos.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import re
+import sqlite3
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Protocol
+from zoneinfo import ZoneInfo
+
+from ecosistema_contratos import (
+    escribir_json_atomico,
+    hash_estable,
+    inicializar_db_ecosistema,
+    url_publica_segura,
+    utc_now_iso,
+)
+
+TZ_MADRID = ZoneInfo("Europe/Madrid")
+TELEGRAM_API_BASE = "https://api.telegram.org"
+
+_OFFSET_CACHE_KEY = "telegram_getupdates_offset"
+_PENDING_EDIT_CACHE_KEY = "telegram_pending_edit_id"
+_REGEX_TOKEN_TG = re.compile(r"/bot[^/\s]+/")
+
+
+class TelegramTransportProtocol(Protocol):
+    """Transporte HTTP POST JSON inyectable para pruebas offline."""
+
+    def post_json(
+        self,
+        url: str,
+        payload: dict[str, object],
+        timeout_s: float = 20.0,
+    ) -> tuple[int, dict[str, object]]: ...
+
+
+class UrllibTelegramTransport:
+    """Transporte stdlib seguro para Bot API de Telegram."""
+
+    def post_json(
+        self,
+        url: str,
+        payload: dict[str, object],
+        timeout_s: float = 20.0,
+    ) -> tuple[int, dict[str, object]]:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                decoded: object = json.loads(raw) if raw.strip() else {}
+                body = decoded if isinstance(decoded, dict) else {"ok": False}
+                return int(resp.status), body
+        except urllib.error.HTTPError as exc:
+            raw_err = exc.read(16384).decode("utf-8", errors="replace")
+            try:
+                decoded_err: object = json.loads(raw_err)
+                body_err = (
+                    decoded_err
+                    if isinstance(decoded_err, dict)
+                    else {"ok": False, "description": raw_err}
+                )
+            except json.JSONDecodeError:
+                body_err = {"ok": False, "description": raw_err}
+            return int(exc.code), body_err
+        except (urllib.error.URLError, TimeoutError, OSError) as exc_net:
+            return 0, {"ok": False, "description": _sanear_tg_log(str(exc_net))}
+
+
+@dataclass(frozen=True, slots=True)
+class PropuestaAprobacion:
+    """Solicitud de revisión enviada al editor humano vía Telegram."""
+
+    aprobacion_id: str
+    plataforma: str
+    origen_id: str
+    titulo: str
+    slot_propuesto_utc: str
+    slot_propuesto_madrid: str
+    preview_url: str
+    derechos_uso: str
+    score_auditor: float
+    payload: dict[str, object]
+
+
+def _sanear_tg_log(texto: str) -> str:
+    return _REGEX_TOKEN_TG.sub("/bot***/", texto)
+
+
+def _leer_estado_cache(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+    row = conn.execute(
+        "SELECT payload_json FROM cache_ogc WHERE cache_key = ?",
+        (key,),
+    ).fetchone()
+    return str(row["payload_json"]) if row is not None else default
+
+
+def _guardar_estado_cache(conn: sqlite3.Connection, key: str, valor: str) -> None:
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO cache_ogc (cache_key, servicio, payload_json, creado_en)
+        VALUES (?, 'telegram_hub', ?, ?)
+        """,
+        (key, valor, utc_now_iso()),
+    )
+    conn.commit()
+
+
+def crear_aprobacion_id(plataforma: str, origen_id: str) -> str:
+    """ID corto <=24 chars para respetar el límite de 64 bytes de callback_data."""
+    pref = re.sub(r"[^a-z0-9]", "", plataforma.lower())[:6] or "omni"
+    return f"{pref}_{hash_estable(f'{plataforma}|{origen_id}', 12)}"
+
+
+def registrar_propuesta_para_revision(
+    conn: sqlite3.Connection,
+    propuesta: PropuestaAprobacion,
+) -> bool:
+    """Inserta propuesta en estado PENDIENTE_ENVIO de forma idempotente."""
+    existe = conn.execute(
+        "SELECT 1 FROM telegram_aprobaciones WHERE aprobacion_id = ?",
+        (propuesta.aprobacion_id,),
+    ).fetchone()
+    if existe is not None:
+        return False
+
+    conn.execute(
+        """
+        INSERT INTO telegram_aprobaciones (
+            aprobacion_id, plataforma, origen_id, titulo, slot_propuesto_utc,
+            slot_propuesto_madrid, preview_url, derechos_uso, score_auditor,
+            estado, telegram_message_id, notas_editor, payload_json, actualizado_en
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE_ENVIO', 0, '', ?, ?)
+        """,
+        (
+            propuesta.aprobacion_id,
+            propuesta.plataforma,
+            propuesta.origen_id,
+            propuesta.titulo[:220],
+            propuesta.slot_propuesto_utc,
+            propuesta.slot_propuesto_madrid,
+            propuesta.preview_url if url_publica_segura(propuesta.preview_url) else "",
+            propuesta.derechos_uso,
+            round(propuesta.score_auditor, 2),
+            json.dumps(propuesta.payload, ensure_ascii=False),
+            utc_now_iso(),
+        ),
+    )
+    conn.commit()
+    return True
+
+
+def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
+    payload: dict[str, object] = {}
+    try:
+        dec: object = json.loads(str(row["payload_json"]))
+        if isinstance(dec, dict):
+            payload = dec
+    except json.JSONDecodeError:
+        payload = {}
+
+    plat = html.escape(str(row["plataforma"]).upper())
+    titulo = html.escape(str(row["titulo"]))
+    slot_es = html.escape(str(row["slot_propuesto_madrid"]))
+    derechos = html.escape(str(row["derechos_uso"]))
+    score = float(row["score_auditor"])
+    aid = html.escape(str(row["aprobacion_id"]))
+    origen = html.escape(str(row["origen_id"]))
+    preview_url = str(row["preview_url"] or "").strip()
+
+    hook = html.escape(str(payload.get("hook") or payload.get("titulo_linea_1") or ""))
+    copy_txt = html.escape(
+        str(payload.get("copy_completo") or payload.get("texto_completo") or payload.get("descripcion") or "")[:1800]
+    )
+    motivo_slot = html.escape(str(payload.get("motivo_horario") or "Franja óptima por métricas de la plataforma"))
+    estrategia = html.escape(str(payload.get("angulo_marketing") or ""))
+
+    partes: list[str] = [
+        f"📣 <b>REVISIÓN [{plat}]</b> · <code>{aid}</code>",
+        f"<b>Fecha/Hora óptima (ES):</b> {slot_es}",
+        f"<b>Motivo horario:</b> {motivo_slot}",
+        f"<b>Auditor:</b> {score:.1f}/10 · <b>Derechos:</b> {derechos}",
+        f"<b>Origen:</b> {origen}",
+        f"<b>Título:</b> {titulo}",
+    ]
+    if hook:
+        partes.append(f"<b>Hook:</b> {hook}")
+    if estrategia:
+        partes.append(f"<b>Enfoque difusión:</b> {estrategia[:320]}")
+    if copy_txt:
+        partes.append(f"\n<b>Guion / Copy propuesto:</b>\n{copy_txt}")
+    if preview_url and url_publica_segura(preview_url):
+        partes.append(f'\n🔗 <a href="{html.escape(preview_url)}">Abrir vista previa / recurso</a>')
+
+    texto = "\n".join(partes)
+    return texto[:3850]
+
+
+def _construir_teclado_revision(aprobacion_id: str, preview_url: str) -> dict[str, object]:
+    fila_acciones: list[dict[str, str]] = [
+        {"text": "✅ Aceptar", "callback_data": f"APROBAR:{aprobacion_id}"},
+        {"text": "✏️ Modificar", "callback_data": f"MODIFICAR:{aprobacion_id}"},
+        {"text": "❌ Rechazar", "callback_data": f"RECHAZAR:{aprobacion_id}"},
+    ]
+    filas: list[list[dict[str, str]]] = [fila_acciones]
+    if preview_url and url_publica_segura(preview_url):
+        filas.insert(0, [{"text": "👁️ Ver vista previa", "url": preview_url}])
+    return {"inline_keyboard": filas}
+
+
+def _parsear_directivas_edicion(texto: str, payload_actual: dict[str, object]) -> tuple[dict[str, object], str, str, str]:
+    """Interpreta HORA:, TITULO:, HOOK:, COPY:, NOTAS: o texto libre del editor."""
+    nuevo = dict(payload_actual)
+    nuevo_slot_utc = ""
+    nuevo_slot_es = ""
+    notas_extra: list[str] = []
+    hubo_estructurado = False
+
+    for linea in texto.splitlines():
+        l_strip = linea.strip()
+        if not l_strip:
+            continue
+        upper = l_strip.upper()
+        if upper.startswith("HORA:"):
+            val = l_strip.split(":", 1)[1].strip()
+            m = re.match(r"^(\d{4}-\d{2}-\d{2})\s+(\d{1,2}):(\d{2})$", val)
+            if m is not None:
+                fecha_s, hh_s, mm_s = m.groups()
+                try:
+                    dt_es = datetime.strptime(
+                        f"{fecha_s} {int(hh_s):02d}:{int(mm_s):02d}", "%Y-%m-%d %H:%M"
+                    ).replace(tzinfo=TZ_MADRID)
+                    nuevo_slot_es = dt_es.strftime("%Y-%m-%d %H:%M")
+                    nuevo_slot_utc = dt_es.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+                    hubo_estructurado = True
+                except ValueError:
+                    notas_extra.append(l_strip)
+            else:
+                notas_extra.append(l_strip)
+        elif upper.startswith("TITULO:"):
+            val = l_strip.split(":", 1)[1].strip()
+            if val:
+                nuevo["titulo"] = val
+                hubo_estructurado = True
+        elif upper.startswith("HOOK:"):
+            val = l_strip.split(":", 1)[1].strip()
+            if val:
+                nuevo["hook"] = val
+                nuevo["titulo_linea_1"] = val
+                hubo_estructurado = True
+        elif upper.startswith("COPY:"):
+            val = l_strip.split(":", 1)[1].strip()
+            if val:
+                nuevo["copy_completo"] = val
+                nuevo["texto_completo"] = val
+                hubo_estructurado = True
+        elif upper.startswith("NOTAS:"):
+            val = l_strip.split(":", 1)[1].strip()
+            if val:
+                notas_extra.append(val)
+        else:
+            notas_extra.append(l_strip)
+
+    if not hubo_estructurado and notas_extra:
+        # Texto libre: se guarda como instrucción de reajuste o nota de copy.
+        nuevo["instruccion_editor"] = " | ".join(notas_extra)
+    return nuevo, nuevo_slot_utc, nuevo_slot_es, " | ".join(notas_extra)
+
+
+class TelegramAprobacionHub:
+    """Gestor de tarjetas y respuestas Telegram Bot API."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        bot_token: str,
+        chat_id: str,
+        transport: TelegramTransportProtocol | None = None,
+    ) -> None:
+        self._conn = conn
+        self._token = bot_token.strip()
+        self._chat_id = str(chat_id).strip()
+        self._transport: TelegramTransportProtocol = transport or UrllibTelegramTransport()
+
+    def _call(self, method: str, payload: dict[str, object]) -> tuple[int, dict[str, object]]:
+        url = f"{TELEGRAM_API_BASE}/bot{self._token}/{method}"
+        return self._transport.post_json(url, payload)
+
+    def enviar_pendientes_revision(self, max_envios: int = 5) -> list[str]:
+        """Envía por Telegram las piezas nuevas pendientes de tu revisión."""
+        if not self._token or not self._chat_id:
+            return []
+        rows = self._conn.execute(
+            """
+            SELECT * FROM telegram_aprobaciones
+            WHERE estado = 'PENDIENTE_ENVIO'
+            ORDER BY slot_propuesto_utc ASC, aprobacion_id ASC
+            LIMIT ?
+            """,
+            (max(1, min(max_envios, 20)),),
+        ).fetchall()
+
+        enviados: list[str] = []
+        ahora = utc_now_iso()
+        for row in rows:
+            aid = str(row["aprobacion_id"])
+            texto = _formatear_tarjeta_html(row)
+            teclado = _construir_teclado_revision(aid, str(row["preview_url"] or ""))
+            status, body = self._call(
+                "sendMessage",
+                {
+                    "chat_id": self._chat_id,
+                    "text": texto,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": False,
+                    "reply_markup": teclado,
+                },
+            )
+            if status == 200 and bool(body.get("ok")):
+                res = body.get("result")
+                msg_id = int(res.get("message_id") or 0) if isinstance(res, dict) else 0
+                self._conn.execute(
+                    """
+                    UPDATE telegram_aprobaciones
+                    SET estado = 'PENDIENTE_REVISION', telegram_message_id = ?, actualizado_en = ?
+                    WHERE aprobacion_id = ?
+                    """,
+                    (msg_id, ahora, aid),
+                )
+                enviados.append(aid)
+        self._conn.commit()
+        return enviados
+
+    def sincronizar_respuestas_telegram(self) -> dict[str, int]:
+        """Lee clics Aceptar/Modificar/Rechazar y textos de modificación vía getUpdates."""
+        resumen: dict[str, int] = {"aprobadas": 0, "rechazadas": 0, "solicitadas_mod": 0, "modificadas": 0}
+        if not self._token or not self._chat_id:
+            return resumen
+
+        offset_raw = _leer_estado_cache(self._conn, _OFFSET_CACHE_KEY, "0")
+        offset = int(offset_raw) if offset_raw.isdigit() else 0
+        status, body = self._call(
+            "getUpdates",
+            {
+                "offset": offset,
+                "limit": 50,
+                "timeout": 0,
+                "allowed_updates": ["callback_query", "message"],
+            },
+        )
+        if status != 200 or not bool(body.get("ok")):
+            return resumen
+        updates = body.get("result")
+        if not isinstance(updates, list) or not updates:
+            return resumen
+
+        max_uid = offset - 1
+        for upd in updates:
+            if not isinstance(upd, dict):
+                continue
+            raw_uid = upd.get("update_id")
+            if isinstance(raw_uid, int):
+                max_uid = max(max_uid, raw_uid)
+
+            cb = upd.get("callback_query")
+            if isinstance(cb, dict):
+                self._procesar_callback(cb, resumen)
+                continue
+
+            msg = upd.get("message")
+            if isinstance(msg, dict):
+                self._procesar_mensaje_edicion(msg, resumen)
+
+        if max_uid >= offset:
+            _guardar_estado_cache(self._conn, _OFFSET_CACHE_KEY, str(max_uid + 1))
+        return resumen
+
+    def _procesar_callback(self, cb: dict[str, object], resumen: dict[str, int]) -> None:
+        cb_id = str(cb.get("id") or "")
+        data = str(cb.get("data") or "").strip()
+        msg_obj = cb.get("message")
+        chat_id = ""
+        msg_id = 0
+        if isinstance(msg_obj, dict):
+            chat_obj = msg_obj.get("chat")
+            if isinstance(chat_obj, dict):
+                chat_id = str(chat_obj.get("id") or "")
+            raw_mid = msg_obj.get("message_id")
+            if isinstance(raw_mid, int):
+                msg_id = raw_mid
+
+        # Seguridad estricta: ignora cualquier chat distinto al del editor.
+        if chat_id != self._chat_id:
+            if cb_id:
+                self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "No autorizado."})
+            return
+
+        if ":" not in data:
+            return
+        accion, aid = data.split(":", 1)
+        row = self._conn.execute(
+            "SELECT * FROM telegram_aprobaciones WHERE aprobacion_id = ?",
+            (aid,),
+        ).fetchone()
+        if row is None:
+            if cb_id:
+                self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Propuesta no encontrada."})
+            return
+
+        ahora = utc_now_iso()
+        if accion == "APROBAR":
+            self._conn.execute(
+                "UPDATE telegram_aprobaciones SET estado = 'APROBADA', actualizado_en = ? WHERE aprobacion_id = ?",
+                (ahora, aid),
+            )
+            self._conn.commit()
+            resumen["aprobadas"] += 1
+            if cb_id:
+                self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Aprobada para su franja óptima."})
+            if msg_id > 0:
+                self._call(
+                    "editMessageText",
+                    {
+                        "chat_id": self._chat_id,
+                        "message_id": msg_id,
+                        "parse_mode": "HTML",
+                        "text": (
+                            f"✅ <b>APROBADA</b> · <code>{html.escape(aid)}</code>\n"
+                            f"<b>Plataforma:</b> {html.escape(str(row['plataforma']).upper())}\n"
+                            f"<b>Se publicará en franja óptima:</b> {html.escape(str(row['slot_propuesto_madrid']))}\n"
+                            f"<b>Título:</b> {html.escape(str(row['titulo']))}"
+                        ),
+                    },
+                )
+        elif accion == "RECHAZAR":
+            self._conn.execute(
+                "UPDATE telegram_aprobaciones SET estado = 'RECHAZADA', actualizado_en = ? WHERE aprobacion_id = ?",
+                (ahora, aid),
+            )
+            self._conn.commit()
+            resumen["rechazadas"] += 1
+            if cb_id:
+                self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "❌ Rechazada."})
+            if msg_id > 0:
+                self._call(
+                    "editMessageText",
+                    {
+                        "chat_id": self._chat_id,
+                        "message_id": msg_id,
+                        "parse_mode": "HTML",
+                        "text": (
+                            f"❌ <b>RECHAZADA</b> · <code>{html.escape(aid)}</code>\n"
+                            f"<b>Título:</b> {html.escape(str(row['titulo']))}"
+                        ),
+                    },
+                )
+        elif accion == "MODIFICAR":
+            self._conn.execute(
+                "UPDATE telegram_aprobaciones SET estado = 'ESPERANDO_EDICION', actualizado_en = ? WHERE aprobacion_id = ?",
+                (ahora, aid),
+            )
+            self._conn.commit()
+            _guardar_estado_cache(self._conn, _PENDING_EDIT_CACHE_KEY, aid)
+            resumen["solicitadas_mod"] += 1
+            if cb_id:
+                self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Envía tu modificación."})
+            self._call(
+                "sendMessage",
+                {
+                    "chat_id": self._chat_id,
+                    "parse_mode": "HTML",
+                    "text": (
+                        f"✏️ <b>Modificar</b> <code>{html.escape(aid)}</code> ({html.escape(str(row['titulo']))})\n\n"
+                        "Responde con cualquiera de estas líneas (o texto libre):\n"
+                        "<code>HORA: 2026-12-28 20:15</code>\n"
+                        "<code>TITULO: Nuevo título</code>\n"
+                        "<code>HOOK: Nuevo gancho</code>\n"
+                        "<code>COPY: Nuevo texto completo</code>\n"
+                        "<code>NOTAS: Indicaciones para el agente</code>"
+                    ),
+                    "reply_markup": {"force_reply": True, "selective": True},
+                },
+            )
+
+    def _procesar_mensaje_edicion(self, msg: dict[str, object], resumen: dict[str, int]) -> None:
+        chat_obj = msg.get("chat")
+        chat_id = str(chat_obj.get("id") or "") if isinstance(chat_obj, dict) else ""
+        if chat_id != self._chat_id:
+            return
+        texto = str(msg.get("text") or "").strip()
+        if not texto:
+            return
+
+        # Permite indicar ID explícito en la respuesta o usar el último botón MODIFICAR pulsado.
+        aid = ""
+        m_id = re.search(r"\b([a-z0-9]{2,6}_[a-f0-9]{12})\b", texto)
+        if m_id is not None:
+            aid = m_id.group(1)
+        if not aid:
+            aid = _leer_estado_cache(self._conn, _PENDING_EDIT_CACHE_KEY, "")
+        if not aid:
+            return
+
+        row = self._conn.execute(
+            "SELECT * FROM telegram_aprobaciones WHERE aprobacion_id = ?",
+            (aid,),
+        ).fetchone()
+        if row is None:
+            return
+
+        try:
+            dec: object = json.loads(str(row["payload_json"]))
+            payload_act = dec if isinstance(dec, dict) else {}
+        except json.JSONDecodeError:
+            payload_act = {}
+
+        nuevo_payload, nuevo_utc, nuevo_es, notas = _parsear_directivas_edicion(texto, payload_act)
+        nuevo_tit = str(nuevo_payload.get("titulo") or row["titulo"])
+        slot_utc = nuevo_utc or str(row["slot_propuesto_utc"])
+        slot_es = nuevo_es or str(row["slot_propuesto_madrid"])
+        estado_nuevo = "MODIFICADA_REAUDITAR" if "instruccion_editor" in nuevo_payload else "MODIFICADA_LISTA"
+
+        self._conn.execute(
+            """
+            UPDATE telegram_aprobaciones
+            SET titulo = ?, slot_propuesto_utc = ?, slot_propuesto_madrid = ?,
+                estado = ?, notas_editor = ?, payload_json = ?, actualizado_en = ?
+            WHERE aprobacion_id = ?
+            """,
+            (
+                nuevo_tit[:220],
+                slot_utc,
+                slot_es,
+                estado_nuevo,
+                notas[:500],
+                json.dumps(nuevo_payload, ensure_ascii=False),
+                utc_now_iso(),
+                aid,
+            ),
+        )
+        self._conn.commit()
+        _guardar_estado_cache(self._conn, _PENDING_EDIT_CACHE_KEY, "")
+        resumen["modificadas"] += 1
+
+        self._call(
+            "sendMessage",
+            {
+                "chat_id": self._chat_id,
+                "parse_mode": "HTML",
+                "text": (
+                    f"🛠️ <b>Actualizada</b> <code>{html.escape(aid)}</code> → estado <b>{estado_nuevo}</b>\n"
+                    f"<b>Franja (ES):</b> {html.escape(slot_es)}\n"
+                    f"<b>Título:</b> {html.escape(nuevo_tit)}"
+                ),
+                "reply_markup": {
+                    "inline_keyboard": [
+                        [
+                            {"text": "✅ Aceptar ya", "callback_data": f"APROBAR:{aid}"},
+                            {"text": "❌ Rechazar", "callback_data": f"RECHAZAR:{aid}"},
+                        ]
+                    ]
+                },
+            },
+        )
+
+
+def listar_aprobadas_en_ventana(
+    conn: sqlite3.Connection,
+    plataforma: str,
+    *,
+    ahora_utc: datetime | None = None,
+    tolerancia_min: int = 15,
+) -> list[dict[str, object]]:
+    """Devuelve SOLO piezas aprobadas cuya franja óptima ya ha llegado."""
+    ref = ahora_utc or datetime.now(timezone.utc)
+    limite_iso = (ref + timedelta(minutes=max(0, tolerancia_min))).replace(microsecond=0).isoformat()
+    rows = conn.execute(
+        """
+        SELECT * FROM telegram_aprobaciones
+        WHERE plataforma = ?
+          AND estado IN ('APROBADA', 'MODIFICADA_LISTA')
+          AND slot_propuesto_utc <= ?
+        ORDER BY slot_propuesto_utc ASC
+        """,
+        (plataforma, limite_iso),
+    ).fetchall()
+    salida: list[dict[str, object]] = []
+    for r in rows:
+        item: dict[str, object] = {k: r[k] for k in r.keys()}
+        try:
+            item["payload"] = json.loads(str(r["payload_json"]))
+        except json.JSONDecodeError:
+            item["payload"] = {}
+        salida.append(item)
+    return salida
+
+
+def marcar_publicada(conn: sqlite3.Connection, aprobacion_id: str, url_publicada: str = "") -> None:
+    """Marca una aprobación como PUBLICADA para evitar dobles publicaciones."""
+    row = conn.execute(
+        "SELECT payload_json FROM telegram_aprobaciones WHERE aprobacion_id = ?",
+        (aprobacion_id,),
+    ).fetchone()
+    payload: dict[str, object] = {}
+    if row is not None:
+        try:
+            dec: object = json.loads(str(row["payload_json"]))
+            if isinstance(dec, dict):
+                payload = dec
+        except json.JSONDecodeError:
+            payload = {}
+    if url_publicada:
+        payload["url_publicada"] = url_publicada
+    conn.execute(
+        """
+        UPDATE telegram_aprobaciones
+        SET estado = 'PUBLICADA', payload_json = ?, actualizado_en = ?
+        WHERE aprobacion_id = ?
+        """,
+        (json.dumps(payload, ensure_ascii=False), utc_now_iso(), aprobacion_id),
+    )
+    conn.commit()
+
+
+def _construir_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Hub Telegram: sincroniza Aceptar/Modificar/Rechazar y envía pendientes."
+    )
+    parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
+    parser.add_argument("--salida-json", type=Path, default=Path("estado/telegram_aprobaciones.json"))
+    parser.add_argument("--max-envios", type=int, default=5)
+    return parser
+
+
+def main() -> int:
+    args = _construir_parser().parse_args()
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        raise SystemExit("Faltan variables de entorno TELEGRAM_BOT_TOKEN y/o TELEGRAM_CHAT_ID.")
+
+    conn = inicializar_db_ecosistema(Path(args.db))
+    try:
+        hub = TelegramAprobacionHub(conn, token, chat_id)
+        respuestas = hub.sincronizar_respuestas_telegram()
+        enviadas = hub.enviar_pendientes_revision(max_envios=int(args.max_envios))
+    finally:
+        conn.close()
+
+    resumen: dict[str, object] = {
+        "generado_en": utc_now_iso(),
+        "respuestas_procesadas": respuestas,
+        "nuevas_enviadas": enviadas,
+    }
+    escribir_json_atomico(Path(args.salida_json), resumen)
+    print(json.dumps(resumen, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
