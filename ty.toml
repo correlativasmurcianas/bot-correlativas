@@ -1,0 +1,20 @@
+[environment]
+python-version = "3.12"
+
+[analysis]
+allowed-unresolved-imports = [
+    "cv2", "cv2.**",
+    "numpy", "numpy.**",
+    "PIL", "PIL.**",
+    "requests", "requests.**",
+    "curl_cffi", "curl_cffi.**",
+    "google", "google.**",
+    "googleapiclient", "googleapiclient.**",
+    "edge_tts", "edge_tts.**",
+    "pymupdf", "pypdfium2",
+    "pytesseract", "paddleocr", "paddleocr.**",
+    "onnxruntime", "onnxruntime.**",
+    "faster_whisper", "whisperx",
+    "scenedetect", "scenedetect.**",
+    "ddgs", "gradio_client", "yaml",
+]
