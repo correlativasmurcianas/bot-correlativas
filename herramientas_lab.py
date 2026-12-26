@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from typing import Any
 import unicodedata
 import wave
 
@@ -21,15 +22,21 @@ from PIL import Image
 import estudio_vivo as ev
 import ia_comite
 
+ort: Any = None
 try:
-    import onnxruntime as ort
-except Exception:
-    ort = None
+    import onnxruntime as _ort
 
-try:
-    import pytesseract
+    ort = _ort
 except Exception:
-    pytesseract = None
+    pass
+
+pytesseract: Any = None
+try:
+    import pytesseract as _pytesseract
+
+    pytesseract = _pytesseract
+except Exception:
+    pass
 
 REALESRGAN_X2_ONNX_URL = (
     "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/main/real_esrgan_x2.onnx"
@@ -41,10 +48,10 @@ FSRCNN_X2_PB_URL = (
 _MODELS_DIR = os.environ.get("LAB_MODELS_DIR", "/opt/models_cache").strip() or "/opt/models_cache"
 _AUTO_DL_MODELS = os.environ.get("LAB_AUTO_DOWNLOAD_MODELS", "0").strip() == "1"
 
-_SR_ONNX_SESSION = None
-_DEPTH_ONNX_SESSION = None
-_SEG_ONNX_SESSION = None
-_PADDLE_OCR_ENGINE = None
+_SR_ONNX_SESSION: Any = None
+_DEPTH_ONNX_SESSION: Any = None
+_SEG_ONNX_SESSION: Any = None
+_PADDLE_OCR_ENGINE: Any = None
 
 _STOPWORDS_ES = {
     "para", "como", "pero", "sobre", "entre", "desde", "hasta", "todos", "todas",
@@ -56,6 +63,10 @@ _STOPWORDS_ES = {
     "mismo", "misma", "antes", "despues", "después", "ahora", "aqui", "aquí", "años",
     "anos", "dias", "días", "tras", "hacia", "ante", "segun", "según", "contra",
 }
+
+
+def _bin(nombre: str) -> str:
+    return shutil.which(nombre) or nombre
 
 
 def _tiene_modulo(nombre: str) -> bool:
@@ -113,7 +124,7 @@ def _leer_estilos_remotion_reales(remotion_dir: str = "remotion_tv") -> list[str
     ]
 
 
-def obtener_capacidades_reales_lab() -> dict:
+def obtener_capacidades_reales_lab() -> dict[str, Any]:
     """Inventario VERÍDICO de binarios, librerías y modelos disponibles en este entorno."""
     plugins_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modos_lab_plugins")
     plugins = sorted(
@@ -158,12 +169,13 @@ def obtener_capacidades_reales_lab() -> dict:
 
 
 def _obtener_duracion_media(path_media: str, fallback: float = 0.0) -> float:
-    if not path_media or not os.path.exists(path_media) or not shutil.which("ffprobe"):
+    ffprobe_bin = shutil.which("ffprobe")
+    if not path_media or not os.path.exists(path_media) or not ffprobe_bin:
         return fallback
     try:
         p = subprocess.run(
             [
-                "ffprobe", "-v", "error",
+                ffprobe_bin, "-v", "error",
                 "-show_entries", "format=duration",
                 "-of", "default=noprint_wrappers=1:nokey=1",
                 path_media,
@@ -177,7 +189,6 @@ def _obtener_duracion_media(path_media: str, fallback: float = 0.0) -> float:
 
 
 def calcular_dhash_frame(img_arr: np.ndarray, hash_size: int = 8) -> int:
-    """Hash perceptual rápido (64 bits) para detectar modos/vídeos clonados."""
     if img_arr is None or img_arr.size == 0:
         return 0
     gray = cv2.cvtColor(img_arr, cv2.COLOR_BGR2GRAY) if img_arr.ndim == 3 else img_arr
@@ -190,7 +201,6 @@ def calcular_dhash_frame(img_arr: np.ndarray, hash_size: int = 8) -> int:
 
 
 def similitud_dhash(h1: int, h2: int, bits: int = 64) -> float:
-    """Devuelve similitud en [0.0, 1.0] (1.0 = idénticos)."""
     if not h1 and not h2:
         return 1.0
     dist = (int(h1) ^ int(h2)).bit_count()
@@ -205,11 +215,8 @@ def generar_proxy_analisis_mp4(
     fps: int = 10,
     timeout_s: int = 45,
 ) -> bytes:
-    """
-    Genera un proxy ligero 360x640 @ 10fps (audio mono 16kHz) para auditoría IA.
-    Reduce ~80-85% el peso de subida a Gemini Files API y evita timeouts PROCESSING.
-    """
-    if not mp4_bytes or not shutil.which("ffmpeg"):
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not mp4_bytes or not ffmpeg_bin:
         return mp4_bytes
     with tempfile.NamedTemporaryFile(suffix="_in.mp4", delete=False) as tf_in:
         tf_in.write(mp4_bytes)
@@ -217,7 +224,7 @@ def generar_proxy_analisis_mp4(
     p_out = out_path or (p_in.replace("_in.mp4", "_proxy.mp4"))
     try:
         cmd = [
-            "ffmpeg", "-y", "-i", p_in,
+            ffmpeg_bin, "-y", "-i", p_in,
             "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps}",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "31", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-ac", "1", "-ar", "16000", "-b:a", "48k",
@@ -245,8 +252,7 @@ def generar_proxy_analisis_mp4(
     return mp4_bytes
 
 
-def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict:
-    """Detecta el titular superior y bloques de texto impreso en un documento histórico."""
+def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict[str, Any]:
     h, w = img_rgb.shape[:2]
     try:
         gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
@@ -292,7 +298,6 @@ def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict:
 
 
 def _deskew_texto_ocr(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
-    """Endereza páginas escaneadas ligeramente torcidas (0.3°-8°) y devuelve matriz inversa."""
     try:
         h, w = gray.shape[:2]
         _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
@@ -326,7 +331,7 @@ def _proyectar_caja_inversa(
 
 
 def _tokens_objetivo_limpios(citas_objetivo: list[str] | None) -> set[str]:
-    tokens = set()
+    tokens: set[str] = set()
     for c in (citas_objetivo or []):
         for tok in re.findall(r"[a-z0-9]{4,}", _norm_ocr(c)):
             if tok not in _STOPWORDS_ES:
@@ -335,7 +340,6 @@ def _tokens_objetivo_limpios(citas_objetivo: list[str] | None) -> set[str]:
 
 
 def _token_coincide_estricto(norm_t: str, tokens_obj: set[str]) -> bool:
-    """Coincidencia sin falsos positivos: exacta o raíz común >= 5 caracteres."""
     if len(norm_t) < 4 or norm_t in _STOPWORDS_ES:
         return False
     if norm_t in tokens_obj:
@@ -347,8 +351,7 @@ def _token_coincide_estricto(norm_t: str, tokens_obj: set[str]) -> bool:
     return False
 
 
-def _localizar_cajas_paddleocr(rgb: np.ndarray, tokens_obj: set[str]) -> list[dict]:
-    """Hook automático a PaddleOCR si está instalado (mejor lectura en periódicos históricos)."""
+def _localizar_cajas_paddleocr(rgb: np.ndarray, tokens_obj: set[str]) -> list[dict[str, Any]]:
     global _PADDLE_OCR_ENGINE
     if not _tiene_modulo("paddleocr"):
         return []
@@ -360,7 +363,7 @@ def _localizar_cajas_paddleocr(rgb: np.ndarray, tokens_obj: set[str]) -> list[di
         res = _PADDLE_OCR_ENGINE.ocr(rgb, cls=True)
         if not res or not res[0]:
             return []
-        cands = []
+        cands: list[dict[str, Any]] = []
         for item in res[0]:
             if not item or len(item) < 2:
                 continue
@@ -381,7 +384,7 @@ def _localizar_cajas_paddleocr(rgb: np.ndarray, tokens_obj: set[str]) -> list[di
                 "texto": str(txt).strip()[:100],
                 "hits": hits,
             })
-        cands.sort(key=lambda c: (-c["hits"], c["ymin"]))
+        cands.sort(key=lambda c: (-int(c["hits"]), int(c["ymin"])))
         return [{k: v for k, v in c.items() if k != "hits"} for c in cands[:4]]
     except Exception:
         return []
@@ -389,8 +392,7 @@ def _localizar_cajas_paddleocr(rgb: np.ndarray, tokens_obj: set[str]) -> list[di
 
 def localizar_cajas_palabras_ocr(
     img_pil: Image.Image, citas_objetivo: list[str] | None = None
-) -> list[dict]:
-    """Localiza coordenadas exactas (0..1000) con PaddleOCR -> Tesseract deskew -> bloques OpenCV."""
+) -> list[dict[str, Any]]:
     rgb = np.array(img_pil.convert("RGB"))
     h, w = rgb.shape[:2]
     tokens_obj = _tokens_objetivo_limpios(citas_objetivo)
@@ -419,7 +421,7 @@ def localizar_cajas_palabras_ocr(
             data = pytesseract.image_to_data(
                 gray_ocr, lang=lang, output_type=pytesseract.Output.DICT, timeout=22
             )
-            lineas_all: dict = {}
+            lineas_all: dict[tuple[int, int, int], dict[str, Any]] = {}
             n_items = len(data.get("text") or [])
             for i in range(n_items):
                 txt = str(data["text"][i] or "").strip()
@@ -431,7 +433,7 @@ def localizar_cajas_palabras_ocr(
                     continue
                 norm_t = re.sub(r"[^a-z0-9]", "", _norm_ocr(txt))
                 es_hit = bool(tokens_obj and _token_coincide_estricto(norm_t, tokens_obj))
-                key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+                key = (int(data["block_num"][i]), int(data["par_num"][i]), int(data["line_num"][i]))
                 x, y, bw, bh = int(data["left"][i]), int(data["top"][i]), int(data["width"][i]), int(data["height"][i])
                 x1, y1, x2, y2 = _proyectar_caja_inversa(x, y, bw, bh, M_inv, gw, gh)
                 if scale != 1.0:
@@ -440,30 +442,30 @@ def localizar_cajas_palabras_ocr(
                 ent = lineas_all.setdefault(
                     key, {"xmin": x1, "ymin": y1, "xmax": x2, "ymax": y2, "palabras": [], "hits": 0}
                 )
-                ent["xmin"] = min(ent["xmin"], x1)
-                ent["ymin"] = min(ent["ymin"], y1)
-                ent["xmax"] = max(ent["xmax"], x2)
-                ent["ymax"] = max(ent["ymax"], y2)
+                ent["xmin"] = min(int(ent["xmin"]), x1)
+                ent["ymin"] = min(int(ent["ymin"]), y1)
+                ent["xmax"] = max(int(ent["xmax"]), x2)
+                ent["ymax"] = max(int(ent["ymax"]), y2)
                 ent["palabras"].append(txt)
                 if es_hit:
-                    ent["hits"] += 1
+                    ent["hits"] = int(ent["hits"]) + 1
 
             cands = [
                 v for v in lineas_all.values()
-                if (v["xmax"] - v["xmin"]) > 36 and (v["ymax"] - v["ymin"]) > 10 and len(v["palabras"]) >= 2
+                if (int(v["xmax"]) - int(v["xmin"])) > 36 and (int(v["ymax"]) - int(v["ymin"])) > 10 and len(v["palabras"]) >= 2
             ]
             if tokens_obj:
-                con_hit = [v for v in cands if v["hits"] > 0]
+                con_hit = [v for v in cands if int(v["hits"]) > 0]
                 if con_hit:
                     cands = con_hit
-            cands.sort(key=lambda v: (-v["hits"], -len(v["palabras"]), v["ymin"]))
+            cands.sort(key=lambda v: (-int(v["hits"]), -len(v["palabras"]), int(v["ymin"])))
             if cands:
                 return [
                     {
-                        "ymin": max(0, min(1000, int((c["ymin"] / h) * 1000))),
-                        "xmin": max(0, min(1000, int((c["xmin"] / w) * 1000))),
-                        "ymax": max(0, min(1000, int((c["ymax"] / h) * 1000))),
-                        "xmax": max(0, min(1000, int((c["xmax"] / w) * 1000))),
+                        "ymin": max(0, min(1000, int((int(c["ymin"]) / h) * 1000))),
+                        "xmin": max(0, min(1000, int((int(c["xmin"]) / w) * 1000))),
+                        "ymax": max(0, min(1000, int((int(c["ymax"]) / h) * 1000))),
+                        "xmax": max(0, min(1000, int((int(c["xmax"]) / w) * 1000))),
                         "texto": " ".join(c["palabras"])[:95],
                     }
                     for c in cands[:4]
@@ -472,8 +474,8 @@ def localizar_cajas_palabras_ocr(
             pass
 
     zonas = detector_zonas_texto_y_titular(rgb)
-    out = []
-    for b in ([zonas["titular"]] + zonas["parrafos"])[:4]:
+    out: list[dict[str, Any]] = []
+    for b in ([zonas["titular"]] + list(zonas["parrafos"]))[:4]:
         y1, x1, y2, x2 = b
         out.append({
             "ymin": max(0, min(1000, int((y1 / max(1, h)) * 1000))),
@@ -498,7 +500,7 @@ def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
     closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
     cnts, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    cands = []
+    cands: list[list[int]] = []
     for c in cnts:
         x, y, bw, bh = cv2.boundingRect(c)
         if bw < w * 0.14 or bh < h * 0.09:
@@ -521,8 +523,7 @@ def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
 
 def localizar_y_extraer_fotos_periodico(
     orig_pil: Image.Image, cofradia: str = "", titular: str = ""
-) -> list[dict]:
-    """Pre-filtro OpenCV (20ms, 0 tokens) + verificación visual vía ia_comite."""
+) -> list[dict[str, Any]]:
     rgb = np.array(orig_pil.convert("RGB"))
     h, w = rgb.shape[:2]
     cands_cv = _candidatos_fotos_opencv(rgb)
@@ -541,13 +542,8 @@ def localizar_y_extraer_fotos_periodico(
         "SOLO JSON: {\"fotos\": []} o {\"fotos\": [{\"caja\": [ymin, xmin, ymax, xmax]}]} (0-1000)."
     )
     d = ia_comite.analizar_documento_multimotor(
-        buf.getvalue(),
-        "image/jpeg",
-        prompt_f,
-        max_seg=38,
-        max_tokens=500,
-        tarea="extraer",
-        nivel_razonamiento="MINIMAL",
+        buf.getvalue(), "image/jpeg", prompt_f,
+        max_seg=38, max_tokens=500, tarea="extraer", nivel_razonamiento="MINIMAL",
         claves_requeridas=("fotos",),
     )
     if isinstance(d, dict) and isinstance(d.get("fotos"), list):
@@ -563,7 +559,7 @@ def localizar_y_extraer_fotos_periodico(
     elif d is None:
         cajas_norm = cands_cv[:1]
 
-    fotos_out = []
+    fotos_out: list[dict[str, Any]] = []
     for y1, x1, y2, x2 in cajas_norm:
         py1, px1 = int((y1 / 1000.0) * h), int((x1 / 1000.0) * w)
         py2, px2 = int((y2 / 1000.0) * h), int((x2 / 1000.0) * w)
@@ -615,7 +611,7 @@ def destramar_halftone_fft(img_pil: Image.Image) -> Image.Image:
     return Image.fromarray(merged)
 
 
-def _obtener_sesion_esrgan_x2():
+def _obtener_sesion_esrgan_x2() -> Any:
     global _SR_ONNX_SESSION
     if _SR_ONNX_SESSION is not None:
         return _SR_ONNX_SESSION
@@ -643,7 +639,7 @@ def _obtener_sesion_esrgan_x2():
         return None
 
 
-def _esrgan_tiled_x2(rgb: np.ndarray, sess, max_seg: float = 25.0) -> np.ndarray | None:
+def _esrgan_tiled_x2(rgb: np.ndarray, sess: Any, max_seg: float = 25.0) -> np.ndarray | None:
     t0 = time.time()
     h, w = rgb.shape[:2]
     in_name = sess.get_inputs()[0].name
@@ -681,7 +677,8 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
         except Exception:
             pass
 
-    if hasattr(cv2, "dnn_superres"):
+    dnn_sr_mod = getattr(cv2, "dnn_superres", None)
+    if dnn_sr_mod is not None:
         pb_path = os.path.join(tempfile.gettempdir(), "FSRCNN_x2.pb")
         if not os.path.exists(pb_path) and _AUTO_DL_MODELS:
             try:
@@ -693,7 +690,7 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
                 pass
         if os.path.exists(pb_path) and os.path.getsize(pb_path) > 10_000:
             try:
-                sr = cv2.dnn_superres.DnnSuperResImpl_create()
+                sr = dnn_sr_mod.DnnSuperResImpl_create()
                 sr.readModel(pb_path)
                 sr.setModel("fsrcnn", 2)
                 up = sr.upsample(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
@@ -708,7 +705,6 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
 
 
 def _estimar_profundidad_onnx_si_existe(rgb: np.ndarray) -> np.ndarray | None:
-    """Usa depth_anything_v2_small.onnx si está preinstalado en caché (100% CPU)."""
     global _DEPTH_ONNX_SESSION
     if ort is None:
         return None
@@ -735,7 +731,6 @@ def _estimar_profundidad_onnx_si_existe(rgb: np.ndarray) -> np.ndarray | None:
 
 
 def _estimar_mascara_birefnet_si_existe(rgb: np.ndarray) -> np.ndarray | None:
-    """Usa birefnet_lite.onnx para recorte fino del sujeto si está cacheado en disco."""
     global _SEG_ONNX_SESSION
     if ort is None:
         return None
@@ -779,7 +774,6 @@ def renderizar_clip_foto_25d(
     out_h: int = 860,
     timeout_s: int = 75,
 ) -> str:
-    """Render 2.5D rápido (inpaint a mitad de escala 4x más rápido + timeout estricto FFmpeg)."""
     fps = 30
     total_frames = max(60, int(round(dur_seg * fps)))
     src = foto_pil.convert("RGB")
@@ -820,7 +814,7 @@ def renderizar_clip_foto_25d(
 
     proc = subprocess.Popen(
         [
-            "ffmpeg", "-y",
+            _bin("ffmpeg"), "-y",
             "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
             "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "-",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
@@ -839,9 +833,9 @@ def renderizar_clip_foto_25d(
             fg_fr = _transformar_plano_rigido(crop_arr, 1.03 + 0.08 * prog, dx=16.0 * (ease - 0.5), dy=-6.0 * (ease - 0.5))
             alpha_fr = _transformar_plano_rigido(fg_alpha_3, 1.03 + 0.08 * prog, dx=16.0 * (ease - 0.5), dy=-6.0 * (ease - 0.5))[:, :, 0:1]
             comp = bg_fr.astype(np.float32) * (1.0 - alpha_fr) + fg_fr.astype(np.float32) * alpha_fr
-            if proc.stdin:
+            if proc.stdin is not None:
                 proc.stdin.write(np.clip(comp, 0, 255).astype(np.uint8).tobytes())
-        if proc.stdin:
+        if proc.stdin is not None:
             proc.stdin.close()
         proc.wait(timeout=max(10, timeout_s - int(time.time() - t_inicio)))
     except Exception:
@@ -851,7 +845,7 @@ def renderizar_clip_foto_25d(
             pass
         raise
     finally:
-        if proc.stdin and not proc.stdin.closed:
+        if proc.stdin is not None and not proc.stdin.closed:
             try:
                 proc.stdin.close()
             except Exception:
@@ -859,8 +853,8 @@ def renderizar_clip_foto_25d(
     return out_mp4
 
 
-def leer_bloques_srt(path_srt: str) -> list[dict]:
-    bloques = []
+def leer_bloques_srt(path_srt: str) -> list[dict[str, Any]]:
+    bloques: list[dict[str, Any]] = []
     if not path_srt or not os.path.exists(path_srt):
         return bloques
     with open(path_srt, "r", encoding="utf-8") as f_srt:
@@ -880,8 +874,8 @@ def leer_bloques_srt(path_srt: str) -> list[dict]:
     return bloques
 
 
-def _interpolar_palabras_srt(bloques_srt: list[dict]) -> list[dict]:
-    palabras: list[dict] = []
+def _interpolar_palabras_srt(bloques_srt: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    palabras: list[dict[str, Any]] = []
     for b in (bloques_srt or []):
         tokens = [t for t in str(b.get("text") or "").split() if t.strip()]
         if not tokens:
@@ -889,7 +883,7 @@ def _interpolar_palabras_srt(bloques_srt: list[dict]) -> list[dict]:
         ini = float(b.get("start") or 0.0)
         fin = max(ini + 0.15, float(b.get("end") or ini + 0.5))
         dur = fin - ini
-        pesos = []
+        pesos: list[float] = []
         for t in tokens:
             p = max(1.0, len(re.sub(r"[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ0-9]", "", t)) * 0.75)
             if t.endswith((",", ";", ":")):
@@ -899,7 +893,7 @@ def _interpolar_palabras_srt(bloques_srt: list[dict]) -> list[dict]:
             pesos.append(p)
         tot = sum(pesos) or 1.0
         cursor = ini
-        for t, w_p in zip(tokens, pesos):
+        for t, w_p in zip(tokens, pesos, strict=True):
             d_w = dur * (w_p / tot)
             palabras.append({"start": round(cursor, 3), "end": round(cursor + d_w, 3), "text": t})
             cursor += d_w
@@ -909,10 +903,9 @@ def _interpolar_palabras_srt(bloques_srt: list[dict]) -> list[dict]:
 def extraer_palabras_sincronizadas(
     path_mp3: str,
     path_srt: str,
-    bloques_srt: list[dict] | None = None,
+    bloques_srt: list[dict[str, Any]] | None = None,
     timeout_s: int = 45,
-) -> list[dict]:
-    """Usa faster-whisper cuando LAB_USE_WHISPER=1; fallback ponderado SRT."""
+) -> list[dict[str, Any]]:
     usar_whisper = os.environ.get("LAB_USE_WHISPER", "0").strip() == "1"
     if usar_whisper and path_mp3 and os.path.exists(path_mp3) and _tiene_modulo("faster_whisper"):
         try:
@@ -921,7 +914,7 @@ def extraer_palabras_sincronizadas(
             t0 = time.time()
             model = WhisperModel("base", device="cpu", compute_type="int8")
             segments, _ = model.transcribe(path_mp3, language="es", word_timestamps=True, vad_filter=True)
-            out_w = []
+            out_w: list[dict[str, Any]] = []
             for seg in segments:
                 if (time.time() - t0) > timeout_s:
                     break
@@ -942,7 +935,7 @@ def extraer_palabras_sincronizadas(
 
 
 def calcular_marcas_corte_inteligentes(
-    bloques_srt: list[dict], dur_total: float, min_cortes: int = 3, max_cortes: int = 7
+    bloques_srt: list[dict[str, Any]], dur_total: float, min_cortes: int = 3, max_cortes: int = 7
 ) -> list[float]:
     n_objetivo = max(min_cortes, min(max_cortes, int(round(dur_total / 4.0))))
     if n_objetivo <= 1:
@@ -961,7 +954,7 @@ def calcular_marcas_corte_inteligentes(
     return marcas
 
 
-def _mezclar_pulso(buf: np.ndarray, t_ini: float, clip: np.ndarray, ganancia: float = 1.0, sr: int = 48000):
+def _mezclar_pulso(buf: np.ndarray, t_ini: float, clip: np.ndarray, ganancia: float = 1.0, sr: int = 48000) -> None:
     i0 = max(0, int(round(t_ini * sr)))
     if i0 >= len(buf):
         return
@@ -976,8 +969,7 @@ def generar_sfx_cinematograficos_wav(
     marcas_whoosh: list[float] | None = None,
     golpe_inicio: bool = True,
     marcas_sello: list[float] | None = None,
-):
-    """Sintetizador SFX broadcast ligero (golpe 0.0s, paper-whoosh en cortes y sello)."""
+) -> None:
     sr = 48000
     n_samples = max(sr, int(round(dur_total * sr)))
     buf = np.zeros(n_samples, dtype=np.float32)
@@ -1038,9 +1030,8 @@ def construir_filtro_audio_sidechain_broadcast(
     idx_marcha: int | None,
     idx_sfx: int | None,
     dur_total: float,
-    loudnorm_params: dict | None = None,
+    loudnorm_params: dict[str, Any] | None = None,
 ) -> str:
-    """Sidechain limpio con arranque de voz casi instantáneo (40ms)."""
     cadenas = [
         f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
         f"adelay=40|40,apad,atrim=0:{dur_total:.2f},asetpts=PTS-STARTPTS,"
@@ -1089,14 +1080,14 @@ def construir_filtro_audio_sidechain_broadcast(
     return ";".join(cadenas)
 
 
-def medir_loudness_ebur128(path_audio: str, timeout_s: int = 30) -> dict:
-    """Mide loudness real EBU R128 (I, TP, LRA) con FFmpeg loudnorm JSON."""
-    if not path_audio or not os.path.exists(path_audio) or not shutil.which("ffmpeg"):
+def medir_loudness_ebur128(path_audio: str, timeout_s: int = 30) -> dict[str, Any]:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not path_audio or not os.path.exists(path_audio) or not ffmpeg_bin:
         return {}
     try:
         p = subprocess.run(
             [
-                "ffmpeg", "-i", path_audio, "-vn",
+                ffmpeg_bin, "-i", path_audio, "-vn",
                 "-af", "loudnorm=I=-14:TP=-1.5:LRA=7:print_format=json",
                 "-f", "null", "-",
             ],
@@ -1104,26 +1095,30 @@ def medir_loudness_ebur128(path_audio: str, timeout_s: int = 30) -> dict:
         )
         m = re.search(r"(\{[\s\S]*?\"input_i\"[\s\S]*?\})", p.stderr or "")
         if m:
-            return json.loads(m.group(1))
+            d = json.loads(m.group(1))
+            return d if isinstance(d, dict) else {}
     except Exception:
         pass
     return {}
 
 
-def _medir_pass1_mix_audio(inputs_audio: list[str], af_pass1: str, dur_total: float, timeout_s: int = 45) -> dict | None:
+def _medir_pass1_mix_audio(inputs_audio: list[str], af_pass1: str, dur_total: float, timeout_s: int = 45) -> dict[str, Any] | None:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return None
     try:
         af_json = af_pass1.replace(
             "loudnorm=I=-14:TP=-1.5:LRA=7[aout]",
             "loudnorm=I=-14:TP=-1.5:LRA=7:print_format=json[aout]",
         )
         p = subprocess.run(
-            ["ffmpeg", "-y", *inputs_audio, "-filter_complex", af_json, "-map", "[aout]", "-t", f"{dur_total:.2f}", "-f", "null", "-"],
+            [ffmpeg_bin, "-y", *inputs_audio, "-filter_complex", af_json, "-map", "[aout]", "-t", f"{dur_total:.2f}", "-f", "null", "-"],
             capture_output=True, text=True, timeout=timeout_s,
         )
         m = re.search(r"(\{[\s\S]*?\"input_i\"[\s\S]*?\})", p.stderr or "")
         if m:
             d = json.loads(m.group(1))
-            if str(d.get("input_i", "")).strip() not in ("-inf", "inf", ""):
+            if isinstance(d, dict) and str(d.get("input_i", "")).strip() not in ("-inf", "inf", ""):
                 return d
     except Exception:
         pass
@@ -1150,10 +1145,10 @@ def renderizar_fotogramas_qa_remotion(
     composition_id: str = "LabEditorial",
     timeout_s: int = 90,
 ) -> list[str]:
-    """Renderiza stills QA ultrarrápidos (npx remotion still)."""
     os.makedirs(out_dir, exist_ok=True)
-    salidas = []
+    salidas: list[str] = []
     t0 = time.time()
+    npx_bin = _bin("npx")
     for f_idx in frames[:4]:
         rem = timeout_s - (time.time() - t0)
         if rem < 12:
@@ -1162,7 +1157,7 @@ def renderizar_fotogramas_qa_remotion(
         try:
             subprocess.run(
                 [
-                    "npx", "remotion", "still", "src/index.ts", composition_id, out_jpg,
+                    npx_bin, "remotion", "still", "src/index.ts", composition_id, out_jpg,
                     f"--frame={int(f_idx)}",
                     f"--props={props_path}",
                     "--image-format=jpeg",
@@ -1181,7 +1176,7 @@ def renderizar_fotogramas_qa_remotion(
     return salidas
 
 
-def _extraer_hook_y_mito(cofradia: str, titular: str, laminas_texto: list, anio: int) -> tuple[str, str]:
+def _extraer_hook_y_mito(cofradia: str, titular: str, laminas_texto: list[Any], anio: int) -> tuple[str, str]:
     hook = titular[:44] if titular else cofradia[:44]
     mito = f"Lo que se repite habitualmente sobre {cofradia}"
     if laminas_texto and isinstance(laminas_texto[0], dict):
@@ -1200,13 +1195,13 @@ def renderizar_con_remotion_lab(
     tmp_dir: str,
     estilo: str,
     orig_img: Image.Image | None,
-    lamina_imgs: list,
+    lamina_imgs: list[Image.Image],
     logo_img: Image.Image | None,
     escudo_img: Image.Image | None,
     cofradia: str,
     periodico: str,
     fecha_doc: str,
-    laminas_texto: list,
+    laminas_texto: list[Any],
     path_mp3: str,
     path_srt: str,
     dur_audio: float,
@@ -1221,15 +1216,8 @@ def renderizar_con_remotion_lab(
     cta_texto: str = "",
     anio_inicio: int | None = None,
     timeout_render_s: int = 300,
-    **kwargs,
-):
-    """
-    Motor unificado Remotion Lab v2:
-    - Acepta video_archivo, anio_inicio y **kwargs.
-    - SFX reales sincronizados a cortes y sellos.
-    - Mastering EBU R128 de 2 pasadas (-14 LUFS, -1.5 dBTP).
-    - Timeouts estrictos en Remotion y FFmpeg.
-    """
+    **kwargs: Any,
+) -> str:
     remotion_dir = os.path.abspath("remotion_tv")
     if not os.path.isfile(os.path.join(remotion_dir, "package.json")):
         raise RuntimeError("Falta remotion_tv/package.json en el repositorio.")
@@ -1249,11 +1237,11 @@ def renderizar_con_remotion_lab(
         doc_base = orig_img or (lamina_imgs[-1] if lamina_imgs else None)
         orig_src = ""
         orig_aspect = 0.75
-        cajas_ocr: list[dict] = []
+        cajas_ocr: list[dict[str, Any]] = []
         foto_rest_img_src = ""
         foto_rest_vid_src = ""
-        foto_caja_norm = None
-        titular = str((laminas_texto[0] if laminas_texto else {}).get("titulo") or cofradia).strip()[:76]
+        foto_caja_norm: dict[str, Any] | None = None
+        titular = str((laminas_texto[0] if laminas_texto and isinstance(laminas_texto[0], dict) else {}).get("titulo") or cofradia).strip()[:76]
 
         if video_archivo and os.path.isfile(video_archivo) and os.path.getsize(video_archivo) > 10_000:
             dst_va = os.path.join(job_dir, "video_archivo.mp4")
@@ -1273,7 +1261,7 @@ def renderizar_con_remotion_lab(
 
             citas_auto = list(citas_resaltar or [])
             for lt in (laminas_texto or []):
-                m = re.search(r"[«\"]([^»\"]{12,120})[»\"]", str((lt or {}).get("cuerpo") or ""))
+                m = re.search(r"[«\"]([^»\"]{12,120})[»\"]", str((lt if isinstance(lt, dict) else {}).get("cuerpo") or ""))
                 if m:
                     citas_auto.append(m.group(1))
             cajas_ocr = localizar_cajas_palabras_ocr(doc_rgb, citas_auto)
@@ -1304,7 +1292,7 @@ def renderizar_con_remotion_lab(
             escudo_img.save(os.path.join(job_dir, "escudo.png"))
             escudo_src = "job_lab/escudo.png"
 
-        escenas = []
+        escenas: list[dict[str, str]] = []
         fuentes_lam = lamina_imgs[:-1] if len(lamina_imgs) > 1 else lamina_imgs
         for idx, im in enumerate((fuentes_lam or [])[:6]):
             fn = f"esc_{idx}.jpg"
@@ -1363,14 +1351,14 @@ def renderizar_con_remotion_lab(
 
         raw_mp4 = os.path.join(tmp_dir, "remotion_lab_raw.mp4")
         cmd_remotion = [
-            "npx", "remotion", "render", "src/index.ts", "LabEditorial", raw_mp4,
+            _bin("npx"), "remotion", "render", "src/index.ts", "LabEditorial", raw_mp4,
             "--props=./props_lab.json",
             *_resolver_flags_remotion(),
         ]
         subprocess.run(cmd_remotion, cwd=remotion_dir, check=True, timeout=timeout_render_s)
 
         sfx_wav = os.path.join(tmp_dir, "sfx_lab.wav")
-        marcas_sello = []
+        marcas_sello: list[float] = []
         if estilo == "expediente_censurado":
             marcas_sello = [round(dur_total * 0.36, 2), round(dur_total * 0.36 + 0.22, 2)]
         elif estilo == "duelo_titulares":
@@ -1378,11 +1366,8 @@ def renderizar_con_remotion_lab(
         elif estilo == "comparativa_archivo":
             marcas_sello = [0.08]
         generar_sfx_cinematograficos_wav(
-            sfx_wav,
-            dur_total=dur_total,
-            marcas_whoosh=marcas_corte,
-            golpe_inicio=True,
-            marcas_sello=marcas_sello,
+            sfx_wav, dur_total=dur_total, marcas_whoosh=marcas_corte,
+            golpe_inicio=True, marcas_sello=marcas_sello,
         )
 
         inputs_all = ["-i", raw_mp4, "-i", path_mp3]
@@ -1407,17 +1392,14 @@ def renderizar_con_remotion_lab(
 
         subprocess.run(
             [
-                "ffmpeg", "-y", *inputs_all,
+                _bin("ffmpeg"), "-y", *inputs_all,
                 "-filter_complex", af_final,
                 "-map", "0:v", "-map", "[aout]",
                 "-t", f"{dur_total:.2f}", "-r", "30",
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
                 "-movflags", "+faststart", out_mp4,
             ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=90,
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
         )
         return out_mp4
     finally:
