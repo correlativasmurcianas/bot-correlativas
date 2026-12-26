@@ -4,7 +4,7 @@ Reemplazo completo y retrocompatible con `salzillo_bot.py` y `salzillo_libro_bui
 Cero tokens IA. Protegido contra SSRF, OOM, WAF/timeouts (circuit breaker por dominio),
 consultas duplicadas y crashes de PyMuPDF (`tobytes`).
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -61,6 +61,8 @@ ANIO_MAX = 1835
 ANIO_MAX_EXT = 1945
 
 MAX_DOWNLOAD_BYTES = 40_000_000
+_MAX_XML_BYTES = 4_000_000
+_REGEX_XML_PELIGROSO = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _CARM_FORM_TTL_S = 1800.0
 _DOMAIN_COOLDOWN_S = 600.0
 _MAX_FALLOS_DOMINIO = 2
@@ -146,7 +148,7 @@ HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
         "Últimos años, enfermedad, testamento, codicilo, entierro en Capuchinas e inventario post-mortem (1783)",
         [
             "(salzillo OR zarzillo OR salcillo) AND (testamento OR codicilo OR inventario OR particion OR defuncion OR entierro)",
-            "(salzillo OR zarzillo) AND (capuchinas OR san_pedro OR 1783)",
+            "(salzillo OR zarzillo OR salcillo) AND (capuchinas OR san_pedro OR 1783)",
         ],
     ),
     (
@@ -283,6 +285,10 @@ def _limpiar(txt: str) -> str:
     ).lower().strip()
 
 
+def _md5_corto(texto: str, longitud: int = 8) -> str:
+    return hashlib.md5(texto.encode("utf-8"), usedforsecurity=False).hexdigest()[:longitud]
+
+
 def _safe_int(valor: object, default: int = 0) -> int:
     if isinstance(valor, bool):
         return default
@@ -308,14 +314,28 @@ def _url_externa_segura(url: str) -> bool:
         return False
     if parsed.scheme.lower() not in ("http", "https"):
         return False
-    host = (parsed.hostname or "").lower().strip()
-    if not host or host in ("localhost", "0.0.0.0") or host.endswith(".local"):
+    host = (parsed.hostname or "").lower().strip().strip("[]")
+    if (
+        not host
+        or host in ("localhost", "0.0.0.0", "metadata.google.internal")  # noqa: S104
+        or host.endswith((".local", ".localhost"))
+    ):
         return False
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return True
-    return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+        or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local)
+    )
 
 
 def _http_en_cooldown(url: str) -> bool:
@@ -726,7 +746,7 @@ def analizar_lagunas_cronologicas(
         url_q: str = "",
         estado: str = "PENDIENTE",
     ) -> None:
-        lid = "LAG_" + hashlib.md5(f"{eje}|{a_ini}|{a_fin}|{fuente}|{query[:65]}".encode("utf-8")).hexdigest()[:10].upper()
+        lid = "LAG_" + _md5_corto(f"{eje}|{a_ini}|{a_fin}|{fuente}|{query[:65]}", 10).upper()
         if lid in ids_vistos:
             return
         ids_vistos.add(lid)
@@ -898,10 +918,10 @@ def _buscar_carm_paginado(
             for a in tr.find_all("a", href=True):
                 h = str(a["href"]).strip()
                 if h and not h.lower().startswith("javascript:") and h != "#":
-                    det_url = h if h.startswith("http") else f"https://archivo.carm.es/ArchivoGeneral/{h.lstrip('/')}"
+                    det_url = urljoin(busc["url"], h)
                     break
             m_id = re.search(r"[?&]id=(\d+)", det_url)
-            sufijo_id = m_id.group(1) if m_id is not None else hashlib.md5(txt.encode("utf-8")).hexdigest()[:8]
+            sufijo_id = m_id.group(1) if m_id is not None else _md5_corto(txt, 8)
             clave = f"CARM:{sig}:{anio}:{sufijo_id}"
             if clave in claves_ya:
                 continue
@@ -932,7 +952,7 @@ def _buscar_carmesi(s: Any, query: str, url_form: str, claves_ya: set[str]) -> l
         if len(txt) < 10 or "METHOD=" not in href or not any(k in _limpiar(txt) for k in ("salz", "salc", "zarz", "alcaraz", "taib", "taiv")):
             continue
         full_u = urljoin(base_u, href)
-        h_id = hashlib.md5(full_u.encode("utf-8")).hexdigest()[:8]
+        h_id = _md5_corto(full_u, 8)
         clave = f"CARMESI:{h_id}"
         if clave in claves_ya:
             continue
@@ -967,7 +987,7 @@ def _buscar_amm_pandora4(s: Any, url_res: str, eje: str, claves_ya: set[str]) ->
             continue
         full_u = urljoin(url_res, href)
         m_id = re.search(r"id=(\d+)", full_u) or re.search(r"parent[:%3A]+(\d+)", full_u)
-        oid = m_id.group(1) if m_id is not None else hashlib.md5(full_u.encode("utf-8")).hexdigest()[:8]
+        oid = m_id.group(1) if m_id is not None else _md5_corto(full_u, 8)
         clave = f"AMM:{oid}"
         if clave in claves_ya:
             continue
@@ -1035,10 +1055,15 @@ def _buscar_hispana_sru(s: Any, query: str, claves_ya: set[str]) -> list[dict[st
     if r is None:
         return []
     txt_xml = str(getattr(r, "text", "") or "")
-    if "<" not in txt_xml:
+    if (
+        "<" not in txt_xml
+        or _REGEX_XML_PELIGROSO.search(txt_xml)
+        or len(txt_xml.encode("utf-8", errors="ignore")) > _MAX_XML_BYTES
+    ):
         return []
     try:
-        root = ET.fromstring(txt_xml)
+        # DTD/ENTITY bloqueados arriba y tamaño acotado a _MAX_XML_BYTES.
+        root = ET.fromstring(txt_xml)  # noqa: S314
     except ET.ParseError:
         return []
 
@@ -1059,7 +1084,7 @@ def _buscar_hispana_sru(s: Any, query: str, claves_ya: set[str]) -> list[dict[st
                 id_url = val
         if not tit or not id_url:
             continue
-        h_id = hashlib.md5(id_url.encode("utf-8")).hexdigest()[:8]
+        h_id = _md5_corto(id_url, 8)
         clave = f"HISPANA:{h_id}"
         if clave in claves_ya:
             continue
@@ -1089,7 +1114,7 @@ def _buscar_digibib(s: Any, url_form: str, prefijo: str, query: str, claves_ya: 
             continue
         full_u = urljoin(base_u, href)
         m_id = re.search(r"(?:id|path)=(\d+)", full_u)
-        rid = m_id.group(1) if m_id is not None else hashlib.md5(full_u.encode("utf-8")).hexdigest()[:8]
+        rid = m_id.group(1) if m_id is not None else _md5_corto(full_u, 8)
         clave = f"{prefijo}:{rid}"
         if clave in claves_ya:
             continue
@@ -1171,7 +1196,7 @@ def _buscar_bne_sparql_y_bdh(s: Any, claves_ya: set[str]) -> list[dict[str, Any]
             if "detalle/" not in href.lower() and "bdh-rd" not in href.lower():
                 continue
             full_u = urljoin(base_bdh, href)
-            bid = hashlib.md5(full_u.encode("utf-8")).hexdigest()[:8]
+            bid = _md5_corto(full_u, 8)
             clave = f"BNE:BDH_{bid}"
             if clave in claves_ya:
                 continue
@@ -1207,7 +1232,7 @@ def _buscar_ceres_museos(s: Any, query: str, url_form: str, claves_ya: set[str])
         if "salzillo" not in _limpiar(txt) and "salcillo" not in _limpiar(txt):
             continue
         full_u = urljoin(base_u, href)
-        cid = hashlib.md5(full_u.encode("utf-8")).hexdigest()[:8]
+        cid = _md5_corto(full_u, 8)
         clave = f"CERES:{cid}"
         if clave in claves_ya:
             continue
@@ -1423,7 +1448,8 @@ def descargar_documento_externo(
         if trafilatura is not None
         else soup.get_text("\n", strip=True)
     ).strip()
-    if ("salzillo" in _limpiar(txt_pag) or "salcillo" in _limpiar(txt_pag)) and len(txt_pag) >= 280:
+    txt_norm = _limpiar(txt_pag)
+    if any(k in txt_norm for k in ("salzillo", "salcillo", "zarzillo", "sarcillo")) and len(txt_pag) >= 280:
         return (
             txt_pag.encode("utf-8"),
             "txt",
@@ -1737,9 +1763,13 @@ def cruce_solo_lectura_hemeroteca_y_libro(
         obra_m, sc = _emparejar_obra(norm)
         if sc < 70:
             continue
+        eid_f = f"CRU_FOT_{r[0]}"
+        if eid_f in vistos:
+            continue
+        vistos.add(eid_f)
         salidas.append(
             [
-                f"CRU_FOT_{r[0]}", "Libro_Fotos", idx, str(r[6] if len(r) > 6 else ""),
+                eid_f, "Libro_Fotos", idx, str(r[6] if len(r) > 6 else ""),
                 str(r[6] if len(r) > 6 else ""), "Fototeca Drive", str(r[2] or ""),
                 obra_m, sc, "fotografia_historica", str(r[5] or r[2])[:350],
                 str(r[10] if len(r) > 10 else "")[:240], str(r[3] or ""), "PENDIENTE_CURAR",
