@@ -1,1 +1,1 @@
-# Paquete de plugins aislados para modos experimentales de Reels.
+# Paquete autodescubierto de modos experimentales de Reels (ver modos_lab.py).
