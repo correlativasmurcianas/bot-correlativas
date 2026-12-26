@@ -7,6 +7,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,10 @@ if SA_KEY_RAW:
     drive_svc = build("drive", "v3", credentials=creds, cache_discovery=False)
 else:
     SA_KEY_JSON = {}
+
+
+def _bin(nombre: str) -> str:
+    return shutil.which(nombre) or nombre
 
 
 def _sheets_exec(req: Any) -> Any:
@@ -259,7 +264,6 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
         if isinstance(r, list) and len(r) >= 2 and str(r[0]).strip() != "STORY_IG" and _normalizar_fecha_dmy(str(r[1])) in (hoy_norm, ayer_norm):
             return False, f"Ya se registró una Story el {r[1]}."
 
-    # Compatible tanto con Auditoria_IG antiguo ('Fecha decisión Story') como v5 ('Actualizado (ES)')
     fec_dec_raw = mapa.get("Fecha decisión Story") or mapa.get("Actualizado (ES)", "")
     if _normalizar_fecha_dmy(fec_dec_raw) == hoy_norm and mapa.get("Publicar Story hoy (SI/NO)") in ("SI", "NO"):
         return (mapa["Publicar Story hoy (SI/NO)"] == "SI"), mapa.get("Motivo decisión Story hoy", "Decisión de Auditoria_IG.")
@@ -503,7 +507,7 @@ def construir_story_fotografia_inedita_mp4(
     )
     subprocess.run(
         [
-            "ffmpeg", "-y", "-loop", "1", "-i", bg_path, "-i", ov_path, "-ss", str(marcha_start), "-i", audio_marcha,
+            _bin("ffmpeg"), "-y", "-loop", "1", "-i", bg_path, "-i", ov_path, "-ss", str(marcha_start), "-i", audio_marcha,
             "-filter_complex", f"{vf};{af}", "-map", "[vout]", "-map", "[aout]",
             "-t", f"{duracion:.2f}", "-r", str(fps),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k",
@@ -656,7 +660,7 @@ def _formato_tiempo_srt(segundos: float) -> str:
 
 def obtener_duracion_audio(path_audio: str) -> float:
     out = subprocess.check_output(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path_audio],
+        [_bin("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path_audio],
         timeout=20,
     )
     return float(out.decode().strip())
@@ -674,7 +678,7 @@ def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str) -> None:
             wf.setframerate(24000)
             wf.writeframes(audio_bytes)
     subprocess.run(
-        ["ffmpeg", "-y", "-i", path_wav, "-ar", "48000", "-ac", "2", "-b:a", "128k", path_mp3],
+        [_bin("ffmpeg"), "-y", "-i", path_wav, "-ar", "48000", "-ac", "2", "-b:a", "128k", path_mp3],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
     )
     try:
@@ -741,7 +745,7 @@ def generar_voz_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
             for w in palabras
         ]
         tot, cur_t = (sum(pesos) or 1.0), 0.04
-        for w, p in zip(palabras, pesos):
+        for w, p in zip(palabras, pesos, strict=True):
             dw = max(0.08, (duracion - 0.08) * (p / tot))
             eventos.append((cur_t, cur_t + dw, w))
             cur_t += dw
@@ -847,6 +851,7 @@ def construir_story_pro_mp4(tmp_dir: str, imagenes: list[Image.Image], etiqueta:
     trans_dur = 0.45 if n > 1 else 0.0
     dur_clip = max(3.0, (dur_total + (n - 1) * trans_dur) / n)
     frames_clip, clips = int(round(dur_clip * 30)), []
+    ffmpeg_bin = _bin("ffmpeg")
     for idx, im in enumerate(imagenes):
         bg_p, ov_p = os.path.join(tmp_dir, f"st_bg_{idx:02d}.jpg"), os.path.join(tmp_dir, f"st_ov_{idx:02d}.png")
         _preparar_fondo_fullbleed(im).convert("RGB").save(bg_p, quality=94)
@@ -860,7 +865,7 @@ def construir_story_pro_mp4(tmp_dir: str, imagenes: list[Image.Image], etiqueta:
         clip_p = os.path.join(tmp_dir, f"st_clip_{idx:02d}.mp4")
         subprocess.run(
             [
-                "ffmpeg", "-y", "-loop", "1", "-i", bg_p, "-i", ov_p,
+                ffmpeg_bin, "-y", "-loop", "1", "-i", bg_p, "-i", ov_p,
                 "-filter_complex", f"[0:v]scale=1620:2880,zoompan={zp}:d={frames_clip}:s=1080x1920:fps=30[bg];[bg][1:v]overlay=0:0,format=yuv420p[v]",
                 "-map", "[v]", "-t", f"{dur_clip:.3f}", "-r", "30",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", clip_p,
@@ -892,7 +897,7 @@ def construir_story_pro_mp4(tmp_dir: str, imagenes: list[Image.Image], etiqueta:
     )
     subprocess.run(
         [
-            "ffmpeg", "-y", *inputs, "-filter_complex", f"{filter_v};{filter_a}",
+            ffmpeg_bin, "-y", *inputs, "-filter_complex", f"{filter_v};{filter_a}",
             "-map", "[vout]", "-map", "[aout]", "-t", f"{dur_total:.2f}", "-r", "30",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k",
             "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4,
@@ -958,7 +963,7 @@ def determinar_turno_story() -> str:
 
 def main() -> None:
     print("==================================================")
-    print("  CURADOR DE HISTORIAS DUAL v4.1 (TY + SAFE ZONES)")
+    print("  CURADOR DE HISTORIAS DUAL v4.2 (RUFF-S + TY)")
     print("==================================================")
     ahora_check = datetime.now(TZ_ES)
     autorizado, motivo_aut = comprobar_autorizacion_especialistas_ig(ahora_check)
