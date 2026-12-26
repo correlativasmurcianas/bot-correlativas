@@ -9,12 +9,11 @@ Valida sin llamadas reales de red ni gasto de tokens IA:
 - Agentes independientes por plataforma (`agentes_especialistas_plataforma.py`).
 - Facebook, Re-adaptación -14 LUFS, YouTube Shorts/Doc 16:9, TikTok, Threads, Monetización y Landing.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 """
 
 from __future__ import annotations
 
-import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -75,13 +74,12 @@ from salzillo_buscador_lagunas import (
 from salzillo_catastro_cache import (
     CatastroCacheClient,
     parsear_getfeatureinfo_ref_catastral,
+    parsear_respuesta_wfs_parcela,
 )
 from telegram_aprobacion_hub import (
-    PropuestaAprobacion,
     TelegramAprobacionHub,
     listar_aprobadas_en_ventana,
     marcar_publicada,
-    registrar_propuesta_para_revision,
 )
 from tiktok_threads_especialistas import (
     construir_hilo_editorial,
@@ -411,6 +409,8 @@ class TestEcosistemaCompleto(unittest.TestCase):
         self.assertEqual(pal.tunica_hex, "#B81D24")
 
         self.assertFalse(url_publica_segura("http://127.0.0.1/admin"))
+        self.assertFalse(url_publica_segura("http://[::ffff:127.0.0.1]/"))
+        self.assertFalse(url_publica_segura("http://metadata.google.internal/"))
         self.assertFalse(url_publica_segura("file:///etc/passwd"))
         self.assertTrue(url_publica_segura("https://archivo.carm.es/test"))
 
@@ -454,10 +454,11 @@ class TestEcosistemaCompleto(unittest.TestCase):
         )
 
         self.assertFalse(_url_externa_segura("http://192.168.1.1/test"))
+        self.assertIsNone(parsear_respuesta_wfs_parcela("<!DOCTYPE foo><x/>", 37.98, -1.13))
         lags = analizar_lagunas_cronologicas(
             docs_rows=[["k1", 1700]], props_rows=[], obras_rows=[], indice_rows=[]
         )
-        self.assertTrue(any(l["anio_fin"] == 1785 for l in lags))
+        self.assertTrue(any(lag["anio_fin"] == 1785 for lag in lags))
 
         sols_v = generar_solicitudes_permiso_videos(
             [
@@ -485,7 +486,8 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 p2 = cat.consultar_parcela(37.9861, -1.1341, fecha_catastro_hist="2020-01-01")
                 self.assertIsNotNone(p1)
                 self.assertIsNotNone(p2)
-                assert p1 is not None and p2 is not None
+                if p1 is None or p2 is None:
+                    self.fail("Se esperaban ambas parcelas catastrales no nulas.")
                 self.assertEqual(p1.ref_catastral, "30030A001000230000AB")
                 self.assertTrue(p2.origen_cache)
                 self.assertEqual(http.calls, 1)
@@ -505,6 +507,7 @@ class TestEcosistemaCompleto(unittest.TestCase):
         self.assertEqual(len(hallazgos), 2)
         # Orden estricto: 1932 antes que 1948; Cartagena rechazada.
         self.assertEqual(hallazgos[0].anio, 1932)
+        self.assertEqual(hallazgos[0].duracion_s, 45)
         self.assertTrue(hallazgos[0].apto_descarga_auto())
         self.assertEqual(hallazgos[1].anio, 1948)
         self.assertFalse(hallazgos[1].apto_descarga_auto())
@@ -658,11 +661,28 @@ class TestEcosistemaCompleto(unittest.TestCase):
                     conn, "Murcia Barroca", "Documental histórico.", caps, base / "yt", banda_sonora_mp3=Path("bgm.mp3")
                 )
                 self.assertEqual(doc["duracion_total_s"], 570.0)
-                self.assertIn("sidechaincompress", " ".join(list(doc["comando_ffmpeg"])))  # type: ignore[arg-type]
+                cmd_ff = doc["comando_ffmpeg"]
+                if not isinstance(cmd_ff, list):
+                    self.fail("comando_ffmpeg debe ser una lista.")
+                self.assertIn("sidechaincompress", " ".join(str(x) for x in cmd_ff))
+
+                # Verifica que la ruta local MP4 se conserve en SQLite para YouTube.
+                doc_row = conn.execute(
+                    "SELECT preview_url, payload_json FROM telegram_aprobaciones WHERE aprobacion_id = ?",
+                    (str(doc["aprobacion_id"]),),
+                ).fetchone()
+                self.assertIsNotNone(doc_row)
+                if doc_row is not None:
+                    self.assertTrue(str(doc_row["preview_url"]).endswith("doc_murcia_16_9.mp4"))
+                    self.assertIn("doc_murcia_16_9.mp4", str(doc_row["payload_json"]))
 
                 tk_hook = construir_hook_tiktok("Santa Cena", "Salzillo", "1763")
                 self.assertLessEqual(len(tk_hook), 52)
-                self.assertTrue(preparar_tiktok_con_agentes(conn, p_reels[0])["aprobada_por_auditor"])
+                tk_res = preparar_tiktok_con_agentes(conn, p_reels[0])
+                self.assertTrue(tk_res["aprobada_por_auditor"])
+                tk_payload = tk_res.get("payload")
+                if isinstance(tk_payload, dict):
+                    self.assertTrue(bool(tk_payload.get("es_video")))
 
                 hilo_th = construir_hilo_editorial(
                     "Protocolo 1763",
@@ -713,7 +733,7 @@ class TestEcosistemaCompleto(unittest.TestCase):
                         conn,
                         {"verification_token": "malo", "email": "a@b.es", "amount": "5.00"},
                         origen_pasarela="kofi",
-                        token_esperado="secreto_real",
+                        token_esperado="secreto_real",  # noqa: S106
                     )
                 res_k = procesar_webhook_kofi_o_stripe(
                     conn,
@@ -727,7 +747,7 @@ class TestEcosistemaCompleto(unittest.TestCase):
                         "utm_source": "facebook",
                     },
                     origen_pasarela="kofi",
-                    token_esperado="secreto_real",
+                    token_esperado="secreto_real",  # noqa: S106
                 )
                 self.assertTrue(res_k["nuevo"])
                 # Idempotencia ante reenvío del mismo webhook.
@@ -740,7 +760,7 @@ class TestEcosistemaCompleto(unittest.TestCase):
                         "amount": "34.90",
                     },
                     origen_pasarela="kofi",
-                    token_esperado="secreto_real",
+                    token_esperado="secreto_real",  # noqa: S106
                 )
                 self.assertFalse(res_dup["nuevo"])
                 self.assertEqual(exportar_suscriptores_csv(conn, base / "subs.csv"), 1)
