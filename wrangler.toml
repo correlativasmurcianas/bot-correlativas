@@ -2,3 +2,7 @@ name = "correlativas-tg-webhook"
 main = "tg_webhook_worker.js"
 compatibility_date = "2026-12-26"
 workers_dev = true
+
+[[kv_namespaces]]
+binding = "TG_UPDATES"
+id = "7d36cc81da1545beadf9707c462440bd"
