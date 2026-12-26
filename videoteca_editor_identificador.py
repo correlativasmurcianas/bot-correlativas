@@ -9,7 +9,7 @@ Flujo:
 5. Recorte y normalización -14 LUFS SOLO de clips ganadores -> subida opcional a Drive.
 6. Purga total del bruto y descartados en `finally:` + lápida permanente en SQLite.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ import argparse
 import base64
 import importlib
 import importlib.util
-import io
 import json
 import os
 import re
@@ -121,15 +120,20 @@ def descargar_video_efimero(url: str, destino: Path, max_bytes: int = MAX_BYTES_
     if not url_publica_segura(url):
         return False
     destino.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310
         url,
         headers={"User-Agent": "LasCorrelativasMurcianas-EditorVideoteca/1.0 (+research)"},
         method="GET",
     )
     leidos = 0
     try:
-        with urllib.request.urlopen(req, timeout=60.0) as resp, destino.open("wb") as fh:
+        with urllib.request.urlopen(req, timeout=60.0) as resp, destino.open("wb") as fh:  # noqa: S310
             if int(resp.status) >= 400:
+                destino.unlink(missing_ok=True)
+                return False
+            ctype = str(resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype or "application/json" in ctype:
+                destino.unlink(missing_ok=True)
                 return False
             while True:
                 bloque = resp.read(1024 * 1024)
@@ -137,10 +141,15 @@ def descargar_video_efimero(url: str, destino: Path, max_bytes: int = MAX_BYTES_
                     break
                 leidos += len(bloque)
                 if leidos > max_bytes:
+                    destino.unlink(missing_ok=True)
                     return False
                 fh.write(bloque)
-        return leidos >= 10_000
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
+        if leidos < 10_000:
+            destino.unlink(missing_ok=True)
+            return False
+        return True
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
+        destino.unlink(missing_ok=True)
         return False
 
 
@@ -159,7 +168,10 @@ def sondear_video_ffprobe(ruta_video: Path) -> InfoVideo | None:
         "json",
         str(ruta_video),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
     if proc.returncode != 0:
         return None
     try:
@@ -217,7 +229,10 @@ def detectar_cortes_escena(
         "null",
         "-",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
+    except (subprocess.TimeoutExpired, OSError):
+        return []
     puntos: list[float] = [0.0]
     for match in _REGEX_PTS_TIME.finditer(proc.stderr or ""):
         try:
@@ -296,7 +311,10 @@ def _extraer_frame_jpg(ruta_video: Path, ts_s: float, salida_jpg: Path) -> bool:
         "4",
         str(salida_jpg),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=25)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=25)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
     return proc.returncode == 0 and salida_jpg.is_file() and salida_jpg.stat().st_size > 1200
 
 
@@ -406,16 +424,19 @@ def identificar_y_juzgar_clip(
         'SOLO JSON: {"es_util":true,"es_murcia_capital":true,"cofradia_key":"otros","anio_verificado":"","paso_o_lugar":"...","hecho_verificado":"1-2 frases fieles solo a metadatos/imagen","calidad_1_10":8}'
     )
 
-    res1: object = ia.analizar_documento_multimotor(
-        collage_bytes,
-        "image/jpeg",
-        prompt_ag1,
-        max_seg=70,
-        max_tokens=750,
-        tarea="auditar",
-        nivel_razonamiento="LOW",
-        claves_requeridas=("es_util", "cofradia_key", "calidad_1_10"),
-    )
+    try:
+        res1: object = ia.analizar_documento_multimotor(
+            collage_bytes,
+            "image/jpeg",
+            prompt_ag1,
+            max_seg=70,
+            max_tokens=750,
+            tarea="auditar",
+            nivel_razonamiento="LOW",
+            claves_requeridas=("es_util", "cofradia_key", "calidad_1_10"),
+        )
+    except Exception:
+        return None
     if not isinstance(res1, dict) or not bool(res1.get("es_util")):
         return None
     if not bool(res1.get("es_murcia_capital", False)):
@@ -426,7 +447,7 @@ def identificar_y_juzgar_clip(
         cof_k = "otros"
     try:
         calidad = float(str(res1.get("calidad_1_10") or 0))
-    except ValueError:
+    except (ValueError, TypeError):
         calidad = 0.0
     if calidad < NOTA_MINIMA_APROBACION:
         return None
@@ -439,16 +460,19 @@ def identificar_y_juzgar_clip(
         "Coteja contra el collage y los metadatos. Rechaza si inventa datos, confunde ciudad o promete algo invisible.\n"
         'SOLO JSON: {"dictamen":"APROBADO|RECHAZADO","hecho_corregido":"...","anio_verificado":"...","motivo":"..."}'
     )
-    res2: object = ia.analizar_documento_multimotor(
-        collage_bytes,
-        "image/jpeg",
-        prompt_juez,
-        max_seg=60,
-        max_tokens=600,
-        tarea="auditar",
-        nivel_razonamiento="LOW",
-        claves_requeridas=("dictamen",),
-    )
+    try:
+        res2: object = ia.analizar_documento_multimotor(
+            collage_bytes,
+            "image/jpeg",
+            prompt_juez,
+            max_seg=60,
+            max_tokens=600,
+            tarea="auditar",
+            nivel_razonamiento="LOW",
+            claves_requeridas=("dictamen",),
+        )
+    except Exception:
+        return None
     if not isinstance(res2, dict):
         return None
     dictamen = str(res2.get("dictamen") or "RECHAZADO").strip().upper()
@@ -491,7 +515,7 @@ def recortar_clip_broadcast(
         "-t",
         f"{dur:.2f}",
         "-vf",
-        "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,setsar=1",
+        "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
         "-c:v",
         "libx264",
         "-preset",
@@ -506,7 +530,10 @@ def recortar_clip_broadcast(
     else:
         cmd.append("-an")
     cmd.extend(["-movflags", "+faststart", str(salida_mp4)])
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
     return proc.returncode == 0 and salida_mp4.is_file() and salida_mp4.stat().st_size > 20_000
 
 
@@ -519,7 +546,7 @@ def subir_clip_drive_apps_script(
     webapp_secret: str = "",
 ) -> str:
     """Reutiliza el contrato exacto de tu Apps Script (`DRIVE_UPLOAD_URL`)."""
-    if not drive_upload_url or not clip_path.is_file():
+    if not drive_upload_url or not url_publica_segura(drive_upload_url) or not clip_path.is_file():
         return ""
     payload: dict[str, str] = {
         "folderId": folder_id or "VIDEOTECA_CLIPS_MURCIA",
@@ -530,19 +557,21 @@ def subir_clip_drive_apps_script(
     if webapp_secret:
         payload["secret"] = webapp_secret
     data_bytes = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310
         drive_upload_url,
         data=data_bytes,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120.0) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+        with urllib.request.urlopen(req, timeout=120.0) as resp:  # noqa: S310
+            if int(resp.status) >= 400:
+                return ""
+            raw = resp.read(1_000_000).decode("utf-8", errors="replace")
             decoded: object = json.loads(raw) if raw.strip().startswith("{") else {}
             if isinstance(decoded, dict):
                 return str(decoded.get("url") or "")
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
         return ""
     return ""
 
@@ -607,7 +636,11 @@ def procesar_video_efimero(
         _marcar_estado_video(conn, video_key, "OMITIDO_TAMANO")
         return []
 
+    # Evita descargar hasta 1,8 GB y marcar SIN_CLIPS_UTILES si ia_comite no está disponible.
     ia_mod = _cargar_ia_comite()
+    if ia_mod is None:
+        return []
+
     clips_aprobados: list[ClipAprobado] = []
 
     with tempfile.TemporaryDirectory(prefix="videoteca_work_") as tmp_str:
