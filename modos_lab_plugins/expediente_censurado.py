@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import re
+
+from PIL import Image
+
+import herramientas_lab as hl
+
+MODO_ID = "EXPEDIENTE_CENSURADO"
+MODO_META = {
+    "nombre": "🕵️ Expediente Desclasificado",
+    "descripcion": "Barras negras de censura cubriendo la revelación documental hasta el 36% del vídeo con golpe de sello notarial. Máxima retención hasta el final.",
+    "estilo": "expediente_censurado",
+    "prioridad": 40,
+}
+
+
+def construir(
+    tmp_dir: str,
+    orig_img: Image.Image | None,
+    lamina_imgs: list,
+    logo_img: Image.Image | None,
+    escudo_img: Image.Image | None,
+    cofradia: str,
+    periodico: str,
+    fecha_doc: str,
+    texto_locucion: str,
+    laminas_texto: list,
+    path_mp3: str,
+    path_srt: str,
+    path_ass: str,
+    dur_audio: float,
+    audio_marcha: str,
+    marcha_start: int,
+    out_mp4: str,
+    **kwargs,
+):
+    citas: list[str] = []
+    for lt in (laminas_texto or []):
+        cuerpo = str((lt or {}).get("cuerpo") or "").strip()
+        m = re.search(r"[«\"]([^»\"]{12,130})[»\"]", cuerpo)
+        if m:
+            citas.append(m.group(1).strip())
+        elif len(cuerpo) >= 24:
+            citas.append(cuerpo.split(".")[0][:125])
+
+    return hl.renderizar_con_remotion_lab(
+        tmp_dir=tmp_dir,
+        estilo="expediente_censurado",
+        orig_img=orig_img,
+        lamina_imgs=lamina_imgs,
+        logo_img=logo_img,
+        escudo_img=escudo_img,
+        cofradia=cofradia,
+        periodico=periodico,
+        fecha_doc=fecha_doc,
+        laminas_texto=laminas_texto,
+        path_mp3=path_mp3,
+        path_srt=path_srt,
+        dur_audio=max(float(dur_audio or 0.0), 12.0),
+        audio_marcha=audio_marcha,
+        marcha_start=marcha_start,
+        out_mp4=out_mp4,
+        citas_resaltar=citas,
+        hook_titulo="¿QUÉ OCULTA ESTE ARCHIVO?",
+    )
+
+
+construir_expediente_censurado = construir
