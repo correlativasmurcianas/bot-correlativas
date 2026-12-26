@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from typing import Any
 
 import ia_comite
 import notificador
@@ -22,12 +23,15 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image
 
+pymupdf: Any = None
 try:
-    import pymupdf
-except Exception:
-    pymupdf = None
+    import pymupdf as _pymupdf
 
-if hasattr(sys.stdout, "reconfigure"):
+    pymupdf = _pymupdf
+except Exception:
+    pass
+
+if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
 
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
@@ -76,11 +80,11 @@ ARCHIVOS_PROHIBIDOS_AUTO = {
 }
 
 _HTTP = requests.Session()
-sheets_svc = None
-drive_svc = None
+sheets_svc: Any = None
+drive_svc: Any = None
 
 
-def _get_services():
+def _get_services() -> tuple[Any, Any]:
     global sheets_svc, drive_svc
     if sheets_svc is None or drive_svc is None:
         if not SA_KEY_RAW:
@@ -115,7 +119,7 @@ def _avisar_seguro(titulo: str, cuerpo: str) -> None:
         print(f"   [Aviso notificador] {str(e)[:120]}")
 
 
-def _sheets_exec_lab(req):
+def _sheets_exec_lab(req: Any) -> Any:
     for intento in range(3):
         try:
             return req.execute()
@@ -131,6 +135,7 @@ def _sheets_exec_lab(req):
                 time.sleep(4 * (intento + 1))
                 continue
             raise
+    return {}
 
 
 def _gh_headers() -> dict[str, str]:
@@ -190,27 +195,29 @@ def _leer_modo_id_de_plugin(ruta_plugin: str) -> str:
 def _es_modo_legado_activo() -> bool:
     try:
         s_svc, _ = _get_services()
-        rows = _sheets_exec_lab(
+        resp = _sheets_exec_lab(
             s_svc.spreadsheets().values().get(
                 spreadsheetId=SHEET_ID, range=f"'{TAB_CONTROL_LEGADO}'!A2:G"
             )
-        ).get("values", [])
-        if not rows:
+        )
+        rows = resp.get("values", []) if isinstance(resp, dict) else []
+        if not rows or not isinstance(rows[-1], list):
             return False
         return str(rows[-1][2] if len(rows[-1]) > 2 else "").strip().upper() == "LEGADO_ACTIVO"
     except Exception:
         return False
 
 
-def _buscar_fila_propuesta(id_prop: str) -> tuple[int | None, list | None]:
+def _buscar_fila_propuesta(id_prop: str) -> tuple[int | None, list[Any] | None]:
     s_svc, _ = _get_services()
-    rows = _sheets_exec_lab(
+    resp = _sheets_exec_lab(
         s_svc.spreadsheets().values().get(
             spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:P"
         )
-    ).get("values", [])
+    )
+    rows = resp.get("values", []) if isinstance(resp, dict) else []
     for idx, r in enumerate(rows, start=2):
-        if r and str(r[0]).strip() == id_prop:
+        if isinstance(r, list) and r and str(r[0]).strip() == id_prop:
             return idx, r
     return None, None
 
@@ -263,12 +270,12 @@ def _actualizar_propuesta(
         )
 
 
-def _eliminar_demo_drive(url_o_id: str) -> None:
+def _eliminar_demo_drive(url_o_id: object) -> None:
     val = str(url_o_id or "").strip()
     if not val or not DRIVE_UPLOAD_URL or "http" not in val:
         return
     try:
-        pay = {"accion": "eliminar_archivo", "url": val}
+        pay: dict[str, str] = {"accion": "eliminar_archivo", "url": val}
         if WEBAPP_SECRET:
             pay["secret"] = WEBAPP_SECRET
         _HTTP.post(DRIVE_UPLOAD_URL, json=pay, allow_redirects=True, timeout=20)
@@ -277,16 +284,15 @@ def _eliminar_demo_drive(url_o_id: str) -> None:
         print(f"   [Aviso autolimpieza Drive] {_log_seguro(e)[:120]}")
 
 
-def _respuesta_ia_valida(d: dict | None) -> bool:
+def _respuesta_ia_valida(d: dict[str, Any] | None) -> bool:
     if not isinstance(d, dict):
         return False
-    return (
-        (isinstance(d.get("archivos"), dict) and len(d["archivos"]) > 0)
-        or (isinstance(d.get("parches"), dict) and len(d["parches"]) > 0)
-    )
+    arch = d.get("archivos")
+    parc = d.get("parches")
+    return (isinstance(arch, dict) and len(arch) > 0) or (isinstance(parc, dict) and len(parc) > 0)
 
 
-def _aplicar_parches_texto(original: str, parches: list) -> tuple[bool, str, str]:
+def _aplicar_parches_texto(original: str, parches: object) -> tuple[bool, str, str]:
     if not isinstance(parches, list) or not parches:
         return False, "", "Lista de parches vacía o inválida."
     nuevo = original
@@ -362,7 +368,7 @@ def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
 
 
 def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema: bool = False) -> tuple[bool, str]:
-    py_mods = []
+    py_mods: list[str] = []
     for rel in rutas_modificadas:
         p = os.path.join(ROOT, rel)
         if rel.endswith(".py") and os.path.exists(p):
@@ -436,7 +442,7 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
 
 
 def _resolver_objetivos_edicion(tipo: str, tit: str, archivos_raw: list[str]) -> tuple[list[str], str]:
-    plugins_existentes = []
+    plugins_existentes: list[str] = []
     p_dir = os.path.join(ROOT, PLUGINS_DIR)
     if os.path.isdir(p_dir):
         plugins_existentes = sorted(
@@ -478,7 +484,10 @@ def _resolver_objetivos_edicion(tipo: str, tit: str, archivos_raw: list[str]) ->
             return [plugins_existentes[0]], os.path.splitext(os.path.basename(plugins_existentes[0]))[0]
         return [f"{PLUGINS_DIR}/{PLANTILLA_LIMPIA_PLUGIN}"], os.path.splitext(PLANTILLA_LIMPIA_PLUGIN)[0]
 
-    validos = [a for a in archivos_raw if os.path.isfile(os.path.join(ROOT, a)) and a not in ARCHIVOS_PROHIBIDOS_AUTO and a != "modos_lab.py"]
+    validos = [
+        a for a in archivos_raw
+        if os.path.isfile(os.path.join(ROOT, a)) and a not in ARCHIVOS_PROHIBIDOS_AUTO and a != "modos_lab.py"
+    ]
     if not validos:
         return [], f"No hay archivos válidos para editar ({', '.join(archivos_raw)})."
     return validos[:2], ""
@@ -497,7 +506,7 @@ def _restaurar_backups(backups: dict[str, str], rutas_escritas: list[str]) -> No
 
 
 def _generar_cambios_en_rama(
-    prop_row: list, rama: str, notas: str, t_inicio_global: float
+    prop_row: list[Any], rama: str, notas: str, t_inicio_global: float
 ) -> tuple[bool, str, str, list[str]]:
     tipo = str(prop_row[3] if len(prop_row) > 3 else "NUEVO_MODO").upper()
     tit = str(prop_row[4] if len(prop_row) > 4 else "")
@@ -594,7 +603,7 @@ def _generar_cambios_en_rama(
             omitir_lite=True,
             validador=_respuesta_ia_valida,
         )
-        if not _respuesta_ia_valida(res):
+        if not isinstance(res, dict) or not _respuesta_ia_valida(res):
             ultimo_error = "Ningún proveedor devolvió JSON válido con 'archivos' o 'parches'."
             print(f"   [Intento {intento_cod + 1}/3] {ultimo_error}")
             if intento_cod >= 1:
@@ -605,9 +614,11 @@ def _generar_cambios_en_rama(
         rutas_escritas: list[str] = []
         backups: dict[str, str] = {}
         error_parche = ""
+        raw_parches = res.get("parches")
+        raw_archivos = res.get("archivos")
 
-        if isinstance(res.get("parches"), dict) and res["parches"]:
-            for rel, lista_parches in res["parches"].items():
+        if isinstance(raw_parches, dict) and raw_parches:
+            for rel, lista_parches in raw_parches.items():
                 rel_norm = re.sub(r"^(?:\./)+", "", str(rel or "").strip().replace("\\", "/"))
                 if (
                     rel_norm not in archivos_permitidos
@@ -633,8 +644,8 @@ def _generar_cambios_en_rama(
                 ultimo_error = error_parche
                 print(f"   [Parche fallido {intento_cod + 1}/3] {error_parche[:240]}")
                 continue
-        else:
-            for rel, cont in res["archivos"].items():
+        elif isinstance(raw_archivos, dict):
+            for rel, cont in raw_archivos.items():
                 rel_norm = re.sub(r"^(?:\./)+", "", str(rel or "").strip().replace("\\", "/"))
                 if (
                     rel_norm not in archivos_permitidos
@@ -657,10 +668,7 @@ def _generar_cambios_en_rama(
             ultimo_error = "Ningún archivo válido dentro del objetivo fue devuelto."
             continue
 
-        hubo_cambio = any(
-            (rel not in backups) or _leer_archivo_utf8(rel) != backups[rel]
-            for rel in rutas_escritas
-        )
+        hubo_cambio = any((rel not in backups) or _leer_archivo_utf8(rel) != backups[rel] for rel in rutas_escritas)
         if not hubo_cambio:
             _restaurar_backups(backups, rutas_escritas)
             ultimo_error = "La IA devolvió código idéntico al actual (sin cambios reales)."
@@ -686,17 +694,18 @@ def _generar_cambios_en_rama(
     return False, ultimo_error or "No se pudo generar solución válida tras 3 intentos.", "", []
 
 
-def _recargar_modulos_lab():
+def _recargar_modulos_lab() -> Any:
     importlib.invalidate_caches()
     if "herramientas_lab" in sys.modules:
         importlib.reload(sys.modules["herramientas_lab"])
     import modos_lab
+
     importlib.reload(modos_lab)
     modos_lab.recargar_plugins()
     return modos_lab
 
 
-def _cargar_muestra_sandbox(rm) -> dict | None:
+def _cargar_muestra_sandbox(rm: Any) -> dict[str, Any] | None:
     s_svc, d_svc = _get_services()
     fila_hem = 0
     if ID_REEL_BASE.startswith("HEM_FILA:"):
@@ -705,14 +714,15 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
         except Exception:
             fila_hem = 0
 
-    rows_h = _sheets_exec_lab(s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!A2:M")).get("values", [])
-    candidatos_h = []
-    if fila_hem >= 2 and (fila_hem - 2) < len(rows_h):
+    rh_resp = _sheets_exec_lab(s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!A2:M"))
+    rows_h = rh_resp.get("values", []) if isinstance(rh_resp, dict) else []
+    candidatos_h: list[tuple[int, list[Any]]] = []
+    if fila_hem >= 2 and (fila_hem - 2) < len(rows_h) and isinstance(rows_h[fila_hem - 2], list):
         candidatos_h.append((fila_hem, rows_h[fila_hem - 2]))
     if not ID_REEL_BASE or ID_REEL_BASE.startswith("HEM_FILA:"):
-        cands_alt = []
+        cands_alt: list[tuple[int, float, int, list[Any]]] = []
         for idx_r, r in enumerate(rows_h, start=2):
-            if idx_r == fila_hem:
+            if not isinstance(r, list) or idx_r == fila_hem:
                 continue
             est = str(r[7] if len(r) > 7 else "").strip().lower()
             durl = str(r[9] if len(r) > 9 else "").strip()
@@ -740,14 +750,16 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
         nom_arch = str(fila_elegida[0] if len(fila_elegida) > 0 and fila_elegida[0] else f"fila {num_fila_h}").strip()
         if not orig_id:
             continue
-        jm = {}
+        jm: dict[str, Any] = {}
         try:
-            jm = json.loads(fila_elegida[12] if len(fila_elegida) > 12 else "{}")
+            parsed_jm = json.loads(fila_elegida[12] if len(fila_elegida) > 12 else "{}")
+            if isinstance(parsed_jm, dict):
+                jm = parsed_jm
         except Exception:
             pass
 
         b_orig = rm.descargar_drive_por_id(orig_id)
-        if not b_orig and d_svc and orig_id:
+        if not b_orig and d_svc is not None and orig_id:
             try:
                 fh = io.BytesIO()
                 dl = MediaIoBaseDownload(fh, d_svc.files().get_media(fileId=orig_id, supportsAllDrives=True))
@@ -776,7 +788,7 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
             print(f"   [Aviso Sandbox fila {num_fila_h}] {e_img}")
             continue
 
-        caja = jm.get("caja_recorte_norm") if isinstance(jm, dict) else None
+        caja = jm.get("caja_recorte_norm")
         if isinstance(caja, list) and len(caja) == 4:
             try:
                 vals_c = [float(v) for v in caja]
@@ -792,10 +804,11 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
             {"numero": 1, "titulo": cofradia, "cuerpo": f"{resumen} {anecdota}".strip()[:350]},
             {"numero": 2, "titulo": f"{periodico} ({fecha_doc})", "cuerpo": trans[:350] or resumen[:300]},
         ]
-        logo_img = None
-        rows_r = _sheets_exec_lab(s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!K2:K")).get("values", [])
+        logo_img: Any = None
+        rr_resp = _sheets_exec_lab(s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!K2:K"))
+        rows_r = rr_resp.get("values", []) if isinstance(rr_resp, dict) else []
         for rr in reversed(rows_r):
-            if rr and rr[0]:
+            if isinstance(rr, list) and rr and rr[0]:
                 logo_img = rm._descargar_pil_seguro(rm.extraer_drive_id(rr[0]))
                 if logo_img is not None:
                     break
@@ -807,10 +820,11 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
             "origen_sandbox": f"Hemeroteca ({nom_arch}, fila {num_fila_h})",
         }
 
-    rows_c = _sheets_exec_lab(s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!A2:R")).get("values", [])
-    cand = None
+    rc_resp = _sheets_exec_lab(s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cola_Reels'!A2:R"))
+    rows_c = rc_resp.get("values", []) if isinstance(rc_resp, dict) else []
+    cand: list[Any] | None = None
     for r in reversed(rows_c):
-        if len(r) < 10:
+        if not isinstance(r, list) or len(r) < 10:
             continue
         if ID_REEL_BASE and str(r[0]).strip() == ID_REEL_BASE:
             cand = r
@@ -818,16 +832,26 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
         if str(r[8] if len(r) > 8 else "").strip().startswith("[") and str(r[1] if len(r) > 1 else "") != "MIXTO":
             cand = r
             break
-    if not cand:
+    if cand is None:
         return None
-    cofradia, periodico, fecha_doc = str(cand[2] or "Semana Santa de Murcia"), str(cand[3] or "La Verdad"), str(cand[4] or "1946")
-    laminas_txt = json.loads(cand[7] or "[]")
-    file_ids = json.loads(cand[8] or "[]")
-    loc = str(cand[17] if len(cand) > 17 else "").strip() or rm.generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_txt, cand[6] if len(cand) > 6 else "")
+    cofradia = str(cand[2] or "Semana Santa de Murcia")
+    periodico = str(cand[3] or "La Verdad")
+    fecha_doc = str(cand[4] or "1946")
+    raw_lt = json.loads(cand[7] or "[]")
+    laminas_txt = raw_lt if isinstance(raw_lt, list) else []
+    raw_fids = json.loads(cand[8] or "[]")
+    file_ids = raw_fids if isinstance(raw_fids, list) else []
+    loc = str(cand[17] if len(cand) > 17 else "").strip() or rm.generar_guion_locucion(
+        cofradia, periodico, fecha_doc, laminas_txt, cand[6] if len(cand) > 6 else ""
+    )
+    lam_imgs = []
+    for fid in file_ids[:4]:
+        im_d = rm._descargar_pil_seguro(str(fid))
+        if im_d is not None:
+            lam_imgs.append(im_d)
     return {
         "cofradia": cofradia, "periodico": periodico, "fecha_doc": fecha_doc,
-        "laminas_txt": laminas_txt,
-        "lam_imgs": [im for fid in file_ids[:4] if (im := rm._descargar_pil_seguro(str(fid))) is not None],
+        "laminas_txt": laminas_txt, "lam_imgs": lam_imgs,
         "orig_img": rm._descargar_pil_seguro(rm.extraer_drive_id(cand[9] if len(cand) > 9 else "")),
         "logo_img": rm._descargar_pil_seguro(rm.extraer_drive_id(cand[10] if len(cand) > 10 else "")),
         "escudo_img": rm._descargar_pil_seguro(rm.extraer_drive_id(cand[11] if len(cand) > 11 else "")),
@@ -835,7 +859,7 @@ def _cargar_muestra_sandbox(rm) -> dict | None:
     }
 
 
-def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: list) -> tuple[str, dict]:
+def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: list[Any]) -> tuple[str, dict[str, Any]]:
     try:
         import auditor_creativo as ac
         import reels_maker as rm
@@ -858,7 +882,7 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
             modo_run = next(iter(modos_lab.MODOS_DISPONIBLES_LAB.keys()))
 
         muestra = _cargar_muestra_sandbox(rm)
-        if not muestra:
+        if muestra is None:
             return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": "FAIL-CLOSED: Sin muestra real de Hemeroteca/Cola_Reels."}
 
         print(f"   -> Sandbox renderizando modo [{modo_run}] sobre: {muestra['origen_sandbox']}")
@@ -898,7 +922,7 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
 
             print(
                 f"   [Re-auditoría Demo {modo_run}] aprobado={audit_res.get('aprobado')} | "
-                f"nota={audit_res.get('nota_1_10')}/10 | {audit_res.get('diagnostico_duro', '')[:140]}"
+                f"nota={audit_res.get('nota_1_10')}/10 | {str(audit_res.get('diagnostico_duro', ''))[:140]}"
             )
             if not audit_res.get("aprobado", False):
                 return "", audit_res
@@ -908,7 +932,8 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
                 _eliminar_demo_drive(old_demo_url)
 
             up = rm.subir_video_a_drive(mp4_bytes, CARPETA_SANDBOX, f"DEMO_LAB_{id_prop}_{int(time.time())}.mp4")
-            return str(up.get("url") or ""), audit_res
+            url_up = str(up.get("url") or "") if isinstance(up, dict) else ""
+            return url_up, audit_res
     except Exception as e:
         msg = f"FAIL-CLOSED: Crash en render/re-auditoría demo: {str(e)[:260]}"
         print(f"   ❌ {msg}")
@@ -936,7 +961,7 @@ def _sync_rama_con_main() -> None:
         raise RuntimeError("Conflicto al sincronizar rama lab con origin/main.")
 
 
-def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None:
+def accion_crear_o_probar(fila: int, row: list[Any], solo_demo: bool = False) -> None:
     t_inicio = time.time()
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
     rama = f"lab/{slug}"
@@ -961,7 +986,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
     modo_creado = ""
     resumen = "Re-render de prueba sobre rama existente."
     demo_url = ""
-    audit_res: dict | None = None
+    audit_res: dict[str, Any] | None = None
     rutas_totales: set[str] = set()
 
     max_intentos_visuales = 1 if ((solo_demo and rc_b == 0 and not notas_act) or not es_modo_video) else 2
@@ -986,17 +1011,13 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
             demo_url, audit_res = _renderizar_demo_y_reauditar(modo_creado, ID_PROPUESTA, row)
             if isinstance(audit_res, dict) and audit_res.get("aprobado", False):
                 break
-            critica = str((audit_res or {}).get("diagnostico_duro") or "Demo no superó re-auditoría fail-closed.")
-            if intento + 1 >= max_intentos_visuales or (audit_res or {}).get("pendiente_vision"):
-                _actualizar_propuesta(
-                    fila, "ERROR_PR",
-                    video_url=f"Rechazado ({(audit_res or {}).get('nota_1_10', '-')}/10): {critica[:120]}",
-                )
+            info_aud = audit_res if isinstance(audit_res, dict) else {}
+            critica = str(info_aud.get("diagnostico_duro") or "Demo no superó re-auditoría fail-closed.")
+            nota_aud = info_aud.get("nota_1_10", "-")
+            if intento + 1 >= max_intentos_visuales or info_aud.get("pendiente_vision"):
+                _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Rechazado ({nota_aud}/10): {critica[:120]}")
                 raise RuntimeError(f"Demo bloqueada (fail-closed): {critica}")
-            notas_act = (
-                (f"{notas_act}\n" if notas_act else "")
-                + f"CORREGIR TRAS RE-AUDITORÍA ({audit_res.get('nota_1_10', '-')}/10): {critica}"
-            )
+            notas_act = (f"{notas_act}\n" if notas_act else "") + f"CORREGIR TRAS RE-AUDITORÍA ({nota_aud}/10): {critica}"
 
     if rutas_totales:
         _run(["git", "add", "--", *sorted(rutas_totales)], timeout_s=30)
@@ -1008,12 +1029,12 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
         raise RuntimeError("Sin cambios reales respecto a main (diff vacío); no se creó PR.")
 
     bloque_audit_pr = ""
-    if audit_res:
+    if isinstance(audit_res, dict):
         bloque_audit_pr = (
             f"\n- **Re-auditoría Demo MP4 (FAIL-CLOSED):** ✅ Aprobado ({audit_res.get('nota_1_10', '-')}/10 | "
             f"dur={audit_res.get('duracion_s', '-')}s | cortes/10s={audit_res.get('cortes_por_10s', '-')} | "
             f"LUFS={audit_res.get('lufs_i', '-')})\n"
-            f"- **Dictamen Demo:** {audit_res.get('diagnostico_duro', '')[:320]}"
+            f"- **Dictamen Demo:** {str(audit_res.get('diagnostico_duro', ''))[:320]}"
         )
 
     if not pr_num_actual:
@@ -1039,8 +1060,9 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
         )
         if r_pr.status_code in (200, 201):
             d_pr = r_pr.json()
-            pr_num_actual = str(d_pr.get("number") or "")
-            pr_url_actual = str(d_pr.get("html_url") or "")
+            if isinstance(d_pr, dict):
+                pr_num_actual = str(d_pr.get("number") or "")
+                pr_url_actual = str(d_pr.get("html_url") or "")
         elif r_pr.status_code == 422:
             owner = GITHUB_REPO.split("/")[0]
             r_ex = _HTTP.get(
@@ -1050,7 +1072,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
                 timeout=15,
             )
             prs_abiertos = r_ex.json() if r_ex.status_code == 200 else []
-            if prs_abiertos:
+            if isinstance(prs_abiertos, list) and prs_abiertos and isinstance(prs_abiertos[0], dict):
                 pr_num_actual = str(prs_abiertos[0].get("number") or "")
                 pr_url_actual = str(prs_abiertos[0].get("html_url") or "")
             else:
@@ -1074,7 +1096,7 @@ def accion_crear_o_probar(fila: int, row: list, solo_demo: bool = False) -> None
     print(f"✓ PR listo (#{pr_num_actual} - {pr_url_actual}) | Demo MP4: {demo_url or 'sin demo'}")
 
 
-def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO") -> None:
+def accion_aprobar_merge(fila: int, row: list[Any], estado_final: str = "APLICADO") -> None:
     pr_num = str(row[12] if len(row) > 12 else "").strip()
     if not pr_num:
         raise RuntimeError("No hay PR_Number en esta fila.")
@@ -1086,7 +1108,8 @@ def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO") -
     )
     if r_m.status_code not in (200, 201):
         raise RuntimeError(f"Error merge PR #{pr_num} (HTTP {r_m.status_code}): {r_m.text[:250]}")
-    sha = str(r_m.json().get("sha") or "")
+    d_m = r_m.json()
+    sha = str(d_m.get("sha") or "") if isinstance(d_m, dict) else ""
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
     try:
         _HTTP.delete(f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}", headers=_gh_headers(), timeout=15)
@@ -1097,7 +1120,7 @@ def accion_aprobar_merge(fila: int, row: list, estado_final: str = "APLICADO") -
     print(f"✓ PR #{pr_num} fusionado en main (SHA: {sha}, estado: {estado_final}).")
 
 
-def accion_auto_reparar_seguro(fila: int, row: list) -> None:
+def accion_auto_reparar_seguro(fila: int, row: list[Any]) -> None:
     tipo = str(row[3] if len(row) > 3 else "").strip().upper()
     riesgo = str(row[8] if len(row) > 8 else "").strip().upper()
     archs = [a.strip() for a in str(row[10] if len(row) > 10 else "").split(",") if a.strip()]
@@ -1105,18 +1128,18 @@ def accion_auto_reparar_seguro(fila: int, row: list) -> None:
         raise RuntimeError(f"Seguridad: auto_reparar_seguro no admite '{tipo}'.")
     if riesgo != "BAJO":
         raise RuntimeError(f"Seguridad: solo admite Riesgo BAJO (recibido: {riesgo}).")
-    if not archs or any(a in ARCHIVOS_PROHIBIDOS_AUTO for a in archs):
+    if not archs or any(a in ARCHIVOS_PROHIBIDOS_AUTO or a == "modos_lab.py" for a in archs):
         raise RuntimeError(f"Seguridad: archivos protegidos en {archs}.")
 
     accion_crear_o_probar(fila, row, solo_demo=False)
     _, row_act = _buscar_fila_propuesta(ID_PROPUESTA)
     pr_num_act = str(row_act[12] if row_act and len(row_act) > 12 else "").strip()
-    if not row_act or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO" or not pr_num_act:
+    if row_act is None or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO" or not pr_num_act:
         raise RuntimeError("El PR no alcanzó estado PR_ABIERTO válido.")
     print(f"✓ PR #{pr_num_act} validado y dejado en PR_ABIERTO.")
 
 
-def accion_auto_reparar_legado(fila: int, row: list) -> None:
+def accion_auto_reparar_legado(fila: int, row: list[Any]) -> None:
     if not _es_modo_legado_activo():
         raise RuntimeError("Seguridad: Control_Legado NO está en LEGADO_ACTIVO.")
     riesgo = str(row[8] if len(row) > 8 else "").strip().upper()
@@ -1126,12 +1149,12 @@ def accion_auto_reparar_legado(fila: int, row: list) -> None:
     accion_crear_o_probar(fila, row, solo_demo=False)
     _, row_act = _buscar_fila_propuesta(ID_PROPUESTA)
     pr_num_act = str(row_act[12] if row_act and len(row_act) > 12 else "").strip()
-    if not row_act or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO" or not pr_num_act:
+    if row_act is None or str(row_act[11] if len(row_act) > 11 else "") != "PR_ABIERTO" or not pr_num_act:
         raise RuntimeError("El PR no alcanzó estado PR_ABIERTO válido.")
     accion_aprobar_merge(fila, row_act, estado_final="APLICADO_AUTO_LEGADO")
 
 
-def accion_revertir_commit(fila: int, row: list) -> None:
+def accion_revertir_commit(fila: int, row: list[Any]) -> None:
     sha = MERGE_SHA or str(row[14] if len(row) > 14 else "").strip()
     if not sha:
         raise RuntimeError("No hay Merge_SHA para revertir.")
@@ -1151,7 +1174,7 @@ def accion_revertir_commit(fila: int, row: list) -> None:
     print(f"✓ Commit {sha} revertido limpiamente de main.")
 
 
-def accion_descartar_pr(fila: int, row: list) -> None:
+def accion_descartar_pr(fila: int, row: list[Any]) -> None:
     pr_num = str(row[12] if len(row) > 12 else "").strip()
     if pr_num and GITHUB_TOKEN:
         try:
@@ -1171,12 +1194,13 @@ def accion_descartar_pr(fila: int, row: list) -> None:
 def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
     global ID_PROPUESTA
     s_svc, _ = _get_services()
-    rows = _sheets_exec_lab(s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:P")).get("values", [])
+    resp = _sheets_exec_lab(s_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:P"))
+    rows = resp.get("values", []) if isinstance(resp, dict) else []
 
     fallidas = [
         (idx, r)
         for idx, r in enumerate(rows, start=2)
-        if r and str(r[0]).strip()
+        if isinstance(r, list) and r and str(r[0]).strip()
         and str(r[11] if len(r) > 11 else "").strip().upper() == "ERROR_PR"
         and (not ID_PROPUESTA or str(r[0]).strip() == ID_PROPUESTA)
     ]
@@ -1209,14 +1233,14 @@ def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
 
 
 def main() -> None:
-    print(f"=== LAB MODOS v4.1 (FAIL-CLOSED): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
+    print(f"=== LAB MODOS v4.2 (TY + FAIL-CLOSED): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
     if ACCION_LAB == "reintentar_fallidas":
         accion_reintentar_fallidas()
         return
     if not ID_PROPUESTA:
         raise RuntimeError(f"Falta ID_PROPUESTA para la acción '{ACCION_LAB}'.")
     fila, row = _buscar_fila_propuesta(ID_PROPUESTA)
-    if not fila:
+    if fila is None or row is None:
         raise RuntimeError(f"No se encontró {ID_PROPUESTA} en '{TAB_PROPUESTAS}'.")
     try:
         if ACCION_LAB == "crear_pr_mejora":
