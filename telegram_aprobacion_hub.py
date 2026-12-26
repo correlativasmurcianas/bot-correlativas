@@ -3,7 +3,7 @@
 Reutiliza tus secrets reales `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` (como `notificador.py`).
 Ninguna publicación fuera de Instagram sale sin tu `Aceptar` explícito en Telegram.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
 Cero tokens IA consumidos.
 """
 
@@ -37,6 +37,8 @@ TELEGRAM_API_BASE = "https://api.telegram.org"
 _OFFSET_CACHE_KEY = "telegram_getupdates_offset"
 _PENDING_EDIT_CACHE_KEY = "telegram_pending_edit_id"
 _REGEX_TOKEN_TG = re.compile(r"/bot[^/\s]+/")
+_MAX_TG_RESPONSE_BYTES = 2_000_000
+_EXT_VIDEO_LOCAL = frozenset({".mp4", ".mov", ".webm"})
 
 
 class TelegramTransportProtocol(Protocol):
@@ -59,21 +61,26 @@ class UrllibTelegramTransport:
         payload: dict[str, object],
         timeout_s: float = 20.0,
     ) -> tuple[int, dict[str, object]]:
+        if not url_publica_segura(url):
+            return 0, {"ok": False, "description": "URL bloqueada por política SSRF"}
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310
             url,
             data=data,
             headers={"Content-Type": "application/json", "Accept": "application/json"},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
+                raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
                 decoded: object = json.loads(raw) if raw.strip() else {}
                 body = decoded if isinstance(decoded, dict) else {"ok": False}
                 return int(resp.status), body
         except urllib.error.HTTPError as exc:
-            raw_err = exc.read(16384).decode("utf-8", errors="replace")
+            try:
+                raw_err = _sanear_tg_log(exc.read(16384).decode("utf-8", errors="replace"))
+            except OSError:
+                raw_err = ""
             try:
                 decoded_err: object = json.loads(raw_err)
                 body_err = (
@@ -84,7 +91,7 @@ class UrllibTelegramTransport:
             except json.JSONDecodeError:
                 body_err = {"ok": False, "description": raw_err}
             return int(exc.code), body_err
-        except (urllib.error.URLError, TimeoutError, OSError) as exc_net:
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc_net:
             return 0, {"ok": False, "description": _sanear_tg_log(str(exc_net))}
 
 
@@ -106,6 +113,21 @@ class PropuestaAprobacion:
 
 def _sanear_tg_log(texto: str) -> str:
     return _REGEX_TOKEN_TG.sub("/bot***/", texto)
+
+
+def _sanear_preview_al_guardar(preview_url: str) -> str:
+    """Permite URLs públicas seguras o rutas locales de vídeo (para YouTube/FB)."""
+    txt = str(preview_url or "").strip()
+    if not txt or "\x00" in txt:
+        return ""
+    if url_publica_segura(txt):
+        return txt
+    if "://" in txt or txt.lower().startswith(("javascript:", "data:")):
+        return ""
+    ruta = Path(txt)
+    if ruta.suffix.lower() in _EXT_VIDEO_LOCAL and ".." not in ruta.parts:
+        return txt
+    return ""
 
 
 def _leer_estado_cache(conn: sqlite3.Connection, key: str, default: str = "") -> str:
@@ -160,7 +182,7 @@ def registrar_propuesta_para_revision(
             propuesta.titulo[:220],
             propuesta.slot_propuesto_utc,
             propuesta.slot_propuesto_madrid,
-            propuesta.preview_url if url_publica_segura(propuesta.preview_url) else "",
+            _sanear_preview_al_guardar(propuesta.preview_url),
             propuesta.derechos_uso,
             round(propuesta.score_auditor, 2),
             json.dumps(propuesta.payload, ensure_ascii=False),
@@ -181,22 +203,22 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
         payload = {}
 
     plat = html.escape(str(row["plataforma"]).upper())
-    titulo = html.escape(str(row["titulo"]))
+    titulo = html.escape(str(row["titulo"])[:220])
     slot_es = html.escape(str(row["slot_propuesto_madrid"]))
     derechos = html.escape(str(row["derechos_uso"]))
     score = float(row["score_auditor"])
     aid = html.escape(str(row["aprobacion_id"]))
-    origen = html.escape(str(row["origen_id"]))
+    origen = html.escape(str(row["origen_id"])[:80])
     preview_url = str(row["preview_url"] or "").strip()
 
-    hook = html.escape(str(payload.get("hook") or payload.get("titulo_linea_1") or ""))
-    copy_txt = html.escape(
-        str(payload.get("copy_completo") or payload.get("texto_completo") or payload.get("descripcion") or "")[:1800]
+    hook = html.escape(str(payload.get("hook") or payload.get("titulo_linea_1") or "")[:180])
+    raw_copy = str(
+        payload.get("copy_completo") or payload.get("texto_completo") or payload.get("descripcion") or ""
     )
-    motivo_slot = html.escape(str(payload.get("motivo_horario") or "Franja óptima por métricas de la plataforma"))
-    estrategia = html.escape(str(payload.get("angulo_marketing") or ""))
+    motivo_slot = html.escape(str(payload.get("motivo_horario") or "Franja óptima por métricas de la plataforma")[:220])
+    estrategia = html.escape(str(payload.get("angulo_marketing") or "")[:320])
 
-    partes: list[str] = [
+    cabecera: list[str] = [
         f"📣 <b>REVISIÓN [{plat}]</b> · <code>{aid}</code>",
         f"<b>Fecha/Hora óptima (ES):</b> {slot_es}",
         f"<b>Motivo horario:</b> {motivo_slot}",
@@ -205,16 +227,30 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
         f"<b>Título:</b> {titulo}",
     ]
     if hook:
-        partes.append(f"<b>Hook:</b> {hook}")
+        cabecera.append(f"<b>Hook:</b> {hook}")
     if estrategia:
-        partes.append(f"<b>Enfoque difusión:</b> {estrategia[:320]}")
-    if copy_txt:
-        partes.append(f"\n<b>Guion / Copy propuesto:</b>\n{copy_txt}")
-    if preview_url and url_publica_segura(preview_url):
-        partes.append(f'\n🔗 <a href="{html.escape(preview_url)}">Abrir vista previa / recurso</a>')
+        cabecera.append(f"<b>Enfoque difusión:</b> {estrategia}")
 
-    texto = "\n".join(partes)
-    return texto[:3850]
+    pie = ""
+    if preview_url and url_publica_segura(preview_url):
+        pie = f'\n\n🔗 <a href="{html.escape(preview_url, quote=True)}">Abrir vista previa / recurso</a>'
+
+    # Recorta solo el cuerpo en texto plano antes de escapar para no partir tags HTML.
+    base_len = len("\n".join(cabecera)) + len(pie) + 40
+    presupuesto_copy = max(0, min(1800, 3900 - base_len))
+    copy_seguro = ""
+    if raw_copy and presupuesto_copy > 0:
+        trozo = raw_copy[:presupuesto_copy]
+        copy_esc = html.escape(trozo)
+        while len(copy_esc) > presupuesto_copy and trozo:
+            trozo = trozo[: max(0, len(trozo) - 40)]
+            copy_esc = html.escape(trozo)
+        copy_seguro = copy_esc
+
+    texto = "\n".join(cabecera)
+    if copy_seguro:
+        texto += f"\n\n<b>Guion / Copy propuesto:</b>\n{copy_seguro}"
+    return texto + pie
 
 
 def _construir_teclado_revision(aprobacion_id: str, preview_url: str) -> dict[str, object]:
@@ -428,6 +464,11 @@ class TelegramAprobacionHub:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Propuesta no encontrada."})
             return
 
+        if str(row["estado"]) == "PUBLICADA":
+            if cb_id:
+                self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Ya fue publicada; no se modifica."})
+            return
+
         ahora = utc_now_iso()
         if accion == "APROBAR":
             self._conn.execute(
@@ -526,7 +567,7 @@ class TelegramAprobacionHub:
             "SELECT * FROM telegram_aprobaciones WHERE aprobacion_id = ?",
             (aid,),
         ).fetchone()
-        if row is None:
+        if row is None or str(row["estado"]) == "PUBLICADA":
             return
 
         try:
