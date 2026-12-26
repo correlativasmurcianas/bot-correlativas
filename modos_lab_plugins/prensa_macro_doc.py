@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import re
 
 from PIL import Image
@@ -6,9 +8,29 @@ import herramientas_lab as hl
 
 MODO_ID = "PRENSA_MACRO_DOC"
 MODO_META = {
-    "nombre": "📰 Prensa Macro Documental (Lab)",
-    "descripcion": "Destramado FFT 2D, Real-ESRGAN x2, rack-focus 0.4s al titular, párrafo 3D pop-out con subrayado Rough.js en tinta oscura y audio -14 LUFS.",
+    "nombre": "📰 Mesa Forense Documental",
+    "descripcion": "Apertura nítida en frame 0, cortes multi-beat entre plana, pop-out 3D OCR con subrayado Rough.js, foto 2.5D restaurada y SFX EBU R128.",
+    "estilo": "prensa_macro",
+    "prioridad": 10,
 }
+
+
+def _extraer_citas_limpias(laminas_texto: list, limite: int = 4) -> list[str]:
+    citas: list[str] = []
+    for lt in (laminas_texto or []):
+        cuerpo = str((lt or {}).get("cuerpo") or "").strip()
+        if not cuerpo:
+            continue
+        encontradas = re.findall(r"[«\"]([^»\"]{12,125})[»\"]", cuerpo)
+        if encontradas:
+            citas.extend(c.strip() for c in encontradas)
+        else:
+            frases = [f.strip() for f in re.split(r"[.!?\n]+", cuerpo) if len(f.strip()) >= 18]
+            if frases:
+                citas.append(frases[0][:115])
+        if len(citas) >= limite:
+            break
+    return citas[:limite]
 
 
 def construir(
@@ -31,14 +53,8 @@ def construir(
     out_mp4: str,
     **kwargs,
 ):
-    citas = []
-    for lt in (laminas_texto or []):
-        cuerpo = str((lt or {}).get("cuerpo") or "")
-        m = re.search(r"[«\"]([^»\"]{12,110})[»\"]", cuerpo)
-        if m:
-            citas.append(m.group(1))
-
-    dur_efectiva = min(float(dur_audio or 18.0), 18.0)
+    citas = _extraer_citas_limpias(laminas_texto)
+    dur_efectiva = max(float(dur_audio or 0.0), 12.0)
 
     return hl.renderizar_con_remotion_lab(
         tmp_dir=tmp_dir,
