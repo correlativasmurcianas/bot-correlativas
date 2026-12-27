@@ -2,7 +2,7 @@ name: Ecosistema Omnicanal, Videoteca y Monetización
 
 on:
   schedule:
-    # 09:15, 13:15, 18:15 y 21:15 hora peninsular aprox. (UTC)
+    # 09:15, 13:15, 18:15 y 21:15 hora peninsular aprox. (UTC) — fuera del minuto 0
     - cron: "15 8,12,17,20 * * *"
   workflow_dispatch:
     inputs:
@@ -25,7 +25,7 @@ on:
 
 concurrency:
   group: ecosistema-omnicanal-diario
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 # Principio de mínimo privilegio: pages/id-token se otorgan SOLO al job deploy_pages.
 permissions:
@@ -83,6 +83,8 @@ jobs:
     env:
       MODO_EXEC: ${{ github.event.inputs.modo || 'completo' }}
       DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GH_PAT: ${{ secrets.GH_PAT }}
       SHEET_ID: ${{ secrets.SHEET_ID }}
       GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
       DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
@@ -105,6 +107,7 @@ jobs:
       FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
       ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
       SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -134,7 +137,7 @@ jobs:
     steps:
       - name: Clonar repositorio
         timeout-minutes: 5
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Enlazar e hidratar Remotion
         timeout-minutes: 5
@@ -149,7 +152,7 @@ jobs:
 
       - name: Restaurar base SQLite privada del ecosistema
         timeout-minutes: 5
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: estado/ecosistema.db
           key: ecosistema-db-${{ github.run_id }}
@@ -160,8 +163,8 @@ jobs:
         timeout-minutes: 10
         run: |
           mkdir -p estado estado_publico docs
-          unset TG_WORKER_URL TG_WEBHOOK_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TELEGRAM_ADMIN_USER_ID DISCORD_WEBHOOK_URL
-          unset GEMINI_API_KEY GROQ_API_KEY ZAI_API_KEY SAMBANOVA_API_KEY NVIDIA_API_KEY COHERE_API_KEY CF_API_TOKEN OPENROUTER_API_KEY MISTRAL_API_KEY
+          unset GH_PAT GITHUB_PAT TG_WORKER_URL TG_WEBHOOK_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TELEGRAM_ADMIN_USER_ID DISCORD_WEBHOOK_URL
+          unset GEMINI_API_KEY GROQ_API_KEY CEREBRAS_API_KEY ZAI_API_KEY SAMBANOVA_API_KEY NVIDIA_API_KEY COHERE_API_KEY CF_API_TOKEN OPENROUTER_API_KEY MISTRAL_API_KEY
           unset DRIVE_UPLOAD_URL WEBAPP_SECRET GCP_SA_KEY SHEET_ID META_ACCESS_TOKEN FB_PAGE_TOKEN TIKTOK_ACCESS_TOKEN THREADS_ACCESS_TOKEN YOUTUBE_OAUTH_ACCESS_TOKEN YOUTUBE_OAUTH_REFRESH_TOKEN
 
           NUEVOS_PY="ecosistema_contratos.py sheets_drive_seguro.py notificador.py radar_tendencias_y_visual_qa.py ecosistema_preparador.py fb_reels_fabrica.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py facebook_mirror.py repurpose_omnicanal.py youtube_especialista_y_docs.py tiktok_threads_especialistas.py monetizacion_funnel.py landing_generador_static.py"
@@ -191,9 +194,9 @@ jobs:
             python -m unittest -v tests_ecosistema_completo.py
           fi
 
-      - name: Sincronizar aprobaciones Telegram (Aceptar / Modificar / Rechazar)
+      - name: Sincronizar aprobaciones Telegram (aislado de solo_videoteca)
         timeout-minutes: 5
-        if: env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        if: env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != '' && (env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar')
         run: |
           python telegram_aprobacion_hub.py --db estado/ecosistema.db --max-envios 5
 
@@ -289,7 +292,7 @@ jobs:
       - name: Guardar base SQLite privada del ecosistema (cache interno)
         timeout-minutes: 5
         if: always() && hashFiles('estado/ecosistema.db') != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: estado/ecosistema.db
           key: ecosistema-db-${{ github.run_id }}
@@ -317,6 +320,8 @@ jobs:
           vid = leer("videoteca_indice.json")
           clips = leer("videoteca_clips.json")
           tg = leer("telegram_aprobaciones.json")
+          diag = vid.get("diagnostico_fuentes", {}) if isinstance(vid.get("diagnostico_fuentes"), dict) else {}
+          cbs = vid.get("circuit_breakers_abiertos", []) if isinstance(vid.get("circuit_breakers_abiertos"), list) else []
 
           resumen = {
               "modo": os.environ.get("MODO_EXEC", ""),
@@ -330,6 +335,8 @@ jobs:
                   "videos_procesados": clips.get("videos_procesados", 0),
                   "clips_aprobados": clips.get("clips_aprobados", 0),
                   "sheets_clips_ok": bool(clips.get("sync_sheets_ok", False)),
+                  "diagnostico_fuentes": diag,
+                  "circuit_breakers_abiertos": cbs,
               },
               "telegram": {
                   "respuestas": tg.get("respuestas_procesadas", {}),
@@ -351,10 +358,16 @@ jobs:
                   f"- **Videoteca índice:** {v['encontrados']} encontrados · **{v['nuevos']} nuevos** · "
                   f"{v['aptos_descarga_auto']} descarga libre · {v['titulares_licencia']} titulares licencia · "
                   f"Sheets=`{v['sheets_indice_ok']}`\n"
+                  f"- **Videoteca fuentes:** RTVE=`{diag.get('rtve_hits', 0)}` · IA=`{diag.get('ia_hits', 0)}` · "
+                  f"Wikimedia=`{diag.get('wmc_hits', 0)}` · Europeana=`{diag.get('europeana_hits', 0)}` · "
+                  f"CB abiertos=`{len(cbs)}`\n"
                   f"- **Videoteca clips:** {v['videos_procesados']} vídeos procesados · **{v['clips_aprobados']} clips aprobados** · "
                   f"Sheets=`{v['sheets_clips_ok']}`\n"
                   f"- **Telegram:** {t['nuevas_enviadas_count']} nuevas enviadas · respuestas=`{t['respuestas']}`\n"
               )
+              errs = diag.get("errores", [])
+              if isinstance(errs, list) and errs:
+                  md += "\n### Errores Videoteca detectados\n" + "\n".join(f"- `{e}`" for e in errs[:8]) + "\n"
               with open(summary_path, "a", encoding="utf-8") as fh:
                   fh.write(md)
           PY
@@ -362,7 +375,7 @@ jobs:
       - name: Subir SOLO resumen público sin PII
         timeout-minutes: 5
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: resumen-ecosistema-${{ github.run_number }}
           path: estado_publico/
@@ -371,7 +384,7 @@ jobs:
       - name: Empaquetar sitio estático para GitHub Pages
         timeout-minutes: 5
         if: (env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel') && env.DRY_RUN_FLAG == ''
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: docs/
 
@@ -389,4 +402,4 @@ jobs:
     steps:
       - name: Desplegar en GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
