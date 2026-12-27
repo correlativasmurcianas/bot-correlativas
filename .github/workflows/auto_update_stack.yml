@@ -42,9 +42,21 @@ jobs:
         working-directory: remotion_tv
         run: |
           set -euo pipefail
+          PREV="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).dependencies.remotion || '0.0.0'")"
           LATEST="$(npm view remotion version)"
+          PREV_MAJ="${PREV%%.*}"
+          LATEST_MAJ="${LATEST%%.*}"
+          if [ "${PREV_MAJ}" != "${LATEST_MAJ}" ]; then
+            RISK_LABEL="⚠️ [REVISAR — CAMBIO MAYOR]"
+            RISK_NOTE="Salto de versión MAYOR (${PREV} → ${LATEST}). Revisa antes de hacer merge."
+          else
+            RISK_LABEL="✅ [SEGURO]"
+            RISK_NOTE="Actualización menor/parche (${PREV} → ${LATEST}) validada con todos los tests."
+          fi
+          echo "prev_remotion=${PREV}" >> "$GITHUB_OUTPUT"
           echo "latest_remotion=${LATEST}" >> "$GITHUB_OUTPUT"
-          echo "Versión más reciente de Remotion: ${LATEST}"
+          echo "risk_label=${RISK_LABEL}" >> "$GITHUB_OUTPUT"
+          echo "risk_note=${RISK_NOTE}" >> "$GITHUB_OUTPUT"
 
           node -e '
             const fs = require("fs");
@@ -83,7 +95,10 @@ jobs:
       - name: Create PR if stack updated cleanly
         env:
           GH_TOKEN: ${{ github.token }}
+          PREV_REMOTION: ${{ steps.remotion_upd.outputs.prev_remotion }}
           LATEST_REMOTION: ${{ steps.remotion_upd.outputs.latest_remotion }}
+          RISK_LABEL: ${{ steps.remotion_upd.outputs.risk_label }}
+          RISK_NOTE: ${{ steps.remotion_upd.outputs.risk_note }}
         run: |
           set -euo pipefail
           if [ -z "$(git status --porcelain remotion_tv/package.json remotion_tv/package-lock.json)" ]; then
@@ -95,11 +110,14 @@ jobs:
           git config user.email "updater@correlativas.local"
           git checkout -B "${BRANCH}"
           git add remotion_tv/package.json remotion_tv/package-lock.json
-          git commit -m "chore(auto-update): Remotion -> ${LATEST_REMOTION}"
+          git commit -m "chore(auto-update): Remotion ${PREV_REMOTION} -> ${LATEST_REMOTION}"
           git push -f origin "${BRANCH}"
           gh pr create \
             --base main \
             --head "${BRANCH}" \
-            --title "chore(auto-update): Remotion ${LATEST_REMOTION} + CI checks OK" \
-            --body "Actualización automática verificada: exact-pin + tsc --noEmit + remotion compositions + ruff + tests_sistema.py + tests_ecosistema_completo.py ✅. Nota: tras hacer merge, reconstruye tu imagen Docker correlativas-base si actualiza caché de /opt/remotion_tv." \
+            --title "${RISK_LABEL} Remotion ${PREV_REMOTION} → ${LATEST_REMOTION}" \
+            --body "${RISK_NOTE}
+
+          Checks pasados: exact-pin + tsc --noEmit + remotion compositions + ruff + tests_sistema.py + tests_ecosistema_completo.py ✅.
+          Al hacer merge, docker_base.yml reconstruirá y probará la imagen Docker automáticamente (con backup :prev)." \
             || echo "El PR para ${BRANCH} ya existe y ha sido actualizado."
