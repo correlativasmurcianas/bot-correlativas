@@ -3,7 +3,8 @@
 - Planos vectoriales a escala con rosa de vientos, barra de escala (varas castellanas / km)
   y recolocación en espiral áurea para evitar solapes.
 - Etiquetas `<title>` / `<desc>` para accesibilidad PDF/UA-1.
-- Exportación a PNG 300 DPI mediante Typst + PyMuPDF con escritura atómica.
+- Exportación a PNG 300 DPI mediante Typst + PyMuPDF con escritura atómica (`output="png"`).
+- Incluye clave `parroquia` en el deduplicado para evitar `KeyError` en el plano de Huerta.
 - Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
@@ -19,6 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import salzillo_agentes as sa
+from ecosistema_contratos import redactar_secretos
 
 RECINTO_MURALLA_XVIII: list[tuple[float, float]] = [
     (37.9885, -1.1388), (37.9890, -1.1292), (37.9862, -1.1235),
@@ -191,6 +193,7 @@ def _deduplicar_props_para_plano(props_rows: list, callejero: list[dict]) -> lis
                 "partes": partes,
                 "tipo": tipo,
                 "ubicacion": ub or par or match,
+                "parroquia": par,
                 "match": match,
                 "importe": imp,
                 "obs": obs,
@@ -550,12 +553,13 @@ def generar_plano_huerta_murcia_svg(
         parts.append(
             f'<text x="{mx:.1f}" y="{my + 2.1:.1f}" text-anchor="middle" font-size="6.3" font-weight="bold" fill="#ffffff">{num}</text>'
         )
+        ref_loc = str(p.get("match") or p.get("parroquia") or "Huerta de Murcia")
         leyenda.append(
             {
                 "num": num,
                 "cat": p["tipo"],
                 "anio": p["anio"],
-                "titulo": f"{str(p['ubicacion'])[:50]} ({p['match'] or p['parroquia']})",
+                "titulo": f"{str(p['ubicacion'])[:50]} ({ref_loc})",
                 "sig": p["sig"],
                 "detalle": p["importe"],
             }
@@ -591,7 +595,7 @@ def generar_plano_huerta_murcia_svg(
 
 
 def exportar_svg_a_png_300dpi(svg_path: str, png_path: str) -> bool:
-    """Renderiza el SVG a PNG 300 DPI usando Typst + PyMuPDF (sin dependencias extra)."""
+    """Renderiza el SVG a PNG 300 DPI usando Typst + PyMuPDF con escritura atómica segura."""
     if (
         not os.path.isfile(svg_path)
         or importlib.util.find_spec("typst") is None
@@ -599,6 +603,7 @@ def exportar_svg_a_png_300dpi(svg_path: str, png_path: str) -> bool:
     ):
         return False
     doc = None
+    tmp_png: Path | None = None
     try:
         import pymupdf
         import typst
@@ -613,16 +618,26 @@ def exportar_svg_a_png_300dpi(svg_path: str, png_path: str) -> bool:
                 encoding="utf-8",
             )
             typst.compile(typ_p, output=pdf_p, root=td)
+            if not os.path.isfile(pdf_p) or os.path.getsize(pdf_p) < 200:
+                print(f"   ⚠️ PDF intermedio vacío al renderizar {svg_path}")
+                return False
             doc = pymupdf.open(pdf_p)
             pix = doc[0].get_pixmap(dpi=300, alpha=False)
             destino = Path(png_path)
             destino.parent.mkdir(parents=True, exist_ok=True)
-            tmp_png = destino.with_suffix(destino.suffix + ".tmp")
-            pix.save(str(tmp_png))
+            tmp_png = destino.with_suffix(".tmp.png")
+            pix.save(str(tmp_png), output="png")
+            if not tmp_png.is_file() or tmp_png.stat().st_size < 500:
+                tmp_png.unlink(missing_ok=True)
+                print(f"   ⚠️ PNG 300 DPI vacío al exportar {svg_path}")
+                return False
             tmp_png.replace(destino)
-        return os.path.isfile(png_path)
+            tmp_png = None
+        return os.path.isfile(png_path) and os.path.getsize(png_path) >= 500
     except Exception as e:
-        print(f"   ⚠️ No se pudo exportar PNG 300 DPI de {svg_path}: {e}")
+        if tmp_png is not None:
+            tmp_png.unlink(missing_ok=True)
+        print(f"   ⚠️ No se pudo exportar PNG 300 DPI de {svg_path}: {redactar_secretos(str(e))}")
         return False
     finally:
         if doc is not None:
