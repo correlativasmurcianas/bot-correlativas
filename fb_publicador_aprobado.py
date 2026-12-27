@@ -1,12 +1,13 @@
-"""Archivo Nuevo #11 — Orquestador y publicador Facebook con compuerta Telegram.
+"""Orquestador y publicador Facebook con compuerta criptográfica Telegram (v27.0).
 
 Integra:
 - Índices reales de Cola_Reels, Libro_Paginas, Salzillo_Obras_Contratos y videoteca_clips.
-- Los 4 agentes especialistas independientes de Facebook (`agentes_especialistas_plataforma`).
-- Aprobación obligatoria en Telegram (`telegram_aprobacion_hub`).
-- Tu `facebook_mirror.py` real para Reels en 3 fases + álbumes/enlaces Graph v27.0.
+- Especialistas independientes de Facebook (`agentes_especialistas_plataforma`).
+- Aprobación obligatoria en Telegram con verificación SHA-256 (`exigir_hash=True`).
+- `facebook_mirror.py` blindado (Reels 3 fases + ffprobe) y álbumes/enlaces Graph v27.0.
+- Cero `Any`, SSRF/DNS + `permitir_redirects=False` en todas las llamadas autenticadas.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -23,9 +24,15 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
-from agentes_especialistas_plataforma import PiezaBaseFuente, evaluar_y_enviar_a_telegram
+from agentes_especialistas_plataforma import (
+    PiezaBaseFuente,
+    _resumir_tendencias_para_prompt,
+    auditar_pieza_plataforma,
+    especialista_marketing_plataforma,
+    estratega_adaptar_pieza,
+    evaluar_y_enviar_a_telegram,
+)
 from auditor_facebook_v2 import resolver_page_id_y_token_fb
 from ecosistema_contratos import (
     IDX_COLA_REELS,
@@ -33,6 +40,7 @@ from ecosistema_contratos import (
     IDX_SALZILLO_OBRAS,
     META_GRAPH_BASE_URL,
     Plataforma,
+    abrir_url_segura,
     celda_segura,
     derechos_permite_imagen,
     escribir_json_atomico,
@@ -42,6 +50,7 @@ from ecosistema_contratos import (
     utc_now_iso,
     validar_peticion_meta_v27,
 )
+from radar_tendencias_y_visual_qa import obtener_tendencias_cache
 from telegram_aprobacion_hub import (
     TelegramAprobacionHub,
     listar_aprobadas_en_ventana,
@@ -50,9 +59,11 @@ from telegram_aprobacion_hub import (
 
 MAX_REINTENTOS_PUBLICACION = 3
 _REGEX_DRIVE_ID = re.compile(r"(?:/d/|[?&]id=)([a-zA-Z0-9_-]{15,})")
+_EXT_VIDEO_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
+_MAX_RESP_BYTES = 1_000_000
 
 
-def _cargar_facebook_mirror() -> Any | None:
+def _cargar_facebook_mirror() -> object | None:
     if importlib.util.find_spec("facebook_mirror") is None:
         return None
     try:
@@ -75,7 +86,18 @@ def _url_descarga_drive_directa(url_o_id: str) -> str:
     fid = _extraer_drive_id(url_o_id)
     if fid and ("drive.google.com" in url_o_id or re.fullmatch(r"[a-zA-Z0-9_-]{15,}", url_o_id.strip())):
         return f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
-    return url_o_id if url_o_id.startswith("http") else ""
+    limpia = str(url_o_id or "").strip()
+    return limpia if (limpia.startswith("https://") and url_publica_segura(limpia, verificar_dns=False)) else ""
+
+
+def _ruta_video_local_segura(ruta_raw: str) -> str:
+    txt = str(ruta_raw or "").strip()
+    if not txt or "://" in txt or "\x00" in txt:
+        return ""
+    p = Path(txt)
+    if ".." in p.parts or p.suffix.lower() not in _EXT_VIDEO_VALIDAS:
+        return ""
+    return str(p) if p.is_file() else ""
 
 
 def piezas_desde_cola_reels(rows: list[list[object]], url_catalogo_base: str = "") -> list[PiezaBaseFuente]:
@@ -120,7 +142,6 @@ def piezas_desde_cola_reels(rows: list[list[object]], url_catalogo_base: str = "
                 fecha_doc=fecha_doc,
                 fuente_documental=periodico,
                 texto_base=texto,
-                # Cola_Reels nace de piezas ya curadas/publicadas por el editor en IG.
                 derechos_uso="PROPIO_CEDIDO",
                 es_video=es_video,
                 duracion_s=dur_s,
@@ -206,7 +227,6 @@ def piezas_desde_salzillo_obras(rows: list[list[object]], url_catalogo_base: str
                 fecha_doc=fecha,
                 fuente_documental=f"AGRM {sig}",
                 texto_base=texto,
-                # Los protocolos s. XVIII son dominio público histórico.
                 derechos_uso="DOMINIO_PUBLICO_OK",
                 es_video=False,
                 duracion_s=0.0,
@@ -249,7 +269,7 @@ def piezas_desde_videoteca_clips(conn: sqlite3.Connection, url_catalogo_base: st
                 derechos_uso=str(r["derechos_video"]),
                 es_video=True,
                 duracion_s=dur,
-                preview_url=ruta if ruta.startswith("http") else "",
+                preview_url=ruta if ruta.startswith("https://") else "",
                 imagen_url="",
                 url_catalogo=url_catalogo_base,
             )
@@ -257,10 +277,17 @@ def piezas_desde_videoteca_clips(conn: sqlite3.Connection, url_catalogo_base: st
     return piezas
 
 
-def _post_meta_v27_form(url: str, form_data: dict[str, str], timeout_s: float = 35.0) -> tuple[int, dict[str, object]]:
+def _post_meta_v27_form(
+    url: str,
+    form_data: dict[str, str],
+    timeout_s: float = 35.0,
+) -> tuple[int, dict[str, object]]:
     validar_peticion_meta_v27(url, form_data)
-    if not url_publica_segura(url):
-        return 0, {"error": {"message": "URL bloqueada por política SSRF"}}
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https" or (parsed.hostname or "").lower() != "graph.facebook.com":
+        return 0, {"error": {"message": "URL fuera de allowlist graph.facebook.com"}}
+    if not url_publica_segura(url, verificar_dns=True):
+        return 0, {"error": {"message": "URL bloqueada por política SSRF/DNS"}}
     encoded = urllib.parse.urlencode(form_data).encode("utf-8")
     req = urllib.request.Request(  # noqa: S310
         url,
@@ -269,10 +296,16 @@ def _post_meta_v27_form(url: str, form_data: dict[str, str], timeout_s: float = 
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
-            raw = resp.read().decode("utf-8", errors="replace")
+        with abrir_url_segura(
+            req,
+            timeout_s=timeout_s,
+            verificar_dns=True,
+            permitir_redirects=False,
+        ) as resp:
+            status = int(getattr(resp, "status", 200))
+            raw = resp.read(_MAX_RESP_BYTES).decode("utf-8", errors="replace")
             dec: object = json.loads(raw) if raw.strip() else {}
-            return int(resp.status), dec if isinstance(dec, dict) else {"raw": raw}
+            return status, dec if isinstance(dec, dict) else {"raw": redactar_secretos(raw[:240])}
     except urllib.error.HTTPError as exc:
         try:
             raw_err = exc.read(16384).decode("utf-8", errors="replace")
@@ -283,7 +316,7 @@ def _post_meta_v27_form(url: str, form_data: dict[str, str], timeout_s: float = 
             return int(exc.code), dec_err if isinstance(dec_err, dict) else {"error": {"message": redactar_secretos(raw_err)}}
         except json.JSONDecodeError:
             return int(exc.code), {"error": {"message": redactar_secretos(raw_err)}}
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc_net:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc_net:
         return 0, {"error": {"message": redactar_secretos(str(exc_net))}}
 
 
@@ -298,10 +331,10 @@ def _publicar_album_o_post_fb(
     """Publica álbum multi-foto o ficha de enlace en Meta Graph v27.0."""
     attached: list[dict[str, str]] = []
     for img_u in imagenes_urls[:6]:
-        if not img_u.startswith("http") or not url_publica_segura(img_u):
+        if not img_u.startswith("https://") or not url_publica_segura(img_u, verificar_dns=True):
             continue
         st_p, body_p = _post_meta_v27_form(
-            f"{META_GRAPH_BASE_URL}/{page_id}/photos",
+            f"{META_GRAPH_BASE_URL}/{urllib.parse.quote(page_id, safe='')}/photos",
             {
                 "url": img_u,
                 "published": "false",
@@ -317,10 +350,13 @@ def _publicar_album_o_post_fb(
     }
     if attached:
         feed_payload["attached_media"] = json.dumps(attached)
-    elif enlace and url_publica_segura(enlace):
+    elif enlace and url_publica_segura(enlace, verificar_dns=False):
         feed_payload["link"] = enlace
 
-    st_f, body_f = _post_meta_v27_form(f"{META_GRAPH_BASE_URL}/{page_id}/feed", feed_payload)
+    st_f, body_f = _post_meta_v27_form(
+        f"{META_GRAPH_BASE_URL}/{urllib.parse.quote(page_id, safe='')}/feed",
+        feed_payload,
+    )
     if st_f == 200 and isinstance(body_f.get("id"), str):
         post_id = str(body_f["id"])
         return {
@@ -373,7 +409,7 @@ def preparar_propuestas_fb(
     max_propuestas: int = 3,
     tg_hub: TelegramAprobacionHub | None = None,
 ) -> list[dict[str, object]]:
-    """Pasa candidatas por los 4 agentes FB y las envía al Telegram del editor."""
+    """Pasa candidatas por los especialistas FB (con tendencias reales) y envía a Telegram."""
     generadas: list[dict[str, object]] = []
     for pieza in piezas:
         if len(generadas) >= max_propuestas:
@@ -391,13 +427,14 @@ def reprocesar_modificadas_fb(
     conn: sqlite3.Connection,
     tg_hub: TelegramAprobacionHub | None = None,
 ) -> int:
-    """Reescribe propuestas en estado MODIFICADA_REAUDITAR usando tus notas de Telegram."""
+    """Reescribe propuestas MODIFICADA_REAUDITAR con notas de Telegram e invalida hash previo."""
     rows = conn.execute(
         """
         SELECT * FROM telegram_aprobaciones
         WHERE plataforma = 'facebook' AND estado = 'MODIFICADA_REAUDITAR'
         """
     ).fetchall()
+    tend_resumen = _resumir_tendencias_para_prompt(obtener_tendencias_cache(conn, Plataforma.FACEBOOK))
     reprocesadas = 0
     for r in rows:
         try:
@@ -420,15 +457,14 @@ def reprocesar_modificadas_fb(
             imagen_url=str(payload_old.get("imagen_url") or ""),
             url_catalogo=str(payload_old.get("url_catalogo") or ""),
         )
-        # Reevaluación con notas del editor.
-        from agentes_especialistas_plataforma import (
-            auditar_pieza_plataforma,
-            especialista_marketing_plataforma,
-            estratega_adaptar_pieza,
-        )
-
         mkt = especialista_marketing_plataforma(pieza, Plataforma.FACEBOOK)
-        adapt = estratega_adaptar_pieza(pieza, Plataforma.FACEBOOK, mkt, notas_editor=notas)
+        adapt = estratega_adaptar_pieza(
+            pieza,
+            Plataforma.FACEBOOK,
+            mkt,
+            notas_editor=notas,
+            tendencias_resumen=tend_resumen,
+        )
         aud = auditar_pieza_plataforma(pieza, adapt, Plataforma.FACEBOOK)
         if not aud.aprobado:
             continue
@@ -438,7 +474,7 @@ def reprocesar_modificadas_fb(
             """
             UPDATE telegram_aprobaciones
             SET titulo = ?, score_auditor = ?, estado = 'PENDIENTE_ENVIO',
-                payload_json = ?, actualizado_en = ?
+                approved_sha256 = '', nonce = '', payload_json = ?, actualizado_en = ?
             WHERE aprobacion_id = ?
             """,
             (
@@ -464,13 +500,19 @@ def publicar_aprobadas_facebook(
     dry_run: bool = False,
     tg_hub: TelegramAprobacionHub | None = None,
     ahora_utc: datetime | None = None,
+    exigir_hash: bool = True,
 ) -> list[dict[str, object]]:
-    """Publica SOLO piezas aprobadas en Telegram cuya ventana óptima FB ya llegó."""
+    """Publica SOLO piezas aprobadas en Telegram con hash SHA-256 válido y en ventana óptima."""
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
         reprocesar_modificadas_fb(conn, tg_hub=tg_hub)
 
-    pendientes = listar_aprobadas_en_ventana(conn, Plataforma.FACEBOOK.value, ahora_utc=ahora_utc)
+    pendientes = listar_aprobadas_en_ventana(
+        conn,
+        Plataforma.FACEBOOK.value,
+        ahora_utc=ahora_utc,
+        exigir_hash=exigir_hash,
+    )
     if not pendientes:
         return []
 
@@ -478,6 +520,7 @@ def publicar_aprobadas_facebook(
         page_id, page_token = resolver_page_id_y_token_fb()
 
     fb_mirror = _cargar_facebook_mirror()
+    pub_reel_fn = getattr(fb_mirror, "publicar_reel_facebook", None) if fb_mirror is not None else None
     resultados: list[dict[str, object]] = []
 
     for item in pendientes:
@@ -497,6 +540,7 @@ def publicar_aprobadas_facebook(
         payload_d = payload if isinstance(payload, dict) else {}
         copy_full = str(payload_d.get("copy_completo") or item.get("titulo") or "")
         preview_u = str(item.get("preview_url") or "")
+        ruta_render = str(payload_d.get("ruta_video_render") or payload_d.get("video_salida") or "")
         derechos = str(item.get("derechos_uso") or "")
         enlace = str(payload_d.get("url_utm") or "")
 
@@ -508,20 +552,22 @@ def publicar_aprobadas_facebook(
             resultados.append({"aprobacion_id": aid, "estado": "reintentar", "error": "Faltan credenciales de página FB."})
             continue
 
-        es_reel = preview_u.lower().endswith(".mp4") or (
-            str(payload_d.get("origen_pestana") or "") in ("Cola_Reels", "videoteca_clips") and bool(preview_u)
+        es_reel = (
+            bool(payload_d.get("es_video"))
+            or preview_u.lower().endswith(".mp4")
+            or str(payload_d.get("origen_pestana") or "") in ("Cola_Reels", "videoteca_clips")
         )
-        res_pub: dict[str, Any]
+        res_pub: dict[str, object]
         if es_reel:
-            if fb_mirror is None:
+            if not callable(pub_reel_fn):
                 res_pub = {"ok": False, "error": "facebook_mirror.py no disponible."}
             else:
-                local_path = preview_u if Path(preview_u).is_file() else ""
+                local_path = _ruta_video_local_segura(ruta_render) or _ruta_video_local_segura(preview_u)
                 video_dl = "" if local_path else _url_descarga_drive_directa(preview_u)
-                if not local_path and (not video_dl or not url_publica_segura(video_dl)):
-                    res_pub = {"ok": False, "error": "URL de vídeo bloqueada por política SSRF o inválida."}
+                if not local_path and (not video_dl or not url_publica_segura(video_dl, verificar_dns=True)):
+                    res_pub = {"ok": False, "error": "URL/ruta de vídeo inválida o bloqueada por SSRF/DNS."}
                 else:
-                    res_pub = fb_mirror.publicar_reel_facebook(
+                    raw_res: object = pub_reel_fn(
                         caption=copy_full,
                         mp4_path=local_path,
                         video_url=video_dl,
@@ -529,6 +575,11 @@ def publicar_aprobadas_facebook(
                         page_token=page_token,
                         video_state="PUBLISHED",
                         esperar_estado=True,
+                    )
+                    res_pub = (
+                        {str(k): v for k, v in raw_res.items()}
+                        if isinstance(raw_res, dict)
+                        else {"ok": False, "error": "Respuesta inválida de facebook_mirror."}
                     )
         else:
             imgs = (
@@ -584,7 +635,7 @@ def _cargar_matriz_json(ruta: Path | None) -> list[list[object]]:
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Preparador y publicador Facebook con aprobación obligatoria en Telegram."
+        description="Preparador y publicador Facebook con aprobación criptográfica en Telegram."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--modo", choices=("preparar", "publicar", "ambos"), default="ambos")
@@ -626,6 +677,7 @@ def main() -> int:
                 conn,
                 dry_run=bool(args.dry_run),
                 tg_hub=tg_hub,
+                exigir_hash=True,
             )
     finally:
         conn.close()
@@ -638,7 +690,7 @@ def main() -> int:
         "publicaciones_ejecutadas": pub_res,
     }
     escribir_json_atomico(Path(args.salida_json), resumen)
-    print(json.dumps({"ok": True, "propuestas": len(prep_res), "publicadas": len(pub_res)}))
+    print(redactar_secretos(json.dumps({"ok": True, "propuestas": len(prep_res), "publicadas": len(pub_res)})))
     return 0
 
 
