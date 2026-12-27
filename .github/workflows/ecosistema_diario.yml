@@ -27,11 +27,10 @@ concurrency:
   group: ecosistema-omnicanal-diario
   cancel-in-progress: false
 
+# Principio de mínimo privilegio: pages/id-token se otorgan SOLO al job deploy_pages.
 permissions:
   contents: read
   packages: read
-  pages: write
-  id-token: write
 
 jobs:
   orquestador_ecosistema:
@@ -42,6 +41,9 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
     env:
       MODO_EXEC: ${{ github.event.inputs.modo || 'completo' }}
       DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
@@ -49,8 +51,15 @@ jobs:
       GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
       DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
       WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+      VIDEOTECA_DRIVE_FOLDER_ID: ${{ vars.VIDEOTECA_DRIVE_FOLDER_ID || 'VIDEOTECA_CLIPS_MURCIA' }}
+      DRIVE_SHARED_DRIVE: ${{ vars.DRIVE_SHARED_DRIVE || '' }}
+      DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
+      DRIVE_OAUTH_CLIENT_ID: ${{ secrets.DRIVE_OAUTH_CLIENT_ID }}
+      DRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.DRIVE_OAUTH_CLIENT_SECRET }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      TELEGRAM_ADMIN_USER_ID: ${{ secrets.TELEGRAM_ADMIN_USER_ID }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
       TG_WORKER_URL: ${{ vars.TG_WORKER_URL }}
       TG_WEBHOOK_SECRET: ${{ secrets.TG_WEBHOOK_SECRET }}
       META_IG_ID: ${{ secrets.META_IG_ID }}
@@ -97,7 +106,7 @@ jobs:
           mkdir -p .git/info
           grep -qxF 'remotion_tv/node_modules' .git/info/exclude || echo 'remotion_tv/node_modules' >> .git/info/exclude
 
-      - name: Restaurar base SQLite del ecosistema
+      - name: Restaurar base SQLite privada del ecosistema
         uses: actions/cache/restore@v4
         with:
           path: estado/ecosistema.db
@@ -111,6 +120,8 @@ jobs:
           TG_WEBHOOK_SECRET: ""
           TELEGRAM_BOT_TOKEN: ""
           TELEGRAM_CHAT_ID: ""
+          TELEGRAM_ADMIN_USER_ID: ""
+          DISCORD_WEBHOOK_URL: ""
           GEMINI_API_KEY: ""
           GROQ_API_KEY: ""
           ZAI_API_KEY: ""
@@ -120,9 +131,13 @@ jobs:
           CF_API_TOKEN: ""
           OPENROUTER_API_KEY: ""
           MISTRAL_API_KEY: ""
+          DRIVE_UPLOAD_URL: ""
+          WEBAPP_SECRET: ""
+          GCP_SA_KEY: ""
+          SHEET_ID: ""
         run: |
-          mkdir -p estado docs
-          NUEVOS_PY="ecosistema_contratos.py ecosistema_preparador.py fb_reels_fabrica.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py repurpose_omnicanal.py youtube_especialista_y_docs.py youtube_publicador_api.py tiktok_threads_especialistas.py tiktok_publicador_api.py monetizacion_funnel.py landing_generador_static.py"
+          mkdir -p estado estado_publico docs
+          NUEVOS_PY="ecosistema_contratos.py sheets_drive_seguro.py notificador.py ecosistema_preparador.py fb_reels_fabrica.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py repurpose_omnicanal.py youtube_especialista_y_docs.py youtube_publicador_api.py tiktok_threads_especialistas.py tiktok_publicador_api.py monetizacion_funnel.py landing_generador_static.py"
           PRESENTES=""
           for f in $NUEVOS_PY tests_ecosistema_completo.py; do
             if [ -f "$f" ]; then PRESENTES="$PRESENTES $f"; fi
@@ -130,9 +145,13 @@ jobs:
           if [ -n "$PRESENTES" ]; then
             if command -v ruff >/dev/null 2>&1; then
               ruff check $PRESENTES --select E9,F63,F7,F82,F823
+            else
+              echo "::warning::ruff no está instalado en el contenedor."
             fi
             if command -v ty >/dev/null 2>&1; then
               ty check $PRESENTES
+            else
+              echo "::warning::ty no está instalado en el contenedor."
             fi
           fi
           if [ -f tests_sistema.py ]; then
@@ -165,13 +184,19 @@ jobs:
             python tiktok_threads_especialistas.py --db estado/ecosistema.db --red threads --modo auditar
           fi
 
-      - name: Videoteca Histórica (Buscador 0-tokens + Corte efímero en /tmp)
+      - name: Videoteca Histórica (Buscador 0-tokens + Sheets + Corte efímero /tmp + Telegram)
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_videoteca'
         run: |
-          python videoteca_fuentes_y_buscador.py --db estado/ecosistema.db
+          BUSCAR_FLAGS=""
+          if [ "$MODO_EXEC" != "solo_videoteca" ]; then
+            BUSCAR_FLAGS="--rotar-ejes --max-queries-eje 2"
+          fi
+          python videoteca_fuentes_y_buscador.py --db estado/ecosistema.db $BUSCAR_FLAGS $DRY_RUN_FLAG
           if [ -z "$DRY_RUN_FLAG" ]; then
             SUBIR_FLAG=""
-            if [ -n "$DRIVE_UPLOAD_URL" ]; then SUBIR_FLAG="--subir-drive"; fi
+            if [ -n "$DRIVE_UPLOAD_URL" ] || [ -n "$DRIVE_OAUTH_REFRESH_TOKEN" ] || [ -n "$DRIVE_SHARED_DRIVE" ]; then
+              SUBIR_FLAG="--subir-drive"
+            fi
             python videoteca_editor_identificador.py --db estado/ecosistema.db --limit-videos 2 $SUBIR_FLAG
           fi
 
@@ -223,20 +248,85 @@ jobs:
         run: |
           python -c "import sqlite3, pathlib; p=pathlib.Path('estado/ecosistema.db'); c=sqlite3.connect(p) if p.exists() else None; c and (c.execute('PRAGMA wal_checkpoint(TRUNCATE);'), c.close())"
 
-      - name: Guardar base SQLite del ecosistema (incluso si hay error)
+      - name: Guardar base SQLite privada del ecosistema (cache interno)
         if: always() && hashFiles('estado/ecosistema.db') != ''
         uses: actions/cache/save@v4
         with:
           path: estado/ecosistema.db
           key: ecosistema-db-${{ github.run_id }}
 
-      - name: Subir artefacto estado/
+      - name: Generar resumen público SIN PII y publicar en Step Summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, os, pathlib
+
+          out_dir = pathlib.Path("estado_publico")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          def leer(nombre):
+              p = pathlib.Path("estado") / nombre
+              if not p.is_file():
+                  return {}
+              try:
+                  d = json.loads(p.read_text(encoding="utf-8"))
+                  return d if isinstance(d, dict) else {}
+              except Exception:
+                  return {}
+
+          vid = leer("videoteca_indice.json")
+          clips = leer("videoteca_clips.json")
+          tg = leer("telegram_aprobaciones.json")
+
+          # SOLO conteos, estados booleanos y metadatos agregados (CERO emails, CERO DB, CERO URLs privadas).
+          resumen = {
+              "modo": os.environ.get("MODO_EXEC", ""),
+              "dry_run": bool(os.environ.get("DRY_RUN_FLAG", "")),
+              "videoteca": {
+                  "encontrados": vid.get("total_encontrados", 0),
+                  "nuevos": vid.get("nuevos_indexados", 0),
+                  "aptos_descarga_auto": vid.get("aptos_descarga_auto", 0),
+                  "titulares_licencia": vid.get("titulares_permiso_audiovisual", 0),
+                  "sheets_indice_ok": bool(vid.get("sync_sheets_ok", False)),
+                  "videos_procesados": clips.get("videos_procesados", 0),
+                  "clips_aprobados": clips.get("clips_aprobados", 0),
+                  "sheets_clips_ok": bool(clips.get("sync_sheets_ok", False)),
+              },
+              "telegram": {
+                  "respuestas": tg.get("respuestas_procesadas", {}),
+                  "nuevas_enviadas_count": len(tg.get("nuevas_enviadas", [])) if isinstance(tg.get("nuevas_enviadas"), list) else 0,
+              },
+          }
+          (out_dir / "resumen_ecosistema.json").write_text(
+              json.dumps(resumen, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if summary_path:
+              v = resumen["videoteca"]
+              t = resumen["telegram"]
+              md = (
+                  "## Resumen Ecosistema (sin PII)\n\n"
+                  f"- **Modo:** `{resumen['modo']}` (dry_run=`{resumen['dry_run']}`)\n"
+                  f"- **Videoteca índice:** {v['encontrados']} encontrados · **{v['nuevos']} nuevos** · "
+                  f"{v['aptos_descarga_auto']} descarga libre · {v['titulares_licencia']} titulares licencia · "
+                  f"Sheets=`{v['sheets_indice_ok']}`\n"
+                  f"- **Videoteca clips:** {v['videos_procesados']} vídeos procesados · **{v['clips_aprobados']} clips aprobados** · "
+                  f"Sheets=`{v['sheets_clips_ok']}`\n"
+                  f"- **Telegram:** {t['nuevas_enviadas_count']} nuevas enviadas · respuestas=`{t['respuestas']}`\n"
+              )
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(md)
+          PY
+
+      - name: Subir SOLO resumen público sin PII
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: estado-ecosistema-${{ github.run_number }}
-          path: estado/
-          retention-days: 14
+          name: resumen-ecosistema-${{ github.run_number }}
+          path: estado_publico/
+          retention-days: 7
 
       - name: Empaquetar sitio estático para GitHub Pages
         if: (env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel') && env.DRY_RUN_FLAG == ''
@@ -248,6 +338,10 @@ jobs:
     needs: orquestador_ecosistema
     if: success() && github.event.inputs.dry_run != 'true' && (github.event.inputs.modo == 'completo' || github.event.inputs.modo == 'solo_landing_y_funnel' || github.event_name == 'schedule')
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
