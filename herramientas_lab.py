@@ -1,5 +1,17 @@
+"""Motor visual compartido para todas las plataformas (Remotion + OpenCV + ONNX + EBU R128).
+
+Permite que cualquier modo visual (LabEditorial o ModosPlataforma) sea reutilizado
+y adaptado entre Instagram, Facebook, TikTok, YouTube Shorts y YouTube 16:9 con:
+- Paleta oficial de las 15 cofradías (`ecosistema_contratos.obtener_paleta_cofradia`).
+- Parallax 2.5D neuronal real con Depth-Anything-V2-Small ONNX (Apache-2.0, CPU).
+- Cajas OCR exactas (PaddleOCR / Tesseract deskew / OpenCV) para lupa pop-out.
+- Clips reales de `Videoteca_Clips` y puntos cartográficos `mapa_puntos`.
+- Mezcla broadcast EBU R128 2-Pass (-14 LUFS) + sidechain + SFX procedurales.
+"""
+
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import io
 import json
@@ -10,9 +22,9 @@ import shutil
 import subprocess
 import tempfile
 import time
-from typing import Any
 import unicodedata
 import wave
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -21,22 +33,22 @@ from PIL import Image
 
 import estudio_vivo as ev
 import ia_comite
+from ecosistema_contratos import (
+    CTAS_POR_PLATAFORMA,
+    Plataforma,
+    obtener_paleta_cofradia,
+    redactar_secretos,
+)
 
-ort: Any = None
 try:
-    import onnxruntime as _ort
-
-    ort = _ort
+    import onnxruntime as ort
 except Exception:
-    pass
+    ort = None
 
-pytesseract: Any = None
 try:
-    import pytesseract as _pytesseract
-
-    pytesseract = _pytesseract
+    import pytesseract
 except Exception:
-    pass
+    pytesseract = None
 
 REALESRGAN_X2_ONNX_URL = (
     "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/main/real_esrgan_x2.onnx"
@@ -48,21 +60,25 @@ FSRCNN_X2_PB_URL = (
 _MODELS_DIR = os.environ.get("LAB_MODELS_DIR", "/opt/models_cache").strip() or "/opt/models_cache"
 _AUTO_DL_MODELS = os.environ.get("LAB_AUTO_DOWNLOAD_MODELS", "0").strip() == "1"
 
-_SR_ONNX_SESSION: Any = None
-_DEPTH_ONNX_SESSION: Any = None
-_SEG_ONNX_SESSION: Any = None
-_PADDLE_OCR_ENGINE: Any = None
+_SR_ONNX_SESSION: object | None = None
+_DEPTH_ONNX_SESSION: object | None = None
+_SEG_ONNX_SESSION: object | None = None
+_PADDLE_OCR_ENGINE: object | None = None
 
-_STOPWORDS_ES = {
-    "para", "como", "pero", "sobre", "entre", "desde", "hasta", "todos", "todas",
-    "este", "esta", "estos", "estas", "esos", "esas", "unos", "unas", "otro", "otra",
-    "otros", "otras", "muy", "mas", "sin", "con", "por", "los", "las", "del", "que",
-    "una", "uno", "sus", "les", "nos", "cuando", "donde", "habia", "habian", "fueron",
-    "fuera", "sido", "tiene", "tienen", "hacer", "hizo", "solo", "también", "tambien",
-    "puede", "pueden", "dijo", "dice", "bajo", "cada", "cual", "cuyo", "todo", "toda",
-    "mismo", "misma", "antes", "despues", "después", "ahora", "aqui", "aquí", "años",
-    "anos", "dias", "días", "tras", "hacia", "ante", "segun", "según", "contra",
-}
+_EXT_CLIP_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
+
+_STOPWORDS_ES: frozenset[str] = frozenset(
+    {
+        "para", "como", "pero", "sobre", "entre", "desde", "hasta", "todos", "todas",
+        "este", "esta", "estos", "estas", "esos", "esas", "unos", "unas", "otro", "otra",
+        "otros", "otras", "muy", "mas", "sin", "con", "por", "los", "las", "del", "que",
+        "una", "uno", "sus", "les", "nos", "cuando", "donde", "habia", "habian", "fueron",
+        "fuera", "sido", "tiene", "tienen", "hacer", "hizo", "solo", "también", "tambien",
+        "puede", "pueden", "dijo", "dice", "bajo", "cada", "cual", "cuyo", "todo", "toda",
+        "mismo", "misma", "antes", "despues", "después", "ahora", "aqui", "aquí", "años",
+        "anos", "dias", "días", "tras", "hacia", "ante", "segun", "según", "contra",
+    }
+)
 
 
 def _bin(nombre: str) -> str:
@@ -91,29 +107,28 @@ def _ruta_modelo_cache(nombre_archivo: str) -> str:
     return ""
 
 
+def _ruta_clip_local_segura(ruta_raw: str) -> str:
+    txt = str(ruta_raw or "").strip()
+    if not txt or "://" in txt or "\x00" in txt or "\n" in txt or "\r" in txt:
+        return ""
+    p = Path(txt)
+    if ".." in p.parts or p.suffix.lower() not in _EXT_CLIP_VALIDAS:
+        return ""
+    return str(p) if p.is_file() and p.stat().st_size > 8_000 else ""
+
+
 def _leer_estilos_remotion_reales(remotion_dir: str = "remotion_tv") -> list[str]:
     tsx = os.path.join(remotion_dir, "src", "LabEditorial.tsx")
-    if not os.path.isfile(tsx):
-        return [
-            "prensa_macro",
-            "cronica_3d",
-            "comparativa_archivo",
-            "dossier_citas",
-            "expediente_censurado",
-            "duelo_titulares",
-            "cronologia_acelerada",
-            "curiosidades_cofradia",
-        ]
-    try:
-        with open(tsx, "r", encoding="utf-8") as fh:
-            src = fh.read()
-        m = re.search(r"export\s+type\s+EstiloLabEditorial\s*=([\s\S]*?);", src)
-        if m:
-            estilos = re.findall(r"'([a-z0-9_]+)'", m.group(1))
-            if estilos:
-                return estilos
-    except Exception:
-        pass
+    if os.path.isfile(tsx):
+        try:
+            src = Path(tsx).read_text(encoding="utf-8")
+            m = re.search(r"export\s+type\s+EstiloLabEditorial\s*=([\s\S]*?);", src)
+            if m:
+                estilos = re.findall(r"'([a-z0-9_]+)'", m.group(1))
+                if estilos:
+                    return estilos
+        except OSError:
+            pass
     return [
         "prensa_macro",
         "cronica_3d",
@@ -126,18 +141,28 @@ def _leer_estilos_remotion_reales(remotion_dir: str = "remotion_tv") -> list[str
     ]
 
 
-def obtener_capacidades_reales_lab() -> dict[str, Any]:
+def obtener_capacidades_reales_lab() -> dict[str, object]:
     """Inventario VERÍDICO de binarios, librerías y modelos disponibles en este entorno."""
     plugins_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modos_lab_plugins")
-    plugins = sorted(
-        f"modos_lab_plugins/{fn}"
-        for fn in os.listdir(plugins_dir)
-        if fn.endswith(".py") and fn != "__init__.py"
-    ) if os.path.isdir(plugins_dir) else []
+    plugins = (
+        sorted(
+            f"modos_lab_plugins/{fn}"
+            for fn in os.listdir(plugins_dir)
+            if fn.endswith(".py") and fn != "__init__.py"
+        )
+        if os.path.isdir(plugins_dir)
+        else []
+    )
+
+    tiene_dav2 = bool(
+        _ruta_modelo_cache("depth_anything_v2_small.onnx")
+        or _ruta_modelo_cache("dav2_small_fp16.onnx")
+    )
 
     return {
         "motor_video": "Remotion v4 + FFmpeg EBU R128 2-Pass + Sidechain + SFX procedurales",
         "estilos_remotion_reales": _leer_estilos_remotion_reales(),
+        "composiciones_plataforma": ["FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9", "LabEditorial"],
         "ocr": {
             "tesseract": bool(pytesseract is not None and shutil.which("tesseract")),
             "paddleocr": _tiene_modulo("paddleocr"),
@@ -154,7 +179,7 @@ def obtener_capacidades_reales_lab() -> dict[str, Any]:
         "vision_25d_onnx": {
             "onnxruntime": ort is not None,
             "real_esrgan_x2": bool(_ruta_modelo_cache("real_esrgan_x2.onnx")),
-            "depth_anything_v2": bool(_ruta_modelo_cache("depth_anything_v2_small.onnx")),
+            "depth_anything_v2": tiene_dav2,
             "birefnet_lite": bool(_ruta_modelo_cache("birefnet_lite.onnx")),
             "lama_inpaint": bool(_ruta_modelo_cache("lama_fp32.onnx")),
         },
@@ -182,7 +207,7 @@ def _obtener_duracion_media(path_media: str, fallback: float = 0.0) -> float:
                 "-of", "default=noprint_wrappers=1:nokey=1",
                 path_media,
             ],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, timeout=15, check=False,
         )
         val = float((p.stdout or "").strip())
         return val if val > 0.1 else fallback
@@ -235,8 +260,7 @@ def generar_proxy_analisis_mp4(
         ]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout_s)
         if os.path.exists(p_out) and os.path.getsize(p_out) > 10_000:
-            with open(p_out, "rb") as fh:
-                datos = fh.read()
+            datos = Path(p_out).read_bytes()
             return datos if len(datos) < len(mp4_bytes) else mp4_bytes
     except Exception:
         pass
@@ -244,17 +268,17 @@ def generar_proxy_analisis_mp4(
         if os.path.exists(p_in):
             try:
                 os.remove(p_in)
-            except Exception:
+            except OSError:
                 pass
         if not out_path and os.path.exists(p_out):
             try:
                 os.remove(p_out)
-            except Exception:
+            except OSError:
                 pass
     return mp4_bytes
 
 
-def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict[str, Any]:
+def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict[str, object]:
     h, w = img_rgb.shape[:2]
     try:
         gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
@@ -265,7 +289,7 @@ def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict[str, Any]:
         dil = cv2.dilate(inv, kernel, iterations=2)
         cnts, _ = cv2.findContours(dil, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-        cajas = []
+        cajas: list[tuple[int, int, int, int, int]] = []
         area_min = (w * h) * 0.0025
         for c in cnts:
             x, y, bw, bh = cv2.boundingRect(c)
@@ -273,7 +297,7 @@ def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict[str, Any]:
                 continue
             if y < int(h * 0.03) or y > int(h * 0.94):
                 continue
-            roi = gray[y:y + bh, x:x + bw]
+            roi = gray[y : y + bh, x : x + bw]
             tinta = float(np.mean(roi < 140))
             if 0.03 < tinta < 0.65:
                 cajas.append((y, x, y + bh, x + bw, bw * bh))
@@ -311,20 +335,20 @@ def _deskew_texto_ocr(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
             angle -= 90.0
         if abs(angle) < 0.3 or abs(angle) > 8.0:
             return gray, None
-        M = cv2.getRotationMatrix2D((w * 0.5, h * 0.5), angle, 1.0)
-        rot = cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-        return rot, cv2.invertAffineTransform(M)
+        mat = cv2.getRotationMatrix2D((w * 0.5, h * 0.5), angle, 1.0)
+        rot = cv2.warpAffine(gray, mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        return rot, cv2.invertAffineTransform(mat)
     except Exception:
         return gray, None
 
 
 def _proyectar_caja_inversa(
-    x: int, y: int, bw: int, bh: int, M_inv: np.ndarray | None, w: int, h: int
+    x: int, y: int, bw: int, bh: int, m_inv: np.ndarray | None, w: int, h: int
 ) -> tuple[int, int, int, int]:
-    if M_inv is None:
+    if m_inv is None:
         return x, y, x + bw, y + bh
     pts = np.array([[[x, y], [x + bw, y], [x + bw, y + bh], [x, y + bh]]], dtype=np.float32)
-    orig = cv2.transform(pts, M_inv)[0]
+    orig = cv2.transform(pts, m_inv)[0]
     x1 = max(0, min(w, int(np.min(orig[:, 0]))))
     y1 = max(0, min(h, int(np.min(orig[:, 1]))))
     x2 = max(x1 + 1, min(w, int(np.max(orig[:, 0]))))
@@ -334,7 +358,7 @@ def _proyectar_caja_inversa(
 
 def _tokens_objetivo_limpios(citas_objetivo: list[str] | None) -> set[str]:
     tokens: set[str] = set()
-    for c in (citas_objetivo or []):
+    for c in citas_objetivo or []:
         for tok in re.findall(r"[a-z0-9]{4,}", _norm_ocr(c)):
             if tok not in _STOPWORDS_ES:
                 tokens.add(tok)
@@ -353,19 +377,25 @@ def _token_coincide_estricto(norm_t: str, tokens_obj: set[str]) -> bool:
     return False
 
 
-def _localizar_cajas_paddleocr(rgb: np.ndarray, tokens_obj: set[str]) -> list[dict[str, Any]]:
+def _localizar_cajas_paddleocr(rgb: np.ndarray, tokens_obj: set[str]) -> list[dict[str, object]]:
     global _PADDLE_OCR_ENGINE
     if not _tiene_modulo("paddleocr"):
         return []
     try:
         if _PADDLE_OCR_ENGINE is None:
-            from paddleocr import PaddleOCR
-            _PADDLE_OCR_ENGINE = PaddleOCR(use_angle_cls=True, lang="es", show_log=False)
+            paddle_mod = importlib.import_module("paddleocr")
+            ocr_cls = getattr(paddle_mod, "PaddleOCR", None)
+            if not callable(ocr_cls):
+                return []
+            _PADDLE_OCR_ENGINE = ocr_cls(use_angle_cls=True, lang="es", show_log=False)
         h, w = rgb.shape[:2]
-        res = _PADDLE_OCR_ENGINE.ocr(rgb, cls=True)
-        if not res or not res[0]:
+        ocr_fn = getattr(_PADDLE_OCR_ENGINE, "ocr", None)
+        if not callable(ocr_fn):
             return []
-        cands: list[dict[str, Any]] = []
+        res = ocr_fn(rgb, cls=True)
+        if not isinstance(res, list) or not res or not res[0]:
+            return []
+        cands: list[dict[str, object]] = []
         for item in res[0]:
             if not item or len(item) < 2:
                 continue
@@ -378,15 +408,17 @@ def _localizar_cajas_paddleocr(rgb: np.ndarray, tokens_obj: set[str]) -> list[di
                 continue
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]
-            cands.append({
-                "ymin": max(0, min(1000, int((min(ys) / h) * 1000))),
-                "xmin": max(0, min(1000, int((min(xs) / w) * 1000))),
-                "ymax": max(0, min(1000, int((max(ys) / h) * 1000))),
-                "xmax": max(0, min(1000, int((max(xs) / w) * 1000))),
-                "texto": str(txt).strip()[:100],
-                "hits": hits,
-            })
-        cands.sort(key=lambda c: (-int(c["hits"]), int(c["ymin"])))
+            cands.append(
+                {
+                    "ymin": max(0, min(1000, int((min(ys) / h) * 1000))),
+                    "xmin": max(0, min(1000, int((min(xs) / w) * 1000))),
+                    "ymax": max(0, min(1000, int((max(ys) / h) * 1000))),
+                    "xmax": max(0, min(1000, int((max(xs) / w) * 1000))),
+                    "texto": str(txt).strip()[:100],
+                    "hits": hits,
+                }
+            )
+        cands.sort(key=lambda c: (-int(str(c["hits"])), int(str(c["ymin"]))))
         return [{k: v for k, v in c.items() if k != "hits"} for c in cands[:4]]
     except Exception:
         return []
@@ -394,7 +426,7 @@ def _localizar_cajas_paddleocr(rgb: np.ndarray, tokens_obj: set[str]) -> list[di
 
 def localizar_cajas_palabras_ocr(
     img_pil: Image.Image, citas_objetivo: list[str] | None = None
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     rgb = np.array(img_pil.convert("RGB"))
     h, w = rgb.shape[:2]
     tokens_obj = _tokens_objetivo_limpios(citas_objetivo)
@@ -412,7 +444,7 @@ def localizar_cajas_palabras_ocr(
                 gray_in = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
             else:
                 gray_in = gray
-            gray_ocr, M_inv = _deskew_texto_ocr(gray_in)
+            gray_ocr, m_inv = _deskew_texto_ocr(gray_in)
             gh, gw = gray_ocr.shape[:2]
             lang = "spa"
             try:
@@ -423,7 +455,7 @@ def localizar_cajas_palabras_ocr(
             data = pytesseract.image_to_data(
                 gray_ocr, lang=lang, output_type=pytesseract.Output.DICT, timeout=22
             )
-            lineas_all: dict[tuple[int, int, int], dict[str, Any]] = {}
+            lineas_all: dict[tuple[int, int, int], dict[str, object]] = {}
             n_items = len(data.get("text") or [])
             for i in range(n_items):
                 txt = str(data["text"][i] or "").strip()
@@ -436,39 +468,56 @@ def localizar_cajas_palabras_ocr(
                 norm_t = re.sub(r"[^a-z0-9]", "", _norm_ocr(txt))
                 es_hit = bool(tokens_obj and _token_coincide_estricto(norm_t, tokens_obj))
                 key = (int(data["block_num"][i]), int(data["par_num"][i]), int(data["line_num"][i]))
-                x, y, bw, bh = int(data["left"][i]), int(data["top"][i]), int(data["width"][i]), int(data["height"][i])
-                x1, y1, x2, y2 = _proyectar_caja_inversa(x, y, bw, bh, M_inv, gw, gh)
+                x, y, bw, bh = (
+                    int(data["left"][i]),
+                    int(data["top"][i]),
+                    int(data["width"][i]),
+                    int(data["height"][i]),
+                )
+                x1, y1, x2, y2 = _proyectar_caja_inversa(x, y, bw, bh, m_inv, gw, gh)
                 if scale != 1.0:
                     x1, y1 = int(x1 / scale), int(y1 / scale)
                     x2, y2 = int(x2 / scale), int(y2 / scale)
                 ent = lineas_all.setdefault(
                     key, {"xmin": x1, "ymin": y1, "xmax": x2, "ymax": y2, "palabras": [], "hits": 0}
                 )
-                ent["xmin"] = min(int(ent["xmin"]), x1)
-                ent["ymin"] = min(int(ent["ymin"]), y1)
-                ent["xmax"] = max(int(ent["xmax"]), x2)
-                ent["ymax"] = max(int(ent["ymax"]), y2)
-                ent["palabras"].append(txt)
+                ent["xmin"] = min(int(str(ent["xmin"])), x1)
+                ent["ymin"] = min(int(str(ent["ymin"])), y1)
+                ent["xmax"] = max(int(str(ent["xmax"])), x2)
+                ent["ymax"] = max(int(str(ent["ymax"])), y2)
+                p_lst = ent["palabras"]
+                if isinstance(p_lst, list):
+                    p_lst.append(txt)
                 if es_hit:
-                    ent["hits"] = int(ent["hits"]) + 1
+                    ent["hits"] = int(str(ent["hits"])) + 1
 
             cands = [
-                v for v in lineas_all.values()
-                if (int(v["xmax"]) - int(v["xmin"])) > 36 and (int(v["ymax"]) - int(v["ymin"])) > 10 and len(v["palabras"]) >= 2
+                v
+                for v in lineas_all.values()
+                if (int(str(v["xmax"])) - int(str(v["xmin"]))) > 36
+                and (int(str(v["ymax"])) - int(str(v["ymin"]))) > 10
+                and isinstance(v["palabras"], list)
+                and len(v["palabras"]) >= 2
             ]
             if tokens_obj:
-                con_hit = [v for v in cands if int(v["hits"]) > 0]
+                con_hit = [v for v in cands if int(str(v["hits"])) > 0]
                 if con_hit:
                     cands = con_hit
-            cands.sort(key=lambda v: (-int(v["hits"]), -len(v["palabras"]), int(v["ymin"])))
+            cands.sort(
+                key=lambda v: (
+                    -int(str(v["hits"])),
+                    -(len(v["palabras"]) if isinstance(v["palabras"], list) else 0),
+                    int(str(v["ymin"])),
+                )
+            )
             if cands:
                 return [
                     {
-                        "ymin": max(0, min(1000, int((int(c["ymin"]) / h) * 1000))),
-                        "xmin": max(0, min(1000, int((int(c["xmin"]) / w) * 1000))),
-                        "ymax": max(0, min(1000, int((int(c["ymax"]) / h) * 1000))),
-                        "xmax": max(0, min(1000, int((int(c["xmax"]) / w) * 1000))),
-                        "texto": " ".join(c["palabras"])[:95],
+                        "ymin": max(0, min(1000, int((int(str(c["ymin"])) / h) * 1000))),
+                        "xmin": max(0, min(1000, int((int(str(c["xmin"])) / w) * 1000))),
+                        "ymax": max(0, min(1000, int((int(str(c["ymax"])) / h) * 1000))),
+                        "xmax": max(0, min(1000, int((int(str(c["xmax"])) / w) * 1000))),
+                        "texto": " ".join(str(x) for x in (c["palabras"] if isinstance(c["palabras"], list) else []))[:95],
                     }
                     for c in cands[:4]
                 ]
@@ -476,16 +525,23 @@ def localizar_cajas_palabras_ocr(
             pass
 
     zonas = detector_zonas_texto_y_titular(rgb)
-    out: list[dict[str, Any]] = []
-    for b in ([zonas["titular"]] + list(zonas["parrafos"]))[:4]:
-        y1, x1, y2, x2 = b
-        out.append({
-            "ymin": max(0, min(1000, int((y1 / max(1, h)) * 1000))),
-            "xmin": max(0, min(1000, int((x1 / max(1, w)) * 1000))),
-            "ymax": max(0, min(1000, int((min(y2, y1 + max(24, h // 18)) / max(1, h)) * 1000))),
-            "xmax": max(0, min(1000, int((x2 / max(1, w)) * 1000))),
-            "texto": "",
-        })
+    tit_box = zonas["titular"]
+    par_boxes = zonas["parrafos"]
+    cajas_zona: list[object] = [tit_box] + (list(par_boxes) if isinstance(par_boxes, list) else [])
+    out: list[dict[str, object]] = []
+    for b in cajas_zona[:4]:
+        if not isinstance(b, (list, tuple)) or len(b) < 4:
+            continue
+        y1, x1, y2, x2 = int(b[0]), int(b[1]), int(b[2]), int(b[3])
+        out.append(
+            {
+                "ymin": max(0, min(1000, int((y1 / max(1, h)) * 1000))),
+                "xmin": max(0, min(1000, int((x1 / max(1, w)) * 1000))),
+                "ymax": max(0, min(1000, int((min(y2, y1 + max(24, h // 18)) / max(1, h)) * 1000))),
+                "xmax": max(0, min(1000, int((x2 / max(1, w)) * 1000))),
+                "texto": "",
+            }
+        )
     return out
 
 
@@ -509,23 +565,25 @@ def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
             continue
         if bw > w * 0.94 and bh > h * 0.90:
             continue
-        roi = gray[y:y + bh, x:x + bw]
+        roi = gray[y : y + bh, x : x + bw]
         pct_blanco = float(np.mean(roi > 215))
         pct_medio = float(np.mean((roi >= 40) & (roi <= 198)))
         if pct_blanco < 0.42 and pct_medio > 0.38:
-            cands.append([
-                max(0, int((y / h) * 1000)),
-                max(0, int((x / w) * 1000)),
-                min(1000, int(((y + bh) / h) * 1000)),
-                min(1000, int(((x + bw) / w) * 1000)),
-            ])
+            cands.append(
+                [
+                    max(0, int((y / h) * 1000)),
+                    max(0, int((x / w) * 1000)),
+                    min(1000, int(((y + bh) / h) * 1000)),
+                    min(1000, int(((x + bw) / w) * 1000)),
+                ]
+            )
     cands.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
     return cands[:4]
 
 
 def localizar_y_extraer_fotos_periodico(
     orig_pil: Image.Image, cofradia: str = "", titular: str = ""
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     rgb = np.array(orig_pil.convert("RGB"))
     h, w = rgb.shape[:2]
     cands_cv = _candidatos_fotos_opencv(rgb)
@@ -541,7 +599,7 @@ def localizar_y_extraer_fotos_periodico(
         f"Página de periódico histórico. ¿Hay alguna FOTOGRAFÍA o GRABADO IMPRESO vinculado a "
         f"'{cofradia}' / '{titular}'?\n"
         "Ignora texto, anuncios y fotos ajenas.\n"
-        "SOLO JSON: {\"fotos\": []} o {\"fotos\": [{\"caja\": [ymin, xmin, ymax, xmax]}]} (0-1000)."
+        'SOLO JSON: {"fotos": []} o {"fotos": [{"caja": [ymin, xmin, ymax, xmax]}]} (0-1000).'
     )
     d = ia_comite.analizar_documento_multimotor(
         buf.getvalue(), "image/jpeg", prompt_f,
@@ -561,15 +619,17 @@ def localizar_y_extraer_fotos_periodico(
     elif d is None:
         cajas_norm = cands_cv[:1]
 
-    fotos_out: list[dict[str, Any]] = []
+    fotos_out: list[dict[str, object]] = []
     for y1, x1, y2, x2 in cajas_norm:
         py1, px1 = int((y1 / 1000.0) * h), int((x1 / 1000.0) * w)
         py2, px2 = int((y2 / 1000.0) * h), int((x2 / 1000.0) * w)
         if (px2 - px1) >= 85 and (py2 - py1) >= 85:
-            fotos_out.append({
-                "pil": orig_pil.convert("RGB").crop((px1, py1, px2, py2)),
-                "caja": {"ymin": y1, "xmin": x1, "ymax": y2, "xmax": x2},
-            })
+            fotos_out.append(
+                {
+                    "pil": orig_pil.convert("RGB").crop((px1, py1, px2, py2)),
+                    "caja": {"ymin": y1, "xmin": x1, "ymax": y2, "xmax": x2},
+                }
+            )
     return fotos_out
 
 
@@ -613,7 +673,7 @@ def destramar_halftone_fft(img_pil: Image.Image) -> Image.Image:
     return Image.fromarray(merged)
 
 
-def _obtener_sesion_esrgan_x2() -> Any:
+def _obtener_sesion_esrgan_x2() -> object | None:
     global _SR_ONNX_SESSION
     if _SR_ONNX_SESSION is not None:
         return _SR_ONNX_SESSION
@@ -625,8 +685,7 @@ def _obtener_sesion_esrgan_x2() -> Any:
         try:
             r = requests.get(REALESRGAN_X2_ONNX_URL, timeout=60, allow_redirects=True)
             if r.status_code == 200 and len(r.content) > 10_000_000:
-                with open(dest, "wb") as fw:
-                    fw.write(r.content)
+                Path(dest).write_bytes(r.content)
                 cache_p = dest
         except Exception:
             pass
@@ -641,10 +700,14 @@ def _obtener_sesion_esrgan_x2() -> Any:
         return None
 
 
-def _esrgan_tiled_x2(rgb: np.ndarray, sess: Any, max_seg: float = 25.0) -> np.ndarray | None:
+def _esrgan_tiled_x2(rgb: np.ndarray, sess: object, max_seg: float = 25.0) -> np.ndarray | None:
     t0 = time.time()
     h, w = rgb.shape[:2]
-    in_name = sess.get_inputs()[0].name
+    get_ins = getattr(sess, "get_inputs", None)
+    run_fn = getattr(sess, "run", None)
+    if not callable(get_ins) or not callable(run_fn):
+        return None
+    in_name = str(get_ins()[0].name)
     tile, pad = 256, 16
     out = np.zeros((h * 2, w * 2, 3), dtype=np.uint8)
     for y0 in range(0, h, tile):
@@ -656,10 +719,12 @@ def _esrgan_tiled_x2(rgb: np.ndarray, sess: Any, max_seg: float = 25.0) -> np.nd
             py1, px1 = min(h, y1 + pad), min(w, x1 + pad)
             patch = rgb[py0:py1, px0:px1].astype(np.float32) / 255.0
             inp = np.transpose(patch, (2, 0, 1))[None, ...].astype(np.float32)
-            pred = sess.run(None, {in_name: inp})[0][0]
+            pred = run_fn(None, {in_name: inp})[0][0]
             pred_rgb = np.clip(np.transpose(pred, (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
             oy0, ox0 = (y0 - py0) * 2, (x0 - px0) * 2
-            out[y0 * 2:y1 * 2, x0 * 2:x1 * 2] = pred_rgb[oy0:oy0 + (y1 - y0) * 2, ox0:ox0 + (x1 - x0) * 2]
+            out[y0 * 2 : y1 * 2, x0 * 2 : x1 * 2] = pred_rgb[
+                oy0 : oy0 + (y1 - y0) * 2, ox0 : ox0 + (x1 - x0) * 2
+            ]
     return out
 
 
@@ -686,8 +751,7 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
             try:
                 r = requests.get(FSRCNN_X2_PB_URL, timeout=20, allow_redirects=True)
                 if r.status_code == 200 and len(r.content) > 10_000:
-                    with open(pb_path, "wb") as fb:
-                        fb.write(r.content)
+                    Path(pb_path).write_bytes(r.content)
             except Exception:
                 pass
         if os.path.exists(pb_path) and os.path.getsize(pb_path) > 10_000:
@@ -707,24 +771,41 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
 
 
 def _estimar_profundidad_onnx_si_existe(rgb: np.ndarray) -> np.ndarray | None:
+    """Usa Depth-Anything-V2-Small ONNX (Apache-2.0); auto-descarga vía estudio_vivo si falta."""
     global _DEPTH_ONNX_SESSION
     if ort is None:
         return None
-    p = _ruta_modelo_cache("depth_anything_v2_small.onnx")
-    if not p:
+
+    sess = _DEPTH_ONNX_SESSION
+    if sess is None:
+        p = _ruta_modelo_cache("depth_anything_v2_small.onnx") or _ruta_modelo_cache("dav2_small_fp16.onnx")
+        if p:
+            try:
+                opts = ort.SessionOptions()
+                opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+                sess = ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
+                _DEPTH_ONNX_SESSION = sess
+            except Exception:
+                sess = None
+        if sess is None and hasattr(ev, "_obtener_sesion_depth_anything"):
+            sess = ev._obtener_sesion_depth_anything()
+            if sess is not None:
+                _DEPTH_ONNX_SESSION = sess
+    if sess is None:
         return None
+
     try:
-        if _DEPTH_ONNX_SESSION is None:
-            opts = ort.SessionOptions()
-            opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
-            _DEPTH_ONNX_SESSION = ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
+        get_ins = getattr(sess, "get_inputs", None)
+        run_fn = getattr(sess, "run", None)
+        if not callable(get_ins) or not callable(run_fn):
+            return None
         h, w = rgb.shape[:2]
         inp = cv2.resize(rgb, (518, 518), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
         mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
         std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
         tensor = np.transpose((inp - mean) / std, (2, 0, 1))[None, ...].astype(np.float32)
-        in_name = _DEPTH_ONNX_SESSION.get_inputs()[0].name
-        pred = _DEPTH_ONNX_SESSION.run(None, {in_name: tensor})[0]
+        in_name = str(get_ins()[0].name)
+        pred = run_fn(None, {in_name: tensor})[0]
         depth = np.squeeze(pred).astype(np.float32)
         depth = (depth - float(np.min(depth))) / max(1e-6, float(np.max(depth) - np.min(depth)))
         return cv2.resize(depth, (w, h), interpolation=cv2.INTER_CUBIC)
@@ -744,14 +825,18 @@ def _estimar_mascara_birefnet_si_existe(rgb: np.ndarray) -> np.ndarray | None:
             opts = ort.SessionOptions()
             opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
             _SEG_ONNX_SESSION = ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
+        get_ins = getattr(_SEG_ONNX_SESSION, "get_inputs", None)
+        run_fn = getattr(_SEG_ONNX_SESSION, "run", None)
+        if not callable(get_ins) or not callable(run_fn):
+            return None
         h, w = rgb.shape[:2]
-        in_info = _SEG_ONNX_SESSION.get_inputs()[0]
+        in_info = get_ins()[0]
         sz = 512
         if isinstance(in_info.shape[-1], int) and in_info.shape[-1] in (256, 384, 512, 768, 1024):
             sz = in_info.shape[-1]
         inp = cv2.resize(rgb, (sz, sz), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
         tensor = np.transpose(inp, (2, 0, 1))[None, ...].astype(np.float32)
-        pred = np.squeeze(_SEG_ONNX_SESSION.run(None, {in_info.name: tensor})[0]).astype(np.float32)
+        pred = np.squeeze(run_fn(None, {in_info.name: tensor})[0]).astype(np.float32)
         if pred.min() < 0 or pred.max() > 1.2:
             pred = 1.0 / (1.0 + np.exp(-np.clip(pred, -20, 20)))
         return np.clip(cv2.resize(pred, (w, h), interpolation=cv2.INTER_LINEAR), 0.0, 1.0)
@@ -761,11 +846,11 @@ def _estimar_mascara_birefnet_si_existe(rgb: np.ndarray) -> np.ndarray | None:
 
 def _transformar_plano_rigido(img_rgb: np.ndarray, zoom: float, dx: float, dy: float) -> np.ndarray:
     h, w = img_rgb.shape[:2]
-    M = np.array(
+    mat = np.array(
         [[zoom, 0.0, (1.0 - zoom) * (w * 0.5) + dx], [0.0, zoom, (1.0 - zoom) * (h * 0.5) + dy]],
         dtype=np.float32,
     )
-    return cv2.warpAffine(img_rgb, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return cv2.warpAffine(img_rgb, mat, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
 def renderizar_clip_foto_25d(
@@ -788,7 +873,7 @@ def renderizar_clip_foto_25d(
 
     arr_base = np.array(src.resize((tw, th), Image.Resampling.LANCZOS))
     cx0, cy0 = (tw - out_w) // 2, (th - out_h) // 2
-    crop_arr = arr_base[cy0:cy0 + out_h, cx0:cx0 + out_w]
+    crop_arr = arr_base[cy0 : cy0 + out_h, cx0 : cx0 + out_w]
 
     mask_bi = _estimar_mascara_birefnet_si_existe(crop_arr)
     if mask_bi is not None and 0.08 < float(np.mean(mask_bi > 0.5)) < 0.85:
@@ -855,12 +940,11 @@ def renderizar_clip_foto_25d(
     return out_mp4
 
 
-def leer_bloques_srt(path_srt: str) -> list[dict[str, Any]]:
-    bloques: list[dict[str, Any]] = []
+def leer_bloques_srt(path_srt: str) -> list[dict[str, object]]:
+    bloques: list[dict[str, object]] = []
     if not path_srt or not os.path.exists(path_srt):
         return bloques
-    with open(path_srt, "r", encoding="utf-8") as f_srt:
-        raw_srt = f_srt.read().strip()
+    raw_srt = Path(path_srt).read_text(encoding="utf-8").strip()
     for blk in re.split(r"\n\s*\n", raw_srt):
         ls = [l.strip() for l in blk.splitlines() if l.strip()]
         if len(ls) < 3:
@@ -868,22 +952,24 @@ def leer_bloques_srt(path_srt: str) -> list[dict[str, Any]]:
         m = re.match(r"(\d+):(\d+):(\d+),(\d+)\s*-->\s*(\d+):(\d+):(\d+),(\d+)", ls[1])
         if m:
             h1, m1, s1, ms1, h2, m2, s2, ms2 = [int(x) for x in m.groups()]
-            bloques.append({
-                "start": round(h1 * 3600 + m1 * 60 + s1 + ms1 / 1000.0, 3),
-                "end": round(h2 * 3600 + m2 * 60 + s2 + ms2 / 1000.0, 3),
-                "text": " ".join(ls[2:]),
-            })
+            bloques.append(
+                {
+                    "start": round(h1 * 3600 + m1 * 60 + s1 + ms1 / 1000.0, 3),
+                    "end": round(h2 * 3600 + m2 * 60 + s2 + ms2 / 1000.0, 3),
+                    "text": " ".join(ls[2:]),
+                }
+            )
     return bloques
 
 
-def _interpolar_palabras_srt(bloques_srt: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    palabras: list[dict[str, Any]] = []
-    for b in (bloques_srt or []):
+def _interpolar_palabras_srt(bloques_srt: list[dict[str, object]]) -> list[dict[str, object]]:
+    palabras: list[dict[str, object]] = []
+    for b in bloques_srt or []:
         tokens = [t for t in str(b.get("text") or "").split() if t.strip()]
         if not tokens:
             continue
-        ini = float(b.get("start") or 0.0)
-        fin = max(ini + 0.15, float(b.get("end") or ini + 0.5))
+        ini = float(str(b.get("start") or 0.0))
+        fin = max(ini + 0.15, float(str(b.get("end") or ini + 0.5)))
         dur = fin - ini
         pesos: list[float] = []
         for t in tokens:
@@ -905,31 +991,38 @@ def _interpolar_palabras_srt(bloques_srt: list[dict[str, Any]]) -> list[dict[str
 def extraer_palabras_sincronizadas(
     path_mp3: str,
     path_srt: str,
-    bloques_srt: list[dict[str, Any]] | None = None,
+    bloques_srt: list[dict[str, object]] | None = None,
     timeout_s: int = 45,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     usar_whisper = os.environ.get("LAB_USE_WHISPER", "0").strip() == "1"
     if usar_whisper and path_mp3 and os.path.exists(path_mp3) and _tiene_modulo("faster_whisper"):
         try:
-            from faster_whisper import WhisperModel
-
-            t0 = time.time()
-            model = WhisperModel("base", device="cpu", compute_type="int8")
-            segments, _ = model.transcribe(path_mp3, language="es", word_timestamps=True, vad_filter=True)
-            out_w: list[dict[str, Any]] = []
-            for seg in segments:
-                if (time.time() - t0) > timeout_s:
-                    break
-                for w in (seg.words or []):
-                    txt = str(getattr(w, "word", "") or "").strip()
-                    if txt:
-                        out_w.append({
-                            "start": round(float(w.start), 3),
-                            "end": round(max(float(w.end), float(w.start) + 0.08), 3),
-                            "text": txt,
-                        })
-            if len(out_w) >= 3:
-                return out_w
+            fw_mod = importlib.import_module("faster_whisper")
+            wm_cls = getattr(fw_mod, "WhisperModel", None)
+            if callable(wm_cls):
+                t0 = time.time()
+                model = wm_cls("base", device="cpu", compute_type="int8")
+                tr_fn = getattr(model, "transcribe", None)
+                if callable(tr_fn):
+                    segments, _ = tr_fn(path_mp3, language="es", word_timestamps=True, vad_filter=True)
+                    out_w: list[dict[str, object]] = []
+                    for seg in segments:
+                        if (time.time() - t0) > timeout_s:
+                            break
+                        for w in (getattr(seg, "words", None) or []):
+                            txt = str(getattr(w, "word", "") or "").strip()
+                            if txt:
+                                ws = float(getattr(w, "start", 0.0))
+                                we = float(getattr(w, "end", ws + 0.08))
+                                out_w.append(
+                                    {
+                                        "start": round(ws, 3),
+                                        "end": round(max(we, ws + 0.08), 3),
+                                        "text": txt,
+                                    }
+                                )
+                    if len(out_w) >= 3:
+                        return out_w
         except Exception:
             pass
     bloques = bloques_srt if bloques_srt is not None else leer_bloques_srt(path_srt)
@@ -937,15 +1030,16 @@ def extraer_palabras_sincronizadas(
 
 
 def calcular_marcas_corte_inteligentes(
-    bloques_srt: list[dict[str, Any]], dur_total: float, min_cortes: int = 3, max_cortes: int = 7
+    bloques_srt: list[dict[str, object]], dur_total: float, min_cortes: int = 3, max_cortes: int = 7
 ) -> list[float]:
     n_objetivo = max(min_cortes, min(max_cortes, int(round(dur_total / 4.0))))
     if n_objetivo <= 1:
         return []
     ideales = [(dur_total * i) / float(n_objetivo) for i in range(1, n_objetivo)]
     fronteras = [
-        float(b["start"]) for b in (bloques_srt or [])
-        if 1.6 < float(b.get("start") or 0.0) < dur_total - 1.5
+        float(str(b["start"]))
+        for b in (bloques_srt or [])
+        if 1.6 < float(str(b.get("start") or 0.0)) < dur_total - 1.5
     ]
     marcas: list[float] = []
     for ideal in ideales:
@@ -962,7 +1056,7 @@ def _mezclar_pulso(buf: np.ndarray, t_ini: float, clip: np.ndarray, ganancia: fl
         return
     n = min(len(clip), len(buf) - i0)
     if n > 0:
-        buf[i0:i0 + n] += clip[:n] * ganancia
+        buf[i0 : i0 + n] += clip[:n] * ganancia
 
 
 def generar_sfx_cinematograficos_wav(
@@ -1032,7 +1126,7 @@ def construir_filtro_audio_sidechain_broadcast(
     idx_marcha: int | None,
     idx_sfx: int | None,
     dur_total: float,
-    loudnorm_params: dict[str, Any] | None = None,
+    loudnorm_params: dict[str, object] | None = None,
 ) -> str:
     cadenas = [
         f"[{idx_voz}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
@@ -1067,10 +1161,11 @@ def construir_filtro_audio_sidechain_broadcast(
             f"measured_TP={loudnorm_params['input_tp']}:"
             f"measured_LRA={loudnorm_params['input_lra']}:"
             f"measured_thresh={loudnorm_params['input_thresh']}:"
-            f"offset={loudnorm_params['target_offset']}:linear=true"
+            f"offset={loudnorm_params['target_offset']}:linear=true,"
+            f"alimiter=limit=0.891:attack=5:release=50:level=0"
         )
     else:
-        ln = "loudnorm=I=-14:TP=-1.5:LRA=7"
+        ln = "loudnorm=I=-14:TP=-1.5:LRA=7,alimiter=limit=0.891:attack=5:release=50:level=0"
 
     mix_in = "".join(entradas)
     if len(entradas) == 1:
@@ -1082,7 +1177,7 @@ def construir_filtro_audio_sidechain_broadcast(
     return ";".join(cadenas)
 
 
-def medir_loudness_ebur128(path_audio: str, timeout_s: int = 30) -> dict[str, Any]:
+def medir_loudness_ebur128(path_audio: str, timeout_s: int = 30) -> dict[str, object]:
     ffmpeg_bin = shutil.which("ffmpeg")
     if not path_audio or not os.path.exists(path_audio) or not ffmpeg_bin:
         return {}
@@ -1093,35 +1188,40 @@ def medir_loudness_ebur128(path_audio: str, timeout_s: int = 30) -> dict[str, An
                 "-af", "loudnorm=I=-14:TP=-1.5:LRA=7:print_format=json",
                 "-f", "null", "-",
             ],
-            capture_output=True, text=True, timeout=timeout_s,
+            capture_output=True, text=True, timeout=timeout_s, check=False,
         )
         m = re.search(r"(\{[\s\S]*?\"input_i\"[\s\S]*?\})", p.stderr or "")
         if m:
             d = json.loads(m.group(1))
-            return d if isinstance(d, dict) else {}
+            return {str(k): v for k, v in d.items()} if isinstance(d, dict) else {}
     except Exception:
         pass
     return {}
 
 
-def _medir_pass1_mix_audio(inputs_audio: list[str], af_pass1: str, dur_total: float, timeout_s: int = 45) -> dict[str, Any] | None:
+def _medir_pass1_mix_audio(
+    inputs_audio: list[str], af_pass1: str, dur_total: float, timeout_s: int = 45
+) -> dict[str, object] | None:
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
         return None
     try:
         af_json = af_pass1.replace(
+            "loudnorm=I=-14:TP=-1.5:LRA=7,alimiter=limit=0.891:attack=5:release=50:level=0[aout]",
+            "loudnorm=I=-14:TP=-1.5:LRA=7:print_format=json[aout]",
+        ).replace(
             "loudnorm=I=-14:TP=-1.5:LRA=7[aout]",
             "loudnorm=I=-14:TP=-1.5:LRA=7:print_format=json[aout]",
         )
         p = subprocess.run(
             [ffmpeg_bin, "-y", *inputs_audio, "-filter_complex", af_json, "-map", "[aout]", "-t", f"{dur_total:.2f}", "-f", "null", "-"],
-            capture_output=True, text=True, timeout=timeout_s,
+            capture_output=True, text=True, timeout=timeout_s, check=False,
         )
         m = re.search(r"(\{[\s\S]*?\"input_i\"[\s\S]*?\})", p.stderr or "")
         if m:
             d = json.loads(m.group(1))
             if isinstance(d, dict) and str(d.get("input_i", "")).strip() not in ("-inf", "inf", ""):
-                return d
+                return {str(k): v for k, v in d.items()}
     except Exception:
         pass
     return None
@@ -1178,7 +1278,7 @@ def renderizar_fotogramas_qa_remotion(
     return salidas
 
 
-def _extraer_hook_y_mito(cofradia: str, titular: str, laminas_texto: list[Any], anio: int) -> tuple[str, str]:
+def _extraer_hook_y_mito(cofradia: str, titular: str, laminas_texto: list[object], anio: int) -> tuple[str, str]:
     hook = titular[:44] if titular else cofradia[:44]
     mito = f"Lo que se repite habitualmente sobre {cofradia}"
     if laminas_texto and isinstance(laminas_texto[0], dict):
@@ -1203,7 +1303,7 @@ def renderizar_con_remotion_lab(
     cofradia: str,
     periodico: str,
     fecha_doc: str,
-    laminas_texto: list[Any],
+    laminas_texto: list[object],
     path_mp3: str,
     path_srt: str,
     dur_audio: float,
@@ -1218,7 +1318,9 @@ def renderizar_con_remotion_lab(
     cta_texto: str = "",
     anio_inicio: int | None = None,
     timeout_render_s: int = 300,
-    **kwargs: Any,
+    video_clips: list[str] | None = None,
+    mapa_puntos: list[dict[str, object]] | None = None,
+    **kwargs: object,
 ) -> str:
     remotion_dir = os.path.abspath("remotion_tv")
     if not os.path.isfile(os.path.join(remotion_dir, "package.json")):
@@ -1243,16 +1345,33 @@ def renderizar_con_remotion_lab(
         doc_base = orig_img or (lamina_imgs[-1] if lamina_imgs else None)
         orig_src = ""
         orig_aspect = 0.75
-        cajas_ocr: list[dict[str, Any]] = []
+        cajas_ocr: list[dict[str, object]] = []
         foto_rest_img_src = ""
         foto_rest_vid_src = ""
-        foto_caja_norm: dict[str, Any] | None = None
-        titular = str((laminas_texto[0] if laminas_texto and isinstance(laminas_texto[0], dict) else {}).get("titulo") or cofradia).strip()[:76]
+        foto_caja_norm: dict[str, object] | None = None
+        tit_raw = (
+            laminas_texto[0].get("titulo")
+            if (laminas_texto and isinstance(laminas_texto[0], dict))
+            else ""
+        )
+        titular = str(tit_raw or cofradia).strip()[:76]
 
-        if video_archivo and os.path.isfile(video_archivo) and os.path.getsize(video_archivo) > 10_000:
-            dst_va = os.path.join(job_dir, "video_archivo.mp4")
-            shutil.copyfile(video_archivo, dst_va)
-            foto_rest_vid_src = "job_lab/video_archivo.mp4"
+        if video_archivo:
+            va_ok = _ruta_clip_local_segura(video_archivo)
+            if va_ok:
+                shutil.copyfile(va_ok, os.path.join(job_dir, "video_archivo.mp4"))
+                foto_rest_vid_src = "job_lab/video_archivo.mp4"
+
+        clips_public: list[str] = []
+        for idx_vc, vc_raw in enumerate((video_clips or [])[:4]):
+            vc_ok = _ruta_clip_local_segura(vc_raw)
+            if not vc_ok:
+                continue
+            nom_vc = f"clip_archivo_{idx_vc}{Path(vc_ok).suffix.lower()}"
+            shutil.copyfile(vc_ok, os.path.join(job_dir, nom_vc))
+            clips_public.append(f"job_lab/{nom_vc}")
+        if clips_public and not foto_rest_vid_src:
+            foto_rest_vid_src = clips_public[0]
 
         if doc_base is not None:
             doc_rgb = doc_base.convert("RGB")
@@ -1266,8 +1385,11 @@ def renderizar_con_remotion_lab(
             orig_src = "job_lab/orig.jpg"
 
             citas_auto = list(citas_resaltar or [])
-            for lt in (laminas_texto or []):
-                m = re.search(r"[«\"]([^»\"]{12,120})[»\"]", str((lt if isinstance(lt, dict) else {}).get("cuerpo") or ""))
+            for lt in laminas_texto or []:
+                m = re.search(
+                    r"[«\"]([^»\"]{12,120})[»\"]",
+                    str((lt if isinstance(lt, dict) else {}).get("cuerpo") or ""),
+                )
                 if m:
                     citas_auto.append(m.group(1))
             cajas_ocr = localizar_cajas_palabras_ocr(doc_rgb, citas_auto)
@@ -1276,17 +1398,20 @@ def renderizar_con_remotion_lab(
                 fotos_ext = localizar_y_extraer_fotos_periodico(doc_rgb, cofradia=cofradia, titular=titular)
                 if fotos_ext:
                     f_item = fotos_ext[0]
-                    foto_caja_norm = f_item["caja"]
-                    foto_hd = mejorar_calidad_foto_superres(f_item["pil"])
-                    foto_hd.save(os.path.join(job_dir, "foto_restaurada.jpg"), quality=92)
-                    foto_rest_img_src = "job_lab/foto_restaurada.jpg"
-                    try:
-                        clip_p = os.path.join(job_dir, "foto_25d.mp4")
-                        renderizar_clip_foto_25d(foto_hd, clip_p, dur_seg=6.0, timeout_s=65)
-                        if os.path.exists(clip_p) and os.path.getsize(clip_p) > 10_000:
-                            foto_rest_vid_src = "job_lab/foto_25d.mp4"
-                    except Exception:
-                        pass
+                    caja_raw = f_item.get("caja")
+                    foto_caja_norm = caja_raw if isinstance(caja_raw, dict) else None
+                    pil_ext = f_item.get("pil")
+                    if isinstance(pil_ext, Image.Image):
+                        foto_hd = mejorar_calidad_foto_superres(pil_ext)
+                        foto_hd.save(os.path.join(job_dir, "foto_restaurada.jpg"), quality=92)
+                        foto_rest_img_src = "job_lab/foto_restaurada.jpg"
+                        try:
+                            clip_p = os.path.join(job_dir, "foto_25d.mp4")
+                            renderizar_clip_foto_25d(foto_hd, clip_p, dur_seg=6.0, timeout_s=65)
+                            if os.path.exists(clip_p) and os.path.getsize(clip_p) > 10_000:
+                                foto_rest_vid_src = "job_lab/foto_25d.mp4"
+                        except Exception:
+                            pass
 
         logo_src = ""
         if logo_img is not None:
@@ -1309,11 +1434,13 @@ def renderizar_con_remotion_lab(
             im_s.save(os.path.join(job_dir, fn), quality=90)
             lt = laminas_texto[idx] if (idx < len(laminas_texto) and isinstance(laminas_texto[idx], dict)) else {}
             mc = re.search(r"[«\"]([^»\"]{12,135})[»\"]", str(lt.get("cuerpo") or ""))
-            escenas.append({
-                "imgSrc": f"job_lab/{fn}",
-                "titulo": str(lt.get("titulo") or cofradia).strip()[:76],
-                "cita": f"«{mc.group(1)}»" if mc else "",
-            })
+            escenas.append(
+                {
+                    "imgSrc": f"job_lab/{fn}",
+                    "titulo": str(lt.get("titulo") or cofradia).strip()[:76],
+                    "cita": f"«{mc.group(1)}»" if mc else "",
+                }
+            )
 
         bloques_srt = leer_bloques_srt(path_srt)
         palabras = extraer_palabras_sincronizadas(path_mp3, path_srt, bloques_srt=bloques_srt)
@@ -1325,8 +1452,9 @@ def renderizar_con_remotion_lab(
             if (anio_inicio is not None and int(anio_inicio) > 1600)
             else (max(1800, anio - 28) if anio > 1830 else 1910)
         )
+        paleta = obtener_paleta_cofradia(cofradia)
 
-        props: dict[str, Any] = {
+        props: dict[str, object] = {
             "durationInFrames": total_frames,
             "estilo": estilo or "prensa_macro",
             "cofradia": cofradia,
@@ -1335,12 +1463,16 @@ def renderizar_con_remotion_lab(
             "fechaDoc": fecha_doc,
             "anio": anio,
             "titular": titular,
+            "tunicaHex": paleta.tunica_hex,
+            "acentoHex": paleta.acento_hex,
+            "fondoOscuroHex": paleta.fondo_oscuro_hex,
             "logoSrc": logo_src,
             "escudoSrc": escudo_src,
             "origSrc": orig_src,
             "origAspect": orig_aspect,
             "fotoRestauradaImgSrc": foto_rest_img_src,
             "fotoRestauradaVideoSrc": foto_rest_vid_src,
+            "videoClips": clips_public,
             "fotoCajaNorm": foto_caja_norm,
             "cajasResaltado": cajas_ocr,
             "escenas": escenas,
@@ -1353,14 +1485,14 @@ def renderizar_con_remotion_lab(
             "anioInicio": anio_ini_final,
             "mostrarGuiaSafeZone": bool(kwargs.get("mostrar_guia_safe_zone", False)),
         }
+        if mapa_puntos:
+            props["mapaPuntos"] = mapa_puntos
 
-        # Passthrough de props personalizadas (CuriosidadesCofrades y futuros modos)
         for k_ext, v_ext in kwargs.items():
             if k_ext not in props and k_ext not in ("composicion_id", "composition_id"):
                 props[k_ext] = v_ext
 
-        with open(props_path, "w", encoding="utf-8") as fp:
-            json.dump(props, fp, ensure_ascii=False)
+        Path(props_path).write_text(json.dumps(props, ensure_ascii=False), encoding="utf-8")
 
         raw_mp4 = os.path.join(tmp_dir, "remotion_lab_raw.mp4")
         cmd_remotion = [
@@ -1423,5 +1555,91 @@ def renderizar_con_remotion_lab(
         if os.path.exists(props_path):
             try:
                 os.remove(props_path)
-            except Exception:
+            except OSError:
                 pass
+
+
+def renderizar_con_remotion_plataforma(
+    *,
+    plataforma: str | Plataforma,
+    modo_o_estilo: str,
+    tmp_dir: str,
+    orig_img: Image.Image | None,
+    lamina_imgs: list[Image.Image],
+    logo_img: Image.Image | None,
+    escudo_img: Image.Image | None,
+    cofradia: str,
+    periodico: str,
+    fecha_doc: str,
+    laminas_texto: list[object],
+    path_mp3: str,
+    path_srt: str,
+    dur_audio: float,
+    audio_marcha: str,
+    marcha_start: int,
+    out_mp4: str,
+    citas_resaltar: list[str] | None = None,
+    video_clips: list[str] | None = None,
+    mapa_puntos: list[dict[str, object]] | None = None,
+    hook_titulo: str = "",
+    pregunta_debate: str = "",
+    capitulo_label: str = "",
+    cta_texto: str = "",
+    timeout_render_s: int = 300,
+) -> str:
+    """Adaptador universal cross-plataforma: permite usar cualquier modo en cualquier red."""
+    plat_enum = plataforma if isinstance(plataforma, Plataforma) else Plataforma(plataforma.strip().lower())
+    modo_norm = modo_o_estilo.strip()
+    estilos_lab = set(_leer_estilos_remotion_reales())
+
+    if plat_enum == Plataforma.YOUTUBE_LONG:
+        comp_id = "DocumentalYT16x9"
+        estilo_eff = "prensa_macro"
+    elif modo_norm.lower() in estilos_lab:
+        comp_id = "LabEditorial"
+        estilo_eff = modo_norm.lower()
+    elif modo_norm in ("FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9", "CuriosidadesCofrades", "LabEditorial"):
+        comp_id = modo_norm
+        estilo_eff = "prensa_macro"
+    elif plat_enum == Plataforma.FACEBOOK:
+        comp_id = "FacebookMemoria"
+        estilo_eff = "prensa_macro"
+    elif plat_enum in (Plataforma.TIKTOK, Plataforma.YOUTUBE_SHORTS):
+        comp_id = "TikTokArchivoHook"
+        estilo_eff = "prensa_macro"
+    else:
+        comp_id = "LabEditorial"
+        estilo_eff = "prensa_macro"
+
+    cta_default = CTAS_POR_PLATAFORMA.get(plat_enum, "Comenta «ARCHIVO» para el documento completo")
+    try:
+        return renderizar_con_remotion_lab(
+            tmp_dir=tmp_dir,
+            estilo=estilo_eff,
+            orig_img=orig_img,
+            lamina_imgs=lamina_imgs,
+            logo_img=logo_img,
+            escudo_img=escudo_img,
+            cofradia=cofradia,
+            periodico=periodico,
+            fecha_doc=fecha_doc,
+            laminas_texto=laminas_texto,
+            path_mp3=path_mp3,
+            path_srt=path_srt,
+            dur_audio=dur_audio,
+            audio_marcha=audio_marcha,
+            marcha_start=marcha_start,
+            out_mp4=out_mp4,
+            citas_resaltar=citas_resaltar,
+            video_clips=video_clips,
+            mapa_puntos=mapa_puntos,
+            hook_titulo=hook_titulo,
+            cta_texto=cta_texto or cta_default,
+            timeout_render_s=timeout_render_s,
+            composicion_id=comp_id,
+            preguntaDebate=pregunta_debate or "¿Lo recordabas tú o te hablaron de ello en casa?",
+            capituloLabel=capitulo_label or f"ARCHIVO DOCUMENTAL · {periodico.upper()}",
+        )
+    except Exception as exc:
+        print(f"   [Remotion {plat_enum.value}/{comp_id}] {redactar_secretos(str(exc))[:180]}")
+        raise
