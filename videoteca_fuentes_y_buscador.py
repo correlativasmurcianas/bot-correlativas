@@ -1,17 +1,13 @@
-"""Buscador multi-videoteca y sucesos Semana Santa de Murcia (bidireccional con Sheets).
+"""Buscador multi-videoteca y sucesos Semana Santa de Murcia (alineado 1:1 con tus 4 bots).
 
-Alineado con `bot_cazador_sucesos.py` v3 y `ecosistema_contratos.py`:
-- RTVE real sin clave: en producción omite `videos.json?q=` y descubre `programId` vía
-  `/api/programas.json` (incluyendo NO-DO `50991` y *Noticias / Informativo Región de Murcia*),
-  lista `/api/programas/{id}/videos.json` y filtra localmente (compatible con mocks de
-  `/api/videos.json`). Incluye helper para subtítulos WebVTT (`/api/videos/{id}/subtitulos.json`).
-- Internet Archive: queries Lucene con `OR` explícito + respaldo por cursor
-  `/services/search/v1/scrape` para evitar los falsos 0 resultados de frases largas `AND`.
-- Wikimedia Commons: queries de vídeo amplias con `DEFAULT_HTTP_USER_AGENT` (evita HTTP 403).
-- Europeana Search API v2 (opcional con `EUROPEANA_API_KEY`).
-- Observabilidad total: logging HTTP redactado, `diagnostico_fuentes` en JSON y estado de
-  `circuit_breakers` persistentes en SQLite.
-- Orden estricto: más antiguo -> más nuevo. Cero tokens IA.
+Reglas portadas directamente de:
+- `bot_cazador_sucesos.py` (matriz de sucesos + pesos + proximidad <=550 chars + anti falsos positivos)
+- `bot_hemerotecas_libros.py` (`OTROS_MUNICIPIOS`, `_OTROS_MUNICIPIOS_AMBIGUOS_RE`, `FALSOS_POSITIVOS_ADMIN`,
+  `CONTEXTO_COFRADE_ESTRICTO` y orden exacto de desambiguación de cofradías: Rescate antes que Esperanza/Jesús)
+- `bot_laverdad_carm.py` (`MARCADORES_MURCIA_CAPITAL`, `edicion cartagena/lorca/alicante`, `FALSOS_POSITIVOS_PISTA`)
+- `salzillo_bot.py` (`PALABRAS_BASURA_CATALOGO`)
++ Exclusiones específicas de vídeo en Murcia (Teatro Romea, Catedral genérica, Bando de la Huerta,
+  Entierro de la Sardina, fútbol, toros, drones turísticos, comercios "Salzillo").
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -58,78 +54,186 @@ from ecosistema_contratos import (
 from sheets_drive_seguro import SheetsClienteSeguro
 
 # =============================================================================
-# 1. REGLAS HEREDADAS DE bot_cazador_sucesos.py v3 Y CONSTANTES REALES
+# 1. REGLAS UNIFICADAS DE LOS 4 BOTS + FILTROS ESTRICTOS DE VÍDEO
 # =============================================================================
 
 # ID oficial verificado de NO-DO en RTVE Play (`img.rtve.es/p/50991/...`)
 RTVE_NODO_PROGRAM_ID = "50991"
-_RTVE_PROG_CACHE_KV = "rtve_program_ids_murcia_v1"
+_RTVE_PROG_CACHE_KV = "rtve_program_ids_murcia_v3"
 
+# Unión exacta de OTROS_MUNICIPIOS de cazador + hemerotecas_libros + laverdad_carm
 OTROS_MUNICIPIOS_EXCLUIR: frozenset[str] = frozenset(
     {
-        "cartagena", "lorca", "villena", "alicante", "orihuela", "elche", "albacete",
-        "cieza", "jumilla", "yecla", "totana", "caravaca", "cehegin", "mula", "bullas",
-        "alcantarilla", "molina de segura", "aguilas", "fortuna", "marrajos",
-        "californios", "paso azul", "paso blanco",
+        "voz de fortuna", "sodales", "lvf",
+        "cartagena", "lorca", "cieza", "jumilla", "yecla", "totana", "caravaca",
+        "cehegin", "abaran", "bullas", "alhama de murcia", "alcantarilla",
+        "molina de segura", "aguilas", "mazarron", "san javier",
+        "san pedro del pinatar", "torre pacheco", "archena", "calasparra",
+        "moratalla", "ricote", "ulea", "librilla", "pliego", "beniel", "santomera",
+        "villena", "alicante", "orihuela", "elche", "albacete", "hellin", "tobarra",
+        "elda", "novelda", "aspe", "crevillente", "torrevieja", "benidorm",
+        "paso azul", "paso blanco", "marrajos", "californios", "resucitado de cartagena",
         "sevilla", "malaga", "zamora", "valladolid", "cuenca", "toledo", "granada",
         "cordoba", "avila", "leon", "verges", "medina de rioseco",
     }
 )
 
+# Portado de `bot_hemerotecas_libros.py` (palabras comunes del español).
+_OTROS_MUNICIPIOS_AMBIGUOS_RE = re.compile(
+    r"\b(?:"
+    r"(?:voz de|de|en|municipio de|ayuntamiento de|semana santa de|balneario de)\s+fortuna"
+    r"|(?:de|en|municipio de|ayuntamiento de|semana santa de|villa de)\s+blanca"
+    r"|(?:de|en|municipio de|ayuntamiento de|valle de|pueblo de)\s+ojos"
+    r"|(?:de|en|ciudad de|municipio de|ayuntamiento de|semana santa de)\s+mula"
+    r"|(?:de|en|municipio de|ayuntamiento de|semana santa de|sierra minera de)\s+la union"
+    r"|la union\s*,\s*murcia"
+    r")\b",
+    re.I,
+)
+
+_EDICIONES_AJENAS: tuple[str, ...] = (
+    "edicion cartagena", "edicion lorca", "edicion alicante", "edicion albacete", "voz de fortuna",
+)
+
+# Unión de MARCADORES_MURCIA_CAPITAL (NO incluye "catedral" sola como señal de Semana Santa).
 MARCADORES_MURCIA_CAPITAL: tuple[str, ...] = (
-    "ciudad de murcia", "murcia capital", "san nicolas", "san antolin", "san andres",
-    "san bartolome", "san esteban", "san lorenzo", "santa eulalia", "santa catalina",
-    "el carmen", "san juan de dios", "capuchinos", "iglesia de jesus", "museo salzillo",
-    "los coloraos", "los salzillos", "procesiones de murcia", "semana santa de murcia",
-    "puente viejo", "catedral de murcia", "traperia", "plateria", "belluga",
+    "ciudad de murcia", "capital del segura", "murcia capital",
+    "cabildo superior de cofradias de murcia", "cabildo superior de cofradias",
+    "san nicolas", "san antolin", "san andres", "san bartolome", "san esteban",
+    "san lorenzo", "santa eulalia", "santa catalina", "el carmen",
+    "san juan de dios", "capuchinos", "iglesia de jesus", "museo salzillo",
+    "los coloraos", "los salzillos", "semana santa de murcia",
+    "semana santa murciana", "procesiones de murcia", "puente viejo",
+    "traperia", "plateria", "belluga",
 )
 
-# Queries amplias (el filtrado/puntuación de sucesos ocurre localmente sin falsos 0).
+# Evidencia inequívoca de Semana Santa / Cofradías / Salzillo / Imaginería murciana.
+# Portado y endurecido desde `_RX_PROCESION` y `CONTEXTO_COFRADE_ESTRICTO` (sin "catedral",
+# "san nicolas", "cristo"/"virgen"/"imagen" sueltas que disparan turismo genérico).
+_RX_PROCESION_ESTRICTA = re.compile(
+    r"\b(?:"
+    r"semana\s+santa|"
+    r"procesion(?:es|al|ales)?|"
+    r"cofrad(?:ia|ias|e|es)|"
+    r"archicofrad(?:ia|ias)|"
+    r"hermandad(?:es)?|"
+    r"nazaren(?:o|os|a|as)|"
+    r"estante(?:s)?|"
+    r"cabo\s+de\s+andas|cabo\s+de\s+varas|"
+    r"mayordom(?:o|os)\s+(?:de\s+)?(?:paso|trono|cofradia|procesion)|"
+    r"capuz|capuces|capirote(?:s)?|"
+    r"enaguas|cingul(?:o|os)|"
+    r"penitente(?:s)?|via\s*crucis|"
+    r"pregon(?:ero)?\s+de\s+(?:la\s+)?semana\s+santa|"
+    r"tronos?|"
+    r"paso\s+(?:de\s+(?:cristo|palio|misterio|salzillo|la\s+virgen|la\s+caida|la\s+veronica|la\s+cena|los\s+azotes)|del\s+(?:prendimiento|lavatorio|huerto|sepulcro|rescate|perdon|amparo|refugio|yacente))|"
+    r"nuevo\s+paso|caida\s+(?:del\s+)?paso|pasos\s+en\s+la\s+acera|"
+    r"salzill(?:o|os)|museo\s+salzillo|iglesia\s+de\s+jesus|"
+    r"colora(?:o|os)|mora(?:o|os)|servitas|"
+    r"domingo\s+de\s+ramos|lunes\s+santo|martes\s+santo|miercoles\s+santo|"
+    r"jueves\s+santo|viernes\s+santo|sabado\s+santo|domingo\s+de\s+resurreccion|"
+    r"viernes\s+de\s+dolores|sabado\s+de\s+pasion|"
+    r"santo\s+sepulcro|santo\s+entierro|cristo\s+yacente|"
+    r"cristo\s+del\s+amparo|cristo\s+de\s+la\s+fe|cristo\s+de\s+la\s+caridad|"
+    r"cristo\s+de\s+la\s+esperanza|cristo\s+del\s+perdon|cristo\s+de\s+la\s+salud|"
+    r"cristo\s+del\s+rescate|cristo\s+de\s+la\s+sangre|cristo\s+del\s+refugio|"
+    r"cristo\s+del\s+silencio|cristo\s+de\s+la\s+misericordia|jesucristo\s+resucitado|"
+    r"virgen\s+de\s+las\s+angustias|virgen\s+de\s+la\s+soledad|virgen\s+de\s+la\s+luz|"
+    r"nuestro\s+padre\s+jesus|la\s+dolorosa|"
+    r"oracion\s+en\s+el\s+huerto|el\s+prendimiento|la\s+flagelacion|"
+    r"los\s+azotes|el\s+lavatorio|la\s+santa\s+cena|la\s+veronica|"
+    r"marcha(?:s)?\s+procesional(?:es)?|saeta(?:s)?|miserere|enlienzad(?:o|os|a)|"
+    r"cabildo\s+superior|desfile\s+procesional|salida\s+procesional|recogida\s+de\s+tronos?|"
+    r"burlas\s+de\s+pasion|imaginer(?:o|a|ia)|"
+    r"gonzalez\s+moreno|sanchez\s+lozano|roque\s+lopez|nicolas\s+de\s+bussy|bussy"
+    r")\b",
+    re.I,
+)
+
+# Núcleo estricto para rescatar si aparece mezclado con Teatro Romea / turismo / etc.
+_RX_SS_NUCLEO_RESCATE = re.compile(
+    r"\b(?:semana\s+santa|procesion(?:es|al)?|cofrad(?:ia|ias)|archicofrad(?:ia|ias)|"
+    r"nazaren(?:o|os)|estante(?:s)?|colora(?:o|os)|salzillos|museo\s+salzillo|"
+    r"santo\s+entierro|santo\s+sepulcro|pregon(?:ero)?\s+de\s+(?:la\s+)?semana\s+santa)\b",
+    re.I,
+)
+
+# Portado de `bot_hemerotecas_libros.py` + `salzillo_bot.py` + `bot_laverdad_carm.py`
+_FALSOS_POSITIVOS_ADMIN_Y_CATALOGO: tuple[str, ...] = (
+    "trafico", "licencias de conduccion", "permiso de conducir", "carnet de conducir",
+    "jefatura provincial de trafico", "servicio militar", "requisitorias",
+    "pozos artesianos", "boletin de minas", "illustrated london news", "rescate naval",
+    "naufragio", "boletin oficial del estado", "boletin oficial de la provincia",
+    "sainete", "comedia en", "drama historico", "zarzuela", "almanaque",
+    "el paso electric", "environmental", "arkansas", "texas", "bogota", "mexico",
+    "paco plaza", "pelicula", "horror", "terror", "novela", "poesia",
+    "listado provisional", "adjudicacion", "adjudicatarios", "profesores",
+    "ensenanza", "oposiciones", "aspirantes", "consejeria de educacion",
+    "plaza en primaria", "hoguera", "hogueras", "verbena", "noche de san juan",
+    "paso doble", "pasodoble", "partido de futbol", "liga de futbol",
+    "resultados deportivos", "tribunal de responsabilidades", "causa general",
+    "sobreseido", "sentencia recaida", "juzgado de instruccion", "reemplazo",
+    "quintas", "falange", "auxilio social", "prision provincial",
+    "post mortem", "retrato familiar", "mobiliario", "estudio fotografico",
+    "tarjeta de visita",
+)
+
+# Ruido específico de vídeos turísticos/generales de Murcia capital
+_RX_RUIDO_COMERCIAL_SALZILLO = re.compile(
+    r"\b(?:cafe(?:s)?\s+salzillo|salzillo\s+tea|te\s+salzillo|hotel\s+salzillo|"
+    r"restaurante\s+salzillo|aparcamiento\s+salzillo|parking\s+salzillo|"
+    r"salzillo\s+inmobiliaria|residencia\s+salzillo|colegio\s+salzillo|"
+    r"ies\s+salzillo|calle\s+salzillo|avenida\s+salzillo)\b",
+    re.I,
+)
+
+_RX_RUIDO_VIDEO_NO_SS = re.compile(
+    r"\b(?:"
+    r"teatro\s+romea|romea|casino\s+de\s+murcia|"
+    r"bando\s+de\s+la\s+huerta|entierro\s+de\s+la\s+sardina|"
+    r"fiestas\s+de\s+primavera|feria\s+de\s+(?:murcia|septiembre)|"
+    r"moros\s+y\s+cristianos|plaza\s+de\s+toros|corrida\s+de\s+toros|novillada|tauromaquia|"
+    r"real\s+murcia|condomina|futbol|baloncesto|ucam\s+murcia|deporte(?:s)?|"
+    r"mar\s+menor|la\s+manga|aeropuerto|trasvase|tajo[- ]segura|"
+    r"carnaval|gastronomia|tapas|receta|terra\s+natura|centro\s+comercial|"
+    r"plaza\s+de\s+las\s+flores|malecon|senderismo|timelapse|time[- ]lapse|"
+    r"elecciones|pleno\s+municipal|huelga|manifestacion|webcam"
+    r")\b",
+    re.I,
+)
+
+# Pesos y patrones EXACTOS de `bot_cazador_sucesos.py` v3
+_PATRONES_SUCESO_PESO: tuple[tuple[re.Pattern[str], str, int], ...] = (
+    (re.compile(r"\b(?:palmera|ala\s+de[l]?\s+angel|alas\s+de[l]?\s+angel)", re.I), "accidentes_pasos", 26),
+    (re.compile(r"\b(?:volc\w*|vuelc\w*|desplom\w*|precipit\w*|derrib\w*)", re.I), "accidentes_pasos", 24),
+    (re.compile(r"\b(?:saeta\w*|carcel\w*|reclus\w*|presos?|prision)", re.I), "emocion_enfermos", 24),
+    (re.compile(r"\b(?:accident\w*|choqu\w*|choc\w*|embist\w*|estrell\w*|atropell\w*)", re.I), "accidentes_pasos", 22),
+    (re.compile(r"\b(?:rotur\w*|rompi\w*|roto|rota|quebr\w*|fractur\w*|desprend\w*|destroz\w*|desperfect\w*)", re.I), "accidentes_pasos", 22),
+    (re.compile(r"\b(?:incendi\w*|ardi\w*|llamas?|fuego)", re.I), "accidentes_pasos", 22),
+    (re.compile(r"\b(?:guardia\s+civil|polici\w*|sereno\w*|alguacil\w*|detenid\w*)", re.I), "revueltas_guardia", 22),
+    (re.compile(r"\b(?:motin\w*|revuelt\w*|tumult\w*|alborot\w*|altercad\w*|escandal\w*|protest\w*|boicot\w*|rina\w*|pelea\w*)", re.I), "revueltas_guardia", 22),
+    (re.compile(r"\b(?:cama|lecho|enferm\w*|agoniz\w*|moribund\w*|hospital\w*|asilo)", re.I), "emocion_enfermos", 22),
+    (re.compile(r"\b(?:colera|epidemi\w*|tifus|gripe|rogativ\w*|riada|inundac\w*)", re.I), "emocion_enfermos", 22),
+    (re.compile(r"\b(?:bendici\w*|estren\w*|nuevo\s+paso|nuevo\s+trono|nueva\s+imagen|nueva\s+talla|manto|corona|palio|traslad\w*)", re.I), "nuevos_pasos_bendiciones", 22),
+    (re.compile(r"\b(?:restaur\w*|1936|1939|mutilad\w*|enlienz\w*|policrom\w*|conservaci\w*|taller)", re.I), "restauraciones_1936", 22),
+    (re.compile(r"\b(?:caid\w*|cayo|cayeron|se\s+cayo|al\s+suelo|por\s+el\s+suelo)", re.I), "accidentes_pasos", 20),
+    (re.compile(r"\b(?:robad\w*|robo|hurt\w*|sustracc\w*|desaparic\w*)", re.I), "curiosidades_costumbres", 20),
+    (re.compile(r"\b(?:esquela\w*|fallec\w*|obito\w*|deceso\w*|sepelio|funeral|difunt\w*)", re.I), "esquelas_cofrades", 20),
+    (re.compile(r"\b(?:herid\w*|contusion\w*|aplast\w*|panic\w*|desmay\w*|alarma\w*)", re.I), "accidentes_pasos", 18),
+    (re.compile(r"\b(?:suspend\w*|suspens\w*|prohib\w*|desaloj\w*|acera)", re.I), "revueltas_guardia", 18),
+    (re.compile(r"\b(?:pleit\w*|querell\w*|litigi\w*|multa\w*|denunci\w*|disput\w*)", re.I), "curiosidades_costumbres", 18),
+    (re.compile(r"\b(?:companer\w*|lagrim\w*|llanto|emotiv\w*|emocion\w*|homenaj\w*|promesa|milagr\w*|prodigi\w*)", re.I), "emocion_enfermos", 16),
+    (re.compile(r"\b(?:torment\w*|vendaval\w*|lluvi\w*|graniz\w*|apagon\w*)", re.I), "curiosidades_costumbres", 14),
+    (re.compile(r"\b(?:insolit\w*|curios\w*|anecdot\w*|singular\w*)", re.I), "curiosidades_costumbres", 14),
+)
+
+# 5 misiones alineadas con `bot_cazador_sucesos.py`, manteniendo queries aptas para APIs de vídeo.
 MISIONES_CAZA_VIDEO: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (
-        "salidas_suspensiones",
-        (
-            "Semana Santa Murcia",
-            "procesion Murcia",
-        ),
-    ),
-    (
-        "anecdotas_hitos_archivo",
-        (
-            "NO-DO Murcia",
-            "Murcia archivo",
-        ),
-    ),
-    (
-        "restauraciones_1936",
-        (
-            "Salzillo Murcia",
-            "Museo Salzillo",
-        ),
-    ),
-    (
-        "nuevos_pasos_bendiciones",
-        (
-            "cofradia Murcia",
-            "Los Coloraos Murcia",
-        ),
-    ),
-    (
-        "accidentes_roturas",
-        (
-            "trono Murcia",
-            "nazareno Murcia",
-        ),
-    ),
-)
-
-_PATRONES_SUCESO_VIDEO: tuple[tuple[re.Pattern[str], str, int], ...] = (
-    (re.compile(r"\b(?:volc\w*|vuelc\w*|desplom\w*|caid\w*|cayo|accident\w*|rotur\w*|rompi\w*|desperfect\w*|incendi\w*)", re.I), "accidentes_roturas", 26),
-    (re.compile(r"\b(?:suspend\w*|suspens\w*|lluvi\w*|torment\w*|vendaval\w*|altercad\w*|protest\w*|tumult\w*|guardia\s+civil)", re.I), "salidas_suspensiones", 22),
-    (re.compile(r"\b(?:bendici\w*|estren\w*|nuevo\s+paso|nuevo\s+trono|nueva\s+imagen|nueva\s+talla|manto|corona|palio|traslad\w*)", re.I), "nuevos_pasos_bendiciones", 24),
-    (re.compile(r"\b(?:restaur\w*|1936|1939|mutilad\w*|enlienz\w*|policrom\w*|conservaci\w*|taller)", re.I), "restauraciones_1936", 24),
-    (re.compile(r"\b(?:aniversari\w*|centenari\w*|anecdot\w*|curios\w*|insolit\w*|interes\s+turistico|extraordinari\w*|no-?do|noticias\s+de\s+murcia|informativo.*murcia)", re.I), "anecdotas_hitos_archivo", 20),
-    (re.compile(r"\b(?:salida\s+procesional|recogid\w*|encuentro|itinerari\w*|procesi[oó]n|semana\s+santa)", re.I), "salidas_suspensiones", 14),
+    ("accidentes_pasos", ("trono Semana Santa Murcia", "nazareno Murcia")),
+    ("revueltas_guardia", ("Semana Santa Murcia", "procesion Murcia")),
+    ("emocion_enfermos", ("Los Coloraos Murcia", "cofradia Murcia")),
+    ("restauraciones_1936", ("Salzillo Murcia", "Museo Salzillo")),
+    ("curiosidades_costumbres", ("NO-DO Semana Santa Murcia", "NO-DO Salzillo Murcia")),
 )
 
 CABECERAS_VIDEOTECA_INDICE: list[str] = [
@@ -193,7 +297,8 @@ class HallazgoVideo:
 
 
 def _limpiar(texto: str) -> str:
-    norm = unicodedata.normalize("NFD", str(texto or ""))
+    t = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", str(texto or ""))
+    norm = unicodedata.normalize("NFD", t)
     sin_tildes = "".join(c for c in norm if unicodedata.category(c) != "Mn")
     return re.sub(r"\s+", " ", sin_tildes).lower().strip()
 
@@ -254,78 +359,190 @@ def _extraer_anio(texto: str, fallback: int = 9999) -> int:
 
 
 def _clasificar_cofradia_video(texto: str) -> str:
+    """Desambiguación murciana exacta portada de `bot_hemerotecas_libros.py` + `cazador`."""
+    t = _limpiar(texto)
+    t_fe = re.sub(r"\b(?:dar|buena|mala|de|acto\s+de|publica)\s+fe\b", " ", t)
+    t_sal = re.sub(r"\b(?:estado\s+de|buena|mala|por|en)\s+salud\b|\bsalud\s+publica\b", " ", t)
+
+    if "amparo" in t or "san nicolas" in t:
+        return "amparo"
+    if "capuchinos" in t or "cristo de la fe" in t or "cofradia de la fe" in t or "hermandad de la fe" in t:
+        return "fe"
+    if "caridad" in t:
+        return "caridad"
+    # Rescate ANTES que Esperanza y Jesús (tiene M.ª Stma. de la Esperanza y N. P. Jesús del Rescate)
+    if (
+        "rescate" in t
+        or "maria santisima de la esperanza" in t
+        or "virgen de la esperanza" in t
+        or "iglesia de san juan" in t
+        or "parroquia de san juan" in t
+    ):
+        return "rescate"
+    if (
+        "yacente" in t
+        or "virgen de la luz" in t
+        or "nuestra senora de la luz" in t
+        or "san juan de dios" in t
+        or "soledad" in t
+    ):
+        return "yacente"
+    if "esperanza" in t or "san pedro" in t:
+        return "esperanza"
+    if "perdon" in t or "san antolin" in t or "malva" in t:
+        return "perdon"
+    if "cristo de la salud" in t or "cofradia de la salud" in t:
+        return "salud"
+    if "sangre" in t or "colorao" in t:
+        return "sangre"
+    if "refugio" in t or "procesion del silencio" in t or "del silencio" in t:
+        return "refugio"
+    if "misericordia" in t or "san esteban" in t:
+        return "misericordia"
+    if "servitas" in t or "angustias" in t:
+        return "servitas"
+    if "sepulcro" in t or "santo entierro" in t:
+        return "sepulcro"
+    if "resucitado" in t or "resurreccion" in t:
+        return "resucitado"
+    if (
+        "salzillos" in t
+        or "nuestro padre jesus" in t
+        or "cofradia de jesus" in t
+        or "iglesia de jesus" in t
+    ):
+        return "jesus"
+    if re.search(r"\bfe\b", t_fe) and ("cofrad" in t or "proces" in t):
+        return "fe"
+    if re.search(r"\bsalud\b", t_sal) and ("cristo" in t or "cofrad" in t or "trono" in t):
+        return "salud"
     return clasificar_cofradia_key(texto)
 
 
-def _puntuar_suceso_video(titulo: str, descripcion: str, eje_origen: str = "general") -> tuple[str, int]:
-    """Devuelve (tipo_suceso, score 0..100) replicando el filtro de bot_cazador_sucesos."""
+def _es_de_otro_municipio(titulo: str, descripcion: str) -> bool:
+    """Portado de `bot_hemerotecas_libros.py` + `bot_laverdad_carm.py`."""
     todo = _limpiar(f"{titulo} {descripcion}")
-    score = 0
-    mejor_tipo = eje_origen if eje_origen != "general" else "anecdotas_hitos_archivo"
+    if not todo:
+        return False
+    t_eval = re.sub(
+        r"diocesis de cartagena|obispado de cartagena|archivo municipal de cartagena|region de murcia",
+        " ",
+        todo,
+    )
+    if any(ed in t_eval for ed in _EDICIONES_AJENAS):
+        return True
+    tiene_otro = any(
+        re.search(rf"\b{re.escape(m)}\b", t_eval) for m in OTROS_MUNICIPIOS_EXCLUIR
+    ) or bool(_OTROS_MUNICIPIOS_AMBIGUOS_RE.search(t_eval))
+    if not tiene_otro:
+        return False
+    tit_eval = re.sub(
+        r"diocesis de cartagena|obispado de cartagena|region de murcia",
+        " ",
+        _limpiar(titulo),
+    )
+    if any(
+        re.search(rf"\b{re.escape(m)}\b", tit_eval)
+        for m in ("sevilla", "malaga", "zamora", "valladolid", "cartagena", "lorca", "cieza", "yecla", "jumilla")
+    ):
+        return False
+    return not any(marc in t_eval for marc in MARCADORES_MURCIA_CAPITAL)
+
+
+def _es_murcia_capital_relevante(titulo: str, descripcion: str) -> bool:
+    todo = _limpiar(f"{titulo} {descripcion}")
+    if not any(k in todo for k in ("murcia", "salzillo", "colorao", "colorados")):
+        return False
+    return not _es_de_otro_municipio(titulo, descripcion)
+
+
+def _es_semana_santa_o_salzillo_estricto(titulo: str, descripcion: str) -> bool:
+    """Puerta temática estricta unificada de tus 4 bots + exclusiones de vídeo."""
+    tit_n = _limpiar(titulo)
+    todo_n = _limpiar(f"{titulo} {descripcion}")
+    todo_limpio = _RX_RUIDO_COMERCIAL_SALZILLO.sub(" ", todo_n)
+    tit_limpio = _RX_RUIDO_COMERCIAL_SALZILLO.sub(" ", tit_n)
+
+    # 1) Debe contener señal inequívoca de Semana Santa / cofradía / Salzillo / imaginero murciano.
+    if not _RX_PROCESION_ESTRICTA.search(todo_limpio):
+        return False
+
+    # 2) Exclusiones administrativas, literarias, catálogos basura (`hemerotecas` + `salzillo_bot`).
+    if any(fp in todo_limpio for fp in _FALSOS_POSITIVOS_ADMIN_Y_CATALOGO):
+        if not _RX_SS_NUCLEO_RESCATE.search(tit_limpio):
+            return False
+
+    # 3) Protección explícita contra Entierro de la Sardina vs Santo Entierro.
+    if "entierro de la sardina" in todo_limpio and not re.search(
+        r"\b(?:santo\s+entierro|santo\s+sepulcro|semana\s+santa)\b", todo_limpio
+    ):
+        return False
+
+    # 4) Ruido no-SS en vídeos de Murcia (Teatro Romea, Bando, fútbol, turismo, etc.).
+    #    Solo se rescata si el TÍTULO contiene núcleo indiscutible de Semana Santa / Salzillo.
+    if _RX_RUIDO_VIDEO_NO_SS.search(todo_limpio):
+        return bool(_RX_SS_NUCLEO_RESCATE.search(tit_limpio))
+
+    return True
+
+
+def _puntuar_suceso_video(titulo: str, descripcion: str, eje_origen: str = "general") -> tuple[str, int]:
+    """Puntuación por proximidad portada de `bot_cazador_sucesos.py` v3 (<=550 chars)."""
+    todo = _limpiar(f"{titulo} {descripcion}")
+    todo_limpio = _RX_RUIDO_COMERCIAL_SALZILLO.sub(" ", todo)
+    pos_proc = [(m.start(), m.end()) for m in _RX_PROCESION_ESTRICTA.finditer(todo_limpio)]
+    if not pos_proc:
+        return eje_origen, 0
+
+    radio_prox = 550
+    score = 12  # Base por pasar el filtro estricto de Semana Santa / Salzillo
+    mejor_tipo = eje_origen if eje_origen != "general" else "archivo_general_ss"
     mejor_peso = 0
-    for rx, tipo_eje, peso in _PATRONES_SUCESO_VIDEO:
-        if rx.search(todo):
-            score += peso
+    vistos_tok: set[str] = set()
+
+    for rx, tipo_eje, peso in _PATRONES_SUCESO_PESO:
+        for m in rx.finditer(todo_limpio):
+            ms, me = m.start(), m.end()
+            if not any((ps <= me + radio_prox and pe >= ms - radio_prox) for ps, pe in pos_proc):
+                continue
+            tok_k = m.group(0)[:5]
+            if tok_k not in vistos_tok:
+                vistos_tok.add(tok_k)
+                score += peso
+            else:
+                score += max(2, peso // 5)
             if peso > mejor_peso:
                 mejor_peso = peso
                 mejor_tipo = tipo_eje
-    if any(m in todo for m in MARCADORES_MURCIA_CAPITAL):
-        score += 12
-    if "salzillo" in todo:
+
+    if any(m in todo_limpio for m in MARCADORES_MURCIA_CAPITAL):
         score += 10
-    if "noticias de murcia" in todo or "no-do" in todo or "nodo" in todo:
+    if "no-do" in todo_limpio or "nodo" in todo_limpio:
         score += 8
     return mejor_tipo, min(100, score)
 
 
-def _es_murcia_capital_relevante(titulo: str, descripcion: str) -> bool:
-    """Filtro estricto Murcia capital clonado de bot_cazador_sucesos.py."""
-    todo = _limpiar(f"{titulo} {descripcion}")
-    if not any(k in todo for k in ("murcia", "salzillo", "colorao", "colorados")):
-        return False
-    pat_ambito = r"diocesis de cartagena|obispado de cartagena|region de murcia"
-    todo_eval = re.sub(pat_ambito, " ", todo)
-    tiene_otro = any(re.search(rf"\b{re.escape(m)}\b", todo_eval) for m in OTROS_MUNICIPIOS_EXCLUIR)
-    if not tiene_otro:
-        return True
-    tit_eval = re.sub(pat_ambito, " ", _limpiar(titulo))
-    if any(
-        re.search(rf"\b{re.escape(m)}\b", tit_eval)
-        for m in ("sevilla", "malaga", "zamora", "valladolid", "cartagena", "lorca")
-    ):
-        return False
-    return any(marc in todo_eval for marc in MARCADORES_MURCIA_CAPITAL)
-
-
-def _es_tematica_patrimonial_o_ss(titulo: str, descripcion: str) -> bool:
-    """Evita colar informativos generales de Murcia sin relación con historia/SS/Salzillo."""
-    todo = _limpiar(f"{titulo} {descripcion}")
-    claves = (
-        "semana santa", "procesion", "cofrad", "hermandad", "nazaren", "estante",
-        "trono", "paso", "salzillo", "colorao", "salzillos", "moraos", "viernes santo",
-        "domingo de ramos", "miercoles santo", "jueves santo", "lunes santo", "martes santo",
-        "sabado santo", "resucitado", "catedral", "san nicolas", "san antolin", "san pedro",
-        "san bartolome", "el carmen", "iglesia de jesus", "museo salzillo", "no-do", "nodo",
-        "historia", "patrimonio", "restauracion", "imaginer", "escultur",
-    )
-    return any(k in todo for k in claves)
-
-
 def _construir_query_lucene_ia(query: str) -> str:
-    """Convierte frases naturales en query Lucene amplia con OR (evita 0 hits por AND implícito)."""
+    """Queries Lucene estrictas para Archive.org (sin `historia` ni `archivo` genéricos)."""
     q = str(query or "").strip()
-    if not q:
-        return "Murcia AND mediatype:movies"
     if any(op in q for op in (" OR ", " AND ", ":")):
         return f"({q}) AND mediatype:movies" if "mediatype:" not in q else q
     q_norm = _limpiar(q)
     if "no-do" in q_norm or "nodo" in q_norm:
-        return '("NO-DO" OR NODO OR noticiario) AND Murcia AND mediatype:movies'
+        return (
+            '("NO-DO" OR NODO) AND '
+            '("Semana Santa" OR procesion OR procesiones OR Salzillo OR cofradia OR nazareno OR coloraos) '
+            'AND Murcia AND mediatype:movies'
+        )
     if "salzillo" in q_norm:
-        return '(Salzillo OR "Museo Salzillo" OR Murcia) AND (Salzillo OR imagineria OR escultura OR procesion) AND mediatype:movies'
+        return (
+            '(Salzillo OR "Museo Salzillo" OR "Los Salzillos") AND '
+            '(Murcia OR procesion OR "Semana Santa" OR imagineria OR escultura OR "Viernes Santo") '
+            'AND mediatype:movies'
+        )
     return (
-        '("Semana Santa" OR procesion OR procesiones OR cofradia OR nazareno '
-        'OR Salzillo OR coloraos OR trono OR historia OR archivo) '
+        '("Semana Santa" OR procesion OR procesiones OR cofradia OR cofradias '
+        'OR nazareno OR nazarenos OR coloraos OR "Los Coloraos" OR salzillos OR estante OR estantes) '
         'AND Murcia AND mediatype:movies'
     )
 
@@ -371,7 +588,7 @@ def es_descarga_segura_runner(url: str, max_bytes: int = _MAX_TAMANO_SEGURO_BYTE
 
 
 class BuscadorVideotecas:
-    """Buscador determinista multi-fuente (RTVE real + Archive + Wikimedia + Europeana)."""
+    """Buscador determinista estricto multi-fuente (Semana Santa de Murcia / Salzillo)."""
 
     def __init__(
         self,
@@ -393,6 +610,8 @@ class BuscadorVideotecas:
             "ia_hits": 0,
             "wmc_hits": 0,
             "europeana_hits": 0,
+            "descartados_ruido": 0,
+            "descartados_municipio": 0,
             "errores": [],
         }
 
@@ -401,7 +620,7 @@ class BuscadorVideotecas:
         if isinstance(errs, list) and len(errs) < 25:
             errs.append(redactar_secretos(msg)[:180])
 
-    def _sumar_diag_hit(self, clave: str, n: int) -> None:
+    def _sumar_diag(self, clave: str, n: int) -> None:
         actual = self.diagnostico.get(clave)
         base = int(actual) if isinstance(actual, int) else 0
         self.diagnostico[clave] = base + n
@@ -462,11 +681,22 @@ class BuscadorVideotecas:
         self._registrar_ok(url)
         return body
 
-    def _aceptar_ambito(self, titulo: str, descripcion: str) -> bool:
+    def _aceptar_ambito_y_tema(self, titulo: str, descripcion: str, *, extra_geo: str = "") -> bool:
+        """Exige ámbito Murcia (+ capital si aplica) Y temática SS/Salzillo SOLO en titulo+desc."""
+        todo_geo = f"{descripcion} {extra_geo}".strip()
         if self._incluir_region:
-            todo = _limpiar(f"{titulo} {descripcion}")
-            return "murcia" in todo or "salzillo" in todo
-        return _es_murcia_capital_relevante(titulo, descripcion)
+            geo_n = _limpiar(f"{titulo} {todo_geo}")
+            if "murcia" not in geo_n and "salzillo" not in geo_n:
+                return False
+        else:
+            if not _es_murcia_capital_relevante(titulo, todo_geo):
+                if _es_de_otro_municipio(titulo, todo_geo):
+                    self._sumar_diag("descartados_municipio", 1)
+                return False
+        if not _es_semana_santa_o_salzillo_estricto(titulo, descripcion):
+            self._sumar_diag("descartados_ruido", 1)
+            return False
+        return True
 
     def obtener_subtitulos_vtt_url_rtve(self, video_id: str) -> str:
         """Devuelve la primera URL WebVTT pública de un vídeo RTVE (para indexar sin descargar)."""
@@ -493,8 +723,6 @@ class BuscadorVideotecas:
         item: dict[str, object],
         eje_origen: str,
         prog_fallback: str = "",
-        *,
-        exigir_tematica: bool = False,
     ) -> HallazgoVideo | None:
         vid = _extraer_str(item.get("id"))
         titulo = _extraer_str(item.get("longTitle")) or _extraer_str(item.get("title"))
@@ -503,12 +731,11 @@ class BuscadorVideotecas:
         prog_title = (
             _extraer_str(prog_obj.get("title")) if isinstance(prog_obj, dict) else prog_fallback
         )
-        contexto = f"{prog_title} {desc}".strip()
-        if not vid or not self._aceptar_ambito(titulo, contexto):
-            return None
-        if exigir_tematica and not _es_tematica_patrimonial_o_ss(titulo, desc):
+        # Temática SIEMPRE evaluada solo en titulo+desc (nunca en prog_title).
+        if not vid or not self._aceptar_ambito_y_tema(titulo, desc, extra_geo=prog_title):
             return None
 
+        contexto = f"{prog_title} {desc}".strip()
         fecha_raw = _extraer_str(item.get("broadcastDate")) or _extraer_str(item.get("publicationDate"))
         anio = _extraer_anio(f"{fecha_raw} {titulo}")
         dur_raw = _extraer_duracion_s(item.get("duration"))
@@ -521,7 +748,7 @@ class BuscadorVideotecas:
             if ("noticias" in p_norm or "informativo" in p_norm) and "murcia" in p_norm
             else ("rtve_nodo_archivo" if ("no-do" in p_norm or "nodo" in p_norm) else "rtve_archivo")
         )
-        tipo_suc, sc_suc = _puntuar_suceso_video(titulo, contexto, eje_origen)
+        tipo_suc, sc_suc = _puntuar_suceso_video(titulo, desc, eje_origen)
         derechos = ld.clasificar_derechos_video(fuente_tag, "RTVE / Filmoteca Española")
         return HallazgoVideo(
             video_key=hash_estable(f"RTVE::{vid}", 20),
@@ -597,16 +824,16 @@ class BuscadorVideotecas:
         return lista
 
     def buscar_rtve_noticias_y_nodo(
-        self, query: str, eje_origen: str = "salidas_suspensiones", size: int = 25
+        self, query: str, eje_origen: str = "curiosidades_costumbres", size: int = 25
     ) -> list[HallazgoVideo]:
-        """Consulta RTVE real por programa (NO-DO `50991` + Murcia); soporta mocks de `videos.json`."""
+        """Consulta RTVE real por programa (NO-DO `50991` + Murcia) con filtro estricto SS."""
         salida: dict[str, HallazgoVideo] = {}
 
         if self._rtve_videos_cache is None:
             hallados_prog: list[HallazgoVideo] = []
             if isinstance(self._transport, UrllibJsonTransport):
                 for pid, pnom in self._descubrir_programas_rtve()[:4]:
-                    for num_pag in (1, 2):
+                    for num_pag in (1, 2, 3, 4):
                         body_p = self._get(
                             f"https://www.rtve.es/api/programas/{pid}/videos.json",
                             {"size": "60", "page": str(num_pag)},
@@ -620,19 +847,13 @@ class BuscadorVideotecas:
                         for it_p in items_p:
                             if not isinstance(it_p, dict):
                                 continue
-                            hv_p = self._parsear_item_rtve(
-                                it_p,
-                                eje_origen,
-                                prog_fallback=pnom,
-                                exigir_tematica=(pid != RTVE_NODO_PROGRAM_ID),
-                            )
+                            hv_p = self._parsear_item_rtve(it_p, eje_origen, prog_fallback=pnom)
                             if hv_p is not None:
                                 hallados_prog.append(hv_p)
                         total_pags = _extraer_int(pg_p.get("totalPages") if isinstance(pg_p, dict) else 1, default=1)
                         if num_pag >= total_pags:
                             break
             else:
-                # Compatibilidad directa con tests unitarios offline que mockean `/api/videos.json`.
                 body_direct = self._get(
                     "https://www.rtve.es/api/videos.json",
                     {"q": query, "size": str(max(1, min(size, 60))), "lang": "es"},
@@ -652,7 +873,7 @@ class BuscadorVideotecas:
             salida[h.video_key] = h
 
         res = list(salida.values())
-        self._sumar_diag_hit("rtve_hits", len(res))
+        self._sumar_diag("rtve_hits", len(res))
         return res
 
     def _parsear_doc_ia(
@@ -661,7 +882,7 @@ class BuscadorVideotecas:
         ident = _extraer_str(doc.get("identifier"))
         titulo = _extraer_str(doc.get("title"), ident)
         desc = _extraer_str(doc.get("description"))
-        if not ident or not self._aceptar_ambito(titulo, desc):
+        if not ident or not self._aceptar_ambito_y_tema(titulo, desc):
             return None
         fecha_raw = _extraer_str(doc.get("date")) or _extraer_str(doc.get("year"))
         anio = _extraer_int(doc.get("year"), default=_extraer_anio(f"{fecha_raw} {titulo}"))
@@ -696,9 +917,9 @@ class BuscadorVideotecas:
         )
 
     def buscar_internet_archive(
-        self, query: str, eje_origen: str = "anecdotas_hitos_archivo", rows: int = 35
+        self, query: str, eje_origen: str = "curiosidades_costumbres", rows: int = 35
     ) -> list[HallazgoVideo]:
-        """Internet Archive Advanced Search con Lucene `OR` + Scrape API de respaldo."""
+        """Internet Archive Advanced Search con Lucene estricto `OR` + Scrape API de respaldo."""
         q_ia = _construir_query_lucene_ia(query)
         if isinstance(self._transport, UrllibJsonTransport) and q_ia in self._ia_queries_ejecutadas:
             return []
@@ -717,7 +938,6 @@ class BuscadorVideotecas:
             if isinstance(raw_docs, list):
                 docs = list(raw_docs)
 
-        # Respaldo oficial Scrape API si advancedsearch devolvió vacío.
         if not docs and isinstance(self._transport, UrllibJsonTransport):
             body_sc = self._get(
                 "https://archive.org/services/search/v1/scrape",
@@ -739,7 +959,7 @@ class BuscadorVideotecas:
             if hv is not None:
                 salida.append(hv)
 
-        self._sumar_diag_hit("ia_hits", len(salida))
+        self._sumar_diag("ia_hits", len(salida))
         return salida
 
     def resolver_mp4_internet_archive(self, identifier: str) -> tuple[str, int, str]:
@@ -773,9 +993,9 @@ class BuscadorVideotecas:
         return best_u, best_d, best_r
 
     def buscar_wikimedia_commons(
-        self, query: str, eje_origen: str = "anecdotas_hitos_archivo", limit: int = 30
+        self, query: str, eje_origen: str = "curiosidades_costumbres", limit: int = 30
     ) -> list[HallazgoVideo]:
-        """API MediaWiki oficial de Wikimedia Commons (filetype:video + extmetadata)."""
+        """API MediaWiki oficial de Wikimedia Commons (filetype:video + filtro estricto SS)."""
         body = self._get(
             "https://commons.wikimedia.org/w/api.php",
             {
@@ -816,7 +1036,7 @@ class BuscadorVideotecas:
                 return _extraer_str(entry.get("value")) if isinstance(entry, dict) else ""
 
             desc = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", _mv("ImageDescription")))).strip()
-            if not self._aceptar_ambito(titulo_raw, desc):
+            if not self._aceptar_ambito_y_tema(titulo_raw, desc):
                 continue
             lic = _mv("LicenseShortName") or _mv("LicenseUrl")
             fecha_raw = _mv("DateTimeOriginal") or _mv("DateTime")
@@ -849,11 +1069,11 @@ class BuscadorVideotecas:
                     es_murcia_capital=_es_murcia_capital_relevante(titulo_raw, desc),
                 )
             )
-        self._sumar_diag_hit("wmc_hits", len(salida))
+        self._sumar_diag("wmc_hits", len(salida))
         return salida
 
     def buscar_europeana(
-        self, query: str, eje_origen: str = "anecdotas_hitos_archivo", rows: int = 20
+        self, query: str, eje_origen: str = "curiosidades_costumbres", rows: int = 20
     ) -> list[HallazgoVideo]:
         """Europeana Search API v2 (requiere EUROPEANA_API_KEY gratuita)."""
         if not self._europeana_key:
@@ -882,7 +1102,7 @@ class BuscadorVideotecas:
             eid = _extraer_str(item.get("id"))
             titulo = _extraer_str(item.get("title"), eid)
             desc = _extraer_str(item.get("dcDescription"))
-            if not eid or not self._aceptar_ambito(titulo, desc):
+            if not eid or not self._aceptar_ambito_y_tema(titulo, desc):
                 continue
             fecha_raw = _extraer_str(item.get("year"))
             anio = _extraer_anio(f"{fecha_raw} {titulo}")
@@ -918,7 +1138,7 @@ class BuscadorVideotecas:
                     es_murcia_capital=_es_murcia_capital_relevante(titulo, desc),
                 )
             )
-        self._sumar_diag_hit("europeana_hits", len(salida))
+        self._sumar_diag("europeana_hits", len(salida))
         return salida
 
     def cargar_catalogo_json(
@@ -942,7 +1162,7 @@ class BuscadorVideotecas:
             ext_id = _extraer_str(item.get("id"), f"item_{idx}")
             titulo = _extraer_str(item.get("titulo"))
             desc = _extraer_str(item.get("descripcion"))
-            if not titulo or not self._aceptar_ambito(titulo, desc):
+            if not titulo or not self._aceptar_ambito_y_tema(titulo, desc):
                 continue
             fecha_raw = _extraer_str(item.get("fecha"))
             anio = _extraer_int(item.get("anio"), default=_extraer_anio(f"{fecha_raw} {titulo}"))
@@ -1029,6 +1249,50 @@ class BuscadorVideotecas:
                 h.titulo.lower(),
             ),
         )
+
+
+def purgar_ruido_no_ss_sqlite(
+    conn: sqlite3.Connection, *, incluir_region: bool = False
+) -> int:
+    """Marca como IGNORAR (score=0) filas `INDEXADO` sin clips que no cumplan el filtro estricto.
+
+    Respeta siempre estados curados por el editor (`PRIORIZAR`, `AUTORIZADO`, `PROCESADO`).
+    """
+    rows = conn.execute(
+        """
+        SELECT video_key, titulo, descripcion
+        FROM videoteca_indice
+        WHERE estado = 'INDEXADO' AND drive_clip_count = 0
+        """
+    ).fetchall()
+    ahora = utc_now_iso()
+    marcados = 0
+    muestras: list[str] = []
+    for r in rows:
+        vk = str(r["video_key"])
+        tit = str(r["titulo"] or "")
+        desc = str(r["descripcion"] or "")
+        ambito_ok = (
+            ("murcia" in _limpiar(f"{tit} {desc}") or "salzillo" in _limpiar(f"{tit} {desc}"))
+            if incluir_region
+            else _es_murcia_capital_relevante(tit, desc)
+        )
+        if not ambito_ok or not _es_semana_santa_o_salzillo_estricto(tit, desc):
+            conn.execute(
+                """
+                UPDATE videoteca_indice
+                SET estado = 'IGNORAR', score_suceso = 0, actualizado_en = ?
+                WHERE video_key = ? AND estado = 'INDEXADO'
+                """,
+                (ahora, vk),
+            )
+            marcados += 1
+            if len(muestras) < 5:
+                muestras.append(tit[:70])
+    if marcados:
+        conn.commit()
+        print(f"   [Videoteca Limpieza] {marcados} vídeo(s) fuera de SS/Salzillo marcados como IGNORAR: {muestras}")
+    return marcados
 
 
 def persistir_hallazgos_sqlite(conn: sqlite3.Connection, hallazgos: list[HallazgoVideo]) -> int:
@@ -1257,7 +1521,7 @@ def _rotar_misiones(conn: sqlite3.Connection, rotar: bool) -> tuple[tuple[str, t
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Buscador multi-videoteca y sucesos RTVE/NO-DO/archivos libres (0 tokens IA)."
+        description="Buscador estricto Semana Santa de Murcia / Salzillo (alineado con tus 4 bots, 0 tokens IA)."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--salida-json", type=Path, default=Path("estado/videoteca_indice.json"))
@@ -1280,12 +1544,14 @@ def main() -> int:
     sync_ok = False
     stats_sheets: dict[str, int] = {}
     nuevos = 0
+    ruido_purgado = 0
     cola_libre: list[dict[str, object]] = []
     hallazgos: list[HallazgoVideo] = []
     solicitudes_perm: list[dict[str, object]] = []
     diagnostico: dict[str, object] = {}
     cb_abiertos: list[dict[str, object]] = []
     try:
+        ruido_purgado = purgar_ruido_no_ss_sqlite(conn, incluir_region=bool(args.incluir_region))
         misiones = _rotar_misiones(conn, bool(args.rotar_ejes))
         buscador = BuscadorVideotecas(
             incluir_region_murcia=bool(args.incluir_region),
@@ -1309,7 +1575,8 @@ def main() -> int:
             SELECT video_key, fuente, id_externo, anio, fecha_doc, titulo,
                    cofradia_key, url_ficha, derechos_video
             FROM videoteca_indice
-            WHERE derechos_video NOT IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO', 'REFERENCIA_EXTERNA')
+            WHERE estado != 'IGNORAR'
+              AND derechos_video NOT IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO', 'REFERENCIA_EXTERNA')
             ORDER BY anio ASC
             """
         ).fetchall()
@@ -1332,6 +1599,7 @@ def main() -> int:
         "generado_en": utc_now_iso(),
         "total_encontrados": len(hallazgos),
         "nuevos_indexados": nuevos,
+        "ruido_auto_ignorado": ruido_purgado,
         "aptos_descarga_auto": sum(1 for h in hallazgos if h.apto_descarga_auto()),
         "titulares_permiso_audiovisual": len(solicitudes_perm),
         "sync_sheets_ok": sync_ok,
@@ -1360,6 +1628,7 @@ def main() -> int:
                     "ok": True,
                     "encontrados": len(hallazgos),
                     "nuevos": nuevos,
+                    "ruido_ignorado": ruido_purgado,
                     "descarga_auto": resumen["aptos_descarga_auto"],
                     "titulares_licencia": len(solicitudes_perm),
                     "sheets_ok": sync_ok,
