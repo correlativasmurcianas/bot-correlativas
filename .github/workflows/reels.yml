@@ -40,12 +40,15 @@ jobs:
       - name: Clonar repositorio
         uses: actions/checkout@v4
 
-      - name: Enlazar Remotion preinstalado
+      - name: Enlazar e hidratar Remotion preinstalado
         if: hashFiles('remotion_tv/package.json') != ''
         run: |
           ln -sfn /opt/remotion_tv/node_modules remotion_tv/node_modules
           mkdir -p .git/info
           grep -qxF 'remotion_tv/node_modules' .git/info/exclude || echo 'remotion_tv/node_modules' >> .git/info/exclude
+          if command -v npm >/dev/null 2>&1; then
+            (cd remotion_tv && npm install --prefer-offline --no-audit --no-fund --package-lock=false >/dev/null 2>&1 || true)
+          fi
 
       - name: Ejecutar Fábrica de Reels y Estudios
         env:
