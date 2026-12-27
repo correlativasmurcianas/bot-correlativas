@@ -30,6 +30,15 @@ def _extraer_set_constante(rel_path: str, nombre_const: str) -> set:
     return set()
 
 
+def _ejecutar_auditoria_ast(fn: object, ruta: str, codigo: str) -> bool:
+    if not callable(fn):
+        raise TypeError("_auditar_seguridad_ast_lab no es callable")
+    res = fn(ruta, codigo)
+    if not isinstance(res, tuple) or not res:
+        raise TypeError("Se esperaba una tupla (bool, motivo)")
+    return bool(res[0])
+
+
 class TestIntegridadCodigoYWorkflows(unittest.TestCase):
     def test_todos_los_py_compilan_sin_errores_sintaxis(self):
         py_files = [f for f in os.listdir(ROOT) if f.endswith(".py")]
@@ -286,19 +295,20 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
             (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_auditar_seguridad_ast_lab"),
             None,
         )
-        self.assertIsNotNone(fn_node, "Falta _auditar_seguridad_ast_lab en lab_modos.py")
+        if fn_node is None:
+            self.fail("Falta _auditar_seguridad_ast_lab en lab_modos.py")
         mod_ast = ast.Module(body=[fn_node], type_ignores=[])
         ast.fix_missing_locations(mod_ast)
-        ns = {"ast": ast, "PLUGINS_DIR": "modos_lab_plugins"}
+        ns: dict[str, object] = {"ast": ast, "PLUGINS_DIR": "modos_lab_plugins"}
         exec(compile(mod_ast, filename="lab_modos.py", mode="exec"), ns)
         auditar = ns["_auditar_seguridad_ast_lab"]
-        self.assertFalse(auditar("modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')")[0])
-        self.assertFalse(auditar("modos_lab_plugins/test.py", "import subprocess\nsubprocess.run(['env'])")[0])
-        self.assertFalse(auditar("modos_lab_plugins/test.py", "import os\nx = getattr(os, 'environ')")[0])
-        self.assertFalse(auditar("modos_lab_plugins/test.py", "from os import environ")[0])
-        self.assertFalse(auditar("modos_lab_plugins/test.py", "import requests\nrequests.get('https://example.com')")[0])
-        self.assertFalse(auditar("modos_lab_plugins/test.py", "f = open('/etc/passwd')")[0])
-        self.assertTrue(auditar("modos_lab_plugins/test.py", "import os\np = os.path.join('a', 'b')")[0])
+        self.assertFalse(_ejecutar_auditoria_ast(auditar, "modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')"))
+        self.assertFalse(_ejecutar_auditoria_ast(auditar, "modos_lab_plugins/test.py", "import subprocess\nsubprocess.run(['env'])"))
+        self.assertFalse(_ejecutar_auditoria_ast(auditar, "modos_lab_plugins/test.py", "import os\nx = getattr(os, 'environ')"))
+        self.assertFalse(_ejecutar_auditoria_ast(auditar, "modos_lab_plugins/test.py", "from os import environ"))
+        self.assertFalse(_ejecutar_auditoria_ast(auditar, "modos_lab_plugins/test.py", "import requests\nrequests.get('https://example.com')"))
+        self.assertFalse(_ejecutar_auditoria_ast(auditar, "modos_lab_plugins/test.py", "f = open('/etc/passwd')"))
+        self.assertTrue(_ejecutar_auditoria_ast(auditar, "modos_lab_plugins/test.py", "import os\np = os.path.join('a', 'b')"))
 
     def test_llamadas_index_html_existen_en_code_gs(self):
         p_html = os.path.join(ROOT, "Index.html")
