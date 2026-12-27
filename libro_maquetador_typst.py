@@ -1,25 +1,30 @@
-"""Archivo 3/5 — Maquetador editorial Typst 17×24 cm (Libro 1 — Semana Santa de Murcia).
+"""Maquetador editorial Typst 17×24 cm (Libro 1 — Semana Santa de Murcia).
 
-Reemplazo completo y retrocompatible con `libro_builder.py`.
+Características de imprenta profesional:
 - Fuente única de verdad legal vía `libro_derechos.clasificar_derechos_entrada`.
 - Salida PDF/A-2a + PDF/UA-1 (con fallback loggeado a PDF/A-2b y estándar).
-- Timestamp reproducible y escritura atómica con hash SHA-256.
-- 0 tokens IA consumidos.
+- Pre-flight real post-compilación: umbral 300 DPI en edición final, detección de
+  páginas en blanco y SHA-256 determinista.
+- Hemerografía dedupada por ejemplar/signatura con paginación múltiple.
+- Cruce opcional sin tokens con `videoteca_indice` (`estado/ecosistema.db`).
+- 0 tokens IA consumidos. Cero `Any` (Astral ty 1.0).
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib
+import importlib.util
 import io
 import json
 import os
 import re
+import sqlite3
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import pymupdf
@@ -28,34 +33,27 @@ from PIL import Image, ImageOps
 import libro_agentes as la
 import libro_derechos as ld
 import libro_maquetador_pdf as lmp_fb
+from ecosistema_contratos import url_publica_segura
 
-typst: Any = None
-try:
-    import typst as _typst
 
-    typst = _typst
-except Exception:
-    pass
+def _mod_opcional(nombre: str) -> object | None:
+    if importlib.util.find_spec(nombre) is None:
+        return None
+    try:
+        return importlib.import_module(nombre)
+    except Exception:
+        return None
 
-segno: Any = None
-try:
-    import segno as _segno
-
-    segno = _segno
-except Exception:
-    pass
 
 try:
-    TZ_ES: Any = ZoneInfo("Europe/Madrid")
+    TZ_ES: timezone | ZoneInfo = ZoneInfo("Europe/Madrid")
 except Exception:
     TZ_ES = timezone(timedelta(hours=1))
 
-# Tamaño clásico de libro histórico ilustrado español (17 x 24 cm).
 ANCHO_MM = 170
 ALTO_MM = 240
 TIMESTAMP_REPRODUCIBLE_UTC = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
 
-# Metadatos editoriales configurables por variables de entorno.
 LIBRO_AUTOR = os.environ.get("LIBRO_AUTOR", "Las Correlativas Murcianas").strip()
 LIBRO_ISBN = os.environ.get("LIBRO_ISBN", "").strip()
 LIBRO_DEPOSITO_LEGAL = os.environ.get("LIBRO_DEPOSITO_LEGAL", "").strip()
@@ -67,11 +65,7 @@ _ARCHIVO_PUBLICO_URL_RE = re.compile(
 )
 
 
-# =====================================================================
-# ORTOTIPOGRAFÍA RAE, ÉPOCAS Y DERECHOS DE REPRODUCCIÓN (FUENTE ÚNICA)
-# =====================================================================
 def _pulir_ortotipografia_es(texto: str) -> str:
-    """Ajuste ortotipográfico limpio (sin alterar el sentido ni los datos)."""
     s = str(texto or "")
     if not s:
         return ""
@@ -89,7 +83,7 @@ def _pulir_ortotipografia_es(texto: str) -> str:
 
 def _limpiar_cita_display(c: str) -> str:
     s = re.sub(r"\s+", " ", str(c or "")).strip()
-    s = re.sub(r"^[«»\"'\s]+|[«»\"'\s]+$", "", s).strip()
+    s = re.sub(r"^[«»\"'\s]+|[«»\"\"'\s]+$", "", s).strip()
     if s.count("«") != s.count("»"):
         s = s.replace("«", "'").replace("»", "'")
     return _pulir_ortotipografia_es(s)
@@ -113,8 +107,7 @@ def _epoca_de_anio(anio_raw: object) -> str:
     return "Transición y época contemporánea (1976–actualidad)"
 
 
-def _clasificar_derechos_uso(ent: dict[str, Any]) -> str:
-    """Delega en libro_derechos.py como fuente única de verdad legal."""
+def _clasificar_derechos_uso(ent: dict[str, object]) -> str:
     return ld.clasificar_derechos_entrada(ent)
 
 
@@ -126,16 +119,50 @@ def _canonizar_url_drive(url: str) -> str:
     return u
 
 
+def _cargar_mapa_videoteca_ref(db_path: Path = Path("estado/ecosistema.db")) -> dict[tuple[str, int], tuple[str, str]]:
+    """Lee enlaces públicos de `videoteca_indice` para referenciar grabaciones históricas."""
+    if not db_path.is_file():
+        return {}
+    out: dict[tuple[str, int], tuple[str, str]] = {}
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=5.0)
+        try:
+            rows = conn.execute(
+                """
+                SELECT cofradia_key, anio, fuente, url_ficha
+                FROM videoteca_indice
+                WHERE es_murcia_capital = 1 AND anio > 1890 AND anio < 2030 AND url_ficha LIKE 'https://%'
+                ORDER BY score_suceso DESC
+                """
+            ).fetchall()
+            for r in rows:
+                ck = str(r[0] or "").strip()
+                anio = int(r[1] or 0)
+                fuente = str(r[2] or "").strip()
+                url_f = str(r[3] or "").strip()
+                if ck and anio > 1890 and url_publica_segura(url_f, verificar_dns=False):
+                    out.setdefault((ck, anio), (fuente, url_f))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+    return out
+
+
 def _guardar_qr_svg(url: str, path_svg: str, solo_bn: bool = True, bg_hex: str = "#ffffff") -> bool:
     u = _canonizar_url_drive(url)
-    if not u.startswith("http"):
+    if not u.startswith("http") or not url_publica_segura(u, verificar_dns=False):
         return False
     dark = "#111111" if solo_bn else "#1a1817"
-    if segno is not None:
+    segno_mod = _mod_opcional("segno")
+    make_qr = getattr(segno_mod, "make_qr", None) if segno_mod is not None else None
+    if callable(make_qr):
         try:
-            qr = segno.make_qr(u, error="m")
-            qr.save(path_svg, kind="svg", scale=4, border=1, dark=dark, light=bg_hex)
-            return True
+            qr = make_qr(u, error="m")
+            save_fn = getattr(qr, "save", None)
+            if callable(save_fn):
+                save_fn(path_svg, kind="svg", scale=4, border=1, dark=dark, light=bg_hex)
+                return True
         except Exception:
             pass
     mat = lmp_fb._generar_qr_matriz(u)
@@ -159,7 +186,6 @@ def _guardar_qr_svg(url: str, path_svg: str, solo_bn: bool = True, bg_hex: str =
 def _guardar_imagen_normalizada(
     img_bytes: bytes, out_path: str, solo_bn: bool = True
 ) -> tuple[bool, float, int, int]:
-    """Normaliza imagen (EXIF + alfa sobre blanco + B&N real) y devuelve (ok, ratio, w, h)."""
     if not img_bytes:
         return False, 1.0, 0, 0
     try:
@@ -180,7 +206,7 @@ def _guardar_imagen_normalizada(
             if out_im is not rgb:
                 rgb.close()
             try:
-                out_im.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+                out_im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
                 ow, oh = out_im.size
                 out_im.save(out_path, format="JPEG", quality=92, optimize=True)
                 return True, ow / max(1.0, float(oh)), ow, oh
@@ -190,15 +216,14 @@ def _guardar_imagen_normalizada(
         return False, 1.0, 0, 0
 
 
-def _normalizar_foto_item(item: Any) -> tuple[bytes, str]:
+def _normalizar_foto_item(item: object) -> tuple[bytes, str]:
     if isinstance(item, dict):
         raw_b = item.get("bytes")
         return (bytes(raw_b) if isinstance(raw_b, (bytes, bytearray)) else b""), str(item.get("pie") or "").strip()
     return (bytes(item) if isinstance(item, (bytes, bytearray)) else b""), ""
 
 
-def _generar_grafico_decadas_svg(entradas: list[dict[str, Any]], out_svg: str, solo_bn: bool = True) -> bool:
-    """Gráfico vectorial SVG de densidad documental por década (nitidez infinita)."""
+def _generar_grafico_decadas_svg(entradas: list[dict[str, object]], out_svg: str, solo_bn: bool = True) -> bool:
     conteo: dict[int, int] = {}
     for e in entradas:
         try:
@@ -272,6 +297,7 @@ def _preambulo_typst(tema_bn: bool, perfil: str, titulo_obra: str, es_tomo: bool
 #set document(title: {tit_esc}, author: {autor_esc}, keywords: ("Murcia", "Semana Santa", "Archivo", "Hemeroteca"))
 #set text(font: ("Liberation Serif", "Libertinus Serif", "DejaVu Serif"), size: 9.2pt, lang: "es", region: "ES", hyphenate: true, fill: C_INK)
 #set par(justify: true, leading: 0.63em, spacing: 0.72em)
+#show heading: set block(sticky: true)
 
 #set page(
   width: {ANCHO_MM}mm,
@@ -308,7 +334,7 @@ def _preambulo_typst(tema_bn: bool, perfil: str, titulo_obra: str, es_tomo: bool
 }}
 
 #let render_epoca(ep) = {{
-  block(breakable: false, above: 8pt, below: 8pt, width: 100%)[
+  block(breakable: false, sticky: true, above: 8pt, below: 8pt, width: 100%)[
     #line(length: 100%, stroke: 0.35pt + C_RULE)
     #v(2pt)
     #align(center, text(size: 7.6pt, weight: "bold", fill: C_ORO, tracking: 1.3pt)[#upper(ep)])
@@ -329,6 +355,7 @@ def _preambulo_typst(tema_bn: bool, perfil: str, titulo_obra: str, es_tomo: bool
     *Fuente:* #e.periodico · *Fecha:* #e.fecha_doc #txt_par \\
     *Signatura:* #e.archivo #if e.ubicacion != "" [ · #e.ubicacion]
     #if e.url != "" [ \\ #link(e.url)[#text(fill: C_ACCENT, weight: "bold")[Consultar original en el Archivo Digital ↗]] #if tiene_qr [ (o escanear QR)] ]
+    #if e.vid_ref != "" [ \\ *Videoteca:* #link(e.vid_url)[#text(fill: C_ORO, weight: "bold")[#e.vid_ref ↗]] ]
   ]
   if tiene_qr {{
     grid(
@@ -351,7 +378,7 @@ def _preambulo_typst(tema_bn: bool, perfil: str, titulo_obra: str, es_tomo: bool
   if e.epoca_nueva != "" {{
     render_epoca(e.epoca_nueva)
   }}
-  block(breakable: false, below: 5pt)[
+  block(breakable: false, sticky: true, below: 5pt)[
     #text(size: 6.8pt, weight: "bold", fill: C_ORO, tracking: 0.7pt)[HITO #e.num_cap · #upper(e.fecha_kicker)]
     #v(2pt)
     #par(justify: false, leading: 0.42em)[
@@ -531,25 +558,31 @@ def _preambulo_typst(tema_bn: bool, perfil: str, titulo_obra: str, es_tomo: bool
 def _preparar_payload_capitulo(
     ck: str,
     cnom: str,
-    activas: list[dict[str, Any]],
+    activas: list[dict[str, object]],
     recorte_bytes_map: dict[str, bytes] | None,
-    fotos_por_entrada: dict[str, list[Any]] | None,
+    fotos_por_entrada: dict[str, list[object]] | None,
     work_dir: str,
     solo_bn: bool,
     bg_hex: str,
     prefijo_archivo: str,
     perfil: str,
     prologo: str,
-    qa_stats: dict[str, Any],
-) -> dict[str, Any]:
-    entradas_json: list[dict[str, Any]] = []
+    qa_stats: dict[str, object],
+    videoteca_mapa: dict[tuple[str, int], tuple[str, str]] | None = None,
+) -> dict[str, object]:
+    entradas_json: list[dict[str, object]] = []
     epoca_prev = ""
+    dpi_umbral = 300 if perfil == "final" else 180
+    dpi_bajos_raw = qa_stats.get("dpi_bajos")
+    dpi_bajos = dpi_bajos_raw if isinstance(dpi_bajos_raw, list) else []
+    der_raw = qa_stats.get("derechos_resumen")
+    resumen_der: dict[str, int] = der_raw if isinstance(der_raw, dict) else {}
+
     for idx, ent in enumerate(activas, start=1):
         eid = str(ent["id_entrada"])
         lbl = f"h-{prefijo_archivo}-{idx}"
         derechos = _clasificar_derechos_uso(ent)
-        resumen_der: dict[str, int] = qa_stats["derechos_resumen"]
-        resumen_der[derechos] = resumen_der.get(derechos, 0) + 1
+        resumen_der[derechos] = int(resumen_der.get(derechos, 0)) + 1
 
         permitir_media_final = derechos in ld.ESTADOS_DERECHOS_GRAFICOS_OK
         incluir_recorte = (perfil != "final") or permitir_media_final
@@ -566,10 +599,11 @@ def _preparar_payload_capitulo(
                 es_apaisado = ratio >= 1.12
                 ancho_fis_mm = 134.0 if es_apaisado else 56.0
                 dpi_ef = int(round(px_w / (ancho_fis_mm / 25.4)))
-                if dpi_ef < 180:
-                    qa_stats["dpi_bajos"].append(f"{ent.get('archivo')} ({dpi_ef} DPI)")
+                if dpi_ef < dpi_umbral:
+                    dpi_bajos.append(f"{ent.get('archivo')} ({dpi_ef} DPI < {dpi_umbral})")
         elif rec_b and not incluir_recorte:
-            qa_stats["sin_permiso_omitidos"] = int(qa_stats["sin_permiso_omitidos"]) + 1
+            prev_om = qa_stats.get("sin_permiso_omitidos")
+            qa_stats["sin_permiso_omitidos"] = (int(prev_om) if isinstance(prev_om, (int, float)) else 0) + 1
 
         url_raw = str(ent.get("original_drive_url") or "").strip()
         url_canon = _canonizar_url_drive(url_raw)
@@ -594,23 +628,40 @@ def _preparar_payload_capitulo(
                 ffn = f"fot_{prefijo_archivo}_{idx}_{fi}.jpg"
                 ok_f, _, fpx_w, _ = _guardar_imagen_normalizada(fb, os.path.join(work_dir, ffn), solo_bn=solo_bn)
                 if ok_f:
-                    if fpx_w / (44.0 / 25.4) < 180:
-                        qa_stats["dpi_bajos"].append(f"foto:{pie_f or ffn}")
+                    fdpi = int(round(fpx_w / (44.0 / 25.4)))
+                    if fdpi < dpi_umbral:
+                        dpi_bajos.append(f"foto:{pie_f or ffn} ({fdpi} DPI)")
                     fotos_json.append({"file": ffn, "pie": _pulir_ortotipografia_es(pie_f)})
 
         parrafos = [_pulir_ortotipografia_es(p) for p in str(ent.get("texto_libro") or "").split("\n") if p.strip()]
         citas_clean: list[str] = []
-        for c in (ent.get("citas_literales") or [])[:3]:
+        raw_cits = ent.get("citas_literales")
+        for c in (raw_cits[:3] if isinstance(raw_cits, list) else []):
             cs = _limpiar_cita_display(str(c))
             if cs and la._es_cita_completa(cs):
                 citas_clean.append(cs)
 
-        paralelas = ent.get("fuentes_paralelas") or []
+        raw_par = ent.get("fuentes_paralelas")
+        paralelas = raw_par if isinstance(raw_par, list) else []
         par_txt = ", ".join(
             f"{fp.get('periodico', '-')} ({fp.get('fecha_doc', '-')})"
             for fp in paralelas[:2]
             if isinstance(fp, dict)
         )
+
+        # Cruce opcional con Videoteca Histórica (solo enlace público verificado).
+        vid_ref, vid_url = "", ""
+        if videoteca_mapa:
+            try:
+                anio_e = int(str(ent.get("anio") or 0))
+            except ValueError:
+                anio_e = 0
+            for delta in (0, -1, 1):
+                hit_v = videoteca_mapa.get((ck, anio_e + delta))
+                if hit_v is not None:
+                    vid_ref = f"{hit_v[0]} ({anio_e + delta})"
+                    vid_url = hit_v[1]
+                    break
 
         epoca_act = _epoca_de_anio(ent.get("anio"))
         epoca_nueva = epoca_act if epoca_act != epoca_prev else ""
@@ -638,6 +689,8 @@ def _preparar_payload_capitulo(
                 "ubicacion": str(ent.get("ubicacion_plana") or "").strip(),
                 "paralelas": par_txt,
                 "url": url_mostrar,
+                "vid_ref": vid_ref,
+                "vid_url": vid_url,
                 "datos_clave": ent.get("datos_clave") or {},
             }
         )
@@ -654,10 +707,40 @@ def _preparar_payload_capitulo(
     }
 
 
+def _deduplicar_fuentes_hemeroteca(capitulos_json: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Agrupa fuentes repetidas del mismo periódico/fecha/archivo manteniendo todas sus páginas."""
+    mapa: dict[tuple[str, str, str], dict[str, object]] = {}
+    orden: list[tuple[str, str, str]] = []
+    for cap in capitulos_json:
+        entradas_raw = cap.get("entradas")
+        if not isinstance(entradas_raw, list):
+            continue
+        for e in entradas_raw:
+            if not isinstance(e, dict):
+                continue
+            per = str(e.get("periodico") or "-").strip()
+            fec = str(e.get("fecha_doc") or "-").strip()
+            arch = str(e.get("archivo") or "-").strip()
+            anio = str(e.get("anio_txt") or "s/f").strip()
+            lbl = str(e.get("lbl") or "")
+            clave = (per.lower(), fec.lower(), arch.lower())
+            if clave not in mapa:
+                mapa[clave] = {"anio": anio, "per": per, "fec": fec, "arch": arch, "lbls": [lbl] if lbl else []}
+                orden.append(clave)
+            else:
+                lbls_l = mapa[clave]["lbls"]
+                if isinstance(lbls_l, list) and lbl and lbl not in lbls_l:
+                    lbls_l.append(lbl)
+    return sorted(
+        [mapa[k] for k in orden],
+        key=lambda x: (str(x["anio"]), la.limpiar_texto(str(x["per"])), la.limpiar_texto(str(x["arch"]))),
+    )
+
+
 def _construir_indice_y_glosario_data(
-    capitulos_json: list[dict[str, Any]],
-    entradas_raw: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    capitulos_json: list[dict[str, object]],
+    entradas_raw: list[dict[str, object]],
+) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
     def add_ref(m: dict[str, list[str]], k: object, lbl: str) -> None:
         ks = str(k or "").strip()
         if len(ks) >= 2:
@@ -669,17 +752,23 @@ def _construir_indice_y_glosario_data(
     tem: dict[str, list[str]] = {}
     per: dict[str, list[str]] = {}
     for cap in capitulos_json:
-        for e in cap["entradas"]:
+        entradas_c = cap.get("entradas")
+        if not isinstance(entradas_c, list):
+            continue
+        for e in entradas_c:
+            if not isinstance(e, dict):
+                continue
             dk = e.get("datos_clave") or {}
-            if isinstance(dk, dict):
+            lbl = str(e.get("lbl") or "")
+            if isinstance(dk, dict) and lbl:
                 for x in (dk.get("escultores_obras") or []):
-                    add_ref(esc, x, str(e["lbl"]))
+                    add_ref(esc, x, lbl)
                 for x in (dk.get("templos_calles") or []):
-                    add_ref(tem, x, str(e["lbl"]))
+                    add_ref(tem, x, lbl)
                 for x in (dk.get("personajes") or []):
-                    add_ref(per, x, str(e["lbl"]))
+                    add_ref(per, x, lbl)
 
-    def to_list(m: dict[str, list[str]]) -> list[dict[str, Any]]:
+    def to_list(m: dict[str, list[str]]) -> list[dict[str, object]]:
         return [{"nombre": k, "lbls": m[k][:8]} for k in sorted(m.keys(), key=la.limpiar_texto)]
 
     secciones = [
@@ -695,7 +784,6 @@ def _construir_indice_y_glosario_data(
 
 
 def _bloque_apendice_typst(incluye_fuentes: bool = True) -> str:
-    """Sin barras invertidas dentro de expresiones f-string (100% Python 3.11+)."""
     bloque_fuentes = ""
     if incluye_fuentes:
         bloque_fuentes = """
@@ -706,8 +794,15 @@ def _bloque_apendice_typst(incluye_fuentes: bool = True) -> str:
     set text(size: 7.0pt, fill: C_MUTED)
     for f in DATA.fuentes [
       • [#f.anio] *#f.per* (#f.fec) — #f.arch (pág. #context {
-        let locs = query(label(f.lbl))
-        if locs.len() > 0 { str(counter(page).at(locs.first().location()).first()) } else { "–" }
+        let ps = ()
+        for lb in f.lbls {
+          let locs = query(label(lb))
+          if locs.len() > 0 {
+            let pn = str(counter(page).at(locs.first().location()).first())
+            if pn not in ps { ps.push(pn) }
+          }
+        }
+        if ps.len() > 0 { ps.join(", ") } else { "–" }
       }) \\
     ]
   }
@@ -788,17 +883,18 @@ def _sha256_archivo(ruta: Path) -> str:
 
 
 def _finalizar_qa(
-    entradas: list[dict[str, Any]],
+    entradas: list[dict[str, object]],
     out_pdf_path: str,
-    qa_stats: dict[str, Any],
+    qa_stats: dict[str, object],
     estandar_usado: str,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     alertas_lex: list[str] = []
     for e in entradas:
-        h = la.auditar_lexico_prohibido(e.get("texto_libro") or "")
+        h = la.auditar_lexico_prohibido(str(e.get("texto_libro") or ""))
         if h:
             alertas_lex.append(f"{e.get('id_entrada')}: {','.join(h)}")
     total_pags = 0
+    paginas_en_blanco: list[int] = []
     sha_pdf = ""
     destino = Path(out_pdf_path)
     if destino.is_file():
@@ -806,14 +902,25 @@ def _finalizar_qa(
         try:
             d = pymupdf.open(out_pdf_path)
             total_pags = int(d.page_count)
+            for p_idx in range(total_pags):
+                pg = d[p_idx]
+                txt_len = len((pg.get_text("text") or "").strip())
+                imgs_len = len(pg.get_images())
+                if txt_len == 0 and imgs_len == 0:
+                    paginas_en_blanco.append(p_idx + 1)
             d.close()
         except Exception as exc:
-            print(f"   ⚠️ No se pudo leer número de páginas en {out_pdf_path}: {exc}")
+            print(f"   ⚠️ Pre-flight PyMuPDF falló en {out_pdf_path}: {exc}")
+
+    dpi_raw = qa_stats.get("dpi_bajos")
+    n_dpi_bajos = len(dpi_raw) if isinstance(dpi_raw, list) else 0
     qa_stats["entradas_renderizadas"] = len(entradas)
     qa_stats["paginas_totales"] = total_pags
+    qa_stats["paginas_en_blanco"] = paginas_en_blanco
     qa_stats["lexico_alertas"] = alertas_lex
     qa_stats["pdf_standard_usado"] = estandar_usado
     qa_stats["sha256_pdf"] = sha_pdf
+    qa_stats["preflight_ok"] = bool(total_pags > 0 and not paginas_en_blanco and n_dpi_bajos == 0)
     qa_stats["recomendacion_tomos"] = (
         "Dividir en varios tomos (supera 380 págs.)" if total_pags > 380 else "1 volumen óptimo"
     )
@@ -821,30 +928,33 @@ def _finalizar_qa(
 
 
 def _invocar_typst_compile(
+    typst_mod: object,
     typ_path: str,
     tmp_pdf: str,
     root_dir: str,
     pdf_standards: list[str] | str | None,
 ) -> None:
-    kwargs: dict[str, Any] = {"output": tmp_pdf, "root": root_dir}
+    compile_fn = getattr(typst_mod, "compile", None)
+    if not callable(compile_fn):
+        raise RuntimeError("Módulo typst sin función compile().")
+    kwargs: dict[str, object] = {"output": tmp_pdf, "root": root_dir}
     if pdf_standards is not None:
         kwargs["pdf_standards"] = pdf_standards
     try:
-        typst.compile(typ_path, timestamp=TIMESTAMP_REPRODUCIBLE_UTC, **kwargs)
+        compile_fn(typ_path, timestamp=TIMESTAMP_REPRODUCIBLE_UTC, **kwargs)
     except TypeError:
-        # Compatibilidad con versiones de typst-py previas a 0.15 sin `timestamp`.
-        typst.compile(typ_path, **kwargs)
+        compile_fn(typ_path, **kwargs)
 
 
 def _compilar_typst_seguro(
     work_dir: str,
     typ_code: str,
-    payload: dict[str, Any],
+    payload: dict[str, object],
     out_pdf_path: str,
     usar_pdfa: bool = False,
 ) -> tuple[bool, str]:
-    """Compila atómicamente probando PDF/A-2a + UA-1 -> PDF/A-2b -> estándar con logs."""
-    if typst is None:
+    typst_mod = _mod_opcional("typst")
+    if typst_mod is None:
         return False, "typst_no_instalado"
 
     json_path = os.path.join(work_dir, "datos.json")
@@ -865,7 +975,7 @@ def _compilar_typst_seguro(
 
     for etiqueta, stds in intentos:
         try:
-            _invocar_typst_compile(typ_path, tmp_pdf, work_dir, stds)
+            _invocar_typst_compile(typst_mod, typ_path, tmp_pdf, work_dir, stds)
             if os.path.exists(tmp_pdf) and os.path.getsize(tmp_pdf) > 1000:
                 destino = Path(out_pdf_path)
                 destino.parent.mkdir(parents=True, exist_ok=True)
@@ -881,15 +991,15 @@ def _compilar_typst_seguro(
 def compilar_pdf_capitulo(
     cofradia_key: str,
     cofradia_nombre: str,
-    paginas: list[dict[str, Any]],
-    fotos_por_entrada: dict[str, list[Any]] | None,
+    paginas: list[dict[str, object]],
+    fotos_por_entrada: dict[str, list[object]] | None,
     out_pdf_path: str,
     recorte_bytes_map: dict[str, bytes] | None = None,
     perfil: str = "borrador",
     solo_bn: bool = True,
     prologo: str = "",
-) -> dict[str, Any]:
-    if typst is None:
+) -> dict[str, object]:
+    if _mod_opcional("typst") is None:
         qa_fb = lmp_fb.compilar_pdf_capitulo(
             cofradia_key,
             cofradia_nombre,
@@ -903,7 +1013,7 @@ def compilar_pdf_capitulo(
         qa_fb["pdf_standard_usado"] = "pymupdf_fallback"
         return dict(qa_fb)
 
-    qa_stats: dict[str, Any] = {
+    qa_stats: dict[str, object] = {
         "continuaciones": 0,
         "dpi_bajos": [],
         "sin_permiso_omitidos": 0,
@@ -919,6 +1029,8 @@ def compilar_pdf_capitulo(
         raise ValueError(f"Sin entradas activas para compilar el capítulo '{cofradia_nombre}'.")
 
     bg_hex = "#ffffff" if (solo_bn or perfil == "final") else "#faf7f2"
+    vid_mapa = _cargar_mapa_videoteca_ref()
+
     with tempfile.TemporaryDirectory() as work_dir:
         cap_j = _preparar_payload_capitulo(
             cofradia_key,
@@ -933,19 +1045,11 @@ def compilar_pdf_capitulo(
             perfil=perfil,
             prologo=prologo,
             qa_stats=qa_stats,
+            videoteca_mapa=vid_mapa,
         )
         indices, glos = _construir_indice_y_glosario_data([cap_j], activas)
-        fuentes = [
-            {
-                "anio": e["anio_txt"],
-                "per": e["periodico"],
-                "fec": e["fecha_doc"],
-                "arch": e["archivo"],
-                "lbl": e["lbl"],
-            }
-            for e in cap_j["entradas"]
-        ]
-        payload: dict[str, Any] = {
+        fuentes = _deduplicar_fuentes_hemeroteca([cap_j])
+        payload: dict[str, object] = {
             "titulo_obra": cofradia_nombre,
             "rango": cap_j["rango"],
             "anio_ed": datetime.now(TZ_ES).year,
@@ -957,11 +1061,15 @@ def compilar_pdf_capitulo(
         }
 
         hitos_markup: list[str] = []
-        for idx, e in enumerate(cap_j["entradas"]):
-            if idx > 0 and not e.get("epoca_nueva"):
-                hitos_markup.append("#separador_editorial()")
-            hitos_markup.append(f"#metadata(0) <{e['lbl']}>")
-            hitos_markup.append(f"#render_hito(DATA.capitulos.at(0).entradas.at({idx}))")
+        entradas_c = cap_j["entradas"]
+        if isinstance(entradas_c, list):
+            for idx, e in enumerate(entradas_c):
+                if not isinstance(e, dict):
+                    continue
+                if idx > 0 and not e.get("epoca_nueva"):
+                    hitos_markup.append("#separador_editorial()")
+                hitos_markup.append(f"#metadata(0) <{e['lbl']}>")
+                hitos_markup.append(f"#render_hito(DATA.capitulos.at(0).entradas.at({idx}))")
 
         nom_json = json.dumps(cofradia_nombre, ensure_ascii=False)
         hitos_str = "\n".join(hitos_markup)
@@ -1037,15 +1145,15 @@ def compilar_pdf_capitulo(
 
 
 def compilar_tomo_global(
-    capitulos_ordenados: list[tuple[str, str, list[dict[str, Any]]]],
-    fotos_por_entrada: dict[str, list[Any]] | None,
+    capitulos_ordenados: list[tuple[str, str, list[dict[str, object]]]],
+    fotos_por_entrada: dict[str, list[object]] | None,
     out_pdf_path: str,
     recorte_bytes_map: dict[str, bytes] | None = None,
     perfil: str = "borrador",
     solo_bn: bool = True,
     prologos_por_cof: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    if typst is None:
+) -> dict[str, object]:
+    if _mod_opcional("typst") is None:
         qa_fb = lmp_fb.compilar_tomo_global(
             capitulos_ordenados,
             fotos_por_entrada,
@@ -1057,15 +1165,16 @@ def compilar_tomo_global(
         qa_fb["pdf_standard_usado"] = "pymupdf_fallback"
         return dict(qa_fb)
 
-    qa_stats: dict[str, Any] = {
+    qa_stats: dict[str, object] = {
         "continuaciones": 0,
         "dpi_bajos": [],
         "sin_permiso_omitidos": 0,
         "derechos_resumen": {},
     }
     bg_hex = "#ffffff" if (solo_bn or perfil == "final") else "#faf7f2"
-    caps_json: list[dict[str, Any]] = []
-    todas_activas: list[dict[str, Any]] = []
+    caps_json: list[dict[str, object]] = []
+    todas_activas: list[dict[str, object]] = []
+    vid_mapa = _cargar_mapa_videoteca_ref()
 
     with tempfile.TemporaryDirectory() as work_dir:
         for ci, (ck, cnom, pags) in enumerate(capitulos_ordenados):
@@ -1093,6 +1202,7 @@ def compilar_tomo_global(
                     perfil=perfil,
                     prologo=prol,
                     qa_stats=qa_stats,
+                    videoteca_mapa=vid_mapa,
                 )
             )
 
@@ -1103,18 +1213,8 @@ def compilar_tomo_global(
             todas_activas, os.path.join(work_dir, "decadas.svg"), solo_bn=solo_bn
         )
         indices, glos = _construir_indice_y_glosario_data(caps_json, todas_activas)
-        fuentes = [
-            {
-                "anio": e["anio_txt"],
-                "per": e["periodico"],
-                "fec": e["fecha_doc"],
-                "arch": e["archivo"],
-                "lbl": e["lbl"],
-            }
-            for cap in caps_json
-            for e in cap["entradas"]
-        ]
-        payload: dict[str, Any] = {
+        fuentes = _deduplicar_fuentes_hemeroteca(caps_json)
+        payload: dict[str, object] = {
             "titulo_obra": "Libro de la Historia de la Semana Santa de Murcia",
             "anio_ed": datetime.now(TZ_ES).year,
             "creditos": _creditos_payload(),
@@ -1127,13 +1227,17 @@ def compilar_tomo_global(
         cuerpo_caps: list[str] = []
         for ci, cap in enumerate(caps_json):
             hitos_m: list[str] = []
-            for hi, e in enumerate(cap["entradas"]):
-                if hi > 0 and not e.get("epoca_nueva"):
-                    hitos_m.append("#separador_editorial()")
-                hitos_m.append(f"#metadata(0) <{e['lbl']}>")
-                hitos_m.append(f"#render_hito(DATA.capitulos.at({ci}).entradas.at({hi}))")
+            entradas_c = cap["entradas"]
+            if isinstance(entradas_c, list):
+                for hi, e in enumerate(entradas_c):
+                    if not isinstance(e, dict):
+                        continue
+                    if hi > 0 and not e.get("epoca_nueva"):
+                        hitos_m.append("#separador_editorial()")
+                    hitos_m.append(f"#metadata(0) <{e['lbl']}>")
+                    hitos_m.append(f"#render_hito(DATA.capitulos.at({ci}).entradas.at({hi}))")
             nom_c_j = json.dumps(cap["nombre"], ensure_ascii=False)
-            sub_c_j = json.dumps(f"{len(cap['entradas'])} hitos documentales · {cap['rango']}", ensure_ascii=False)
+            sub_c_j = json.dumps(f"{len(entradas_c) if isinstance(entradas_c, list) else 0} hitos documentales · {cap['rango']}", ensure_ascii=False)
             hitos_str = "\n".join(hitos_m)
             cuerpo_caps.append(
                 f"#pagebreak()\n#metadata(0) <{cap['lbl_cap']}>\n"
@@ -1226,5 +1330,5 @@ def compilar_tomo_global(
     return _finalizar_qa(todas_activas, out_pdf_path, qa_stats, estandar)
 
 
-def exportar_html_navegable(paginas: list[dict[str, Any]], out_html_path: str) -> str:
+def exportar_html_navegable(paginas: list[dict[str, object]], out_html_path: str) -> str:
     return str(lmp_fb.exportar_html_navegable(paginas, out_html_path))
