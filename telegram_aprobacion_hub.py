@@ -1,11 +1,19 @@
-"""Archivo Nuevo #8 — Hub de aprobación humana por Telegram antes de publicar.
+"""Hub blindado de aprobación humana por Telegram antes de publicar.
 
-Soporta flujo de 1 fase (legacy / YT / TikTok / Threads) y flujo de 2 fases
+Soporta flujo de 1 fase (YT / TikTok / Threads / Clips) y flujo de 2 fases
 para Facebook Reels:
   Fase 1: PENDIENTE_GUION_ENVIO -> PENDIENTE_GUION -> GUION_APROBADO
   Fase 2: PENDIENTE_VIDEO_ENVIO -> sendVideo -> PENDIENTE_VIDEO -> APROBADA -> PUBLICADA
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
+Seguridad inter-proceso:
+- Validación estricta de `chat_id`, `from.id` (TELEGRAM_ADMIN_USER_ID en grupos o
+  chat privado positivo) y regex de `callback_data` (<=29 bytes < 64 límite TG).
+- Firma criptográfica `approved_sha256` + `nonce` al aprobar; `listar_aprobadas_en_ventana`
+  verifica integridad fail-closed antes de entregar una pieza a cualquier publicador.
+- Estado persistido en `estado_sistema_kv` (separado de `cache_ogc`) con migración única.
+- `abrir_url_segura(..., verificar_dns=True, permitir_redirects=False)` + redacción total.
+
+Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -15,8 +23,10 @@ import html
 import json
 import os
 import re
+import secrets
 import sqlite3
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass
@@ -26,9 +36,14 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from ecosistema_contratos import (
+    abrir_url_segura,
+    calcular_hash_aprobacion,
     escribir_json_atomico,
     hash_estable,
     inicializar_db_ecosistema,
+    kv_get,
+    kv_set,
+    redactar_secretos,
     url_publica_segura,
     utc_now_iso,
 )
@@ -36,13 +51,15 @@ from ecosistema_contratos import (
 TZ_MADRID = ZoneInfo("Europe/Madrid")
 TELEGRAM_API_BASE = "https://api.telegram.org"
 
-_OFFSET_CACHE_KEY = "telegram_getupdates_offset"
-_PENDING_EDIT_CACHE_KEY = "telegram_pending_edit_id"
-_REGEX_TOKEN_TG = re.compile(r"/bot[^/\s]+/")
+_OFFSET_KV_KEY = "telegram_getupdates_offset"
+_PENDING_EDIT_KV_KEY = "telegram_pending_edit_id"
+_REGEX_CALLBACK = re.compile(r"^(APROBAR|MODIFICAR|RECHAZAR):([a-z0-9]{2,6}_[a-f0-9]{12})$")
 _MAX_TG_RESPONSE_BYTES = 2_000_000
 _MAX_TG_VIDEO_BYTES = 50_000_000
 _EXT_VIDEO_LOCAL = frozenset({".mp4", ".mov", ".webm"})
 _ESTILOS_FB_VALIDOS = frozenset({"FB_CRONICA_RECORTE", "FB_ARCHIVO_VIVO", "FB_MISTERIO_DEBATE"})
+_MAX_TELEGRAM_TEXT = 3900
+_MAX_TELEGRAM_CAPTION = 1000
 
 
 class TelegramTransportProtocol(Protocol):
@@ -56,8 +73,20 @@ class TelegramTransportProtocol(Protocol):
     ) -> tuple[int, dict[str, object]]: ...
 
 
+def _es_url_telegram_api(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme.lower() == "https"
+        and (parsed.hostname or "").lower() == "api.telegram.org"
+        and parsed.path.startswith("/bot")
+    )
+
+
 class UrllibTelegramTransport:
-    """Transporte stdlib seguro para Bot API de Telegram."""
+    """Transporte stdlib seguro para Bot API de Telegram (DNS + sin redirecciones)."""
 
     def post_json(
         self,
@@ -65,8 +94,8 @@ class UrllibTelegramTransport:
         payload: dict[str, object],
         timeout_s: float = 20.0,
     ) -> tuple[int, dict[str, object]]:
-        if not url_publica_segura(url):
-            return 0, {"ok": False, "description": "URL bloqueada por política SSRF"}
+        if not _es_url_telegram_api(url):
+            return 0, {"ok": False, "description": "URL fuera de allowlist api.telegram.org"}
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(  # noqa: S310
             url,
@@ -75,11 +104,16 @@ class UrllibTelegramTransport:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
+            with abrir_url_segura(
+                req,
+                timeout_s=timeout_s,
+                verificar_dns=True,
+                permitir_redirects=False,
+            ) as resp:
                 raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
                 decoded: object = json.loads(raw) if raw.strip() else {}
                 body = decoded if isinstance(decoded, dict) else {"ok": False}
-                return int(resp.status), body
+                return int(getattr(resp, "status", 200)), body
         except urllib.error.HTTPError as exc:
             try:
                 raw_err = _sanear_tg_log(exc.read(16384).decode("utf-8", errors="replace"))
@@ -107,28 +141,32 @@ def _post_multipart_telegram(
     mime_type: str = "video/mp4",
     timeout_s: float = 120.0,
 ) -> tuple[int, dict[str, object]]:
-    """Sube un archivo MP4 real por multipart/form-data sin dependencias externas."""
-    if not url_publica_segura(url) or not file_path.is_file():
+    """Sube un MP4 real por multipart/form-data seguro (anti CRLF + sin redirects)."""
+    if not _es_url_telegram_api(url) or not file_path.is_file():
         return 0, {"ok": False, "description": "URL inválida o archivo inexistente"}
     tam = file_path.stat().st_size
     if tam <= 0 or tam > _MAX_TG_VIDEO_BYTES:
-        return 0, {"ok": False, "description": f"Tamaño de vídeo fuera de límite Telegram ({tam} bytes)"}
+        return 0, {"ok": False, "description": f"Tamaño fuera de límite Telegram ({tam} bytes)"}
 
     boundary = f"----CorrelativasTG{uuid.uuid4().hex}"
     partes: list[bytes] = []
     for k, v in fields.items():
+        safe_k = re.sub(r"[^a-zA-Z0-9_]", "", k)
+        if not safe_k:
+            continue
         partes.append(
             (
                 f"--{boundary}\r\n"
-                f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+                f'Content-Disposition: form-data; name="{safe_k}"\r\n\r\n'
                 f"{v}\r\n"
             ).encode("utf-8")
         )
+    safe_field = re.sub(r"[^a-zA-Z0-9_]", "", file_field) or "video"
     safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", file_path.name) or "reel.mp4"
     partes.append(
         (
             f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="{file_field}"; filename="{safe_name}"\r\n'
+            f'Content-Disposition: form-data; name="{safe_field}"; filename="{safe_name}"\r\n'
             f"Content-Type: {mime_type}\r\n\r\n"
         ).encode("utf-8")
     )
@@ -146,10 +184,15 @@ def _post_multipart_telegram(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
+        with abrir_url_segura(
+            req,
+            timeout_s=timeout_s,
+            verificar_dns=True,
+            permitir_redirects=False,
+        ) as resp:
             raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
             decoded: object = json.loads(raw) if raw.strip() else {}
-            return int(resp.status), decoded if isinstance(decoded, dict) else {"ok": False}
+            return int(getattr(resp, "status", 200)), decoded if isinstance(decoded, dict) else {"ok": False}
     except urllib.error.HTTPError as exc:
         try:
             raw_err = _sanear_tg_log(exc.read(16384).decode("utf-8", errors="replace"))
@@ -181,7 +224,7 @@ class PropuestaAprobacion:
 
 
 def _sanear_tg_log(texto: str) -> str:
-    return _REGEX_TOKEN_TG.sub("/bot***/", texto)
+    return redactar_secretos(str(texto or ""))
 
 
 def _sanear_preview_al_guardar(preview_url: str) -> str:
@@ -189,7 +232,7 @@ def _sanear_preview_al_guardar(preview_url: str) -> str:
     txt = str(preview_url or "").strip()
     if not txt or "\x00" in txt:
         return ""
-    if url_publica_segura(txt):
+    if url_publica_segura(txt, verificar_dns=False):
         return txt
     if "://" in txt or txt.lower().startswith(("javascript:", "data:")):
         return ""
@@ -207,27 +250,53 @@ def _leer_payload_dict(raw_json: object) -> dict[str, object]:
         return {}
 
 
-def _leer_estado_cache(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+def extraer_copy_canonico(payload: dict[str, object]) -> str:
+    """Extrae el texto principal canónico usado para el sello `approved_sha256`."""
+    return str(
+        payload.get("copy_completo")
+        or payload.get("texto_completo")
+        or payload.get("descripcion")
+        or payload.get("locucion")
+        or ""
+    ).strip()
+
+
+def _calcular_hash_fila(row: sqlite3.Row, payload: dict[str, object]) -> str:
+    return calcular_hash_aprobacion(
+        plataforma=str(row["plataforma"]),
+        slot_propuesto_utc=str(row["slot_propuesto_utc"]),
+        titulo=str(row["titulo"]),
+        preview_url=str(row["preview_url"] or ""),
+        derechos_uso=str(row["derechos_uso"]),
+        copy_principal=extraer_copy_canonico(payload),
+    )
+
+
+def _leer_estado_tg(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+    """Lee estado Telegram desde `estado_sistema_kv` (con migración única desde cache_ogc)."""
+    val = kv_get(conn, key, "")
+    if val:
+        return val
+    # Migración transparente si existía en versiones previas dentro de cache_ogc.
     row = conn.execute(
         "SELECT payload_json FROM cache_ogc WHERE cache_key = ?",
         (key,),
     ).fetchone()
-    return str(row["payload_json"]) if row is not None else default
+    if row is not None and row["payload_json"]:
+        migrado = str(row["payload_json"])
+        kv_set(conn, key, migrado, namespace="telegram_hub")
+        conn.execute("DELETE FROM cache_ogc WHERE cache_key = ?", (key,))
+        conn.commit()
+        return migrado
+    return default
 
 
-def _guardar_estado_cache(conn: sqlite3.Connection, key: str, valor: str) -> None:
-    conn.execute(
-        """
-        INSERT OR REPLACE INTO cache_ogc (cache_key, servicio, payload_json, creado_en)
-        VALUES (?, 'telegram_hub', ?, ?)
-        """,
-        (key, valor, utc_now_iso()),
-    )
-    conn.commit()
+def _guardar_estado_tg(conn: sqlite3.Connection, key: str, valor: str) -> None:
+    kv_set(conn, key, valor, namespace="telegram_hub")
 
 
 def crear_aprobacion_id(plataforma: str, origen_id: str) -> str:
-    """ID corto <=24 chars para respetar el límite de 64 bytes de callback_data."""
+    """ID corto <=19 chars para respetar el límite de 64 bytes de callback_data."""
     pref = re.sub(r"[^a-z0-9]", "", plataforma.lower())[:6] or "omni"
     return f"{pref}_{hash_estable(f'{plataforma}|{origen_id}', 12)}"
 
@@ -249,8 +318,9 @@ def registrar_propuesta_para_revision(
         INSERT INTO telegram_aprobaciones (
             aprobacion_id, plataforma, origen_id, titulo, slot_propuesto_utc,
             slot_propuesto_madrid, preview_url, derechos_uso, score_auditor,
-            estado, telegram_message_id, notas_editor, payload_json, actualizado_en
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE_ENVIO', 0, '', ?, ?)
+            estado, telegram_message_id, notas_editor, payload_json,
+            approved_sha256, approved_by_user_id, approved_at, nonce, actualizado_en
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE_ENVIO', 0, '', ?, '', '', '', '', ?)
         """,
         (
             propuesta.aprobacion_id,
@@ -324,9 +394,7 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
         else ("🧵 HILO DE TEXTO/FOTO" if str(row["plataforma"]).lower() in ("threads", "x") else "📸 POST FOTO + TEXTO (NO es vídeo)")
     )
     hook = html.escape(str(payload.get("hook") or payload.get("titulo_linea_1") or "")[:180])
-    raw_copy = str(
-        payload.get("copy_completo") or payload.get("texto_completo") or payload.get("descripcion") or ""
-    )
+    raw_copy = extraer_copy_canonico(payload)
     motivo_slot = html.escape(str(payload.get("motivo_horario") or "Franja óptima por métricas de la plataforma")[:220])
     estrategia = html.escape(str(payload.get("angulo_marketing") or "")[:320])
 
@@ -345,11 +413,11 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
         cabecera.append(f"<b>Enfoque difusión:</b> {estrategia}")
 
     pie = ""
-    if preview_url and url_publica_segura(preview_url):
+    if preview_url and url_publica_segura(preview_url, verificar_dns=False):
         pie = f'\n\n🔗 <a href="{html.escape(preview_url, quote=True)}">Abrir vista previa / recurso</a>'
 
     base_len = len("\n".join(cabecera)) + len(pie) + 40
-    presupuesto_copy = max(0, min(1800, 3900 - base_len))
+    presupuesto_copy = max(0, min(1800, _MAX_TELEGRAM_TEXT - base_len))
     copy_seguro = ""
     if raw_copy and presupuesto_copy > 0:
         trozo = raw_copy[:presupuesto_copy]
@@ -372,17 +440,23 @@ def _construir_teclado_revision(aprobacion_id: str, preview_url: str, *, es_guio
         {"text": "❌ Rechazar", "callback_data": f"RECHAZAR:{aprobacion_id}"},
     ]
     filas: list[list[dict[str, str]]] = [fila_acciones]
-    if preview_url and url_publica_segura(preview_url):
+    if preview_url and url_publica_segura(preview_url, verificar_dns=False):
         filas.insert(0, [{"text": "👁️ Ver vista previa", "url": preview_url}])
     return {"inline_keyboard": filas}
 
 
-def _parsear_directivas_edicion(texto: str, payload_actual: dict[str, object]) -> tuple[dict[str, object], str, str, str]:
+def _parsear_directivas_edicion(
+    texto: str,
+    payload_actual: dict[str, object],
+    *,
+    permitir_guion_y_estilo: bool = True,
+) -> tuple[dict[str, object], str, str, str, list[str]]:
     """Interpreta HORA:, TITULO:, HOOK:, GUION:, ESTILO:, COPY:, NOTAS: o texto libre."""
     nuevo = dict(payload_actual)
     nuevo_slot_utc = ""
     nuevo_slot_es = ""
     notas_extra: list[str] = []
+    advertencias: list[str] = []
     hubo_estructurado = False
 
     for linea in texto.splitlines():
@@ -418,11 +492,17 @@ def _parsear_directivas_edicion(texto: str, payload_actual: dict[str, object]) -
                 nuevo["titulo_linea_1"] = val
                 hubo_estructurado = True
         elif upper.startswith("GUION:"):
+            if not permitir_guion_y_estilo:
+                advertencias.append("GUION ignorado: este vídeo ya está renderizado; rechaza y regenera en Fase 1.")
+                continue
             val = l_strip.split(":", 1)[1].strip()
             if val:
                 nuevo["locucion"] = val
                 hubo_estructurado = True
         elif upper.startswith("ESTILO:"):
+            if not permitir_guion_y_estilo:
+                advertencias.append("ESTILO ignorado: este vídeo ya está renderizado; rechaza y regenera en Fase 1.")
+                continue
             val = l_strip.split(":", 1)[1].strip().upper()
             if val in _ESTILOS_FB_VALIDOS:
                 nuevo["estilo_fb"] = val
@@ -444,7 +524,7 @@ def _parsear_directivas_edicion(texto: str, payload_actual: dict[str, object]) -
 
     if not hubo_estructurado and notas_extra:
         nuevo["instruccion_editor"] = " | ".join(notas_extra)
-    return nuevo, nuevo_slot_utc, nuevo_slot_es, " | ".join(notas_extra)
+    return nuevo, nuevo_slot_utc, nuevo_slot_es, " | ".join(notas_extra), advertencias
 
 
 def _worker_json_call(
@@ -454,10 +534,10 @@ def _worker_json_call(
     method: str = "GET",
     payload: dict[str, object] | None = None,
 ) -> dict[str, object] | None:
-    if not url or not url_publica_segura(url):
-        print(f"   [TG Worker] URL inválida o bloqueada: {url}")
+    if not url or not url.lower().startswith("https://") or not url_publica_segura(url, verificar_dns=True):
+        print(f"   [TG Worker] URL bloqueada (exige HTTPS público): {_sanear_tg_log(url)}")
         return None
-    headers = {"Accept": "application/json", "User-Agent": "Correlativas-TG-Hub/1.0"}
+    headers = {"Accept": "application/json", "User-Agent": "Correlativas-TG-Hub/2.0"}
     if secret:
         headers["Authorization"] = f"Bearer {secret}"
     data_b: bytes | None = None
@@ -466,23 +546,29 @@ def _worker_json_call(
         data_b = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data_b, headers=headers, method=method)  # noqa: S310
     try:
-        with urllib.request.urlopen(req, timeout=15.0) as resp:  # noqa: S310
-            if int(resp.status) >= 400:
-                print(f"   [TG Worker HTTP {resp.status}] {url}")
+        with abrir_url_segura(
+            req,
+            timeout_s=15.0,
+            verificar_dns=True,
+            permitir_redirects=False,
+        ) as resp:
+            status_code = int(getattr(resp, "status", 0))
+            if status_code >= 400:
+                print(f"   [TG Worker HTTP {status_code}]")
                 return None
             raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
             dec: object = json.loads(raw) if raw.strip() else {}
             return dec if isinstance(dec, dict) else None
     except urllib.error.HTTPError as exc_http:
-        print(f"   [TG Worker HTTP {exc_http.code}] {url} (¿coincide TG_WEBHOOK_SECRET?)")
+        print(f"   [TG Worker HTTP {exc_http.code}] (¿coincide TG_WEBHOOK_SECRET?)")
         return None
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc_net:
-        print(f"   [TG Worker Error] {url}: {_sanear_tg_log(str(exc_net))[:120]}")
+        print(f"   [TG Worker Error] {_sanear_tg_log(str(exc_net))[:120]}")
         return None
 
 
 class TelegramAprobacionHub:
-    """Gestor de tarjetas, vídeos de vista previa y respuestas Telegram Bot API."""
+    """Gestor blindado de tarjetas, vídeos de vista previa y respuestas Telegram Bot API."""
 
     def __init__(
         self,
@@ -490,16 +576,39 @@ class TelegramAprobacionHub:
         bot_token: str,
         chat_id: str,
         transport: TelegramTransportProtocol | None = None,
+        *,
+        admin_user_id: str = "",
     ) -> None:
         self._conn = conn
         self._token = bot_token.strip()
         self._chat_id = str(chat_id).strip()
+        self._admin_user_id = (
+            admin_user_id.strip() or os.environ.get("TELEGRAM_ADMIN_USER_ID", "").strip()
+        )
         self._usa_worker = transport is None
         self._transport: TelegramTransportProtocol = transport or UrllibTelegramTransport()
 
     def _call(self, method: str, payload: dict[str, object]) -> tuple[int, dict[str, object]]:
         url = f"{TELEGRAM_API_BASE}/bot{self._token}/{method}"
         return self._transport.post_json(url, payload)
+
+    def _remitente_autorizado(self, chat_id: str, from_user_obj: object) -> tuple[bool, str]:
+        """Valida estrictamente chat_id y, cuando exista, from.id."""
+        if chat_id != self._chat_id:
+            return False, ""
+        from_id = ""
+        if isinstance(from_user_obj, dict):
+            raw_uid = from_user_obj.get("id")
+            if raw_uid is not None:
+                from_id = str(raw_uid).strip()
+        if self._admin_user_id:
+            if not from_id or from_id != self._admin_user_id:
+                return False, from_id
+            return True, from_id
+        # En chat privado (ID numérico positivo), from.id debe coincidir con chat_id.
+        if self._chat_id.isdigit() and from_id and from_id != self._chat_id:
+            return False, from_id
+        return True, from_id
 
     def enviar_video_revision(
         self,
@@ -518,7 +627,7 @@ class TelegramAprobacionHub:
             url,
             fields={
                 "chat_id": self._chat_id,
-                "caption": caption_html[:1000],
+                "caption": caption_html[:_MAX_TELEGRAM_CAPTION],
                 "parse_mode": "HTML",
                 "supports_streaming": "true",
                 "reply_markup": json.dumps(teclado, ensure_ascii=False),
@@ -533,7 +642,8 @@ class TelegramAprobacionHub:
             self._conn.execute(
                 """
                 UPDATE telegram_aprobaciones
-                SET estado = 'PENDIENTE_VIDEO', telegram_message_id = ?, actualizado_en = ?
+                SET estado = 'PENDIENTE_VIDEO', telegram_message_id = ?,
+                    approved_sha256 = '', approved_at = '', nonce = '', actualizado_en = ?
                 WHERE aprobacion_id = ?
                 """,
                 (msg_id, utc_now_iso(), aprobacion_id),
@@ -630,7 +740,7 @@ class TelegramAprobacionHub:
                     )
                 return resumen
 
-        offset_raw = _leer_estado_cache(self._conn, _OFFSET_CACHE_KEY, "0")
+        offset_raw = _leer_estado_tg(self._conn, _OFFSET_KV_KEY, "0")
         offset = int(offset_raw) if offset_raw.isdigit() else 0
         status, body = self._call(
             "getUpdates",
@@ -657,7 +767,7 @@ class TelegramAprobacionHub:
             self._despachar_update(upd, resumen)
 
         if max_uid >= offset:
-            _guardar_estado_cache(self._conn, _OFFSET_CACHE_KEY, str(max_uid + 1))
+            _guardar_estado_tg(self._conn, _OFFSET_KV_KEY, str(max_uid + 1))
         return resumen
 
     def _despachar_update(self, upd: dict[str, object], resumen: dict[str, int]) -> None:
@@ -679,7 +789,7 @@ class TelegramAprobacionHub:
                     "chat_id": self._chat_id,
                     "message_id": msg_id,
                     "parse_mode": "HTML",
-                    "caption": html_txt[:1000],
+                    "caption": html_txt[:_MAX_TELEGRAM_CAPTION],
                 },
             )
         else:
@@ -689,7 +799,7 @@ class TelegramAprobacionHub:
                     "chat_id": self._chat_id,
                     "message_id": msg_id,
                     "parse_mode": "HTML",
-                    "text": html_txt[:3900],
+                    "text": html_txt[:_MAX_TELEGRAM_TEXT],
                 },
             )
 
@@ -709,14 +819,19 @@ class TelegramAprobacionHub:
                 msg_id = raw_mid
             es_media = any(k in msg_obj for k in ("video", "photo", "document"))
 
-        if chat_id != self._chat_id:
+        autorizado, from_id = self._remitente_autorizado(chat_id, cb.get("from"))
+        if not autorizado:
             if cb_id:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "No autorizado."})
             return
 
-        if ":" not in data:
+        m_cb = _REGEX_CALLBACK.match(data)
+        if m_cb is None:
+            if cb_id:
+                self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Acción inválida."})
             return
-        accion, aid = data.split(":", 1)
+        accion, aid = m_cb.group(1), m_cb.group(2)
+
         row = self._conn.execute(
             "SELECT * FROM telegram_aprobaciones WHERE aprobacion_id = ?",
             (aid,),
@@ -739,8 +854,12 @@ class TelegramAprobacionHub:
         if accion == "APROBAR":
             if es_fase_guion:
                 self._conn.execute(
-                    "UPDATE telegram_aprobaciones SET estado = 'GUION_APROBADO', actualizado_en = ? WHERE aprobacion_id = ?",
-                    (ahora, aid),
+                    """
+                    UPDATE telegram_aprobaciones
+                    SET estado = 'GUION_APROBADO', approved_by_user_id = ?, approved_at = ?, actualizado_en = ?
+                    WHERE aprobacion_id = ?
+                    """,
+                    (from_id, ahora, ahora, aid),
                 )
                 self._conn.commit()
                 resumen["guiones_aprobados"] += 1
@@ -756,14 +875,21 @@ class TelegramAprobacionHub:
                     ),
                 )
             else:
+                firma_sha = _calcular_hash_fila(row, payload)
+                nonce = secrets.token_hex(16)
                 self._conn.execute(
-                    "UPDATE telegram_aprobaciones SET estado = 'APROBADA', actualizado_en = ? WHERE aprobacion_id = ?",
-                    (ahora, aid),
+                    """
+                    UPDATE telegram_aprobaciones
+                    SET estado = 'APROBADA', approved_sha256 = ?, approved_by_user_id = ?,
+                        approved_at = ?, nonce = ?, actualizado_en = ?
+                    WHERE aprobacion_id = ?
+                    """,
+                    (firma_sha, from_id, ahora, nonce, ahora, aid),
                 )
                 self._conn.commit()
                 resumen["aprobadas"] += 1
                 if cb_id:
-                    self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Aprobada para su franja óptima."})
+                    self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Aprobada y sellada para su franja."})
                 self._editar_mensaje_o_caption(
                     msg_id,
                     es_media,
@@ -771,12 +897,17 @@ class TelegramAprobacionHub:
                         f"✅ <b>APROBADA</b> · <code>{html.escape(aid)}</code>\n"
                         f"<b>Plataforma:</b> {html.escape(str(row['plataforma']).upper())}\n"
                         f"<b>Se publicará en franja óptima:</b> {html.escape(str(row['slot_propuesto_madrid']))}\n"
+                        f"<b>Sello integridad:</b> <code>{firma_sha[:12]}</code>\n"
                         f"<b>Título:</b> {html.escape(str(row['titulo']))}"
                     ),
                 )
         elif accion == "RECHAZAR":
             self._conn.execute(
-                "UPDATE telegram_aprobaciones SET estado = 'RECHAZADA', actualizado_en = ? WHERE aprobacion_id = ?",
+                """
+                UPDATE telegram_aprobaciones
+                SET estado = 'RECHAZADA', approved_sha256 = '', nonce = '', actualizado_en = ?
+                WHERE aprobacion_id = ?
+                """,
                 (ahora, aid),
             )
             self._conn.commit()
@@ -793,11 +924,15 @@ class TelegramAprobacionHub:
             )
         elif accion == "MODIFICAR":
             self._conn.execute(
-                "UPDATE telegram_aprobaciones SET estado = 'ESPERANDO_EDICION', actualizado_en = ? WHERE aprobacion_id = ?",
+                """
+                UPDATE telegram_aprobaciones
+                SET estado = 'ESPERANDO_EDICION', approved_sha256 = '', nonce = '', actualizado_en = ?
+                WHERE aprobacion_id = ?
+                """,
                 (ahora, aid),
             )
             self._conn.commit()
-            _guardar_estado_cache(self._conn, _PENDING_EDIT_CACHE_KEY, aid)
+            _guardar_estado_tg(self._conn, _PENDING_EDIT_KV_KEY, aid)
             resumen["solicitadas_mod"] += 1
             if cb_id:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Envía tu modificación."})
@@ -825,7 +960,8 @@ class TelegramAprobacionHub:
     def _procesar_mensaje_edicion(self, msg: dict[str, object], resumen: dict[str, int]) -> None:
         chat_obj = msg.get("chat")
         chat_id = str(chat_obj.get("id") or "") if isinstance(chat_obj, dict) else ""
-        if chat_id != self._chat_id:
+        autorizado, _ = self._remitente_autorizado(chat_id, msg.get("from"))
+        if not autorizado:
             return
         texto = str(msg.get("text") or "").strip()
         if not texto:
@@ -842,7 +978,7 @@ class TelegramAprobacionHub:
                 if m_rep is not None:
                     aid = m_rep.group(1)
         if not aid:
-            aid = _leer_estado_cache(self._conn, _PENDING_EDIT_CACHE_KEY, "")
+            aid = _leer_estado_tg(self._conn, _PENDING_EDIT_KV_KEY, "")
         if not aid:
             return
 
@@ -855,7 +991,14 @@ class TelegramAprobacionHub:
 
         payload_act = _leer_payload_dict(row["payload_json"])
         es_fase_guion = str(payload_act.get("fase") or "").upper() == "GUION"
-        nuevo_payload, nuevo_utc, nuevo_es, notas = _parsear_directivas_edicion(texto, payload_act)
+        es_video_renderizado = str(row["estado"]) == "PENDIENTE_VIDEO" or bool(payload_act.get("ruta_video_render"))
+        permitir_guion = es_fase_guion or not es_video_renderizado
+
+        nuevo_payload, nuevo_utc, nuevo_es, notas, advertencias = _parsear_directivas_edicion(
+            texto,
+            payload_act,
+            permitir_guion_y_estilo=permitir_guion,
+        )
         nuevo_tit = str(nuevo_payload.get("titulo") or row["titulo"])
         slot_utc = nuevo_utc or str(row["slot_propuesto_utc"])
         slot_es = nuevo_es or str(row["slot_propuesto_madrid"])
@@ -865,11 +1008,13 @@ class TelegramAprobacionHub:
         else:
             estado_nuevo = "MODIFICADA_REAUDITAR" if "instruccion_editor" in nuevo_payload else "MODIFICADA_LISTA"
 
+        # Cualquier edición invalida el sello previo hasta nueva confirmación.
         self._conn.execute(
             """
             UPDATE telegram_aprobaciones
             SET titulo = ?, slot_propuesto_utc = ?, slot_propuesto_madrid = ?,
-                estado = ?, notas_editor = ?, payload_json = ?, actualizado_en = ?
+                estado = ?, notas_editor = ?, payload_json = ?,
+                approved_sha256 = '', approved_at = '', nonce = '', actualizado_en = ?
             WHERE aprobacion_id = ?
             """,
             (
@@ -884,8 +1029,12 @@ class TelegramAprobacionHub:
             ),
         )
         self._conn.commit()
-        _guardar_estado_cache(self._conn, _PENDING_EDIT_CACHE_KEY, "")
+        _guardar_estado_tg(self._conn, _PENDING_EDIT_KV_KEY, "")
         resumen["modificadas"] += 1
+
+        aviso_adv = ""
+        if advertencias:
+            aviso_adv = "\n⚠️ " + "\n⚠️ ".join(html.escape(a) for a in advertencias)
 
         self._call(
             "sendMessage",
@@ -896,6 +1045,7 @@ class TelegramAprobacionHub:
                     f"🛠️ <b>Actualizada</b> <code>{html.escape(aid)}</code> → estado <b>{estado_nuevo}</b>\n"
                     f"<b>Franja (ES):</b> {html.escape(slot_es)}\n"
                     f"<b>Título:</b> {html.escape(nuevo_tit)}"
+                    f"{aviso_adv}"
                 ),
                 "reply_markup": {
                     "inline_keyboard": [
@@ -915,8 +1065,9 @@ def listar_aprobadas_en_ventana(
     *,
     ahora_utc: datetime | None = None,
     tolerancia_min: int = 15,
+    exigir_hash: bool = False,
 ) -> list[dict[str, object]]:
-    """Devuelve SOLO piezas aprobadas cuya franja óptima ya ha llegado."""
+    """Devuelve SOLO piezas aprobadas en ventana y con integridad SHA-256 verificada."""
     ref = ahora_utc or datetime.now(timezone.utc)
     limite_iso = (ref + timedelta(minutes=max(0, tolerancia_min))).replace(microsecond=0).isoformat()
     rows = conn.execute(
@@ -931,20 +1082,44 @@ def listar_aprobadas_en_ventana(
     ).fetchall()
     salida: list[dict[str, object]] = []
     for r in rows:
+        aid = str(r["aprobacion_id"])
+        payload = _leer_payload_dict(r["payload_json"])
+        estado = str(r["estado"])
+        hash_guardado = str(r["approved_sha256"] or "").strip()
+
+        if hash_guardado:
+            hash_actual = _calcular_hash_fila(r, payload)
+            if not secrets.compare_digest(hash_guardado, hash_actual):
+                print(
+                    f"   [SEGURIDAD TG] Integrity mismatch en {aid}: "
+                    "la pieza fue modificada tras tu aprobación; bloqueada."
+                )
+                conn.execute(
+                    "UPDATE telegram_aprobaciones SET estado = 'INTEGRIDAD_FALLIDA', actualizado_en = ? WHERE aprobacion_id = ?",
+                    (utc_now_iso(), aid),
+                )
+                conn.commit()
+                continue
+        elif estado == "APROBADA" and exigir_hash:
+            print(f"   [SEGURIDAD TG] Pieza {aid} sin sello approved_sha256; bloqueada por política estricta.")
+            continue
+
         item: dict[str, object] = {k: r[k] for k in r.keys()}
-        item["payload"] = _leer_payload_dict(r["payload_json"])
+        item["payload"] = payload
         salida.append(item)
     return salida
 
 
 def marcar_publicada(conn: sqlite3.Connection, aprobacion_id: str, url_publicada: str = "") -> None:
-    """Marca una aprobación como PUBLICADA para evitar dobles publicaciones."""
+    """Marca una aprobación como PUBLICADA evitando dobles publicaciones."""
     row = conn.execute(
-        "SELECT payload_json FROM telegram_aprobaciones WHERE aprobacion_id = ?",
+        "SELECT estado, payload_json FROM telegram_aprobaciones WHERE aprobacion_id = ?",
         (aprobacion_id,),
     ).fetchone()
-    payload = _leer_payload_dict(row["payload_json"]) if row is not None else {}
-    if url_publicada:
+    if row is None or str(row["estado"]) == "PUBLICADA":
+        return
+    payload = _leer_payload_dict(row["payload_json"])
+    if url_publicada and url_publica_segura(url_publicada, verificar_dns=False):
         payload["url_publicada"] = url_publicada
     conn.execute(
         """
@@ -959,7 +1134,7 @@ def marcar_publicada(conn: sqlite3.Connection, aprobacion_id: str, url_publicada
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Hub Telegram: sincroniza Aceptar/Modificar/Rechazar y envía pendientes."
+        description="Hub Telegram blindado: sincroniza Aceptar/Modificar/Rechazar y envía pendientes."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--salida-json", type=Path, default=Path("estado/telegram_aprobaciones.json"))
@@ -988,7 +1163,7 @@ def main() -> int:
         "nuevas_enviadas": enviadas,
     }
     escribir_json_atomico(Path(args.salida_json), resumen)
-    print(json.dumps(resumen, ensure_ascii=False))
+    print(redactar_secretos(json.dumps(resumen, ensure_ascii=False)))
     return 0
 
 
