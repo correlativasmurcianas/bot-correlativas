@@ -1,10 +1,11 @@
-"""Archivo 2/5 — Motor único de derechos, licencias y cartas formales (Libros + Videoteca + Redes).
+"""Motor único de derechos, licencias y cartas formales (Libros + Videoteca + Redes).
 
 Reemplazo completo y retrocompatible con `libro_builder.py` y `libro_maquetador_typst.py`.
 Actúa como fuente única de verdad legal (TRLPI RDL 1/1996, art. 32 derecho de cita y
-gestión de autorizaciones ante AGRM, BRMU, AMM, prensa, RTVE/NO-DO y Filmoteca Regional).
+gestión de autorizaciones ante AGRM, BRMU, AMM, prensa, RTVE/NO-DO, Filmoteca Regional,
+Fundación Integra / Cine Patrimonio Digital y canales de YouTube).
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 Cero tokens IA consumidos.
 """
 
@@ -16,11 +17,10 @@ import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
 from zoneinfo import ZoneInfo
 
 try:
-    TZ_ES: Any = ZoneInfo("Europe/Madrid")
+    TZ_ES: timezone | ZoneInfo = ZoneInfo("Europe/Madrid")
 except Exception:
     TZ_ES = timezone(timedelta(hours=1))
 
@@ -75,7 +75,7 @@ _REGEX_HEMEROTECA_HISTORICA = re.compile(
     re.IGNORECASE,
 )
 
-_CANALES_OFICIALES: dict[str, dict[str, Any]] = {
+_CANALES_OFICIALES: dict[str, dict[str, object]] = {
     "AGRM": {
         "nombre": "Archivo General de la Región de Murcia (AGRM)",
         "email": "archivo.general@carm.es",
@@ -147,10 +147,17 @@ _CANALES_OFICIALES: dict[str, dict[str, Any]] = {
         "requiere_tramite": True,
     },
     "FUNDACION_INTEGRA_MEDIATECA": {
-        "nombre": "Fundación Integra — Mediateca Región de Murcia Digital",
+        "nombre": "Fundación Integra — Mediateca RegMurcia / Cine Patrimonio Digital",
         "email": "",
-        "portal": "https://mediateca.regmurcia.com",
+        "portal": "https://cine.patrimonio.digital / https://mediateca.regmurcia.com",
         "tipo": "VERIFICACION_LICENCIA_AUDIOVISUAL",
+        "requiere_tramite": True,
+    },
+    "YOUTUBE_CREATOR": {
+        "nombre": "Canales y Creadores de Archivo en YouTube",
+        "email": "",
+        "portal": "Contacto en la pestaña Información del canal o mensaje en la ficha del vídeo",
+        "tipo": "LICENCIA_AUDIOVISUAL_YOUTUBE",
         "requiere_tramite": True,
     },
 }
@@ -170,7 +177,7 @@ def _anio_seguro(valor: object) -> int:
     return int(m.group(1)) if m is not None else 0
 
 
-def clasificar_derechos_entrada(ent: dict[str, Any]) -> str:
+def clasificar_derechos_entrada(ent: dict[str, object]) -> str:
     """Devuelve DOMINIO_PUBLICO_OK | AUTORIZADO_ARCHIVO | PROPIO_CEDIDO | SOLO_CITA_TEXTO.
 
     Fuente única de verdad compartida por libro_builder, libro_maquetador_typst y redes.
@@ -183,15 +190,12 @@ def clasificar_derechos_entrada(ent: dict[str, Any]) -> str:
     per_clean = _limpiar_texto(per_raw)
     anio = _anio_seguro(ent.get("anio") or ent.get("fecha_doc") or ent.get("fecha_historica"))
 
-    # Prensa comercial activa/moderna: siempre cautela conservadora (80 años en <=1987).
     if _REGEX_PRENSA_COMERCIAL.search(per_clean) or _REGEX_DIARIO_LINEA.search(per_clean):
         return "SOLO_CITA_TEXTO"
 
-    # Protocolos, actas capitulares y fondos históricos de archivo público.
     if _REGEX_ARCHIVO_PUBLICO_HIST.search(per_clean) and (anio == 0 or anio <= 1945):
         return "DOMINIO_PUBLICO_OK"
 
-    # Documentos antiguos sin firma comercial conocida.
     if 1400 <= anio <= 1925:
         return "DOMINIO_PUBLICO_OK"
 
@@ -202,7 +206,7 @@ def clasificar_derechos_entrada(ent: dict[str, Any]) -> str:
     return "SOLO_CITA_TEXTO"
 
 
-def permite_reproduccion_grafica(ent: dict[str, Any]) -> bool:
+def permite_reproduccion_grafica(ent: dict[str, object]) -> bool:
     """True si la pieza admite reproducir recorte/foto en libro o redes."""
     return clasificar_derechos_entrada(ent) in ESTADOS_DERECHOS_GRAFICOS_OK
 
@@ -218,15 +222,17 @@ def clasificar_derechos_video(fuente: str, licencia_raw: str) -> str:
         return "PROPIO_CEDIDO"
     if any(k in l_low for k in ("publicdomain", "public domain", "zero/1.0", "cc0", "pdm")):
         return "DOMINIO_PUBLICO_OK"
-    if any(k in l_low for k in ("creativecommons.org/licenses/by", "cc-by", "cc by")):
+    if any(k in l_low for k in ("creativecommons.org/licenses/by", "cc-by", "cc by", "creative commons attribution")):
         if "nc" not in l_low and "nd" not in l_low:
             return "CC_BY_OK"
     if "rtve" in f_low or "no-do" in f_low or "nodo" in f_low:
         return "LICENCIA_RTVE_NO_DO"
     if "filmoteca" in f_low:
         return "LICENCIA_FILMOTECA"
-    if "mediateca" in f_low or "integra" in f_low:
+    if "mediateca" in f_low or "integra" in f_low or "cine" in f_low or "patrimonio" in f_low:
         return "VERIFICAR_LICENCIA_INTEGRA"
+    if "youtube" in f_low:
+        return "SOLICITAR_CESION"
     return "REFERENCIA_EXTERNA"
 
 
@@ -235,7 +241,7 @@ def permite_monetizacion_video(derechos_video: str) -> bool:
     return derechos_video.strip().upper() in ESTADOS_DERECHOS_VIDEO_MONETIZABLE
 
 
-def identificar_titular_key(ent: dict[str, Any]) -> str:
+def identificar_titular_key(ent: dict[str, object]) -> str:
     """Asigna clave de titular/archivo evitando falsos positivos como 'en línea'."""
     per = _limpiar_texto(ent.get("periodico") or "")
     arch = _limpiar_texto(ent.get("archivo") or "")
@@ -264,8 +270,10 @@ def _identificar_titular_video(fuente: str) -> str:
         return "RTVE_NODO"
     if "filmoteca" in f:
         return "FILMOTECA_REGIONAL_MURCIA"
-    if "mediateca" in f or "integra" in f:
+    if "mediateca" in f or "integra" in f or "cine" in f or "patrimonio" in f:
         return "FUNDACION_INTEGRA_MEDIATECA"
+    if "youtube" in f:
+        return "YOUTUBE_CREATOR"
     return "AMM_CARMESI"
 
 
@@ -278,7 +286,7 @@ def _hash_items_solicitud(items: list[dict[str, str]]) -> str:
 
 
 def _construir_carta_formal(
-    titular_info: dict[str, Any],
+    titular_info: dict[str, object],
     items: list[dict[str, str]],
     fecha_hoy: str,
 ) -> tuple[str, str]:
@@ -312,6 +320,12 @@ def _construir_carta_formal(
             "solicito presupuesto o autorización expresa de licencia no exclusiva para reproducir los recortes/facsímiles "
             "indicados (o, en caso de fotografías firmadas, orientación sobre el titular de los derechos). "
             "En cualquier caso, nuestro texto narrativo es de redacción propia y cita rigurosamente su cabecera, fecha y página."
+        )
+    elif tipo == "LICENCIA_AUDIOVISUAL_YOUTUBE":
+        marco = (
+            "Con pleno respeto a los derechos de autor de su canal/archivo, le escribimos para solicitar autorización "
+            "expresa para utilizar fragmentos breves del material audiovisual indicado, debidamente acreditados en pantalla "
+            "y enlazando directamente a su vídeo/canal original en la descripción."
         )
     elif es_audiovisual:
         marco = (
@@ -364,9 +378,9 @@ def _construir_carta_formal(
 
 
 def generar_solicitudes_permiso(
-    paginas: list[dict[str, Any]],
-    fotos: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
+    paginas: list[dict[str, object]],
+    fotos: list[dict[str, object]] | None = None,
+) -> list[dict[str, object]]:
     """Agrupa documentos y fotos pendientes de permiso y genera 1 carta formal por titular."""
     ahora_es = datetime.now(TZ_ES).strftime("%d/%m/%Y")
     grupos: dict[str, list[dict[str, str]]] = {}
@@ -415,8 +429,8 @@ def generar_solicitudes_permiso(
     return _construir_lista_solicitudes(grupos, ahora_es)
 
 
-def generar_solicitudes_permiso_videos(videos: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Genera cartas formales para piezas de RTVE/NO-DO, Mediateca y Filmoteca Regional."""
+def generar_solicitudes_permiso_videos(videos: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Genera cartas formales para piezas de RTVE/NO-DO, Mediateca, Filmoteca y YouTube."""
     ahora_es = datetime.now(TZ_ES).strftime("%d/%m/%Y")
     grupos: dict[str, list[dict[str, str]]] = {}
 
@@ -446,8 +460,8 @@ def generar_solicitudes_permiso_videos(videos: list[dict[str, Any]]) -> list[dic
 def _construir_lista_solicitudes(
     grupos: dict[str, list[dict[str, str]]],
     fecha_hoy: str,
-) -> list[dict[str, Any]]:
-    solicitudes: list[dict[str, Any]] = []
+) -> list[dict[str, object]]:
+    solicitudes: list[dict[str, object]] = []
     marca_ts = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
     for t_key, items in sorted(grupos.items()):
         info = _CANALES_OFICIALES.get(t_key) or _CANALES_OFICIALES["FOTOTECA_COFRADIA"]
@@ -480,7 +494,7 @@ def _construir_lista_solicitudes(
     return solicitudes
 
 
-def exportar_dossier_permisos_md(solicitudes: list[dict[str, Any]], out_path: str) -> str:
+def exportar_dossier_permisos_md(solicitudes: list[dict[str, object]], out_path: str) -> str:
     """Exporta dossier legible en Markdown de forma atómica."""
     partes: list[str] = [
         f"# Dossier de Solicitudes de Permiso Editorial — {LIBRO_TITULO_OBRA}\n",
@@ -499,6 +513,10 @@ def exportar_dossier_permisos_md(solicitudes: list[dict[str, Any]], out_path: st
     destino = Path(out_path)
     destino.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = destino.with_suffix(destino.suffix + ".tmp")
-    tmp_path.write_text("\n".join(partes), encoding="utf-8")
-    tmp_path.replace(destino)
+    try:
+        tmp_path.write_text("\n".join(partes), encoding="utf-8")
+        tmp_path.replace(destino)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return out_path
