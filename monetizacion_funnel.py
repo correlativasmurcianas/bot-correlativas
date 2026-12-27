@@ -1,12 +1,13 @@
-"""Archivo Nuevo #15 — Pilar 6A: Arquitectura de monetización y embudo ARCHIVO.
+"""Pilar 6A: Arquitectura blindada de monetización y embudo ARCHIVO.
 
 Conecta:
 - Leads de `Historial_DM_Archivo` (Sheets real) + `leads_archivo` (SQLite IG/FB/YT/TikTok).
 - Catálogo de tus 2 libros reales (`libro_builder.py` y `salzillo_libro_builder.py`),
-  ediciones facsímiles PDF y donaciones Ko-fi / Stripe Payment Links (0€/mes).
-- Atribución UTM por plataforma y exportación CSV para Brevo / MailerLite / Listmonk.
+  ediciones facsímiles PDF/A y mecenazgo Ko-fi / Stripe Payment Links (0€/mes).
+- Atribución UTM por plataforma, exportación CSV segura (anti formula injection)
+  y sincronización agregada sin PII hacia Google Sheets (`Metricas_Funnel`).
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
 Cero tokens IA consumidos.
 """
 
@@ -15,8 +16,6 @@ from __future__ import annotations
 import argparse
 import csv
 import hmac
-import importlib
-import importlib.util
 import json
 import os
 import re
@@ -24,7 +23,6 @@ import sqlite3
 import urllib.parse
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
 
 from ecosistema_contratos import (
     TABS_REALES,
@@ -32,8 +30,11 @@ from ecosistema_contratos import (
     hash_estable,
     inicializar_db_ecosistema,
     redactar_secretos,
+    sanitizar_celda_sheets,
+    url_publica_segura,
     utc_now_iso,
 )
+from sheets_drive_seguro import SheetsClienteSeguro
 
 _REGEX_EMAIL = re.compile(r"^[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}$", re.IGNORECASE)
 
@@ -123,15 +124,15 @@ def resolver_url_producto(
     plataforma: str = "organico",
     utm_campaign: str = "archivo",
 ) -> str:
-    """Construye URL real de checkout/landing con trazabilidad UTM."""
+    """Construye URL real de checkout/landing verificada (SSRF-safe) con trazabilidad UTM."""
     prod = MAPA_PRODUCTOS.get(producto_id)
     if prod is None:
         raise ValueError(f"Producto editorial desconocido: {producto_id}")
 
     url_env = os.environ.get(prod.env_url_key, "").strip()
-    if url_env.startswith(("http://", "https://")):
+    if url_env.startswith("https://") and url_publica_segura(url_env, verificar_dns=False):
         base = url_env
-    elif landing_base_url.strip().startswith(("http://", "https://")):
+    elif landing_base_url.strip().startswith("https://") and url_publica_segura(landing_base_url.strip(), verificar_dns=False):
         base = landing_base_url.strip().rstrip("/") + "/" + prod.ruta_url_defecto.lstrip("/")
     else:
         base = prod.ruta_url_defecto
@@ -238,10 +239,10 @@ def procesar_webhook_kofi_o_stripe(
     token_esperado: str = "",
 ) -> dict[str, object]:
     """Procesa de forma idempotente y verificada pagos/donaciones de Ko-fi o Stripe."""
-    if origen_pasarela == "kofi" and token_esperado:
-        recibido = str(payload.get("verification_token") or "")
+    if token_esperado:
+        recibido = str(payload.get("verification_token") or payload.get("signature_token") or "")
         if not hmac.compare_digest(recibido, token_esperado):
-            raise PermissionError("Token de verificación Ko-fi inválido.")
+            raise PermissionError(f"Token de verificación {origen_pasarela} inválido.")
 
     email = normalizar_email(str(payload.get("email") or payload.get("customer_email") or ""))
     nombre = str(payload.get("from_name") or payload.get("customer_name") or email or "mecenas")
@@ -252,7 +253,7 @@ def procesar_webhook_kofi_o_stripe(
     )
     raw_amt = payload.get("amount") or payload.get("amount_total_eur") or 0
     try:
-        importe = float(str(raw_amt).replace(",", "."))
+        importe = max(0.0, float(str(raw_amt).replace(",", ".")))
     except ValueError:
         importe = 0.0
 
@@ -316,66 +317,54 @@ def generar_secuencia_dm_y_email(
     )
 
     saludo = f"Hola {username}" if username else "Hola"
-    dm_inmediato = (
-        f"{saludo}, aquí tienes el acceso directo a la muestra del Archivo Histórico "
-        f"(@lascorrelativasmurcianas): {u_muestra}\n\n"
-        "Si dejas tu correo en la página, te enviaremos gratis los nuevos recortes y el aviso "
-        "cuando abramos tirada de los libros impresos."
-    )
-    email_dia_2 = (
-        "Asunto: Tu dossier de Murcia + el protocolo de Salzillo que casi nadie conoce\n\n"
-        f"{saludo},\n\n"
-        "Gracias por descargar la muestra de nuestro archivo. Todos los textos nacen de "
-        "prensa histórica, actas capitulares y protocolos notariales del siglo XVIII en Murcia.\n\n"
-        f"• Libro 1 (Crónica de la Semana Santa de Murcia, edición 17×24 cm): {u_libro1}\n"
-        f"• Libro 2 (Francisco Salzillo, protocolos y cartografía histórica): {u_libro2}\n\n"
-        "Un abrazo,\nLas Correlativas Murcianas"
-    )
-    email_dia_5 = (
-        "Asunto: Cómo nos ayudas a rescatar documentos en riesgo en Murcia\n\n"
-        f"{saludo},\n\n"
-        "Cada facsímil y cada reserva física financia directamente la digitalización de "
-        "hemeroteca y protocolos históricos de Murcia.\n\n"
-        f"• Reservar libro físico / descargar facsímil PDF: {u_libro1}\n"
-        f"• Apoyar con un café cultural la digitalización: {u_kofi}\n"
-    )
     return {
-        "dm_inmediato": dm_inmediato,
-        "email_dia_2": email_dia_2,
-        "email_dia_5": email_dia_5,
+        "dm_inmediato": (
+            f"{saludo}, aquí tienes el acceso directo a la muestra del Archivo Histórico "
+            f"(@lascorrelativasmurcianas): {u_muestra}\n\n"
+            "Si dejas tu correo en la página, te enviaremos gratis los nuevos recortes y el aviso "
+            "cuando abramos tirada de los libros impresos."
+        ),
+        "email_dia_2": (
+            "Asunto: Tu dossier de Murcia + el protocolo de Salzillo que casi nadie conoce\n\n"
+            f"{saludo},\n\n"
+            "Gracias por descargar la muestra de nuestro archivo. Todos los textos nacen de "
+            "prensa histórica, actas capitulares y protocolos notariales del siglo XVIII en Murcia.\n\n"
+            f"• Libro 1 (Crónica de la Semana Santa de Murcia, edición 17×24 cm): {u_libro1}\n"
+            f"• Libro 2 (Francisco Salzillo, protocolos y cartografía histórica): {u_libro2}\n\n"
+            "Un abrazo,\nLas Correlativas Murcianas"
+        ),
+        "email_dia_5": (
+            "Asunto: Cómo nos ayudas a rescatar documentos en riesgo en Murcia\n\n"
+            f"{saludo},\n\n"
+            "Cada facsímil y cada reserva física financia directamente la digitalización de "
+            "hemeroteca y protocolos históricos de Murcia.\n\n"
+            f"• Reservar libro físico / descargar facsímil PDF: {u_libro1}\n"
+            f"• Apoyar con un café cultural la digitalización: {u_kofi}\n"
+        ),
     }
 
 
-def sincronizar_leads_desde_sheets(conn: sqlite3.Connection) -> int:
-    """Importa registros reales de `Historial_DM_Archivo` si hay credenciales Sheets."""
-    raw_sheet = os.environ.get("SHEET_ID", "").strip()
-    sheet_id = raw_sheet.split("/d/")[1].split("/")[0] if "/d/" in raw_sheet else raw_sheet
-    sa_raw = os.environ.get("GCP_SA_KEY", "").strip()
-    if not sheet_id or not sa_raw or importlib.util.find_spec("googleapiclient") is None:
+def sincronizar_leads_desde_sheets(
+    conn: sqlite3.Connection,
+    *,
+    cliente: SheetsClienteSeguro | None = None,
+) -> int:
+    """Importa registros reales de `Historial_DM_Archivo` vía `SheetsClienteSeguro`."""
+    cli = cliente if cliente is not None else SheetsClienteSeguro.desde_entorno()
+    if cli is None:
         return 0
     try:
-        sa_mod = importlib.import_module("google.oauth2.service_account")
-        disc_mod = importlib.import_module("googleapiclient.discovery")
-        creds = sa_mod.Credentials.from_service_account_info(
-            json.loads(sa_raw),
-            scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"],
-        )
-        svc = disc_mod.build("sheets", "v4", credentials=creds, cache_discovery=False)
         tab = TABS_REALES["historial_dm"]
-        resp: dict[str, Any] = (
-            svc.spreadsheets()
-            .values()
-            .get(spreadsheetId=sheet_id, range=f"'{tab}'!A2:F")
-            .execute()
-        )
-        rows = resp.get("values", [])
+        if tab not in cli.listar_pestanas():
+            return 0
+        rows = cli.leer_rango(tab, "A2:F10000")
         nuevos = 0
-        for idx, r in enumerate(rows if isinstance(rows, list) else [], start=2):
-            if not isinstance(r, list) or not r:
+        for idx, r in enumerate(rows, start=2):
+            if not r:
                 continue
-            username = str(r[0] or "").strip()
-            media_id = str(r[1] if len(r) > 1 else "").strip()
-            email = str(r[3] if len(r) > 3 else "").strip()
+            username = r[0].strip()
+            media_id = r[1].strip() if len(r) > 1 else ""
+            email = r[3].strip() if len(r) > 3 else ""
             if not username:
                 continue
             lk = registrar_o_actualizar_lead(
@@ -402,8 +391,48 @@ def sincronizar_leads_desde_sheets(conn: sqlite3.Connection) -> int:
         return 0
 
 
+def sincronizar_metricas_funnel_sheets(
+    metricas: dict[str, object],
+    *,
+    cliente: SheetsClienteSeguro | None = None,
+) -> bool:
+    """Publica SOLO KPIs agregados (cero emails / cero PII) en `Metricas_Funnel`."""
+    cli = cliente if cliente is not None else SheetsClienteSeguro.desde_entorno()
+    if cli is None:
+        return False
+    try:
+        cab = [
+            "Fecha", "Leads_ARCHIVO", "Suscriptores_Email", "Tasa_Email_Pct",
+            "Preventas_Fisicas", "Facsimiles_PDF", "Donaciones_Mecenazgo",
+            "Ingresos_EUR", "Ingreso_Por_Lead_EUR", "Leads_Por_Red_JSON",
+        ]
+        cli.upsert_por_clave(
+            "Metricas_Funnel",
+            cab,
+            [
+                [
+                    str(metricas.get("fecha_iso", ""))[:10],
+                    metricas.get("total_leads_archivo", 0),
+                    metricas.get("total_suscriptores_email", 0),
+                    metricas.get("tasa_captacion_email_pct", 0.0),
+                    metricas.get("ventas_preventa_fisica", 0),
+                    metricas.get("ventas_facsimiles_pdf", 0),
+                    metricas.get("aportaciones_mecenazgo", 0),
+                    metricas.get("ingresos_totales_eur", 0.0),
+                    metricas.get("ingreso_por_lead_eur", 0.0),
+                    json.dumps(metricas.get("leads_por_plataforma", {}), ensure_ascii=False),
+                ]
+            ],
+            col_clave=0,
+        )
+        return True
+    except Exception as exc:
+        print(f"   [Sheets Funnel] {redactar_secretos(str(exc))[:120]}")
+        return False
+
+
 def exportar_suscriptores_csv(conn: sqlite3.Connection, destino_csv: Path) -> int:
-    """Exporta suscriptores con email válido en CSV RFC 4180 para Brevo / MailerLite."""
+    """Exporta suscriptores válidos en CSV RFC 4180 protegido contra formula injection."""
     rows = conn.execute(
         """
         SELECT email, username, plataforma, utm_campaign, creado_en
@@ -419,7 +448,13 @@ def exportar_suscriptores_csv(conn: sqlite3.Connection, destino_csv: Path) -> in
         writer.writerow(["email", "username", "plataforma", "utm_campaign", "fecha_registro"])
         for r in rows:
             writer.writerow(
-                [str(r["email"]), str(r["username"]), str(r["plataforma"]), str(r["utm_campaign"]), str(r["creado_en"])]
+                [
+                    sanitizar_celda_sheets(r["email"], max_len=254),
+                    sanitizar_celda_sheets(r["username"], max_len=80),
+                    sanitizar_celda_sheets(r["plataforma"], max_len=40),
+                    sanitizar_celda_sheets(r["utm_campaign"], max_len=80),
+                    sanitizar_celda_sheets(r["creado_en"], max_len=40),
+                ]
             )
     tmp_csv.replace(destino_csv)
     return len(rows)
@@ -501,23 +536,28 @@ def main() -> int:
     args = _construir_parser().parse_args()
     conn = inicializar_db_ecosistema(Path(args.db))
     try:
-        nuevos_sheets = sincronizar_leads_desde_sheets(conn) if bool(args.sync_sheets) else 0
+        cli_sh = SheetsClienteSeguro.desde_entorno() if bool(args.sync_sheets) else None
+        nuevos_sheets = sincronizar_leads_desde_sheets(conn, cliente=cli_sh) if bool(args.sync_sheets) else 0
         exportados_csv = exportar_suscriptores_csv(conn, Path(args.salida_csv))
         metricas = calcular_metricas_funnel(conn)
         metricas["nuevos_sincronizados_sheets"] = nuevos_sheets
         metricas["suscriptores_exportados_csv"] = exportados_csv
+        if bool(args.sync_sheets):
+            metricas["sync_metricas_sheets_ok"] = sincronizar_metricas_funnel_sheets(metricas, cliente=cli_sh)
     finally:
         conn.close()
 
     escribir_json_atomico(Path(args.salida_json), metricas)
     print(
-        json.dumps(
-            {
-                "ok": True,
-                "leads": metricas["total_leads_archivo"],
-                "emails": metricas["total_suscriptores_email"],
-                "ingresos_eur": metricas["ingresos_totales_eur"],
-            }
+        redactar_secretos(
+            json.dumps(
+                {
+                    "ok": True,
+                    "leads": metricas["total_leads_archivo"],
+                    "emails": metricas["total_suscriptores_email"],
+                    "ingresos_eur": metricas["ingresos_totales_eur"],
+                }
+            )
         )
     )
     return 0
