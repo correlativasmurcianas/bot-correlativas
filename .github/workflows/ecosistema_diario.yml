@@ -87,7 +87,15 @@ jobs:
       KOFI_PAGE_URL: ${{ secrets.KOFI_PAGE_URL }}
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Enlazar Remotion preinstalado
+        if: hashFiles('remotion_tv/package.json') != ''
+        run: |
+          ln -sfn /opt/remotion_tv/node_modules remotion_tv/node_modules
+          mkdir -p .git/info
+          grep -qxF 'remotion_tv/node_modules' .git/info/exclude || echo 'remotion_tv/node_modules' >> .git/info/exclude
 
       - name: Restaurar base SQLite del ecosistema
         uses: actions/cache/restore@v4
@@ -167,7 +175,7 @@ jobs:
             python videoteca_editor_identificador.py --db estado/ecosistema.db --limit-videos 2 $SUBIR_FLAG
           fi
 
-      - name: Fábrica Reels Facebook 2-Fases (Guion -> Render MP4 -> sendVideo Telegram)
+      - name: Fábrica Reels Facebook 2-Fases (Guion -> Render Remotion MP4 -> sendVideo Telegram)
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
         run: |
           if [ -n "${META_ACCESS_TOKEN}${FB_PAGE_TOKEN}" ]; then
