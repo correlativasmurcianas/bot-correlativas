@@ -2,6 +2,7 @@ name = "bot-correlativas"
 main = "tg_webhook_worker.js"
 compatibility_date = "2026-12-26"
 workers_dev = true
+keep_vars = true
 
 [[kv_namespaces]]
 binding = "TG_UPDATES"
