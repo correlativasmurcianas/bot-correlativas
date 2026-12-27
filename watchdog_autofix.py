@@ -63,6 +63,15 @@ ARCHIVOS_PROHIBIDOS = {
     ".github/workflows/vigilante_publicador.yml",
 }
 
+# Archivos extra protegidos solo en Watchdog (no rompe test_listas_archivos_prohibidos_sincronizadas).
+ARCHIVOS_SOLO_AVISO_WD = {
+    "requirements.txt",
+    "modos_lab.py",
+    "wrangler.toml",
+    "tg_webhook_worker.js",
+    "Dockerfile",
+}
+
 PATRONES_TRANSITORIOS = re.compile(
     r"(429|HTTP 50[0234]|500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|"
     r"504 Gateway|DEADLINE_EXCEEDED|timed out|ReadTimeout|ETIMEDOUT|socket\.timeout|"
@@ -92,7 +101,17 @@ _PATRON_LOG_ERROR = re.compile(
 )
 
 _PATRON_ERROR_INPUT_HUMANO = re.compile(
-    r"(Indica una consulta en 'pregunta'|falta el input|empty input)",
+    r"(Indica una consulta en 'pregunta'|falta el input|empty input|"
+    r"Ensure GitHub Pages has been enabled|Bad credentials|"
+    r"Resource not accessible by integration)",
+    re.I,
+)
+
+_PATRON_PROPUESTA_PELIGROSA = re.compile(
+    r"(python[- ]?version[\"']?\s*[:=]?\s*[\"']?3\.(?:9|10|11)|"
+    r"bajar\s+a\s+python|downgrade\s+python|"
+    r"gh-pages|configure-pages|"
+    r"secrets\.github_pat)",
     re.I,
 )
 
@@ -193,6 +212,15 @@ def _es_workflow_interno_ignorable(wf_name: str, wf_path: str) -> bool:
     return any(t in n for t in ("watchdog", "laboratorio de modos", "lab modos", "lab_modos"))
 
 
+def _es_archivo_protegido_wd(rel: str) -> bool:
+    r = _norm_rel(rel)
+    return (
+        r in ARCHIVOS_PROHIBIDOS
+        or r in ARCHIVOS_SOLO_AVISO_WD
+        or r.startswith(".github/workflows/")
+    )
+
+
 def _obtener_run_objetivo() -> dict[str, Any] | None:
     if FAILED_RUN_ID:
         r = _HTTP.get(
@@ -205,7 +233,6 @@ def _obtener_run_objetivo() -> dict[str, Any] | None:
             return data if isinstance(data, dict) else None
         return None
 
-    # status=completed detecta tanto 'failure' como 'timed_out'
     r = _HTTP.get(
         f"https://api.github.com/repos/{GITHUB_REPO}/actions/runs",
         params={"status": "completed", "per_page": 25},
@@ -259,7 +286,6 @@ def _descargar_log_fallido(run_id: int) -> tuple[str, str, str]:
     if rl.status_code != 200:
         return str(job.get("name") or ""), paso_txt, f"Paso fallido: {paso_txt}"
 
-    # Evitar picos de RAM en logs gigantes de Remotion / FFmpeg
     texto_tail = rl.text[-250_000:]
     lineas_crudas = texto_tail.splitlines()
     lineas = [lin for lin in lineas_crudas if lin.strip() and not _PATRON_RUIDO_LOG.search(lin)]
@@ -358,12 +384,13 @@ def main() -> None:
         return
 
     run_id = int(run["id"])
+    run_url = str(run.get("html_url") or f"https://github.com/{GITHUB_REPO}/actions/runs/{run_id}")
     wf_name = FAILED_WF_NAME or str(run.get("name") or "Workflow")
     wf_path = _norm_rel(str(run.get("path") or ""))
     branch = FAILED_HEAD_BRANCH or str(run.get("head_branch") or "main")
     attempt = max(FAILED_RUN_ATTEMPT, _parse_int_positivo(run.get("run_attempt"), 1))
 
-    print(f"=== WATCHDOG v2.1: {wf_name} (run={run_id}, rama={branch}, intento={attempt}) ===")
+    print(f"=== WATCHDOG v2.2 (SAFE-GUARD): {wf_name} (run={run_id}, rama={branch}, intento={attempt}) ===")
 
     if branch.startswith(("lab/", "autofix/", "auto-update/")):
         print("Rama experimental o auto-update; ignorado para evitar bucles.")
@@ -377,7 +404,11 @@ def main() -> None:
     print(f"Job: {job_name} | Paso: {paso_txt}")
 
     if _PATRON_ERROR_INPUT_HUMANO.search(extracto):
-        print("-> Fallo por input manual vacío; omitiendo propuesta.")
+        print("-> Fallo de configuración/input humano; solo aviso (no se abre PR).")
+        _avisar_seguro(
+            f"⚠️ Configuración manual requerida en {wf_name}",
+            f"Paso: {paso_txt}\nRun: {run_url}\nDetalle:\n{extracto[:300]}",
+        )
         return
 
     if attempt == 1 and PATRONES_TRANSITORIOS.search(extracto) and "packages.microsoft.com" not in extracto:
@@ -409,7 +440,11 @@ Extracto del log:
 {extracto}
 \"\"\"{bloque_codigo}
 
-REGLAS: NUNCA culpes a Node.js 20 deprecated ni warnings de onnxruntime/punycode. NUNCA bajes versiones de acciones ni edites requirements.txt.
+REGLAS ESTRICTAS:
+- NUNCA culpes a Node.js 20 deprecated ni warnings de onnxruntime/punycode.
+- NUNCA bajes Python de 3.12 a 3.11 ni bajes versiones de acciones.
+- NUNCA propongas crear ramas gh-pages para actions/deploy-pages@v4.
+- NUNCA edites requirements.txt ni uses secrets.GITHUB_PAT.
 SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","causa_raiz":"...","que_hara":"...","riesgo":"BAJO","archivos":["{wf_path or 'archivo.py'}"]}}"""
 
     diag_raw = ia_comite.analizar_texto_multimotor(
@@ -425,8 +460,8 @@ SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","
         "titulo": f"Fix {wf_name}: fallo en {paso_txt}"[:70],
         "que_falla": f"{wf_name} falló en '{paso_txt}': {extracto[:220]}",
         "causa_raiz": extracto[:280],
-        "que_hara": f"Corregir el paso '{paso_txt}' en {wf_path or wf_name}.",
-        "riesgo": "BAJO",
+        "que_hara": f"Revisar el paso '{paso_txt}' en {wf_path or wf_name}.",
+        "riesgo": "MEDIO",
         "archivos": [wf_path] if wf_path else [],
     }
 
@@ -435,13 +470,21 @@ SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","
         print("-> Descartado por culpar a advertencia cosmética de Node.js 20.")
         _avisar_seguro(
             f"⚠️ Watchdog: fallo real por revisar en {wf_name}",
-            f"Paso: {paso_txt}\nExtracto:\n{extracto[:300]}",
+            f"Paso: {paso_txt}\nRun: {run_url}\nExtracto:\n{extracto[:300]}",
         )
         return
 
     archs = [a_n for a_n in _normalizar_lista_archivos(diag.get("archivos")) if a_n in archivos_set]
     if not archs and wf_path in archivos_set:
         archs = [wf_path]
+
+    propuesta_peligrosa = bool(_PATRON_PROPUESTA_PELIGROSA.search(diag_txt))
+    es_protegido = (
+        not archs
+        or propuesta_peligrosa
+        or any(_es_archivo_protegido_wd(a) for a in archs)
+    )
+    estado_inicial = "REVISION_MANUAL" if es_protegido else "PROPUESTA"
 
     svc = _sheets_client()
     if svc is None:
@@ -488,14 +531,6 @@ SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","
     if riesgo not in ("BAJO", "MEDIO", "ALTO"):
         riesgo = "MEDIO"
 
-    es_protegido = (
-        not archs
-        or "requirements.txt" in archs
-        or "modos_lab.py" in archs
-        or any(a in ARCHIVOS_PROHIBIDOS for a in archs)
-    )
-    estado_inicial = "REVISION_MANUAL" if es_protegido else "PROPUESTA"
-
     que_falla_s = _sanear_secretos(diag.get("que_falla") or "")[:600]
     causa_s = _sanear_secretos(diag.get("causa_raiz") or "")[:400]
     que_hara_s = _sanear_secretos(diag.get("que_hara") or "")[:600]
@@ -509,7 +544,7 @@ SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","
                 "values": [[
                     pid, ahora_es, "WATCHDOG_AUTO", "CORRECCION_BUG", tit,
                     que_falla_s, causa_s, que_hara_s, riesgo,
-                    "Validado en rama lab/* con Ruff + ty + tsc + Actionlint + tests_sistema.py",
+                    "NO se abre PR automático en workflows/archivos críticos; revisar diff antes de merge.",
                     ", ".join(archs)[:220], estado_inicial, "", "", "", "",
                 ]]
             },
@@ -518,9 +553,10 @@ SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","
     print(f"✓ Propuesta '{pid}' registrada en '{TAB_PROPUESTAS}' (estado: {estado_inicial}).")
 
     if es_protegido:
+        motivo_bloq = "Propuesta bloqueada por guardrail (Python downgrade / gh-pages / GITHUB_PAT)" if propuesta_peligrosa else "Workflow o archivo protegido"
         _avisar_seguro(
-            f"⚠️ Watchdog: fallo en archivo protegido ({wf_name})",
-            f"ID: {pid}\nArchivos: {', '.join(archs) or wf_path}\nError: {que_falla_s[:220]}",
+            f"⚠️ Watchdog: NO se abre PR automático ({wf_name})",
+            f"ID: {pid}\nMotivo: {motivo_bloq}\nPaso: {paso_txt}\nRun: {run_url}\nError: {que_falla_s[:220]}",
         )
         return
 
@@ -536,13 +572,13 @@ SOLO JSON: {{"titulo":"Fix {wf_name}: motivo (máx 70 car.)","que_falla":"...","
             if r_d.status_code not in (200, 204):
                 _avisar_seguro(
                     f"⚠️ Watchdog no pudo lanzar auto-reparación ({pid})",
-                    f"WF: {wf_name} | HTTP {r_d.status_code}\n{que_falla_s[:220]}",
+                    f"WF: {wf_name} | HTTP {r_d.status_code}\nRun: {run_url}\n{que_falla_s[:220]}",
                 )
         except Exception as e_d:
             print(f"   [Aviso dispatch lab_modos] {str(e_d)[:120]}")
             _avisar_seguro(
                 f"⚠️ Watchdog no pudo lanzar auto-reparación ({pid})",
-                f"WF: {wf_name}\nExcepción: {str(e_d)[:160]}",
+                f"WF: {wf_name}\nRun: {run_url}\nExcepción: {str(e_d)[:160]}",
             )
 
 
