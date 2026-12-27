@@ -37,16 +37,16 @@ concurrency:
 
 jobs:
   investigar_salzillo:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
     steps:
       - name: Checkout repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Python 3.11
+      - name: Configurar Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Cachear entorno ligero (solo_mapa)
         id: cache-venv-mapa
@@ -54,14 +54,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .venv
-          key: salzillo-venv-mapa-v4
+          key: salzillo-venv-mapa-py312-v5
 
       - name: Instalar dependencias ligeras (solo_mapa)
         if: github.event.inputs.modo_ejecucion == 'solo_mapa' && steps.cache-venv-mapa.outputs.cache-hit != 'true'
         run: |
           pip install -q uv
           python -m venv .venv
-          uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless rapidfuzz ddgs trafilatura google-auth google-api-python-client google-genai
+          uv pip install --python .venv/bin/python requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless rapidfuzz ddgs trafilatura google-auth google-api-python-client google-genai ruff ty
 
       - name: Cachear entorno completo (HTR CPU ligero)
         id: cache-venv-htr
@@ -69,7 +69,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .venv
-          key: salzillo-venv-htr-cpu-v7-${{ hashFiles('requirements.txt') }}
+          key: salzillo-venv-htr-cpu-py312-v8-${{ hashFiles('requirements.txt') }}
 
       - name: Instalar dependencias completas + Kraken HTR (solo CPU sin CUDA)
         if: github.event.inputs.modo_ejecucion != 'solo_mapa' && steps.cache-venv-htr.outputs.cache-hit != 'true'
@@ -78,7 +78,7 @@ jobs:
           python -m venv .venv
           uv pip install --python .venv/bin/python "torch<=2.14" "torchvision<=0.29" --index-url https://download.pytorch.org/whl/cpu
           uv pip freeze --python .venv/bin/python | grep -E '^(torch|torchvision)==' > /tmp/cpu_pins.txt
-          uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless rapidfuzz ddgs trafilatura google-auth google-api-python-client google-genai kraken huggingface_hub
+          uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match requests curl_cffi beautifulsoup4 pillow pymupdf img2pdf numpy opencv-python-headless rapidfuzz ddgs trafilatura google-auth google-api-python-client google-genai kraken huggingface_hub ruff ty
           if [ -f requirements.txt ]; then
             grep -viE '^(torch|torchvision|torchaudio|nvidia-)' requirements.txt > /tmp/req_clean.txt || true
             uv pip install --python .venv/bin/python -c /tmp/cpu_pins.txt --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -r /tmp/req_clean.txt
@@ -116,7 +116,15 @@ jobs:
                   print("Aviso McCATMuS:", e)
           EOF
 
-      - name: Ejecutar Bot Salzillo v7.5
+      - name: QA estático aislado (ruff + ty sin secretos)
+        run: |
+          . .venv/bin/activate
+          command -v ruff >/dev/null 2>&1 || pip install --no-cache-dir -q ruff
+          command -v ty >/dev/null 2>&1 || pip install --no-cache-dir -q ty
+          ruff check --select E9,F63,F7,F82,F823 salzillo_bot.py salzillo_grafologia.py salzillo_agentes.py salzillo_buscador_lagunas.py salzillo_catastro_cache.py
+          ty check salzillo_catastro_cache.py salzillo_grafologia.py salzillo_agentes.py || echo "::warning::Revisar avisos de tipos en Salzillo (ty)"
+
+      - name: Ejecutar Bot Salzillo v8.0
         env:
           PYTHONUNBUFFERED: "1"
           SHEET_ID: ${{ secrets.SHEET_ID }}
@@ -124,6 +132,10 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
+          DRIVE_OAUTH_CLIENT_ID: ${{ secrets.DRIVE_OAUTH_CLIENT_ID }}
+          DRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.DRIVE_OAUTH_CLIENT_SECRET }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
+          DRIVE_SHARED_DRIVE: ${{ secrets.DRIVE_SHARED_DRIVE }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -135,7 +147,7 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           MODO_EJECUCION: ${{ github.event.inputs.modo_ejecucion || 'reprocesar_y_nuevos' }}
-          MAX_SEGUNDOS_TURNO: "840"
+          MAX_SEGUNDOS_TURNO: "900"
           MAX_DOCS_TURNO: ${{ github.event.inputs.max_docs || '3' }}
         run: |
           . .venv/bin/activate
