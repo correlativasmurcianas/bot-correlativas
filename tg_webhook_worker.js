@@ -7,6 +7,15 @@ export default {
     const ghPat = (env.GH_PAT || "").trim();
 
     if (url.pathname === "/status") {
+      let lastDebug = null;
+      if (env.TG_UPDATES) {
+        try {
+          const raw = await env.TG_UPDATES.get("last_debug");
+          if (raw) lastDebug = JSON.parse(raw);
+        } catch {
+          lastDebug = null;
+        }
+      }
       return Response.json({
         status: "online",
         has_secret: Boolean(expectedSecret),
@@ -14,6 +23,7 @@ export default {
         has_chat_id: Boolean(expectedChatId),
         has_gh_pat: Boolean(ghPat),
         has_kv: Boolean(env.TG_UPDATES),
+        last_debug: lastDebug,
       });
     }
 
@@ -33,14 +43,27 @@ export default {
       const cb = upd?.callback_query;
       const msg = upd?.message;
       const incomingChatId = String(cb?.message?.chat?.id ?? msg?.chat?.id ?? "").trim();
+      const chatMatch = !expectedChatId || incomingChatId === expectedChatId;
 
-      if (expectedChatId && incomingChatId !== expectedChatId) {
-        if (cb?.id && botToken) {
-          ctx.waitUntil(tgCall(botToken, "answerCallbackQuery", {
-            callback_query_id: cb.id,
-            text: "No autorizado.",
-          }));
-        }
+      if (!chatMatch) {
+        ctx.waitUntil((async () => {
+          if (cb?.id && botToken) {
+            await tgCall(botToken, "answerCallbackQuery", {
+              callback_query_id: cb.id,
+              text: "No autorizado.",
+            }).catch(() => {});
+          }
+          if (env.TG_UPDATES) {
+            await env.TG_UPDATES.put("last_debug", JSON.stringify({
+              time: new Date().toISOString(),
+              chat_match: false,
+              incoming_chat_len: incomingChatId.length,
+              expected_chat_len: expectedChatId.length,
+              incoming_chat_end: incomingChatId.slice(-3),
+              expected_chat_end: expectedChatId.slice(-3),
+            })).catch(() => {});
+          }
+        })());
         return Response.json({ ok: true });
       }
 
@@ -53,69 +76,103 @@ export default {
         }
       }
 
-      if (cb?.id && cb?.data && botToken) {
-        const [accion, aidRaw] = String(cb.data).split(":", 2);
-        const aid = String(aidRaw || "").replace(/[<>&]/g, "");
-        const msgId = cb.message?.message_id;
-        const isMedia = Boolean(cb.message?.video || cb.message?.photo || cb.message?.document);
-        const targetChat = incomingChatId || expectedChatId;
+      ctx.waitUntil((async () => {
+        const dbg = {
+          time: new Date().toISOString(),
+          chat_match: true,
+          accion: cb?.data ? String(cb.data).split(":", 1)[0] : (msg ? "message" : "other"),
+          edit_status: null,
+          edit_desc: null,
+          gh_status: null,
+        };
 
-        const label = accion === "APROBAR"
-          ? "✅ Aceptada. Procesando..."
-          : accion === "RECHAZAR"
-            ? "❌ Rechazada."
-            : "✏️ Escribe tu modificación...";
+        if (cb?.id && cb?.data && botToken) {
+          const [accion, aidRaw] = String(cb.data).split(":", 2);
+          const aid = String(aidRaw || "").replace(/[<>&]/g, "");
+          const msgId = cb.message?.message_id;
+          const isMedia = Boolean(cb.message?.video || cb.message?.photo || cb.message?.document);
+          const targetChat = incomingChatId || expectedChatId;
 
-        ctx.waitUntil(tgCall(botToken, "answerCallbackQuery", {
-          callback_query_id: cb.id,
-          text: label,
-        }));
+          const label = accion === "APROBAR"
+            ? "✅ Aceptada. Procesando..."
+            : accion === "RECHAZAR"
+              ? "❌ Rechazada."
+              : "✏️ Escribe tu modificación...";
 
-        if (msgId && targetChat && (accion === "APROBAR" || accion === "RECHAZAR")) {
-          const htmlTxt = `${accion === "APROBAR" ? "✅ <b>ACEPTADA</b>" : "❌ <b>RECHAZADA</b>"} · <code>${aid}</code>\n<i>Procesando en GitHub Actions...</i>`;
-          ctx.waitUntil(
-            isMedia
-              ? tgCall(botToken, "editMessageCaption", {
-                  chat_id: targetChat,
-                  message_id: msgId,
-                  parse_mode: "HTML",
-                  caption: htmlTxt,
-                })
-              : tgCall(botToken, "editMessageText", {
-                  chat_id: targetChat,
-                  message_id: msgId,
-                  parse_mode: "HTML",
-                  text: htmlTxt,
-                })
-          );
-        } else if (accion === "MODIFICAR" && targetChat) {
-          ctx.waitUntil(tgCall(botToken, "sendMessage", {
-            chat_id: targetChat,
-            parse_mode: "HTML",
-            text: `✏️ <b>Modificar</b> <code>${aid}</code>\nResponde a este mensaje con:\n<code>HORA: 2026-12-28 20:15</code>\n<code>TITULO: ...</code>\n<code>HOOK: ...</code>\n<code>GUION: ...</code>\n<code>ESTILO: FB_CRONICA_RECORTE | FB_ARCHIVO_VIVO | FB_MISTERIO_DEBATE</code>\n<code>COPY: ...</code>\n<code>NOTAS: ...</code>`,
-            reply_markup: { force_reply: true, selective: true },
-          }));
-        }
-      }
+          await tgCall(botToken, "answerCallbackQuery", {
+            callback_query_id: cb.id,
+            text: label,
+          }).catch(() => {});
 
-      if (ghPat) {
-        ctx.waitUntil(fetch(
-          "https://api.github.com/repos/correlativasmurcianas/bot-correlativas/actions/workflows/ecosistema_diario.yml/dispatches",
-          {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${ghPat}`,
-              "Accept": "application/vnd.github+json",
-              "User-Agent": "Correlativas-TG-Worker",
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              ref: "main",
-              inputs: { modo: "solo_telegram_y_publicar", dry_run: "false" },
-            }),
+          if (msgId && targetChat && (accion === "APROBAR" || accion === "RECHAZAR")) {
+            const htmlTxt = `${accion === "APROBAR" ? "✅ <b>ACEPTADA</b>" : "❌ <b>RECHAZADA</b>"} · <code>${aid}</code>\n<i>Procesando en GitHub Actions...</i>`;
+            try {
+              const rEdit = await (
+                isMedia
+                  ? tgCall(botToken, "editMessageCaption", {
+                      chat_id: targetChat,
+                      message_id: msgId,
+                      parse_mode: "HTML",
+                      caption: htmlTxt,
+                    })
+                  : tgCall(botToken, "editMessageText", {
+                      chat_id: targetChat,
+                      message_id: msgId,
+                      parse_mode: "HTML",
+                      text: htmlTxt,
+                    })
+              );
+              dbg.edit_status = rEdit.status;
+              if (!rEdit.ok) {
+                dbg.edit_desc = (await rEdit.text()).slice(0, 180);
+              }
+            } catch (e) {
+              dbg.edit_desc = String(e).slice(0, 120);
+            }
+          } else if (accion === "MODIFICAR" && targetChat) {
+            try {
+              const rMod = await tgCall(botToken, "sendMessage", {
+                chat_id: targetChat,
+                parse_mode: "HTML",
+                text: `✏️ <b>Modificar</b> <code>${aid}</code>\nResponde a este mensaje con:\n<code>HORA: 2026-12-28 20:15</code>\n<code>TITULO: ...</code>\n<code>HOOK: ...</code>\n<code>GUION: ...</code>\n<code>ESTILO: FB_CRONICA_RECORTE | FB_ARCHIVO_VIVO | FB_MISTERIO_DEBATE</code>\n<code>COPY: ...</code>\n<code>NOTAS: ...</code>`,
+                reply_markup: { force_reply: true, selective: true },
+              });
+              dbg.edit_status = rMod.status;
+              if (!rMod.ok) dbg.edit_desc = (await rMod.text()).slice(0, 180);
+            } catch (e) {
+              dbg.edit_desc = String(e).slice(0, 120);
+            }
           }
-        ).catch((err) => console.error("Error disparando GitHub dispatch:", err)));
-      }
+        }
+
+        if (ghPat) {
+          try {
+            const rGh = await fetch(
+              "https://api.github.com/repos/correlativasmurcianas/bot-correlativas/actions/workflows/ecosistema_diario.yml/dispatches",
+              {
+                method: "POST",
+                headers: {
+                  "Authorization": `Bearer ${ghPat}`,
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Correlativas-TG-Worker",
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  ref: "main",
+                  inputs: { modo: "solo_telegram_y_publicar", dry_run: "false" },
+                }),
+              }
+            );
+            dbg.gh_status = rGh.status;
+          } catch (e) {
+            dbg.gh_status = String(e).slice(0, 80);
+          }
+        }
+
+        if (env.TG_UPDATES) {
+          await env.TG_UPDATES.put("last_debug", JSON.stringify(dbg)).catch(() => {});
+        }
+      })());
 
       return Response.json({ ok: true });
     }
