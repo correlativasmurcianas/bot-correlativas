@@ -1,29 +1,126 @@
+"""Publicador oficial de Facebook Reels en 3 fases (Meta Graph API v27.0).
+
+Blindado para repositorio público y producción:
+- 100% stdlib + `ecosistema_contratos` (cero `requests`, cero `Any`, cero `# type: ignore`).
+- Allowlist estricta de hosts Meta (`graph.facebook.com`, `graph-video.facebook.com`,
+  `rupload.facebook.com`) + `abrir_url_segura(..., verificar_dns=True, permitir_redirects=False)`.
+- Validación técnica real vía `ffprobe` (duración 3-90s, stream de vídeo y resolución).
+- Redacción automática de tokens y secretos en logs y respuestas de error.
+- 100% retrocompatible con `publicador_legado.py` y `fb_publicador_aprobado.py`.
+
+Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+"""
+
 from __future__ import annotations
 
+import importlib
+import importlib.util
+import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
-from typing import Any
+import urllib.error
+import urllib.parse
+import urllib.request
 
-import requests
+from ecosistema_contratos import (
+    META_GRAPH_VERSION,
+    abrir_url_segura,
+    redactar_secretos,
+    url_publica_segura,
+)
 
-meta_api: Any = None
-try:
-    import meta_api as _meta_api
-
-    meta_api = _meta_api
-except Exception:
-    pass
-
-META_GRAPH_VERSION = os.environ.get("META_GRAPH_VERSION", "v27.0").strip() or "v27.0"
-META_IG_ID = (os.environ.get("META_IG_ID") or os.environ.get("META_ACCOUNT_ID") or "").strip()
-META_ACCESS_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
+_META_API_HOSTS: frozenset[str] = frozenset(
+    {
+        "graph.facebook.com",
+        "graph-video.facebook.com",
+        "rupload.facebook.com",
+    }
+)
+_MAX_RESP_BYTES = 1_000_000
+_MAX_MP4_BYTES = 950 * 1024 * 1024
+_MIN_MP4_BYTES = 25_000
 
 
 def _resolver_version() -> str:
-    return META_GRAPH_VERSION.lstrip("/") or "v27.0"
+    env_v = os.environ.get("META_GRAPH_VERSION", META_GRAPH_VERSION).strip().lstrip("/")
+    if re.fullmatch(r"v\d+\.\d+", env_v):
+        return env_v
+    return META_GRAPH_VERSION
+
+
+def _es_url_meta_permitida(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return False
+    return (
+        parsed.scheme.lower() == "https"
+        and (parsed.hostname or "").lower() in _META_API_HOSTS
+        and url_publica_segura(url, verificar_dns=False)
+    )
+
+
+def _http_meta_seguro(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    data: bytes | None = None,
+    timeout_s: float = 30.0,
+) -> tuple[int, dict[str, object]]:
+    if not _es_url_meta_permitida(url):
+        return 0, {"error": {"message": "URL fuera de allowlist Meta HTTPS."}}
+    hdrs = {"Accept": "application/json", "User-Agent": "LasCorrelativas-FBMirror/2.0"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)  # noqa: S310
+    try:
+        with abrir_url_segura(
+            req,
+            timeout_s=timeout_s,
+            verificar_dns=True,
+            permitir_redirects=False,
+        ) as resp:
+            status = int(getattr(resp, "status", 200))
+            raw = resp.read(_MAX_RESP_BYTES).decode("utf-8", errors="replace")
+            if raw.strip().startswith("{"):
+                dec: object = json.loads(raw)
+                return status, dec if isinstance(dec, dict) else {"raw": redactar_secretos(raw[:240])}
+            return status, {"raw": redactar_secretos(raw[:240])}
+    except urllib.error.HTTPError as exc:
+        try:
+            raw_err = exc.read(65536).decode("utf-8", errors="replace")
+        except OSError:
+            raw_err = ""
+        try:
+            dec_e: object = json.loads(raw_err)
+            return int(exc.code), dec_e if isinstance(dec_e, dict) else {"error": {"message": redactar_secretos(raw_err[:240])}}
+        except json.JSONDecodeError:
+            return int(exc.code), {"error": {"message": redactar_secretos(raw_err[:240])}}
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc_net:
+        return 0, {"error": {"message": redactar_secretos(str(exc_net)[:240])}}
+
+
+def _resolver_version_con_meta_api(pid: str, tok: str, graph_version: str) -> str:
+    ver = graph_version.strip().lstrip("/") if graph_version else _resolver_version()
+    if graph_version or importlib.util.find_spec("meta_api") is None:
+        return ver
+    try:
+        meta_mod = importlib.import_module("meta_api")
+        fn = getattr(meta_mod, "resolver_version_meta", None)
+        ig_id = (os.environ.get("META_IG_ID") or os.environ.get("META_ACCOUNT_ID") or pid).strip()
+        seed = (os.environ.get("META_ACCESS_TOKEN") or tok).strip()
+        if callable(fn):
+            res = fn(ig_id, seed)
+            if isinstance(res, str) and re.fullmatch(r"v\d+\.\d+", res.strip()):
+                return res.strip()
+    except Exception:
+        pass
+    return ver
 
 
 def _obtener_credenciales_pagina_fb(
@@ -32,7 +129,7 @@ def _obtener_credenciales_pagina_fb(
     user_token: str = "",
     ig_user_id: str = "",
 ) -> tuple[str, str]:
-    """Reutiliza META_PAGE_ID / META_ACCESS_TOKEN (mismos que ya usan tus láminas)."""
+    """Resuelve Page ID y Page Token desde env, /{page_id} o /me/accounts (v27.0)."""
     pid = (
         page_id
         or os.environ.get("META_PAGE_ID", "")
@@ -49,107 +146,142 @@ def _obtener_credenciales_pagina_fb(
     if pid and ptok:
         return pid, ptok
 
-    tok_seed = (user_token or META_ACCESS_TOKEN or ptok).strip()
-    ig_target = (ig_user_id or META_IG_ID).strip()
+    tok_seed = (user_token or os.environ.get("META_ACCESS_TOKEN", "") or ptok).strip()
+    ig_target = (
+        ig_user_id
+        or os.environ.get("META_IG_ID", "")
+        or os.environ.get("META_ACCOUNT_ID", "")
+    ).strip()
     ver = _resolver_version()
     if not tok_seed:
         return pid, ptok
 
     if pid:
-        try:
-            r_p = requests.get(
-                f"https://graph.facebook.com/{ver}/{pid}",
-                params={"fields": "access_token", "access_token": tok_seed},
-                timeout=15,
-            )
-            if r_p.status_code == 200:
-                jp = r_p.json()
-                if isinstance(jp, dict) and jp.get("access_token"):
-                    return pid, str(jp["access_token"])
-        except Exception:
-            pass
+        qs_p = urllib.parse.urlencode({"fields": "access_token", "access_token": tok_seed})
+        st_p, jp = _http_meta_seguro(f"https://graph.facebook.com/{ver}/{urllib.parse.quote(pid, safe='')}{('?' + qs_p)}", timeout_s=15.0)
+        if st_p == 200 and isinstance(jp.get("access_token"), str):
+            return pid, str(jp["access_token"])
 
-    try:
-        r = requests.get(
-            f"https://graph.facebook.com/{ver}/me/accounts",
-            params={"fields": "id,name,access_token,instagram_business_account", "limit": 25, "access_token": tok_seed},
-            timeout=15,
-        )
-        if r.status_code == 200:
-            jr = r.json()
-            data = jr.get("data") if isinstance(jr, dict) else []
-            for pg in data if isinstance(data, list) else []:
-                if not isinstance(pg, dict) or not pg.get("access_token"):
-                    continue
-                if pid and str(pg.get("id") or "") == pid:
-                    return pid, str(pg["access_token"])
-                iba = pg.get("instagram_business_account")
-                if ig_target and isinstance(iba, dict) and str(iba.get("id") or "") == ig_target:
-                    return str(pg["id"]), str(pg["access_token"])
-            if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) and data[0].get("access_token"):
-                return str(data[0]["id"]), str(data[0]["access_token"])
-    except Exception:
-        pass
+    qs_a = urllib.parse.urlencode(
+        {"fields": "id,name,access_token,instagram_business_account", "limit": "25", "access_token": tok_seed}
+    )
+    st_a, jr = _http_meta_seguro(f"https://graph.facebook.com/{ver}/me/accounts?{qs_a}", timeout_s=15.0)
+    if st_a == 200:
+        data = jr.get("data")
+        paginas = [pg for pg in data if isinstance(pg, dict) and pg.get("access_token")] if isinstance(data, list) else []
+        for pg in paginas:
+            if pid and str(pg.get("id") or "") == pid:
+                return pid, str(pg["access_token"])
+            iba = pg.get("instagram_business_account")
+            if ig_target and isinstance(iba, dict) and str(iba.get("id") or "") == ig_target:
+                return str(pg["id"]), str(pg["access_token"])
+        for pg in paginas:
+            nom = str(pg.get("name") or "").lower()
+            if "correlativa" in nom or "murcia" in nom:
+                return str(pg["id"]), str(pg["access_token"])
+        if len(paginas) == 1:
+            return str(paginas[0]["id"]), str(paginas[0]["access_token"])
+
+    # Si tok_seed ya es un Page Token directo, /me devuelve 'category'.
+    qs_me = urllib.parse.urlencode({"fields": "id,name,category", "access_token": tok_seed})
+    st_m, jm = _http_meta_seguro(f"https://graph.facebook.com/{ver}/me?{qs_me}", timeout_s=15.0)
+    if st_m == 200 and jm.get("id") and jm.get("category"):
+        return str(jm["id"]), tok_seed
 
     return pid, (tok_seed if pid else ptok)
 
 
 def _comprobar_mp4_valido_fb(mp4_bytes: bytes) -> tuple[bool, str]:
-    if not mp4_bytes or len(mp4_bytes) < 25_000:
+    if not mp4_bytes or len(mp4_bytes) < _MIN_MP4_BYTES:
         return False, "MP4 vacío o demasiado pequeño (<25KB)."
-    if len(mp4_bytes) > 950 * 1024 * 1024:
+    if len(mp4_bytes) > _MAX_MP4_BYTES:
         return False, "MP4 supera el límite seguro de 950MB."
     ffprobe_bin = shutil.which("ffprobe")
     if not ffprobe_bin:
         return True, "OK"
+
     p_tmp = ""
     try:
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
             tf.write(mp4_bytes)
             p_tmp = tf.name
         pr = subprocess.run(
-            [ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", p_tmp],
-            capture_output=True, text=True, timeout=15,
+            [
+                ffprobe_bin,
+                "-v", "error",
+                "-show_entries", "format=duration:stream=codec_type,codec_name,width,height",
+                "-of", "json",
+                p_tmp,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
         )
-        dur = float((pr.stdout or "0").strip() or "0")
+        if pr.returncode != 0:
+            return False, "ffprobe no pudo leer el contenedor MP4."
+        dec: object = json.loads(pr.stdout or "{}")
+        if not isinstance(dec, dict):
+            return False, "Metadatos ffprobe inválidos."
+        fmt = dec.get("format")
+        dur_raw = fmt.get("duration") if isinstance(fmt, dict) else 0
+        try:
+            dur = float(str(dur_raw or 0))
+        except ValueError:
+            dur = 0.0
         if dur > 0 and (dur < 3.0 or dur > 90.0):
             return False, f"Duración fuera del rango de Facebook Reels (3-90s): {dur:.1f}s"
-    except Exception:
-        pass
+
+        streams = dec.get("streams")
+        tiene_video = False
+        ancho = 0
+        if isinstance(streams, list):
+            for st in streams:
+                if isinstance(st, dict) and str(st.get("codec_type") or "") == "video":
+                    tiene_video = True
+                    rw = st.get("width")
+                    ancho = int(rw) if isinstance(rw, (int, float)) else 0
+                    break
+        if not tiene_video:
+            return False, "El MP4 no contiene pista de vídeo."
+        if 0 < ancho < 540:
+            return False, f"Resolución horizontal insuficiente para Reels ({ancho}px < 540px)."
+    except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError, ValueError):
+        return False, "Error validando calidad técnica del MP4 con ffprobe."
     finally:
         if p_tmp and os.path.exists(p_tmp):
             try:
                 os.remove(p_tmp)
-            except Exception:
+            except OSError:
                 pass
     return True, "OK"
 
 
-def _esperar_procesamiento_reel_fb(video_id: str, page_token: str, ver: str, max_espera_s: int = 120) -> dict[str, Any]:
+def _esperar_procesamiento_reel_fb(
+    video_id: str,
+    page_token: str,
+    ver: str,
+    max_espera_s: int = 120,
+) -> dict[str, object]:
     t0 = time.time()
-    ultimo: dict[str, Any] = {}
+    ultimo: dict[str, object] = {}
+    vid_enc = urllib.parse.quote(video_id, safe="")
     while (time.time() - t0) < max_espera_s:
-        try:
-            r = requests.get(
-                f"https://graph.facebook.com/{ver}/{video_id}",
-                params={"fields": "status,permalink_url", "access_token": page_token},
-                timeout=15,
-            )
-            if r.status_code == 200:
-                d = r.json()
-                if isinstance(d, dict):
-                    ultimo = d
-                    st = d.get("status")
-                    st_d = st if isinstance(st, dict) else {}
-                    v_stat = str(st_d.get("video_status") or "").lower()
-                    pub_ph = str((st_d.get("publishing_phase") or {}).get("status") or "").lower()
-                    proc_ph = str((st_d.get("processing_phase") or {}).get("status") or "").lower()
-                    if v_stat == "error" or pub_ph == "error" or proc_ph == "error":
-                        return {"ok": False, "status": d}
-                    if pub_ph == "complete" or d.get("permalink_url"):
-                        return {"ok": True, "status": d}
-        except Exception:
-            pass
+        qs = urllib.parse.urlencode({"fields": "status,permalink_url", "access_token": page_token})
+        st_code, d = _http_meta_seguro(f"https://graph.facebook.com/{ver}/{vid_enc}?{qs}", timeout_s=15.0)
+        if st_code == 200:
+            ultimo = d
+            st = d.get("status")
+            st_d = st if isinstance(st, dict) else {}
+            v_stat = str(st_d.get("video_status") or "").lower()
+            pub_obj = st_d.get("publishing_phase")
+            pub_ph = str(pub_obj.get("status") or "").lower() if isinstance(pub_obj, dict) else ""
+            proc_obj = st_d.get("processing_phase")
+            proc_ph = str(proc_obj.get("status") or "").lower() if isinstance(proc_obj, dict) else ""
+            if v_stat == "error" or pub_ph == "error" or proc_ph == "error":
+                return {"ok": False, "status": d}
+            if pub_ph == "complete" or d.get("permalink_url"):
+                return {"ok": True, "status": d}
         time.sleep(6)
     return {"ok": True, "status": ultimo, "aviso": "Sigue procesándose en segundo plano en Facebook."}
 
@@ -166,11 +298,17 @@ def publicar_reel_facebook(
     reintentos: int = 2,
     esperar_estado: bool = True,
     graph_version: str = "",
-) -> dict[str, Any]:
-    """Flujo oficial Meta v27.0 en 3 fases: start -> rupload binario -> finish (graph.facebook.com)."""
+) -> dict[str, object]:
+    """Flujo oficial Meta v27.0 en 3 fases: start -> rupload -> finish."""
     pid, ptok = _obtener_credenciales_pagina_fb(page_id=page_id, page_token=page_token)
     if not pid or not ptok:
-        return {"ok": False, "error": "Faltan META_PAGE_ID / META_ACCESS_TOKEN (o permisos pages_show_list, pages_read_engagement, pages_manage_posts)."}
+        return {
+            "ok": False,
+            "error": (
+                "Faltan META_PAGE_ID / META_ACCESS_TOKEN "
+                "(permisos: pages_show_list, pages_read_engagement, pages_manage_posts)."
+            ),
+        }
 
     if not mp4_bytes and mp4_path and os.path.isfile(mp4_path):
         with open(mp4_path, "rb") as fh:
@@ -181,34 +319,41 @@ def publicar_reel_facebook(
             return {"ok": False, "error": msg_mp4}
     elif not video_url:
         return {"ok": False, "error": "Sin mp4_bytes, mp4_path ni video_url."}
+    elif not url_publica_segura(video_url, verificar_dns=True):
+        return {"ok": False, "error": "video_url bloqueada por política SSRF/DNS."}
 
-    ver = (graph_version or _resolver_version()).lstrip("/")
-    if not graph_version and meta_api is not None and hasattr(meta_api, "resolver_version_meta"):
-        try:
-            ver = meta_api.resolver_version_meta(META_IG_ID or pid, META_ACCESS_TOKEN or ptok) or ver
-        except Exception:
-            pass
-
+    ver = _resolver_version_con_meta_api(pid, ptok, graph_version)
+    pid_enc = urllib.parse.quote(pid, safe="")
     ultimo_err = ""
+
     for intento in range(max(1, reintentos)):
         try:
-            r_start = requests.post(
-                f"https://graph.facebook.com/{ver}/{pid}/video_reels",
-                json={"upload_phase": "start", "access_token": ptok},
-                timeout=25,
+            # Fase 1: start
+            st_s, d_start = _http_meta_seguro(
+                f"https://graph.facebook.com/{ver}/{pid_enc}/video_reels",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+                data=json.dumps({"upload_phase": "start", "access_token": ptok}).encode("utf-8"),
+                timeout_s=25.0,
             )
-            d_start = r_start.json() if "json" in (r_start.headers.get("content-type") or "").lower() else {"raw": r_start.text[:250]}
-            if r_start.status_code != 200 or not isinstance(d_start, dict) or not d_start.get("video_id"):
-                raise RuntimeError(f"Fase 1 start HTTP {r_start.status_code}: {str(d_start)[:240]}")
+            video_id = str(d_start.get("video_id") or "").strip()
+            if st_s != 200 or not video_id or not re.fullmatch(r"\d+", video_id):
+                raise RuntimeError(f"Fase 1 start HTTP {st_s}: {redactar_secretos(str(d_start))[:220]}")
 
-            video_id = str(d_start["video_id"])
-            upload_url = str(d_start.get("upload_url") or f"https://rupload.facebook.com/video-upload/{ver}/{video_id}")
-            if "rupload.facebook.com/video-upload/" in upload_url and f"/{ver}/" not in upload_url:
-                upload_url = f"https://rupload.facebook.com/video-upload/{ver}/{video_id}"
+            raw_upload = str(
+                d_start.get("upload_url")
+                or f"https://rupload.facebook.com/video-upload/{ver}/{video_id}"
+            ).strip()
+            if "rupload.facebook.com/video-upload/" in raw_upload and f"/{ver}/" not in raw_upload:
+                raw_upload = f"https://rupload.facebook.com/video-upload/{ver}/{video_id}"
+            if not _es_url_meta_permitida(raw_upload):
+                raise RuntimeError("Fase 1 devolvió upload_url fuera de allowlist Meta.")
 
+            # Fase 2: upload binario o file_url
             if mp4_bytes:
-                r_up = requests.post(
-                    upload_url,
+                st_u, d_up = _http_meta_seguro(
+                    raw_upload,
+                    method="POST",
                     headers={
                         "Authorization": f"OAuth {ptok}",
                         "offset": "0",
@@ -216,44 +361,59 @@ def publicar_reel_facebook(
                         "Content-Type": "application/octet-stream",
                     },
                     data=mp4_bytes,
-                    timeout=180,
+                    timeout_s=180.0,
                 )
             else:
-                r_up = requests.post(
-                    upload_url,
-                    headers={"Authorization": f"OAuth {ptok}", "file_url": video_url},
-                    timeout=120,
+                st_u, d_up = _http_meta_seguro(
+                    raw_upload,
+                    method="POST",
+                    headers={
+                        "Authorization": f"OAuth {ptok}",
+                        "file_url": video_url,
+                    },
+                    timeout_s=120.0,
                 )
-            d_up = r_up.json() if "json" in (r_up.headers.get("content-type") or "").lower() else {"raw": r_up.text[:250]}
-            if r_up.status_code != 200 or (isinstance(d_up, dict) and d_up.get("error")):
-                raise RuntimeError(f"Fase 2 upload HTTP {r_up.status_code}: {str(d_up)[:240]}")
+            if st_u != 200 or d_up.get("error"):
+                raise RuntimeError(f"Fase 2 upload HTTP {st_u}: {redactar_secretos(str(d_up))[:220]}")
 
-            pay_fin: dict[str, Any] = {
+            # Fase 3: finish
+            pay_fin: dict[str, str] = {
                 "upload_phase": "finish",
                 "video_id": video_id,
-                "video_state": video_state.upper(),
+                "video_state": video_state.strip().upper(),
                 "description": (caption or "")[:2200],
                 "access_token": ptok,
             }
-            if video_state.upper() == "SCHEDULED" and scheduled_unix_ts:
-                pay_fin["scheduled_publish_time"] = int(scheduled_unix_ts)
+            if pay_fin["video_state"] == "SCHEDULED" and scheduled_unix_ts:
+                pay_fin["scheduled_publish_time"] = str(int(scheduled_unix_ts))
 
-            r_fin = requests.post(f"https://graph.facebook.com/{ver}/{pid}/video_reels", data=pay_fin, timeout=35)
-            d_fin = r_fin.json() if "json" in (r_fin.headers.get("content-type") or "").lower() else {"raw": r_fin.text[:250]}
-            if r_fin.status_code != 200 or (isinstance(d_fin, dict) and d_fin.get("error")):
-                raise RuntimeError(f"Fase 3 finish HTTP {r_fin.status_code}: {str(d_fin)[:240]}")
+            st_f, d_fin = _http_meta_seguro(
+                f"https://graph.facebook.com/{ver}/{pid_enc}/video_reels",
+                method="POST",
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                data=urllib.parse.urlencode(pay_fin).encode("utf-8"),
+                timeout_s=35.0,
+            )
+            if st_f != 200 or d_fin.get("error"):
+                raise RuntimeError(f"Fase 3 finish HTTP {st_f}: {redactar_secretos(str(d_fin))[:220]}")
 
             est = _esperar_procesamiento_reel_fb(video_id, ptok, ver) if esperar_estado else {"ok": True}
-            if not est.get("ok"):
-                raise RuntimeError(f"Meta rechazó Reel FB ({video_id}): {str(est.get('status'))[:240]}")
+            if not bool(est.get("ok")):
+                raise RuntimeError(f"Meta rechazó Reel FB ({video_id}): {redactar_secretos(str(est.get('status')))[:220]}")
             st_obj = est.get("status")
             permalink = str((st_obj.get("permalink_url") if isinstance(st_obj, dict) else "") or "")
             if permalink.startswith("/"):
                 permalink = f"https://www.facebook.com{permalink}"
 
-            return {"ok": True, "video_id": video_id, "page_id": pid, "permalink": permalink, "aviso": est.get("aviso", "")}
+            return {
+                "ok": True,
+                "video_id": video_id,
+                "page_id": pid,
+                "permalink": permalink,
+                "aviso": str(est.get("aviso") or ""),
+            }
         except Exception as exc:
-            ultimo_err = str(exc)
+            ultimo_err = redactar_secretos(str(exc))
             print(f"   [FB Reel intento {intento + 1}/{reintentos}] {ultimo_err[:200]}")
             if intento + 1 < reintentos:
                 time.sleep(8 * (intento + 1))
