@@ -532,25 +532,15 @@ def construir_grid_3x3_bytes(
     proporcion: str = "3:4",
 ) -> tuple[bytes, int]:
     """Monta escaparate Grid 3x3 real ('3:4' para IG/FB/TikTok o '16:9' para YT Long)."""
-    if importlib.util.find_spec("PIL.Image") is None or not imagenes_bytes:
+    if not imagenes_bytes:
         return b"", 0
     try:
-        pil_img = importlib.import_module("PIL.Image")
+        from PIL import Image
     except Exception:
-        return b"", 0
-    new_fn = getattr(pil_img, "new", None)
-    open_fn = getattr(pil_img, "open", None)
-    if not callable(new_fn) or not callable(open_fn):
         return b"", 0
 
     cw, ch = (360, 202) if proporcion == "16:9" else (280, 373)
-    lienzo = new_fn("RGB", (cw * 3 + 12, ch * 3 + 12), (242, 238, 230))
-    paste_fn = getattr(lienzo, "paste", None)
-    save_fn = getattr(lienzo, "save", None)
-    close_l = getattr(lienzo, "close", None)
-    if not (callable(paste_fn) and callable(save_fn)):
-        return b"", 0
-
+    lienzo = Image.new("RGB", (cw * 3 + 12, ch * 3 + 12), (242, 238, 230))
     cargadas = 0
     ratio_obj = cw / float(ch)
     try:
@@ -558,45 +548,39 @@ def construir_grid_3x3_bytes(
             if not raw_b:
                 continue
             try:
-                im_raw = open_fn(io.BytesIO(raw_b))
-                try:
-                    conv_fn = getattr(im_raw, "convert", None)
-                    if not callable(conv_fn):
-                        continue
-                    im = conv_fn("RGB")
-                    sz = getattr(im, "size", (0, 0))
-                    w = int(sz[0]) if isinstance(sz, tuple) and len(sz) >= 2 else 0
-                    h = int(sz[1]) if isinstance(sz, tuple) and len(sz) >= 2 else 0
-                    if w <= 0 or h <= 0:
-                        continue
-                    crop_fn = getattr(im, "crop", None)
-                    res_fn = getattr(im, "resize", None)
-                    if not (callable(crop_fn) and callable(res_fn)):
-                        continue
-                    if (w / float(h)) > ratio_obj:
-                        nw = int(h * ratio_obj)
-                        x0 = (w - nw) // 2
-                        tile = res_fn(crop_fn((x0, 0, x0 + nw, h)) if False else (cw, ch))
-                        tile = getattr(crop_fn((x0, 0, x0 + nw, h)), "resize")((cw, ch))
-                    else:
-                        nh = int(w / ratio_obj)
-                        y0 = (h - nh) // 2
-                        tile = getattr(crop_fn((0, y0, w, y0 + nh)), "resize")((cw, ch))
-                    col, row = idx % 3, idx // 3
-                    paste_fn(tile, (col * (cw + 6), row * (ch + 6)))
-                    cargadas += 1
-                finally:
-                    c_i = getattr(im_raw, "close", None)
-                    if callable(c_i):
-                        c_i()
+                with Image.open(io.BytesIO(raw_b)) as im_raw:
+                    im = im_raw.convert("RGB")
+                    try:
+                        w, h = im.size
+                        if w <= 0 or h <= 0:
+                            continue
+                        if (w / float(h)) > ratio_obj:
+                            nw = int(h * ratio_obj)
+                            x0 = (w - nw) // 2
+                            rec = im.crop((x0, 0, x0 + nw, h))
+                        else:
+                            nh = int(w / ratio_obj)
+                            y0 = (h - nh) // 2
+                            rec = im.crop((0, y0, w, y0 + nh))
+                        try:
+                            tile = rec.resize((cw, ch))
+                            try:
+                                col, row = idx % 3, idx // 3
+                                lienzo.paste(tile, (col * (cw + 6), row * (ch + 6)))
+                                cargadas += 1
+                            finally:
+                                tile.close()
+                        finally:
+                            rec.close()
+                    finally:
+                        im.close()
             except Exception:
                 continue
         buf = io.BytesIO()
-        save_fn(buf, format="JPEG", quality=82)
+        lienzo.save(buf, format="JPEG", quality=82)
         return buf.getvalue(), cargadas
     finally:
-        if callable(close_l):
-            close_l()
+        lienzo.close()
 
 
 def _construir_url_utm(base_url: str, plataforma: Plataforma, origen_id: str, cofradia: str) -> str:
