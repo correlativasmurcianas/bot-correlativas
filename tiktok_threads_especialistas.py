@@ -1,13 +1,16 @@
-"""Archivo Nuevo #14 — Especialistas independientes para TikTok y Threads / X.
+"""Especialistas unificados para TikTok y Threads / X (Visión + Tendencias + API v2).
 
-Incluye:
-- Auditor independiente TikTok (Content / Video List API v2 + bandit horarios propio).
-- Preparador TikTok (hook 0-1.5s + SEO entidades) + publicador API v2 con Telegram gate.
-- Auditor independiente Threads (insights replies/reposts/quotes + bandit horarios propio).
-- Generador de hilos patrimoniales Threads (<=500) / X (<=280) con control estricto de derechos.
-- Publicador encadenado Threads Graph API (`reply_to_id`) SOLO tras `Aceptar` en Telegram.
+Reemplaza y absorbe por completo `tiktok_publicador_api.py` (cero duplicación):
+- Auditor independiente TikTok con VISIÓN REAL (`cover_image_url`: Grid 3x3 3:4 +
+  Collage Top 3 vs Peores 3) + Radar de Tendencias propio + bandit horarios.
+- Preparador TikTok (hook 0-1.5s + voz humana) + publicador API v2 (`SELF_ONLY` seguro)
+  con sello criptográfico Telegram (`exigir_hash=True`).
+- Auditor independiente Threads (replies/reposts/quotes + tendencias + bandit horarios).
+- Generador de hilos patrimoniales Threads (<=500) / X (<=280) con derechos estrictos.
+- Publicador encadenado Threads Graph API (`reply_to_id`) SOLO tras `Aceptar` (SHA-256).
+- Sincronización segura Google Sheets (`Metricas_*`, `Auditoria_*`, `Feedback_*_Auto`).
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import re
 import sqlite3
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -29,7 +33,10 @@ from typing import Protocol
 from agentes_especialistas_plataforma import (
     BanditHorariosPlataforma,
     PiezaBaseFuente,
+    _construir_collage_desde_bytes,
     calcular_ucb_subformatos,
+    construir_grid_3x3_bytes,
+    descargar_miniatura_segura_bytes,
     evaluar_y_enviar_a_telegram,
     resumen_horarios_plataforma,
 )
@@ -40,6 +47,8 @@ from ecosistema_contratos import (
     Plataforma,
     RespuestaHttp,
     UrllibJsonTransport,
+    abrir_url_segura,
+    construir_prompt_fuente_cerrada,
     crear_router_ia_comite,
     derechos_permite_imagen,
     escribir_json_atomico,
@@ -48,6 +57,12 @@ from ecosistema_contratos import (
     url_publica_segura,
     utc_now_iso,
 )
+from radar_tendencias_y_visual_qa import (
+    escanear_tendencias_plataforma,
+    obtener_tendencias_cache,
+    validar_voz_y_guion_humano,
+)
+from sheets_drive_seguro import SheetsClienteSeguro
 from telegram_aprobacion_hub import (
     TelegramAprobacionHub,
     listar_aprobadas_en_ventana,
@@ -56,6 +71,17 @@ from telegram_aprobacion_hub import (
 
 TIKTOK_API_BASE = "https://open.tiktokapis.com/v2"
 THREADS_API_BASE = "https://graph.threads.net/v1.0"
+_ALLOWED_POST_HOSTS: frozenset[str] = frozenset({"open.tiktokapis.com", "graph.threads.net"})
+
+CABECERAS_METRICAS_TK: list[str] = [
+    "video_id", "timestamp_iso", "duracion_s", "titulo",
+    "views", "likes", "comments", "shares", "score_tiktok", "datos_parciales",
+]
+
+CABECERAS_METRICAS_TH: list[str] = [
+    "thread_id", "timestamp_iso", "views", "likes",
+    "replies", "reposts", "quotes", "score_threads", "datos_parciales", "texto",
+]
 
 
 class PostJsonTransportProtocol(Protocol):
@@ -71,7 +97,7 @@ class PostJsonTransportProtocol(Protocol):
 
 
 class UrllibPostJsonTransport:
-    """Transporte stdlib POST JSON seguro."""
+    """Transporte stdlib POST JSON blindado (allowlist + DNS + sin redirects)."""
 
     def post_json(
         self,
@@ -80,18 +106,34 @@ class UrllibPostJsonTransport:
         headers: dict[str, str] | None = None,
         timeout_s: float = 25.0,
     ) -> RespuestaHttp:
-        if not url_publica_segura(url):
-            return {"status": 0, "body": {"error": {"message": "URL bloqueada por política SSRF"}}}
+        try:
+            parsed = urllib.parse.urlsplit(url.strip())
+        except ValueError:
+            return {"status": 0, "body": {"error": {"message": "URL inválida"}}}
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme.lower() != "https" or host not in _ALLOWED_POST_HOSTS:
+            return {"status": 0, "body": {"error": {"message": "URL fuera de allowlist TikTok/Threads."}}}
+        if not url_publica_segura(url, verificar_dns=True):
+            return {"status": 0, "body": {"error": {"message": "URL bloqueada por política SSRF/DNS"}}}
+
         req_headers = {"Content-Type": "application/json; charset=UTF-8", "Accept": "application/json"}
         if headers:
             req_headers.update(headers)
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")  # noqa: S310
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
+            with abrir_url_segura(
+                req,
+                timeout_s=timeout_s,
+                verificar_dns=True,
+                permitir_redirects=False,
+            ) as resp:
                 raw = resp.read(2_000_000).decode("utf-8", errors="replace")
                 dec: object = json.loads(raw) if raw.strip() else {}
-                return {"status": int(resp.status), "body": dec if isinstance(dec, dict) else {"data": dec}}
+                return {
+                    "status": int(getattr(resp, "status", 200)),
+                    "body": dec if isinstance(dec, dict) else {"data": dec},
+                }
         except urllib.error.HTTPError as exc:
             try:
                 raw_err = exc.read(32768).decode("utf-8", errors="replace")
@@ -108,7 +150,7 @@ class UrllibPostJsonTransport:
 
 @dataclass(frozen=True, slots=True)
 class MetricaTikTok:
-    """Métricas de un vídeo publicado en TikTok."""
+    """Métricas reales de un vídeo publicado en TikTok."""
 
     video_id: str
     titulo: str
@@ -119,6 +161,7 @@ class MetricaTikTok:
     comments: int
     shares: int
     datos_parciales: bool
+    cover_image_url: str = ""
 
     def score_tiktok(self) -> float:
         if self.views <= 0:
@@ -145,7 +188,7 @@ class MetricaTikTok:
 
 @dataclass(frozen=True, slots=True)
 class MetricaThreads:
-    """Métricas de una publicación/hilo de Threads."""
+    """Métricas reales de una publicación/hilo de Threads."""
 
     thread_id: str
     texto: str
@@ -234,7 +277,7 @@ def _extraer_anio(texto: str) -> str:
 
 
 # =============================================================================
-# 1. TIKTOK: AUDITORÍA INDEPENDIENTE, PREPARACIÓN Y PUBLICACIÓN API v2
+# 1. TIKTOK: AUDITORÍA CON VISIÓN + TENDENCIAS + PREPARACIÓN + PUBLICACIÓN v2
 # =============================================================================
 
 
@@ -246,13 +289,18 @@ def ejecutar_auditoria_tiktok(
     post_transport: PostJsonTransportProtocol | None = None,
     llm_router: LLMRouterProtocol | None = None,
     ahora_utc: datetime | None = None,
+    escanear_tendencias: bool = False,
+    sincronizar_sheets: bool = False,
 ) -> dict[str, object]:
-    """Auditor independiente TikTok: aprende sus mejores días y horas en `slot_bandit_plataforma`."""
+    """Auditor independiente TikTok con visión real (`cover_image_url`) y tendencias."""
     ref = ahora_utc or datetime.now(timezone.utc)
     corte = ref - timedelta(hours=48)
     tr = post_transport or UrllibPostJsonTransport()
     resp = tr.post_json(
-        f"{TIKTOK_API_BASE}/video/list/?fields=id,title,create_time,duration,view_count,like_count,comment_count,share_count",
+        (
+            f"{TIKTOK_API_BASE}/video/list/?fields="
+            "id,title,create_time,duration,view_count,like_count,comment_count,share_count,cover_image_url"
+        ),
         {"max_count": 20},
         headers={"Authorization": f"Bearer {tiktok_access_token.strip()}"},
     )
@@ -274,11 +322,7 @@ def ejecutar_auditoria_tiktok(
             if not vid:
                 continue
             ts_unix = _extraer_int(v.get("create_time"))
-            dt_pub = (
-                datetime.fromtimestamp(ts_unix, tz=timezone.utc)
-                if ts_unix > 0
-                else ref
-            )
+            dt_pub = datetime.fromtimestamp(ts_unix, tz=timezone.utc) if ts_unix > 0 else ref
             parcial = dt_pub > corte
             dur = _extraer_int(v.get("duration"))
             mt = MetricaTikTok(
@@ -291,6 +335,7 @@ def ejecutar_auditoria_tiktok(
                 comments=_extraer_int(v.get("comment_count")),
                 shares=_extraer_int(v.get("share_count")),
                 datos_parciales=parcial,
+                cover_image_url=str(v.get("cover_image_url") or ""),
             )
             metricas.append(mt)
             if not parcial:
@@ -299,33 +344,131 @@ def ejecutar_auditoria_tiktok(
                 bandit.registrar_recompensa_slot(dt_pub, mt.recompensa_normalizada_0_1())
 
         ranking_ucb = calcular_ucb_subformatos(por_dur)
+        tendencias = (
+            escanear_tendencias_plataforma(conn, Plataforma.TIKTOK, max_videos_vistos=2, sincronizar_sheets=sincronizar_sheets)
+            if escanear_tendencias
+            else obtener_tendencias_cache(conn, Plataforma.TIKTOK)
+        )
+        tend_txt = json.dumps(tendencias.get("videos_vistos", [])[:2], ensure_ascii=False)[:900]
+
+        # Portadas reales para VISIÓN (solo fuera de mocks offline).
+        ordenados = sorted(metricas, key=lambda x: x.score_tiktok(), reverse=True)
+        top_3 = ordenados[:3]
+        peores_3 = ordenados[-3:] if len(ordenados) >= 6 else ordenados[-2:]
+        thumbs_top: list[tuple[bytes, str]] = []
+        thumbs_peor: list[tuple[bytes, str]] = []
+        grid_imgs: list[bytes] = []
+        if post_transport is None:
+            for idx, m_tk in enumerate(top_3):
+                thumbs_top.append((descargar_miniatura_segura_bytes(m_tk.cover_image_url), f"TOP#{idx + 1} {m_tk.duracion_s}s V:{m_tk.views}"))
+            for idx, m_tk in enumerate(peores_3):
+                thumbs_peor.append((descargar_miniatura_segura_bytes(m_tk.cover_image_url), f"PEOR#{idx + 1} {m_tk.duracion_s}s V:{m_tk.views}"))
+            for m_tk in metricas[:9]:
+                cb = descargar_miniatura_segura_bytes(m_tk.cover_image_url)
+                if cb:
+                    grid_imgs.append(cb)
+        collage_jpg, n_col = _construir_collage_desde_bytes(thumbs_top, thumbs_peor)
+        grid_jpg, n_grid = construir_grid_3x3_bytes(grid_imgs, proporcion="3:4")
+
         diagnostico = (
             "TikTok premia gancho textual visible 0-1,5s, subtítulos centrados y SEO por entidades locales."
         )
+        diag_visual = "Sin suficientes portadas cover_image_url para visión."
         router = llm_router if llm_router is not None else crear_router_ia_comite()
         if router is not None and metricas:
             try:
+                p_usr = construir_prompt_fuente_cerrada(
+                    "Evalúa rendimiento TikTok (duración, compartidos, ganchos 0-1.5s) y tendencias reales.",
+                    [
+                        ("METRICAS_TIKTOK", json.dumps({"ranking": ranking_ucb, "top": [m.to_dict() for m in top_3]}, ensure_ascii=False), 1800),
+                        ("TENDENCIAS_REALES", tend_txt or "Sin escaneo reciente", 900),
+                    ],
+                    'SOLO JSON: {"diagnostico":"...","hooks_sugeridos":["..."],"idea_modo_tiktok_nuevo":"..."}',
+                )
                 ia_d = router.generar_json(
-                    "Analista algoritmo TikTok (documental histórico Murcia). Devuelve JSON {'diagnostico': '...'}.",
-                    json.dumps({"ranking": ranking_ucb, "top": [m.to_dict() for m in metricas[:5]]}, ensure_ascii=False),
+                    "Analista algoritmo TikTok (@lascorrelativasmurcianas, documental histórico Murcia).",
+                    p_usr,
                     tarea="auditar",
-                    max_tokens=400,
+                    max_tokens=550,
                 )
                 txt = str(ia_d.get("diagnostico") or "").strip()
                 if txt:
                     diagnostico = txt
             except RuntimeError:
                 pass
+            if (n_col >= 2 or n_grid >= 3) and hasattr(router, "analizar_imagen_json"):
+                fn_img = getattr(router, "analizar_imagen_json", None)
+                if callable(fn_img):
+                    img_eval = grid_jpg if n_grid >= 3 else collage_jpg
+                    try:
+                        vis_r: object = fn_img(
+                            img_eval,
+                            "image/jpeg",
+                            (
+                                "Director de Escaparate TikTok (@lascorrelativasmurcianas). "
+                                "Evalúa legibilidad móvil de portadas, contraste, hook textual e identidad de marca Murcia. "
+                                'SOLO JSON: {"nota_visual":7,"diagnostico_visual":"..."}'
+                            ),
+                            max_seg=60,
+                            max_tokens=450,
+                            tarea="auditar",
+                            nivel_razonamiento="LOW",
+                            claves_requeridas=("diagnostico_visual",),
+                        )
+                        if isinstance(vis_r, dict):
+                            diag_visual = str(vis_r.get("diagnostico_visual") or diag_visual)
+                    except Exception:
+                        pass
 
+        horarios_tk = resumen_horarios_plataforma(conn, Plataforma.TIKTOK)
         auditoria: dict[str, object] = {
             "fecha_iso": utc_now_iso(),
             "plataforma": Plataforma.TIKTOK.value,
             "videos_analizados": len(metricas),
+            "grid_3x3_count": n_grid,
+            "collage_count": n_col,
             "ranking_ucb_duracion": ranking_ucb,
-            "mejores_horarios_tiktok": resumen_horarios_plataforma(conn, Plataforma.TIKTOK),
+            "mejores_horarios_tiktok": horarios_tk,
             "diagnostico": diagnostico,
+            "diagnostico_visual": diag_visual,
+            "tendencias_resumen": tend_txt,
             "detalle": [m.to_dict() for m in metricas],
         }
+
+        if sincronizar_sheets:
+            cli = SheetsClienteSeguro.desde_entorno()
+            if cli is not None:
+                try:
+                    cli.upsert_por_clave(
+                        "Metricas_TikTok",
+                        CABECERAS_METRICAS_TK,
+                        [
+                            [m.video_id, m.timestamp_iso, m.duracion_s, m.titulo[:120], m.views, m.likes, m.comments, m.shares, m.score_tiktok(), "SI" if m.datos_parciales else "NO"]
+                            for m in metricas
+                        ],
+                        col_clave=0,
+                    )
+                    cli.upsert_por_clave(
+                        "Auditoria_TikTok",
+                        ["Metrica / Seccion", "Valor", "Detalle"],
+                        [
+                            ["AUDITORÍA TIKTOK (VISIÓN + TENDENCIAS)", auditoria["fecha_iso"], f"Vídeos: {len(metricas)}"],
+                            ["Horarios óptimos (ES)", json.dumps(horarios_tk, ensure_ascii=False), f"Grid {n_grid}/9"],
+                            ["Diagnóstico Algoritmo", diagnostico, ""],
+                            ["Diagnóstico Visual (VISIÓN)", diag_visual, ""],
+                            ["Tendencias vistas", tend_txt[:500], ""],
+                        ],
+                        col_clave=0,
+                    )
+                    cli.upsert_por_clave(
+                        "Feedback_TikTok_Auto",
+                        ["Fecha_ISO", "Top_Horarios_JSON", "Diagnostico", "Diagnostico_Visual", "Tendencias"],
+                        [[str(auditoria["fecha_iso"])[:10], json.dumps(horarios_tk, ensure_ascii=False), diagnostico[:500], diag_visual[:400], tend_txt[:500]]],
+                        col_clave=0,
+                    )
+                except Exception as exc_s:
+                    print(f"   [Sheets TikTok] {redactar_secretos(str(exc_s))[:120]}")
+
         escribir_json_atomico(salida_dir / "tiktok_auditoria.json", auditoria)
         return auditoria
     finally:
@@ -349,7 +492,7 @@ def preparar_tiktok_con_agentes(
     tg_hub: TelegramAprobacionHub | None = None,
     llm_router: LLMRouterProtocol | None = None,
 ) -> dict[str, object]:
-    """Evalúa pieza con los 4 agentes TikTok y solicita tu `Aceptar` en Telegram."""
+    """Evalúa pieza con los agentes TikTok (tendencias + voz humana) y envía a Telegram."""
     res = evaluar_y_enviar_a_telegram(conn, pieza, Plataforma.TIKTOK, llm_router=llm_router)
     if bool(res.get("encolada_telegram")):
         hook = construir_hook_tiktok(pieza.titulo, pieza.cofradia_o_tema, pieza.fecha_doc)
@@ -385,12 +528,15 @@ def publicar_aprobadas_tiktok(
     tg_hub: TelegramAprobacionHub | None = None,
     post_transport: PostJsonTransportProtocol | None = None,
     ahora_utc: datetime | None = None,
+    exigir_hash: bool = True,
 ) -> list[dict[str, object]]:
-    """Publica en TikTok Content Posting API v2 SOLO tras `Aceptar` y en franja óptima."""
+    """Publica en TikTok Content Posting API v2 SOLO tras `Aceptar` (SHA-256 válido)."""
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
 
-    pendientes = listar_aprobadas_en_ventana(conn, Plataforma.TIKTOK.value, ahora_utc=ahora_utc)
+    pendientes = listar_aprobadas_en_ventana(
+        conn, Plataforma.TIKTOK.value, ahora_utc=ahora_utc, exigir_hash=exigir_hash
+    )
     if not pendientes:
         return []
 
@@ -407,16 +553,19 @@ def publicar_aprobadas_tiktok(
         payload = item.get("payload")
         pd = payload if isinstance(payload, dict) else {}
         titulo_full = str(pd.get("copy_completo") or item.get("titulo") or "")[:2200]
-        video_url = str(item.get("preview_url") or "")
+        video_url = str(item.get("preview_url") or pd.get("video_salida") or "")
         if dry_run:
             resultados.append({"aprobacion_id": aid, "estado": "dry_run_listo", "privacy": priv_segura})
             continue
-        if not video_url.startswith("https://") or not url_publica_segura(video_url):
+        if not tiktok_access_token.strip():
+            resultados.append({"aprobacion_id": aid, "estado": "error", "error": "Falta TIKTOK_ACCESS_TOKEN."})
+            continue
+        if not video_url.startswith("https://") or not url_publica_segura(video_url, verificar_dns=True):
             resultados.append(
                 {
                     "aprobacion_id": aid,
                     "estado": "bloqueado",
-                    "motivo": "TikTok PULL_FROM_URL requiere URL HTTPS pública verificada (o subir a servidor verificado).",
+                    "motivo": "TikTok PULL_FROM_URL exige URL HTTPS pública en dominio verificado.",
                 }
             )
             continue
@@ -493,12 +642,13 @@ def construir_hilo_editorial(
     util = max_chars - 10
 
     imgs_permitidas = (
-        [u.strip() for u in (imagenes_hd or []) if u.strip().startswith("https://") and url_publica_segura(u)]
+        [u.strip() for u in (imagenes_hd or []) if u.strip().startswith("https://") and url_publica_segura(u, verificar_dns=False)]
         if derechos_permite_imagen(derechos_uso)
         else []
     )
+    cuerpo_limpio, _, _ = validar_voz_y_guion_humano(cuerpo, contexto=red_norm)
     apertura = f"🧵 {titulo.strip()}\nFuente: {fuente.strip()}"
-    trozos = _dividir_texto_chunks(cuerpo, util)
+    trozos = _dividir_texto_chunks(cuerpo_limpio, util)
     cta = CTAS_POR_PLATAFORMA[Plataforma.THREADS if red_norm == "threads" else Plataforma.X]
     cierre = f"{cta}\n{enlace_catalogo.strip()}" if enlace_catalogo.strip() else cta
 
@@ -522,8 +672,10 @@ def ejecutar_auditoria_threads(
     *,
     get_transport: HttpTransportProtocol | None = None,
     ahora_utc: datetime | None = None,
+    escanear_tendencias: bool = False,
+    sincronizar_sheets: bool = False,
 ) -> dict[str, object]:
-    """Auditor independiente Threads: lee replies/reposts/quotes y entrena horarios propios."""
+    """Auditor independiente Threads: replies/reposts/quotes, tendencias y horarios propios."""
     ref = ahora_utc or datetime.now(timezone.utc)
     corte = ref - timedelta(hours=48)
     tr = get_transport or UrllibJsonTransport()
@@ -580,13 +732,47 @@ def ejecutar_auditoria_threads(
             if not parcial:
                 bandit.registrar_recompensa_slot(dt_pub, mt.recompensa_normalizada_0_1())
 
+        tendencias = (
+            escanear_tendencias_plataforma(conn, Plataforma.THREADS, max_videos_vistos=1, sincronizar_sheets=sincronizar_sheets)
+            if escanear_tendencias
+            else obtener_tendencias_cache(conn, Plataforma.THREADS)
+        )
+        horarios_th = resumen_horarios_plataforma(conn, Plataforma.THREADS)
         auditoria: dict[str, object] = {
             "fecha_iso": utc_now_iso(),
             "plataforma": Plataforma.THREADS.value,
             "threads_analizados": len(metricas),
-            "mejores_horarios_threads": resumen_horarios_plataforma(conn, Plataforma.THREADS),
+            "mejores_horarios_threads": horarios_th,
+            "tendencias_resumen": json.dumps(tendencias.get("videos_vistos", [])[:1], ensure_ascii=False)[:600],
             "detalle": [m.to_dict() for m in metricas],
         }
+
+        if sincronizar_sheets:
+            cli = SheetsClienteSeguro.desde_entorno()
+            if cli is not None:
+                try:
+                    cli.upsert_por_clave(
+                        "Metricas_Threads",
+                        CABECERAS_METRICAS_TH,
+                        [
+                            [m.thread_id, m.timestamp_iso, m.views, m.likes, m.replies, m.reposts, m.quotes, m.score_threads(), "SI" if m.datos_parciales else "NO", m.texto]
+                            for m in metricas
+                        ],
+                        col_clave=0,
+                    )
+                    cli.upsert_por_clave(
+                        "Auditoria_Threads",
+                        ["Metrica / Seccion", "Valor", "Detalle"],
+                        [
+                            ["AUDITORÍA THREADS", auditoria["fecha_iso"], f"Hilos: {len(metricas)}"],
+                            ["Horarios óptimos (ES)", json.dumps(horarios_th, ensure_ascii=False), ""],
+                            ["Tendencias", str(auditoria["tendencias_resumen"]), ""],
+                        ],
+                        col_clave=0,
+                    )
+                except Exception as exc_s:
+                    print(f"   [Sheets Threads] {redactar_secretos(str(exc_s))[:120]}")
+
         escribir_json_atomico(salida_dir / "threads_auditoria.json", auditoria)
         return auditoria
     finally:
@@ -601,7 +787,7 @@ def preparar_hilo_threads_con_agentes(
     tg_hub: TelegramAprobacionHub | None = None,
     llm_router: LLMRouterProtocol | None = None,
 ) -> dict[str, object]:
-    """Genera hilo con los 4 agentes Threads y lo envía al Telegram del editor."""
+    """Genera hilo con los agentes Threads y lo envía al Telegram del editor."""
     res = evaluar_y_enviar_a_telegram(conn, pieza, Plataforma.THREADS, llm_router=llm_router)
     if bool(res.get("encolada_telegram")):
         aid = str(res["aprobacion_id"])
@@ -645,17 +831,20 @@ def publicar_aprobadas_threads(
     tg_hub: TelegramAprobacionHub | None = None,
     post_transport: PostJsonTransportProtocol | None = None,
     ahora_utc: datetime | None = None,
+    exigir_hash: bool = True,
 ) -> list[dict[str, object]]:
-    """Publica hilos encadenados en Threads Graph API SOLO tras `Aceptar` en Telegram."""
+    """Publica hilos encadenados en Threads Graph API SOLO tras `Aceptar` (SHA-256 válido)."""
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
 
-    pendientes = listar_aprobadas_en_ventana(conn, Plataforma.THREADS.value, ahora_utc=ahora_utc)
+    pendientes = listar_aprobadas_en_ventana(
+        conn, Plataforma.THREADS.value, ahora_utc=ahora_utc, exigir_hash=exigir_hash
+    )
     if not pendientes:
         return []
 
     tr = post_transport or UrllibPostJsonTransport()
-    uid = threads_user_id.strip()
+    uid = urllib.parse.quote(threads_user_id.strip(), safe="")
     tok = threads_access_token.strip()
     resultados: list[dict[str, object]] = []
 
@@ -679,7 +868,7 @@ def publicar_aprobadas_threads(
         for p_dict in posts:
             txt = str(p_dict.get("texto") or "")[:500]
             raw_img = str(p_dict.get("imagen_url") or "").strip()
-            img_u = raw_img if (raw_img.startswith("https://") and url_publica_segura(raw_img)) else ""
+            img_u = raw_img if (raw_img.startswith("https://") and url_publica_segura(raw_img, verificar_dns=True)) else ""
             create_payload: dict[str, object] = {
                 "media_type": "IMAGE" if img_u else "TEXT",
                 "text": txt,
@@ -696,8 +885,7 @@ def publicar_aprobadas_threads(
                 error_hilo = redactar_secretos(str(r_create["body"]))[:220]
                 break
 
-            if not dry_run:
-                time.sleep(2.0)
+            time.sleep(2.0)
 
             r_pub = tr.post_json(
                 f"{THREADS_API_BASE}/{uid}/threads_publish",
@@ -729,12 +917,14 @@ def publicar_aprobadas_threads(
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Auditores y publicadores TikTok + Threads (con gate Telegram)."
+        description="Auditores con visión y publicadores unificados TikTok + Threads."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--red", choices=("tiktok", "threads"), required=True)
     parser.add_argument("--modo", choices=("auditar", "publicar"), default="publicar")
     parser.add_argument("--salida-dir", type=Path, default=Path("estado"))
+    parser.add_argument("--sincronizar-sheets", action="store_true")
+    parser.add_argument("--no-tendencias", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -746,8 +936,14 @@ def main() -> int:
         if args.modo == "auditar":
             if not tok_tk:
                 raise SystemExit("Falta TIKTOK_ACCESS_TOKEN.")
-            res_tk = ejecutar_auditoria_tiktok(Path(args.db), Path(args.salida_dir), tok_tk)
-            print(json.dumps({"ok": True, "videos": res_tk["videos_analizados"]}))
+            res_tk = ejecutar_auditoria_tiktok(
+                Path(args.db),
+                Path(args.salida_dir),
+                tok_tk,
+                escanear_tendencias=not bool(args.no_tendencias),
+                sincronizar_sheets=bool(args.sincronizar_sheets),
+            )
+            print(redactar_secretos(json.dumps({"ok": True, "videos": res_tk["videos_analizados"], "grid_3x3": res_tk["grid_3x3_count"]})))
             return 0
         conn = inicializar_db_ecosistema(Path(args.db))
         try:
@@ -756,9 +952,9 @@ def main() -> int:
             hub = TelegramAprobacionHub(conn, tg_tok, tg_chat) if (tg_tok and tg_chat) else None
             priv = os.environ.get("TIKTOK_PRIVACY_LEVEL", "SELF_ONLY").strip()
             out_tk = publicar_aprobadas_tiktok(
-                conn, tok_tk or "dry_run", privacy_level=priv, dry_run=bool(args.dry_run), tg_hub=hub
+                conn, tok_tk or "dry_run", privacy_level=priv, dry_run=bool(args.dry_run), tg_hub=hub, exigir_hash=True
             )
-            print(json.dumps({"ok": True, "resultados": out_tk}, ensure_ascii=False))
+            print(redactar_secretos(json.dumps({"ok": True, "resultados": out_tk}, ensure_ascii=False)))
             return 0
         finally:
             conn.close()
@@ -768,8 +964,14 @@ def main() -> int:
     if args.modo == "auditar":
         if not tok_th:
             raise SystemExit("Falta THREADS_ACCESS_TOKEN.")
-        res_th = ejecutar_auditoria_threads(Path(args.db), Path(args.salida_dir), tok_th)
-        print(json.dumps({"ok": True, "threads": res_th["threads_analizados"]}))
+        res_th = ejecutar_auditoria_threads(
+            Path(args.db),
+            Path(args.salida_dir),
+            tok_th,
+            escanear_tendencias=not bool(args.no_tendencias),
+            sincronizar_sheets=bool(args.sincronizar_sheets),
+        )
+        print(redactar_secretos(json.dumps({"ok": True, "threads": res_th["threads_analizados"]})))
         return 0
 
     conn = inicializar_db_ecosistema(Path(args.db))
@@ -778,9 +980,9 @@ def main() -> int:
         tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
         hub = TelegramAprobacionHub(conn, tg_tok, tg_chat) if (tg_tok and tg_chat) else None
         out_th = publicar_aprobadas_threads(
-            conn, uid_th, tok_th or "dry_run", dry_run=bool(args.dry_run), tg_hub=hub
+            conn, uid_th, tok_th or "dry_run", dry_run=bool(args.dry_run), tg_hub=hub, exigir_hash=True
         )
-        print(json.dumps({"ok": True, "resultados": out_th}, ensure_ascii=False))
+        print(redactar_secretos(json.dumps({"ok": True, "resultados": out_th}, ensure_ascii=False)))
         return 0
     finally:
         conn.close()
