@@ -319,11 +319,10 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
 class TestReglasStoryCurator(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        os.environ.setdefault(
-            "GCP_SA_KEY",
-            '{"type":"service_account","project_id":"test","private_key_id":"1","private_key":"k","client_email":"t@t.iam.gserviceaccount.com","client_id":"1"}',
-        )
-        os.environ.setdefault("SHEET_ID", "test_sheet")
+        fake_env = {
+            "GCP_SA_KEY": '{"type":"service_account","project_id":"test","private_key_id":"1","private_key":"k","client_email":"t@t.iam.gserviceaccount.com","client_id":"1"}',
+            "SHEET_ID": "test_sheet",
+        }
         g_mod = MagicMock()
         oauth2_mod = MagicMock()
         sa_mod = MagicMock()
@@ -348,7 +347,7 @@ class TestReglasStoryCurator(unittest.TestCase):
             "googleapiclient.discovery": MagicMock(),
             "googleapiclient.http": MagicMock(),
         }
-        with patch.dict(sys.modules, fake_mods):
+        with patch.dict(os.environ, fake_env), patch.dict(sys.modules, fake_mods):
             if "story_curator" in sys.modules:
                 del sys.modules["story_curator"]
             import story_curator
@@ -373,9 +372,11 @@ class TestReglasStoryCurator(unittest.TestCase):
                 {"id": "2NuevoIdXYZ", "name": "FOT_NEG-047_045.jpg", "mimeType": "image/jpeg"},
             ]
         }
-        self.sc.drive_svc.files.return_value.list.return_value.execute.return_value = fake_resp
+        mock_drive = MagicMock()
+        mock_drive.files.return_value.list.return_value.execute.return_value = fake_resp
         usados = {"1m0pxvzw42zdhipkl7bf7bwrro_2y26wm"}
-        cands = self.sc.listar_fotos_disponibles_fototeca("folder_test", usados)
+        with patch.object(self.sc, "drive_svc", mock_drive):
+            cands = self.sc.listar_fotos_disponibles_fototeca("folder_test", usados)
         self.assertEqual([c["nombre"] for c in cands], ["FOT_NEG-047_045.jpg"])
 
     def test_permite_story_si_auditores_autorizan_con_reel_hoy_y_bloquea_story_ayer(self):
