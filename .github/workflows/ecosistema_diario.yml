@@ -99,12 +99,15 @@ jobs:
       - name: Clonar repositorio
         uses: actions/checkout@v4
 
-      - name: Enlazar Remotion preinstalado
+      - name: Enlazar e hidratar Remotion
         if: hashFiles('remotion_tv/package.json') != ''
         run: |
           ln -sfn /opt/remotion_tv/node_modules remotion_tv/node_modules
           mkdir -p .git/info
           grep -qxF 'remotion_tv/node_modules' .git/info/exclude || echo 'remotion_tv/node_modules' >> .git/info/exclude
+          if command -v npm >/dev/null 2>&1; then
+            (cd remotion_tv && npm install --prefer-offline --no-audit --no-fund --package-lock=false >/dev/null 2>&1 || true)
+          fi
 
       - name: Restaurar base SQLite privada del ecosistema
         uses: actions/cache/restore@v4
@@ -117,7 +120,6 @@ jobs:
       - name: QA Fail-Closed (Ruff + Ty + Remotion TSX + Tests)
         run: |
           mkdir -p estado estado_publico docs
-          # Desarma secretos de red/API en el entorno de tests sin romper os.environ.setdefault() de tests_sistema.py.
           unset TG_WORKER_URL TG_WEBHOOK_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TELEGRAM_ADMIN_USER_ID DISCORD_WEBHOOK_URL
           unset GEMINI_API_KEY GROQ_API_KEY ZAI_API_KEY SAMBANOVA_API_KEY NVIDIA_API_KEY COHERE_API_KEY CF_API_TOKEN OPENROUTER_API_KEY MISTRAL_API_KEY
           unset DRIVE_UPLOAD_URL WEBAPP_SECRET GCP_SA_KEY SHEET_ID META_ACCESS_TOKEN FB_PAGE_TOKEN TIKTOK_ACCESS_TOKEN THREADS_ACCESS_TOKEN YOUTUBE_OAUTH_ACCESS_TOKEN YOUTUBE_OAUTH_REFRESH_TOKEN
