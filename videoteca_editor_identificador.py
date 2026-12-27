@@ -1,17 +1,19 @@
 """Editor e identificador selectivo de videoteca histórica (cero basura en Drive).
 
 Flujo:
-1. Pre-chequeo legal (`libro_derechos.py`), SSRF/DNS y tamaño HEAD (<=1.8 GB).
-2. Descarga efímera en /tmp con SafeRedirect (NUNCA en Drive).
+1. Pre-chequeo legal (`libro_derechos.py` + estado humano `AUTORIZADO`), SSRF/DNS y tamaño
+   (<= 1.8 GB).
+2. Descarga efímera en /tmp (NUNCA en Drive): HTTP directo para MP4/WebM libres o `yt-dlp`
+   acotado para YouTube / `cine.patrimonio.digital` / `regmurcia.com` autorizados o CC.
 3. ffprobe + cambios de plano FFmpeg optimizado (320p @ 2 fps) + nitidez/luminancia (0 tokens IA).
 4. Collage de 3 fotogramas -> Consejo de 2 agentes (`ia_comite.py` real) blindado contra
    prompt-injection y en fuente cerrada.
-5. Recorte H.264/AAC -14 LUFS + alimiter SOLO de clips ganadores -> subida Drive doble vía
-   (`sheets_drive_seguro.subir_archivo_drive_seguro`).
+5. Recorte H.264/AAC -14 LUFS + alimiter SOLO de clips ganadores (>= 7/10) -> subida Drive
+   doble vía (`sheets_drive_seguro.subir_archivo_drive_seguro`).
 6. Sync Google Sheets (`Videoteca_Clips`) + aviso Telegram con enlace Drive.
 7. Purga total del bruto y descartados en `finally:` + lápida permanente en SQLite.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from pathlib import Path
 import libro_derechos as ld
 import notificador
 from ecosistema_contratos import (
+    DEFAULT_HTTP_USER_AGENT,
     PALETA_COFRADIAS_MURCIA,
     TABS_REALES,
     IaComiteRouterAdapter,
@@ -71,6 +74,7 @@ CABECERAS_VIDEOTECA_CLIPS: list[str] = [
 ]
 
 _REGEX_PTS_TIME = re.compile(r"pts_time:(\d+(?:\.\d+)?)")
+_REGEX_YT_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +139,20 @@ def _resolver_adapter_ia(ia_mod: object | None) -> IaComiteRouterAdapter | None:
     return crear_router_ia_comite()
 
 
+def _resolver_url_descarga_ytdlp(registro: dict[str, object]) -> str:
+    """Resuelve la URL real de vídeo para `yt-dlp` (YouTube directo o embebido en CinePD)."""
+    ext_id = str(registro.get("id_externo") or "").strip()
+    if ":" in ext_id:
+        _, posible_yt = ext_id.split(":", 1)
+        if _REGEX_YT_ID.fullmatch(posible_yt.strip()):
+            return f"https://www.youtube.com/watch?v={posible_yt.strip()}"
+
+    url_ficha = str(registro.get("url_ficha") or "").strip()
+    if url_ficha and url_publica_segura(url_ficha, verificar_dns=False):
+        return url_ficha
+    return ""
+
+
 def descargar_video_efimero(url: str, destino: Path, max_bytes: int = MAX_BYTES_DESCARGA_TMP) -> bool:
     """Descarga por bloques en /tmp validando SSRF/DNS, MIME y límite estricto."""
     if not url_publica_segura(url, verificar_dns=True):
@@ -142,7 +160,7 @@ def descargar_video_efimero(url: str, destino: Path, max_bytes: int = MAX_BYTES_
     destino.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(  # noqa: S310
         url,
-        headers={"User-Agent": "LasCorrelativasMurcianas-EditorVideoteca/2.0 (+research)"},
+        headers={"User-Agent": DEFAULT_HTTP_USER_AGENT},
         method="GET",
     )
     leidos = 0
@@ -178,6 +196,52 @@ def descargar_video_efimero(url: str, destino: Path, max_bytes: int = MAX_BYTES_
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
         destino.unlink(missing_ok=True)
         return False
+
+
+def descargar_video_ytdlp_efimero(
+    url: str,
+    destino: Path,
+    max_bytes: int = MAX_BYTES_DESCARGA_TMP,
+) -> bool:
+    """Descarga efímera en /tmp mediante `yt-dlp` (solo piezas libres/autorizadas)."""
+    ytdlp_bin = shutil.which("yt-dlp")
+    if ytdlp_bin is None or not url_publica_segura(url, verificar_dns=True):
+        return False
+
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.unlink(missing_ok=True)
+    max_mb = max(10, int(max_bytes // (1024 * 1024)))
+    cmd = [
+        ytdlp_bin,
+        "--no-playlist",
+        "--no-cache-dir",
+        "--no-warnings",
+        "--retries", "2",
+        "--socket-timeout", "15",
+        "--max-filesize", f"{max_mb}M",
+        "--format", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b",
+        "--merge-output-format", "mp4",
+        "-o", str(destino),
+        "--",
+        url,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=240)
+    except (subprocess.TimeoutExpired, OSError):
+        destino.unlink(missing_ok=True)
+        return False
+
+    if proc.returncode != 0 or not destino.is_file():
+        err_det = redactar_secretos((proc.stderr or "").replace("\n", " "))[:140]
+        print(f"   [Videoteca yt-dlp] Fallo descarga {url[:70]}: {err_det}")
+        destino.unlink(missing_ok=True)
+        return False
+
+    tam = destino.stat().st_size
+    if tam < 10_000 or tam > max_bytes:
+        destino.unlink(missing_ok=True)
+        return False
+    return True
 
 
 def sondear_video_ffprobe(ruta_video: Path) -> InfoVideo | None:
@@ -407,9 +471,15 @@ def filtrar_y_empaquetar_candidatos(
     tmp_dir: Path,
     max_candidatos: int = MAX_CANDIDATOS_POR_VIDEO,
 ) -> list[SegmentoCandidato]:
-    """Descarta negros, flashazos y planos borrosos antes de gastar tokens IA."""
+    """Descarta negros/borrosos y reparte candidatos a lo largo de todo el vídeo."""
     buenos: list[SegmentoCandidato] = []
-    for idx, (ini, fin) in enumerate(segmentos):
+    # Si hay muchos planos en un vídeo largo, muestrea uniformemente antes de extraer frames.
+    lote = segmentos
+    if len(segmentos) > max_candidatos * 4:
+        paso = len(segmentos) / float(max_candidatos * 4)
+        lote = [segmentos[int(i * paso)] for i in range(max_candidatos * 4)]
+
+    for idx, (ini, fin) in enumerate(lote):
         dur = fin - ini
         if dur < DUR_MIN_CLIP_S:
             continue
@@ -469,7 +539,12 @@ def identificar_y_juzgar_clip(
     cof_pista = str(registro_video.get("cofradia_key") or "otros")
 
     bloques_ag1: list[tuple[str, str, int]] = [
-        ("METADATOS_VIDEO", f"Fuente: {fuente}\nAño catálogo: {anio_cat}\nCofradía pista: {cof_pista}\nTítulo: {titulo}\nDescripción: {desc}\nTramo: {segmento.inicio_s:.1f}s - {segmento.fin_s:.1f}s", 900),
+        (
+            "METADATOS_VIDEO",
+            f"Fuente: {fuente}\nAño catálogo: {anio_cat}\nCofradía pista: {cof_pista}\n"
+            f"Título: {titulo}\nDescripción: {desc}\nTramo: {segmento.inicio_s:.1f}s - {segmento.fin_s:.1f}s",
+            900,
+        ),
     ]
     if contexto_fuente_cerrada.strip():
         bloques_ag1.append(("CONTEXTO_HEMEROTECA", contexto_fuente_cerrada, 900))
@@ -615,16 +690,28 @@ def _marcar_estado_video(
     estado: str,
     *,
     num_clips: int | None = None,
+    derechos_video: str | None = None,
 ) -> None:
-    if num_clips is not None:
+    ahora = utc_now_iso()
+    if num_clips is not None and derechos_video is not None:
+        conn.execute(
+            "UPDATE videoteca_indice SET estado = ?, drive_clip_count = ?, derechos_video = ?, actualizado_en = ? WHERE video_key = ?",
+            (estado, int(num_clips), derechos_video, ahora, video_key),
+        )
+    elif num_clips is not None:
         conn.execute(
             "UPDATE videoteca_indice SET estado = ?, drive_clip_count = ?, actualizado_en = ? WHERE video_key = ?",
-            (estado, int(num_clips), utc_now_iso(), video_key),
+            (estado, int(num_clips), ahora, video_key),
+        )
+    elif derechos_video is not None:
+        conn.execute(
+            "UPDATE videoteca_indice SET estado = ?, derechos_video = ?, actualizado_en = ? WHERE video_key = ?",
+            (estado, derechos_video, ahora, video_key),
         )
     else:
         conn.execute(
             "UPDATE videoteca_indice SET estado = ?, actualizado_en = ? WHERE video_key = ?",
-            (estado, utc_now_iso(), video_key),
+            (estado, ahora, video_key),
         )
     conn.commit()
 
@@ -668,21 +755,33 @@ def procesar_video_efimero(
     webapp_secret: str = "",
     contexto_fuente_cerrada: str = "",
 ) -> list[ClipAprobado]:
-    """Descarga en /tmp, corta SOLO lo bueno, purga bruto en finally y deja lápida SQLite."""
+    """Descarga en /tmp (HTTP directo o `yt-dlp`), corta SOLO lo bueno y purga bruto en finally."""
     video_key = str(registro.get("video_key") or "")
-    url_dl = str(registro.get("url_descarga_directa") or "")
-    url_ficha_raw = str(registro.get("url_ficha") or "")
+    url_dl = str(registro.get("url_descarga_directa") or "").strip()
+    url_ficha_raw = str(registro.get("url_ficha") or "").strip()
     url_ficha = url_ficha_raw if url_publica_segura(url_ficha_raw, verificar_dns=False) else ""
+    estado_actual = str(registro.get("estado") or "").strip().upper()
     derechos = str(registro.get("derechos_video") or "")
-    if not video_key or not url_dl or not ld.permite_monetizacion_video(derechos):
+
+    es_autorizado_humano = estado_actual == "AUTORIZADO"
+    if es_autorizado_humano and not ld.permite_monetizacion_video(derechos):
+        derechos = "AUTORIZADO_ARCHIVO"
+
+    if not video_key or not ld.permite_monetizacion_video(derechos):
         if video_key:
             _marcar_estado_video(conn, video_key, "OMITIDO_DERECHOS")
         return []
 
-    seguro, _, _ = es_descarga_segura_runner(url_dl, MAX_BYTES_DESCARGA_TMP)
-    if not seguro:
-        _marcar_estado_video(conn, video_key, "OMITIDO_TAMANO")
+    url_ytdlp = "" if url_dl else _resolver_url_descarga_ytdlp(registro)
+    if not url_dl and not url_ytdlp:
+        _marcar_estado_video(conn, video_key, "SIN_URL_DESCARGA")
         return []
+
+    if url_dl:
+        seguro, _, _ = es_descarga_segura_runner(url_dl, MAX_BYTES_DESCARGA_TMP)
+        if not seguro:
+            _marcar_estado_video(conn, video_key, "OMITIDO_TAMANO")
+            return []
 
     ia_adapter = crear_router_ia_comite()
     if ia_adapter is None:
@@ -695,13 +794,28 @@ def procesar_video_efimero(
         tmp_dir = Path(tmp_str)
         ruta_raw = tmp_dir / "source_raw.mp4"
         try:
-            if not descargar_video_efimero(url_dl, ruta_raw):
-                _marcar_estado_video(conn, video_key, "ERROR_DESCARGA")
+            ok_dl = (
+                descargar_video_efimero(url_dl, ruta_raw)
+                if url_dl
+                else descargar_video_ytdlp_efimero(url_ytdlp, ruta_raw)
+            )
+            if not ok_dl:
+                _marcar_estado_video(
+                    conn,
+                    video_key,
+                    "ERROR_DESCARGA",
+                    derechos_video=derechos if es_autorizado_humano else None,
+                )
                 return []
 
             info = sondear_video_ffprobe(ruta_raw)
             if info is None or info.duracion_s < DUR_MIN_CLIP_S:
-                _marcar_estado_video(conn, video_key, "INVALIDO_MEDIA")
+                _marcar_estado_video(
+                    conn,
+                    video_key,
+                    "INVALIDO_MEDIA",
+                    derechos_video=derechos if es_autorizado_humano else None,
+                )
                 return []
 
             segmentos = detectar_cortes_escena(ruta_raw, info.duracion_s)
@@ -737,7 +851,6 @@ def procesar_video_efimero(
                         drive_upload_url=drive_upload_url,
                         webapp_secret=webapp_secret,
                     )
-                    # Si excede 32 MB en Apps Script, reintenta con versión compacta.
                     if not url_dr and mp4_local.stat().st_size > MAX_BYTES_APPS_SCRIPT_BIN:
                         mp4_comp = tmp_dir / f"cmp_{nombre_mp4}"
                         if recortar_clip_broadcast(
@@ -785,7 +898,13 @@ def procesar_video_efimero(
                 clips_aprobados.append(clip_obj)
 
             estado_fin = "PROCESADO" if clips_aprobados else "SIN_CLIPS_UTILES"
-            _marcar_estado_video(conn, video_key, estado_fin, num_clips=len(clips_aprobados))
+            _marcar_estado_video(
+                conn,
+                video_key,
+                estado_fin,
+                num_clips=len(clips_aprobados),
+                derechos_video=derechos if es_autorizado_humano else None,
+            )
         finally:
             if ruta_raw.exists():
                 ruta_raw.unlink(missing_ok=True)
@@ -837,7 +956,7 @@ def sincronizar_clips_sheets(
             CABECERAS_VIDEOTECA_CLIPS,
             filas,
             col_clave=0,
-            preservar_estado_cols=(9,),  # Respeta cambios manuales de estado en Sheets.
+            preservar_estado_cols=(9,),
         )
         return True
     except Exception as exc:
