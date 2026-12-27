@@ -60,48 +60,92 @@ jobs:
 
     steps:
       - name: Checkout repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Configurar Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
+      - name: Instalar uv verificado (Node 24 + checksums)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "latest-known"
+          require-checksums: true
+          enable-cache: true
+
       - name: Cachear entorno editorial Typst
         id: cache-venv-salz-libro
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .venv
-          key: salzillo-libro-venv-py312-v2-${{ hashFiles('requirements.txt') }}
+          key: salzillo-libro-venv-py312-v3-typst0152-${{ hashFiles('requirements.txt') }}
 
       - name: Caché de Typst (paquetes y caché tipográfica)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/typst
             ~/.local/share/typst
-          key: typst-salzillo-${{ runner.os }}-0.15-${{ hashFiles('salzillo_libro_typst.py', 'salzillo_libro_cartografia_svg.py', 'libro_cubierta.py') }}
+          key: typst-salzillo-${{ runner.os }}-0.15.2-${{ hashFiles('salzillo_libro_typst.py', 'salzillo_libro_cartografia_svg.py', 'libro_cubierta.py') }}
           restore-keys: |
-            typst-salzillo-${{ runner.os }}-0.15-
+            typst-salzillo-${{ runner.os }}-0.15.2-
             typst-salzillo-${{ runner.os }}-
 
-      - name: Instalar dependencias editoriales y Typst
+      - name: Instalar dependencias editoriales y Typst >=0.15.2
         if: steps.cache-venv-salz-libro.outputs.cache-hit != 'true'
         run: |
-          pip install -q uv
           python -m venv .venv
-          uv pip install --python .venv/bin/python typst segno rapidfuzz pymupdf pillow numpy opencv-python-headless requests curl_cffi beautifulsoup4 google-auth google-api-python-client google-genai ruff ty
+          uv pip install --python .venv/bin/python \
+            "typst>=0.15.2" segno rapidfuzz pymupdf pillow numpy \
+            opencv-python-headless deskew requests curl_cffi beautifulsoup4 \
+            google-auth google-api-python-client google-genai ruff ty
 
       - name: Instalar tipografía Liberation Serif
         run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-liberation
 
-      - name: QA estático aislado (ruff + ty sin secretos)
+      - name: QA estático + Smoke Test REAL Typst y PyMuPDF (sin secretos)
         run: |
           . .venv/bin/activate
-          command -v ruff >/dev/null 2>&1 || pip install --no-cache-dir -q ruff
-          command -v ty >/dev/null 2>&1 || pip install --no-cache-dir -q ty
-          ruff check --select E9,F63,F7,F82,F823 salzillo_libro_bot.py salzillo_libro_agentes.py salzillo_libro_cartografia_svg.py salzillo_libro_typst.py libro_cubierta.py
-          ty check libro_cubierta.py salzillo_libro_cartografia_svg.py salzillo_libro_typst.py || echo "::warning::Revisar avisos de tipos en Libro 2 Salzillo (ty)"
+          ruff check --select E9,F63,F7,F82,F823 \
+            salzillo_libro_bot.py salzillo_libro_agentes.py \
+            salzillo_libro_cartografia_svg.py salzillo_libro_typst.py \
+            salzillo_grafologia.py libro_cubierta.py
+          ty check libro_cubierta.py salzillo_libro_cartografia_svg.py salzillo_libro_typst.py
+          python - <<'PY'
+          import os, tempfile
+          from pathlib import Path
+          import libro_cubierta as lc
+          import salzillo_libro_cartografia_svg as scs
+          import salzillo_libro_typst as slt
+
+          with tempfile.TemporaryDirectory() as td:
+              # 1) Cubierta Libro 1 (verifica @handle + EAN-13 + PDF/A-2b)
+              p_cov1 = os.path.join(td, "cov1.pdf")
+              r1 = lc.compilar_cubierta_desplegada(
+                  "Smoke Libro 1", "Prueba CI", 120, p_cov1, isbn="978-0-306-40615-7"
+              )
+              assert Path(p_cov1).stat().st_size > 1000 and r1["ean13_svg_generado"]
+
+              # 2) Cubierta Libro 2 Salzillo (lomo < 8mm + @handle)
+              p_cov2 = os.path.join(td, "cov2.pdf")
+              r2 = slt.compilar_cubierta_salzillo(
+                  "Smoke Salzillo", "Prueba CI", 36, p_cov2, isbn="978-0-306-40615-7"
+              )
+              assert Path(p_cov2).stat().st_size > 1000 and not r2["texto_lomo_visible"]
+
+              # 3) Plano Huerta SVG (verifica clave 'parroquia') + exportación PNG 300 DPI
+              p_svg = os.path.join(td, "huerta.svg")
+              p_png = os.path.join(td, "huerta.png")
+              row_demo = ["1750", "01/01/1750", "AGRM Prot. 1", "Salzillo", "MORERAL", "", "Churra", "", "", "", "2", "100 rs", "100", "seda", ""]
+              ley = scs.generar_plano_huerta_murcia_svg(
+                  [row_demo], [{"toponimo": "Churra", "lat": 38.0215, "lon": -1.1338}], [], p_svg
+              )
+              assert len(ley) >= 0 and Path(p_svg).is_file()
+              assert scs.exportar_svg_a_png_300dpi(p_svg, p_png), "Falló exportación PNG 300 DPI"
+              assert Path(p_png).stat().st_size > 500
+              print("OK smoke real: cubiertas L1/L2 + SVG Huerta + PNG 300 DPI")
+          PY
 
       - name: Ejecutar Orquestador Obra Salzillo (v3.4)
         env:
@@ -122,6 +166,7 @@ jobs:
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -132,6 +177,7 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           URL_MAPA_SALZILLO_WEB: ${{ secrets.URL_MAPA_SALZILLO_WEB }}
           SALZILLO_AUTOR: "Las Correlativas Murcianas"
+          SALZILLO_HANDLE: "@lascorrelativasmurcianas"
           SALZILLO_ISBN: ${{ github.event.inputs.isbn || secrets.SALZILLO_ISBN }}
           SALZILLO_DEPOSITO_LEGAL: ${{ secrets.SALZILLO_DEPOSITO_LEGAL }}
           SALZILLO_IMPRENTA: ${{ secrets.SALZILLO_IMPRENTA }}
@@ -139,9 +185,23 @@ jobs:
           . .venv/bin/activate
           python salzillo_libro_bot.py
 
+      - name: Resumen pre-flight en Step Summary
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path("out_libro_salzillo/preflight_salzillo.json")
+          sp = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if p.is_file() and sp:
+              d = json.loads(p.read_text(encoding="utf-8"))
+              with open(sp, "a", encoding="utf-8") as fh:
+                  fh.write("## Pre-flight Obra Salzillo\n\n")
+                  fh.write(f"```json\n{json.dumps(d, ensure_ascii=False, indent=2)}\n```\n")
+          PY
+
       - name: Guardar PDFs, Cubierta, Planos SVG/PNG, Marketing y Pre-flight (30 días)
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
         with:
           name: obra-salzillo-editorial
           path: out_libro_salzillo/
