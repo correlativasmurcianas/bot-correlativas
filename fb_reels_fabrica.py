@@ -2,12 +2,12 @@
 
 Flujo:
 - Fase 1 (`preparar_guiones`): selecciona uno de 3 estilos propios de Facebook usando
-  métricas reales (`fb_auditoria.json` + bandit 80/20 en `bandit_arms`), redacta guion de
-  locución en fuente cerrada, lo audita con rigor y envía el guion a Telegram.
-- Fase 2 (`renderizar_pendientes`): SOLO tras `Aceptar` el guion (`GUION_APROBADO`),
-  genera locución `edge-tts`, subtítulos ASS exactos en zona segura FB (1080x1920),
-  vídeo MP4 con paleta cofrade y `-14 LUFS`, lo audita con `auditor_creativo.py`
-  (visión real del MP4), sube copia persistente a Drive y lo envía vía `sendVideo` a Telegram.
+  métricas reales (`fb_auditoria.json`, `fb_mineria_comentarios.json` + bandit 80/20 en
+  `bandit_arms`), redacta guion de locución en fuente cerrada, lo audita y envía a Telegram.
+- Fase 2 (`renderizar_pendientes`): SOLO tras `Aceptar guion` (`GUION_APROBADO`), genera
+  locución `edge-tts`, subtítulos ASS exactos en zona segura FB (1080x1920), láminas con
+  paleta cofrade, Ken Burns alternado, transiciones `xfade` y `-14 LUFS`, audita el MP4 con
+  `auditor_creativo.py`, sube copia persistente a Drive y lo envía vía `sendVideo` a Telegram.
 
 Compatible con Python 3.12+, ruff (F401,B,S), Astral ty 1.0 y tests_sistema.py.
 """
@@ -19,6 +19,7 @@ import base64
 import importlib
 import importlib.util
 import json
+import math
 import os
 import random
 import re
@@ -80,8 +81,10 @@ RATE_VOZ_FB = "-6%"
 ANCHO = 1080
 ALTO = 1920
 FPS = 25
+XFADE_S = 0.40
 MAX_BYTES_IMAGEN = 12_000_000
 MAX_BYTES_CLIP = 120_000_000
+ROOT = Path(__file__).resolve().parent
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +212,56 @@ def _asegurar_bandit_estilos_fb(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def registrar_resultado_estilo_fb(
+    conn: sqlite3.Connection,
+    estilo_fb: str,
+    recompensa_0_1: float,
+) -> None:
+    """Actualiza el rendimiento aprendido de uno de los 3 estilos de Facebook."""
+    if estilo_fb not in ESTILOS_FB or not math.isfinite(recompensa_0_1):
+        return
+    _asegurar_bandit_estilos_fb(conn)
+    r = max(0.0, min(float(recompensa_0_1), 1.0))
+    conn.execute(
+        """
+        UPDATE bandit_arms
+        SET alpha = alpha + ?, beta = beta + ?, pulls = pulls + 1,
+            recompensa_acumulada = recompensa_acumulada + ?, ultimo_update = ?
+        WHERE arm_key = ?
+        """,
+        (r, 1.0 - r, r, utc_now_iso(), f"fb_estilo::{estilo_fb}"),
+    )
+    conn.commit()
+
+
+def _extraer_contexto_tendencias_fb(estado_dir: Path) -> dict[str, object]:
+    """Extrae preguntas reales del público y posts líderes de Facebook."""
+    aud_fb = _leer_json_seguro(estado_dir / "fb_auditoria.json")
+    mineria = _leer_json_seguro(estado_dir / "fb_mineria_comentarios.json")
+
+    preguntas_txt: list[str] = []
+    raw_pregs = mineria.get("preguntas_audiencia")
+    if isinstance(raw_pregs, list):
+        for p in raw_pregs[:4]:
+            if isinstance(p, dict) and p.get("pregunta"):
+                preguntas_txt.append(str(p["pregunta"])[:110])
+
+    top_posts: list[str] = []
+    raw_det = aud_fb.get("detalle_posts")
+    if isinstance(raw_det, list):
+        validos = [p for p in raw_det if isinstance(p, dict) and p.get("mensaje")]
+        validos.sort(key=lambda x: float(str(x.get("score_fb") or 0.0)), reverse=True)
+        for vp in validos[:3]:
+            top_posts.append(str(vp["mensaje"]).splitlines()[0][:100])
+
+    return {
+        "formato_lider": str(aud_fb.get("formato_lider") or "REEL_9_16"),
+        "diagnostico_fb": str(aud_fb.get("diagnostico_estrategico") or "")[:240],
+        "preguntas_audiencia": preguntas_txt,
+        "titulares_ganadores": top_posts,
+    }
+
+
 def elegir_estilo_fb(
     conn: sqlite3.Connection,
     pieza: PiezaBaseFuente,
@@ -219,11 +272,10 @@ def elegir_estilo_fb(
 ) -> tuple[str, str]:
     """Selecciona uno de los 3 estilos FB según tipo de material, auditoría real y bandit 80/20."""
     _asegurar_bandit_estilos_fb(conn)
-    aud_fb = _leer_json_seguro(estado_dir / "fb_auditoria.json")
-    mineria = _leer_json_seguro(estado_dir / "fb_mineria_comentarios.json")
-    preguntas = mineria.get("preguntas_audiencia")
-    hay_preguntas = isinstance(preguntas, list) and len(preguntas) > 0
-    formato_lider = str(aud_fb.get("formato_lider") or "REEL_9_16")
+    ctx_tend = _extraer_contexto_tendencias_fb(estado_dir)
+    pregs = ctx_tend.get("preguntas_audiencia")
+    n_pregs = len(pregs) if isinstance(pregs, list) else 0
+    formato_lider = str(ctx_tend.get("formato_lider") or "REEL_9_16")
 
     elegibles: list[str]
     if pieza.es_video and pieza.origen_pestana == "videoteca_clips" and pieza.preview_url.startswith("http"):
@@ -251,9 +303,9 @@ def elegir_estilo_fb(
     mejor_estilo = elegibles[0]
     mejor_score = -1.0
     for est in elegibles:
-        alpha, beta, pulls = mapa_stats.get(est, (2.0, 1.5, 0))
+        alpha, beta, _ = mapa_stats.get(est, (2.0, 1.5, 0))
         base = rng.betavariate(alpha, beta) if explorar else (alpha / max(alpha + beta, 1e-9))
-        if est == "FB_MISTERIO_DEBATE" and hay_preguntas:
+        if est == "FB_MISTERIO_DEBATE" and n_pregs > 0:
             base += 0.05
         if est == "FB_ARCHIVO_VIVO" and formato_lider == "REEL_9_16":
             base += 0.04
@@ -264,7 +316,7 @@ def elegir_estilo_fb(
     estrategia = "exploracion_20" if explorar else "explotacion_80"
     motivo = (
         f"Estilo {mejor_estilo} ({estrategia}, score={mejor_score:.2f}, "
-        f"lider_fb={formato_lider}, preguntas_audiencia={len(preguntas) if isinstance(preguntas, list) else 0})"
+        f"lider_fb={formato_lider}, preguntas_audiencia={n_pregs})"
     )
     return mejor_estilo, motivo
 
@@ -292,9 +344,10 @@ def redactar_y_auditar_guion_fb(
     *,
     notas_editor: str = "",
     url_catalogo: str = "",
+    estado_dir: Path = Path("estado"),
     usar_ia: bool = True,
 ) -> tuple[GuionReelFB | None, str]:
-    """Redacta guion de locución + 3 escenas para Facebook y lo filtra con rigor."""
+    """Redacta guion de locución + 3 escenas para Facebook y lo audita con rigor."""
     if pieza.es_video and not derechos_permite_video_monetizable(pieza.derechos_uso):
         return None, f"Derechos de vídeo insuficientes ({pieza.derechos_uso})."
     if _REGEX_OCR_SOSPECHOSO.search(f"{pieza.titulo} {pieza.texto_base}"):
@@ -304,6 +357,7 @@ def redactar_y_auditar_guion_fb(
     hashtags, _ = _construir_hashtags_fb(pieza)
     cta = CTAS_POR_PLATAFORMA[Plataforma.FACEBOOK]
     router = crear_router_ia_comite() if usar_ia else None
+    tendencias = _extraer_contexto_tendencias_fb(estado_dir)
 
     titulo_out = _limpiar_espacios_unicode(pieza.titulo)[:120]
     hook_out = ""
@@ -312,9 +366,9 @@ def redactar_y_auditar_guion_fb(
     copy_cuerpo_out = ""
 
     guia_estilo = {
-        "FB_CRONICA_RECORTE": "Narración pausada de hemeroteca/archivo para público 35-65+ de Murcia. Invita a fijarse en el documento real.",
-        "FB_ARCHIVO_VIVO": "Relato documental en movimiento con frases cortas y claras para acompañar metraje histórico.",
-        "FB_MISTERIO_DEBATE": "Abre con una pregunta curiosa de memoria local murciana, aporta el dato exacto del archivo y cierra invitando al debate.",
+        "FB_CRONICA_RECORTE": "Narración pausada de hemeroteca/archivo para público 35-65+ de Murcia. Invita a observar el documento real.",
+        "FB_ARCHIVO_VIVO": "Relato documental dinámico con frases claras para acompañar metraje histórico en movimiento.",
+        "FB_MISTERIO_DEBATE": "Abre con pregunta curiosa de memoria local murciana, aporta el dato exacto del archivo y cierra invitando al debate.",
     }.get(estilo_fb, "Relato documental pausado para Murcia.")
 
     if router is not None:
@@ -322,10 +376,11 @@ def redactar_y_auditar_guion_fb(
             "Eres Guionista Senior de Reels de FACEBOOK (público 35-65+ de Murcia) en @lascorrelativasmurcianas.\n"
             f"ESTILO ASIGNADO: {estilo_fb}. {guia_estilo}\n"
             "REGLAS INQUEBRANTABLES:\n"
-            "1. CERO INVENCIÓN: usa únicamente hechos presentes en la fuente.\n"
+            "1. CERO INVENCIÓN: usa únicamente hechos presentes en la fuente cerrada.\n"
             "2. Locución de 65 a 115 palabras (30-45 segundos a ritmo pausado), español natural de España, sin muletillas IA.\n"
             "3. `escenas`: exactamente 3 textos cortos (máx. 14 palabras cada uno) para sobreimpresionar en pantalla.\n"
-            "4. NO pongas la CTA dentro de `copy_cuerpo` ni repitas el `hook`."
+            "4. NO pongas la CTA dentro de `copy_cuerpo` ni repitas el `hook`.\n"
+            "5. Responde ÚNICAMENTE con el JSON pedido."
         )
         prompt_usr = json.dumps(
             {
@@ -333,6 +388,7 @@ def redactar_y_auditar_guion_fb(
                 "fecha_doc": pieza.fecha_doc,
                 "fuente": pieza.fuente_documental,
                 "texto_fuente": pieza.texto_base[:2000],
+                "tendencias_y_audiencia_fb": tendencias,
                 "notas_editor": notas_editor,
                 "salida_json": {
                     "titulo": "...",
@@ -345,7 +401,7 @@ def redactar_y_auditar_guion_fb(
             ensure_ascii=False,
         )
         try:
-            ia_res = router.generar_json(prompt_sis, prompt_usr, tarea="general", max_tokens=1100)
+            ia_res = router.generar_json(prompt_sis, prompt_usr, tarea="general", max_tokens=2400)
             titulo_out = _limpiar_espacios_unicode(str(ia_res.get("titulo") or pieza.titulo))[:120]
             hook_out = _limpiar_espacios_unicode(str(ia_res.get("hook") or ""))[:110]
             locucion_out = _limpiar_espacios_unicode(str(ia_res.get("locucion") or ""))
@@ -394,11 +450,10 @@ def redactar_y_auditar_guion_fb(
         hook_out, copy_cuerpo_out, "", cta, url_catalogo, " ".join(hashtags)
     )
 
-    # Auditoría estricta del guion antes de mandarlo a Telegram.
     score = 8.5 if router is None else 9.0
     alertas: list[str] = []
     n_pal = len(locucion_out.split())
-    if n_pal < 25 or n_pal > 160:
+    if n_pal < 25 or n_pal > 165:
         alertas.append(f"Longitud de locución fuera de rango ({n_pal} palabras).")
         score -= 2.5
     if _hay_texto_duplicado(copy_full):
@@ -416,7 +471,7 @@ def redactar_y_auditar_guion_fb(
         try:
             ver = router.generar_json(
                 "Eres Auditor Jefe de Facebook Reels (FUENTE CERRADA). Penaliza invención, "
-                "datos incoherentes, errores de OCR o hashtags ajenos al tema.",
+                "datos incoherentes, errores de OCR o hashtags ajenos al tema. Solo JSON.",
                 json.dumps(
                     {
                         "fuente_real": pieza.texto_base[:1400],
@@ -427,7 +482,7 @@ def redactar_y_auditar_guion_fb(
                     ensure_ascii=False,
                 ),
                 tarea="auditar",
-                max_tokens=400,
+                max_tokens=900,
             )
             if not bool(ver.get("aprobado", True)):
                 return None, str(ver.get("motivo") or "Auditor IA rechazó el guion.")
@@ -487,6 +542,20 @@ def _cargar_fuente_pillow(size: int, bold: bool = True) -> object:
     return _llamar_metodo(pil_font, "load_default")
 
 
+def _buscar_musica_fondo_repo() -> Path | None:
+    """Busca pista de audio libre en el repo si existe para acompañamientos."""
+    for sub in ("assets", "musica", "audio", "."):
+        carpeta = ROOT / sub
+        if not carpeta.is_dir():
+            continue
+        for pat in ("marcha*.mp3", "bgm*.mp3", "fondo*.mp3", "*.mp3"):
+            cands = sorted(carpeta.glob(pat))
+            for c in cands:
+                if c.is_file() and c.stat().st_size > 20_000 and "voz" not in c.name.lower():
+                    return c
+    return None
+
+
 def _descargar_bytes_seguro(url: str, max_bytes: int) -> bytes:
     if not url or not url_publica_segura(url):
         return b""
@@ -530,7 +599,6 @@ def _generar_voz_y_vtt(texto: str, out_mp3: Path, out_vtt: Path) -> float:
         except (subprocess.TimeoutExpired, OSError):
             pass
 
-    # Respaldo silencioso acotado para entornos offline sin edge-tts.
     dur_est = max(12.0, min(48.0, len(texto.split()) * 0.44))
     ffmpeg_bin = shutil.which("ffmpeg")
     if ffmpeg_bin is not None:
@@ -664,8 +732,9 @@ def _crear_slide_fb_png(
     color_acento_hex: str,
     ruta_imagen_doc: Path | None = None,
     idx_escena: int = 0,
+    total_escenas: int = 3,
 ) -> bool:
-    """Renderiza una lámina 1080x1920 con paleta cofrade y zonas seguras de Facebook."""
+    """Renderiza una lámina 1080x1920 con paleta cofrade, sombra tipográfica y progreso."""
     if importlib.util.find_spec("PIL") is None:
         return False
     pil_img = importlib.import_module("PIL.Image")
@@ -676,12 +745,13 @@ def _crear_slide_fb_png(
     tunica_rgb = _hex_a_rgb(color_tunica_hex, (106, 27, 26))
     acento_rgb = _hex_a_rgb(color_acento_hex, (200, 163, 90))
     crema = (244, 241, 234)
+    sombra = (10, 8, 7)
     gris_calido = (205, 198, 186)
 
     lienzo = pil_img.new("RGB", (ANCHO, ALTO), fondo_rgb)
     draw = pil_draw.Draw(lienzo)
 
-    # Franja cromática superior e inferior diferenciada de IG.
+    # Franjas cromáticas superior e inferior diferenciadas de Instagram.
     draw.rectangle([0, 0, ANCHO, 26], fill=tunica_rgb)
     draw.rectangle([0, 26, ANCHO, 32], fill=acento_rgb)
     draw.rectangle([0, ALTO - 24, ANCHO, ALTO], fill=tunica_rgb)
@@ -689,19 +759,30 @@ def _crear_slide_fb_png(
     zona = ZONAS_SEGURAS[Plataforma.FACEBOOK]
     x0, y0 = zona.safe_x, zona.safe_y
     x1 = zona.safe_x + zona.safe_w
+    card_bottom = y0 + 1040
+    footer_y = y0 + 964
 
-    # Marco editorial fino.
-    draw.rectangle([x0 - 12, y0 - 12, x1 + 12, y0 + 1040], outline=acento_rgb, width=3)
+    # Doble marco editorial de archivo histórico.
+    draw.rectangle([x0 - 12, y0 - 12, x1 + 12, card_bottom], outline=acento_rgb, width=3)
+    draw.rectangle([x0 - 4, y0 - 4, x1 + 4, card_bottom - 8], outline=tunica_rgb, width=2)
 
     f_badge = _cargar_fuente_pillow(28, bold=True)
-    f_tit = _cargar_fuente_pillow(52, bold=True)
-    f_cuerpo = _cargar_fuente_pillow(40, bold=False)
-    f_pie = _cargar_fuente_pillow(28, bold=False)
+    f_tit = _cargar_fuente_pillow(50, bold=True)
+    f_cuerpo = _cargar_fuente_pillow(38, bold=False)
+    f_pie = _cargar_fuente_pillow(26, bold=False)
 
-    draw.rectangle([x0 + 12, y0 + 16, x1 - 12, y0 + 76], fill=tunica_rgb)
-    draw.text((x0 + 30, y0 + 30), titulo_sup[:42].upper(), font=f_badge, fill=crema)
+    draw.rectangle([x0 + 12, y0 + 16, x1 - 12, y0 + 74], fill=tunica_rgb)
+    draw.text((x0 + 30, y0 + 29), titulo_sup[:42].upper(), font=f_badge, fill=crema)
 
-    cursor_y = y0 + 112
+    # Indicador visual de escena (1/3, 2/3, 3/3) para ritmo narrativo.
+    seg_w = max(24, (zona.safe_w - 48) // max(1, total_escenas))
+    for i in range(max(1, total_escenas)):
+        bx0 = x0 + 16 + i * seg_w
+        bx1 = bx0 + seg_w - 10
+        color_b = acento_rgb if i <= idx_escena else (55, 48, 44)
+        draw.rectangle([bx0, y0 + 84, bx1, y0 + 92], fill=color_b)
+
+    cursor_y = y0 + 114
     mostrar_doc = ruta_imagen_doc is not None and ruta_imagen_doc.is_file() and (
         estilo_fb == "FB_CRONICA_RECORTE" or idx_escena == 1
     )
@@ -710,30 +791,43 @@ def _crear_slide_fb_png(
             with pil_img.open(str(ruta_imagen_doc)) as raw_doc:
                 doc_rgb = pil_ops.grayscale(raw_doc.convert("RGB")).convert("RGB")
                 doc_rgb = pil_ops.autocontrast(doc_rgb, cutoff=1)
-                doc_rgb.thumbnail((zona.safe_w - 60, 560))
+                doc_rgb.thumbnail((zona.safe_w - 64, 460))
                 dw, dh = doc_rgb.size
                 dx = x0 + (zona.safe_w - dw) // 2
-                draw.rectangle([dx - 10, cursor_y - 10, dx + dw + 10, cursor_y + dh + 10], fill=(235, 229, 214), outline=acento_rgb, width=3)
+                draw.rectangle(
+                    [dx - 10, cursor_y - 10, dx + dw + 10, cursor_y + dh + 10],
+                    fill=(235, 229, 214),
+                    outline=acento_rgb,
+                    width=3,
+                )
                 lienzo.paste(doc_rgb, (dx, cursor_y))
-                cursor_y += dh + 42
+                cursor_y += dh + 36
         except Exception:
             pass
 
     if estilo_fb == "FB_MISTERIO_DEBATE" and idx_escena == 0:
-        draw.text((x0 + 28, cursor_y + 10), "ARCHIVO DE MURCIA", font=f_badge, fill=acento_rgb)
-        cursor_y += 72
-        lineas_t = textwrap.wrap(texto_principal, width=22)[:6]
-        for ln in lineas_t:
-            draw.text((x0 + 28, cursor_y), ln, font=f_tit, fill=crema)
-            cursor_y += 72
+        draw.text((x0 + 28, cursor_y + 4), "ARCHIVO DE MURCIA", font=f_badge, fill=acento_rgb)
+        cursor_y += 62
+        font_use = f_tit
+        line_h = 68
+        wrap_w = 22
+    elif mostrar_doc:
+        font_use = f_cuerpo
+        line_h = 52
+        wrap_w = 29
     else:
-        lineas_t = textwrap.wrap(texto_principal, width=27)[:6]
-        for ln in lineas_t:
-            draw.text((x0 + 28, cursor_y), ln, font=f_cuerpo if mostrar_doc else f_tit, fill=crema)
-            cursor_y += 56 if mostrar_doc else 70
+        font_use = f_tit
+        line_h = 66
+        wrap_w = 23
 
-    draw.line([(x0 + 28, y0 + 960), (x1 - 28, y0 + 960)], fill=acento_rgb, width=2)
-    draw.text((x0 + 28, y0 + 980), pie_fuente[:48], font=f_pie, fill=gris_calido)
+    max_lines = max(2, int((footer_y - 24 - cursor_y) // line_h))
+    for ln in textwrap.wrap(texto_principal, width=wrap_w)[:max_lines]:
+        draw.text((x0 + 30, cursor_y + 2), ln, font=font_use, fill=sombra)
+        draw.text((x0 + 28, cursor_y), ln, font=font_use, fill=crema)
+        cursor_y += line_h
+
+    draw.line([(x0 + 28, footer_y), (x1 - 28, footer_y)], fill=acento_rgb, width=2)
+    draw.text((x0 + 28, footer_y + 18), pie_fuente[:50], font=f_pie, fill=gris_calido)
 
     salida_png.parent.mkdir(parents=True, exist_ok=True)
     lienzo.save(str(salida_png), format="PNG")
@@ -785,6 +879,65 @@ def _auditar_mp4_con_creativo(mp4_bytes: bytes, estilo_fb: str, tema: str, titul
         return res if isinstance(res, dict) else {"aprobado": True, "nota_1_10": "-", "diagnostico_duro": "Respuesta auditor no dict."}
     except Exception as exc:
         return {"aprobado": True, "nota_1_10": "-", "diagnostico_duro": f"Auditor visual omitido: {redactar_secretos(str(exc))[:120]}"}
+
+
+def _unir_segmentos_con_xfade(
+    ffmpeg_bin: str,
+    segmentos: list[Path],
+    dur_slide: float,
+    salida_mp4: Path,
+) -> tuple[bool, str]:
+    """Une 2-3 escenas con fundido `xfade` (o copia directa si solo hay 1)."""
+    if len(segmentos) == 1:
+        try:
+            proc = subprocess.run(
+                [ffmpeg_bin, "-y", "-i", str(segmentos[0]), "-c", "copy", str(salida_mp4)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+            return proc.returncode == 0 and salida_mp4.is_file(), (proc.stderr or "")[-200:]
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return False, str(exc)
+
+    cmd: list[str] = [ffmpeg_bin, "-y"]
+    for seg in segmentos:
+        cmd.extend(["-i", str(seg)])
+
+    filtros: list[str] = []
+    prev_lbl = "[0:v]"
+    for i in range(1, len(segmentos)):
+        offset = max(0.5, i * (dur_slide - XFADE_S))
+        out_lbl = "[vout]" if i == len(segmentos) - 1 else f"[vx{i}]"
+        filtros.append(
+            f"{prev_lbl}[{i}:v]xfade=transition=fade:duration={XFADE_S:.2f}:offset={offset:.2f}{out_lbl}"
+        )
+        prev_lbl = out_lbl
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filtros),
+            "-map",
+            "[vout]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+            str(salida_mp4),
+        ]
+    )
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
+        return proc.returncode == 0 and salida_mp4.is_file(), (proc.stderr or "")[-240:]
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return False, str(exc)
 
 
 def renderizar_reel_facebook(
@@ -869,7 +1022,7 @@ def renderizar_reel_facebook(
 
         if not video_concat_ok:
             n_slides = max(1, len(escenas))
-            dur_slide = max(3.5, dur_audio / n_slides)
+            dur_slide = max(3.5, (dur_audio + max(0, n_slides - 1) * XFADE_S) / n_slides)
             segmentos: list[Path] = []
             for idx, txt_esc in enumerate(escenas):
                 png_p = tmp_d / f"slide_{idx}.png"
@@ -884,15 +1037,23 @@ def renderizar_reel_facebook(
                     color_acento_hex=color_acento,
                     ruta_imagen_doc=doc_path,
                     idx_escena=idx,
+                    total_escenas=n_slides,
                 ):
                     return False, "No se pudo generar lámina editorial Pillow.", {}
                 seg_mp4 = tmp_d / f"seg_{idx}.mp4"
                 frames = max(25, int(round(dur_slide * FPS)))
-                vf = (
-                    f"scale=1160:2062,zoompan=z='min(zoom+0.0005,1.06)':"
-                    f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-                    f"d={frames}:s={ANCHO}x{ALTO}:fps={FPS},format=yuv420p"
-                )
+                if idx % 2 == 0:
+                    vf = (
+                        f"scale=1160:2062,zoompan=z='min(zoom+0.0005,1.06)':"
+                        f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                        f"d={frames}:s={ANCHO}x{ALTO}:fps={FPS},format=yuv420p"
+                    )
+                else:
+                    vf = (
+                        f"scale=1160:2062,zoompan=z='max(1.06-on*0.0004,1.00)':"
+                        f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                        f"d={frames}:s={ANCHO}x{ALTO}:fps={FPS},format=yuv420p"
+                    )
                 try:
                     proc_s = subprocess.run(
                         [
@@ -926,45 +1087,41 @@ def renderizar_reel_facebook(
                     return False, f"FFmpeg falló en escena {idx}: {(proc_s.stderr or '')[-240:]}", {}
                 segmentos.append(seg_mp4)
 
-            lista_txt = tmp_d / "concat.txt"
-            lista_txt.write_text("\n".join(f"file '{p}'" for p in segmentos) + "\n", encoding="utf-8")
-            try:
-                proc_c = subprocess.run(
-                    [
-                        ffmpeg_bin,
-                        "-y",
-                        "-f",
-                        "concat",
-                        "-safe",
-                        "0",
-                        "-i",
-                        str(lista_txt),
-                        "-c",
-                        "copy",
-                        str(base_video),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=90,
-                )
-            except (subprocess.TimeoutExpired, OSError) as exc_c:
-                return False, f"Error uniendo escenas: {exc_c}", {}
-            if proc_c.returncode != 0 or not base_video.is_file():
-                return False, f"Concat FFmpeg falló: {(proc_c.stderr or '')[-240:]}", {}
+            ok_x, err_x = _unir_segmentos_con_xfade(ffmpeg_bin, segmentos, dur_slide, base_video)
+            if not ok_x:
+                return False, f"Fallo uniendo escenas xfade: {err_x}", {}
 
-        # Mezcla final: subtítulos ASS 1080x1920 + audio -14 LUFS + faststart.
+        # Mezcla final: subtítulos ASS 1080x1920 + música ducked (si existe) + -14 LUFS.
         salida_mp4.parent.mkdir(parents=True, exist_ok=True)
         ass_esc = str(subs_ass).replace("\\", "/").replace(":", "\\:")
-        try:
-            proc_fin = subprocess.run(
+        bgm_path = _buscar_musica_fondo_repo()
+        cmd_fin: list[str] = [ffmpeg_bin, "-y", "-i", str(base_video), "-i", str(voz_mp3)]
+        if bgm_path is not None:
+            cmd_fin.extend(["-i", str(bgm_path)])
+            filtro_aud = (
+                "[1:a]asplit=2[vo_sc][vo_mix];"
+                "[2:a]aloop=loop=-1:size=2000000000,volume=0.14[bgm];"
+                "[bgm][vo_sc]sidechaincompress=threshold=0.03:ratio=5:attack=35:release=350[bgm_duck];"
+                "[vo_mix][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2,"
+                "loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
+            )
+            cmd_fin.extend(
                 [
-                    ffmpeg_bin,
-                    "-y",
-                    "-i",
-                    str(base_video),
-                    "-i",
-                    str(voz_mp3),
+                    "-t",
+                    f"{dur_audio:.2f}",
+                    "-vf",
+                    f"ass='{ass_esc}'",
+                    "-filter_complex",
+                    filtro_aud,
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "[aout]",
+                ]
+            )
+        else:
+            cmd_fin.extend(
+                [
                     "-t",
                     f"{dur_audio:.2f}",
                     "-vf",
@@ -975,33 +1132,38 @@ def renderizar_reel_facebook(
                     "0:v:0",
                     "-map",
                     "1:a:0",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "medium",
-                    "-crf",
-                    "23",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "160k",
-                    "-ar",
-                    "48000",
-                    "-movflags",
-                    "+faststart",
-                    str(salida_mp4),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=180,
+                ]
             )
+        cmd_fin.extend(
+            [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-ar",
+                "48000",
+                "-movflags",
+                "+faststart",
+                str(salida_mp4),
+            ]
+        )
+        try:
+            proc_fin = subprocess.run(cmd_fin, capture_output=True, text=True, check=False, timeout=180)
         except (subprocess.TimeoutExpired, OSError) as exc_f:
             return False, f"Error mezcla final FFmpeg: {exc_f}", {}
         if proc_fin.returncode != 0 or not salida_mp4.is_file() or salida_mp4.stat().st_size < 30_000:
             return False, f"Mezcla final falló: {(proc_fin.stderr or '')[-260:]}", {}
+
+    if _sondear_duracion_s(salida_mp4) < 3.0:
+        return False, "El MP4 resultante tiene duración inválida (<3s).", {}
 
     audit_vis = _auditar_mp4_con_creativo(
         salida_mp4.read_bytes(),
@@ -1161,11 +1323,12 @@ def renderizar_guiones_aprobados(
         enviado_ok = False
         if tg_hub is not None:
             nota_v = str(audit_vis.get("nota_1_10") or "-")
+            aprob_v = "✅" if bool(audit_vis.get("aprobado", True)) else "⚠️ REVISAR"
             dict_v = str(audit_vis.get("diagnostico_duro") or "OK")[:220]
             caption_vid = (
                 f"🎬 <b>VÍDEO LISTO [FACEBOOK] · FASE 2/2</b>\n"
                 f"<b>ID:</b> <code>{aid}</code> · <b>Estilo:</b> {payload.get('estilo_fb')}\n"
-                f"<b>Auditoría vídeo:</b> {nota_v}/10 · {dict_v}\n"
+                f"<b>Auditoría vídeo:</b> {aprob_v} {nota_v}/10 · {dict_v}\n"
                 f"<b>Programado (ES):</b> {row['slot_propuesto_madrid']}\n\n"
                 f"<b>{str(row['titulo'])[:120]}</b>\n\n"
                 "Pulsa <b>✅ Aceptar</b> para publicarlo en su hora óptima."
@@ -1249,7 +1412,19 @@ def main() -> int:
         "renders": res_renders,
     }
     escribir_json_atomico(Path(args.salida_json), resumen)
-    print(json.dumps({"ok": True, "modo": args.modo, "guiones": len(res_guiones.get("guiones_preparados", []) if isinstance(res_guiones.get("guiones_preparados"), list) else []), "renders": len(res_renders.get("renderizados", []) if isinstance(res_renders.get("renderizados"), list) else [])}, ensure_ascii=False))
+    raw_g = res_guiones.get("guiones_preparados")
+    raw_r = res_renders.get("renderizados")
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "modo": args.modo,
+                "guiones": len(raw_g) if isinstance(raw_g, list) else 0,
+                "renders": len(raw_r) if isinstance(raw_r, list) else 0,
+            },
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 
