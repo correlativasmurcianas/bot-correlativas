@@ -1,10 +1,11 @@
 """Archivo Nuevo #8 — Hub de aprobación humana por Telegram antes de publicar.
 
-Reutiliza tus secrets reales `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` (como `notificador.py`).
-Ninguna publicación fuera de Instagram sale sin tu `Aceptar` explícito en Telegram.
+Soporta flujo de 1 fase (legacy / YT / TikTok / Threads) y flujo de 2 fases
+para Facebook Reels:
+  Fase 1: PENDIENTE_GUION_ENVIO -> PENDIENTE_GUION -> GUION_APROBADO
+  Fase 2: PENDIENTE_VIDEO_ENVIO -> sendVideo -> PENDIENTE_VIDEO -> APROBADA -> PUBLICADA
 
 Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
-Cero tokens IA consumidos.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import re
 import sqlite3
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -38,7 +40,9 @@ _OFFSET_CACHE_KEY = "telegram_getupdates_offset"
 _PENDING_EDIT_CACHE_KEY = "telegram_pending_edit_id"
 _REGEX_TOKEN_TG = re.compile(r"/bot[^/\s]+/")
 _MAX_TG_RESPONSE_BYTES = 2_000_000
+_MAX_TG_VIDEO_BYTES = 50_000_000
 _EXT_VIDEO_LOCAL = frozenset({".mp4", ".mov", ".webm"})
+_ESTILOS_FB_VALIDOS = frozenset({"FB_CRONICA_RECORTE", "FB_ARCHIVO_VIVO", "FB_MISTERIO_DEBATE"})
 
 
 class TelegramTransportProtocol(Protocol):
@@ -95,6 +99,71 @@ class UrllibTelegramTransport:
             return 0, {"ok": False, "description": _sanear_tg_log(str(exc_net))}
 
 
+def _post_multipart_telegram(
+    url: str,
+    fields: dict[str, str],
+    file_field: str,
+    file_path: Path,
+    mime_type: str = "video/mp4",
+    timeout_s: float = 120.0,
+) -> tuple[int, dict[str, object]]:
+    """Sube un archivo MP4 real por multipart/form-data sin dependencias externas."""
+    if not url_publica_segura(url) or not file_path.is_file():
+        return 0, {"ok": False, "description": "URL inválida o archivo inexistente"}
+    tam = file_path.stat().st_size
+    if tam <= 0 or tam > _MAX_TG_VIDEO_BYTES:
+        return 0, {"ok": False, "description": f"Tamaño de vídeo fuera de límite Telegram ({tam} bytes)"}
+
+    boundary = f"----CorrelativasTG{uuid.uuid4().hex}"
+    partes: list[bytes] = []
+    for k, v in fields.items():
+        partes.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+                f"{v}\r\n"
+            ).encode("utf-8")
+        )
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", file_path.name) or "reel.mp4"
+    partes.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{file_field}"; filename="{safe_name}"\r\n'
+            f"Content-Type: {mime_type}\r\n\r\n"
+        ).encode("utf-8")
+    )
+    partes.append(file_path.read_bytes())
+    partes.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    body_bytes = b"".join(partes)
+
+    req = urllib.request.Request(  # noqa: S310
+        url,
+        data=body_bytes,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
+            raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
+            decoded: object = json.loads(raw) if raw.strip() else {}
+            return int(resp.status), decoded if isinstance(decoded, dict) else {"ok": False}
+    except urllib.error.HTTPError as exc:
+        try:
+            raw_err = _sanear_tg_log(exc.read(16384).decode("utf-8", errors="replace"))
+        except OSError:
+            raw_err = ""
+        try:
+            dec_e: object = json.loads(raw_err)
+            return int(exc.code), dec_e if isinstance(dec_e, dict) else {"ok": False, "description": raw_err}
+        except json.JSONDecodeError:
+            return int(exc.code), {"ok": False, "description": raw_err}
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc_net:
+        return 0, {"ok": False, "description": _sanear_tg_log(str(exc_net))}
+
+
 @dataclass(frozen=True, slots=True)
 class PropuestaAprobacion:
     """Solicitud de revisión enviada al editor humano vía Telegram."""
@@ -128,6 +197,14 @@ def _sanear_preview_al_guardar(preview_url: str) -> str:
     if ruta.suffix.lower() in _EXT_VIDEO_LOCAL and ".." not in ruta.parts:
         return txt
     return ""
+
+
+def _leer_payload_dict(raw_json: object) -> dict[str, object]:
+    try:
+        dec: object = json.loads(str(raw_json or "{}"))
+        return dec if isinstance(dec, dict) else {}
+    except json.JSONDecodeError:
+        return {}
 
 
 def _leer_estado_cache(conn: sqlite3.Connection, key: str, default: str = "") -> str:
@@ -194,14 +271,7 @@ def registrar_propuesta_para_revision(
 
 
 def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
-    payload: dict[str, object] = {}
-    try:
-        dec: object = json.loads(str(row["payload_json"]))
-        if isinstance(dec, dict):
-            payload = dec
-    except json.JSONDecodeError:
-        payload = {}
-
+    payload = _leer_payload_dict(row["payload_json"])
     plat = html.escape(str(row["plataforma"]).upper())
     titulo = html.escape(str(row["titulo"])[:220])
     slot_es = html.escape(str(row["slot_propuesto_madrid"]))
@@ -210,6 +280,42 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
     aid = html.escape(str(row["aprobacion_id"]))
     origen = html.escape(str(row["origen_id"])[:80])
     preview_url = str(row["preview_url"] or "").strip()
+    fase = str(payload.get("fase") or "").upper()
+
+    if fase == "GUION":
+        estilo = html.escape(str(payload.get("estilo_fb") or "FB_CRONICA_RECORTE"))
+        motivo_est = html.escape(str(payload.get("motivo_estilo") or "")[:220])
+        loc_raw = str(payload.get("locucion") or "")
+        escenas_raw = payload.get("escenas")
+        escenas = [html.escape(str(e)[:120]) for e in escenas_raw[:3]] if isinstance(escenas_raw, list) else []
+        hook = html.escape(str(payload.get("hook") or "")[:160])
+
+        partes: list[str] = [
+            f"🎬 <b>FASE 1/2 — GUION REEL [{plat}]</b> · <code>{aid}</code>",
+            f"<b>Estilo:</b> {estilo}",
+            f"<b>Por qué este estilo:</b> {motivo_est}" if motivo_est else "",
+            f"<b>Fecha/Hora óptima (ES):</b> {slot_es}",
+            f"<b>Auditor guion:</b> {score:.1f}/10 · <b>Derechos:</b> {derechos}",
+            f"<b>Origen:</b> {origen}",
+            f"<b>Título:</b> {titulo}",
+            f"<b>Hook:</b> {hook}" if hook else "",
+        ]
+        cabecera = [p for p in partes if p]
+        pie = (
+            "\n\n✅ <i>Al pulsar Aceptar se RENDERIZA el vídeo MP4 y te lo envío aquí para verlo antes de publicar.</i>"
+        )
+        base_len = len("\n".join(cabecera)) + len(pie) + 120
+        presupuesto = max(0, min(1800, 3850 - base_len))
+        loc_esc = html.escape(loc_raw[:presupuesto])
+        while len(loc_esc) > presupuesto and loc_raw:
+            loc_raw = loc_raw[: max(0, len(loc_raw) - 40)]
+            loc_esc = html.escape(loc_raw)
+        txt = "\n".join(cabecera)
+        if loc_esc:
+            txt += f"\n\n<b>Guion de locución:</b>\n{loc_esc}"
+        if escenas:
+            txt += "\n\n<b>Escenas en pantalla:</b>\n" + "\n".join(f"• {e}" for e in escenas)
+        return txt + pie
 
     es_video = bool(payload.get("es_video")) or preview_url.lower().endswith(".mp4")
     tipo_pieza = (
@@ -217,7 +323,6 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
         if es_video
         else ("🧵 HILO DE TEXTO/FOTO" if str(row["plataforma"]).lower() in ("threads", "x") else "📸 POST FOTO + TEXTO (NO es vídeo)")
     )
-
     hook = html.escape(str(payload.get("hook") or payload.get("titulo_linea_1") or "")[:180])
     raw_copy = str(
         payload.get("copy_completo") or payload.get("texto_completo") or payload.get("descripcion") or ""
@@ -225,7 +330,7 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
     motivo_slot = html.escape(str(payload.get("motivo_horario") or "Franja óptima por métricas de la plataforma")[:220])
     estrategia = html.escape(str(payload.get("angulo_marketing") or "")[:320])
 
-    cabecera: list[str] = [
+    cabecera = [
         f"📣 <b>REVISIÓN [{plat}]</b> · <code>{aid}</code>",
         f"<b>Formato:</b> {tipo_pieza}",
         f"<b>Fecha/Hora óptima (ES):</b> {slot_es}",
@@ -260,9 +365,9 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
     return texto + pie
 
 
-def _construir_teclado_revision(aprobacion_id: str, preview_url: str) -> dict[str, object]:
+def _construir_teclado_revision(aprobacion_id: str, preview_url: str, *, es_guion: bool = False) -> dict[str, object]:
     fila_acciones: list[dict[str, str]] = [
-        {"text": "✅ Aceptar", "callback_data": f"APROBAR:{aprobacion_id}"},
+        {"text": "✅ Aceptar guion" if es_guion else "✅ Aceptar", "callback_data": f"APROBAR:{aprobacion_id}"},
         {"text": "✏️ Modificar", "callback_data": f"MODIFICAR:{aprobacion_id}"},
         {"text": "❌ Rechazar", "callback_data": f"RECHAZAR:{aprobacion_id}"},
     ]
@@ -273,7 +378,7 @@ def _construir_teclado_revision(aprobacion_id: str, preview_url: str) -> dict[st
 
 
 def _parsear_directivas_edicion(texto: str, payload_actual: dict[str, object]) -> tuple[dict[str, object], str, str, str]:
-    """Interpreta HORA:, TITULO:, HOOK:, COPY:, NOTAS: o texto libre del editor."""
+    """Interpreta HORA:, TITULO:, HOOK:, GUION:, ESTILO:, COPY:, NOTAS: o texto libre."""
     nuevo = dict(payload_actual)
     nuevo_slot_utc = ""
     nuevo_slot_es = ""
@@ -312,6 +417,18 @@ def _parsear_directivas_edicion(texto: str, payload_actual: dict[str, object]) -
                 nuevo["hook"] = val
                 nuevo["titulo_linea_1"] = val
                 hubo_estructurado = True
+        elif upper.startswith("GUION:"):
+            val = l_strip.split(":", 1)[1].strip()
+            if val:
+                nuevo["locucion"] = val
+                hubo_estructurado = True
+        elif upper.startswith("ESTILO:"):
+            val = l_strip.split(":", 1)[1].strip().upper()
+            if val in _ESTILOS_FB_VALIDOS:
+                nuevo["estilo_fb"] = val
+                hubo_estructurado = True
+            else:
+                notas_extra.append(l_strip)
         elif upper.startswith("COPY:"):
             val = l_strip.split(":", 1)[1].strip()
             if val:
@@ -337,7 +454,6 @@ def _worker_json_call(
     method: str = "GET",
     payload: dict[str, object] | None = None,
 ) -> dict[str, object] | None:
-    """Comunica con el Cloudflare Worker opcional del webhook de Telegram."""
     if not url or not url_publica_segura(url):
         return None
     headers = {"Accept": "application/json"}
@@ -360,7 +476,7 @@ def _worker_json_call(
 
 
 class TelegramAprobacionHub:
-    """Gestor de tarjetas y respuestas Telegram Bot API."""
+    """Gestor de tarjetas, vídeos de vista previa y respuestas Telegram Bot API."""
 
     def __init__(
         self,
@@ -378,14 +494,55 @@ class TelegramAprobacionHub:
         url = f"{TELEGRAM_API_BASE}/bot{self._token}/{method}"
         return self._transport.post_json(url, payload)
 
+    def enviar_video_revision(
+        self,
+        *,
+        aprobacion_id: str,
+        ruta_mp4: Path,
+        caption_html: str,
+        preview_url: str = "",
+    ) -> bool:
+        """Envía el MP4 renderizado reproducible dentro de Telegram (Fase 2/2)."""
+        if not self._token or not self._chat_id or not ruta_mp4.is_file():
+            return False
+        teclado = _construir_teclado_revision(aprobacion_id, preview_url, es_guion=False)
+        url = f"{TELEGRAM_API_BASE}/bot{self._token}/sendVideo"
+        status, body = _post_multipart_telegram(
+            url,
+            fields={
+                "chat_id": self._chat_id,
+                "caption": caption_html[:1000],
+                "parse_mode": "HTML",
+                "supports_streaming": "true",
+                "reply_markup": json.dumps(teclado, ensure_ascii=False),
+            },
+            file_field="video",
+            file_path=ruta_mp4,
+            mime_type="video/mp4",
+        )
+        if status == 200 and bool(body.get("ok")):
+            res = body.get("result")
+            msg_id = int(res.get("message_id") or 0) if isinstance(res, dict) else 0
+            self._conn.execute(
+                """
+                UPDATE telegram_aprobaciones
+                SET estado = 'PENDIENTE_VIDEO', telegram_message_id = ?, actualizado_en = ?
+                WHERE aprobacion_id = ?
+                """,
+                (msg_id, utc_now_iso(), aprobacion_id),
+            )
+            self._conn.commit()
+            return True
+        return False
+
     def enviar_pendientes_revision(self, max_envios: int = 5) -> list[str]:
-        """Envía por Telegram las piezas nuevas pendientes de tu revisión."""
+        """Envía por Telegram propuestas nuevas (1 fase o Fase 1 GUION)."""
         if not self._token or not self._chat_id:
             return []
         rows = self._conn.execute(
             """
             SELECT * FROM telegram_aprobaciones
-            WHERE estado = 'PENDIENTE_ENVIO'
+            WHERE estado IN ('PENDIENTE_ENVIO', 'PENDIENTE_GUION_ENVIO')
             ORDER BY slot_propuesto_utc ASC, aprobacion_id ASC
             LIMIT ?
             """,
@@ -396,8 +553,12 @@ class TelegramAprobacionHub:
         ahora = utc_now_iso()
         for row in rows:
             aid = str(row["aprobacion_id"])
+            estado_actual = str(row["estado"])
+            es_guion = estado_actual == "PENDIENTE_GUION_ENVIO"
             texto = _formatear_tarjeta_html(row)
-            teclado = _construir_teclado_revision(aid, str(row["preview_url"] or ""))
+            teclado = _construir_teclado_revision(
+                aid, str(row["preview_url"] or ""), es_guion=es_guion
+            )
             status, body = self._call(
                 "sendMessage",
                 {
@@ -411,13 +572,14 @@ class TelegramAprobacionHub:
             if status == 200 and bool(body.get("ok")):
                 res = body.get("result")
                 msg_id = int(res.get("message_id") or 0) if isinstance(res, dict) else 0
+                nuevo_estado = "PENDIENTE_GUION" if es_guion else "PENDIENTE_REVISION"
                 self._conn.execute(
                     """
                     UPDATE telegram_aprobaciones
-                    SET estado = 'PENDIENTE_REVISION', telegram_message_id = ?, actualizado_en = ?
+                    SET estado = ?, telegram_message_id = ?, actualizado_en = ?
                     WHERE aprobacion_id = ?
                     """,
-                    (msg_id, ahora, aid),
+                    (nuevo_estado, msg_id, ahora, aid),
                 )
                 enviados.append(aid)
         self._conn.commit()
@@ -425,7 +587,13 @@ class TelegramAprobacionHub:
 
     def sincronizar_respuestas_telegram(self) -> dict[str, int]:
         """Lee clics/ediciones desde el Worker (si existe) o vía getUpdates."""
-        resumen: dict[str, int] = {"aprobadas": 0, "rechazadas": 0, "solicitadas_mod": 0, "modificadas": 0}
+        resumen: dict[str, int] = {
+            "aprobadas": 0,
+            "guiones_aprobados": 0,
+            "rechazadas": 0,
+            "solicitadas_mod": 0,
+            "modificadas": 0,
+        }
         if not self._token or not self._chat_id:
             return resumen
 
@@ -492,12 +660,37 @@ class TelegramAprobacionHub:
         if isinstance(msg, dict):
             self._procesar_mensaje_edicion(msg, resumen)
 
+    def _editar_mensaje_o_caption(self, msg_id: int, es_media: bool, html_txt: str) -> None:
+        if msg_id <= 0:
+            return
+        if es_media:
+            self._call(
+                "editMessageCaption",
+                {
+                    "chat_id": self._chat_id,
+                    "message_id": msg_id,
+                    "parse_mode": "HTML",
+                    "caption": html_txt[:1000],
+                },
+            )
+        else:
+            self._call(
+                "editMessageText",
+                {
+                    "chat_id": self._chat_id,
+                    "message_id": msg_id,
+                    "parse_mode": "HTML",
+                    "text": html_txt[:3900],
+                },
+            )
+
     def _procesar_callback(self, cb: dict[str, object], resumen: dict[str, int]) -> None:
         cb_id = str(cb.get("id") or "")
         data = str(cb.get("data") or "").strip()
         msg_obj = cb.get("message")
         chat_id = ""
         msg_id = 0
+        es_media = False
         if isinstance(msg_obj, dict):
             chat_obj = msg_obj.get("chat")
             if isinstance(chat_obj, dict):
@@ -505,6 +698,7 @@ class TelegramAprobacionHub:
             raw_mid = msg_obj.get("message_id")
             if isinstance(raw_mid, int):
                 msg_id = raw_mid
+            es_media = any(k in msg_obj for k in ("video", "photo", "document"))
 
         # Seguridad estricta: ignora cualquier chat distinto al del editor.
         if chat_id != self._chat_id:
@@ -529,30 +723,47 @@ class TelegramAprobacionHub:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Ya fue publicada; no se modifica."})
             return
 
+        payload = _leer_payload_dict(row["payload_json"])
+        es_fase_guion = str(payload.get("fase") or "").upper() == "GUION"
         ahora = utc_now_iso()
+
         if accion == "APROBAR":
-            self._conn.execute(
-                "UPDATE telegram_aprobaciones SET estado = 'APROBADA', actualizado_en = ? WHERE aprobacion_id = ?",
-                (ahora, aid),
-            )
-            self._conn.commit()
-            resumen["aprobadas"] += 1
-            if cb_id:
-                self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Aprobada para su franja óptima."})
-            if msg_id > 0:
-                self._call(
-                    "editMessageText",
-                    {
-                        "chat_id": self._chat_id,
-                        "message_id": msg_id,
-                        "parse_mode": "HTML",
-                        "text": (
-                            f"✅ <b>APROBADA</b> · <code>{html.escape(aid)}</code>\n"
-                            f"<b>Plataforma:</b> {html.escape(str(row['plataforma']).upper())}\n"
-                            f"<b>Se publicará en franja óptima:</b> {html.escape(str(row['slot_propuesto_madrid']))}\n"
-                            f"<b>Título:</b> {html.escape(str(row['titulo']))}"
-                        ),
-                    },
+            if es_fase_guion:
+                self._conn.execute(
+                    "UPDATE telegram_aprobaciones SET estado = 'GUION_APROBADO', actualizado_en = ? WHERE aprobacion_id = ?",
+                    (ahora, aid),
+                )
+                self._conn.commit()
+                resumen["guiones_aprobados"] += 1
+                if cb_id:
+                    self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🎬 Guion aprobado. Renderizando vídeo..."})
+                self._editar_mensaje_o_caption(
+                    msg_id,
+                    es_media,
+                    (
+                        f"🎬 <b>GUION APROBADO</b> · <code>{html.escape(aid)}</code>\n"
+                        f"<b>Título:</b> {html.escape(str(row['titulo']))}\n"
+                        "<i>Renderizando vídeo MP4 para tu revisión final...</i>"
+                    ),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE telegram_aprobaciones SET estado = 'APROBADA', actualizado_en = ? WHERE aprobacion_id = ?",
+                    (ahora, aid),
+                )
+                self._conn.commit()
+                resumen["aprobadas"] += 1
+                if cb_id:
+                    self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Aprobada para su franja óptima."})
+                self._editar_mensaje_o_caption(
+                    msg_id,
+                    es_media,
+                    (
+                        f"✅ <b>APROBADA</b> · <code>{html.escape(aid)}</code>\n"
+                        f"<b>Plataforma:</b> {html.escape(str(row['plataforma']).upper())}\n"
+                        f"<b>Se publicará en franja óptima:</b> {html.escape(str(row['slot_propuesto_madrid']))}\n"
+                        f"<b>Título:</b> {html.escape(str(row['titulo']))}"
+                    ),
                 )
         elif accion == "RECHAZAR":
             self._conn.execute(
@@ -563,19 +774,14 @@ class TelegramAprobacionHub:
             resumen["rechazadas"] += 1
             if cb_id:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "❌ Rechazada."})
-            if msg_id > 0:
-                self._call(
-                    "editMessageText",
-                    {
-                        "chat_id": self._chat_id,
-                        "message_id": msg_id,
-                        "parse_mode": "HTML",
-                        "text": (
-                            f"❌ <b>RECHAZADA</b> · <code>{html.escape(aid)}</code>\n"
-                            f"<b>Título:</b> {html.escape(str(row['titulo']))}"
-                        ),
-                    },
-                )
+            self._editar_mensaje_o_caption(
+                msg_id,
+                es_media,
+                (
+                    f"❌ <b>RECHAZADA</b> · <code>{html.escape(aid)}</code>\n"
+                    f"<b>Título:</b> {html.escape(str(row['titulo']))}"
+                ),
+            )
         elif accion == "MODIFICAR":
             self._conn.execute(
                 "UPDATE telegram_aprobaciones SET estado = 'ESPERANDO_EDICION', actualizado_en = ? WHERE aprobacion_id = ?",
@@ -594,11 +800,13 @@ class TelegramAprobacionHub:
                         "parse_mode": "HTML",
                         "text": (
                             f"✏️ <b>Modificar</b> <code>{html.escape(aid)}</code> ({html.escape(str(row['titulo']))})\n\n"
-                            "Responde con cualquiera de estas líneas (o texto libre):\n"
+                            "Responde con cualquiera de estas líneas:\n"
                             "<code>HORA: 2026-12-28 20:15</code>\n"
                             "<code>TITULO: Nuevo título</code>\n"
                             "<code>HOOK: Nuevo gancho</code>\n"
-                            "<code>COPY: Nuevo texto completo</code>\n"
+                            "<code>GUION: Nueva locución completa</code>\n"
+                            "<code>ESTILO: FB_CRONICA_RECORTE | FB_ARCHIVO_VIVO | FB_MISTERIO_DEBATE</code>\n"
+                            "<code>COPY: Nuevo texto del post</code>\n"
                             "<code>NOTAS: Indicaciones para el agente</code>"
                         ),
                         "reply_markup": {"force_reply": True, "selective": True},
@@ -636,17 +844,17 @@ class TelegramAprobacionHub:
         if row is None or str(row["estado"]) == "PUBLICADA":
             return
 
-        try:
-            dec: object = json.loads(str(row["payload_json"]))
-            payload_act = dec if isinstance(dec, dict) else {}
-        except json.JSONDecodeError:
-            payload_act = {}
-
+        payload_act = _leer_payload_dict(row["payload_json"])
+        es_fase_guion = str(payload_act.get("fase") or "").upper() == "GUION"
         nuevo_payload, nuevo_utc, nuevo_es, notas = _parsear_directivas_edicion(texto, payload_act)
         nuevo_tit = str(nuevo_payload.get("titulo") or row["titulo"])
         slot_utc = nuevo_utc or str(row["slot_propuesto_utc"])
         slot_es = nuevo_es or str(row["slot_propuesto_madrid"])
-        estado_nuevo = "MODIFICADA_REAUDITAR" if "instruccion_editor" in nuevo_payload else "MODIFICADA_LISTA"
+
+        if es_fase_guion:
+            estado_nuevo = "PENDIENTE_GUION"
+        else:
+            estado_nuevo = "MODIFICADA_REAUDITAR" if "instruccion_editor" in nuevo_payload else "MODIFICADA_LISTA"
 
         self._conn.execute(
             """
@@ -683,7 +891,7 @@ class TelegramAprobacionHub:
                 "reply_markup": {
                     "inline_keyboard": [
                         [
-                            {"text": "✅ Aceptar ya", "callback_data": f"APROBAR:{aid}"},
+                            {"text": "✅ Aceptar guion" if es_fase_guion else "✅ Aceptar ya", "callback_data": f"APROBAR:{aid}"},
                             {"text": "❌ Rechazar", "callback_data": f"RECHAZAR:{aid}"},
                         ]
                     ]
@@ -715,10 +923,7 @@ def listar_aprobadas_en_ventana(
     salida: list[dict[str, object]] = []
     for r in rows:
         item: dict[str, object] = {k: r[k] for k in r.keys()}
-        try:
-            item["payload"] = json.loads(str(r["payload_json"]))
-        except json.JSONDecodeError:
-            item["payload"] = {}
+        item["payload"] = _leer_payload_dict(r["payload_json"])
         salida.append(item)
     return salida
 
@@ -729,14 +934,7 @@ def marcar_publicada(conn: sqlite3.Connection, aprobacion_id: str, url_publicada
         "SELECT payload_json FROM telegram_aprobaciones WHERE aprobacion_id = ?",
         (aprobacion_id,),
     ).fetchone()
-    payload: dict[str, object] = {}
-    if row is not None:
-        try:
-            dec: object = json.loads(str(row["payload_json"]))
-            if isinstance(dec, dict):
-                payload = dec
-        except json.JSONDecodeError:
-            payload = {}
+    payload = _leer_payload_dict(row["payload_json"]) if row is not None else {}
     if url_publicada:
         payload["url_publicada"] = url_publicada
     conn.execute(
