@@ -1,4 +1,4 @@
-"""Archivo Nuevo #12 — Pipeline de re-adaptación multi-aspecto y audio -14 LUFS.
+"""Pipeline blindado de re-adaptación multi-aspecto y audio broadcast (-14 LUFS).
 
 Transforma un único vídeo/recurso maestro en variantes nativas:
 - 9:16 vertical con zonas seguras por red (y rótulo hook 0-1.6s para TikTok).
@@ -6,7 +6,7 @@ Transforma un único vídeo/recurso maestro en variantes nativas:
 - 4:5 feed / Threads (1080x1350) y 1:1 cuadrado (1080x1080).
 - 16:9 horizontal (1920x1080) con fondo difuminado broadcast para documentales YT.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
 Cero tokens IA consumidos.
 """
 
@@ -27,6 +27,7 @@ from ecosistema_contratos import (
     AspectoDestino,
     Plataforma,
     escribir_json_atomico,
+    redactar_secretos,
     utc_now_iso,
 )
 
@@ -34,6 +35,7 @@ _FUENTES_BOLD_LINUX: tuple[str, ...] = (
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 )
+_SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,22 +81,27 @@ class PlanVarianteMedia:
         return data
 
 
+def _sanear_slug(slug_raw: str) -> str:
+    limpio = _SLUG_RE.sub("_", str(slug_raw or "").strip()).strip("_-")
+    return limpio[:48] or "pieza_murcia"
+
+
 def sondear_fuente_ffprobe(ruta_entrada: Path) -> SondaMedia | None:
     """Obtiene resolución, duración y presencia de audio con ffprobe."""
     ffprobe_bin = shutil.which("ffprobe")
-    if ffprobe_bin is None or not ruta_entrada.is_file():
+    if ffprobe_bin is None or not ruta_entrada.is_file() or ".." in ruta_entrada.parts:
         return None
     cmd = [
         ffprobe_bin,
-        "-v",
-        "error",
-        "-show_entries",
-        "format=duration:stream=codec_type,width,height",
-        "-of",
-        "json",
+        "-v", "error",
+        "-show_entries", "format=duration:stream=codec_type,width,height",
+        "-of", "json",
         str(ruta_entrada),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=25)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=25)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
     if proc.returncode != 0:
         return None
     try:
@@ -220,17 +227,8 @@ def construir_cmd_loudnorm_pass1(
     """Comando FFmpeg de medición EBU R128 (pasada 1)."""
     filtro = f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json"
     return (
-        "ffmpeg",
-        "-hide_banner",
-        "-nostats",
-        "-i",
-        str(video_entrada),
-        "-vn",
-        "-af",
-        filtro,
-        "-f",
-        "null",
-        "-",
+        "ffmpeg", "-hide_banner", "-nostats", "-threads", "2",
+        "-i", str(video_entrada), "-vn", "-af", filtro, "-f", "null", "-",
     )
 
 
@@ -265,13 +263,16 @@ def ejecutar_loudnorm_pass1(video_entrada: Path) -> LoudnormStats | None:
     """Ejecuta medición real pasada 1 si ffmpeg está disponible."""
     if shutil.which("ffmpeg") is None or not video_entrada.is_file():
         return None
-    proc = subprocess.run(
-        construir_cmd_loudnorm_pass1(video_entrada),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=90,
-    )
+    try:
+        proc = subprocess.run(
+            construir_cmd_loudnorm_pass1(video_entrada),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=90,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
     return parsear_loudnorm_pass1(proc.stderr or "")
 
 
@@ -281,14 +282,15 @@ def construir_filtro_loudnorm_pass2(
     target_tp: float = -1.5,
     target_lra: float = 11.0,
 ) -> str:
-    """Filtro de pasada 2 lineal (o 1 pasada si no hay stats)."""
+    """Filtro EBU R128 pasada 2 lineal + limitador anti-clipping broadcast."""
+    lim = ",alimiter=limit=0.891:attack=5:release=50:level=0"
     if stats is None:
-        return f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}"
+        return f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}{lim}"
     return (
         f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:"
         f"measured_I={stats.input_i}:measured_TP={stats.input_tp}:"
         f"measured_LRA={stats.input_lra}:measured_thresh={stats.input_thresh}:"
-        f"offset={stats.target_offset}:linear=true:print_format=summary"
+        f"offset={stats.target_offset}:linear=true:print_format=summary{lim}"
     )
 
 
@@ -305,6 +307,7 @@ def construir_plan_omnicanal(
     incluir_cuadrado: bool = True,
 ) -> list[PlanVarianteMedia]:
     """Genera plan completo de variantes desde una sola pieza maestra."""
+    slug_ok = _sanear_slug(pieza_slug)
     filtro_audio = construir_filtro_loudnorm_pass2(loudnorm_stats)
     planes: list[PlanVarianteMedia] = []
 
@@ -320,24 +323,14 @@ def construir_plan_omnicanal(
         ancho, alto = _dimensiones_aspecto(asp)
         hk = hook_tiktok if plat == Plataforma.TIKTOK else ""
         vf = _filtro_video_aspecto(origen_w, origen_h, asp, hook_tiktok=hk)
-        destino = salida_dir / f"{pieza_slug}_{nombre}.mp4"
+        destino = salida_dir / f"{slug_ok}_{nombre}.mp4"
         flag_vf = "-filter_complex" if "[0:v]" in vf else "-vf"
 
         cmd: list[str] = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(video_maestro),
-            flag_vf,
-            vf,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "medium",
-            "-crf",
-            "20",
-            "-pix_fmt",
-            "yuv420p",
+            "ffmpeg", "-y", "-threads", "2",
+            "-i", str(video_maestro),
+            flag_vf, vf,
+            "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
         ]
         if tiene_audio:
             cmd.extend(["-af", filtro_audio, "-c:a", "aac", "-b:a", "192k", "-ar", "48000"])
@@ -369,21 +362,11 @@ def construir_plan_omnicanal(
     for nombre, plat, asp in definiciones_img:
         ancho, alto = _dimensiones_aspecto(asp)
         vf_img = _filtro_video_aspecto(origen_w, origen_h, asp)
-        destino_img = salida_dir / f"{pieza_slug}_{nombre}.jpg"
+        destino_img = salida_dir / f"{slug_ok}_{nombre}.jpg"
         cmd_img: tuple[str, ...] = (
-            "ffmpeg",
-            "-y",
-            "-ss",
-            "0.25",
-            "-i",
-            str(video_maestro),
-            "-frames:v",
-            "1",
-            "-vf",
-            vf_img,
-            "-q:v",
-            "2",
-            str(destino_img),
+            "ffmpeg", "-y", "-threads", "2",
+            "-ss", "0.25", "-i", str(video_maestro),
+            "-frames:v", "1", "-vf", vf_img, "-q:v", "2", str(destino_img),
         )
         planes.append(
             PlanVarianteMedia(
@@ -449,15 +432,20 @@ def ejecutar_plan_omnicanal(
             continue
         out_p = Path(plan.ruta_salida)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(plan.comando_ffmpeg, capture_output=True, text=True, check=False, timeout=240)
-        ok = proc.returncode == 0 and out_p.is_file()
+        try:
+            proc = subprocess.run(plan.comando_ffmpeg, capture_output=True, text=True, check=False, timeout=240)
+            ok = proc.returncode == 0 and out_p.is_file()
+            tail = "" if ok else redactar_secretos((proc.stderr or "")[-400:])
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            ok = False
+            tail = redactar_secretos(str(exc)[:200])
         resultados.append(
             {
                 "nombre": plan.nombre,
                 "estado": "ok" if ok else "error",
                 "salida": plan.ruta_salida,
                 "bytes": out_p.stat().st_size if ok else 0,
-                "stderr_tail": "" if ok else (proc.stderr or "")[-400:],
+                "stderr_tail": tail,
             }
         )
 
@@ -499,7 +487,7 @@ def main() -> int:
         dry_run=bool(args.dry_run),
         manifiesto_path=Path(args.manifiesto),
     )
-    print(json.dumps({"ok": True, "total_variantes": res["total_variantes"], "dry_run": res["dry_run"]}))
+    print(redactar_secretos(json.dumps({"ok": True, "total_variantes": res["total_variantes"], "dry_run": res["dry_run"]})))
     return 0
 
 
