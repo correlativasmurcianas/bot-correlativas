@@ -47,8 +47,11 @@ on:
         type: choice
         options:
           - ahuesado_90g
+          - ahuesado_80g
           - estucado_115g
+          - estucado_135g
           - offset_80g
+          - offset_90g
       origen_portada:
         description: 'Imágenes del fondo continuo de la cubierta'
         required: false
@@ -58,6 +61,10 @@ on:
           - ambas
           - historias_ig
           - fototeca
+      isbn:
+        description: 'ISBN-13/10 opcional para EAN-13 (vacío usa secrets.LIBRO_ISBN)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -75,25 +82,47 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 15
+    timeout-minutes: 18
 
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
+      - name: Caché de Typst (paquetes y caché tipográfica)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/typst
+            ~/.local/share/typst
+          key: typst-${{ runner.os }}-0.15-${{ hashFiles('libro_maquetador_typst.py', 'libro_cubierta.py') }}
+          restore-keys: |
+            typst-${{ runner.os }}-0.15-
+            typst-${{ runner.os }}-
+
       - name: Instalar Typst, Segno y RapidFuzz si faltan en la imagen
         run: python -c "import typst, segno, rapidfuzz" 2>/dev/null || pip install --no-cache-dir -q typst segno rapidfuzz
 
-      - name: Ejecutar Orquestador del Libro (v4 Editorial)
+      - name: QA estático aislado (ruff + ty sin secretos)
+        run: |
+          command -v ruff >/dev/null 2>&1 || pip install --no-cache-dir -q ruff
+          command -v ty >/dev/null 2>&1 || pip install --no-cache-dir -q ty
+          ruff check --select E9,F63,F7,F82,F823 libro_bot.py libro_cubierta.py libro_maquetador_typst.py libro_agentes.py libro_derechos.py
+          ty check libro_cubierta.py libro_maquetador_typst.py || echo "::warning::Revisar avisos de tipos en Libro 1 (ty)"
+
+      - name: Ejecutar Orquestador del Libro (v4.2 Editorial)
         env:
           PYTHONUNBUFFERED: "1"
           MODO_LIBRO: ${{ github.event.inputs.modo_libro || 'goteo' }}
           COFRADIA_LIBRO: ${{ github.event.inputs.cofradia || '' }}
           MAX_DOCS_LIBRO: ${{ github.event.inputs.max_docs || '3' }}
-          MAX_SEGUNDOS_TURNO: "720"
+          MAX_SEGUNDOS_TURNO: "780"
           SOLO_BN: ${{ github.event.inputs.estilo_color || 'bn_imprenta' }}
           TIPO_PAPEL: ${{ github.event.inputs.tipo_papel || 'ahuesado_90g' }}
           ORIGEN_PORTADA: ${{ github.event.inputs.origen_portada || 'ambas' }}
+          LIBRO_ISBN: ${{ github.event.inputs.isbn || secrets.LIBRO_ISBN }}
+          LIBRO_AUTOR: ${{ secrets.LIBRO_AUTOR }}
+          LIBRO_DEPOSITO_LEGAL: ${{ secrets.LIBRO_DEPOSITO_LEGAL }}
+          LIBRO_IMPRENTA: ${{ secrets.LIBRO_IMPRENTA }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           LIBRO_DRIVE_FOLDER_ID: ${{ secrets.LIBRO_DRIVE_FOLDER_ID }}
@@ -101,6 +130,10 @@ jobs:
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+          DRIVE_OAUTH_CLIENT_ID: ${{ secrets.DRIVE_OAUTH_CLIENT_ID }}
+          DRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.DRIVE_OAUTH_CLIENT_SECRET }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
+          DRIVE_SHARED_DRIVE: ${{ secrets.DRIVE_SHARED_DRIVE }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
@@ -113,11 +146,13 @@ jobs:
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
         run: python libro_bot.py
 
-      - name: Respaldo de PDFs, Cubiertas, Permisos y Marketing (14 días)
+      - name: Respaldo de PDFs, Cubiertas, Marketing y Pre-flight (14 días, sin emails)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: libro-murcia-salidas
-          path: out_libro/
+          path: |
+            out_libro/
+            !out_libro/DOSSIER_PERMISOS_LEGALES.md
           retention-days: 14
           if-no-files-found: ignore
