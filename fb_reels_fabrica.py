@@ -23,6 +23,7 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+import textwrap
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
