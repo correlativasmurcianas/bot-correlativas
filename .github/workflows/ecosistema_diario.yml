@@ -98,6 +98,20 @@ jobs:
             ecosistema-db-
 
       - name: QA Fail-Closed (Ruff + Ty + Tests)
+        env:
+          TG_WORKER_URL: ""
+          TG_WEBHOOK_SECRET: ""
+          TELEGRAM_BOT_TOKEN: ""
+          TELEGRAM_CHAT_ID: ""
+          GEMINI_API_KEY: ""
+          GROQ_API_KEY: ""
+          ZAI_API_KEY: ""
+          SAMBANOVA_API_KEY: ""
+          NVIDIA_API_KEY: ""
+          COHERE_API_KEY: ""
+          CF_API_TOKEN: ""
+          OPENROUTER_API_KEY: ""
+          MISTRAL_API_KEY: ""
         run: |
           mkdir -p estado docs
           NUEVOS_PY="ecosistema_contratos.py ecosistema_preparador.py fb_reels_fabrica.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py repurpose_omnicanal.py youtube_especialista_y_docs.py youtube_publicador_api.py tiktok_threads_especialistas.py tiktok_publicador_api.py monetizacion_funnel.py landing_generador_static.py"
