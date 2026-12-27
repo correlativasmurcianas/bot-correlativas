@@ -1,34 +1,206 @@
+from __future__ import annotations
+
 import io
 import json
 import math
 import os
 import random
+import re
+import shutil
+import subprocess
 import tempfile
+from typing import Literal
 
 from PIL import Image, ImageEnhance, ImageOps
 
 try:
-    import typst
+    import typst as _typst_mod
 except Exception:
-    typst = None
+    _typst_mod = None
 
-GROSOR_PAPEL_MM = {
+GROSOR_PAPEL_MM: dict[str, float] = {
     "ahuesado_90g": 0.115,
+    "ahuesado_80g": 0.105,
     "estucado_115g": 0.105,
+    "estucado_135g": 0.120,
     "offset_80g": 0.100,
+    "offset_90g": 0.110,
 }
 
-ANCHO_LIBRO_MM = 170.0
-ALTO_LIBRO_MM = 240.0
-SANGRADO_MM = 3.0
+ANCHO_LIBRO_MM: float = 170.0
+ALTO_LIBRO_MM: float = 240.0
+SANGRADO_MM: float = 3.0
+LOMO_MIN_TEXTO_MM: float = 8.0
+DPI_MOSAICO_OBJETIVO: float = 300.0
+MAX_PX_ANCHO_MOSAICO: int = 4600
+
+# ISO/IEC 15420 — EAN-13 (Bookland ISBN-13)
+_EAN13_L: tuple[str, ...] = (
+    "0001101",
+    "0011001",
+    "0010011",
+    "0111101",
+    "0100011",
+    "0110001",
+    "0101111",
+    "0111011",
+    "0110111",
+    "0001011",
+)
+_EAN13_R: tuple[str, ...] = tuple(
+    "".join("1" if b == "0" else "0" for b in pat) for pat in _EAN13_L
+)
+_EAN13_G: tuple[str, ...] = tuple(pat[::-1] for pat in _EAN13_R)
+_EAN13_PARIDAD: tuple[str, ...] = (
+    "LLLLLL",
+    "LLGLGG",
+    "LLGGLG",
+    "LLGGGL",
+    "LGLLGG",
+    "LGGLLG",
+    "LGGGLL",
+    "LGLGLG",
+    "LGLGGL",
+    "LGGLGL",
+)
+_GUARD_INDICES: frozenset[int] = frozenset(
+    (*range(0, 3), *range(45, 50), *range(92, 95))
+)
+
+EstadoIsbn = Literal["VACIO", "VALIDO", "INVALIDO"]
 
 
-def calcular_lomo_mm(num_paginas: int, papel: str = "ahuesado_90g", tapa: str = "blanda") -> float:
+def calcular_lomo_mm(
+    num_paginas: int,
+    papel: str = "ahuesado_90g",
+    tapa: str = "blanda",
+) -> float:
     pags = max(24, int(num_paginas or 80))
     hojas = math.ceil(pags / 2.0)
-    grosor = GROSOR_PAPEL_MM.get(papel, 0.115)
-    extra_carton = 2.6 if tapa == "dura" else 0.6
-    return round(max(5.0, hojas * grosor + extra_carton), 2)
+    grosor = GROSOR_PAPEL_MM.get(papel.strip().lower(), 0.115)
+    tapa_norm = tapa.strip().lower()
+    extra_carton = 2.6 if tapa_norm == "dura" else 0.6
+    return round(max(4.0, hojas * grosor + extra_carton), 2)
+
+
+def _calcular_dc_ean13(doce_digitos: str) -> int:
+    suma = sum(
+        int(ch) * (1 if idx % 2 == 0 else 3)
+        for idx, ch in enumerate(doce_digitos)
+    )
+    return (10 - (suma % 10)) % 10
+
+
+def _validar_isbn10(diez_chars: str) -> bool:
+    if len(diez_chars) != 10 or not diez_chars[:9].isdigit():
+        return False
+    ultimo = diez_chars[9]
+    if ultimo == "X":
+        val_ultimo = 10
+    elif ultimo.isdigit():
+        val_ultimo = int(ultimo)
+    else:
+        return False
+    suma = sum(int(diez_chars[i]) * (10 - i) for i in range(9)) + val_ultimo
+    return suma % 11 == 0
+
+
+def normalizar_isbn_ean13(isbn_raw: str) -> tuple[EstadoIsbn, str, str]:
+    """Valida ISBN-13 (o convierte ISBN-10 válido a 978-...).
+
+    Devuelve ``(estado, digitos_13, etiqueta_formateada)``.
+    """
+    limpio = str(isbn_raw or "").strip().upper()
+    if not limpio:
+        return "VACIO", "", ""
+
+    sin_prefijo = re.sub(r"^ISBN(?:-1[03])?[\s:]*", "", limpio).strip()
+    candidato = re.sub(r"[\s\-–—]+", "", sin_prefijo)
+
+    if len(candidato) == 10 and _validar_isbn10(candidato):
+        cuerpo = "978" + candidato[:9]
+        d13 = cuerpo + str(_calcular_dc_ean13(cuerpo))
+        etiqueta = f"978-{candidato[:9]}-{d13[12]}"
+        return "VALIDO", d13, etiqueta
+
+    if len(candidato) == 13 and candidato.isdigit():
+        if int(candidato[12]) != _calcular_dc_ean13(candidato[:12]):
+            return "INVALIDO", "", ""
+        if re.fullmatch(r"\d+(?:-\d+){2,5}", sin_prefijo):
+            etiqueta = sin_prefijo
+        else:
+            etiqueta = f"{candidato[:3]}-{candidato[3:12]}-{candidato[12]}"
+        return "VALIDO", candidato, etiqueta
+
+    return "INVALIDO", "", ""
+
+
+def generar_svg_ean13_barras(digitos_13: str) -> str:
+    """Genera un código de barras EAN-13 vectorial puro (solo ``<rect>``)."""
+    if len(digitos_13) != 13 or not digitos_13.isdigit():
+        raise ValueError("Se requieren exactamente 13 dígitos numéricos para EAN-13.")
+    if int(digitos_13[12]) != _calcular_dc_ean13(digitos_13[:12]):
+        raise ValueError("Dígito de control EAN-13 inválido.")
+
+    primero = int(digitos_13[0])
+    patron_paridad = _EAN13_PARIDAD[primero]
+
+    partes: list[str] = ["101"]
+    for idx, ch in enumerate(digitos_13[1:7]):
+        dig = int(ch)
+        partes.append(_EAN13_L[dig] if patron_paridad[idx] == "L" else _EAN13_G[dig])
+    partes.append("01010")
+    for ch in digitos_13[7:13]:
+        partes.append(_EAN13_R[int(ch)])
+    partes.append("101")
+    bits = "".join(partes)
+
+    if len(bits) != 95:
+        raise RuntimeError(f"Secuencia EAN-13 corrupta ({len(bits)} módulos).")
+
+    # Quiet zones: 11 módulos a la izquierda + 95 barras + 7 a la derecha = 113
+    margen_izq = 11
+    alto_datos = 50
+    alto_guarda = 55
+
+    rects: list[str] = [
+        '<rect x="0" y="0" width="113" height="55" fill="#FFFFFF"/>'
+    ]
+
+    run_start: int | None = None
+    run_alto: int = 0
+    for i, bit in enumerate(bits):
+        if bit == "1":
+            h_actual = alto_guarda if i in _GUARD_INDICES else alto_datos
+            if run_start is None:
+                run_start = i
+                run_alto = h_actual
+            elif h_actual != run_alto:
+                rects.append(
+                    f'<rect x="{margen_izq + run_start}" y="0" '
+                    f'width="{i - run_start}" height="{run_alto}" fill="#000000"/>'
+                )
+                run_start = i
+                run_alto = h_actual
+        elif run_start is not None:
+            rects.append(
+                f'<rect x="{margen_izq + run_start}" y="0" '
+                f'width="{i - run_start}" height="{run_alto}" fill="#000000"/>'
+            )
+            run_start = None
+
+    if run_start is not None:
+        rects.append(
+            f'<rect x="{margen_izq + run_start}" y="0" '
+            f'width="{len(bits) - run_start}" height="{run_alto}" fill="#000000"/>'
+        )
+
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 113 55" '
+        'shape-rendering="crispEdges">'
+        + "".join(rects)
+        + "</svg>"
+    )
 
 
 def _guardar_portada_img(img_bytes: bytes, path_out: str, solo_bn: bool) -> bool:
@@ -38,10 +210,22 @@ def _guardar_portada_img(img_bytes: bytes, path_out: str, solo_bn: bool) -> bool
         with Image.open(io.BytesIO(img_bytes)) as im:
             if im.size[0] < 300 or im.size[1] < 300:
                 return False
-            out = im.convert("L") if solo_bn else im.convert("RGB")
-            out.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
-            out.save(path_out, format="JPEG", quality=93, optimize=True)
-            out.close()
+            orientada = ImageOps.exif_transpose(im)
+            base = orientada if orientada is not None else im
+            out = base.convert("L") if solo_bn else base.convert("RGB")
+            try:
+                if solo_bn:
+                    out = ImageOps.autocontrast(out, cutoff=1)
+                out.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+                out.save(
+                    path_out,
+                    format="JPEG",
+                    quality=93,
+                    subsampling=0,
+                    optimize=True,
+                )
+            finally:
+                out.close()
             return True
     except Exception:
         return False
@@ -54,77 +238,174 @@ def _construir_mosaico_continuo(
     out_path: str,
     solo_bn: bool = False,
     seed_txt: str = "",
-) -> bool:
-    """Construye un mosaico continuo (Contraportada + Lomo + Portada) en ladrillo con velo editorial."""
-    validas = []
-    for raw in (imgs_bytes or []):
+) -> int:
+    """Construye mosaico continuo edge-to-edge (incluye sangrado) y devuelve el DPI real."""
+    validas: list[Image.Image] = []
+    for raw in imgs_bytes:
         if not raw or len(raw) < 1200:
             continue
         try:
             with Image.open(io.BytesIO(raw)) as im:
                 if im.size[0] >= 180 and im.size[1] >= 180:
-                    validas.append(ImageOps.exif_transpose(im).convert("RGB"))
+                    orientada = ImageOps.exif_transpose(im)
+                    base = orientada if orientada is not None else im
+                    validas.append(base.convert("RGB"))
         except Exception:
             continue
-        if len(validas) >= 60:
+        if len(validas) >= 64:
             break
 
     if not validas:
-        return False
+        return 0
 
-    # ~215 DPI reales sobre la cubierta desplegada (~3050 x 2090 px)
-    px_por_mm = 8.5
-    W = max(1600, int(round(ancho_tot_mm * px_por_mm)))
-    H = max(1100, int(round(alto_tot_mm * px_por_mm)))
+    try:
+        px_por_mm = DPI_MOSAICO_OBJETIVO / 25.4
+        ancho_px = int(round(ancho_tot_mm * px_por_mm))
+        if ancho_px > MAX_PX_ANCHO_MOSAICO:
+            px_por_mm = MAX_PX_ANCHO_MOSAICO / max(1.0, ancho_tot_mm)
+            ancho_px = MAX_PX_ANCHO_MOSAICO
 
-    rng = random.Random(seed_txt or "correlativas")
-    rng.shuffle(validas)
+        width_px = max(1800, ancho_px)
+        height_px = max(1200, int(round(alto_tot_mm * px_por_mm)))
+        dpi_real = int(round(px_por_mm * 25.4))
 
-    n_filas = 5
-    gap = 4
-    row_h = (H - gap * (n_filas + 1)) // n_filas
-    canvas = Image.new("RGB", (W, H), (14, 14, 14) if solo_bn else (32, 10, 10))
+        rng = random.Random(seed_txt or "correlativas")
+        rng.shuffle(validas)
 
-    idx_img = 0
-    for r in range(n_filas):
-        y = gap + r * (row_h + gap)
-        x = -int((r % 2) * row_h * 0.48)  # desplazamiento en ladrillo para romper líneas rectas
-        while x < W:
-            im_src = validas[idx_img % len(validas)]
-            idx_img += 1
-            iw, ih = im_src.size
-            ratio = max(0.68, min(1.38, iw / max(1.0, float(ih))))
-            tile_w = max(int(row_h * 0.72), int(round(row_h * ratio)))
-            tile = ImageOps.fit(im_src, (tile_w, row_h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.38))
-            if solo_bn:
-                tile = tile.convert("L").convert("RGB")
-            else:
-                # Duotono cálido sutil para dar unidad editorial a fotos de distintas épocas
-                gray = tile.convert("L")
-                sep = ImageOps.colorize(gray, black=(26, 12, 12), white=(236, 224, 204))
-                tile = Image.blend(tile, sep, 0.58)
-                gray.close()
-                sep.close()
-            canvas.paste(tile, (x, y))
-            tile.close()
-            x += tile_w + gap
+        n_filas = 5
+        gap = max(3, int(round(px_por_mm * 0.45)))
+        row_h = max(120, (height_px - gap * (n_filas + 1)) // n_filas)
+        fondo_rgb: tuple[int, int, int] = (14, 14, 14) if solo_bn else (32, 10, 10)
+        canvas = Image.new("RGB", (width_px, height_px), fondo_rgb)
 
-    for v in validas:
         try:
-            v.close()
-        except Exception:
-            pass
+            idx_img = 0
+            for r in range(n_filas):
+                y = gap + r * (row_h + gap)
+                x = -int((r % 2) * row_h * 0.48)
+                while x < width_px:
+                    im_src = validas[idx_img % len(validas)]
+                    idx_img += 1
+                    iw, ih = im_src.size
+                    ratio = max(0.68, min(1.38, iw / max(1.0, float(ih))))
+                    tile_w = max(int(row_h * 0.72), int(round(row_h * ratio)))
+                    tile = ImageOps.fit(
+                        im_src,
+                        (tile_w, row_h),
+                        method=Image.Resampling.LANCZOS,
+                        centering=(0.5, 0.38),
+                    )
+                    try:
+                        gray = tile.convert("L")
+                        try:
+                            gray = ImageOps.autocontrast(gray, cutoff=1)
+                            if solo_bn:
+                                tile_final = gray.convert("RGB")
+                            else:
+                                sep = ImageOps.colorize(
+                                    gray,
+                                    black=(26, 12, 12),
+                                    white=(236, 224, 204),
+                                )
+                                try:
+                                    tile_final = Image.blend(tile, sep, 0.58)
+                                finally:
+                                    sep.close()
+                        finally:
+                            gray.close()
+                        try:
+                            canvas.paste(tile_final, (x, y))
+                        finally:
+                            tile_final.close()
+                    finally:
+                        tile.close()
+                    x += tile_w + gap
 
-    # Velo editorial suave para que los títulos contrasten sin tapar las fotografías
-    canvas = ImageEnhance.Contrast(canvas).enhance(1.08)
-    velo_col = (14, 14, 14, 148) if solo_bn else (42, 10, 10, 142)
-    velo = Image.new("RGBA", (W, H), velo_col)
-    comp = Image.alpha_composite(canvas.convert("RGBA"), velo).convert("RGB")
-    canvas.close()
-    velo.close()
-    comp.save(out_path, format="JPEG", quality=92, optimize=True)
-    comp.close()
-    return True
+            contrastada = ImageEnhance.Contrast(canvas).enhance(1.08)
+            try:
+                velo_col: tuple[int, int, int, int] = (
+                    (14, 14, 14, 148) if solo_bn else (42, 10, 10, 142)
+                )
+                velo = Image.new("RGBA", (width_px, height_px), velo_col)
+                base_rgba = contrastada.convert("RGBA")
+                try:
+                    comp_rgba = Image.alpha_composite(base_rgba, velo)
+                    try:
+                        comp_rgb = comp_rgba.convert("RGB")
+                        try:
+                            comp_rgb.save(
+                                out_path,
+                                format="JPEG",
+                                quality=92,
+                                subsampling=0,
+                                optimize=True,
+                                dpi=(dpi_real, dpi_real),
+                            )
+                        finally:
+                            comp_rgb.close()
+                    finally:
+                        comp_rgba.close()
+                finally:
+                    base_rgba.close()
+                    velo.close()
+            finally:
+                contrastada.close()
+        finally:
+            canvas.close()
+    finally:
+        for v in validas:
+            try:
+                v.close()
+            except Exception:
+                pass
+
+    return dpi_real
+
+
+def _compilar_typst_pdf_a2b(
+    typ_path: str,
+    out_pdf_path: str,
+    root_dir: str,
+) -> str:
+    """Compila el documento Typst intentando PDF/A-2b (Typst 0.14+/0.15+)."""
+    if _typst_mod is not None:
+        try:
+            _typst_mod.compile(
+                typ_path,
+                output=out_pdf_path,
+                root=root_dir,
+                pdf_standards=["a-2b"],
+            )
+            return "PDF/A-2b"
+        except TypeError:
+            _typst_mod.compile(typ_path, output=out_pdf_path, root=root_dir)
+            return "PDF-1.7"
+
+    typst_bin = shutil.which("typst")
+    if typst_bin is None:
+        raise RuntimeError(
+            "Typst no está disponible (ni el paquete Python 'typst' ni el binario CLI)."
+        )
+
+    cmd_pdfa = [
+        typst_bin,
+        "compile",
+        "--root",
+        root_dir,
+        "--pdf-standard",
+        "a-2b",
+        typ_path,
+        out_pdf_path,
+    ]
+    res = subprocess.run(cmd_pdfa, capture_output=True, text=True, check=False)
+    if res.returncode == 0:
+        return "PDF/A-2b"
+
+    cmd_std = [typst_bin, "compile", "--root", root_dir, typ_path, out_pdf_path]
+    res_std = subprocess.run(cmd_std, capture_output=True, text=True, check=False)
+    if res_std.returncode != 0:
+        raise RuntimeError(f"Error compilando cubierta Typst: {res_std.stderr.strip()}")
+    return "PDF-1.7"
 
 
 def compilar_cubierta_desplegada(
@@ -141,20 +422,38 @@ def compilar_cubierta_desplegada(
     autor: str = "Las Correlativas Murcianas",
     portada_img_bytes: bytes = b"",
     collage_imgs_bytes: list[bytes] | None = None,
-) -> dict:
-    if typst is None:
+    sangrado_mm: float = SANGRADO_MM,
+) -> dict[str, str | float | int | bool]:
+    if _typst_mod is None and shutil.which("typst") is None:
         raise RuntimeError("Typst no está instalado para generar la cubierta desplegada.")
 
+    sang_mm = max(2.0, min(25.0, float(sangrado_mm)))
     lomo_mm = calcular_lomo_mm(num_paginas, papel=papel, tapa=tapa)
-    ancho_tot = round(SANGRADO_MM + ANCHO_LIBRO_MM + lomo_mm + ANCHO_LIBRO_MM + SANGRADO_MM, 2)
-    alto_tot = round(SANGRADO_MM + ALTO_LIBRO_MM + SANGRADO_MM, 2)
+    texto_lomo_visible = lomo_mm >= LOMO_MIN_TEXTO_MM
+    if not texto_lomo_visible:
+        print(
+            f"   ⚠️ Lomo de {lomo_mm:.2f} mm (< {LOMO_MIN_TEXTO_MM:.1f} mm): "
+            "se omite el texto en el lomo para evitar desbordes de encuadernación."
+        )
+
+    ancho_tot = round(sang_mm + ANCHO_LIBRO_MM + lomo_mm + ANCHO_LIBRO_MM + sang_mm, 2)
+    alto_tot = round(sang_mm + ALTO_LIBRO_MM + sang_mm, 2)
+    mark_len = round(max(0.5, sang_mm - 0.5), 2)
+
+    estado_isbn, isbn_13, isbn_etiqueta = normalizar_isbn_ean13(isbn)
+    if estado_isbn == "INVALIDO":
+        print(
+            f"   ⚠️ LIBRO_ISBN inválido ({isbn!r}): no se genera código de barras EAN-13 "
+            "para impedir un código defectuoso en imprenta."
+        )
 
     bg_hex = "#141414" if solo_bn else "#421111"
     velo_caja = "#121212d4" if solo_bn else "#290a0ad4"
     velo_lomo = "#101010df" if solo_bn else "#220808df"
-    paper_hex = "#f4efe6" if not solo_bn else "#f6f6f6"
+    paper_hex = "#f6f6f6" if solo_bn else "#f4efe6"
     oro_hex = "#cccccc" if solo_bn else "#cfa95a"
     ink_hex = "#1a1817"
+    err_hex = "#222222" if solo_bn else "#8b1e1e"
 
     sinopsis_txt = str(sinopsis or "").strip() or (
         "Obra de investigación histórica en fuente cerrada sobre la Semana Santa de Murcia capital. "
@@ -163,27 +462,66 @@ def compilar_cubierta_desplegada(
     )
     bullets_lst = [str(b).strip() for b in (bullets or []) if str(b).strip()][:4]
 
+    if lomo_mm >= 14.0:
+        lomo_font_pt = 9.4
+    elif lomo_mm >= 11.0:
+        lomo_font_pt = 7.8
+    else:
+        lomo_font_pt = 6.2
+    mostrar_autor_lomo = lomo_mm >= 12.0
+
+    parent_dir = os.path.dirname(os.path.abspath(out_pdf_path))
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+
     with tempfile.TemporaryDirectory() as work_dir:
         mosaico_file = ""
-        if collage_imgs_bytes and _construir_mosaico_continuo(
-            collage_imgs_bytes, ancho_tot, alto_tot, os.path.join(work_dir, "mosaico.jpg"),
-            solo_bn=solo_bn, seed_txt=titulo_obra,
-        ):
-            mosaico_file = "mosaico.jpg"
+        dpi_mosaico = 0
+        if collage_imgs_bytes:
+            dpi_mosaico = _construir_mosaico_continuo(
+                collage_imgs_bytes,
+                ancho_tot,
+                alto_tot,
+                os.path.join(work_dir, "mosaico.jpg"),
+                solo_bn=solo_bn,
+                seed_txt=titulo_obra,
+            )
+            if dpi_mosaico > 0:
+                mosaico_file = "mosaico.jpg"
 
         img_file = ""
-        if not mosaico_file and portada_img_bytes and _guardar_portada_img(portada_img_bytes, os.path.join(work_dir, "cover_art.jpg"), solo_bn):
-            img_file = "cover_art.jpg"
+        if not mosaico_file and portada_img_bytes:
+            if _guardar_portada_img(
+                portada_img_bytes,
+                os.path.join(work_dir, "cover_art.jpg"),
+                solo_bn=solo_bn,
+            ):
+                img_file = "cover_art.jpg"
 
-        payload = {
+        barcode_svg_file = ""
+        if estado_isbn == "VALIDO":
+            svg_ean = generar_svg_ean13_barras(isbn_13)
+            with open(os.path.join(work_dir, "ean13.svg"), "w", encoding="utf-8") as fs:
+                fs.write(svg_ean)
+            barcode_svg_file = "ean13.svg"
+
+        payload: dict[str, object] = {
             "titulo": titulo_obra,
             "subtitulo": subtitulo,
             "autor": autor,
             "sinopsis": sinopsis_txt,
             "bullets": bullets_lst,
-            "isbn": isbn or "ESPACIO RESERVADO ISBN / CÓDIGO DE BARRAS",
+            "isbn_estado": estado_isbn,
+            "isbn_13": isbn_13,
+            "isbn_etiqueta": isbn_etiqueta,
+            "barcode_svg": barcode_svg_file,
+            "d0": isbn_13[0] if len(isbn_13) == 13 else "",
+            "d_izq": isbn_13[1:7] if len(isbn_13) == 13 else "",
+            "d_der": isbn_13[7:13] if len(isbn_13) == 13 else "",
             "lomo_mm": lomo_mm,
-            "num_paginas": num_paginas,
+            "texto_lomo_visible": texto_lomo_visible,
+            "mostrar_autor_lomo": mostrar_autor_lomo,
+            "num_paginas": int(num_paginas),
             "img_file": img_file,
             "mosaico_file": mosaico_file,
         }
@@ -198,16 +536,26 @@ def compilar_cubierta_desplegada(
 #let C_CREMA = rgb("{paper_hex}")
 #let C_ORO = rgb("{oro_hex}")
 #let C_INK = rgb("{ink_hex}")
-#let SANG = {SANGRADO_MM}mm
-#let W_LIB = {ANCHO_LIBRO_MM}mm
-#let H_LIB = {ALTO_LIBRO_MM}mm
-#let W_LOMO = {lomo_mm}mm
+#let C_ERR = rgb("{err_hex}")
 
-#set document(title: D.titulo + " — Cubierta", author: D.autor)
+#let SANG = {sang_mm:.2f}mm
+#let MARK = {mark_len:.2f}mm
+#let W_LIB = {ANCHO_LIBRO_MM:.2f}mm
+#let H_LIB = {ALTO_LIBRO_MM:.2f}mm
+#let W_LOMO = {lomo_mm:.2f}mm
+#let W_TOT = {ancho_tot:.2f}mm
+#let H_TOT = {alto_tot:.2f}mm
+
+#set document(
+  title: D.titulo + " — Cubierta",
+  author: D.autor,
+  description: D.subtitulo,
+  keywords: ("Semana Santa", "Murcia", "Historia", "Archivo"),
+)
 #set text(font: ("Liberation Serif", "DejaVu Serif"), lang: "es", hyphenate: true, fill: C_CREMA)
 #set page(
-  width: {ancho_tot}mm,
-  height: {alto_tot}mm,
+  width: W_TOT,
+  height: H_TOT,
   margin: 0mm,
   fill: C_BG,
   background: if D.mosaico_file != "" {{
@@ -215,17 +563,45 @@ def compilar_cubierta_desplegada(
   }} else {{ none }},
 )
 
-// Guías discretas de plegado del lomo en zona de sangrado
-#place(top + left, dx: SANG + W_LIB, dy: 0mm, line(angle: 90deg, length: SANG, stroke: 0.35pt + C_ORO))
-#place(bottom + left, dx: SANG + W_LIB, dy: 0mm, line(angle: 90deg, length: SANG, stroke: 0.35pt + C_ORO))
-#place(top + left, dx: SANG + W_LIB + W_LOMO, dy: 0mm, line(angle: 90deg, length: SANG, stroke: 0.35pt + C_ORO))
-#place(bottom + left, dx: SANG + W_LIB + W_LOMO, dy: 0mm, line(angle: 90deg, length: SANG, stroke: 0.35pt + C_ORO))
+// Marcas de corte y plegado estrictamente dentro de la zona de sangrado
+#let marca_v(x, y) = place(
+  top + left,
+  dx: x,
+  dy: y,
+  line(start: (0mm, 0mm), end: (0mm, MARK), stroke: 0.3pt + C_ORO),
+)
+#let marca_h(x, y) = place(
+  top + left,
+  dx: x,
+  dy: y,
+  line(start: (0mm, 0mm), end: (MARK, 0mm), stroke: 0.3pt + C_ORO),
+)
+
+// Corte exterior (esquinas)
+#marca_v(SANG, 0mm)
+#marca_v(W_TOT - SANG, 0mm)
+#marca_v(SANG, H_TOT - MARK)
+#marca_v(W_TOT - SANG, H_TOT - MARK)
+#marca_h(0mm, SANG)
+#marca_h(W_TOT - MARK, SANG)
+#marca_h(0mm, H_TOT - SANG)
+#marca_h(W_TOT - MARK, H_TOT - SANG)
+
+// Plegado del lomo (solo en sangrado para evitar líneas desfasadas en corte)
+#marca_v(SANG + W_LIB, 0mm)
+#marca_v(SANG + W_LIB, H_TOT - MARK)
+#marca_v(SANG + W_LIB + W_LOMO, 0mm)
+#marca_v(SANG + W_LIB + W_LOMO, H_TOT - MARK)
 
 #grid(
   columns: (SANG + W_LIB, W_LOMO, W_LIB + SANG),
   rows: (100%,),
   // 1. CONTRAPORTADA
-  box(width: 100%, height: 100%, inset: (left: SANG + 16mm, right: 16mm, top: SANG + 20mm, bottom: SANG + 18mm))[
+  box(
+    width: 100%,
+    height: 100%,
+    inset: (left: SANG + 16mm, right: 16mm, top: SANG + 20mm, bottom: SANG + 18mm),
+  )[
     #rect(width: 100%, height: 100%, fill: C_VELO, stroke: 0.7pt + C_ORO, inset: 10mm)[
       #text(size: 7.8pt, weight: "bold", fill: C_ORO, tracking: 1.4pt)[HISTORIA DOCUMENTAL DE MURCIA]
       #v(4mm)
@@ -236,41 +612,95 @@ def compilar_cubierta_desplegada(
       ]
       #if D.bullets.len() > 0 [
         #v(6mm)
-        #set text(size: 8.6pt, fill: C_ORO)
-        #set par(justify: false, leading: 0.55em)
+        #set text(size: 8.5pt, fill: C_ORO)
+        #set par(justify: false, leading: 0.56em)
         #for b in D.bullets [• #text(fill: C_CREMA)[#b] \\ ]
       ]
       #v(1fr)
       #grid(
-        columns: (1fr, 40mm),
+        columns: (1fr, 42mm),
+        gutter: 4mm,
         align: (left + bottom, right + bottom),
         [
           #text(size: 8.0pt, weight: "bold", fill: C_ORO)[#D.autor] \\
-          #text(size: 7.2pt, fill: C_CREMA)[@lascorrelativasmurcianas · #D.num_paginas págs.]
+          #text(size: 7.1pt, fill: C_CREMA)[@lascorrelativasmurcianas · #D.num_paginas págs.]
         ],
-        rect(width: 38mm, height: 22mm, fill: white, stroke: 0.4pt + C_ORO, inset: 3pt)[
-          #align(center + horizon, text(size: 6.4pt, fill: C_INK)[#D.isbn])
+        if D.isbn_estado == "VALIDO" and D.barcode_svg != "" [
+          #rect(
+            width: 42mm,
+            height: 27mm,
+            fill: white,
+            stroke: 0.35pt + C_ORO,
+            inset: (x: 2.35mm, top: 1.5mm, bottom: 1.3mm),
+          )[
+            #set text(font: ("Liberation Sans", "DejaVu Sans"), fill: black, hyphenate: false)
+            #align(center)[
+              #text(size: 5.8pt, weight: "bold", tracking: 0.25pt)[ISBN #D.isbn_etiqueta]
+              #v(0.7mm)
+              #image(D.barcode_svg, width: 37.29mm, height: 18.15mm)
+              #v(0.45mm)
+              #box(width: 37.29mm)[
+                #grid(
+                  columns: (11fr, 3fr, 42fr, 5fr, 42fr, 10fr),
+                  align: (center, center, center, center, center, center),
+                  text(size: 6.4pt, weight: "bold")[#D.d0],
+                  [],
+                  text(size: 6.4pt, weight: "bold", tracking: 0.85pt)[#D.d_izq],
+                  [],
+                  text(size: 6.4pt, weight: "bold", tracking: 0.85pt)[#D.d_der],
+                  [],
+                )
+              ]
+            ]
+          ]
+        ] else if D.isbn_estado == "INVALIDO" [
+          #rect(width: 42mm, height: 24mm, fill: white, stroke: 0.9pt + C_ERR, inset: 2.5mm)[
+            #align(center + horizon)[
+              #text(size: 6.0pt, weight: "bold", fill: C_ERR)[ISBN INVÁLIDO] \\
+              #v(1mm)
+              #text(size: 5.4pt, fill: C_INK)[Revisar dígito de control antes de imprenta]
+            ]
+          ]
+        ] else [
+          #rect(width: 42mm, height: 24mm, fill: white, stroke: 0.45pt + C_ORO, inset: 2.5mm)[
+            #align(center + horizon)[
+              #text(size: 5.8pt, fill: C_INK)[ESPACIO RESERVADO \\ ISBN / EAN-13]
+            ]
+          ]
         ],
       )
     ]
   ],
-  // 2. LOMO CALCULADO (fondo translúcido para continuidad del mosaico y lectura nítida)
-  box(width: 100%, height: 100%, fill: C_VELO_LOMO, stroke: (x: 0.35pt + C_ORO))[
-    #align(center + horizon)[
-      #rotate(-90deg, reflow: true)[
-        #box(width: H_LIB - 32mm)[
-          #grid(
-            columns: (1fr, auto),
-            align: (left + horizon, right + horizon),
-            text(size: if W_LOMO >= 14mm {{ 9.2pt }} else {{ 7.2pt }}, weight: "bold", fill: C_CREMA)[#upper(D.titulo)],
-            text(size: 6.8pt, fill: C_ORO)[#D.autor],
-          )
+  // 2. LOMO CALCULADO (sin texto si < 8 mm para proteger de desvíos de plegado)
+  box(width: 100%, height: 100%, fill: C_VELO_LOMO)[
+    #if D.texto_lomo_visible [
+      #align(center + horizon)[
+        #rotate(-90deg, reflow: true)[
+          #box(width: H_LIB - 34mm)[
+            #if D.mostrar_autor_lomo [
+              #grid(
+                columns: (1fr, auto),
+                gutter: 4mm,
+                align: (left + horizon, right + horizon),
+                text(size: {lomo_font_pt:.1f}pt, weight: "bold", fill: C_CREMA)[#upper(D.titulo)],
+                text(size: 6.6pt, fill: C_ORO)[#D.autor],
+              )
+            ] else [
+              #align(center + horizon)[
+                #text(size: {lomo_font_pt:.1f}pt, weight: "bold", fill: C_CREMA)[#upper(D.titulo)]
+              ]
+            ]
+          ]
         ]
       ]
     ]
   ],
   // 3. PORTADA
-  box(width: 100%, height: 100%, inset: (left: 16mm, right: SANG + 16mm, top: SANG + 20mm, bottom: SANG + 18mm))[
+  box(
+    width: 100%,
+    height: 100%,
+    inset: (left: 16mm, right: SANG + 16mm, top: SANG + 20mm, bottom: SANG + 18mm),
+  )[
     #rect(width: 100%, height: 100%, stroke: 1.2pt + C_ORO, inset: 3.5mm)[
       #rect(width: 100%, height: 100%, fill: C_VELO, stroke: 0.45pt + C_ORO, inset: 10mm)[
         #align(center)[
@@ -303,14 +733,22 @@ def compilar_cubierta_desplegada(
         typ_path = os.path.join(work_dir, "cubierta.typ")
         with open(typ_path, "w", encoding="utf-8") as ft:
             ft.write(typ_code)
-        typst.compile(typ_path, output=out_pdf_path, root=work_dir)
+        pdf_standard = _compilar_typst_pdf_a2b(typ_path, out_pdf_path, work_dir)
 
     return {
         "out_pdf": out_pdf_path,
         "lomo_mm": lomo_mm,
+        "texto_lomo_visible": texto_lomo_visible,
+        "sangrado_mm": sang_mm,
         "ancho_total_mm": ancho_tot,
         "alto_total_mm": alto_tot,
-        "num_paginas_interior": num_paginas,
+        "num_paginas_interior": int(num_paginas),
         "papel": papel,
+        "tapa": tapa,
         "mosaico_usado": bool(mosaico_file),
+        "dpi_mosaico": dpi_mosaico,
+        "isbn_estado": estado_isbn,
+        "isbn_normalizado": isbn_etiqueta,
+        "ean13_svg_generado": estado_isbn == "VALIDO",
+        "pdf_standard": pdf_standard,
     }
