@@ -1,10 +1,14 @@
 """Módulo de Paleografía y Grafología Forense (Libro 2 — Francisco Salzillo).
 
 Incluye:
-- Laboratorio OpenCV (deskew, supresión sangrado LAB, chroma ferrogálica, Sauvola).
-- Cascada multi-IA con backoff exponencial real para Z.AI y cooldown por modelo.
-- Frontera IA anti prompt-injection (`ecosistema_contratos`) y redacción total de logs.
-- Consejo de 4 especialistas forenses y juez determinista de cobertura de líneas.
+- Laboratorio OpenCV (deskew con hook opcional `sbrunner/deskew`, supresión sangrado LAB,
+  chroma ferrogálica, Sauvola).
+- Cascada multi-IA actualizada (dic 2026): Gemini, Groq (sin modelos deprecados),
+  Cerebras (opcional), Z.AI (sin doble espera), NVIDIA NIM (GLM-5.3-Flash / Qwen4 / Gemma-4),
+  Cohere, SambaNova, Cloudflare Workers AI, OpenRouter y Mistral.
+- Presupuesto de tiempo por llamada (`max_total_s`), cooldown escalonado real, descarte de
+  modelos 404/410, reintento compacto ante HTTP 413 y logging HTTP completo redactado.
+- Frontera IA anti prompt-injection (`ecosistema_contratos`) y consejo de 4 especialistas.
 """
 
 from __future__ import annotations
@@ -12,10 +16,11 @@ from __future__ import annotations
 import base64
 import difflib
 import hashlib
+import importlib
+import importlib.util
 import io
 import json
 import os
-import random
 import re
 import time
 import unicodedata
@@ -71,6 +76,7 @@ GUIA_GRAFOLOGIA_XVIII = """GUÍA DE GRAFOLOGÍA Y ABREVIATURAS NOTARIALES (MURCI
 
 _CLIENTES_GEM: dict[str, genai.Client] = {}
 _PROVS_AGOTADOS: set[tuple[str, str]] = set()
+_PROVS_MOD_AGOTADOS: set[tuple[str, str, str]] = set()
 _PROVS_MOD_COOLDOWN: dict[tuple[str, str, str], float] = {}
 _PROVS_MOD_FALLOS: dict[tuple[str, str, str], int] = {}
 _GEM_AGOTADOS: set[tuple[int, str]] = set()
@@ -78,6 +84,9 @@ _GEM_COOLDOWN: dict[tuple[int, str], float] = {}
 _GEM_MOD_COOLDOWN: dict[str, float] = {}
 _ULTIMO_PROVEEDOR: str = ""
 _KRAKEN_CACHE: dict[str, object] = {"path": "", "net": None}
+
+# Modelos retirados conocidos (filtro defensivo frente a cachés antiguas de ia_comite)
+_GROQ_DEPREC_SUBS: tuple[str, ...] = ("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen3.6")
 
 
 def _limpiar(txt: object) -> str:
@@ -148,25 +157,44 @@ def _descubrir_gemini(rapido: bool = False) -> list[str]:
 
 
 def _descubrir_groq(es_vision: bool) -> list[str]:
+    base = (
+        ["qwen/qwen3.8-27b"]
+        if es_vision
+        else ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+    )
     if ia_comite is not None and hasattr(ia_comite, "descubrir_modelos_groq"):
         try:
-            ms = ia_comite.descubrir_modelos_groq(es_vision=es_vision)
+            ms = [
+                str(m).strip()
+                for m in (ia_comite.descubrir_modelos_groq(es_vision=es_vision) or [])
+                if str(m).strip()
+                and not any(dep in str(m).lower() for dep in _GROQ_DEPREC_SUBS)
+            ]
             if ms:
-                return list(ms)[:3]
+                for b in base:
+                    if b not in ms:
+                        ms.append(b)
+                return ms[:3]
         except Exception:
             pass
-    return ["qwen/qwen3.8-27b"] if es_vision else ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+    return base
 
 
-def _descubrir_nvidia() -> list[str]:
+def _descubrir_nvidia(es_vision: bool = False) -> list[str]:
+    if es_vision:
+        return ["z-ai/glm-5.3-flash", "google/gemma-4-31b-it", "qwen/qwen4-35b-a3b"]
+    out: list[str] = ["z-ai/glm-5.3-flash", "google/gemma-4-31b-it", "qwen/qwen4-35b-a3b"]
     if ia_comite is not None and hasattr(ia_comite, "descubrir_modelos_nvidia"):
         try:
             ms = ia_comite.descubrir_modelos_nvidia()
             if ms:
-                return list(ms)[:2]
+                for m in ms:
+                    ms_s = str(m).strip()
+                    if ms_s and ms_s not in out:
+                        out.append(ms_s)
         except Exception:
             pass
-    return ["google/gemma-4-31b-it"]
+    return out[:3]
 
 
 def _descubrir_openrouter(es_vision: bool) -> list[str]:
@@ -213,7 +241,7 @@ def _extraer_json(txt: str) -> dict | None:
 def _cliente_gem(k: str, forzar: bool = False) -> genai.Client:
     if forzar or k not in _CLIENTES_GEM:
         try:
-            _CLIENTES_GEM[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=45_000))
+            _CLIENTES_GEM[k] = genai.Client(api_key=k, http_options=types.HttpOptions(timeout=25_000))
         except Exception:
             _CLIENTES_GEM[k] = genai.Client(api_key=k)
     return _CLIENTES_GEM[k]
@@ -257,7 +285,21 @@ def _codificar_jpg(mat: np.ndarray, max_lado: int = 1900, calidad: int = 88) -> 
     return enc.tobytes() if ok else b""
 
 
+def _rotar_folio_con_borde(img_bgr: np.ndarray, angulo: float) -> np.ndarray:
+    h, w = img_bgr.shape[:2]
+    med = np.median(img_bgr.reshape(-1, 3), axis=0)
+    borde = (float(med[0]), float(med[1]), float(med[2]))
+    return cv2.warpAffine(
+        img_bgr,
+        cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angulo, 1.0),
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderValue=borde,
+    )
+
+
 def corregir_inclinacion_folio(img_bgr: np.ndarray, max_grados: float = 5.5) -> np.ndarray:
+    """Usa `sbrunner/deskew` si está instalado; si no, proyección de varianza OpenCV."""
     try:
         h, w = img_bgr.shape[:2]
         esc = min(1.0, 900.0 / float(max(h, w)))
@@ -265,6 +307,16 @@ def corregir_inclinacion_folio(img_bgr: np.ndarray, max_grados: float = 5.5) -> 
             cv2.resize(img_bgr, (max(1, int(w * esc)), max(1, int(h * esc)))),
             cv2.COLOR_BGR2GRAY,
         )
+        # Hook opcional a `deskew` (MIT) para detección rápida multi-ángulo.
+        if importlib.util.find_spec("deskew") is not None:
+            deskew_mod = importlib.import_module("deskew")
+            det_fn = getattr(deskew_mod, "determine_skew", None)
+            if callable(det_fn):
+                ang_det = det_fn(gray)
+                if isinstance(ang_det, (int, float)) and abs(float(ang_det)) >= 0.4:
+                    ang_clamp = max(-max_grados, min(max_grados, float(ang_det)))
+                    return _rotar_folio_con_borde(img_bgr, ang_clamp)
+
         g_crop = gray[
             int(gray.shape[0] * 0.08) : int(gray.shape[0] * 0.92),
             int(gray.shape[1] * 0.08) : int(gray.shape[1] * 0.92),
@@ -296,15 +348,7 @@ def corregir_inclinacion_folio(img_bgr: np.ndarray, max_grados: float = 5.5) -> 
                 mejor_var = var
                 mejor_ang = float(ang)
         if abs(mejor_ang) >= 0.5:
-            med = np.median(img_bgr.reshape(-1, 3), axis=0)
-            borde = (float(med[0]), float(med[1]), float(med[2]))
-            return cv2.warpAffine(
-                img_bgr,
-                cv2.getRotationMatrix2D((w / 2.0, h / 2.0), mejor_ang, 1.0),
-                (w, h),
-                flags=cv2.INTER_CUBIC,
-                borderValue=borde,
-            )
+            return _rotar_folio_con_borde(img_bgr, mejor_ang)
     except Exception:
         pass
     return img_bgr
@@ -475,6 +519,8 @@ def ejecutar_kraken_con_lineas(img_bytes: bytes, modelo_path: str) -> tuple[str,
                     lineas_info.append({"texto": pred, "bbox": bbox, "conf": round(conf_med, 3)})
             finally:
                 im.close()
+                if orientada is not None and orientada is not raw_im:
+                    orientada.close()
         return "\n".join(textos)[:9500], lineas_info
     except Exception:
         return "", []
@@ -526,7 +572,7 @@ def recortar_lineas_criticas_zoom(
 
 
 # ==============================================================================
-# 2. CASCADA MULTI-IA SIN TARJETA (BACKOFF EXPONENCIAL REAL PARA Z.AI + REDACCIÓN)
+# 2. CASCADA MULTI-IA ACTUALIZADA DIC 2026 (PRESUPUESTO + COOLDOWN + LOG HTTP)
 # ==============================================================================
 def _recompresion_externa(img_b: bytes, max_px: int = 1350, calidad: int = 82) -> str:
     try:
@@ -542,6 +588,8 @@ def _recompresion_externa(img_b: bytes, max_px: int = 1350, calidad: int = 82) -
                     return base64.b64encode(buf.getvalue()).decode("utf-8")
             finally:
                 im.close()
+                if orientada is not None and orientada is not raw_im:
+                    orientada.close()
     except Exception:
         return base64.b64encode(img_b).decode("utf-8")
 
@@ -550,16 +598,16 @@ def _registrar_cooldown_mod(key_mod: tuple[str, str, str], retry_after: float = 
     fallos = _PROVS_MOD_FALLOS.get(key_mod, 0) + 1
     _PROVS_MOD_FALLOS[key_mod] = fallos
     if retry_after > 0:
-        espera = min(180.0, retry_after)
+        espera = min(900.0, max(60.0, retry_after))
     else:
-        espera = min(180.0, 35.0 * (2 ** min(fallos - 1, 2)))
+        espera = min(900.0, 150.0 * (2 ** min(fallos - 1, 2)))
     _PROVS_MOD_COOLDOWN[key_mod] = time.time() + espera
 
 
 def _extraer_retry_after(resp: requests.Response) -> float:
     hdr = str(resp.headers.get("Retry-After") or "").strip()
     if hdr.isdigit():
-        return min(60.0, float(hdr))
+        return min(300.0, float(hdr))
     return 0.0
 
 
@@ -572,24 +620,34 @@ def llamar_ia_forense(
     max_tokens: int = 3800,
     turno_offset: int = 0,
     rapido: bool = False,
+    max_total_s: float = 95.0,
 ) -> tuple[str, str]:
     global _ULTIMO_PROVEEDOR
+    t0_call = time.time()
+    deadline = t0_call + max(20.0, float(max_total_s))
     imgs = [b for b in (imagenes or []) if b][:4]
     es_vis = bool(imgs)
 
+    def _sin_tiempo() -> bool:
+        return time.time() >= deadline
+
     def _intentar_gemini(excluir: str) -> tuple[str, str]:
         keys = _split_keys("GEMINI_API_KEY")
-        if not keys:
+        if not keys or _sin_tiempo():
             return "", ""
         mods = _descubrir_gemini(rapido=rapido)
         for mod in mods:
+            if _sin_tiempo():
+                break
             tag = f"gemini/{mod}"
-            if (excluir and tag == excluir) or time.time() < _GEM_MOD_COOLDOWN.get(mod, 0):
+            if (excluir and tag == excluir) or time.time() < _GEM_MOD_COOLDOWN.get(mod, 0.0):
                 continue
             fallos_sat_mod = 0
             for step in range(len(keys)):
+                if _sin_tiempo():
+                    break
                 idx_k = (turno_offset + step) % len(keys)
-                if (idx_k, mod) in _GEM_AGOTADOS or time.time() < _GEM_COOLDOWN.get((idx_k, mod), 0):
+                if (idx_k, mod) in _GEM_AGOTADOS or time.time() < _GEM_COOLDOWN.get((idx_k, mod), 0.0):
                     continue
                 k = keys[idx_k]
                 try:
@@ -627,12 +685,12 @@ def llamar_ia_forense(
                     txt = _extraer_texto_gemini_sin_thoughts(resp)
                     if txt:
                         _ULTIMO_PROVEEDOR = tag
-                        time.sleep(0.8)
+                        time.sleep(0.5)
                         return txt, tag
                 except Exception as e:
                     err = redactar_secretos(str(e))
                     err_l = err.lower()
-                    print(f"   [Grafología {tag} k{idx_k}] {err[:110]}")
+                    print(f"   [Grafología {tag} k{idx_k}] {err[:120]}")
                     if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
                         for m_all in mods:
                             _GEM_AGOTADOS.add((idx_k, m_all))
@@ -646,56 +704,67 @@ def llamar_ia_forense(
                         ):
                             _GEM_AGOTADOS.add((idx_k, mod))
                         else:
-                            _GEM_COOLDOWN[(idx_k, mod)] = time.time() + 65
+                            _GEM_COOLDOWN[(idx_k, mod)] = time.time() + 180.0
                         fallos_sat_mod += 1
                     elif any(
-                        c in err
-                        for c in ("408", "500", "502", "503", "504", "timeout", "unavailable", "deadline")
+                        c in err_l
+                        for c in ("408", "500", "502", "503", "504", "timeout", "timed out", "unavailable", "deadline")
                     ):
-                        _GEM_COOLDOWN[(idx_k, mod)] = time.time() + 50
+                        _GEM_COOLDOWN[(idx_k, mod)] = time.time() + 180.0
                         fallos_sat_mod += 1
                         if fallos_sat_mod >= 2:
-                            _GEM_MOD_COOLDOWN[mod] = time.time() + 90
+                            _GEM_MOD_COOLDOWN[mod] = time.time() + 420.0
                             break
         return "", ""
 
     def _intentar_externos(excluir: str) -> tuple[str, str]:
+        if _sin_tiempo():
+            return "", ""
         cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
-        provs: list[tuple[str, str, list[str], list[str], bool, tuple[float, float], int]] = [
-            ("Groq", "https://api.groq.com/openai/v1/chat/completions", _split_keys("GROQ_API_KEY"), _descubrir_groq(es_vis), True, (10.0, 52.0 if es_vis else 30.0), 1),
-            ("Z.AI", "https://api.z.ai/api/paas/v4/chat/completions", _split_keys("ZAI_API_KEY"), ["glm-4.6v-flash"] if es_vis else ["glm-4.7-flash", "glm-4.5-flash"], True, (15.0, 75.0 if es_vis else 45.0), 2),
-            ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), ["google/gemma-4-31b-it"] if es_vis else _descubrir_nvidia(), False, (12.0, 58.0 if es_vis else 32.0), 1),
-            ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-vision-07-2025"] if es_vis else ["command-a-03-2025"], False, (10.0, 52.0 if es_vis else 28.0), 1),
-            ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), [] if es_vis else ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"], False, (10.0, 30.0), 1),
-            ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", _cf_tokens(), ["@cf/meta/llama-3.2-11b-vision-instruct"] if es_vis else ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], False, (10.0, 50.0 if es_vis else 30.0), 1),
-            ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", _split_keys("OPENROUTER_API_KEY"), _descubrir_openrouter(es_vis), False, (12.0, 58.0 if es_vis else 35.0), 1),
-            ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["pixtral-12b-2409"] if es_vis else ["mistral-small-latest", "mistral-medium-latest"], True, (10.0, 50.0 if es_vis else 30.0), 1),
+        provs: list[tuple[str, str, list[str], list[str], bool, tuple[float, float]]] = [
+            ("Groq", "https://api.groq.com/openai/v1/chat/completions", _split_keys("GROQ_API_KEY"), _descubrir_groq(es_vis), True, (8.0, 38.0 if es_vis else 22.0)),
+            ("Cerebras", "https://api.cerebras.ai/v1/chat/completions", _split_keys("CEREBRAS_API_KEY"), ["qwen-3.8-27b"] if es_vis else ["gpt-oss-120b", "qwen-3.8-27b"], False, (8.0, 28.0 if es_vis else 18.0)),
+            ("Z.AI", "https://api.z.ai/api/paas/v4/chat/completions", _split_keys("ZAI_API_KEY"), ["glm-4.6v-flash"] if es_vis else ["glm-4.7-flash", "glm-4.5-flash"], True, (8.0, 38.0 if es_vis else 22.0)),
+            ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), _descubrir_nvidia(es_vis), False, (8.0, 40.0 if es_vis else 24.0)),
+            ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-vision-07-2025"] if es_vis else ["command-a-03-2025"], False, (8.0, 38.0 if es_vis else 22.0)),
+            ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), [] if es_vis else ["gpt-oss-120b", "gemma-4-31b"], False, (8.0, 22.0)),
+            ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", _cf_tokens(), ["@cf/meta/llama-3.2-11b-vision-instruct"] if es_vis else ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], False, (8.0, 36.0 if es_vis else 22.0)),
+            ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", _split_keys("OPENROUTER_API_KEY"), _descubrir_openrouter(es_vis), False, (8.0, 40.0 if es_vis else 24.0)),
+            ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["pixtral-12b-2409"] if es_vis else ["mistral-small-latest"], True, (8.0, 36.0 if es_vis else 22.0)),
         ]
         ahora = time.time()
         imgs_b64_hd = [_recompresion_externa(b, 1350, 82) for b in imgs[:2]] if es_vis else []
         imgs_b64_lig: list[str] = []
 
-        for prov, url, tokens, mods, use_j, req_to, max_intentos in provs:
+        for prov, url, tokens, mods, use_j, req_to in provs:
+            if _sin_tiempo():
+                break
             if not url or not tokens or not mods or not url_publica_segura(url, verificar_dns=False):
                 continue
             for tok in tokens:
+                if _sin_tiempo():
+                    break
                 key_h = hashlib.md5(tok.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
                 cid = (prov, key_h)
                 if cid in _PROVS_AGOTADOS:
                     continue
                 for mod in mods:
+                    if _sin_tiempo():
+                        break
                     tag = f"{prov.lower()}/{mod}"
                     key_mod = (prov, key_h, mod)
-                    if (excluir and tag == excluir) or ahora < _PROVS_MOD_COOLDOWN.get(key_mod, 0.0):
+                    if (
+                        (excluir and tag == excluir)
+                        or key_mod in _PROVS_MOD_AGOTADOS
+                        or ahora < _PROVS_MOD_COOLDOWN.get(key_mod, 0.0)
+                    ):
                         continue
                     hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
                     if prov == "OpenRouter":
                         hdrs["X-Title"] = "Estudio Salzillo Grafologia"
 
-                    for intento in range(max_intentos):
-                        if es_vis and intento > 0 and not imgs_b64_lig:
-                            imgs_b64_lig = [_recompresion_externa(b, 1120, 76) for b in imgs[:2]]
-                        imgs_use = imgs_b64_lig if (es_vis and intento > 0) else imgs_b64_hd
+                    for reintento_413 in range(2):
+                        imgs_use = imgs_b64_lig if (es_vis and reintento_413 > 0) else imgs_b64_hd
                         content: str | list[dict[str, object]] = (
                             [{"type": "text", "text": prompt}]
                             + [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}} for b64 in imgs_use]
@@ -742,28 +811,34 @@ def llamar_ia_forense(
                                     _PROVS_MOD_FALLOS.pop(key_mod, None)
                                     _ULTIMO_PROVEEDOR = tag
                                     return txt, tag
+                                print(f"   [Grafología {tag}] HTTP 200 respuesta vacía")
+                                _registrar_cooldown_mod(key_mod)
                                 break
+
+                            err_body = redactar_secretos((r.text or "").replace("\n", " "))[:140]
+                            print(f"   [Grafología {tag} HTTP {r.status_code}] {err_body}")
+
+                            if r.status_code == 413 and es_vis and reintento_413 == 0:
+                                if not imgs_b64_lig:
+                                    imgs_b64_lig = [_recompresion_externa(b, 1080, 74) for b in imgs[:2]]
+                                continue
                             if r.status_code in (401, 402, 403):
                                 _PROVS_AGOTADOS.add(cid)
                                 break
-                            if r.status_code in (429, 500, 502, 503, 504):
-                                retry_s = _extraer_retry_after(r)
-                                if intento + 1 < max_intentos:
-                                    espera = retry_s if retry_s > 0 else (3.0 * (2**intento) + random.uniform(0.3, 1.2))
-                                    time.sleep(min(espera, 16.0))
-                                    continue
-                                _registrar_cooldown_mod(key_mod, retry_after=retry_s)
+                            if r.status_code in (404, 410):
+                                _PROVS_MOD_AGOTADOS.add(key_mod)
                                 break
+                            if r.status_code in (429, 500, 502, 503, 504):
+                                _registrar_cooldown_mod(key_mod, retry_after=_extraer_retry_after(r))
+                                break
+                            _registrar_cooldown_mod(key_mod)
                             break
                         except requests.exceptions.Timeout as e_to:
-                            print(f"   [Grafología {tag} intento {intento + 1}/{max_intentos}] timeout: {redactar_secretos(str(e_to))[:80]}")
-                            if intento + 1 < max_intentos:
-                                time.sleep(3.0 * (2**intento) + random.uniform(0.3, 1.1))
-                                continue
+                            print(f"   [Grafología {tag}] timeout: {redactar_secretos(str(e_to))[:90]}")
                             _registrar_cooldown_mod(key_mod)
                             break
                         except Exception as e_ext:
-                            print(f"   [Grafología {tag}] {redactar_secretos(str(e_ext))[:100]}")
+                            print(f"   [Grafología {tag}] {redactar_secretos(str(e_ext))[:110]}")
                             _registrar_cooldown_mod(key_mod)
                             break
         return "", ""
@@ -777,7 +852,7 @@ def llamar_ia_forense(
         txt, tag = fn(preferir_distinto_de)
         if txt:
             return txt, tag
-    if preferir_distinto_de:
+    if preferir_distinto_de and not _sin_tiempo():
         for fn in orden:
             txt, tag = fn("")
             if txt:
