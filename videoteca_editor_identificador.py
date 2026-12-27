@@ -1,21 +1,22 @@
-"""Archivo Nuevo #7 — Editor e identificador selectivo de videoteca (cero basura en Drive).
+"""Editor e identificador selectivo de videoteca histórica (cero basura en Drive).
 
 Flujo:
-1. Pre-chequeo legal (libro_derechos.py), SSRF y tamaño HEAD (<=1.8 GB).
-2. Descarga efímera en /tmp (NUNCA en Drive).
-3. ffprobe + cambios de plano FFmpeg + nitidez/luminancia (0 tokens IA).
-4. Collage de 3 fotogramas por plano -> Consejo de 2 agentes (ia_comite.py real)
-   en fuente cerrada (cruce opcional con Hemeroteca / Libro_Paginas).
-5. Recorte y normalización -14 LUFS SOLO de clips ganadores -> subida opcional a Drive.
-6. Purga total del bruto y descartados en `finally:` + lápida permanente en SQLite.
+1. Pre-chequeo legal (`libro_derechos.py`), SSRF/DNS y tamaño HEAD (<=1.8 GB).
+2. Descarga efímera en /tmp con SafeRedirect (NUNCA en Drive).
+3. ffprobe + cambios de plano FFmpeg optimizado (320p @ 2 fps) + nitidez/luminancia (0 tokens IA).
+4. Collage de 3 fotogramas -> Consejo de 2 agentes (`ia_comite.py` real) blindado contra
+   prompt-injection y en fuente cerrada.
+5. Recorte H.264/AAC -14 LUFS + alimiter SOLO de clips ganadores -> subida Drive doble vía
+   (`sheets_drive_seguro.subir_archivo_drive_seguro`).
+6. Sync Google Sheets (`Videoteca_Clips`) + aviso Telegram con enlace Drive.
+7. Purga total del bruto y descartados en `finally:` + lápida permanente en SQLite.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import importlib
 import importlib.util
 import json
@@ -29,17 +30,28 @@ import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
 
 import libro_derechos as ld
+import notificador
 from ecosistema_contratos import (
     PALETA_COFRADIAS_MURCIA,
+    TABS_REALES,
+    IaComiteRouterAdapter,
+    abrir_url_segura,
+    clasificar_cofradia_key,
+    construir_prompt_fuente_cerrada,
+    crear_router_ia_comite,
     escribir_json_atomico,
     hash_estable,
     inicializar_db_ecosistema,
     redactar_secretos,
     url_publica_segura,
     utc_now_iso,
+)
+from sheets_drive_seguro import (
+    MAX_BYTES_APPS_SCRIPT_BIN,
+    SheetsClienteSeguro,
+    subir_archivo_drive_seguro,
 )
 from videoteca_fuentes_y_buscador import es_descarga_segura_runner, obtener_cola_cronologica
 
@@ -48,7 +60,15 @@ DUR_MAX_CLIP_S = 18.0
 MAX_CANDIDATOS_POR_VIDEO = 12
 NOTA_MINIMA_APROBACION = 7.0
 MAX_BYTES_DESCARGA_TMP = 1_800_000_000
+MAX_ANALISIS_SEGUNDOS = 1200.0  # 20 min máx. en runner gratuito por archivo largo.
 CLAVES_COFRADIA_VALIDAS: frozenset[str] = frozenset(PALETA_COFRADIAS_MURCIA.keys())
+
+CABECERAS_VIDEOTECA_CLIPS: list[str] = [
+    "clip_id", "video_key", "anio_verificado", "cofradia_key",
+    "inicio_s", "fin_s", "duracion_s", "calidad_score", "dictamen_juez",
+    "estado", "paso_o_lugar", "hecho_verificado", "ruta_mp4_o_drive",
+    "video_url_ficha", "creado_en",
+]
 
 _REGEX_PTS_TIME = re.compile(r"pts_time:(\d+(?:\.\d+)?)")
 
@@ -79,7 +99,7 @@ class SegmentoCandidato:
 
 @dataclass(frozen=True, slots=True)
 class ClipAprobado:
-    """Clip histórico verificado listo para telegram_aprobacion_hub.py / edición."""
+    """Clip histórico verificado listo para Sheets / Telegram / edición."""
 
     clip_id: str
     video_key: str
@@ -92,22 +112,14 @@ class ClipAprobado:
     calidad_score: float
     dictamen_juez: str
     ruta_mp4_o_drive: str
+    video_url_ficha: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
 
 
-def _cargar_ia_comite() -> Any | None:
-    if importlib.util.find_spec("ia_comite") is None:
-        return None
-    try:
-        return importlib.import_module("ia_comite")
-    except Exception:
-        return None
-
-
-def _cargar_pillow_image() -> Any | None:
-    if importlib.util.find_spec("PIL") is None:
+def _cargar_pillow_image_mod() -> object | None:
+    if importlib.util.find_spec("PIL.Image") is None:
         return None
     try:
         return importlib.import_module("PIL.Image")
@@ -115,24 +127,39 @@ def _cargar_pillow_image() -> Any | None:
         return None
 
 
+def _resolver_adapter_ia(ia_mod: object | None) -> IaComiteRouterAdapter | None:
+    if isinstance(ia_mod, IaComiteRouterAdapter):
+        return ia_mod
+    if ia_mod is not None:
+        return IaComiteRouterAdapter(ia_mod)
+    return crear_router_ia_comite()
+
+
 def descargar_video_efimero(url: str, destino: Path, max_bytes: int = MAX_BYTES_DESCARGA_TMP) -> bool:
-    """Descarga por bloques en /tmp respetando límite estricto de disco."""
-    if not url_publica_segura(url):
+    """Descarga por bloques en /tmp validando SSRF/DNS, MIME y límite estricto."""
+    if not url_publica_segura(url, verificar_dns=True):
         return False
     destino.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(  # noqa: S310
         url,
-        headers={"User-Agent": "LasCorrelativasMurcianas-EditorVideoteca/1.0 (+research)"},
+        headers={"User-Agent": "LasCorrelativasMurcianas-EditorVideoteca/2.0 (+research)"},
         method="GET",
     )
     leidos = 0
     try:
-        with urllib.request.urlopen(req, timeout=60.0) as resp, destino.open("wb") as fh:  # noqa: S310
-            if int(resp.status) >= 400:
+        with abrir_url_segura(
+            req,
+            timeout_s=60.0,
+            verificar_dns=True,
+            permitir_redirects=True,
+        ) as resp, destino.open("wb") as fh:
+            status_code = int(getattr(resp, "status", 200))
+            if status_code >= 400:
                 destino.unlink(missing_ok=True)
                 return False
-            ctype = str(resp.headers.get("Content-Type") or "").lower()
-            if "text/html" in ctype or "application/json" in ctype:
+            hdrs = getattr(resp, "headers", None)
+            ctype = str(hdrs.get("Content-Type") or "").lower() if hdrs is not None else ""
+            if "text/html" in ctype or "application/json" in ctype or "text/plain" in ctype:
                 destino.unlink(missing_ok=True)
                 return False
             while True:
@@ -160,12 +187,9 @@ def sondear_video_ffprobe(ruta_video: Path) -> InfoVideo | None:
         return None
     cmd = [
         ffprobe_bin,
-        "-v",
-        "error",
-        "-show_entries",
-        "format=duration:stream=codec_type,width,height",
-        "-of",
-        "json",
+        "-v", "error",
+        "-show_entries", "format=duration:stream=codec_type,width,height",
+        "-of", "json",
         str(ruta_video),
     ]
     try:
@@ -211,39 +235,40 @@ def detectar_cortes_escena(
     ruta_video: Path,
     duracion_total_s: float,
     umbral_escena: float = 0.30,
+    max_analisis_s: float = MAX_ANALISIS_SEGUNDOS,
 ) -> list[tuple[float, float]]:
-    """Detecta cambios de plano localmente (0 tokens) y subdivide planos largos."""
+    """Detecta cambios de plano localmente (320p @ 2 fps, 10-25x más rápido, 0 tokens)."""
     ffmpeg_bin = shutil.which("ffmpeg")
     if ffmpeg_bin is None or duracion_total_s < DUR_MIN_CLIP_S:
         return []
+    limite_s = min(duracion_total_s, max(DUR_MIN_CLIP_S, max_analisis_s))
 
     cmd = [
         ffmpeg_bin,
         "-hide_banner",
-        "-i",
-        str(ruta_video),
-        "-vf",
-        f"select='gt(scene,{umbral_escena:.2f})',showinfo",
+        "-threads", "2",
+        "-t", f"{limite_s:.2f}",
+        "-i", str(ruta_video),
+        "-vf", f"scale=320:-2,fps=2,select='gt(scene,{umbral_escena:.2f})',showinfo",
         "-an",
-        "-f",
-        "null",
+        "-f", "null",
         "-",
     ]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
     except (subprocess.TimeoutExpired, OSError):
         return []
+
     puntos: list[float] = [0.0]
     for match in _REGEX_PTS_TIME.finditer(proc.stderr or ""):
         try:
             t = float(match.group(1))
         except ValueError:
             continue
-        if 0.5 < t < duracion_total_s - 0.5 and (t - puntos[-1]) >= DUR_MIN_CLIP_S:
+        if 0.5 < t < limite_s - 0.5 and (t - puntos[-1]) >= DUR_MIN_CLIP_S:
             puntos.append(round(t, 2))
-    puntos.append(round(duracion_total_s, 2))
+    puntos.append(round(limite_s, 2))
 
-    # Subdivide planos sin corte mayores a DUR_MAX_CLIP_S.
     segmentos: list[tuple[float, float]] = []
     for idx in range(len(puntos) - 1):
         ini, fin = puntos[idx], puntos[idx + 1]
@@ -258,8 +283,9 @@ def detectar_cortes_escena(
 
 def _medir_luminancia_y_nitidez(rutas_frames: list[Path]) -> tuple[float, float]:
     """Calcula (luminancia_media 0..1, nitidez_gradiente 0..1) con Pillow."""
-    pil_img = _cargar_pillow_image()
-    if pil_img is None or not rutas_frames:
+    pil_img = _cargar_pillow_image_mod()
+    open_fn = getattr(pil_img, "open", None) if pil_img is not None else None
+    if not callable(open_fn) or not rutas_frames:
         return 0.45, 0.25
 
     lums: list[float] = []
@@ -268,13 +294,24 @@ def _medir_luminancia_y_nitidez(rutas_frames: list[Path]) -> tuple[float, float]
         if not rf.is_file():
             continue
         try:
-            with pil_img.open(str(rf)) as raw_im:
-                gris = raw_im.convert("L").resize((96, 54))
-                pix = [float(p) / 255.0 for p in list(gris.getdata())]
-                if not pix:
+            raw_im = open_fn(str(rf))
+            try:
+                conv_fn = getattr(raw_im, "convert", None)
+                if not callable(conv_fn):
+                    continue
+                im_l = conv_fn("L")
+                res_fn = getattr(im_l, "resize", None)
+                if not callable(res_fn):
+                    continue
+                gris = res_fn((96, 54))
+                data_fn = getattr(gris, "getdata", None)
+                if not callable(data_fn):
+                    continue
+                raw_pix = data_fn()
+                pix = [float(p) / 255.0 for p in list(raw_pix)]
+                if len(pix) < 96 * 54:
                     continue
                 lums.append(sum(pix) / len(pix))
-                # Variación horizontal/vertical media como estimador rápido de enfoque.
                 w, h = 96, 54
                 diffs = 0.0
                 cnt = 0
@@ -285,6 +322,10 @@ def _medir_luminancia_y_nitidez(rutas_frames: list[Path]) -> tuple[float, float]
                         diffs += abs(v - pix[row + x + 1]) + abs(v - pix[row + w + x])
                         cnt += 2
                 nits.append(min(1.0, (diffs / max(1, cnt)) * 6.0))
+            finally:
+                close_fn = getattr(raw_im, "close", None)
+                if callable(close_fn):
+                    close_fn()
         except Exception:
             continue
     if not lums:
@@ -299,16 +340,11 @@ def _extraer_frame_jpg(ruta_video: Path, ts_s: float, salida_jpg: Path) -> bool:
     cmd = [
         ffmpeg_bin,
         "-y",
-        "-ss",
-        f"{max(0.0, ts_s):.2f}",
-        "-i",
-        str(ruta_video),
-        "-frames:v",
-        "1",
-        "-vf",
-        "scale=480:-2",
-        "-q:v",
-        "4",
+        "-ss", f"{max(0.0, ts_s):.2f}",
+        "-i", str(ruta_video),
+        "-frames:v", "1",
+        "-vf", "scale=480:-2",
+        "-q:v", "4",
         str(salida_jpg),
     ]
     try:
@@ -320,23 +356,46 @@ def _extraer_frame_jpg(ruta_video: Path, ts_s: float, salida_jpg: Path) -> bool:
 
 def construir_collage_clip(rutas_frames: list[Path], salida_jpg: Path) -> bool:
     """Une hasta 3 fotogramas clave en 1 solo JPEG compacto (ahorra 3x en tokens visión)."""
-    pil_img = _cargar_pillow_image()
+    pil_img = _cargar_pillow_image_mod()
+    open_fn = getattr(pil_img, "open", None) if pil_img is not None else None
+    new_fn = getattr(pil_img, "new", None) if pil_img is not None else None
     validos = [p for p in rutas_frames if p.is_file()]
-    if pil_img is None or not validos:
+    if not callable(open_fn) or not callable(new_fn) or not validos:
         return False
     try:
         cw, ch = 420, 236
-        lienzo = pil_img.new("RGB", (cw * len(validos), ch), (18, 16, 15))
-        for idx, rf in enumerate(validos):
-            with pil_img.open(str(rf)) as im:
-                tile = im.convert("RGB")
-                tile.thumbnail((cw, ch))
-                ox = idx * cw + (cw - tile.size[0]) // 2
-                oy = (ch - tile.size[1]) // 2
-                lienzo.paste(tile, (ox, oy))
-        salida_jpg.parent.mkdir(parents=True, exist_ok=True)
-        lienzo.save(str(salida_jpg), format="JPEG", quality=82, optimize=True)
-        lienzo.close()
+        lienzo = new_fn("RGB", (cw * len(validos), ch), (18, 16, 15))
+        paste_fn = getattr(lienzo, "paste", None)
+        save_fn = getattr(lienzo, "save", None)
+        close_l_fn = getattr(lienzo, "close", None)
+        if not callable(paste_fn) or not callable(save_fn):
+            return False
+        try:
+            for idx, rf in enumerate(validos):
+                im_raw = open_fn(str(rf))
+                try:
+                    conv_fn = getattr(im_raw, "convert", None)
+                    if not callable(conv_fn):
+                        continue
+                    tile = conv_fn("RGB")
+                    thumb_fn = getattr(tile, "thumbnail", None)
+                    if callable(thumb_fn):
+                        thumb_fn((cw, ch))
+                    size_obj = getattr(tile, "size", (cw, ch))
+                    tw = int(size_obj[0]) if isinstance(size_obj, tuple) and len(size_obj) >= 2 else cw
+                    th = int(size_obj[1]) if isinstance(size_obj, tuple) and len(size_obj) >= 2 else ch
+                    ox = idx * cw + (cw - tw) // 2
+                    oy = (ch - th) // 2
+                    paste_fn(tile, (ox, oy))
+                finally:
+                    close_i = getattr(im_raw, "close", None)
+                    if callable(close_i):
+                        close_i()
+            salida_jpg.parent.mkdir(parents=True, exist_ok=True)
+            save_fn(str(salida_jpg), format="JPEG", quality=82, optimize=True)
+        finally:
+            if callable(close_l_fn):
+                close_l_fn()
         return salida_jpg.is_file()
     except Exception:
         return False
@@ -362,7 +421,6 @@ def filtrar_y_empaquetar_candidatos(
         if not frames:
             continue
         lum, nit = _medir_luminancia_y_nitidez(frames)
-        # Filtros duros anti-basura (pantallas negras, sobreexposición, desenfoque).
         if not (0.10 <= lum <= 0.88) or nit < 0.09:
             for fp in frames:
                 fp.unlink(missing_ok=True)
@@ -385,8 +443,7 @@ def filtrar_y_empaquetar_candidatos(
 
     buenos.sort(key=lambda s: (s.nitidez, s.duracion_s()), reverse=True)
     seleccion = buenos[:max_candidatos]
-    descartados = buenos[max_candidatos:]
-    for d in descartados:
+    for d in buenos[max_candidatos:]:
         if d.ruta_collage:
             Path(d.ruta_collage).unlink(missing_ok=True)
     seleccion.sort(key=lambda s: s.inicio_s)
@@ -398,11 +455,11 @@ def identificar_y_juzgar_clip(
     segmento: SegmentoCandidato,
     *,
     contexto_fuente_cerrada: str = "",
-    ia_mod: Any | None = None,
+    ia_mod: object | None = None,
 ) -> dict[str, object] | None:
-    """Consejo de 2 agentes sobre tu `ia_comite.py` real en modo fuente cerrada."""
-    ia = ia_mod if ia_mod is not None else _cargar_ia_comite()
-    if ia is None or not segmento.ruta_collage or not Path(segmento.ruta_collage).is_file():
+    """Consejo de 2 agentes blindado contra prompt-injection en modo fuente cerrada."""
+    adapter = _resolver_adapter_ia(ia_mod)
+    if adapter is None or not segmento.ruta_collage or not Path(segmento.ruta_collage).is_file():
         return None
     collage_bytes = Path(segmento.ruta_collage).read_bytes()
     titulo = str(registro_video.get("titulo") or "")
@@ -411,21 +468,26 @@ def identificar_y_juzgar_clip(
     fuente = str(registro_video.get("fuente") or "")
     cof_pista = str(registro_video.get("cofradia_key") or "otros")
 
-    prompt_ag1 = (
-        "Eres Archivista Visual de la Semana Santa de MURCIA CAPITAL.\n"
-        f"Fuente: {fuente} | Año catálogo: {anio_cat} | Cofradía pista: {cof_pista}\n"
-        f"Título: {titulo}\nDescripción: {desc[:500]}\n"
-        f"Tramo: {segmento.inicio_s:.1f}s - {segmento.fin_s:.1f}s\n"
-        + (f"Contexto verificado (Hemeroteca/Libro):\n{contexto_fuente_cerrada[:900]}\n" if contexto_fuente_cerrada else "")
-        + "Inspecciona el collage de 3 fotogramas. REGLAS:\n"
-        "1. Si ves cartela fija, menú, logotipo, publicidad, público sin interés o algo ajeno a Murcia/patrimonio sacro: es_util=false.\n"
-        "2. CERO INVENCIÓN: no inventes año, escultor ni cofradía si no constan en imagen o metadatos.\n"
-        f"3. Usa solo cofradia_key de esta lista: {sorted(CLAVES_COFRADIA_VALIDAS)}.\n"
-        'SOLO JSON: {"es_util":true,"es_murcia_capital":true,"cofradia_key":"otros","anio_verificado":"","paso_o_lugar":"...","hecho_verificado":"1-2 frases fieles solo a metadatos/imagen","calidad_1_10":8}'
+    bloques_ag1: list[tuple[str, str, int]] = [
+        ("METADATOS_VIDEO", f"Fuente: {fuente}\nAño catálogo: {anio_cat}\nCofradía pista: {cof_pista}\nTítulo: {titulo}\nDescripción: {desc}\nTramo: {segmento.inicio_s:.1f}s - {segmento.fin_s:.1f}s", 900),
+    ]
+    if contexto_fuente_cerrada.strip():
+        bloques_ag1.append(("CONTEXTO_HEMEROTECA", contexto_fuente_cerrada, 900))
+
+    prompt_ag1 = construir_prompt_fuente_cerrada(
+        (
+            "Eres Archivista Visual de la Semana Santa de MURCIA CAPITAL.\n"
+            "Inspecciona el collage de 3 fotogramas. REGLAS:\n"
+            "1. Si ves cartela fija, menú, logotipo, publicidad, público sin interés o algo ajeno a Murcia/patrimonio sacro: es_util=false.\n"
+            "2. CERO INVENCIÓN: no inventes año, escultor ni cofradía si no constan en imagen o metadatos.\n"
+            f"3. Usa solo cofradia_key de esta lista: {sorted(CLAVES_COFRADIA_VALIDAS)}."
+        ),
+        bloques_ag1,
+        'SOLO JSON: {"es_util":true,"es_murcia_capital":true,"cofradia_key":"otros","anio_verificado":"","paso_o_lugar":"...","hecho_verificado":"1-2 frases fieles solo a metadatos/imagen","calidad_1_10":8}',
     )
 
     try:
-        res1: object = ia.analizar_documento_multimotor(
+        res1 = adapter.analizar_imagen_json(
             collage_bytes,
             "image/jpeg",
             prompt_ag1,
@@ -437,14 +499,13 @@ def identificar_y_juzgar_clip(
         )
     except Exception:
         return None
-    if not isinstance(res1, dict) or not bool(res1.get("es_util")):
+    if res1 is None or not bool(res1.get("es_util")):
         return None
     if not bool(res1.get("es_murcia_capital", False)):
         return None
 
-    cof_k = str(res1.get("cofradia_key") or "otros").strip().lower()
-    if cof_k not in CLAVES_COFRADIA_VALIDAS:
-        cof_k = "otros"
+    cof_raw = str(res1.get("cofradia_key") or "otros").strip().lower()
+    cof_k = cof_raw if cof_raw in CLAVES_COFRADIA_VALIDAS else clasificar_cofradia_key(cof_raw)
     try:
         calidad = float(str(res1.get("calidad_1_10") or 0))
     except (ValueError, TypeError):
@@ -452,16 +513,24 @@ def identificar_y_juzgar_clip(
     if calidad < NOTA_MINIMA_APROBACION:
         return None
 
-    prompt_juez = (
-        "Eres el Juez Verificador Supremo (FUENTE CERRADA) de @lascorrelativasmurcianas.\n"
-        f"METADATOS REALES: [{anio_cat}] {titulo} | {desc[:450]}\n"
-        + (f"HEMEROTECA/LIBRO:\n{contexto_fuente_cerrada[:800]}\n" if contexto_fuente_cerrada else "")
-        + f"PROPUESTA AGENTE 1: {json.dumps(res1, ensure_ascii=False)}\n"
-        "Coteja contra el collage y los metadatos. Rechaza si inventa datos, confunde ciudad o promete algo invisible.\n"
-        'SOLO JSON: {"dictamen":"APROBADO|RECHAZADO","hecho_corregido":"...","anio_verificado":"...","motivo":"..."}'
+    bloques_juez: list[tuple[str, str, int]] = [
+        ("METADATOS_REALES", f"[{anio_cat}] {titulo}\n{desc}", 700),
+        ("PROPUESTA_AGENTE_1", json.dumps(res1, ensure_ascii=False), 1200),
+    ]
+    if contexto_fuente_cerrada.strip():
+        bloques_juez.append(("HEMEROTECA_LIBRO", contexto_fuente_cerrada, 800))
+
+    prompt_juez = construir_prompt_fuente_cerrada(
+        (
+            "Eres el Juez Verificador Supremo (FUENTE CERRADA) de @lascorrelativasmurcianas.\n"
+            "Coteja la propuesta del Agente 1 contra el collage y los metadatos reales.\n"
+            "Rechaza si inventa datos, confunde ciudad o promete algo invisible en los fotogramas."
+        ),
+        bloques_juez,
+        'SOLO JSON: {"dictamen":"APROBADO|RECHAZADO","hecho_corregido":"...","anio_verificado":"...","motivo":"..."}',
     )
     try:
-        res2: object = ia.analizar_documento_multimotor(
+        res2 = adapter.analizar_imagen_json(
             collage_bytes,
             "image/jpeg",
             prompt_juez,
@@ -473,7 +542,7 @@ def identificar_y_juzgar_clip(
         )
     except Exception:
         return None
-    if not isinstance(res2, dict):
+    if res2 is None:
         return None
     dictamen = str(res2.get("dictamen") or "RECHAZADO").strip().upper()
     if dictamen != "APROBADO":
@@ -486,7 +555,7 @@ def identificar_y_juzgar_clip(
         "anio_verificado": anio_ok[:20],
         "paso_o_lugar": str(res1.get("paso_o_lugar") or "Murcia")[:140],
         "hecho_verificado": hecho_ok[:450],
-        "calidad_score": round(min(10.0, calidad), 2),
+        "calidad_score": round(max(0.0, min(10.0, calidad)), 2),
         "dictamen_juez": "APROBADO",
     }
 
@@ -498,35 +567,38 @@ def recortar_clip_broadcast(
     salida_mp4: Path,
     *,
     tiene_audio: bool,
+    modo_compacto: bool = False,
 ) -> bool:
-    """Corta y codifica SOLO el clip ganador (H.264/AAC -14 LUFS, ligero para Drive)."""
+    """Corta y codifica SOLO el clip ganador (H.264/AAC -14 LUFS + alimiter)."""
     ffmpeg_bin = shutil.which("ffmpeg")
     if ffmpeg_bin is None or not ruta_raw.is_file():
         return False
-    dur = max(0.5, fin_s - inicio_s)
+    ini_ok = max(0.0, inicio_s)
+    dur = max(0.5, fin_s - ini_ok)
     salida_mp4.parent.mkdir(parents=True, exist_ok=True)
+    crf = "25" if modo_compacto else "21"
     cmd: list[str] = [
         ffmpeg_bin,
         "-y",
-        "-ss",
-        f"{inicio_s:.2f}",
-        "-i",
-        str(ruta_raw),
-        "-t",
-        f"{dur:.2f}",
-        "-vf",
-        "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "medium",
-        "-crf",
-        "21",
-        "-pix_fmt",
-        "yuv420p",
+        "-threads", "2",
+        "-ss", f"{ini_ok:.2f}",
+        "-i", str(ruta_raw),
+        "-t", f"{dur:.2f}",
+        "-vf", "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", crf,
+        "-pix_fmt", "yuv420p",
     ]
+    if modo_compacto:
+        cmd.extend(["-maxrate", "2500k", "-bufsize", "5000k"])
     if tiene_audio:
-        cmd.extend(["-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "160k", "-ar", "48000"])
+        cmd.extend(
+            [
+                "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.891",
+                "-c:a", "aac", "-b:a", "128k" if modo_compacto else "160k", "-ar", "48000",
+            ]
+        )
     else:
         cmd.append("-an")
     cmd.extend(["-movflags", "+faststart", str(salida_mp4)])
@@ -537,50 +609,23 @@ def recortar_clip_broadcast(
     return proc.returncode == 0 and salida_mp4.is_file() and salida_mp4.stat().st_size > 20_000
 
 
-def subir_clip_drive_apps_script(
-    clip_path: Path,
-    nombre_archivo: str,
+def _marcar_estado_video(
+    conn: sqlite3.Connection,
+    video_key: str,
+    estado: str,
     *,
-    drive_upload_url: str,
-    folder_id: str,
-    webapp_secret: str = "",
-) -> str:
-    """Reutiliza el contrato exacto de tu Apps Script (`DRIVE_UPLOAD_URL`)."""
-    if not drive_upload_url or not url_publica_segura(drive_upload_url) or not clip_path.is_file():
-        return ""
-    payload: dict[str, str] = {
-        "folderId": folder_id or "VIDEOTECA_CLIPS_MURCIA",
-        "fileName": nombre_archivo,
-        "mimeType": "video/mp4",
-        "fileBase64": base64.b64encode(clip_path.read_bytes()).decode("utf-8"),
-    }
-    if webapp_secret:
-        payload["secret"] = webapp_secret
-    data_bytes = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(  # noqa: S310
-        drive_upload_url,
-        data=data_bytes,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=120.0) as resp:  # noqa: S310
-            if int(resp.status) >= 400:
-                return ""
-            raw = resp.read(1_000_000).decode("utf-8", errors="replace")
-            decoded: object = json.loads(raw) if raw.strip().startswith("{") else {}
-            if isinstance(decoded, dict):
-                return str(decoded.get("url") or "")
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
-        return ""
-    return ""
-
-
-def _marcar_estado_video(conn: sqlite3.Connection, video_key: str, estado: str) -> None:
-    conn.execute(
-        "UPDATE videoteca_indice SET estado = ?, actualizado_en = ? WHERE video_key = ?",
-        (estado, utc_now_iso(), video_key),
-    )
+    num_clips: int | None = None,
+) -> None:
+    if num_clips is not None:
+        conn.execute(
+            "UPDATE videoteca_indice SET estado = ?, drive_clip_count = ?, actualizado_en = ? WHERE video_key = ?",
+            (estado, int(num_clips), utc_now_iso(), video_key),
+        )
+    else:
+        conn.execute(
+            "UPDATE videoteca_indice SET estado = ?, actualizado_en = ? WHERE video_key = ?",
+            (estado, utc_now_iso(), video_key),
+        )
     conn.commit()
 
 
@@ -590,8 +635,8 @@ def _guardar_clip_sqlite(conn: sqlite3.Connection, clip: ClipAprobado) -> None:
         INSERT OR REPLACE INTO videoteca_clips (
             clip_id, video_key, inicio_s, fin_s, cofradia_key, anio_verificado,
             paso_o_lugar, hecho_verificado, calidad_score, dictamen_juez,
-            ruta_mp4, estado, creado_en
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE_REVISION', ?)
+            ruta_mp4, video_url_ficha, estado, creado_en
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE_REVISION', ?)
         """,
         (
             clip.clip_id,
@@ -605,6 +650,7 @@ def _guardar_clip_sqlite(conn: sqlite3.Connection, clip: ClipAprobado) -> None:
             clip.calidad_score,
             clip.dictamen_juez,
             clip.ruta_mp4_o_drive,
+            clip.video_url_ficha,
             utc_now_iso(),
         ),
     )
@@ -625,6 +671,8 @@ def procesar_video_efimero(
     """Descarga en /tmp, corta SOLO lo bueno, purga bruto en finally y deja lápida SQLite."""
     video_key = str(registro.get("video_key") or "")
     url_dl = str(registro.get("url_descarga_directa") or "")
+    url_ficha_raw = str(registro.get("url_ficha") or "")
+    url_ficha = url_ficha_raw if url_publica_segura(url_ficha_raw, verificar_dns=False) else ""
     derechos = str(registro.get("derechos_video") or "")
     if not video_key or not url_dl or not ld.permite_monetizacion_video(derechos):
         if video_key:
@@ -636,9 +684,9 @@ def procesar_video_efimero(
         _marcar_estado_video(conn, video_key, "OMITIDO_TAMANO")
         return []
 
-    # Evita descargar hasta 1,8 GB y marcar SIN_CLIPS_UTILES si ia_comite no está disponible.
-    ia_mod = _cargar_ia_comite()
-    if ia_mod is None:
+    ia_adapter = crear_router_ia_comite()
+    if ia_adapter is None:
+        print(f"   [Videoteca Editor] ia_comite no disponible; omitiendo {video_key} sin marcar fallo.")
         return []
 
     clips_aprobados: list[ClipAprobado] = []
@@ -664,14 +712,15 @@ def procesar_video_efimero(
                     registro,
                     cand,
                     contexto_fuente_cerrada=contexto_fuente_cerrada,
-                    ia_mod=ia_mod,
+                    ia_mod=ia_adapter,
                 )
                 if veredicto is None:
                     continue
                 clip_id = "CLIP_" + hash_estable(
                     f"{video_key}|{cand.inicio_s:.2f}|{cand.fin_s:.2f}", 14
                 )
-                nombre_mp4 = f"{clip_id}_{veredicto['cofradia_key']}_{veredicto['anio_verificado'] or 'sf'}.mp4"
+                anio_slug = re.sub(r"[^0-9a-zA-Z]", "", str(veredicto["anio_verificado"])) or "sf"
+                nombre_mp4 = f"{clip_id}_{veredicto['cofradia_key']}_{anio_slug}.mp4"
                 mp4_local = tmp_dir / nombre_mp4 if subir_drive else (salida_clips_dir / nombre_mp4)
                 if not recortar_clip_broadcast(
                     ruta_raw, cand.inicio_s, cand.fin_s, mp4_local, tiene_audio=info.tiene_audio
@@ -679,19 +728,40 @@ def procesar_video_efimero(
                     continue
 
                 destino_final = str(mp4_local)
-                if subir_drive and drive_upload_url:
-                    url_dr = subir_clip_drive_apps_script(
+                if subir_drive:
+                    url_dr, metodo = subir_archivo_drive_seguro(
                         mp4_local,
                         nombre_mp4,
-                        drive_upload_url=drive_upload_url,
+                        mime_type="video/mp4",
                         folder_id=drive_folder_id,
+                        drive_upload_url=drive_upload_url,
                         webapp_secret=webapp_secret,
                     )
+                    # Si excede 32 MB en Apps Script, reintenta con versión compacta.
+                    if not url_dr and mp4_local.stat().st_size > MAX_BYTES_APPS_SCRIPT_BIN:
+                        mp4_comp = tmp_dir / f"cmp_{nombre_mp4}"
+                        if recortar_clip_broadcast(
+                            ruta_raw,
+                            cand.inicio_s,
+                            cand.fin_s,
+                            mp4_comp,
+                            tiene_audio=info.tiene_audio,
+                            modo_compacto=True,
+                        ):
+                            url_dr, metodo = subir_archivo_drive_seguro(
+                                mp4_comp,
+                                nombre_mp4,
+                                mime_type="video/mp4",
+                                folder_id=drive_folder_id,
+                                drive_upload_url=drive_upload_url,
+                                webapp_secret=webapp_secret,
+                            )
+                            mp4_comp.unlink(missing_ok=True)
                     if url_dr:
+                        print(f"   [Videoteca Drive] {clip_id} subido vía {metodo}.")
                         destino_final = url_dr
                         mp4_local.unlink(missing_ok=True)
                     else:
-                        # Fallback local si Drive falla puntualmente.
                         respaldo = salida_clips_dir / nombre_mp4
                         respaldo.parent.mkdir(parents=True, exist_ok=True)
                         shutil.move(str(mp4_local), str(respaldo))
@@ -709,17 +779,70 @@ def procesar_video_efimero(
                     calidad_score=float(str(veredicto["calidad_score"])),
                     dictamen_juez=str(veredicto["dictamen_juez"]),
                     ruta_mp4_o_drive=destino_final,
+                    video_url_ficha=url_ficha,
                 )
                 _guardar_clip_sqlite(conn, clip_obj)
                 clips_aprobados.append(clip_obj)
 
             estado_fin = "PROCESADO" if clips_aprobados else "SIN_CLIPS_UTILES"
-            _marcar_estado_video(conn, video_key, estado_fin)
+            _marcar_estado_video(conn, video_key, estado_fin, num_clips=len(clips_aprobados))
         finally:
-            # Purga garantizada: TemporaryDirectory elimina bruto, frames y collages.
             if ruta_raw.exists():
                 ruta_raw.unlink(missing_ok=True)
     return clips_aprobados
+
+
+def sincronizar_clips_sheets(
+    conn: sqlite3.Connection,
+    *,
+    cliente: SheetsClienteSeguro | None = None,
+) -> bool:
+    """Sincroniza todos los clips verificados de SQLite hacia `Videoteca_Clips`."""
+    cli = cliente if cliente is not None else SheetsClienteSeguro.desde_entorno()
+    if cli is None:
+        return False
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM videoteca_clips
+            ORDER BY anio_verificado ASC, calidad_score DESC, clip_id ASC
+            LIMIT 2500
+            """
+        ).fetchall()
+        filas: list[list[object]] = []
+        for r in rows:
+            ini = float(r["inicio_s"] or 0.0)
+            fin = float(r["fin_s"] or 0.0)
+            filas.append(
+                [
+                    r["clip_id"],
+                    r["video_key"],
+                    r["anio_verificado"],
+                    r["cofradia_key"],
+                    round(ini, 2),
+                    round(fin, 2),
+                    round(max(0.0, fin - ini), 2),
+                    r["calidad_score"],
+                    r["dictamen_juez"],
+                    r["estado"],
+                    r["paso_o_lugar"],
+                    r["hecho_verificado"],
+                    r["ruta_mp4"],
+                    r["video_url_ficha"],
+                    r["creado_en"],
+                ]
+            )
+        cli.upsert_por_clave(
+            TABS_REALES["videoteca_clips"],
+            CABECERAS_VIDEOTECA_CLIPS,
+            filas,
+            col_clave=0,
+            preservar_estado_cols=(9,),  # Respeta cambios manuales de estado en Sheets.
+        )
+        return True
+    except Exception as exc:
+        print(f"   [Videoteca Clips Sheets] Error: {redactar_secretos(str(exc))[:160]}")
+        return False
 
 
 def _construir_parser() -> argparse.ArgumentParser:
@@ -731,6 +854,9 @@ def _construir_parser() -> argparse.ArgumentParser:
     parser.add_argument("--salida-json", type=Path, default=Path("estado/videoteca_clips.json"))
     parser.add_argument("--limit-videos", type=int, default=2)
     parser.add_argument("--subir-drive", action="store_true")
+    parser.add_argument("--no-sheets", action="store_true")
+    parser.add_argument("--no-telegram", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
     return parser
 
 
@@ -739,20 +865,27 @@ def main() -> int:
     conn = inicializar_db_ecosistema(Path(args.db))
     todos_clips: list[dict[str, object]] = []
     videos_procesados = 0
+    sync_sheets_ok = False
     try:
-        cola = obtener_cola_cronologica(conn, solo_descargables=True, limite=max(1, int(args.limit_videos)))
-        for reg in cola:
-            clips = procesar_video_efimero(
-                conn,
-                reg,
-                salida_clips_dir=Path(args.salida_clips_dir),
-                subir_drive=bool(args.subir_drive),
-                drive_upload_url=os.environ.get("DRIVE_UPLOAD_URL", "").strip(),
-                drive_folder_id=os.environ.get("VIDEOTECA_DRIVE_FOLDER_ID", "VIDEOTECA_CLIPS_MURCIA").strip(),
-                webapp_secret=os.environ.get("WEBAPP_SECRET", "").strip(),
+        if not args.dry_run:
+            cola = obtener_cola_cronologica(
+                conn, solo_descargables=True, limite=max(1, int(args.limit_videos))
             )
-            todos_clips.extend(c.to_dict() for c in clips)
-            videos_procesados += 1
+            for reg in cola:
+                clips = procesar_video_efimero(
+                    conn,
+                    reg,
+                    salida_clips_dir=Path(args.salida_clips_dir),
+                    subir_drive=bool(args.subir_drive),
+                    drive_upload_url=os.environ.get("DRIVE_UPLOAD_URL", "").strip(),
+                    drive_folder_id=os.environ.get("VIDEOTECA_DRIVE_FOLDER_ID", "VIDEOTECA_CLIPS_MURCIA").strip(),
+                    webapp_secret=os.environ.get("WEBAPP_SECRET", "").strip(),
+                )
+                todos_clips.extend(c.to_dict() for c in clips)
+                videos_procesados += 1
+
+            if not args.no_sheets:
+                sync_sheets_ok = sincronizar_clips_sheets(conn)
     finally:
         conn.close()
 
@@ -760,12 +893,27 @@ def main() -> int:
         "generado_en": utc_now_iso(),
         "videos_procesados": videos_procesados,
         "clips_aprobados": len(todos_clips),
+        "sync_sheets_ok": sync_sheets_ok,
         "clips": todos_clips,
     }
     escribir_json_atomico(Path(args.salida_json), resumen)
+
+    if todos_clips and not args.no_telegram and not args.dry_run:
+        notificador.enviar_alerta_videoteca(
+            clips_nuevos=todos_clips,
+            sync_sheets_ok=sync_sheets_ok,
+        )
+
     print(
         redactar_secretos(
-            json.dumps({"ok": True, "videos": videos_procesados, "clips_aprobados": len(todos_clips)})
+            json.dumps(
+                {
+                    "ok": True,
+                    "videos": videos_procesados,
+                    "clips_aprobados": len(todos_clips),
+                    "sheets_ok": sync_sheets_ok,
+                }
+            )
         )
     )
     return 0
