@@ -1,15 +1,17 @@
-"""Buscador multi-videoteca y sucesos Semana Santa de Murcia (alineado 1:1 con tus 4 bots).
+"""Buscador multi-videoteca y sucesos Semana Santa de Murcia (techo técnico multi-mecanismo).
 
-Fuentes reales verificadas (dic 2026, 0 tokens IA):
-- RTVE Play API oficial: IDs reales `32434` (Noticias Murcia), `76210` (Semana Santa en RTVE)
-  y `50991` (NO-DO), con cursor paginado persistente en `estado_sistema_kv` para recorrer todo
-  el histórico sin repetir siempre las páginas 1..4.
-- Descubrimiento profundo vía `ddgs` (igual que `bot_cazador_sucesos.py`, `bot_hemerotecas_libros.py`
-  y `bot_laverdad_carm.py`) sobre `rtve.es/play/videos/`, `regmurcia.com` (Mediateca Digital:
-  ~60 vídeos reales de Semana Santa de Murcia y Salzillo) y `archive.org/details`.
-- Internet Archive Metadata API (resuelve MP4/WebM libres) + Wikimedia Commons + Europeana v2.
-- Filtro estricto portado de tus 4 bots + exclusiones de vídeo (Teatro Romea, Catedral genérica,
-  Bando de la Huerta, Entierro de la Sardina, fútbol, toros, comercios "Salzillo").
+Combina 6 motores reales verificados (0 tokens IA) + filtro estricto unificado de tus 4 bots:
+1. `cine.patrimonio.digital` (WP REST API `/wp-json/wp/v2/posts`): extrae episodios reales
+   de *La Mañana de Salzillo*, cine doméstico años 70 y documentales de Semana Santa/Salzillo.
+2. `regmurcia.com` (crawl HTML SSRF-seguro): descubre y recorre índices reales de vídeos de
+   Semana Santa y Francisco Salzillo en Fundación Integra.
+3. `yt-dlp` (ya instalado en el contenedor): búsqueda archivística directa en YouTube
+   (`ytsearch12:...`, NO-DO 1945, Los Coloraos, Salzillos) clasificando CC vs cesión.
+4. RTVE Play API oficial: IDs `32434` (Noticias Murcia), `76210` (Semana Santa en RTVE)
+   y `50991` (NO-DO) con cursor persistente de 8 páginas/turno + `ddgs` limpio (`site:rtve.es`).
+5. Wikimedia Commons: búsqueda + recorrido real de `categorymembers` en
+   `Category:Holy_Week_in_Murcia`, `Category:Francisco_Salzillo` y `Category:Salzillo_Museum`.
+6. Internet Archive: Lucene `OR` amplio + `/services/search/v1/scrape` + `Metadata API` MP4.
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -23,7 +25,9 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import time
 import unicodedata
 import urllib.error
@@ -58,7 +62,7 @@ from ecosistema_contratos import (
 from sheets_drive_seguro import SheetsClienteSeguro
 
 # =============================================================================
-# 1. REGLAS UNIFICADAS DE LOS 4 BOTS + PROGRAMAS REALES VERIFICADOS
+# 1. REGLAS UNIFICADAS DE LOS 4 BOTS + ENDPOINTS VERIFICADOS
 # =============================================================================
 
 RTVE_NODO_PROGRAM_ID = "50991"
@@ -69,6 +73,35 @@ RTVE_PROGRAMAS_SEED: tuple[tuple[str, str], ...] = (
 )
 _RTVE_PROG_CACHE_KV = "rtve_program_ids_murcia_v4"
 
+_REGMURCIA_SEED_URLS: tuple[str, ...] = (
+    "https://www.regmurcia.com/servlet/s.Sl?sit=c,371,m,1071&r=ReP-13634-DETALLE_REPORTAJESPADRE",
+    "https://www.regmurcia.com/servlet/s.Sl?sit=c,371,m,1071",
+)
+
+_CINE_PATRIMONIO_QUERIES: tuple[tuple[str, str], ...] = (
+    ("Salzillo", "restauraciones_1936"),
+    ("Semana Santa Murcia", "curiosidades_costumbres"),
+    ("La mañana de Salzillo", "nuevos_pasos_bendiciones"),
+)
+
+_WMC_CATEGORIAS: tuple[str, ...] = (
+    "Category:Holy_Week_in_Murcia",
+    "Category:Francisco_Salzillo",
+    "Category:Salzillo_Museum",
+)
+
+_YTDLP_QUERIES: tuple[tuple[str, str, str], ...] = (
+    ("yt_nodo", "curiosidades_costumbres", "Semana Santa Murcia 1945 NO-DO archivo"),
+    ("yt_salzillo", "nuevos_pasos_bendiciones", "La mañana de Salzillo Murcia Patrimonio Digital"),
+    ("yt_coloraos", "revueltas_guardia", "Procesion Los Coloraos Murcia Semana Santa"),
+)
+
+_DDGS_QUERIES_VIDEOTECA: tuple[tuple[str, str, str], ...] = (
+    ("rtve_ss", "curiosidades_costumbres", 'site:rtve.es "Semana Santa" Murcia'),
+    ("rtve_nodo", "curiosidades_costumbres", 'site:rtve.es "NO-DO" Murcia'),
+    ("archive", "archivo_general_ss", 'site:archive.org "Semana Santa" Murcia'),
+)
+
 OTROS_MUNICIPIOS_EXCLUIR: frozenset[str] = frozenset(
     {
         "voz de fortuna", "sodales", "lvf",
@@ -77,7 +110,8 @@ OTROS_MUNICIPIOS_EXCLUIR: frozenset[str] = frozenset(
         "molina de segura", "aguilas", "mazarron", "san javier",
         "san pedro del pinatar", "torre pacheco", "archena", "calasparra",
         "moratalla", "ricote", "ulea", "librilla", "pliego", "beniel", "santomera",
-        "ceuti", "villena", "alicante", "orihuela", "elche", "albacete", "hellin", "tobarra",
+        "ceuti", "las torres de cotillas", "alguazas",
+        "villena", "alicante", "orihuela", "elche", "albacete", "hellin", "tobarra",
         "elda", "novelda", "aspe", "crevillente", "torrevieja", "benidorm",
         "paso azul", "paso blanco", "marrajos", "californios", "resucitado de cartagena",
         "sevilla", "malaga", "zamora", "valladolid", "cuenca", "toledo", "granada",
@@ -122,7 +156,7 @@ _RX_PROCESION_ESTRICTA = re.compile(
     r"nazaren(?:o|os|a|as)|"
     r"estante(?:s)?|"
     r"cabo\s+de\s+andas|cabo\s+de\s+varas|"
-    r"mayordom(?:o|os)\s+(?:de\s+)?(?:paso|trono|cofradia|procesion)|"
+    r"mayordom(?:o|os)|"
     r"capuz|capuces|capirote(?:s)?|"
     r"enaguas|cingul(?:o|os)|"
     r"penitente(?:s)?|via\s*crucis|"
@@ -159,7 +193,6 @@ _RX_SS_NUCLEO_RESCATE = re.compile(
     re.I,
 )
 
-# Sin "trafico" suelto para no descartar `Noticias Murcia` sobre la operación salida de Semana Santa.
 _FALSOS_POSITIVOS_ADMIN_Y_CATALOGO: tuple[str, ...] = (
     "jefatura provincial de trafico", "licencias de conduccion", "permiso de conducir", "carnet de conducir",
     "servicio militar", "requisitorias", "pozos artesianos", "boletin de minas",
@@ -195,7 +228,8 @@ _RX_RUIDO_VIDEO_NO_SS = re.compile(
     r"mar\s+menor|la\s+manga|aeropuerto|trasvase|tajo[- ]segura|"
     r"carnaval|gastronomia|tapas|receta|terra\s+natura|centro\s+comercial|"
     r"plaza\s+de\s+las\s+flores|malecon|senderismo|timelapse|time[- ]lapse|"
-    r"elecciones|pleno\s+municipal|huelga|manifestacion|webcam"
+    r"elecciones|pleno\s+municipal|huelga|manifestacion|webcam|"
+    r"belen\s+de\s+salzillo|navidad"
     r")\b",
     re.I,
 )
@@ -221,7 +255,7 @@ _PATRONES_SUCESO_PESO: tuple[tuple[re.Pattern[str], str, int], ...] = (
     (re.compile(r"\b(?:pleit\w*|querell\w*|litigi\w*|multa\w*|denunci\w*|disput\w*)", re.I), "curiosidades_costumbres", 18),
     (re.compile(r"\b(?:companer\w*|lagrim\w*|llanto|emotiv\w*|emocion\w*|homenaj\w*|promesa|milagr\w*|prodigi\w*)", re.I), "emocion_enfermos", 16),
     (re.compile(r"\b(?:torment\w*|vendaval\w*|lluvi\w*|graniz\w*|apagon\w*)", re.I), "curiosidades_costumbres", 14),
-    (re.compile(r"\b(?:insolit\w*|curios\w*|anecdot\w*|singular\w*)", re.I), "curiosidades_costumbres", 14),
+    (re.compile(r"\b(?:insolit\w*|curios\w*|anecdot\w*|singular\w*|vestimenta|caramelos)", re.I), "curiosidades_costumbres", 14),
 )
 
 MISIONES_CAZA_VIDEO: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -230,13 +264,6 @@ MISIONES_CAZA_VIDEO: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("emocion_enfermos", ("Los Coloraos Murcia", "cofradia Murcia")),
     ("restauraciones_1936", ("Salzillo Murcia", "Museo Salzillo")),
     ("curiosidades_costumbres", ("NO-DO Semana Santa Murcia", "NO-DO Salzillo Murcia")),
-)
-
-_DDGS_QUERIES_VIDEOTECA: tuple[tuple[str, str, str], ...] = (
-    ("rtve_play", "curiosidades_costumbres", 'site:rtve.es/play/videos/ ("Semana Santa" OR Salzillo) Murcia'),
-    ("rtve_nodo", "curiosidades_costumbres", 'site:rtve.es/play/videos/no-do (Murcia OR Salzillo OR "Semana Santa")'),
-    ("regmurcia", "restauraciones_1936", 'site:regmurcia.com/servlet/s.Sl ("Semana Santa" OR Salzillo) "Duración"'),
-    ("archive", "archivo_general_ss", 'site:archive.org/details ("Semana Santa" OR Salzillo) Murcia'),
 )
 
 CABECERAS_VIDEOTECA_INDICE: list[str] = [
@@ -317,6 +344,11 @@ def _limpiar(texto: str) -> str:
     norm = unicodedata.normalize("NFD", t)
     sin_tildes = "".join(c for c in norm if unicodedata.category(c) != "Mn")
     return re.sub(r"\s+", " ", sin_tildes).lower().strip()
+
+
+def _limpiar_html_texto(raw_html: object) -> str:
+    txt = html.unescape(re.sub(r"<[^>]+>", " ", str(raw_html or "")))
+    return re.sub(r"\s+", " ", txt).strip()
 
 
 def _extraer_str(valor: object, default: str = "") -> str:
@@ -540,7 +572,6 @@ def _puntuar_suceso_video(titulo: str, descripcion: str, eje_origen: str = "gene
 
 
 def _construir_query_lucene_ia(query: str) -> str:
-    """Queries Lucene estrictas para Archive.org (sin `historia` ni `archivo` genéricos)."""
     q = str(query or "").strip()
     if any(op in q for op in (" OR ", " AND ", ":")):
         return f"({q}) AND mediatype:movies" if "mediatype:" not in q else q
@@ -554,12 +585,11 @@ def _construir_query_lucene_ia(query: str) -> str:
     if "salzillo" in q_norm:
         return (
             '(Salzillo OR "Museo Salzillo" OR "Los Salzillos") AND '
-            '(Murcia OR procesion OR "Semana Santa" OR imagineria OR escultura OR "Viernes Santo") '
-            'AND mediatype:movies'
+            'mediatype:movies'
         )
     return (
         '("Semana Santa" OR procesion OR procesiones OR cofradia OR cofradias '
-        'OR nazareno OR nazarenos OR coloraos OR "Los Coloraos" OR salzillos OR estante OR estantes) '
+        'OR nazareno OR nazarenos OR coloraos OR "Los Coloraos" OR salzillos) '
         'AND Murcia AND mediatype:movies'
     )
 
@@ -587,7 +617,13 @@ def _fetch_html_seguro(url: str, timeout_s: float = 12.0) -> str:
     try:
         with abrir_url_segura(req, timeout_s=timeout_s, verificar_dns=True, permitir_redirects=True) as resp:
             raw = resp.read(2_000_000)
-            return raw.decode("utf-8", errors="replace")
+            hdrs = getattr(resp, "headers", None)
+            ctype = str(hdrs.get("Content-Type") or "").lower() if hdrs is not None else ""
+            charset = "iso-8859-1" if "iso-8859-1" in ctype else "utf-8"
+            txt = raw.decode(charset, errors="replace")
+            if charset == "utf-8" and "\ufffd" in txt[:4000]:
+                txt = raw.decode("iso-8859-1", errors="replace")
+            return txt
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
         return ""
 
@@ -642,14 +678,17 @@ class BuscadorVideotecas:
         self._conn = db_conn
         self._rtve_program_ids: list[tuple[str, str]] | None = None
         self._rtve_videos_cache: list[HallazgoVideo] | None = None
-        self._ddgs_cache: list[HallazgoVideo] | None = None
+        self._motores_extra_cache: list[HallazgoVideo] | None = None
         self._ia_queries_ejecutadas: set[str] = set()
+        self._wmc_cats_ejecutadas: bool = False
         self.diagnostico: dict[str, object] = {
             "rtve_hits": 0,
             "ia_hits": 0,
             "wmc_hits": 0,
             "europeana_hits": 0,
+            "cine_patrimonio_hits": 0,
             "regmurcia_hits": 0,
+            "youtube_ytdlp_hits": 0,
             "ddgs_hits": 0,
             "descartados_ruido": 0,
             "descartados_municipio": 0,
@@ -740,7 +779,7 @@ class BuscadorVideotecas:
         return True
 
     def obtener_subtitulos_vtt_url_rtve(self, video_id: str) -> str:
-        """Devuelve la primera URL WebVTT pública de un vídeo RTVE (para indexar sin descargar)."""
+        """Devuelve la primera URL WebVTT pública de un vídeo RTVE."""
         vid = str(video_id or "").strip()
         if not vid.isdigit():
             return ""
@@ -759,6 +798,264 @@ class BuscadorVideotecas:
                 return src
         return ""
 
+    # -------------------------------------------------------------------------
+    # MOTOR 1: cine.patrimonio.digital (WordPress REST API JSON)
+    # -------------------------------------------------------------------------
+    def _buscar_cine_patrimonio_digital(self) -> list[HallazgoVideo]:
+        """Consulta el API REST oficial de `cine.patrimonio.digital` (Fundación Integra)."""
+        salida: dict[str, HallazgoVideo] = {}
+        for q_wp, eje in _CINE_PATRIMONIO_QUERIES:
+            body = self._get(
+                "https://cine.patrimonio.digital/wp-json/wp/v2/posts",
+                {
+                    "search": q_wp,
+                    "per_page": "30",
+                    "_fields": "id,date,link,title,excerpt,content",
+                },
+            )
+            if body is None:
+                continue
+            raw_posts = body.get("data")
+            if not isinstance(raw_posts, list):
+                continue
+            for post in raw_posts:
+                if not isinstance(post, dict):
+                    continue
+                pid = _extraer_str(post.get("id"))
+                link = _extraer_url_segura(post.get("link"))
+                tit_obj = post.get("title")
+                tit_raw = _limpiar_html_texto(tit_obj.get("rendered") if isinstance(tit_obj, dict) else tit_obj)
+                exc_obj = post.get("excerpt")
+                cnt_obj = post.get("content")
+                exc_txt = _limpiar_html_texto(exc_obj.get("rendered") if isinstance(exc_obj, dict) else exc_obj)
+                cnt_html = str(cnt_obj.get("rendered") if isinstance(cnt_obj, dict) else (cnt_obj or ""))
+                cnt_txt = _limpiar_html_texto(cnt_html)
+                desc = exc_txt if len(exc_txt) >= 60 else cnt_txt[:580]
+
+                if not pid or not tit_raw:
+                    continue
+                if not self._aceptar_ambito_y_tema(tit_raw, desc, extra_geo="Murcia"):
+                    continue
+
+                m_yt = re.search(
+                    r"(?:youtube\.com/(?:embed|watch\?v=)|youtu\.be/|i\.ytimg\.com/vi/)([A-Za-z0-9_-]{11})",
+                    cnt_html,
+                )
+                yt_id = m_yt.group(1) if m_yt is not None else ""
+                fecha_raw = _extraer_str(post.get("date"))
+                anio_hist = _extraer_anio(f"{tit_raw} {desc}", fallback=9999)
+                if anio_hist == 9999:
+                    anio_hist = _extraer_anio(fecha_raw, fallback=9999)
+                tipo_s, sc_s = _puntuar_suceso_video(tit_raw, desc, eje)
+                if "cine domestico" in _limpiar(f"{tit_raw} {desc}"):
+                    sc_s = min(100, sc_s + 14)
+
+                ext_id = f"{pid}:{yt_id}" if yt_id else pid
+                hv = HallazgoVideo(
+                    video_key=hash_estable(f"CINEPD::{pid}", 20),
+                    fuente="mediateca_regmurcia",
+                    id_externo=ext_id,
+                    anio=anio_hist,
+                    fecha_doc=fecha_raw[:10],
+                    titulo=tit_raw[:220],
+                    descripcion=desc[:600],
+                    cofradia_key=_clasificar_cofradia_video(f"{tit_raw} {desc}"),
+                    tipo_suceso=tipo_s,
+                    score_suceso=sc_s,
+                    url_ficha=link or (f"https://www.youtube.com/watch?v={yt_id}" if yt_id else ""),
+                    url_descarga_directa="",
+                    licencia_raw="Fundación Integra / Cine Patrimonio Digital (solicitar autorización)",
+                    derechos_video=ld.clasificar_derechos_video("mediateca_regmurcia", "Fundación Integra"),
+                    duracion_s=0,
+                    resolucion="",
+                    es_murcia_capital=_es_murcia_capital_relevante(tit_raw, f"{desc} Murcia"),
+                )
+                salida[hv.video_key] = hv
+
+        res = list(salida.values())
+        self._sumar_diag("cine_patrimonio_hits", len(res))
+        return res
+
+    # -------------------------------------------------------------------------
+    # MOTOR 2: regmurcia.com (crawl directo sin ddgs)
+    # -------------------------------------------------------------------------
+    def _parsear_pagina_regmurcia_videos(
+        self, html_txt: str, url_base: str, eje_origen: str
+    ) -> tuple[list[HallazgoVideo], list[str]]:
+        if not html_txt:
+            return [], []
+        salida: list[HallazgoVideo] = []
+        vistos_ids: set[str] = set()
+        pat = re.compile(
+            r"MediatecaCRM/ServletLink\?METHOD=MEDIATECA(?:&amp;|&)accion=imagen(?:&amp;|&)id=(\d+)[^\"']*[\"'][^>]*>"
+            r"([\s\S]{0,1600}?)"
+            r"(?:Duraci[oó]n\s*:\s*([0-9hms:]+)|(?=MediatecaCRM/ServletLink)|$)",
+            re.I,
+        )
+        for m in pat.finditer(html_txt):
+            mid = m.group(1)
+            if mid in vistos_ids:
+                continue
+            bloque_raw = m.group(2) or ""
+            dur_raw = m.group(3) or ""
+            txt_limpio = _limpiar_html_texto(bloque_raw)
+            if len(txt_limpio) < 8:
+                continue
+            partes = txt_limpio.split(".", 1)
+            tit = partes[0].strip()[:200]
+            desc = (partes[1].strip() if len(partes) > 1 else txt_limpio)[:550]
+            if not self._aceptar_ambito_y_tema(tit, desc, extra_geo="Murcia"):
+                continue
+            vistos_ids.add(mid)
+            anio = _extraer_anio(f"{tit} {desc}")
+            tipo_suc, sc_suc = _puntuar_suceso_video(tit, desc, eje_origen)
+            derechos = ld.clasificar_derechos_video("mediateca_regmurcia", "Fundación Integra - Región de Murcia Digital")
+            salida.append(
+                HallazgoVideo(
+                    video_key=hash_estable(f"REGMURCIA::{mid}", 20),
+                    fuente="mediateca_regmurcia",
+                    id_externo=mid,
+                    anio=anio,
+                    fecha_doc=str(anio) if anio < 9999 else "",
+                    titulo=tit,
+                    descripcion=desc,
+                    cofradia_key=_clasificar_cofradia_video(f"{tit} {desc}"),
+                    tipo_suceso=tipo_suc,
+                    score_suceso=sc_suc,
+                    url_ficha=url_base,
+                    url_descarga_directa="",
+                    licencia_raw="Fundación Integra / Región de Murcia Digital (solicitar autorización)",
+                    derechos_video=derechos,
+                    duracion_s=_extraer_duracion_s(dur_raw),
+                    resolucion="",
+                    es_murcia_capital=_es_murcia_capital_relevante(tit, f"{desc} Murcia"),
+                )
+            )
+
+        enlaces_nav: list[str] = []
+        for href, texto in re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>([\s\S]{0,160}?)</a>', html_txt, re.I):
+            t_nav = _limpiar(_limpiar_html_texto(texto))
+            if any(k in t_nav for k in ("video", "siguiente")) or (t_nav.isdigit() and int(t_nav) <= 4):
+                full_u = urllib.parse.urljoin(url_base, html.unescape(href.strip()))
+                if "regmurcia.com/" in full_u.lower() and full_u not in enlaces_nav:
+                    enlaces_nav.append(full_u)
+        return salida, enlaces_nav[:8]
+
+    def _buscar_regmurcia_directo(self) -> list[HallazgoVideo]:
+        """Rastrea páginas reales de vídeos en `regmurcia.com` sin buscador externo."""
+        hallados: dict[str, HallazgoVideo] = {}
+        cola: list[str] = list(_REGMURCIA_SEED_URLS)
+        visitadas: set[str] = set()
+        max_fetches = 8
+
+        while cola and len(visitadas) < max_fetches:
+            u = cola.pop(0)
+            if u in visitadas:
+                continue
+            visitadas.add(u)
+            html_txt = _fetch_html_seguro(u, timeout_s=12.0)
+            if not html_txt:
+                continue
+            videos, nav_urls = self._parsear_pagina_regmurcia_videos(html_txt, u, "curiosidades_costumbres")
+            for hv in videos:
+                hallados[hv.video_key] = hv
+            for nu in nav_urls:
+                if nu not in visitadas and nu not in cola:
+                    cola.append(nu)
+
+        res = list(hallados.values())
+        self._sumar_diag("regmurcia_hits", len(res))
+        return res
+
+    # -------------------------------------------------------------------------
+    # MOTOR 3: YouTube vía yt-dlp (archivo histórico / NO-DO / Coloraos)
+    # -------------------------------------------------------------------------
+    def _buscar_youtube_ytdlp(self) -> list[HallazgoVideo]:
+        """Usa `yt-dlp` del contenedor para localizar archivos reales en YouTube (0 tokens IA)."""
+        ytdlp_bin = shutil.which("yt-dlp")
+        if not ytdlp_bin:
+            return []
+
+        salida: dict[str, HallazgoVideo] = {}
+        for _, eje, q_yt in _YTDLP_QUERIES:
+            cmd = [
+                ytdlp_bin,
+                "--dump-single-json",
+                "--no-warnings",
+                "--ignore-errors",
+                "--skip-download",
+                "--socket-timeout",
+                "10",
+                f"ytsearch10:{q_yt}",
+            ]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=28)
+            except (subprocess.TimeoutExpired, OSError):
+                self._registrar_diag_error(f"yt-dlp timeout/error en '{q_yt[:30]}'")
+                continue
+            if not proc.stdout.strip().startswith("{"):
+                continue
+            try:
+                dec: object = json.loads(proc.stdout)
+            except json.JSONDecodeError:
+                continue
+            entries = dec.get("entries") if isinstance(dec, dict) else None
+            if not isinstance(entries, list):
+                continue
+
+            for ent in entries:
+                if not isinstance(ent, dict):
+                    continue
+                yid = _extraer_str(ent.get("id"))
+                tit = _extraer_str(ent.get("title"))
+                desc = _extraer_str(ent.get("description"))
+                uploader = _extraer_str(ent.get("uploader") or ent.get("channel"))
+                lic = _extraer_str(ent.get("license"))
+                wurl = _extraer_url_segura(ent.get("webpage_url")) or (
+                    f"https://www.youtube.com/watch?v={yid}" if yid else ""
+                )
+                if not yid or not tit:
+                    continue
+                if not self._aceptar_ambito_y_tema(tit, desc, extra_geo=uploader):
+                    continue
+
+                es_cc = "creative commons" in lic.lower()
+                derechos = "CC_BY_OK" if es_cc else "SOLICITAR_CESION"
+                anio = _extraer_anio(f"{tit} {desc}")
+                if anio == 9999:
+                    anio = _extraer_anio(_extraer_str(ent.get("upload_date")), fallback=9999)
+                tipo_s, sc_s = _puntuar_suceso_video(tit, desc, eje)
+                if "no-do" in _limpiar(tit) or "1945" in tit or "cine domestico" in _limpiar(tit):
+                    sc_s = min(100, sc_s + 14)
+
+                hv = HallazgoVideo(
+                    video_key=hash_estable(f"YT::{yid}", 20),
+                    fuente="youtube_archivo",
+                    id_externo=yid,
+                    anio=anio,
+                    fecha_doc=_extraer_str(ent.get("upload_date"))[:8],
+                    titulo=tit[:220],
+                    descripcion=(f"[{uploader}] {desc}" if uploader else desc)[:600],
+                    cofradia_key=_clasificar_cofradia_video(f"{tit} {desc}"),
+                    tipo_suceso=tipo_s,
+                    score_suceso=sc_s,
+                    url_ficha=wurl,
+                    url_descarga_directa="",  # Solo descarga directa MP4; YT se solicita vía permisos/yt-dlp autorizado.
+                    licencia_raw=lic or f"YouTube / {uploader or 'Canal'} (verificar/solicitar cesión)",
+                    derechos_video=derechos,
+                    duracion_s=_extraer_duracion_s(ent.get("duration")),
+                    resolucion="",
+                    es_murcia_capital=_es_murcia_capital_relevante(tit, f"{desc} {uploader}"),
+                )
+                salida[hv.video_key] = hv
+
+        res = list(salida.values())
+        self._sumar_diag("youtube_ytdlp_hits", len(res))
+        return res
+
+    # -------------------------------------------------------------------------
+    # MOTOR 4: RTVE Play API + ddgs dominio limpio
+    # -------------------------------------------------------------------------
     def _parsear_item_rtve(
         self,
         item: dict[str, object],
@@ -811,7 +1108,6 @@ class BuscadorVideotecas:
         )
 
     def _descubrir_programas_rtve(self) -> list[tuple[str, str]]:
-        """Combina IDs reales verificados (`32434`, `76210`, `50991`) + descubrimiento extra."""
         if self._rtve_program_ids is not None:
             return self._rtve_program_ids
 
@@ -864,7 +1160,7 @@ class BuscadorVideotecas:
     def buscar_rtve_noticias_y_nodo(
         self, query: str, eje_origen: str = "curiosidades_costumbres", size: int = 25
     ) -> list[HallazgoVideo]:
-        """Consulta RTVE (`32434` Noticias Murcia, `76210` Semana Santa, `50991` NO-DO) con cursor."""
+        """Consulta RTVE (`32434`, `76210`, `50991`) con cursor de 8 páginas/turno."""
         salida: dict[str, HallazgoVideo] = {}
 
         if self._rtve_videos_cache is None:
@@ -874,7 +1170,7 @@ class BuscadorVideotecas:
                     kv_k = f"rtve_cursor_pag_{pid}"
                     raw_p = kv_get(self._conn, kv_k, "1") if self._conn is not None else "1"
                     pag_ini = int(raw_p) if raw_p.isdigit() and int(raw_p) >= 1 else 1
-                    pags_lote = 4
+                    pags_lote = 8
                     total_pags = 1
                     ultima_ok = pag_ini
 
@@ -926,90 +1222,17 @@ class BuscadorVideotecas:
         self._sumar_diag("rtve_hits", len(res))
         return res
 
-    def _parsear_pagina_regmurcia_videos(
-        self, html_txt: str, url_base: str, eje_origen: str
-    ) -> list[HallazgoVideo]:
-        """Extrae vídeos reales de páginas de Mediateca Región de Murcia Digital (`regmurcia.com`)."""
-        if not html_txt:
-            return []
-        salida: list[HallazgoVideo] = []
-        vistos_ids: set[str] = set()
-        # Cada bloque de vídeo incluye `MediatecaCRM/ServletLink?METHOD=MEDIATECA&accion=imagen&id=NNN`
-        pat = re.compile(
-            r"MediatecaCRM/ServletLink\?METHOD=MEDIATECA&amp;accion=imagen&amp;id=(\d+)[^\"']*[\"'][^>]*>"
-            r"([\s\S]{0,1400}?)"
-            r"(?:Duraci[oó]n\s*:\s*([0-9hms:]+)|(?=MediatecaCRM/ServletLink)|$)",
-            re.I,
-        )
-        for m in pat.finditer(html_txt):
-            mid = m.group(1)
-            if mid in vistos_ids:
-                continue
-            bloque_raw = m.group(2) or ""
-            dur_raw = m.group(3) or ""
-            txt_limpio = re.sub(
-                r"\s+",
-                " ",
-                html.unescape(re.sub(r"<[^>]+>", " ", bloque_raw)),
-            ).strip()
-            if len(txt_limpio) < 8:
-                continue
-            # Separar título (antes del primer punto largo) y descripción
-            partes = txt_limpio.split(".", 1)
-            tit = partes[0].strip()[:200]
-            desc = (partes[1].strip() if len(partes) > 1 else txt_limpio)[:550]
-            if not self._aceptar_ambito_y_tema(tit, desc, extra_geo="Murcia"):
-                continue
-            vistos_ids.add(mid)
-            anio = _extraer_anio(f"{tit} {desc}")
-            tipo_suc, sc_suc = _puntuar_suceso_video(tit, desc, eje_origen)
-            derechos = ld.clasificar_derechos_video("mediateca_regmurcia", "Fundación Integra - Región de Murcia Digital")
-            salida.append(
-                HallazgoVideo(
-                    video_key=hash_estable(f"REGMURCIA::{mid}", 20),
-                    fuente="mediateca_regmurcia",
-                    id_externo=mid,
-                    anio=anio,
-                    fecha_doc=str(anio) if anio < 9999 else "",
-                    titulo=tit,
-                    descripcion=desc,
-                    cofradia_key=_clasificar_cofradia_video(f"{tit} {desc}"),
-                    tipo_suceso=tipo_suc,
-                    score_suceso=sc_suc,
-                    url_ficha=url_base,
-                    url_descarga_directa="",
-                    licencia_raw="Fundación Integra / Región de Murcia Digital (solicitar autorización)",
-                    derechos_video=derechos,
-                    duracion_s=_extraer_duracion_s(dur_raw),
-                    resolucion="",
-                    es_murcia_capital=_es_murcia_capital_relevante(tit, f"{desc} Murcia"),
-                )
-            )
-        return salida
-
-    def _buscar_profundo_ddgs_y_regmurcia(self) -> list[HallazgoVideo]:
-        """Descubrimiento directo vía `ddgs` sobre RTVE Play, RegMurcia Mediateca y Archive.org."""
-        if self._ddgs_cache is not None:
-            return self._ddgs_cache
-        if not isinstance(self._transport, UrllibJsonTransport):
-            self._ddgs_cache = []
-            return []
-
+    def _buscar_ddgs_dominios_limpios(self) -> list[HallazgoVideo]:
+        """Queries limpias (sin subrutas en `site:`) en RTVE y Archive.org."""
         ddgs_cls = _cargar_ddgs_clase()
         if not callable(ddgs_cls):
-            self._registrar_diag_error("ddgs no instalado en este entorno")
-            self._ddgs_cache = []
             return []
-
         hallados: dict[str, HallazgoVideo] = {}
         try:
             inst = ddgs_cls(timeout=12)
             text_fn = getattr(inst, "text", None)
             if not callable(text_fn):
-                self._ddgs_cache = []
                 return []
-
-            regmurcia_urls_vistas: set[str] = set()
             for origen_tag, eje, q_ddg in _DDGS_QUERIES_VIDEOTECA:
                 try:
                     raw_res = text_fn(q_ddg, region="es-es", max_results=10)
@@ -1018,7 +1241,6 @@ class BuscadorVideotecas:
                     continue
                 if not isinstance(raw_res, list):
                     continue
-
                 for it in raw_res:
                     if not isinstance(it, dict):
                         continue
@@ -1027,13 +1249,11 @@ class BuscadorVideotecas:
                     body = _extraer_str(it.get("body"))
                     if not u:
                         continue
-
-                    if "rtve.es/play/videos/" in u.lower():
+                    if "rtve.es/" in u.lower():
                         m_vid = re.search(r"/(\d{5,9})/?$", u.split("?", 1)[0])
                         if m_vid is None:
                             continue
                         vid = m_vid.group(1)
-                        # Obtener metadatos exactos del JSON oficial de RTVE si están disponibles.
                         body_v = self._get(f"https://www.rtve.es/api/videos/{vid}.json", {})
                         hv: HallazgoVideo | None = None
                         if body_v is not None:
@@ -1044,9 +1264,7 @@ class BuscadorVideotecas:
                         if hv is None and self._aceptar_ambito_y_tema(tit, body, extra_geo="Murcia"):
                             anio_r = _extraer_anio(f"{tit} {body}")
                             tipo_s, sc_s = _puntuar_suceso_video(tit, body, eje)
-                            ftag = "rtve_nodo_archivo" if "/no-do/" in u.lower() else (
-                                "rtve_noticias_murcia" if "/noticias-murcia/" in u.lower() else "rtve_archivo"
-                            )
+                            ftag = "rtve_nodo_archivo" if "/no-do/" in u.lower() else "rtve_archivo"
                             hv = HallazgoVideo(
                                 video_key=hash_estable(f"RTVE::{vid}", 20),
                                 fuente=ftag,
@@ -1069,39 +1287,6 @@ class BuscadorVideotecas:
                         if hv is not None:
                             hallados[hv.video_key] = hv
                             self._sumar_diag("ddgs_hits", 1)
-
-                    elif "regmurcia.com/" in u.lower():
-                        if len(regmurcia_urls_vistas) < 3 and u not in regmurcia_urls_vistas:
-                            regmurcia_urls_vistas.add(u)
-                            html_rm = _fetch_html_seguro(u)
-                            for hv_rm in self._parsear_pagina_regmurcia_videos(html_rm, u, eje):
-                                hallados[hv_rm.video_key] = hv_rm
-                                self._sumar_diag("regmurcia_hits", 1)
-                        if self._aceptar_ambito_y_tema(tit, body, extra_geo="Murcia"):
-                            eid_rm = hash_estable(u, 14)
-                            anio_rm = _extraer_anio(f"{tit} {body}")
-                            tipo_s, sc_s = _puntuar_suceso_video(tit, body, eje)
-                            hv_r2 = HallazgoVideo(
-                                video_key=hash_estable(f"REGMURCIA_WEB::{eid_rm}", 20),
-                                fuente="mediateca_regmurcia",
-                                id_externo=eid_rm,
-                                anio=anio_rm,
-                                fecha_doc=str(anio_rm) if anio_rm < 9999 else "",
-                                titulo=tit[:220],
-                                descripcion=body[:600],
-                                cofradia_key=_clasificar_cofradia_video(f"{tit} {body}"),
-                                tipo_suceso=tipo_s,
-                                score_suceso=sc_s,
-                                url_ficha=u,
-                                url_descarga_directa="",
-                                licencia_raw="Fundación Integra / Región de Murcia Digital (solicitar autorización)",
-                                derechos_video=ld.clasificar_derechos_video("mediateca_regmurcia", "Fundación Integra"),
-                                duracion_s=_extraer_duracion_s(body),
-                                resolucion="",
-                                es_murcia_capital=_es_murcia_capital_relevante(tit, f"{body} Murcia"),
-                            )
-                            hallados.setdefault(hv_r2.video_key, hv_r2)
-
                     elif "archive.org/details/" in u.lower():
                         m_ia = re.search(r"archive\.org/details/([^/?#]+)", u, re.I)
                         if m_ia is None:
@@ -1116,12 +1301,12 @@ class BuscadorVideotecas:
                             hallados[hv_ia.video_key] = hv_ia
                             self._sumar_diag("ddgs_hits", 1)
         except Exception as exc_ddgs:
-            self._registrar_diag_error(f"ddgs general: {str(exc_ddgs)[:110]}")
+            self._registrar_diag_error(f"ddgs: {str(exc_ddgs)[:110]}")
+        return list(hallados.values())
 
-        res = list(hallados.values())
-        self._ddgs_cache = res
-        return res
-
+    # -------------------------------------------------------------------------
+    # MOTOR 5 y 6: Internet Archive + Wikimedia Commons (búsqueda + categorías)
+    # -------------------------------------------------------------------------
     def _parsear_doc_ia(
         self, doc: dict[str, object], eje_origen: str, resolver_mp4: bool = True
     ) -> HallazgoVideo | None:
@@ -1165,7 +1350,6 @@ class BuscadorVideotecas:
     def buscar_internet_archive(
         self, query: str, eje_origen: str = "curiosidades_costumbres", rows: int = 35
     ) -> list[HallazgoVideo]:
-        """Internet Archive Advanced Search con Lucene estricto `OR` + Scrape API de respaldo."""
         q_ia = _construir_query_lucene_ia(query)
         if isinstance(self._transport, UrllibJsonTransport) and q_ia in self._ia_queries_ejecutadas:
             return []
@@ -1187,11 +1371,7 @@ class BuscadorVideotecas:
         if not docs and isinstance(self._transport, UrllibJsonTransport):
             body_sc = self._get(
                 "https://archive.org/services/search/v1/scrape",
-                {
-                    "q": q_ia,
-                    "fields": ",".join(campos),
-                    "count": "100",
-                },
+                {"q": q_ia, "fields": ",".join(campos), "count": "100"},
             )
             raw_items_sc = body_sc.get("items") if body_sc is not None else None
             if isinstance(raw_items_sc, list):
@@ -1209,7 +1389,6 @@ class BuscadorVideotecas:
         return salida
 
     def resolver_mp4_internet_archive(self, identifier: str) -> tuple[str, int, str]:
-        """Resuelve el archivo MP4/WebM real vía Metadata API oficial."""
         id_enc = urllib.parse.quote(identifier, safe="")
         body = self._get(f"https://archive.org/metadata/{id_enc}", {})
         if body is None:
@@ -1238,30 +1417,13 @@ class BuscadorVideotecas:
         _, best_u, best_d, best_r = cands[0]
         return best_u, best_d, best_r
 
-    def buscar_wikimedia_commons(
-        self, query: str, eje_origen: str = "curiosidades_costumbres", limit: int = 30
+    def _parsear_pages_wikimedia(
+        self,
+        pages: dict[object, object],
+        eje_origen: str,
+        *,
+        extra_geo: str = "",
     ) -> list[HallazgoVideo]:
-        """API MediaWiki oficial de Wikimedia Commons (filetype:video + filtro estricto SS)."""
-        body = self._get(
-            "https://commons.wikimedia.org/w/api.php",
-            {
-                "action": "query",
-                "generator": "search",
-                "gsrnamespace": "6",
-                "gsrsearch": f"filetype:video {query}",
-                "gsrlimit": str(max(1, min(limit, 40))),
-                "prop": "imageinfo",
-                "iiprop": "url|size|mime|extmetadata",
-                "format": "json",
-            },
-        )
-        if body is None:
-            return []
-        q_obj = body.get("query")
-        pages = q_obj.get("pages") if isinstance(q_obj, dict) else None
-        if not isinstance(pages, dict):
-            return []
-
         salida: list[HallazgoVideo] = []
         for pv in pages.values():
             if not isinstance(pv, dict):
@@ -1281,8 +1443,10 @@ class BuscadorVideotecas:
                 entry = _ext.get(k)
                 return _extraer_str(entry.get("value")) if isinstance(entry, dict) else ""
 
-            desc = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", _mv("ImageDescription")))).strip()
-            if not self._aceptar_ambito_y_tema(titulo_raw, desc):
+            desc = _limpiar_html_texto(_mv("ImageDescription"))
+            cats = _limpiar_html_texto(_mv("Categories"))
+            desc_full = f"{desc} {cats}".strip()
+            if not self._aceptar_ambito_y_tema(titulo_raw, desc_full, extra_geo=extra_geo):
                 continue
             lic = _mv("LicenseShortName") or _mv("LicenseUrl")
             fecha_raw = _mv("DateTimeOriginal") or _mv("DateTime")
@@ -1293,7 +1457,7 @@ class BuscadorVideotecas:
             u_dir = _extraer_url_segura(ii.get("url"))
             u_desc = _extraer_url_segura(ii.get("descriptionurl"))
             derechos = ld.clasificar_derechos_video("wikimedia_commons", lic)
-            tipo_suc, sc_suc = _puntuar_suceso_video(titulo_raw, desc, eje_origen)
+            tipo_suc, sc_suc = _puntuar_suceso_video(titulo_raw, desc_full, eje_origen)
             salida.append(
                 HallazgoVideo(
                     video_key=hash_estable(f"WMC::{titulo_raw}", 20),
@@ -1303,7 +1467,7 @@ class BuscadorVideotecas:
                     fecha_doc=fecha_raw[:20],
                     titulo=titulo_raw[:220],
                     descripcion=desc[:600],
-                    cofradia_key=_clasificar_cofradia_video(f"{titulo_raw} {desc}"),
+                    cofradia_key=_clasificar_cofradia_video(f"{titulo_raw} {desc_full}"),
                     tipo_suceso=tipo_suc,
                     score_suceso=sc_suc,
                     url_ficha=u_desc or u_dir,
@@ -1312,16 +1476,68 @@ class BuscadorVideotecas:
                     derechos_video=derechos,
                     duracion_s=dur,
                     resolucion=f"{w}x{h}" if (w > 0 and h > 0) else "",
-                    es_murcia_capital=_es_murcia_capital_relevante(titulo_raw, desc),
+                    es_murcia_capital=_es_murcia_capital_relevante(titulo_raw, f"{desc_full} {extra_geo}"),
                 )
             )
-        self._sumar_diag("wmc_hits", len(salida))
         return salida
+
+    def buscar_wikimedia_commons(
+        self, query: str, eje_origen: str = "curiosidades_costumbres", limit: int = 30
+    ) -> list[HallazgoVideo]:
+        """API MediaWiki: búsqueda de texto + recorrido de categorías reales de Murcia."""
+        salida: dict[str, HallazgoVideo] = {}
+
+        body = self._get(
+            "https://commons.wikimedia.org/w/api.php",
+            {
+                "action": "query",
+                "generator": "search",
+                "gsrnamespace": "6",
+                "gsrsearch": f"filetype:video {query}",
+                "gsrlimit": str(max(1, min(limit, 40))),
+                "prop": "imageinfo",
+                "iiprop": "url|size|mime|extmetadata",
+                "format": "json",
+            },
+        )
+        if body is not None:
+            q_obj = body.get("query")
+            pages = q_obj.get("pages") if isinstance(q_obj, dict) else None
+            if isinstance(pages, dict):
+                for hv in self._parsear_pages_wikimedia(pages, eje_origen):
+                    salida[hv.video_key] = hv
+
+        if isinstance(self._transport, UrllibJsonTransport) and not self._wmc_cats_ejecutadas:
+            self._wmc_cats_ejecutadas = True
+            for cat in _WMC_CATEGORIAS:
+                b_cat = self._get(
+                    "https://commons.wikimedia.org/w/api.php",
+                    {
+                        "action": "query",
+                        "generator": "categorymembers",
+                        "gcmtitle": cat,
+                        "gcmtype": "file",
+                        "gcmlimit": "50",
+                        "prop": "imageinfo",
+                        "iiprop": "url|size|mime|extmetadata",
+                        "format": "json",
+                    },
+                )
+                if b_cat is None:
+                    continue
+                qc = b_cat.get("query")
+                pc = qc.get("pages") if isinstance(qc, dict) else None
+                if isinstance(pc, dict):
+                    for hv in self._parsear_pages_wikimedia(pc, eje_origen, extra_geo="Murcia"):
+                        salida[hv.video_key] = hv
+
+        res = list(salida.values())
+        self._sumar_diag("wmc_hits", len(res))
+        return res
 
     def buscar_europeana(
         self, query: str, eje_origen: str = "curiosidades_costumbres", rows: int = 20
     ) -> list[HallazgoVideo]:
-        """Europeana Search API v2 (requiere EUROPEANA_API_KEY gratuita)."""
         if not self._europeana_key:
             return []
         body = self._get(
@@ -1390,7 +1606,6 @@ class BuscadorVideotecas:
     def cargar_catalogo_json(
         self, ruta_json: Path, fuente_nombre: str, licencia_defecto: str
     ) -> list[HallazgoVideo]:
-        """Carga catálogos locales (Vídeo Repositorio 4K CC0, Mediateca, Filmoteca)."""
         if not ruta_json.is_file():
             return []
         try:
@@ -1439,6 +1654,23 @@ class BuscadorVideotecas:
             )
         return salida
 
+    def _ejecutar_motores_directos_vivos(self) -> list[HallazgoVideo]:
+        """Ejecuta los motores reales directos (solo en runtime vivo con UrllibJsonTransport)."""
+        if self._motores_extra_cache is not None:
+            return self._motores_extra_cache
+        if not isinstance(self._transport, UrllibJsonTransport):
+            self._motores_extra_cache = []
+            return []
+
+        combinados = (
+            self._buscar_cine_patrimonio_digital()
+            + self._buscar_regmurcia_directo()
+            + self._buscar_youtube_ytdlp()
+            + self._buscar_ddgs_dominios_limpios()
+        )
+        self._motores_extra_cache = combinados
+        return combinados
+
     def ejecutar_barrido(
         self,
         misiones: tuple[tuple[str, tuple[str, ...]], ...] = MISIONES_CAZA_VIDEO,
@@ -1469,7 +1701,7 @@ class BuscadorVideotecas:
                     if prev is None or item.score_suceso > prev.score_suceso:
                         mapa[item.video_key] = item
 
-        for item in self._buscar_profundo_ddgs_y_regmurcia():
+        for item in self._ejecutar_motores_directos_vivos():
             prev = mapa.get(item.video_key)
             if prev is None or item.score_suceso > prev.score_suceso:
                 mapa[item.video_key] = item
@@ -1637,7 +1869,6 @@ def obtener_cola_cronologica(
 
 
 def _importar_cambios_humanos_sheets(conn: sqlite3.Connection, cliente: SheetsClienteSeguro) -> int:
-    """Lee cambios manuales de estado hechos por el editor en `Videoteca_Indice`."""
     tab_idx = TABS_REALES["videoteca_indice"]
     if tab_idx not in cliente.listar_pestanas():
         return 0
@@ -1671,7 +1902,6 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
     *,
     cliente: SheetsClienteSeguro | None = None,
 ) -> tuple[bool, dict[str, int]]:
-    """Sincroniza bidireccionalmente `Videoteca_Indice` y `Videoteca_Permisos`."""
     cli = cliente if cliente is not None else SheetsClienteSeguro.desde_entorno()
     resumen = {"humanos_importados": 0, "indice_ins": 0, "indice_upd": 0, "perm_ins": 0, "perm_upd": 0}
     if cli is None:
@@ -1769,7 +1999,7 @@ def _rotar_misiones(conn: sqlite3.Connection, rotar: bool) -> tuple[tuple[str, t
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Buscador estricto Semana Santa de Murcia / Salzillo (alineado con tus 4 bots, 0 tokens IA)."
+        description="Buscador multi-mecanismo Semana Santa de Murcia / Salzillo (0 tokens IA)."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--salida-json", type=Path, default=Path("estado/videoteca_indice.json"))
