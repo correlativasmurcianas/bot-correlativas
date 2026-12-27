@@ -23,7 +23,7 @@ import re
 import sqlite3
 import statistics
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -356,7 +356,6 @@ class FacebookV27Client:
             "page_daily_unfollows_unique": 0,
             "page_video_views": 0,
         }
-        # Meta rechaza toda la consulta si una métrica no soporta ese period.
         resp_28 = self._get(
             f"{self._page_id}/insights",
             {"metric": ",".join(METRICAS_PAGINA_FB_V27), "period": "days_28"},
@@ -661,7 +660,6 @@ def _guardar_en_sheets_seguro(
     if cli is None:
         return False
     try:
-        # 1. Metricas_Posts_FB (upsert idempotente por post_id)
         filas_m: list[list[object]] = [
             [
                 p.post_id, p.timestamp_iso, p.dia_es, p.hora_es, p.formato,
@@ -673,7 +671,6 @@ def _guardar_en_sheets_seguro(
         ]
         cli.upsert_por_clave("Metricas_Posts_FB", CABECERAS_METRICAS_FB, filas_m, col_clave=0)
 
-        # 2. Auditoria_FB (estructura espejo de Auditoria_IG)
         ag1 = auditoria.get("agente_1_algoritmo")
         ag2 = auditoria.get("agente_2_visual_copy")
         ag3 = auditoria.get("agente_3_estratega")
@@ -704,7 +701,6 @@ def _guardar_en_sheets_seguro(
         ]
         cli.upsert_por_clave("Auditoria_FB", cab_aud, filas_aud, col_clave=0)
 
-        # 3. Feedback_FB_Auto (alimenta fb_reels_fabrica y agentes)
         cli.upsert_por_clave(
             "Feedback_FB_Auto",
             CABECERAS_FEEDBACK_FB,
@@ -724,7 +720,6 @@ def _guardar_en_sheets_seguro(
             col_clave=0,
         )
 
-        # 4. Historial_Auditoria_FB
         cli.upsert_por_clave(
             "Historial_Auditoria_FB",
             CABECERAS_HIST_FB,
@@ -802,7 +797,6 @@ def ejecutar_auditoria_facebook(
         mineria = minar_comentarios_facebook(conn, coms_por_post)
         mejores_horarios = resumen_horarios_plataforma(conn, Plataforma.FACEBOOK)
 
-        # Tendencias reales FB (con vídeo visto si se activa escaneo).
         tendencias = (
             escanear_tendencias_plataforma(
                 conn,
@@ -813,9 +807,10 @@ def ejecutar_auditoria_facebook(
             if escanear_tendencias
             else obtener_tendencias_cache(conn, Plataforma.FACEBOOK)
         )
-        tend_txt = json.dumps(tendencias.get("videos_vistos", [])[:2], ensure_ascii=False)[:900]
+        raw_vv_fb = tendencias.get("videos_vistos")
+        vv_fb = raw_vv_fb[:2] if isinstance(raw_vv_fb, list) else []
+        tend_txt = json.dumps(vv_fb, ensure_ascii=False)[:900]
 
-        # Descarga real de miniaturas `full_picture` para VISIÓN (solo si hay URL real y no es mock sin red).
         ordenados = sorted(maduros or posts, key=lambda p: p.score_fb(), reverse=True)
         top_3 = ordenados[:3]
         peores_3 = ordenados[-3:] if len(ordenados) >= 6 else ordenados[-2:]
