@@ -115,28 +115,13 @@ jobs:
             ecosistema-db-
 
       - name: QA Fail-Closed (Ruff + Ty + Remotion TSX + Tests)
-        env:
-          TG_WORKER_URL: ""
-          TG_WEBHOOK_SECRET: ""
-          TELEGRAM_BOT_TOKEN: ""
-          TELEGRAM_CHAT_ID: ""
-          TELEGRAM_ADMIN_USER_ID: ""
-          DISCORD_WEBHOOK_URL: ""
-          GEMINI_API_KEY: ""
-          GROQ_API_KEY: ""
-          ZAI_API_KEY: ""
-          SAMBANOVA_API_KEY: ""
-          NVIDIA_API_KEY: ""
-          COHERE_API_KEY: ""
-          CF_API_TOKEN: ""
-          OPENROUTER_API_KEY: ""
-          MISTRAL_API_KEY: ""
-          DRIVE_UPLOAD_URL: ""
-          WEBAPP_SECRET: ""
-          GCP_SA_KEY: ""
-          SHEET_ID: ""
         run: |
           mkdir -p estado estado_publico docs
+          # Desarma secretos de red/API en el entorno de tests sin romper os.environ.setdefault() de tests_sistema.py.
+          unset TG_WORKER_URL TG_WEBHOOK_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TELEGRAM_ADMIN_USER_ID DISCORD_WEBHOOK_URL
+          unset GEMINI_API_KEY GROQ_API_KEY ZAI_API_KEY SAMBANOVA_API_KEY NVIDIA_API_KEY COHERE_API_KEY CF_API_TOKEN OPENROUTER_API_KEY MISTRAL_API_KEY
+          unset DRIVE_UPLOAD_URL WEBAPP_SECRET GCP_SA_KEY SHEET_ID META_ACCESS_TOKEN FB_PAGE_TOKEN TIKTOK_ACCESS_TOKEN THREADS_ACCESS_TOKEN YOUTUBE_OAUTH_ACCESS_TOKEN YOUTUBE_OAUTH_REFRESH_TOKEN
+
           NUEVOS_PY="ecosistema_contratos.py sheets_drive_seguro.py notificador.py radar_tendencias_y_visual_qa.py ecosistema_preparador.py fb_reels_fabrica.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py facebook_mirror.py repurpose_omnicanal.py youtube_especialista_y_docs.py tiktok_threads_especialistas.py monetizacion_funnel.py landing_generador_static.py"
           PRESENTES=""
           for f in $NUEVOS_PY tests_ecosistema_completo.py; do
