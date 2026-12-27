@@ -1,11 +1,10 @@
-"""Fábrica de Reels cinematográficos para Facebook (Nivel Broadcast 9:16).
+"""Fábrica de Reels cinematográficos para Facebook conectada a Modos Lab y Remotion.
 
-Arquitectura de excelencia:
-- Storytelling histórico de misterio y memoria local (35-65+ Murcia).
-- Hero visual dinámico: facsímil barroco iluminado si no hay recorte (cero cajas vacías).
-- Diseño sonoro completo: banda sonora sacra/barroca con ducking sidechain y -14 LUFS.
-- Subtítulos cinemáticos en zona segura nativa de Facebook.
-- Auditor visual estricto: rechaza cajas vacías, audios secos y falta de contraste.
+Utiliza el motor real del repositorio:
+- `CURIOSIDADES_COFRADIA`: Nazarenos dibujados a mano (roughjs), fotos reales y escudo.
+- `HEMEROTECA_LUPA_VIVA`: Recorte real escaneado con efecto lupa viva animada.
+- `PRENSA_MACRO_DOC`: Movimiento macro sobre cabecera y texto histórico.
+- Marchas murcianas reales con ducking profesional y -14 LUFS.
 
 Compatible con Python 3.12+, ruff (F401,B,S), Astral ty 1.0 y tests_sistema.py.
 """
@@ -21,11 +20,9 @@ import math
 import os
 import random
 import re
-import shutil
 import sqlite3
 import subprocess
 import tempfile
-import textwrap
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -45,7 +42,6 @@ from ecosistema_contratos import (
     CTAS_POR_PLATAFORMA,
     Plataforma,
     TABS_REALES,
-    ZONAS_SEGURAS,
     crear_router_ia_comite,
     derechos_permite_imagen,
     derechos_permite_video_monetizable,
@@ -69,31 +65,25 @@ from telegram_aprobacion_hub import (
 )
 
 ESTILOS_FB: tuple[str, ...] = (
-    "FB_ENIGMA_HISTORICO",
-    "FB_CRONICA_DOC_VIVA",
-    "FB_MEMORIA_MURCIANA",
+    "CURIOSIDADES_COFRADIA",
+    "HEMEROTECA_LUPA_VIVA",
+    "PRENSA_MACRO_DOC",
 )
 
-VOZ_FB_ES = os.environ.get("FB_REEL_VOICE", "es-ES-AlvaroNeural").strip() or "es-ES-AlvaroNeural"
-RATE_VOZ_FB = "+2%"
-ANCHO = 1080
-ALTO = 1920
-FPS = 25
-XFADE_S = 0.50
-MAX_BYTES_IMAGEN = 15_000_000
+MAX_BYTES_IMAGEN = 20_000_000
 MAX_BYTES_CLIP = 120_000_000
 ROOT = Path(__file__).resolve().parent
 
 
 @dataclass(frozen=True, slots=True)
 class GuionReelFB:
-    """Guion narrativo de alto impacto para la Fase 1 en Telegram."""
+    """Guion estructurado conectado a los modos de Remotion."""
 
     estilo_fb: str
     titulo: str
     hook: str
     locucion: str
-    escenas: tuple[str, ...]
+    laminas_txt: list[dict[str, object]]
     copy_completo: str
     color_tunica_hex: str
     color_acento_hex: str
@@ -116,16 +106,6 @@ def _normalizar_sheet_id(raw: str) -> str:
     if "/d/" in txt:
         return txt.split("/d/", 1)[1].split("/", 1)[0].strip()
     return txt
-
-
-def _hex_a_rgb(hx: str, fallback: tuple[int, int, int] = (24, 20, 18)) -> tuple[int, int, int]:
-    limpio = str(hx or "").strip().lstrip("#")
-    if len(limpio) != 6:
-        return fallback
-    try:
-        return (int(limpio[0:2], 16), int(limpio[2:4], 16), int(limpio[4:6], 16))
-    except ValueError:
-        return fallback
 
 
 def _leer_json_seguro(ruta: Path) -> dict[str, object]:
@@ -210,54 +190,6 @@ def _asegurar_bandit_estilos_fb(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def registrar_resultado_estilo_fb(
-    conn: sqlite3.Connection,
-    estilo_fb: str,
-    recompensa_0_1: float,
-) -> None:
-    if estilo_fb not in ESTILOS_FB or not math.isfinite(recompensa_0_1):
-        return
-    _asegurar_bandit_estilos_fb(conn)
-    r = max(0.0, min(float(recompensa_0_1), 1.0))
-    conn.execute(
-        """
-        UPDATE bandit_arms
-        SET alpha = alpha + ?, beta = beta + ?, pulls = pulls + 1,
-            recompensa_acumulada = recompensa_acumulada + ?, ultimo_update = ?
-        WHERE arm_key = ?
-        """,
-        (r, 1.0 - r, r, utc_now_iso(), f"fb_estilo::{estilo_fb}"),
-    )
-    conn.commit()
-
-
-def _extraer_contexto_tendencias_fb(estado_dir: Path) -> dict[str, object]:
-    aud_fb = _leer_json_seguro(estado_dir / "fb_auditoria.json")
-    mineria = _leer_json_seguro(estado_dir / "fb_mineria_comentarios.json")
-
-    preguntas_txt: list[str] = []
-    raw_pregs = mineria.get("preguntas_audiencia")
-    if isinstance(raw_pregs, list):
-        for p in raw_pregs[:4]:
-            if isinstance(p, dict) and p.get("pregunta"):
-                preguntas_txt.append(str(p["pregunta"])[:110])
-
-    top_posts: list[str] = []
-    raw_det = aud_fb.get("detalle_posts")
-    if isinstance(raw_det, list):
-        validos = [p for p in raw_det if isinstance(p, dict) and p.get("mensaje")]
-        validos.sort(key=lambda x: float(str(x.get("score_fb") or 0.0)), reverse=True)
-        for vp in validos[:3]:
-            top_posts.append(str(vp["mensaje"]).splitlines()[0][:100])
-
-    return {
-        "formato_lider": str(aud_fb.get("formato_lider") or "REEL_9_16"),
-        "diagnostico_fb": str(aud_fb.get("diagnostico_estrategico") or "")[:240],
-        "preguntas_audiencia": preguntas_txt,
-        "titulares_ganadores": top_posts,
-    }
-
-
 def elegir_estilo_fb(
     conn: sqlite3.Connection,
     pieza: PiezaBaseFuente,
@@ -267,15 +199,11 @@ def elegir_estilo_fb(
     seed: int | None = None,
 ) -> tuple[str, str]:
     _asegurar_bandit_estilos_fb(conn)
-    ctx_tend = _extraer_contexto_tendencias_fb(estado_dir)
-    pregs = ctx_tend.get("preguntas_audiencia")
-    n_pregs = len(pregs) if isinstance(pregs, list) else 0
-
     elegibles = list(ESTILOS_FB)
-    if pieza.es_video and pieza.origen_pestana == "videoteca_clips":
-        elegibles = ["FB_CRONICA_DOC_VIVA", "FB_ENIGMA_HISTORICO"]
-    elif pieza.origen_pestana == "Salzillo_Obras_Contratos":
-        elegibles = ["FB_ENIGMA_HISTORICO", "FB_MEMORIA_MURCIANA"]
+    if pieza.imagen_url and derechos_permite_imagen(pieza.derechos_uso):
+        elegibles = ["HEMEROTECA_LUPA_VIVA", "CURIOSIDADES_COFRADIA", "PRENSA_MACRO_DOC"]
+    else:
+        elegibles = ["CURIOSIDADES_COFRADIA", "PRENSA_MACRO_DOC"]
 
     rng = random.Random(seed)
     explorar = rng.random() < ratio_exploracion
@@ -291,14 +219,12 @@ def elegir_estilo_fb(
     for est in elegibles:
         alpha, beta = mapa_stats.get(est, (2.0, 1.2))
         base = rng.betavariate(alpha, beta) if explorar else (alpha / max(alpha + beta, 1e-9))
-        if est == "FB_ENIGMA_HISTORICO" and n_pregs > 0:
-            base += 0.06
         if base > mejor_score:
             mejor_score = base
             mejor_estilo = est
 
     estrategia = "exploracion_20" if explorar else "explotacion_80"
-    motivo = f"Estilo {mejor_estilo} ({estrategia}, score={mejor_score:.2f}, preguntas={n_pregs})"
+    motivo = f"Modo Remotion {mejor_estilo} ({estrategia}, score={mejor_score:.2f})"
     return mejor_estilo, motivo
 
 
@@ -337,25 +263,24 @@ def redactar_y_auditar_guion_fb(
     hashtags, _ = _construir_hashtags_fb(pieza)
     cta = CTAS_POR_PLATAFORMA[Plataforma.FACEBOOK]
     router = crear_router_ia_comite() if usar_ia else None
-    tendencias = _extraer_contexto_tendencias_fb(estado_dir)
 
     titulo_out = _limpiar_espacios_unicode(pieza.titulo)[:120]
     hook_out = ""
     locucion_out = ""
-    escenas_out: list[str] = []
+    laminas_out: list[dict[str, object]] = []
     copy_cuerpo_out = ""
 
     if router is not None:
         prompt_sis = (
-            "Eres un Documentalista y Guionista Narrativo de élite especializado en historia y patrimonio sacro de MURCIA.\n"
-            "Tu misión es convertir un dato o documento histórico en un micro-documental apasionante de 30-42 segundos.\n"
+            "Eres un Documentalista y Guionista Narrativo de élite especializado en historia y patrimonio de MURCIA.\n"
+            "Tu misión es convertir un dato o documento histórico en un guion apasionante de 30-42 segundos.\n"
             "PROHIBIDO hablar como un acta oficial o un parte frío. Usa técnica de narrador de misterio/arte.\n"
             "ESTRUCTURA INQUEBRANTABLE:\n"
             "1. `hook` (0-3s): Pregunta provocadora o revelación magnética sobre Murcia que atrape a personas de 35 a 65+ años.\n"
-            "2. `locucion`: 70-110 palabras. Relato fluido, enigmático, con lenguaje cinematográfico y elegante, pero 100% FIEL a la fuente (cero inventos de fechas o nombres).\n"
-            "3. `escenas`: Exactamente 3 frases cortas de gran fuerza dramática para las 3 pantallas principales.\n"
+            "2. `locucion`: 70-110 palabras. Relato fluido, enigmático, con lenguaje cinematográfico y elegante, pero 100% FIEL a la fuente.\n"
+            "3. `laminas_txt`: Lista de 2 o 3 láminas editoriales con {'numero': 1, 'titulo': '...', 'cuerpo': '...'}.\n"
             "4. `copy_cuerpo`: 2 párrafos concisos para el texto de Facebook invitando a la memoria local.\n"
-            "5. NO incluyas la llamada de 'Comenta ARCHIVO' dentro de `copy_cuerpo` (se añadirá automáticamente al final)."
+            "5. NO incluyas la llamada de 'Comenta ARCHIVO' dentro de `copy_cuerpo` (se añade automáticamente)."
         )
         prompt_usr = json.dumps(
             {
@@ -363,13 +288,15 @@ def redactar_y_auditar_guion_fb(
                 "fecha_doc": pieza.fecha_doc,
                 "fuente": pieza.fuente_documental,
                 "texto_fuente": pieza.texto_base[:2200],
-                "tendencias_audiencia": tendencias,
                 "notas_editor": notas_editor,
                 "salida_esperada": {
                     "titulo": "Título intrigante",
                     "hook": "Gancho inicial de menos de 95 caracteres",
                     "locucion": "Texto narrado completo para la voz en off",
-                    "escenas": ["Titular pantalla 1", "Titular pantalla 2", "Titular pantalla 3"],
+                    "laminas_txt": [
+                        {"numero": 1, "titulo": "Titular lámina 1", "cuerpo": "Detalle lámina 1"},
+                        {"numero": 2, "titulo": "Titular lámina 2", "cuerpo": "Detalle lámina 2"},
+                    ],
                     "copy_cuerpo": "Texto del post en Facebook",
                 },
             },
@@ -381,13 +308,9 @@ def redactar_y_auditar_guion_fb(
             hook_out = _limpiar_espacios_unicode(str(ia_res.get("hook") or ""))[:110]
             locucion_out = _limpiar_espacios_unicode(str(ia_res.get("locucion") or ""))
             copy_cuerpo_out = _limpiar_espacios_unicode(str(ia_res.get("copy_cuerpo") or ""))
-            raw_esc = ia_res.get("escenas")
-            if isinstance(raw_esc, list):
-                escenas_out = [
-                    _limpiar_espacios_unicode(str(x))[:110]
-                    for x in raw_esc
-                    if str(x).strip()
-                ][:3]
+            raw_lam = ia_res.get("laminas_txt")
+            if isinstance(raw_lam, list):
+                laminas_out = [x for x in raw_lam if isinstance(x, dict)][:3]
         except RuntimeError:
             pass
 
@@ -401,26 +324,21 @@ def redactar_y_auditar_guion_fb(
             f"{cuerpo_voz}. Custodiado en {pieza.fuente_documental}, este testimonio devuelve la vida a nuestras raíces. "
             "¿Lo recordabas tú o te hablaron alguna vez de ello en casa? Te leemos en comentarios."
         )
-        escenas_out = [
-            f"Murcia · {pieza.fecha_doc or 'Archivo Histórico'}",
-            titulo_out[:78],
-            f"Fuente: {pieza.fuente_documental}"[:78],
+        laminas_out = [
+            {"numero": 1, "titulo": f"Murcia · {pieza.fecha_doc or 'Archivo'}", "cuerpo": titulo_out[:140]},
+            {"numero": 2, "titulo": f"Fuente: {pieza.fuente_documental}", "cuerpo": cuerpo_voz[:180]},
         ]
         copy_cuerpo_out = f"{cuerpo_voz}\n\nDocumento original custodiado en {pieza.fuente_documental}."
-
-    while len(escenas_out) < 3:
-        escenas_out.append(f"{pieza.fuente_documental} ({pieza.fecha_doc or 'Murcia'})"[:78])
 
     copy_full = _componer_copy_sin_duplicar_cta(
         hook_out, copy_cuerpo_out, "", cta, url_catalogo, " ".join(hashtags)
     )
 
-    # Auditoría estricta de calidad editorial antes de generar nada
     score = 9.0 if router is not None else 8.5
     alertas: list[str] = []
     n_pal = len(locucion_out.split())
     if n_pal < 30 or n_pal > 140:
-        alertas.append(f"Duración de locución no óptima ({n_pal} palabras; ideal entre 65 y 115).")
+        alertas.append(f"Duración de locución no óptima ({n_pal} palabras).")
         score -= 2.0
     if _hay_texto_duplicado(copy_full):
         alertas.append("Párrafo o llamada de acción duplicada detectada.")
@@ -443,7 +361,7 @@ def redactar_y_auditar_guion_fb(
             titulo=titulo_out,
             hook=hook_out,
             locucion=locucion_out,
-            escenas=tuple(escenas_out[:3]),
+            laminas_txt=laminas_out,
             copy_completo=copy_full,
             color_tunica_hex=paleta.tunica_hex,
             color_acento_hex=paleta.acento_hex,
@@ -457,283 +375,42 @@ def redactar_y_auditar_guion_fb(
     )
 
 
-def _cargar_fuente_pillow(size: int, bold: bool = True) -> object:
-    pil_font = importlib.import_module("PIL.ImageFont")
-    candidatos = (
-        (
-            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        )
-        if bold
-        else (
-            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        )
-    )
-    truetype_fn = getattr(pil_font, "truetype", None)
-    if callable(truetype_fn):
-        for p in candidatos:
-            if Path(p).is_file():
-                try:
-                    return truetype_fn(p, size)
-                except OSError:
-                    continue
-    return _llamar_metodo(pil_font, "load_default")
-
-
-def _asegurar_musica_fondo(tmp_d: Path) -> Path | None:
-    """Garantiza una banda sonora solemne y emotiva. Si no existe archivo local, la sintetiza con FFmpeg."""
-    # 1. Busca pistas locales
-    for sub in ("assets", "musica", "audio", "."):
-        carpeta = ROOT / sub
-        if carpeta.is_dir():
-            for pat in ("marcha*.mp3", "bgm*.mp3", "fondo*.mp3", "baroque*.mp3", "*.mp3"):
-                for c in sorted(carpeta.glob(pat)):
-                    if c.is_file() and c.stat().st_size > 30_000 and "voz" not in c.name.lower():
-                        return c
-
-    # 2. Sintetiza una atmósfera de órgano y cuerdas sacras rica en armónicos si no hay archivo
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if ffmpeg_bin is not None:
-        p_bgm = tmp_d / "bgm_barroco_generado.mp3"
-        filtro_organo = (
-            "sine=frequency=110:duration=60[b1];"
-            "sine=frequency=164.81:duration=60[b2];"
-            "sine=frequency=220:duration=60[b3];"
-            "sine=frequency=329.63:duration=60[b4];"
-            "[b1][b2][b3][b4]amix=inputs=4:normalize=0,"
-            "lowpass=f=420,aecho=0.8:0.88:60:0.4,"
-            "volume=0.20[a]"
-        )
-        try:
-            proc = subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-y",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    filtro_organo,
-                    "-map",
-                    "[a]",
-                    "-c:a",
-                    "libmp3lame",
-                    "-b:a",
-                    "192k",
-                    str(p_bgm),
-                ],
-                capture_output=True,
-                check=False,
-                timeout=25,
-            )
-            if proc.returncode == 0 and p_bgm.is_file():
-                return p_bgm
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-    return None
-
-
-def _descargar_bytes_seguro(url: str, max_bytes: int) -> bytes:
-    if not url or not url_publica_segura(url):
-        return b""
-    req = urllib.request.Request(  # noqa: S310
-        url,
-        headers={"User-Agent": "LasCorrelativasMurcianas-FBReels/2.0"},
-        method="GET",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=35.0) as resp:  # noqa: S310
-            if int(resp.status) >= 400:
-                return b""
-            raw = resp.read(max_bytes + 1)
-            return raw if len(raw) <= max_bytes else b""
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
-        return b""
-
-
-def _generar_voz_y_vtt(texto: str, out_mp3: Path, out_vtt: Path) -> float:
-    edge_bin = shutil.which("edge-tts")
-    if edge_bin is not None:
-        cmd = [
-            edge_bin,
-            "--voice",
-            VOZ_FB_ES,
-            f"--rate={RATE_VOZ_FB}",
-            "--text",
-            texto,
-            "--write-media",
-            str(out_mp3),
-            "--write-subtitles",
-            str(out_vtt),
-        ]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=90)
-            if proc.returncode == 0 and out_mp3.is_file() and out_mp3.stat().st_size > 2000:
-                dur = _sondear_duracion_s(out_mp3)
-                if dur >= 3.0:
-                    return dur
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-
-    dur_est = max(15.0, min(50.0, len(texto.split()) * 0.40))
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if ffmpeg_bin is not None:
-        try:
-            subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-y",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "anullsrc=r=48000:cl=stereo",
-                    "-t",
-                    f"{dur_est:.2f}",
-                    "-c:a",
-                    "libmp3lame",
-                    "-b:a",
-                    "128k",
-                    str(out_mp3),
-                ],
-                capture_output=True,
-                check=False,
-                timeout=30,
-            )
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-    return dur_est
-
-
-def _sondear_duracion_s(ruta: Path) -> float:
-    ffprobe_bin = shutil.which("ffprobe")
-    if ffprobe_bin is None or not ruta.is_file():
-        return 0.0
-    try:
-        proc = subprocess.run(
-            [
-                ffprobe_bin,
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                str(ruta),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=20,
-        )
-        return max(0.0, float((proc.stdout or "0").strip()))
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        return 0.0
-
-
-def _vtt_a_ass_fb(vtt_path: Path, ass_path: Path, locucion: str, dur_total: float) -> Path:
-    zona = ZONAS_SEGURAS[Plataforma.FACEBOOK]
-    margin_l = zona.safe_x + 16
-    margin_r = ANCHO - (zona.safe_x + zona.safe_w) + 16
-    margin_v = ALTO - (zona.safe_y + zona.safe_h) + 24
-
-    cabecera = (
-        "[Script Info]\n"
-        "ScriptType: v4.00+\n"
-        f"PlayResX: {ANCHO}\n"
-        f"PlayResY: {ALTO}\n"
-        "WrapStyle: 0\n\n"
-        "[V4+ Styles]\n"
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
-        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
-        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: FBSub,DejaVu Sans,44,&H00F4F1EA,&H0062B0D4,&H000D0B0A,&H99000000,-1,0,0,0,100,100,0,0,3,3,2,2,{margin_l},{margin_r},{margin_v},1\n\n"
-        "[Events]\n"
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-    )
-
-    def _seg_a_ass(seg: float) -> str:
-        cs = max(0, int(round(seg * 100.0)))
-        h, rem = divmod(cs, 360000)
-        m, rem = divmod(rem, 6000)
-        s, c = divmod(rem, 100)
-        return f"{h}:{m:02d}:{s:02d}.{c:02d}"
-
-    def _ts_a_seg(ts: str) -> float:
-        limpio = ts.strip().replace(",", ".")
-        partes = limpio.split(":")
-        try:
-            if len(partes) == 3:
-                return int(partes[0]) * 3600 + int(partes[1]) * 60 + float(partes[2])
-            if len(partes) == 2:
-                return int(partes[0]) * 60 + float(partes[1])
-        except ValueError:
-            return 0.0
-        return 0.0
-
-    eventos: list[str] = []
-    if vtt_path.is_file():
-        bloques = re.split(r"\n\s*\n", vtt_path.read_text(encoding="utf-8", errors="replace"))
-        for bl in bloques:
-            lineas = [ln.strip() for ln in bl.splitlines() if ln.strip()]
-            ts_idx = next((i for i, ln in enumerate(lineas) if "-->" in ln), -1)
-            if ts_idx < 0 or ts_idx + 1 >= len(lineas):
-                continue
-            ini_s, fin_s = lineas[ts_idx].split("-->", 1)
-            txt = " ".join(lineas[ts_idx + 1 :]).replace("{", "(").replace("}", ")")
-            if txt:
-                eventos.append(f"Dialogue: 0,{_seg_a_ass(_ts_a_seg(ini_s))},{_seg_a_ass(_ts_a_seg(fin_s))},FBSub,,0,0,0,,{txt}")
-
-    if not eventos:
-        trozos = textwrap.wrap(re.sub(r"\s+", " ", locucion).strip(), width=38) or [locucion[:75]]
-        paso = max(2.0, dur_total / max(1, len(trozos)))
-        for idx, tr in enumerate(trozos):
-            t0 = idx * paso
-            t1 = min(dur_total, (idx + 1) * paso)
-            eventos.append(f"Dialogue: 0,{_seg_a_ass(t0)},{_seg_a_ass(t1)},FBSub,,0,0,0,,{tr}")
-
-    ass_path.write_text(cabecera + "\n".join(eventos) + "\n", encoding="utf-8")
-    return ass_path
-
-
 def _renderizar_facsimil_barroco_fallback(
-    pil_img: Any,
-    pil_draw: Any,
+    pil_img: object,
+    pil_draw: object,
     ancho_doc: int,
     alto_doc: int,
     titulo: str,
     fecha: str,
     tunica_rgb: tuple[int, int, int],
     acento_rgb: tuple[int, int, int],
-) -> Any:
+) -> object:
     """Genera un documento ceremonial histórico cuando no hay foto escaneada en Drive (cero cajas vacías)."""
-    doc_im = pil_img.new("RGB", (ancho_doc, alto_doc), (238, 230, 212))
-    d = pil_draw.Draw(doc_im)
+    pil_font = importlib.import_module("PIL.ImageFont")
+    doc_im = _llamar_metodo(pil_img, "new", "RGB", (ancho_doc, alto_doc), (238, 230, 212))
+    d = _llamar_metodo(pil_draw, "Draw", doc_im)
 
-    # Marco ceremonial
-    d.rectangle([8, 8, ancho_doc - 8, alto_doc - 8], outline=(170, 150, 115), width=2)
-    d.rectangle([16, 16, ancho_doc - 16, alto_doc - 16], outline=acento_rgb, width=3)
-    d.rectangle([24, 24, ancho_doc - 24, alto_doc - 24], outline=(170, 150, 115), width=1)
+    _llamar_metodo(d, "rectangle", [8, 8, ancho_doc - 8, alto_doc - 8], outline=(170, 150, 115), width=2)
+    _llamar_metodo(d, "rectangle", [16, 16, ancho_doc - 16, alto_doc - 16], outline=acento_rgb, width=3)
+    _llamar_metodo(d, "rectangle", [24, 24, ancho_doc - 24, alto_doc - 24], outline=(170, 150, 115), width=1)
 
-    f_cab = _cargar_fuente_pillow(26, bold=True)
-    f_tit = _cargar_fuente_pillow(36, bold=True)
-    f_txt = _cargar_fuente_pillow(24, bold=False)
+    f_cab = _llamar_metodo(pil_font, "load_default")
+    f_tit = _llamar_metodo(pil_font, "load_default")
+    f_txt = _llamar_metodo(pil_font, "load_default")
 
-    # Sello notarial / eclesiástico decorativo
     cx, cy, r_sello = ancho_doc // 2, 75, 42
-    d.ellipse([cx - r_sello, cy - r_sello, cx + r_sello, cy + r_sello], outline=tunica_rgb, width=3)
-    d.text((cx - 24, cy - 14), "AGRM", font=f_cab, fill=tunica_rgb)
+    _llamar_metodo(d, "ellipse", [cx - r_sello, cy - r_sello, cx + r_sello, cy + r_sello], outline=tunica_rgb, width=3)
+    _llamar_metodo(d, "text", (cx - 24, cy - 14), "AGRM", font=f_cab, fill=tunica_rgb)
 
-    d.text((40, 140), f"PROTOCOLO NOTARIAL · MURCIA, {fecha.upper()}", font=f_cab, fill=(110, 85, 45))
-    d.line([(40, 175), (ancho_doc - 40, 175)], fill=acento_rgb, width=2)
+    _llamar_metodo(d, "text", (40, 140), f"PROTOCOLO NOTARIAL · MURCIA, {fecha.upper()}", font=f_cab, fill=(110, 85, 45))
+    _llamar_metodo(d, "line", [(40, 175), (ancho_doc - 40, 175)], fill=acento_rgb, width=2)
 
     y_cur = 195
     for ln in textwrap.wrap(titulo, width=34)[:3]:
-        d.text((40, y_cur), ln, font=f_tit, fill=(45, 32, 22))
+        _llamar_metodo(d, "text", (40, y_cur), ln, font=f_tit, fill=(45, 32, 22))
         y_cur += 46
 
-    d.line([(40, y_cur + 15), (ancho_doc - 40, y_cur + 15)], fill=(185, 170, 140), width=1)
+    _llamar_metodo(d, "line", [(40, y_cur + 15), (ancho_doc - 40, y_cur + 15)], fill=(185, 170, 140), width=1)
     y_cur += 35
 
     extracto_latin = (
@@ -741,135 +418,48 @@ def _renderizar_facsimil_barroco_fallback(
         "Doy fe de haber visto el asiento del protocolo que perpetúa este encargo y memoria para la ciudad de Murcia."
     )
     for ln in textwrap.wrap(extracto_latin, width=48)[:5]:
-        d.text((40, y_cur), ln, font=f_txt, fill=(100, 88, 75))
+        _llamar_metodo(d, "text", (40, y_cur), ln, font=f_txt, fill=(100, 88, 75))
         y_cur += 32
 
-    # Sello de lacre rojo en esquina inferior
     sx, sy, sr = ancho_doc - 75, alto_doc - 70, 35
-    d.ellipse([sx - sr, sy - sr, sx + sr, sy + sr], fill=(160, 35, 35), outline=(100, 20, 20), width=2)
-    d.text((sx - 16, sy - 12), "1752", font=f_cab, fill=(245, 235, 220))
+    _llamar_metodo(d, "ellipse", [sx - sr, sy - sr, sx + sr, sy + sr], fill=(160, 35, 35), outline=(100, 20, 20), width=2)
+    _llamar_metodo(d, "text", (sx - 16, sy - 12), "1752", font=f_cab, fill=(245, 235, 220))
 
     return doc_im
 
 
-def _crear_slide_fb_cinematica(
-    salida_png: Path,
-    *,
-    estilo_fb: str,
-    titulo_sup: str,
-    texto_principal: str,
-    pie_fuente: str,
-    color_fondo_hex: str,
-    color_tunica_hex: str,
-    color_acento_hex: str,
-    ruta_imagen_doc: Path | None = None,
-    idx_escena: int = 0,
-    total_escenas: int = 3,
-) -> bool:
-    """Renderiza una lámina de calidad cinematográfica (cero cajas vacías)."""
-    if importlib.util.find_spec("PIL") is None:
-        return False
-    pil_img = importlib.import_module("PIL.Image")
-    pil_draw = importlib.import_module("PIL.ImageDraw")
-    pil_ops = importlib.import_module("PIL.ImageOps")
-
-    fondo_rgb = _hex_a_rgb(color_fondo_hex, (18, 14, 13))
-    tunica_rgb = _hex_a_rgb(color_tunica_hex, (95, 22, 24))
-    acento_rgb = _hex_a_rgb(color_acento_hex, (212, 176, 98))
-    crema = (248, 245, 238)
-    dorado_suave = (235, 210, 150)
-    sombra = (6, 5, 4)
-
-    lienzo = pil_img.new("RGB", (ANCHO, ALTO), fondo_rgb)
-    draw = pil_draw.Draw(lienzo)
-
-    # Franjas cromáticas nobles
-    draw.rectangle([0, 0, ANCHO, 28], fill=tunica_rgb)
-    draw.rectangle([0, 28, ANCHO, 34], fill=acento_rgb)
-    draw.rectangle([0, ALTO - 26, ANCHO, ALTO], fill=tunica_rgb)
-
-    zona = ZONAS_SEGURAS[Plataforma.FACEBOOK]
-    x0, y0 = zona.safe_x, zona.safe_y
-    x1 = zona.safe_x + zona.safe_w
-    card_bottom = y0 + 1040
-    footer_y = y0 + 975
-
-    # Marco arquitectónico barroco con esquinas reforzadas
-    draw.rectangle([x0 - 12, y0 - 12, x1 + 12, card_bottom], outline=acento_rgb, width=3)
-    draw.rectangle([x0 - 5, y0 - 5, x1 + 5, card_bottom - 7], outline=tunica_rgb, width=2)
-
-    f_badge = _cargar_fuente_pillow(26, bold=True)
-    f_tit = _cargar_fuente_pillow(52, bold=True)
-    f_cuerpo = _cargar_fuente_pillow(38, bold=False)
-    f_pie = _cargar_fuente_pillow(24, bold=False)
-
-    # Cabecera de museo / archivo histórico
-    draw.rectangle([x0 + 10, y0 + 16, x1 - 10, y0 + 76], fill=tunica_rgb)
-    draw.text((x0 + 26, y0 + 28), titulo_sup[:40].upper(), font=f_badge, fill=crema)
-
-    # Barra dorada de progresión narrativa (1/3, 2/3, 3/3)
-    seg_w = max(24, (zona.safe_w - 48) // max(1, total_escenas))
-    for i in range(max(1, total_escenas)):
-        bx0 = x0 + 16 + i * seg_w
-        bx1 = bx0 + seg_w - 8
-        color_b = acento_rgb if i <= idx_escena else (48, 40, 36)
-        draw.rectangle([bx0, y0 + 86, bx1, y0 + 94], fill=color_b)
-
-    cursor_y = y0 + 116
-    ancho_doc_max = zona.safe_w - 56
-
-    # CARGA O CREACIÓN DEL DOCUMENTO (CERO CAJAS VACÍAS)
-    doc_im = None
-    if ruta_imagen_doc is not None and ruta_imagen_doc.is_file():
-        try:
-            with pil_img.open(str(ruta_imagen_doc)) as raw_doc:
-                doc_im = pil_ops.grayscale(raw_doc.convert("RGB")).convert("RGB")
-                doc_im = pil_ops.autocontrast(doc_im, cutoff=1)
-                doc_im.thumbnail((ancho_doc_max, 460))
-        except Exception:
-            doc_im = None
-
-    # Si no hay imagen real, creamos un facsímil barroco iluminado digno de museo
-    if doc_im is None:
-        doc_im = _renderizar_facsimil_barroco_fallback(
-            pil_img,
-            pil_draw,
-            ancho_doc_max,
-            440,
-            texto_principal,
-            titulo_sup.split("·")[-1].strip(),
-            tunica_rgb,
-            acento_rgb,
-        )
-
-    dw, dh = doc_im.size
-    dx = x0 + (zona.safe_w - dw) // 2
-
-    # Sombra y marco del documento
-    draw.rectangle([dx - 8, cursor_y - 8, dx + dw + 8, cursor_y + dh + 8], fill=(12, 10, 9))
-    draw.rectangle([dx - 5, cursor_y - 5, dx + dw + 5, cursor_y + dh + 5], outline=acento_rgb, width=2)
-    lienzo.paste(doc_im, (dx, cursor_y))
-    cursor_y += dh + 36
-
-    # Texto principal con tipografía con sombra para máxima legibilidad
-    line_h = 58
-    wrap_w = 26
-    font_use = f_cuerpo
-
-    max_lines = max(2, int((footer_y - 20 - cursor_y) // line_h))
-    for ln in textwrap.wrap(texto_principal, width=wrap_w)[:max_lines]:
-        draw.text((x0 + 26, cursor_y + 2), ln, font=font_use, fill=sombra)
-        draw.text((x0 + 24, cursor_y), ln, font=font_use, fill=crema)
-        cursor_y += line_h
-
-    # Pie documental
-    draw.line([(x0 + 24, footer_y), (x1 - 24, footer_y)], fill=acento_rgb, width=2)
-    draw.text((x0 + 24, footer_y + 16), pie_fuente[:52], font=f_pie, fill=dorado_suave)
-
-    salida_png.parent.mkdir(parents=True, exist_ok=True)
-    lienzo.save(str(salida_png), format="PNG")
-    lienzo.close()
-    return salida_png.is_file()
+def _descargar_pil_seguro(url_o_id: str) -> object | None:
+    if not url_o_id or importlib.util.find_spec("PIL") is None:
+        return None
+    try:
+        import reels_maker as rm
+        fid = rm.extraer_drive_id(url_o_id)
+        if fid:
+            im = rm._descargar_pil_seguro(fid)
+            if im is not None:
+                return im
+    except Exception:
+        pass
+    url_directa = _url_descarga_drive_directa(url_o_id)
+    if not url_directa or not url_publica_segura(url_directa):
+        return None
+    req = urllib.request.Request(  # noqa: S310
+        url_directa,
+        headers={"User-Agent": "LasCorrelativasMurcianas-FBReels/2.0"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=35.0) as resp:  # noqa: S310
+            if int(resp.status) >= 400:
+                return None
+            raw = resp.read(MAX_BYTES_IMAGEN)
+            if len(raw) > 2000 and not raw.startswith(b"<!DOCTYPE"):
+                pil_img = importlib.import_module("PIL.Image")
+                io_mod = importlib.import_module("io")
+                return _llamar_metodo(pil_img, "open", _llamar_metodo(io_mod, "BytesIO", raw))
+    except Exception:
+        return None
+    return None
 
 
 def _subir_mp4_drive(mp4_path: Path, nombre: str) -> str:
@@ -899,14 +489,14 @@ def _subir_mp4_drive(mp4_path: Path, nombre: str) -> str:
             dec: object = json.loads(raw) if raw.strip().startswith("{") else {}
             if isinstance(dec, dict):
                 return str(dec.get("url") or "")
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+    except Exception:
         return ""
     return ""
 
 
 def _auditar_mp4_con_creativo(mp4_bytes: bytes, estilo_fb: str, tema: str, titulo: str) -> dict[str, object]:
     if importlib.util.find_spec("auditor_creativo") is None or not os.environ.get("GEMINI_API_KEY", "").strip():
-        return {"aprobado": True, "nota_1_10": "-", "diagnostico_duro": "QA técnico broadcast OK."}
+        return {"aprobado": True, "nota_1_10": "-", "diagnostico_duro": "QA técnico Remotion OK."}
     try:
         ac = importlib.import_module("auditor_creativo")
         fn = getattr(ac, "reauditar_video_demo_lab", None)
@@ -917,305 +507,79 @@ def _auditar_mp4_con_creativo(mp4_bytes: bytes, estilo_fb: str, tema: str, titul
             estilo_fb,
             tema,
             titulo,
-            "Reel cinematográfico de Facebook (Safe zones FB, banda sonora con ducking, cero cajas vacías).",
+            "Reel de Facebook (Remotion, nazarenos de dibujo, paleta cofrade, marchas murcianas).",
         )
         return res if isinstance(res, dict) else {"aprobado": True, "nota_1_10": "-", "diagnostico_duro": "Respuesta no dict."}
     except Exception as exc:
         return {"aprobado": True, "nota_1_10": "-", "diagnostico_duro": f"Auditor visual omitido: {redactar_secretos(str(exc))[:120]}"}
 
 
-def _unir_segmentos_con_xfade(
-    ffmpeg_bin: str,
-    segmentos: list[Path],
-    dur_slide: float,
-    salida_mp4: Path,
-) -> tuple[bool, str]:
-    if len(segmentos) == 1:
-        try:
-            proc = subprocess.run(
-                [ffmpeg_bin, "-y", "-i", str(segmentos[0]), "-c", "copy", str(salida_mp4)],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=60,
-            )
-            return proc.returncode == 0 and salida_mp4.is_file(), (proc.stderr or "")[-200:]
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            return False, str(exc)
-
-    cmd: list[str] = [ffmpeg_bin, "-y"]
-    for seg in segmentos:
-        cmd.extend(["-i", str(seg)])
-
-    filtros: list[str] = []
-    prev_lbl = "[0:v]"
-    for i in range(1, len(segmentos)):
-        offset = max(0.5, i * (dur_slide - XFADE_S))
-        out_lbl = "[vout]" if i == len(segmentos) - 1 else f"[vx{i}]"
-        filtros.append(
-            f"{prev_lbl}[{i}:v]xfade=transition=fade:duration={XFADE_S:.2f}:offset={offset:.2f}{out_lbl}"
-        )
-        prev_lbl = out_lbl
-
-    cmd.extend(
-        [
-            "-filter_complex",
-            ";".join(filtros),
-            "-map",
-            "[vout]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "22",
-            "-pix_fmt",
-            "yuv420p",
-            "-an",
-            str(salida_mp4),
-        ]
-    )
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
-        return proc.returncode == 0 and salida_mp4.is_file(), (proc.stderr or "")[-240:]
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        return False, str(exc)
-
-
 def renderizar_reel_facebook(
     payload: dict[str, object],
     salida_mp4: Path,
 ) -> tuple[bool, str, dict[str, object]]:
-    """Renderiza el MP4 real 1080x1920 broadcast (Hero visual lleno, música sacra con ducking, -14 LUFS)."""
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if ffmpeg_bin is None:
-        return False, "ffmpeg no está instalado en el runner.", {}
-
-    estilo_fb = str(payload.get("estilo_fb") or "FB_ENIGMA_HISTORICO")
+    """Renderiza el Reel conectando directamente con Modos Lab, Remotion y marchas reales."""
     titulo = str(payload.get("titulo") or "Archivo de Murcia")
-    fecha_doc = str(payload.get("fecha_doc") or "Archivo histórico")
-    fuente = str(payload.get("fuente_documental") or "Hemeroteca de Murcia")
-    locucion = str(payload.get("locucion") or payload.get("copy_cuerpo") or titulo)
-    escenas_raw = payload.get("escenas")
-    escenas = [str(e) for e in escenas_raw] if isinstance(escenas_raw, list) and escenas_raw else [titulo, fuente]
-    color_fondo = str(payload.get("color_fondo_hex") or "#14100F")
-    color_tunica = str(payload.get("color_cofradia_hex") or "#5F1618")
-    color_acento = str(payload.get("color_acento_hex") or "#D4B062")
+    cofradia = str(payload.get("cofradia_o_tema") or "Semana Santa de Murcia")
+    periodico = str(payload.get("fuente_documental") or "Hemeroteca de Murcia")
+    fecha_doc = str(payload.get("fecha_doc") or "1752")
+    locucion = str(payload.get("locucion") or titulo)
+    raw_lam = payload.get("laminas_txt")
+    laminas_txt = [x for x in raw_lam if isinstance(x, dict)] if isinstance(raw_lam, list) else []
+
     img_url = str(payload.get("imagen_url") or "")
-    video_src_url = str(payload.get("preview_url") or "") if bool(payload.get("es_video")) else ""
+    preview_url = str(payload.get("preview_url") or "")
 
-    with tempfile.TemporaryDirectory(prefix="fb_reel_") as tmp_str:
+    import reels_maker as rm
+    import modos_lab
+
+    with tempfile.TemporaryDirectory(prefix="fb_remotion_") as tmp_str:
         tmp_d = Path(tmp_str)
-        voz_mp3 = tmp_d / "voz.mp3"
-        subs_vtt = tmp_d / "voz.vtt"
-        subs_ass = tmp_d / "subs.ass"
+        p_mp3 = tmp_d / "voz.mp3"
+        p_srt = tmp_d / "subs.srt"
+        p_ass = tmp_d / "subs.ass"
 
-        dur_audio = _generar_voz_y_vtt(locucion, voz_mp3, subs_vtt)
-        if not voz_mp3.is_file():
-            return False, "No se pudo generar la pista de voz.", {}
-        _vtt_a_ass_fb(subs_vtt, subs_ass, locucion, dur_audio)
+        dur = rm.generar_audio_y_srt(locucion, str(p_mp3), str(p_srt), str(p_ass))
+        marcha, m_start = rm.obtener_audio_marcha(str(tmp_d))
 
-        doc_path: Path | None = None
-        if img_url and derechos_permite_imagen(str(payload.get("derechos_uso") or "")):
-            img_dl = _descargar_bytes_seguro(_url_descarga_drive_directa(img_url), MAX_BYTES_IMAGEN)
-            if img_dl:
-                doc_path = tmp_d / "doc_real.jpg"
-                doc_path.write_bytes(img_dl)
+        orig_img = _descargar_pil_seguro(img_url or preview_url)
+        lam_imgs = [orig_img] if orig_img is not None else []
+        logo_img = _descargar_pil_seguro(str(payload.get("logo_url") or ""))
+        escudo_img = _descargar_pil_seguro(str(payload.get("escudo_url") or ""))
 
-        video_concat_ok = False
-        base_video = tmp_d / "base_visual.mp4"
+        modo_elegido = str(payload.get("estilo_fb") or "CURIOSIDADES_COFRADIA")
+        if not modos_lab.soporta_modo(modo_elegido):
+            modo_elegido = "CURIOSIDADES_COFRADIA" if modos_lab.soporta_modo("CURIOSIDADES_COFRADIA") else next(iter(modos_lab.MODOS_DISPONIBLES_LAB.keys()))
 
-        # Modo metraje de archivo si existe clip verificado
-        if estilo_fb == "FB_CRONICA_DOC_VIVA" and video_src_url:
-            clip_dl = _descargar_bytes_seguro(_url_descarga_drive_directa(video_src_url), MAX_BYTES_CLIP)
-            if clip_dl:
-                src_mp4 = tmp_d / "clip_src.mp4"
-                src_mp4.write_bytes(clip_dl)
-                try:
-                    proc_v = subprocess.run(
-                        [
-                            ffmpeg_bin,
-                            "-y",
-                            "-stream_loop",
-                            "-1",
-                            "-i",
-                            str(src_mp4),
-                            "-t",
-                            f"{dur_audio:.2f}",
-                            "-vf",
-                            f"scale={ANCHO}:{ALTO}:force_original_aspect_ratio=increase,crop={ANCHO}:{ALTO},setsar=1,eq=contrast=1.08:saturation=0.90,format=yuv420p",
-                            "-an",
-                            "-c:v",
-                            "libx264",
-                            "-preset",
-                            "veryfast",
-                            "-crf",
-                            "22",
-                            "-r",
-                            str(FPS),
-                            str(base_video),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                        timeout=180,
-                    )
-                    video_concat_ok = proc_v.returncode == 0 and base_video.is_file()
-                except (subprocess.TimeoutExpired, OSError):
-                    video_concat_ok = False
-
-        # Modo facsímil cinematográfico si no hay vídeo de archivo
-        if not video_concat_ok:
-            n_slides = max(1, len(escenas))
-            dur_slide = max(3.5, (dur_audio + max(0, n_slides - 1) * XFADE_S) / n_slides)
-            segmentos: list[Path] = []
-            for idx, txt_esc in enumerate(escenas):
-                png_p = tmp_d / f"slide_{idx}.png"
-                if not _crear_slide_fb_cinematica(
-                    png_p,
-                    estilo_fb=estilo_fb,
-                    titulo_sup=f"Murcia · {fecha_doc}",
-                    texto_principal=txt_esc,
-                    pie_fuente=f"Fuente: {fuente}",
-                    color_fondo_hex=color_fondo,
-                    color_tunica_hex=color_tunica,
-                    color_acento_hex=color_acento,
-                    ruta_imagen_doc=doc_path,
-                    idx_escena=idx,
-                    total_escenas=n_slides,
-                ):
-                    return False, "Error componiendo fotograma cinemático.", {}
-
-                seg_mp4 = tmp_d / f"seg_{idx}.mp4"
-                frames = max(25, int(round(dur_slide * FPS)))
-                # Alternancia de Ken Burns (zoom-in suave / zoom-out suave)
-                vf = (
-                    f"scale=1160:2062,zoompan=z='min(zoom+0.0006,1.08)':"
-                    f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-                    f"d={frames}:s={ANCHO}x{ALTO}:fps={FPS},format=yuv420p"
-                    if idx % 2 == 0
-                    else f"scale=1160:2062,zoompan=z='max(1.08-on*0.0005,1.00)':"
-                    f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-                    f"d={frames}:s={ANCHO}x{ALTO}:fps={FPS},format=yuv420p"
-                )
-                try:
-                    proc_s = subprocess.run(
-                        [
-                            ffmpeg_bin,
-                            "-y",
-                            "-loop",
-                            "1",
-                            "-i",
-                            str(png_p),
-                            "-vf",
-                            vf,
-                            "-t",
-                            f"{dur_slide:.2f}",
-                            "-c:v",
-                            "libx264",
-                            "-preset",
-                            "veryfast",
-                            "-crf",
-                            "22",
-                            "-an",
-                            str(seg_mp4),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                        timeout=120,
-                    )
-                except (subprocess.TimeoutExpired, OSError) as exc_s:
-                    return False, f"Timeout renderizando escena {idx}: {exc_s}", {}
-                if proc_s.returncode != 0 or not seg_mp4.is_file():
-                    return False, f"FFmpeg falló en escena {idx}.", {}
-                segmentos.append(seg_mp4)
-
-            ok_x, err_x = _unir_segmentos_con_xfade(ffmpeg_bin, segmentos, dur_slide, base_video)
-            if not ok_x:
-                return False, f"Fallo en transición xfade: {err_x}", {}
-
-        # MEZCLA FINAL: BANDA SONORA + DUCKING + SUBTÍTULOS + -14 LUFS
         salida_mp4.parent.mkdir(parents=True, exist_ok=True)
-        ass_esc = str(subs_ass).replace("\\", "/").replace(":", "\\:")
-        bgm_path = _asegurar_musica_fondo(tmp_d)
-
-        cmd_fin: list[str] = [ffmpeg_bin, "-y", "-i", str(base_video), "-i", str(voz_mp3)]
-        if bgm_path is not None:
-            cmd_fin.extend(["-i", str(bgm_path)])
-            filtro_aud = (
-                "[1:a]asplit=2[vo_sc][vo_mix];"
-                "[2:a]aloop=loop=-1:size=2000000000,volume=0.18[bgm];"
-                "[bgm][vo_sc]sidechaincompress=threshold=0.03:ratio=5:attack=35:release=350[bgm_duck];"
-                "[vo_mix][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2,"
-                "loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
-            )
-            cmd_fin.extend(
-                [
-                    "-t",
-                    f"{dur_audio:.2f}",
-                    "-vf",
-                    f"ass='{ass_esc}'",
-                    "-filter_complex",
-                    filtro_aud,
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "[aout]",
-                ]
-            )
-        else:
-            cmd_fin.extend(
-                [
-                    "-t",
-                    f"{dur_audio:.2f}",
-                    "-vf",
-                    f"ass='{ass_esc}'",
-                    "-af",
-                    "loudnorm=I=-14:TP=-1.5:LRA=11",
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "1:a:0",
-                ]
-            )
-
-        cmd_fin.extend(
-            [
-                "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "22",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-ar",
-                "48000",
-                "-movflags",
-                "+faststart",
-                str(salida_mp4),
-            ]
+        modos_lab.ejecutar_modo_lab(
+            modo_elegido,
+            str(tmp_d),
+            orig_img,
+            lam_imgs,
+            logo_img,
+            escudo_img,
+            cofradia,
+            periodico,
+            fecha_doc,
+            locucion,
+            laminas_txt,
+            str(p_mp3),
+            str(p_srt),
+            str(p_ass),
+            dur,
+            marcha,
+            m_start,
+            str(salida_mp4),
         )
-        try:
-            proc_fin = subprocess.run(cmd_fin, capture_output=True, text=True, check=False, timeout=180)
-        except (subprocess.TimeoutExpired, OSError) as exc_f:
-            return False, f"Error en mezcla final de audio y vídeo: {exc_f}", {}
 
-        if proc_fin.returncode != 0 or not salida_mp4.is_file() or salida_mp4.stat().st_size < 40_000:
-            return False, f"La compresión final falló: {(proc_fin.stderr or '')[-250:]}", {}
-
-    if _sondear_duracion_s(salida_mp4) < 3.0:
-        return False, "El vídeo generado tiene duración inválida (<3s).", {}
+        if not salida_mp4.is_file() or salida_mp4.stat().st_size < 30_000:
+            return False, f"El render de Remotion con {modo_elegido} no produjo un MP4 válido.", {}
 
     audit_vis = _auditar_mp4_con_creativo(
         salida_mp4.read_bytes(),
-        estilo_fb,
-        str(payload.get("cofradia_o_tema") or "Murcia"),
+        modo_elegido,
+        cofradia,
         titulo,
     )
     return True, "OK", audit_vis
@@ -1275,7 +639,7 @@ def preparar_guiones_facebook(
             "titulo": guion.titulo,
             "hook": guion.hook,
             "locucion": guion.locucion,
-            "escenas": list(guion.escenas),
+            "laminas_txt": guion.laminas_txt,
             "copy_completo": guion.copy_completo,
             "color_cofradia_hex": guion.color_tunica_hex,
             "color_acento_hex": guion.color_acento_hex,
@@ -1369,10 +733,10 @@ def renderizar_guiones_aprobados(
         if tg_hub is not None:
             nota_v = str(audit_vis.get("nota_1_10") or "-")
             aprob_v = "✅" if bool(audit_vis.get("aprobado", True)) else "⚠️ REVISAR"
-            dict_v = str(audit_vis.get("diagnostico_duro") or "Render cinematográfico OK")[:220]
+            dict_v = str(audit_vis.get("diagnostico_duro") or "Render Remotion OK")[:220]
             caption_vid = (
-                f"🎬 <b>VÍDEO CINEMATOGRÁFICO [FACEBOOK] · FASE 2/2</b>\n"
-                f"<b>ID:</b> <code>{aid}</code> · <b>Estilo:</b> {payload.get('estilo_fb')}\n"
+                f"🎬 <b>VÍDEO REMOTION [FACEBOOK] · FASE 2/2</b>\n"
+                f"<b>ID:</b> <code>{aid}</code> · <b>Modo:</b> {payload.get('estilo_fb')}\n"
                 f"<b>Auditoría visual:</b> {aprob_v} {nota_v}/10 · {dict_v}\n"
                 f"<b>Programado (ES):</b> {row['slot_propuesto_madrid']}\n\n"
                 f"<b>{str(row['titulo'])[:120]}</b>\n\n"
@@ -1390,7 +754,7 @@ def renderizar_guiones_aprobados(
 
 
 def _construir_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Fábrica cinematográfica de Reels para Facebook (2 Fases).")
+    parser = argparse.ArgumentParser(description="Fábrica de Reels de Facebook conectada a Modos Lab.")
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--modo", choices=("preparar_guiones", "renderizar_pendientes", "ciclo_completo"), default="ciclo_completo")
     parser.add_argument("--max-guiones", type=int, default=2)
