@@ -11,12 +11,10 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { noise2D } from '@remotion/noise';
 import { evolvePath } from '@remotion/paths';
 import { TransitionSeries, linearTiming } from '@remotion/transitions';
 import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
-import { wipe } from '@remotion/transitions/wipe';
 import rough from 'roughjs';
 
 // =============================================================================
@@ -52,7 +50,7 @@ export type CajaResaltadoPlataforma = {
 
 export type PuntoMapaPlataforma = {
   nombre: string;
-  x: number; // 0..1000 en coordenadas normalizadas del lienzo SVG
+  x: number;
   y: number;
 };
 
@@ -78,7 +76,6 @@ export type PlataformaVideoProps = {
   cajasResaltado?: CajaResaltadoPlataforma[];
   subtitulos: SubtituloPlataforma[];
   palabras?: PalabraPlataforma[];
-  // Campos broadcast opcionales
   fotoRestauradaImgSrc?: string;
   fotoRestauradaVideoSrc?: string;
   videoClips?: string[];
@@ -134,7 +131,7 @@ export const defaultDocumentalYT16x9Props: PlataformaVideoProps = {
 };
 
 // =============================================================================
-// HELPERS DETERMINISTAS
+// HELPERS DETERMINISTAS (incluye cámara orgánica sin dependencias externas)
 // =============================================================================
 
 function safeInterp(
@@ -155,6 +152,21 @@ function safeInterp(
     extrapolateRight: 'clamp',
     easing,
   });
+}
+
+// Pseudo-ruido armónico suave continuo (cero dependencias externas para CI)
+function pseudoNoise2D(seedStr: string, t: number): number {
+  let h = 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h = (h * 31 + seedStr.charCodeAt(i)) | 0;
+  }
+  const f1 = ((Math.abs(h) % 100) + 1) * 0.01;
+  const f2 = ((Math.abs(h >> 4) % 100) + 1) * 0.01;
+  return (
+    Math.sin(t * 1.7 + f1) * 0.55 +
+    Math.sin(t * 3.3 + f2 * 2.1) * 0.3 +
+    Math.cos(t * 0.85 + f1 * 1.5) * 0.15
+  );
 }
 
 function hexOrFallback(val: string | undefined, fb: string): string {
@@ -249,7 +261,7 @@ function obtenerCitaPrincipal(props: PlataformaVideoProps): string {
 }
 
 // =============================================================================
-// PRIMITIVAS VISUALES COMPARTIDAS (TEXTURA, ROUGHJS, VIDEO, MAPA MURCIA)
+// PRIMITIVAS VISUALES COMPARTIDAS
 // =============================================================================
 
 const TexturaGranoSutil: React.FC<{ oscuro?: boolean }> = ({ oscuro = true }) => (
@@ -370,8 +382,8 @@ const VisorMediaVivo: React.FC<{
   const { durationInFrames } = useVideoConfig();
 
   const zoom = safeInterp(frame, [0, Math.max(2, durationInFrames)], [1.02, 1.11], Easing.inOut(Easing.sin));
-  const nx = noise2D(`${noiseSeed}_x`, frame * 0.012, 0) * 10;
-  const ny = noise2D(`${noiseSeed}_y`, 0, frame * 0.012) * 7;
+  const nx = pseudoNoise2D(`${noiseSeed}_x`, frame * 0.04) * 9;
+  const ny = pseudoNoise2D(`${noiseSeed}_y`, frame * 0.04) * 6;
 
   if (videoSrc) {
     const loopLen = 180;
@@ -581,7 +593,12 @@ const MapaRutaMurciaAnimado: React.FC<{
   const pathSegura = 'M 40 610 Q 340 570 550 585 T 960 565';
 
   const evoRuta = evolvePath(
-    safeInterp(frame, [Math.round(fps * 0.35), Math.max(Math.round(fps * 1.2), Math.round(durationInFrames * 0.78))], [0, 1], Easing.inOut(Easing.cubic)),
+    safeInterp(
+      frame,
+      [Math.round(fps * 0.35), Math.max(Math.round(fps * 1.2), Math.round(durationInFrames * 0.78))],
+      [0, 1],
+      Easing.inOut(Easing.cubic),
+    ),
     pathRuta,
   );
   const evoMuralla = evolvePath(
@@ -611,21 +628,16 @@ const MapaRutaMurciaAnimado: React.FC<{
       >
         <rect x="0" y="0" width="1000" height="720" fill="#EFE4CC" />
         <rect x="18" y="18" width="964" height="684" fill="none" stroke="#8C7369" strokeWidth="2.5" />
-        {/* Cuadrícula cartográfica s. XVIII */}
         {[200, 400, 600, 800].map((gx) => (
           <line key={`gx-${gx}`} x1={gx} y1="18" x2={gx} y2="702" stroke="rgba(110,82,54,0.12)" strokeWidth="1" />
         ))}
         {[180, 360, 540].map((gy) => (
           <line key={`gy-${gy}`} x1="18" y1={gy} x2="982" y2={gy} stroke="rgba(110,82,54,0.12)" strokeWidth="1" />
         ))}
-
-        {/* Río Segura */}
         <path d={pathSegura} fill="none" stroke="#6E9BBC" strokeWidth="18" strokeLinecap="round" opacity="0.65" />
         <text x="740" y="612" fontFamily={SERIF_FONT} fontSize="22" fontStyle="italic" fill="#365A75">
           Río Segura
         </text>
-
-        {/* Recinto muralla s. XVIII dibujado con evolvePath */}
         <path
           d={pathMuralla}
           fill="rgba(196,174,140,0.22)"
@@ -634,8 +646,6 @@ const MapaRutaMurciaAnimado: React.FC<{
           strokeDasharray={evoMuralla.strokeDasharray}
           strokeDashoffset={evoMuralla.strokeDashoffset}
         />
-
-        {/* Ruta animada entre hitos */}
         {pathRuta ? (
           <path
             d={pathRuta}
@@ -648,8 +658,6 @@ const MapaRutaMurciaAnimado: React.FC<{
             strokeDashoffset={evoRuta.strokeDashoffset}
           />
         ) : null}
-
-        {/* Nodos con aparición secuencial */}
         {nodos.map((pt, idx) => {
           const fPop = Math.round((idx / Math.max(1, nodos.length)) * durationInFrames * 0.68);
           const sc = spring({ frame: Math.max(0, frame - fPop), fps, config: { damping: 12, stiffness: 170 } });
@@ -658,23 +666,13 @@ const MapaRutaMurciaAnimado: React.FC<{
               <circle r="22" fill={acentoHex} opacity="0.28" />
               <circle r="11" fill={tunicaHex} stroke="#FBF6ED" strokeWidth="3" />
               <rect x="-105" y="-44" width="210" height="28" rx="5" fill="#1C1411" opacity="0.90" />
-              <text
-                x="0"
-                y="-25"
-                textAnchor="middle"
-                fontFamily={SANS_FONT}
-                fontSize="15"
-                fontWeight="bold"
-                fill="#F7F1E5"
-              >
+              <text x="0" y="-25" textAnchor="middle" fontFamily={SANS_FONT} fontSize="15" fontWeight="bold" fill="#F7F1E5">
                 {pt.nombre}
               </text>
             </g>
           );
         })}
       </svg>
-
-      {/* Cartela histórica */}
       <div
         style={{
           position: 'absolute',
@@ -738,7 +736,15 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
     }
     if (out.length < 3) out.push({ tipo: 'mapa' });
     return out;
-  }, [popBox, props.origSrc, props.titular, props.fotoRestauradaVideoSrc, props.fotoRestauradaImgSrc, props.videoClips, props.escenas]);
+  }, [
+    popBox,
+    props.origSrc,
+    props.titular,
+    props.fotoRestauradaVideoSrc,
+    props.fotoRestauradaImgSrc,
+    props.videoClips,
+    props.escenas,
+  ]);
 
   const { duraciones, transDur } = calcularDuracionesConTransitionSeries(durationInFrames, beats.length, 10);
   const esCierre = frame >= durationInFrames - Math.round(fps * 4.2);
@@ -760,7 +766,6 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
     >
       <TexturaGranoSutil oscuro />
 
-      {/* Banda superior con identidad de cofradía */}
       <div
         style={{
           position: 'absolute',
@@ -802,7 +807,6 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
         ) : null}
       </div>
 
-      {/* Escenario principal con TransitionSeries */}
       <div
         style={{
           position: 'absolute',
@@ -880,7 +884,7 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
                 </TransitionSeries.Sequence>
                 {i < beats.length - 1 ? (
                   <TransitionSeries.Transition
-                    presentation={i % 2 === 0 ? fade() : slide({ direction: 'from-right' })}
+                    presentation={fade()}
                     timing={linearTiming({ durationInFrames: transDur })}
                   />
                 ) : null}
@@ -933,7 +937,6 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
         ) : null}
       </div>
 
-      {/* Subtítulo grande y sereno */}
       {subActivo ? (
         <div
           style={{
@@ -966,7 +969,6 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
         </div>
       ) : null}
 
-      {/* Pregunta de debate y CTA */}
       {esCierre ? (
         <div
           style={{
@@ -996,7 +998,7 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
 };
 
 // =============================================================================
-// 2. COMPOSICIÓN NATIVA TIKTOK (HOOK 0-1.5s + CORTES 2.8s + LUPA + MAPA + VIDEO)
+// 2. COMPOSICIÓN NATIVA TIKTOK (HOOK 0-1.5s + CORTES + LUPA + MAPA + VIDEO)
 // =============================================================================
 
 export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
@@ -1036,10 +1038,18 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
     }
     if (out.length < 4) out.push({ tipo: 'mapa' });
     return out;
-  }, [popBox, props.origSrc, props.fotoRestauradaVideoSrc, props.fotoRestauradaImgSrc, props.videoClips, props.escenas, props.titular]);
+  }, [
+    popBox,
+    props.origSrc,
+    props.fotoRestauradaVideoSrc,
+    props.fotoRestauradaImgSrc,
+    props.videoClips,
+    props.escenas,
+    props.titular,
+  ]);
 
   const { duraciones, transDur } = calcularDuracionesConTransitionSeries(durationInFrames, beats.length, 8);
-  const stageW = 840; // 1080 - 72 - 168 (safe-zone TikTok estricto)
+  const stageW = 840;
   const stageH = 920;
 
   const hookEnd = Math.round(fps * 2.2);
@@ -1062,7 +1072,6 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
     <AbsoluteFill style={{ backgroundColor: fondo }}>
       <TexturaGranoSutil oscuro />
 
-      {/* Barra progreso superior segura */}
       <div
         style={{
           position: 'absolute',
@@ -1079,7 +1088,6 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
         <div style={{ width: `${progPct}%`, height: '100%', backgroundColor: acento }} />
       </div>
 
-      {/* Escenario principal TikTok con TransitionSeries */}
       <div
         style={{
           position: 'absolute',
@@ -1142,11 +1150,7 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
               </TransitionSeries.Sequence>
               {i < beats.length - 1 ? (
                 <TransitionSeries.Transition
-                  presentation={
-                    i % 2 === 0
-                      ? wipe({ direction: 'from-bottom' })
-                      : slide({ direction: 'from-right' })
-                  }
+                  presentation={slide({ direction: 'from-right' })}
                   timing={linearTiming({ durationInFrames: transDur })}
                 />
               ) : null}
@@ -1155,7 +1159,6 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
         </TransitionSeries>
       </div>
 
-      {/* Logo + escudo discretos dentro de zona segura */}
       {props.logoSrc ? (
         <div
           style={{
@@ -1193,7 +1196,6 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
         </div>
       ) : null}
 
-      {/* Hook explosivo 0 - 2.2s */}
       {frame <= hookEnd + 6 ? (
         <div
           style={{
@@ -1221,7 +1223,6 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
         </div>
       ) : null}
 
-      {/* Subtítulos cinéticos palabra a palabra con pop */}
       {bloqueActivo ? (
         <div style={{ position: 'absolute', top: 1185, left: 72, right: 168, display: 'flex', justifyContent: 'center', zIndex: 30 }}>
           <div
@@ -1268,7 +1269,6 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
         </div>
       ) : null}
 
-      {/* CTA compacto cierre */}
       {frame >= durationInFrames - Math.round(fps * 3.0) ? (
         <div
           style={{
@@ -1351,7 +1351,15 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
     out.push({ tipo: 'mapa_murcia' });
     out.push({ tipo: 'cierre_fuentes' });
     return out;
-  }, [popBox, props.origSrc, props.fotoRestauradaVideoSrc, props.fotoRestauradaImgSrc, props.videoClips, props.escenas, props.titular]);
+  }, [
+    popBox,
+    props.origSrc,
+    props.fotoRestauradaVideoSrc,
+    props.fotoRestauradaImgSrc,
+    props.videoClips,
+    props.escenas,
+    props.titular,
+  ]);
 
   const { duraciones, transDur } = calcularDuracionesConTransitionSeries(durationInFrames, beats.length, 14);
   const subActivo = (props.subtitulos || []).find((s) => tSec >= s.start && tSec <= s.end);
@@ -1379,7 +1387,6 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
           justifyContent: 'space-between',
         }}
       >
-        {/* Cabecera widescreen */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: `2px solid ${acento}`, paddingBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 18 }}>
             {props.escudoSrc ? (
@@ -1403,7 +1410,6 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
           ) : null}
         </div>
 
-        {/* Escenario central 16:9 con TransitionSeries multi-plano */}
         <div style={{ position: 'relative', flex: 1, marginTop: 22, marginBottom: 18, overflow: 'hidden' }}>
           <TransitionSeries>
             {beats.map((b, i) => (
@@ -1547,13 +1553,7 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
                 </TransitionSeries.Sequence>
                 {i < beats.length - 1 ? (
                   <TransitionSeries.Transition
-                    presentation={
-                      i % 3 === 0
-                        ? wipe({ direction: 'from-left' })
-                        : i % 3 === 1
-                          ? slide({ direction: 'from-right' })
-                          : fade()
-                    }
+                    presentation={fade()}
                     timing={linearTiming({ durationInFrames: transDur })}
                   />
                 ) : null}
@@ -1562,7 +1562,6 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
           </TransitionSeries>
         </div>
 
-        {/* Subtítulo widescreen + barra de progreso */}
         <div>
           {subActivo ? (
             <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 14 }}>
