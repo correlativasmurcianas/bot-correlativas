@@ -8,8 +8,8 @@
   },
   "dependencies": {
     "@remotion/cli": "4.0.551",
+    "@remotion/noise": "4.0.551",
     "@remotion/paths": "4.0.551",
-    "@remotion/sfx": "4.0.551",
     "@remotion/shapes": "4.0.551",
     "@remotion/transitions": "4.0.551",
     "react": "^18.3.1",
