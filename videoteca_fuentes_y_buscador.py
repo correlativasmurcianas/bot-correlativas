@@ -1,9 +1,10 @@
 """Buscador multi-videoteca y sucesos Semana Santa de Murcia (bidireccional con Sheets).
 
 Alineado con `bot_cazador_sucesos.py` v3 y `ecosistema_contratos.py`:
-- RTVE real sin clave: descubre `programId` vía `/api/programas.json` (incluyendo NO-DO `50991`
-  y *Noticias / Informativo Región de Murcia*), lista `/api/programas/{id}/videos.json` y filtra
-  localmente (compatible también con mocks de `/api/videos.json`).
+- RTVE real sin clave: en producción omite `videos.json?q=` y descubre `programId` vía
+  `/api/programas.json` (incluyendo NO-DO `50991` y *Noticias / Informativo Región de Murcia*),
+  lista `/api/programas/{id}/videos.json` y filtra localmente (compatible con mocks de
+  `/api/videos.json`). Incluye helper para subtítulos WebVTT (`/api/videos/{id}/subtitulos.json`).
 - Internet Archive: queries Lucene con `OR` explícito + respaldo por cursor
   `/services/search/v1/scrape` para evitar los falsos 0 resultados de frases largas `AND`.
 - Wikimedia Commons: queries de vídeo amplias con `DEFAULT_HTTP_USER_AGENT` (evita HTTP 403).
@@ -12,7 +13,7 @@ Alineado con `bot_cazador_sucesos.py` v3 y `ecosistema_contratos.py`:
   `circuit_breakers` persistentes en SQLite.
 - Orden estricto: más antiguo -> más nuevo. Cero tokens IA.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -467,6 +468,26 @@ class BuscadorVideotecas:
             return "murcia" in todo or "salzillo" in todo
         return _es_murcia_capital_relevante(titulo, descripcion)
 
+    def obtener_subtitulos_vtt_url_rtve(self, video_id: str) -> str:
+        """Devuelve la primera URL WebVTT pública de un vídeo RTVE (para indexar sin descargar)."""
+        vid = str(video_id or "").strip()
+        if not vid.isdigit():
+            return ""
+        body = self._get(f"https://www.rtve.es/api/videos/{vid}/subtitulos.json", {})
+        if body is None:
+            return ""
+        pg = body.get("page")
+        items = pg.get("items") if isinstance(pg, dict) else None
+        if not isinstance(items, list):
+            return ""
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            src = _extraer_url_segura(item.get("src"))
+            if src and src.lower().endswith(".vtt"):
+                return src
+        return ""
+
     def _parsear_item_rtve(
         self,
         item: dict[str, object],
@@ -531,7 +552,7 @@ class BuscadorVideotecas:
             raw_cache = kv_get(self._conn, _RTVE_PROG_CACHE_KV, "")
             if raw_cache:
                 try:
-                    dec = json.loads(raw_cache)
+                    dec: object = json.loads(raw_cache)
                     if isinstance(dec, list) and dec:
                         pares: list[tuple[str, str]] = []
                         for el in dec:
@@ -570,6 +591,7 @@ class BuscadorVideotecas:
 
         lista = sorted(encontrados.items(), key=lambda x: x[0])
         self._rtve_program_ids = lista
+        print(f"   [Videoteca RTVE] Programas monitorizados: {lista}")
         if self._conn is not None and len(lista) > 1:
             kv_set(self._conn, _RTVE_PROG_CACHE_KV, json.dumps(lista, ensure_ascii=False), namespace="videoteca")
         return lista
@@ -577,28 +599,11 @@ class BuscadorVideotecas:
     def buscar_rtve_noticias_y_nodo(
         self, query: str, eje_origen: str = "salidas_suspensiones", size: int = 25
     ) -> list[HallazgoVideo]:
-        """Consulta RTVE real por programa (NO-DO `50991` + Murcia) con respaldo compatible."""
+        """Consulta RTVE real por programa (NO-DO `50991` + Murcia); soporta mocks de `videos.json`."""
         salida: dict[str, HallazgoVideo] = {}
 
-        # 1) Si ya escaneamos los programas reales en esta ejecución, reutilizamos en memoria.
         if self._rtve_videos_cache is None:
             hallados_prog: list[HallazgoVideo] = []
-            # Mantiene compatibilidad directa si un test unitario mockea `/api/videos.json`.
-            body_direct = self._get(
-                "https://www.rtve.es/api/videos.json",
-                {"q": query, "size": str(max(1, min(size, 60))), "lang": "es"},
-            )
-            if body_direct is not None:
-                pg_d = body_direct.get("page")
-                items_d = pg_d.get("items") if isinstance(pg_d, dict) else None
-                if isinstance(items_d, list):
-                    for it_d in items_d:
-                        if isinstance(it_d, dict):
-                            hv = self._parsear_item_rtve(it_d, eje_origen)
-                            if hv is not None:
-                                hallados_prog.append(hv)
-
-            # Solo recorremos programas oficiales si NO estamos en un mock vacío de videos.json
             if isinstance(self._transport, UrllibJsonTransport):
                 for pid, pnom in self._descubrir_programas_rtve()[:4]:
                     for num_pag in (1, 2):
@@ -626,6 +631,21 @@ class BuscadorVideotecas:
                         total_pags = _extraer_int(pg_p.get("totalPages") if isinstance(pg_p, dict) else 1, default=1)
                         if num_pag >= total_pags:
                             break
+            else:
+                # Compatibilidad directa con tests unitarios offline que mockean `/api/videos.json`.
+                body_direct = self._get(
+                    "https://www.rtve.es/api/videos.json",
+                    {"q": query, "size": str(max(1, min(size, 60))), "lang": "es"},
+                )
+                if body_direct is not None:
+                    pg_d = body_direct.get("page")
+                    items_d = pg_d.get("items") if isinstance(pg_d, dict) else None
+                    if isinstance(items_d, list):
+                        for it_d in items_d:
+                            if isinstance(it_d, dict):
+                                hv = self._parsear_item_rtve(it_d, eje_origen)
+                                if hv is not None:
+                                    hallados_prog.append(hv)
             self._rtve_videos_cache = hallados_prog
 
         for h in self._rtve_videos_cache:
@@ -695,7 +715,7 @@ class BuscadorVideotecas:
             resp_obj = body.get("response")
             raw_docs = resp_obj.get("docs") if isinstance(resp_obj, dict) else None
             if isinstance(raw_docs, list):
-                docs = raw_docs
+                docs = list(raw_docs)
 
         # Respaldo oficial Scrape API si advancedsearch devolvió vacío.
         if not docs and isinstance(self._transport, UrllibJsonTransport):
@@ -707,8 +727,9 @@ class BuscadorVideotecas:
                     "count": "100",
                 },
             )
-            if body_sc is not None and isinstance(body_sc.get("items"), list):
-                docs = list(body_sc["items"])  # type: ignore[arg-type]
+            raw_items_sc = body_sc.get("items") if body_sc is not None else None
+            if isinstance(raw_items_sc, list):
+                docs = list(raw_items_sc)
 
         salida: list[HallazgoVideo] = []
         for doc in docs:
