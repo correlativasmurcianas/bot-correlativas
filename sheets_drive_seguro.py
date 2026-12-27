@@ -566,7 +566,7 @@ def _crear_creds_oauth_drive() -> object | None:
         return creds_cls(
             token=None,
             refresh_token=refresh,
-            token_uri="https://oauth2.googleapis.com/token",
+            token_uri="https://oauth2.googleapis.com/token",  # noqa: S106
             client_id=cid,
             client_secret=csec,
             scopes=["https://www.googleapis.com/auth/drive.file"],
