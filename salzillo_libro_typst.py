@@ -1,69 +1,52 @@
-"""Archivo Actualizado #3 — Compilador editorial Typst 17×24 cm (Libro 2 — Salzillo).
+"""Compilador editorial Typst 17×24 cm (Libro 2 — Francisco Salzillo).
 
-Reemplazo completo y retrocompatible de `salzillo_libro_typst.py`.
-- Compilación atómica reproducible PDF/A-2a + PDF/UA-1 (fallback escalonado loggeado a a-2b y estándar).
-- QR vectoriales con soporte de URLs públicas verificadas (AGRM, Digitum UM, Sede Catastro).
-- Inclusión de planos vectoriales SVG y registro maestro de fuentes y signaturas.
-
-Compatible con Python 3.12+, Astral ty 1.0, ruff (E9,F63,F7,F82,F823) y tests_sistema.py.
-Cero tokens IA consumidos.
+- Salida atómica reproducible PDF/A-2a + PDF/UA-1 (con fallback escalonado a a-2b y estándar).
+- Cubierta desplegada con EAN-13 vectorial real (reutiliza `libro_cubierta`), protección de
+  lomo < 8 mm, sangrado 3 mm con marcas de corte/plegado y PDF/A-2b.
+- Pre-flight PyMuPDF (páginas en blanco + SHA-256) y validación SSRF en QRs.
+- Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore). Cero tokens IA.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib
+import importlib.util
 import json
 import os
 import re
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import pymupdf
 
-import libro_derechos as ld
+import libro_cubierta as lc
 import salzillo_libro_agentes as sla
+from ecosistema_contratos import redactar_secretos, url_publica_segura
 
-typst: Any = None
-try:
-    import typst as _typst
 
-    typst = _typst
-except Exception:
-    pass
+def _mod_opcional(nombre: str) -> object | None:
+    if importlib.util.find_spec(nombre) is None:
+        return None
+    try:
+        return importlib.import_module(nombre)
+    except Exception:
+        return None
 
-segno: Any = None
-try:
-    import segno as _segno
-
-    segno = _segno
-except Exception:
-    pass
-
-lmp_fb: Any = None
-try:
-    import libro_maquetador_pdf as _lmp_fb
-
-    lmp_fb = _lmp_fb
-except Exception:
-    pass
 
 try:
-    TZ_ES: Any = ZoneInfo("Europe/Madrid")
+    TZ_ES: timezone | ZoneInfo = ZoneInfo("Europe/Madrid")
 except Exception:
     TZ_ES = timezone(timedelta(hours=1))
 
 ANCHO_MM = 170
 ALTO_MM = 240
+SANGRADO_MM = 3.0
 TIMESTAMP_REPRODUCIBLE_UTC = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
 
-GROSOR_HOJA_MM = {
-    "ahuesado_90g": 0.115,
-    "estucado_115g": 0.105,
-    "offset_80g": 0.100,
-}
+GROSOR_HOJA_MM: dict[str, float] = dict(lc.GROSOR_PAPEL_MM)
 
 LIBRO_AUTOR = os.environ.get("SALZILLO_AUTOR", "Las Correlativas Murcianas").strip()
 LIBRO_ISBN = os.environ.get("SALZILLO_ISBN", "").strip()
@@ -86,31 +69,46 @@ def _sha256_archivo(ruta: Path) -> str:
 
 def _es_url_publica_verificada(url: str) -> bool:
     u = str(url or "").strip()
-    return bool(u.startswith("https://") and _URLS_PUBLICAS_PERMITIDAS_RE.search(u))
+    return bool(
+        u.startswith("https://")
+        and _URLS_PUBLICAS_PERMITIDAS_RE.search(u)
+        and url_publica_segura(u, verificar_dns=False)
+    )
 
 
 def _guardar_qr_svg(url: str, path_svg: str, solo_bn: bool = True, bg_hex: str = "#ffffff") -> bool:
     u = str(url or "").strip()
-    if not u.startswith("http"):
+    if not u.startswith("http") or not url_publica_segura(u, verificar_dns=False):
         return False
     dark_color = "#111111" if solo_bn else "#1a1817"
-    if segno is not None:
+    segno_mod = _mod_opcional("segno")
+    make_qr = getattr(segno_mod, "make_qr", None) if segno_mod is not None else None
+    if callable(make_qr):
         try:
-            qr = segno.make_qr(u, error="m")
-            qr.save(path_svg, kind="svg", scale=4, border=1, dark=dark_color, light=bg_hex)
-            return True
+            qr = make_qr(u, error="m")
+            save_fn = getattr(qr, "save", None)
+            if callable(save_fn):
+                save_fn(path_svg, kind="svg", scale=4, border=1, dark=dark_color, light=bg_hex)
+                return True
         except Exception:
             pass
-    if lmp_fb is not None and hasattr(lmp_fb, "_generar_qr_matriz"):
-        mat = lmp_fb._generar_qr_matriz(u)
-        if mat:
+    lmp_fb = _mod_opcional("libro_maquetador_pdf")
+    gen_mat = getattr(lmp_fb, "_generar_qr_matriz", None) if lmp_fb is not None else None
+    if callable(gen_mat):
+        mat = gen_mat(u)
+        if isinstance(mat, list) and mat:
             n = len(mat)
             vb = n + 2
             rects = [f'<rect width="{vb}" height="{vb}" fill="{bg_hex}"/>']
             for r in range(n):
-                for c in range(n):
-                    if mat[r][c]:
-                        rects.append(f'<rect x="{c + 1}" y="{r + 1}" width="1" height="1" fill="{dark_color}"/>')
+                fila = mat[r]
+                if not isinstance(fila, list):
+                    continue
+                for c in range(len(fila)):
+                    if fila[c]:
+                        rects.append(
+                            f'<rect x="{c + 1}" y="{r + 1}" width="1" height="1" fill="{dark_color}"/>'
+                        )
             svg = (
                 f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vb} {vb}" '
                 f'shape-rendering="crispEdges">{"".join(rects)}</svg>'
@@ -295,49 +293,46 @@ def _preambulo_typst(titulo: str, solo_bn: bool, perfil: str) -> str:
 
 
 def _invocar_typst_compile_seguro(
+    typst_mod: object,
     typ_path: str,
     tmp_pdf: str,
     root_dir: str,
     pdf_standards: list[str] | str | None,
 ) -> None:
-    kwargs: dict[str, Any] = {"output": tmp_pdf, "root": root_dir}
+    compile_fn = getattr(typst_mod, "compile", None)
+    if not callable(compile_fn):
+        raise RuntimeError("Módulo typst sin función compile().")
+    kwargs: dict[str, object] = {"output": tmp_pdf, "root": root_dir}
     if pdf_standards is not None:
         kwargs["pdf_standards"] = pdf_standards
     try:
-        typst.compile(typ_path, timestamp=TIMESTAMP_REPRODUCIBLE_UTC, **kwargs)
+        compile_fn(typ_path, timestamp=TIMESTAMP_REPRODUCIBLE_UTC, **kwargs)
     except TypeError:
-        typst.compile(typ_path, **kwargs)
+        compile_fn(typ_path, **kwargs)
 
 
 def _compilar_typst_escalonado(
     work_dir: str,
     typ_code: str,
-    payload: dict[str, Any],
+    json_name: str,
+    typ_name: str,
+    payload: dict[str, object],
     out_pdf_path: str,
-    usar_pdfa: bool = False,
+    intentos: list[tuple[str, list[str] | str | None]],
 ) -> tuple[bool, str]:
-    if typst is None:
+    typst_mod = _mod_opcional("typst")
+    if typst_mod is None:
         return False, "typst_no_instalado"
 
-    json_path = os.path.join(work_dir, "datos.json")
-    typ_path = os.path.join(work_dir, "obra.typ")
+    json_path = os.path.join(work_dir, json_name)
+    typ_path = os.path.join(work_dir, typ_name)
     tmp_pdf = os.path.join(work_dir, "salida_tmp.pdf")
     Path(json_path).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     Path(typ_path).write_text(typ_code, encoding="utf-8")
 
-    intentos: list[tuple[str, list[str] | str | None]] = (
-        [
-            ("a-2a+ua-1", ["a-2a", "ua-1"]),
-            ("a-2b", "a-2b"),
-            ("standard", None),
-        ]
-        if usar_pdfa
-        else [("standard", None)]
-    )
-
     for etiqueta, stds in intentos:
         try:
-            _invocar_typst_compile_seguro(typ_path, tmp_pdf, work_dir, stds)
+            _invocar_typst_compile_seguro(typst_mod, typ_path, tmp_pdf, work_dir, stds)
             if os.path.exists(tmp_pdf) and os.path.getsize(tmp_pdf) > 1000:
                 destino = Path(out_pdf_path)
                 destino.parent.mkdir(parents=True, exist_ok=True)
@@ -346,29 +341,29 @@ def _compilar_typst_escalonado(
                 tmp_final.replace(destino)
                 return True, etiqueta
         except Exception as exc:
-            print(f"   ⚠️ Typst Salzillo intento [{etiqueta}] falló: {str(exc)[:180]}")
+            print(f"   ⚠️ Typst Salzillo intento [{etiqueta}] falló: {redactar_secretos(str(exc))[:180]}")
     return False, "typst_error"
 
 
 def compilar_obra_salzillo_pdf(
     titulo_obra: str,
     subtitulo: str,
-    caps_parte1: list[dict[str, Any]],
-    obras_parte2: list[dict[str, Any]],
-    dossier_seda: dict[str, Any],
-    biografias_rows: list[list[Any]],
+    caps_parte1: list[dict[str, object]],
+    obras_parte2: list[dict[str, object]],
+    dossier_seda: dict[str, object],
+    biografias_rows: list[list[object]],
     svg_centro_path: str,
-    leyenda_centro: list[dict[str, Any]],
-    obras_exteriores: list[dict[str, Any]],
+    leyenda_centro: list[dict[str, object]],
+    obras_exteriores: list[dict[str, object]],
     svg_huerta_path: str,
-    leyenda_huerta: list[dict[str, Any]],
-    fuentes_maestras: list[dict[str, Any]],
+    leyenda_huerta: list[dict[str, object]],
+    fuentes_maestras: list[dict[str, object]],
     out_pdf_path: str,
     solo_bn: bool = True,
     perfil: str = "borrador",
     url_mapa_web: str = "",
-) -> dict[str, Any]:
-    if typst is None:
+) -> dict[str, object]:
+    if _mod_opcional("typst") is None:
         raise RuntimeError("typst no está instalado en este entorno.")
 
     bg_hex = "#ffffff" if (solo_bn or perfil == "final") else "#faf7f2"
@@ -376,57 +371,64 @@ def compilar_obra_salzillo_pdf(
         has_c = os.path.exists(svg_centro_path)
         has_h = os.path.exists(svg_huerta_path)
         if has_c:
-            with open(svg_centro_path, "rb") as fs, open(os.path.join(td, "plano_centro.svg"), "wb") as fd:
-                fd.write(fs.read())
+            Path(td, "plano_centro.svg").write_bytes(Path(svg_centro_path).read_bytes())
         if has_h:
-            with open(svg_huerta_path, "rb") as fs, open(os.path.join(td, "plano_huerta.svg"), "wb") as fd:
-                fd.write(fs.read())
+            Path(td, "plano_huerta.svg").write_bytes(Path(svg_huerta_path).read_bytes())
 
         qr_mapa = ""
-        if url_mapa_web and _guardar_qr_svg(url_mapa_web, os.path.join(td, "qr_mapa.svg"), solo_bn=solo_bn, bg_hex=bg_hex):
+        if url_mapa_web and _guardar_qr_svg(
+            url_mapa_web, os.path.join(td, "qr_mapa.svg"), solo_bn=solo_bn, bg_hex=bg_hex
+        ):
             qr_mapa = "qr_mapa.svg"
 
-        p1_json: list[dict[str, Any]] = []
+        p1_json: list[dict[str, object]] = []
         for idx, c in enumerate(caps_parte1, start=1):
-            pars = [_pulir_es(str(p)) for p in str(c.get("texto") or "").split("\n") if str(p).strip()]
+            pars = [_pulir_es(p) for p in str(c.get("texto") or "").split("\n") if p.strip()]
             if not pars:
                 continue
-            p1_json.append({
-                "lbl": f"p1-{idx}",
-                "titulo": _pulir_es(str(c.get("titulo") or f"Capítulo {idx}")),
-                "parrafos": pars,
-                "citas": [str(q).strip("«» ") for q in (c.get("citas") or [])[:4] if str(q).strip()],
-                "fuentes": c.get("fuentes") or [],
-            })
+            raw_cits = c.get("citas")
+            cits_lst = raw_cits if isinstance(raw_cits, list) else []
+            p1_json.append(
+                {
+                    "lbl": f"p1-{idx}",
+                    "titulo": _pulir_es(str(c.get("titulo") or f"Capítulo {idx}")),
+                    "parrafos": pars,
+                    "citas": [str(q).strip("«» ") for q in cits_lst[:4] if str(q).strip()],
+                    "fuentes": c.get("fuentes") or [],
+                }
+            )
 
-        p2_json: list[dict[str, Any]] = []
+        p2_json: list[dict[str, object]] = []
         for idx, o in enumerate(obras_parte2, start=1):
             qr_f = ""
             u_o = str(o.get("drive_url") or "").strip()
-            # En perfil final se habilitan QRs de fuentes públicas verificadas (AGRM/CARM, Digitum, Catastro)
             if u_o and (perfil != "final" or _es_url_publica_verificada(u_o)):
                 fn_q = f"qr_ob_{idx}.svg"
                 if _guardar_qr_svg(u_o, os.path.join(td, fn_q), solo_bn=solo_bn, bg_hex=bg_hex):
                     qr_f = fn_q
-            p2_json.append({
-                "lbl": f"p2-{idx}",
-                "anio": str(o.get("anio") or "s/f"),
-                "fecha": str(o.get("fecha") or "-"),
-                "autor": str(o.get("autor") or "Francisco Salzillo"),
-                "obra": _pulir_es(str(o.get("obra") or "")),
-                "comitente": _pulir_es(str(o.get("comitente") or "-")),
-                "lugar": _pulir_es(str(o.get("lugar") or "Murcia")),
-                "importe": str(o.get("importe_literal") or "[ilegible]"),
-                "signatura": str(o.get("signatura") or "-"),
-                "narrativa": [_pulir_es(str(p)) for p in str(o.get("narrativa") or "").split("\n") if str(p).strip()],
-                "entrega_s18": _pulir_es(str(o.get("entrega_s18") or "No documentado en el corpus consultado.")),
-                "transformaciones": _pulir_es(str(o.get("transformaciones") or "No documentado en el corpus consultado.")),
-                "guerra_rest": _pulir_es(str(o.get("guerra_restauraciones") or "No documentado en el corpus consultado.")),
-                "paradero": _pulir_es(str(o.get("paradero") or "No documentado en el corpus consultado.")),
-                "citas": [str(q).strip("«» ") for q in (o.get("citas") or [])[:3] if str(q).strip()],
-                "url": u_o if qr_f else "",
-                "qr_file": qr_f,
-            })
+            raw_cits_o = o.get("citas")
+            cits_o = raw_cits_o if isinstance(raw_cits_o, list) else []
+            p2_json.append(
+                {
+                    "lbl": f"p2-{idx}",
+                    "anio": str(o.get("anio") or "s/f"),
+                    "fecha": str(o.get("fecha") or "-"),
+                    "autor": str(o.get("autor") or "Francisco Salzillo"),
+                    "obra": _pulir_es(str(o.get("obra") or "")),
+                    "comitente": _pulir_es(str(o.get("comitente") or "-")),
+                    "lugar": _pulir_es(str(o.get("lugar") or "Murcia")),
+                    "importe": str(o.get("importe_literal") or "[ilegible]"),
+                    "signatura": str(o.get("signatura") or "-"),
+                    "narrativa": [_pulir_es(p) for p in str(o.get("narrativa") or "").split("\n") if p.strip()],
+                    "entrega_s18": _pulir_es(str(o.get("entrega_s18") or "No documentado en el corpus consultado.")),
+                    "transformaciones": _pulir_es(str(o.get("transformaciones") or "No documentado en el corpus consultado.")),
+                    "guerra_rest": _pulir_es(str(o.get("guerra_restauraciones") or "No documentado en el corpus consultado.")),
+                    "paradero": _pulir_es(str(o.get("paradero") or "No documentado en el corpus consultado.")),
+                    "citas": [str(q).strip("«» ") for q in cits_o[:3] if str(q).strip()],
+                    "url": u_o if qr_f else "",
+                    "qr_file": qr_f,
+                }
+            )
 
         bio_json = [
             {
@@ -441,7 +443,7 @@ def compilar_obra_salzillo_pdf(
             if len(r) >= 7 and str(r[1]).strip()
         ]
 
-        payload: dict[str, Any] = {
+        payload: dict[str, object] = {
             "titulo": titulo_obra,
             "titulo_corto": "Francisco Salzillo · Biografía y Catálogo Documental",
             "subtitulo": subtitulo,
@@ -474,8 +476,16 @@ def compilar_obra_salzillo_pdf(
             f"#metadata(0) <{o['lbl']}>\n#render_obra_p2(DATA.parte2.at({i}))"
             for i, o in enumerate(p2_json)
         )
-        bloque_plano_centro = '#image("plano_centro.svg", width: 100%, alt: "Plano del centro histórico de Murcia s. XVIII")' if has_c else '#text(style: "italic")[Plano no generado.]'
-        bloque_plano_huerta = '#image("plano_huerta.svg", width: 100%, alt: "Plano de la huerta y acequias de Murcia s. XVIII")' if has_h else '#text(style: "italic")[Plano no generado.]'
+        bloque_plano_centro = (
+            '#image("plano_centro.svg", width: 100%, alt: "Plano del centro histórico de Murcia s. XVIII")'
+            if has_c
+            else '#text(style: "italic")[Plano no generado.]'
+        )
+        bloque_plano_huerta = (
+            '#image("plano_huerta.svg", width: 100%, alt: "Plano de la huerta y acequias de Murcia s. XVIII")'
+            if has_h
+            else '#text(style: "italic")[Plano no generado.]'
+        )
 
         typ_code = _preambulo_typst(titulo_obra, solo_bn=solo_bn, perfil=perfil) + f"""
 #portada(
@@ -713,22 +723,39 @@ def compilar_obra_salzillo_pdf(
 ]
 """
 
+        intentos_obra: list[tuple[str, list[str] | str | None]] = (
+            [("a-2a+ua-1", ["a-2a", "ua-1"]), ("a-2b", "a-2b"), ("standard", None)]
+            if perfil == "final"
+            else [("standard", None)]
+        )
         ok, estandar = _compilar_typst_escalonado(
-            td, typ_code, payload, out_pdf_path, usar_pdfa=(perfil == "final")
+            td, typ_code, "datos.json", "obra.typ", payload, out_pdf_path, intentos_obra
         )
         if not ok:
             raise RuntimeError(f"Error compilando libro Salzillo en Typst ({estandar}).")
 
-    doc = pymupdf.open(out_pdf_path)
-    n_pags = int(doc.page_count)
-    doc.close()
-    sha_pdf = _sha256_archivo(Path(out_pdf_path))
+    n_pags = 0
+    blancas: list[int] = []
+    doc = None
+    try:
+        doc = pymupdf.open(out_pdf_path)
+        n_pags = int(doc.page_count)
+        for p_idx in range(n_pags):
+            pg = doc[p_idx]
+            if not (pg.get_text("text") or "").strip() and not pg.get_images():
+                blancas.append(p_idx + 1)
+    finally:
+        if doc is not None:
+            doc.close()
+
     return {
         "paginas": n_pags,
+        "paginas_en_blanco": blancas,
+        "preflight_ok": bool(n_pags > 0 and not blancas),
         "capitulos_p1": len(p1_json),
         "obras_p2": len(p2_json),
         "pdf_standard_usado": estandar,
-        "sha256_pdf": sha_pdf,
+        "sha256_pdf": _sha256_archivo(Path(out_pdf_path)),
     }
 
 
@@ -741,86 +768,206 @@ def compilar_cubierta_salzillo(
     bullets: list[str] | None = None,
     papel: str = "ahuesado_90g",
     solo_bn: bool = False,
-) -> dict[str, Any]:
-    if typst is None:
+    tapa: str = "blanda",
+    isbn: str = "",
+) -> dict[str, object]:
+    if _mod_opcional("typst") is None:
         raise RuntimeError("typst no está instalado.")
 
-    bleed = 3.0
-    grosor = GROSOR_HOJA_MM.get(papel, 0.115)
-    lomo = max(4.5, round((max(20, num_paginas) / 2.0) * grosor + 0.6, 2))
+    bleed = SANGRADO_MM
+    mark_len = round(max(0.5, bleed - 0.5), 2)
+    lomo = lc.calcular_lomo_mm(num_paginas, papel=papel, tapa=tapa)
+    texto_lomo_visible = lomo >= lc.LOMO_MIN_TEXTO_MM
+    if not texto_lomo_visible:
+        print(
+            f"   ⚠️ Lomo Salzillo de {lomo:.2f} mm (< {lc.LOMO_MIN_TEXTO_MM:.1f} mm): "
+            "se omite el texto en el lomo para proteger de desvíos de plegado."
+        )
+
     ancho_tot = round(bleed + ANCHO_MM + lomo + ANCHO_MM + bleed, 2)
     alto_tot = round(bleed + ALTO_MM + bleed, 2)
-    tam_lomo = round(min(8.5, max(5.8, lomo * 0.55)), 1)
+    tam_lomo = round(min(8.8, max(6.0, lomo * 0.58)), 1)
+
+    isbn_efectivo = isbn.strip() or LIBRO_ISBN
+    estado_isbn, isbn_13, isbn_etiqueta = lc.normalizar_isbn_ean13(isbn_efectivo)
+    if estado_isbn == "INVALIDO":
+        print(
+            f"   ⚠️ SALZILLO_ISBN inválido ({isbn_efectivo!r}): no se genera código EAN-13 "
+            "para evitar un código defectuoso en imprenta."
+        )
 
     bg = "#201e1c" if solo_bn else "#2b1915"
     oro = "#d2d2d2" if solo_bn else "#c8a35a"
     crema = "#f6f6f6" if solo_bn else "#f6efe2"
+    err_hex = "#222222" if solo_bn else "#8b1e1e"
 
-    payload = {
-        "titulo": titulo,
-        "subtitulo": subtitulo,
-        "sinopsis": sinopsis or (
-            "Edición documental de fuente cerrada basada en protocolos notariales del s. XVIII, "
-            "hemeroteca histórica y cartografía vectorial de Murcia."
-        ),
-        "bullets": bullets or [
-            "Biografía narrativa acreditada",
-            "Vida posterior de cada escultura",
-            "Planos vectoriales de Murcia y su Huerta (s. XVIII)",
-        ],
-        "autor": LIBRO_AUTOR,
-        "isbn": LIBRO_ISBN,
-    }
-    typ_cov = f"""
+    with tempfile.TemporaryDirectory() as td:
+        barcode_svg_file = ""
+        if estado_isbn == "VALIDO":
+            svg_ean = lc.generar_svg_ean13_barras(isbn_13)
+            Path(td, "ean13.svg").write_text(svg_ean, encoding="utf-8")
+            barcode_svg_file = "ean13.svg"
+
+        payload: dict[str, object] = {
+            "titulo": titulo,
+            "subtitulo": subtitulo,
+            "sinopsis": sinopsis
+            or (
+                "Edición documental de fuente cerrada basada en protocolos notariales del s. XVIII, "
+                "hemeroteca histórica y cartografía vectorial de Murcia."
+            ),
+            "bullets": bullets
+            or [
+                "Biografía narrativa acreditada",
+                "Vida posterior de cada escultura",
+                "Planos vectoriales de Murcia y su Huerta (s. XVIII)",
+            ],
+            "autor": LIBRO_AUTOR,
+            "isbn_estado": estado_isbn,
+            "isbn_etiqueta": isbn_etiqueta,
+            "barcode_svg": barcode_svg_file,
+            "d0": isbn_13[0] if len(isbn_13) == 13 else "",
+            "d_izq": isbn_13[1:7] if len(isbn_13) == 13 else "",
+            "d_der": isbn_13[7:13] if len(isbn_13) == 13 else "",
+            "texto_lomo_visible": texto_lomo_visible,
+            "num_paginas": int(num_paginas),
+        }
+
+        typ_cov = f"""
 #let DATA = json("cov.json")
-#set page(width: {ancho_tot}mm, height: {alto_tot}mm, margin: 0mm, fill: rgb("{bg}"))
-#set text(font: ("Liberation Serif", "Libertinus Serif", "DejaVu Serif"), fill: rgb("{crema}"), lang: "es", region: "ES")
+#let SANG = {bleed:.2f}mm
+#let MARK = {mark_len:.2f}mm
+#let W_LIB = {ANCHO_MM:.2f}mm
+#let H_LIB = {ALTO_MM:.2f}mm
+#let W_LOMO = {lomo:.2f}mm
+#let W_TOT = {ancho_tot:.2f}mm
+#let H_TOT = {alto_tot:.2f}mm
+#let C_ORO = rgb("{oro}")
+#let C_CREMA = rgb("{crema}")
+#let C_ERR = rgb("{err_hex}")
 
-#place(top + left, dx: {bleed}mm, dy: {bleed}mm)[
-  #block(width: {ANCHO_MM}mm, height: {ALTO_MM}mm, inset: 16mm)[
-    #v(22mm)
-    #text(size: 8pt, weight: "bold", fill: rgb("{oro}"), tracking: 1.6pt)[SINOPSIS]
+#set document(
+  title: DATA.titulo + " — Cubierta",
+  author: DATA.autor,
+  description: DATA.subtitulo,
+)
+#set page(width: W_TOT, height: H_TOT, margin: 0mm, fill: rgb("{bg}"))
+#set text(font: ("Liberation Serif", "Libertinus Serif", "DejaVu Serif"), fill: C_CREMA, lang: "es", region: "ES")
+
+// Marcas de corte y plegado estrictamente dentro de la zona de sangrado
+#let marca_v(x, y) = place(top + left, dx: x, dy: y, line(start: (0mm, 0mm), end: (0mm, MARK), stroke: 0.3pt + C_ORO))
+#let marca_h(x, y) = place(top + left, dx: x, dy: y, line(start: (0mm, 0mm), end: (MARK, 0mm), stroke: 0.3pt + C_ORO))
+#marca_v(SANG, 0mm)
+#marca_v(W_TOT - SANG, 0mm)
+#marca_v(SANG, H_TOT - MARK)
+#marca_v(W_TOT - SANG, H_TOT - MARK)
+#marca_h(0mm, SANG)
+#marca_h(W_TOT - MARK, SANG)
+#marca_h(0mm, H_TOT - SANG)
+#marca_h(W_TOT - MARK, H_TOT - SANG)
+#marca_v(SANG + W_LIB, 0mm)
+#marca_v(SANG + W_LIB, H_TOT - MARK)
+#marca_v(SANG + W_LIB + W_LOMO, 0mm)
+#marca_v(SANG + W_LIB + W_LOMO, H_TOT - MARK)
+
+// CONTRAPORTADA
+#place(top + left, dx: SANG, dy: SANG)[
+  #block(width: W_LIB, height: H_LIB, inset: 16mm)[
+    #v(20mm)
+    #text(size: 8pt, weight: "bold", fill: C_ORO, tracking: 1.6pt)[SINOPSIS]
     #v(4mm)
-    #line(length: 22mm, stroke: 0.9pt + rgb("{oro}"))
+    #line(length: 22mm, stroke: 0.9pt + C_ORO)
     #v(6mm)
     #par(justify: true, leading: 0.65em)[#text(size: 9.4pt)[#DATA.sinopsis]]
     #v(8mm)
     #for b in DATA.bullets [
-      #text(size: 8.6pt, fill: rgb("{oro}"))[•] #h(2pt) #text(size: 8.6pt)[#b] \\ #v(2pt)
+      #text(size: 8.6pt, fill: C_ORO)[•] #h(2pt) #text(size: 8.6pt)[#b] \\ #v(2pt)
     ]
     #v(1fr)
-    #line(length: 100%, stroke: 0.4pt + rgb("{oro}"))
-    #v(3mm)
-    #grid(columns: (1fr, auto),
-      text(size: 7.6pt, fill: rgb("{oro}"))[#DATA.autor],
-      if DATA.isbn != "" {{ text(size: 7.6pt)[ISBN #DATA.isbn] }} else {{ text(size: 7.4pt)[Edición documental] }},
+    #line(length: 100%, stroke: 0.4pt + C_ORO)
+    #v(4mm)
+    #grid(
+      columns: (1fr, 42mm),
+      gutter: 4mm,
+      align: (left + bottom, right + bottom),
+      [
+        #text(size: 7.8pt, weight: "bold", fill: C_ORO)[#DATA.autor] \\
+        #text(size: 7.0pt, fill: C_CREMA)[@lascorrelativasmurcianas · #DATA.num_paginas págs.]
+      ],
+      if DATA.isbn_estado == "VALIDO" and DATA.barcode_svg != "" [
+        #rect(
+          width: 42mm,
+          height: 27mm,
+          fill: white,
+          stroke: 0.35pt + C_ORO,
+          inset: (x: 2.35mm, top: 1.5mm, bottom: 1.3mm),
+        )[
+          #set text(font: ("Liberation Sans", "DejaVu Sans"), fill: black, hyphenate: false)
+          #align(center)[
+            #text(size: 5.8pt, weight: "bold", tracking: 0.25pt)[ISBN #DATA.isbn_etiqueta]
+            #v(0.7mm)
+            #image(DATA.barcode_svg, width: 37.29mm, height: 18.15mm)
+            #v(0.45mm)
+            #box(width: 37.29mm)[
+              #grid(
+                columns: (11fr, 3fr, 42fr, 5fr, 42fr, 10fr),
+                align: (center, center, center, center, center, center),
+                text(size: 6.4pt, weight: "bold")[#DATA.d0],
+                [],
+                text(size: 6.4pt, weight: "bold", tracking: 0.85pt)[#DATA.d_izq],
+                [],
+                text(size: 6.4pt, weight: "bold", tracking: 0.85pt)[#DATA.d_der],
+                [],
+              )
+            ]
+          ]
+        ]
+      ] else if DATA.isbn_estado == "INVALIDO" [
+        #rect(width: 42mm, height: 24mm, fill: white, stroke: 0.9pt + C_ERR, inset: 2.5mm)[
+          #align(center + horizon)[
+            #text(size: 6.0pt, weight: "bold", fill: C_ERR)[ISBN INVÁLIDO] \\
+            #v(1mm)
+            #text(size: 5.4pt, fill: black)[Revisar dígito de control antes de imprenta]
+          ]
+        ]
+      ] else [
+        #rect(width: 42mm, height: 24mm, fill: white, stroke: 0.45pt + C_ORO, inset: 2.5mm)[
+          #align(center + horizon)[
+            #text(size: 5.8pt, fill: black)[ESPACIO RESERVADO \\ ISBN / EAN-13]
+          ]
+        ]
+      ],
     )
   ]
 ]
 
-#place(top + left, dx: {bleed + ANCHO_MM}mm, dy: {bleed}mm)[
-  #block(width: {lomo}mm, height: {ALTO_MM}mm)[
-    #align(center + horizon)[
-      #rotate(-90deg, reflow: true)[
-        #text(size: {tam_lomo}pt, weight: "bold", fill: rgb("{oro}"), tracking: 0.8pt)[FRANCISCO SALZILLO · BIOGRAFÍA Y CATÁLOGO DOCUMENTAL]
+// LOMO (protegido: sin texto si < 8 mm)
+#place(top + left, dx: SANG + W_LIB, dy: SANG)[
+  #block(width: W_LOMO, height: H_LIB)[
+    #if DATA.texto_lomo_visible [
+      #align(center + horizon)[
+        #rotate(-90deg, reflow: true)[
+          #text(size: {tam_lomo:.1f}pt, weight: "bold", fill: C_ORO, tracking: 0.8pt)[FRANCISCO SALZILLO · BIOGRAFÍA Y CATÁLOGO DOCUMENTAL]
+        ]
       ]
     ]
   ]
 ]
 
-#place(top + left, dx: {bleed + ANCHO_MM + lomo}mm, dy: {bleed}mm)[
-  #block(width: {ANCHO_MM}mm, height: {ALTO_MM}mm, inset: 14mm)[
-    #rect(width: 100%, height: 100%, stroke: 1.1pt + rgb("{oro}"), inset: 10mm)[
+// PORTADA
+#place(top + left, dx: SANG + W_LIB + W_LOMO, dy: SANG)[
+  #block(width: W_LIB, height: H_LIB, inset: 14mm)[
+    #rect(width: 100%, height: 100%, stroke: 1.1pt + C_ORO, inset: 10mm)[
       #align(center + horizon)[
-        #text(size: 8.2pt, weight: "bold", fill: rgb("{oro}"), tracking: 2pt)[LAS CORRELATIVAS MURCIANAS]
+        #text(size: 8.2pt, weight: "bold", fill: C_ORO, tracking: 2pt)[LAS CORRELATIVAS MURCIANAS]
         #v(10mm)
-        #line(length: 30mm, stroke: 0.9pt + rgb("{oro}"))
+        #line(length: 30mm, stroke: 0.9pt + C_ORO)
         #v(10mm)
-        #par(justify: false, leading: 0.35em)[#text(size: 21pt, weight: "bold", fill: rgb("{crema}"))[#upper(DATA.titulo)]]
+        #par(justify: false, leading: 0.35em)[#text(size: 21pt, weight: "bold", fill: C_CREMA)[#upper(DATA.titulo)]]
         #v(7mm)
-        #par(justify: false)[#text(size: 10.2pt, style: "italic", fill: rgb("{oro}"))[#DATA.subtitulo]]
+        #par(justify: false)[#text(size: 10.2pt, style: "italic", fill: C_ORO)[#DATA.subtitulo]]
         #v(12mm)
-        #line(length: 30mm, stroke: 0.9pt + rgb("{oro}"))
+        #line(length: 30mm, stroke: 0.9pt + C_ORO)
         #v(1fr)
         #text(size: 7.8pt, tracking: 1.2pt)[MURCIA · 1698–1835]
       ]
@@ -828,23 +975,29 @@ def compilar_cubierta_salzillo(
   ]
 ]
 """
-    with tempfile.TemporaryDirectory() as td:
-        json_cov = os.path.join(td, "cov.json")
-        typ_cov_p = os.path.join(td, "cov.typ")
-        tmp_pdf = os.path.join(td, "cov_tmp.pdf")
-        Path(json_cov).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        Path(typ_cov_p).write_text(typ_cov, encoding="utf-8")
-        _invocar_typst_compile_seguro(typ_cov_p, tmp_pdf, td, None)
-        destino = Path(out_pdf_path)
-        destino.parent.mkdir(parents=True, exist_ok=True)
-        tmp_final = destino.with_suffix(destino.suffix + ".tmp")
-        tmp_final.write_bytes(Path(tmp_pdf).read_bytes())
-        tmp_final.replace(destino)
+
+        ok, estandar = _compilar_typst_escalonado(
+            td,
+            typ_cov,
+            "cov.json",
+            "cov.typ",
+            payload,
+            out_pdf_path,
+            [("a-2b", "a-2b"), ("standard", None)],
+        )
+        if not ok:
+            raise RuntimeError(f"Error compilando cubierta Salzillo en Typst ({estandar}).")
 
     return {
         "ancho_total_mm": ancho_tot,
         "alto_total_mm": alto_tot,
         "lomo_mm": lomo,
+        "texto_lomo_visible": texto_lomo_visible,
         "papel": papel,
+        "tapa": tapa,
+        "isbn_estado": estado_isbn,
+        "isbn_normalizado": isbn_etiqueta,
+        "ean13_svg_generado": estado_isbn == "VALIDO",
+        "pdf_standard_usado": estandar,
         "sha256_cubierta": _sha256_archivo(Path(out_pdf_path)),
     }
