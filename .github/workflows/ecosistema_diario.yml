@@ -25,7 +25,7 @@ on:
 
 concurrency:
   group: ecosistema-omnicanal-diario
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 # Principio de mínimo privilegio: pages/id-token se otorgan SOLO al job deploy_pages.
 permissions:
@@ -33,14 +33,50 @@ permissions:
   packages: read
 
 jobs:
+  precheck_container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Verificar y descargar imagen base del contenedor
+        timeout-minutes: 10
+        env:
+          IMAGE: ghcr.io/correlativasmurcianas/correlativas-base:latest
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          echo "=== docker pull $IMAGE ==="
+          docker pull "$IMAGE" 2>&1 | tee /tmp/docker_pull.log
+          echo "=== docker images ==="
+          docker images "ghcr.io/correlativasmurcianas/correlativas-base" --digests
+          echo "=== versión / digest ==="
+          DIGEST=$(docker image inspect --format='{{join .RepoDigests ", "}}' "$IMAGE" || true)
+          CREATED=$(docker image inspect --format='{{.Created}}' "$IMAGE" || true)
+          echo "Imagen: $IMAGE"
+          echo "Digest: $DIGEST"
+          echo "Created: $CREATED"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Precheck contenedor base"
+              echo "- **Imagen:** \`$IMAGE\`"
+              echo "- **Digest:** \`$DIGEST\`"
+              echo "- **Created:** \`$CREATED\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   orquestador_ecosistema:
+    needs: precheck_container
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/correlativasmurcianas/correlativas-base:latest
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: read
@@ -97,9 +133,11 @@ jobs:
 
     steps:
       - name: Clonar repositorio
+        timeout-minutes: 5
         uses: actions/checkout@v4
 
       - name: Enlazar e hidratar Remotion
+        timeout-minutes: 5
         if: hashFiles('remotion_tv/package.json') != ''
         run: |
           ln -sfn /opt/remotion_tv/node_modules remotion_tv/node_modules
@@ -110,6 +148,7 @@ jobs:
           fi
 
       - name: Restaurar base SQLite privada del ecosistema
+        timeout-minutes: 5
         uses: actions/cache/restore@v4
         with:
           path: estado/ecosistema.db
@@ -118,6 +157,7 @@ jobs:
             ecosistema-db-
 
       - name: QA Fail-Closed (Ruff + Ty + Remotion TSX + Tests)
+        timeout-minutes: 10
         run: |
           mkdir -p estado estado_publico docs
           unset TG_WORKER_URL TG_WEBHOOK_SECRET TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TELEGRAM_ADMIN_USER_ID DISCORD_WEBHOOK_URL
@@ -152,11 +192,13 @@ jobs:
           fi
 
       - name: Sincronizar aprobaciones Telegram (Aceptar / Modificar / Rechazar)
+        timeout-minutes: 5
         if: env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
         run: |
           python telegram_aprobacion_hub.py --db estado/ecosistema.db --max-envios 5
 
       - name: Auditores Independientes con Visión y Tendencias (FB / YT / TikTok / Threads)
+        timeout-minutes: 10
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_auditorias'
         run: |
           SYNC_FLAG=""
@@ -175,6 +217,7 @@ jobs:
           fi
 
       - name: Videoteca Histórica (Buscador 0-tokens + Sheets + Corte efímero /tmp + Telegram)
+        timeout-minutes: 15
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_videoteca'
         run: |
           BUSCAR_FLAGS=""
@@ -191,6 +234,7 @@ jobs:
           fi
 
       - name: Fábrica Reels Facebook 2-Fases (Guion -> Render Remotion MP4 -> sendVideo Telegram)
+        timeout-minutes: 15
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
         run: |
           if [ -n "${META_ACCESS_TOKEN}${FB_PAGE_TOKEN}" ]; then
@@ -198,6 +242,7 @@ jobs:
           fi
 
       - name: Preparar propuestas otras redes conectadas (YT / TikTok / Threads)
+        timeout-minutes: 10
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
         run: |
           REDES_EXTRA=""
@@ -210,6 +255,7 @@ jobs:
           fi
 
       - name: Publicar SOLO piezas Aceptadas en Telegram (SHA-256 verificado)
+        timeout-minutes: 10
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
         run: |
           if [ -n "${META_ACCESS_TOKEN}${FB_PAGE_TOKEN}" ]; then
@@ -226,6 +272,7 @@ jobs:
           fi
 
       - name: Embudo Monetización ARCHIVO y Landing Estática
+        timeout-minutes: 5
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel'
         run: |
           SYNC_FLAG=""
@@ -234,11 +281,13 @@ jobs:
           python landing_generador_static.py --salida-dir docs
 
       - name: Consolidar SQLite WAL
+        timeout-minutes: 2
         if: always()
         run: |
           python -c "import sqlite3, pathlib; p=pathlib.Path('estado/ecosistema.db'); c=sqlite3.connect(p) if p.exists() else None; c and (c.execute('PRAGMA wal_checkpoint(TRUNCATE);'), c.close())"
 
       - name: Guardar base SQLite privada del ecosistema (cache interno)
+        timeout-minutes: 5
         if: always() && hashFiles('estado/ecosistema.db') != ''
         uses: actions/cache/save@v4
         with:
@@ -246,6 +295,7 @@ jobs:
           key: ecosistema-db-${{ github.run_id }}
 
       - name: Generar resumen público SIN PII y publicar en Step Summary
+        timeout-minutes: 2
         if: always()
         run: |
           python - <<'PY'
@@ -310,6 +360,7 @@ jobs:
           PY
 
       - name: Subir SOLO resumen público sin PII
+        timeout-minutes: 5
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -318,6 +369,7 @@ jobs:
           retention-days: 7
 
       - name: Empaquetar sitio estático para GitHub Pages
+        timeout-minutes: 5
         if: (env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel') && env.DRY_RUN_FLAG == ''
         uses: actions/upload-pages-artifact@v3
         with:
