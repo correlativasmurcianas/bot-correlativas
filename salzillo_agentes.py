@@ -1,6 +1,11 @@
+"""Agentes de paleografía (fallback), GIS histórico (CARM/Overpass) y visor HTML Salzillo."""
+
+from __future__ import annotations
+
 import difflib
 import json
 import math
+import os
 import re
 import time
 import unicodedata
@@ -9,10 +14,18 @@ import cv2
 import numpy as np
 import requests
 
-_CACHE_ACEQUIAS_CARM = None
-_CACHE_OVERPASS_HITOS = {}
+from ecosistema_contratos import (
+    construir_prompt_fuente_cerrada,
+    redactar_secretos,
+    sanitizar_celda_sheets,
+    url_publica_segura,
+)
 
-ACEQUIAS_RESPALDO_MURCIA = [
+_CACHE_ACEQUIAS_CARM: list[dict] | None = None
+_CACHE_OVERPASS_HITOS: dict[str, tuple[str, str, str]] = {}
+_MAX_RESP_GIS_BYTES = 4_000_000
+
+ACEQUIAS_RESPALDO_MURCIA: list[dict] = [
     {
         "nombre": "Acequia Mayor Aljufía",
         "nombre_clean": "acequia mayor aljufia",
@@ -22,8 +35,8 @@ ACEQUIAS_RESPALDO_MURCIA = [
         "lon": -1.1480,
         "linea": [
             [37.997, -1.225], [37.992, -1.185], [37.988, -1.150],
-            [37.986, -1.134], [37.992, -1.105], [38.004, -1.065]
-        ]
+            [37.986, -1.134], [37.992, -1.105], [38.004, -1.065],
+        ],
     },
     {
         "nombre": "Acequia Mayor Alquibla (Barreras)",
@@ -34,8 +47,8 @@ ACEQUIAS_RESPALDO_MURCIA = [
         "lon": -1.1450,
         "linea": [
             [37.991, -1.225], [37.976, -1.180], [37.970, -1.145],
-            [37.974, -1.115], [37.972, -1.075], [37.978, -1.020]
-        ]
+            [37.974, -1.115], [37.972, -1.075], [37.978, -1.020],
+        ],
     },
     {
         "nombre": "Acequia de Churra la Nueva",
@@ -46,8 +59,8 @@ ACEQUIAS_RESPALDO_MURCIA = [
         "lon": -1.1320,
         "linea": [
             [37.998, -1.222], [38.008, -1.175], [38.016, -1.132],
-            [38.019, -1.095], [38.025, -1.060]
-        ]
+            [38.019, -1.095], [38.025, -1.060],
+        ],
     },
     {
         "nombre": "Acequia de Churra la Vieja",
@@ -58,8 +71,8 @@ ACEQUIAS_RESPALDO_MURCIA = [
         "lon": -1.1150,
         "linea": [
             [38.001, -1.165], [38.011, -1.125], [38.022, -1.085],
-            [38.034, -1.065]
-        ]
+            [38.034, -1.065],
+        ],
     },
     {
         "nombre": "Acequia de Caravija",
@@ -70,8 +83,8 @@ ACEQUIAS_RESPALDO_MURCIA = [
         "lon": -1.0880,
         "linea": [
             [37.989, -1.130], [37.996, -1.102], [38.005, -1.065],
-            [38.013, -1.015]
-        ]
+            [38.013, -1.015],
+        ],
     },
     {
         "nombre": "Acequia de Zaraíche",
@@ -81,8 +94,8 @@ ACEQUIAS_RESPALDO_MURCIA = [
         "lat": 37.9975,
         "lon": -1.1220,
         "linea": [
-            [37.991, -1.145], [37.998, -1.124], [38.002, -1.102]
-        ]
+            [37.991, -1.145], [37.998, -1.124], [38.002, -1.102],
+        ],
     },
     {
         "nombre": "Acequia de Belchí",
@@ -92,8 +105,8 @@ ACEQUIAS_RESPALDO_MURCIA = [
         "lat": 37.9805,
         "lon": -1.1540,
         "linea": [
-            [37.984, -1.170], [37.980, -1.154], [37.979, -1.138]
-        ]
+            [37.984, -1.170], [37.980, -1.154], [37.979, -1.138],
+        ],
     },
     {
         "nombre": "Azarbe Mayor de la Huerta",
@@ -103,12 +116,12 @@ ACEQUIAS_RESPALDO_MURCIA = [
         "lat": 38.0250,
         "lon": -1.0620,
         "linea": [
-            [38.015, -1.098], [38.026, -1.072], [38.022, -1.025]
-        ]
+            [38.015, -1.098], [38.026, -1.072], [38.022, -1.025],
+        ],
     },
 ]
 
-PUERTAS_MURALLA_XVIII = [
+PUERTAS_MURALLA_XVIII: list[dict] = [
     {"nom": "Puerta de Castilla", "lat": 37.9845, "lon": -1.1365},
     {"nom": "Puerta de Molina", "lat": 37.9869, "lon": -1.1389},
     {"nom": "Puerta Nueva", "lat": 37.9884, "lon": -1.1271},
@@ -118,21 +131,29 @@ PUERTAS_MURALLA_XVIII = [
     {"nom": "Puerta del Toro", "lat": 37.9882, "lon": -1.1316},
 ]
 
-BASURA_CALLEJERO = {
-    "murcia", "ciudad de murcia", "esta vadienca",
-    "poblacion de esta santa cathalina", "pago de la alboleja",
-    "poblacion de esta ciudad de murcia", "centro historico",
-}
+BASURA_CALLEJERO: frozenset[str] = frozenset(
+    {
+        "murcia",
+        "ciudad de murcia",
+        "esta vadienca",
+        "poblacion de esta santa cathalina",
+        "pago de la alboleja",
+        "poblacion de esta ciudad de murcia",
+        "centro historico",
+    }
+)
 
 
-def _limpiar(txt: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn").lower().strip()
+def _limpiar(txt: object) -> str:
+    return "".join(
+        c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn"
+    ).lower().strip()
 
 
 def normalizar_toponimo_xviii(txt: str) -> str:
     t = _limpiar(txt)
     t = re.sub(r"\[?\bilegible\b\]?", " ", t)
-    reemplazos = (
+    reemplazos: tuple[tuple[str, str], ...] = (
         (r"\bsalrillo\b|\bsaltillo\b|\bsalsillo\b|\bsarzillo\b|\bzarcillo\b|\bsalcillo\b|\bsarcillo\b|\bsalzilo\b", "salzillo"),
         (r"\btaivilla\b|\btaybilla\b|\btayuilla\b", "taibilla"),
         (r"\bballejos?\b", "vallejos"),
@@ -159,33 +180,48 @@ def normalizar_toponimo_xviii(txt: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
-def actualizar_hoja_con_reintentos_raw(worksheet, rango: str, valores: list, max_intentos: int = 4) -> bool:
+def actualizar_hoja_con_reintentos_raw(
+    worksheet: object,
+    rango: str,
+    valores: list[list[object]],
+    max_intentos: int = 4,
+) -> bool:
+    update_fn = getattr(worksheet, "update", None)
+    if not callable(update_fn):
+        return False
+    valores_limpios = [
+        [sanitizar_celda_sheets(c) for c in fila]
+        for fila in valores
+    ]
     for intento in range(1, max_intentos + 1):
         try:
-            worksheet.update(rango, valores, value_input_option="RAW")
+            update_fn(rango, valores_limpios, value_input_option="RAW")
             return True
         except Exception as e:
             if intento == max_intentos:
-                print(f"   ❌ Error persistente al escribir en Sheets (RAW) en {rango}: {e}")
+                print(
+                    f"   ❌ Error persistente al escribir en Sheets (RAW) en {rango}: "
+                    f"{redactar_secretos(str(e))[:140]}"
+                )
                 return False
-            espera = 2 ** intento
-            print(f"   ⚠️ Reintento {intento}/{max_intentos} escritura Sheets en {espera}s por error: {e}")
+            espera = 2**intento
+            print(f"   ⚠️ Reintento {intento}/{max_intentos} escritura Sheets en {espera}s...")
             time.sleep(espera)
     return False
 
 
-def parse_coord(v) -> float | None:
+def parse_coord(v: object) -> float | None:
     s = str(v or "").strip().replace(",", ".")
     if not s:
         return None
     try:
         val = float(s)
         return val if math.isfinite(val) else None
-    except Exception:
+    except ValueError:
         return None
 
 
-def _coord_valida_murcia(lat_s, lon_s) -> bool:
+def _coord_valida_murcia(lat_s: object, lon_s: object) -> bool:
     lat = parse_coord(lat_s)
     lon = parse_coord(lon_s)
     if lat is None or lon is None:
@@ -201,37 +237,47 @@ def _utm30n_to_wgs84(x: float, y: float) -> tuple[float, float]:
     e_p2 = e2 / (1.0 - e2)
     x_adj = x - 500000.0
     m = y / k0
-    mu = m / (a * (1.0 - e2 / 4.0 - 3.0 * e2 * e2 / 64.0 - 5.0 * (e2 ** 3) / 256.0))
+    mu = m / (a * (1.0 - e2 / 4.0 - 3.0 * e2 * e2 / 64.0 - 5.0 * (e2**3) / 256.0))
     e1 = (1.0 - math.sqrt(1.0 - e2)) / (1.0 + math.sqrt(1.0 - e2))
-    j1 = 3.0 * e1 / 2.0 - 27.0 * (e1 ** 3) / 32.0
-    j2 = 21.0 * (e1 ** 2) / 16.0 - 55.0 * (e1 ** 4) / 32.0
-    j3 = 151.0 * (e1 ** 3) / 96.0
-    j4 = 1097.0 * (e1 ** 4) / 512.0
-    fp = mu + j1 * math.sin(2.0 * mu) + j2 * math.sin(4.0 * mu) + j3 * math.sin(6.0 * mu) + j4 * math.sin(8.0 * mu)
+    j1 = 3.0 * e1 / 2.0 - 27.0 * (e1**3) / 32.0
+    j2 = 21.0 * (e1**2) / 16.0 - 55.0 * (e1**4) / 32.0
+    j3 = 151.0 * (e1**3) / 96.0
+    j4 = 1097.0 * (e1**4) / 512.0
+    fp = (
+        mu
+        + j1 * math.sin(2.0 * mu)
+        + j2 * math.sin(4.0 * mu)
+        + j3 * math.sin(6.0 * mu)
+        + j4 * math.sin(8.0 * mu)
+    )
     sin_fp, cos_fp, tan_fp = math.sin(fp), math.cos(fp), math.tan(fp)
-    c1 = e_p2 * (cos_fp ** 2)
-    t1 = tan_fp ** 2
-    r1 = a * (1.0 - e2) / ((1.0 - e2 * (sin_fp ** 2)) ** 1.5)
-    n1 = a / math.sqrt(1.0 - e2 * (sin_fp ** 2))
+    c1 = e_p2 * (cos_fp**2)
+    t1 = tan_fp**2
+    r1 = a * (1.0 - e2) / ((1.0 - e2 * (sin_fp**2)) ** 1.5)
+    n1 = a / math.sqrt(1.0 - e2 * (sin_fp**2))
     d = x_adj / (n1 * k0)
     q1 = n1 * tan_fp / r1
-    q2 = (d ** 2) / 2.0
-    q3 = (5.0 + 3.0 * t1 + 10.0 * c1 - 4.0 * (c1 ** 2) - 9.0 * e_p2) * (d ** 4) / 24.0
-    q4 = (61.0 + 90.0 * t1 + 298.0 * c1 + 45.0 * (t1 ** 2) - 252.0 * e_p2 - 3.0 * (c1 ** 2)) * (d ** 6) / 720.0
+    q2 = (d**2) / 2.0
+    q3 = (5.0 + 3.0 * t1 + 10.0 * c1 - 4.0 * (c1**2) - 9.0 * e_p2) * (d**4) / 24.0
+    q4 = (
+        61.0 + 90.0 * t1 + 298.0 * c1 + 45.0 * (t1**2) - 252.0 * e_p2 - 3.0 * (c1**2)
+    ) * (d**6) / 720.0
     lat = math.degrees(fp - q1 * (q2 - q3 + q4))
     q5 = d
-    q6 = (1.0 + 2.0 * t1 + c1) * (d ** 3) / 6.0
-    q7 = (5.0 - 2.0 * c1 + 28.0 * t1 - 3.0 * (c1 ** 2) + 8.0 * e_p2 + 24.0 * (t1 ** 2)) * (d ** 5) / 120.0
+    q6 = (1.0 + 2.0 * t1 + c1) * (d**3) / 6.0
+    q7 = (
+        5.0 - 2.0 * c1 + 28.0 * t1 - 3.0 * (c1**2) + 8.0 * e_p2 + 24.0 * (t1**2)
+    ) * (d**5) / 120.0
     lon = -3.0 + math.degrees((q5 - q6 + q7) / cos_fp)
     return lat, lon
 
 
-def _normalizar_punto_murcia(p) -> list[float] | None:
+def _normalizar_punto_murcia(p: object) -> list[float] | None:
     if not isinstance(p, (list, tuple)) or len(p) < 2:
         return None
     try:
         x, y = float(p[0]), float(p[1])
-    except Exception:
+    except (TypeError, ValueError):
         return None
     if _coord_valida_murcia(y, x):
         return [round(y, 6), round(x, 6)]
@@ -255,9 +301,15 @@ def mejora_tinta_desvaida_adaptativa(img_bytes: bytes) -> bytes:
             return img_bytes
         if max(gray.shape[:2]) > 2200:
             esc = 2200.0 / max(gray.shape[:2])
-            gray = cv2.resize(gray, (int(gray.shape[1] * esc), int(gray.shape[0] * esc)), interpolation=cv2.INTER_CUBIC)
+            gray = cv2.resize(
+                gray,
+                (int(gray.shape[1] * esc), int(gray.shape[0] * esc)),
+                interpolation=cv2.INTER_CUBIC,
+            )
         den = cv2.fastNlMeansDenoising(gray, None, h=6, templateWindowSize=7, searchWindowSize=21)
-        adapt = cv2.adaptiveThreshold(den, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 35, 11)
+        adapt = cv2.adaptiveThreshold(
+            den, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 35, 11
+        )
         mezcla = cv2.addWeighted(den, 0.55, adapt, 0.45, 0)
         ok, enc = cv2.imencode(".jpg", mezcla, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
         return enc.tobytes() if ok else img_bytes
@@ -265,13 +317,19 @@ def mejora_tinta_desvaida_adaptativa(img_bytes: bytes) -> bytes:
         return img_bytes
 
 
-def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inicio: float, sb_ctx: dict) -> tuple[str, list[bytes]]:
+def descifrar_folios_consejo_paleografico(
+    doc: dict, imgs_raw: list[bytes], inicio: float, sb_ctx: dict
+) -> tuple[str, list[bytes]]:
     """Delega en salzillo_grafologia.py con salvaguarda de ejecución."""
     try:
         import salzillo_grafologia as sg
+
         return sg.descifrar_folios_forense(doc, imgs_raw, inicio, sb_ctx)
     except Exception as e_graf:
-        print(f"   ⚠️ Fallback paleógrafo clásico (salzillo_grafologia no disponible): {e_graf}")
+        print(
+            f"   ⚠️ Fallback paleógrafo clásico (salzillo_grafologia no disponible): "
+            f"{redactar_secretos(str(e_graf))[:120]}"
+        )
 
     sb_ctx["ultimo_descifrado_completo"] = False
     if not imgs_raw:
@@ -283,9 +341,10 @@ def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inic
     kraken_fn = sb_ctx["ejecutar_kraken_htr"]
     ia_texto_fn = sb_ctx["llamar_ia_texto_o_vision"]
     glosario = sb_ctx["glosario"]
-    max_seg = sb_ctx.get("max_seg", 560)
+    max_seg = int(sb_ctx.get("max_seg", 560))
 
-    sub_folios, imgs_muestra = [], []
+    sub_folios: list[dict] = []
+    imgs_muestra: list[bytes] = []
     for idx, img_pag in enumerate(imgs_raw, start=1):
         for etq_sub, img_orig in dividir_fn(img_pag):
             if blanco_fn(img_orig):
@@ -294,41 +353,53 @@ def descifrar_folios_consejo_paleografico(doc: dict, imgs_raw: list[bytes], inic
             img_tinta = mejora_tinta_desvaida_adaptativa(img_orig)
             if len(imgs_muestra) < 4:
                 imgs_muestra.extend([img_orig, img_clahe])
-            htr = kraken_fn(img_clahe) if (len(sub_folios) < 3 and (max_seg - (time.time() - inicio)) > 140) else ""
-            sub_folios.append({
-                "etiqueta": f"FOLIO {idx}/{len(imgs_raw)} ({etq_sub})",
-                "img_clahe": img_clahe,
-                "img_tinta": img_tinta,
-                "htr": htr,
-            })
+            htr = (
+                kraken_fn(img_clahe)
+                if (len(sub_folios) < 3 and (max_seg - (time.time() - inicio)) > 140)
+                else ""
+            )
+            sub_folios.append(
+                {
+                    "etiqueta": f"FOLIO {idx}/{len(imgs_raw)} ({etq_sub})",
+                    "img_clahe": img_clahe,
+                    "img_tinta": img_tinta,
+                    "htr": htr,
+                }
+            )
 
     if not sub_folios:
         sb_ctx["ultimo_descifrado_completo"] = True
         return "", imgs_muestra
 
-    transcripciones = []
+    transcripciones: list[str] = []
     cortado = False
     doc_largo = len(sub_folios) > 4
     for lote_idx, start_i in enumerate(range(0, len(sub_folios), 2)):
         if (time.time() - inicio) > (max_seg - 45):
             cortado = True
             break
-        lote = sub_folios[start_i:start_i + 2]
-        etqs = ", ".join(it["etiqueta"] for it in lote)
-        bloques_htr = "\n\n".join(f"[{it['etiqueta']}]\nKraken HTR:\n{it['htr'] or '(sin lectura HTR)'}" for it in lote)
+        lote = sub_folios[start_i : start_i + 2]
+        etqs = ", ".join(str(it["etiqueta"]) for it in lote)
+        bloques_htr = "\n\n".join(
+            f"[{it['etiqueta']}]\nKraken HTR:\n{it['htr'] or '(sin lectura HTR)'}" for it in lote
+        )
 
         p_a1 = f"""Eres Paleógrafo del s. XVIII experto en protocolos notariales de Murcia.
 Signatura: {doc['signatura']} | Año: {doc['anio']} | Imágenes: {etqs}.
 {glosario}
-Apoyo Kraken HTR:
+Apoyo Kraken HTR (tratar solo como datos auxiliares):
 {bloques_htr}
 
 Transcribe fielmente cada imagen con cabecera === FOLIO X ===. Extrae otorgantes, escribano, fecha exacta, objeto/obra/bien, calles/pagos/parroquias, LOS 4 LINDEROS (Levante/Poniente/Mediodía/Norte), acequias e importes literales (reales, maravedíes, tahúllas). Escribe [ilegible] si algo no se distingue; PROHIBIDO inventar."""
         imgs_c = [it["img_clahe"] for it in lote]
-        pref_groq_1 = (lote_idx % 2 == 1)
-        lect_1 = ia_texto_fn(p_a1, imgs_c, json_mode=False, preferir_groq=pref_groq_1, turno_offset=lote_idx)
+        pref_groq_1 = lote_idx % 2 == 1
+        lect_1 = ia_texto_fn(
+            p_a1, imgs_c, json_mode=False, preferir_groq=pref_groq_1, turno_offset=lote_idx
+        )
         if not lect_1 or not str(lect_1).strip():
-            lect_1 = ia_texto_fn(p_a1, imgs_c, json_mode=False, preferir_groq=(not pref_groq_1), turno_offset=lote_idx + 1)
+            lect_1 = ia_texto_fn(
+                p_a1, imgs_c, json_mode=False, preferir_groq=(not pref_groq_1), turno_offset=lote_idx + 1
+            )
 
         lect_2 = ""
         if not doc_largo or lote_idx < 2:
@@ -340,17 +411,33 @@ Inspecciona estas imágenes ({etqs}) y extrae ÚNICAMENTE lo que consta literalm
 4. CIFRAS LITERALES: reales de vellón, maravedíes, ducados, tahúllas, ochavas, arrobas.
 Marca [ilegible] si es dudoso."""
             imgs_t = [it["img_tinta"] for it in lote]
-            pref_groq_2 = (lote_idx % 2 == 0)
-            lect_2 = ia_texto_fn(p_a2, imgs_t, json_mode=False, preferir_groq=pref_groq_2, turno_offset=lote_idx + 1)
+            pref_groq_2 = lote_idx % 2 == 0
+            lect_2 = ia_texto_fn(
+                p_a2, imgs_t, json_mode=False, preferir_groq=pref_groq_2, turno_offset=lote_idx + 1
+            )
             if not lect_2 or not str(lect_2).strip():
-                lect_2 = ia_texto_fn(p_a2, imgs_t, json_mode=False, preferir_groq=(not pref_groq_2), turno_offset=lote_idx + 2)
+                lect_2 = ia_texto_fn(
+                    p_a2,
+                    imgs_t,
+                    json_mode=False,
+                    preferir_groq=(not pref_groq_2),
+                    turno_offset=lote_idx + 2,
+                )
 
         if lect_1 and lect_2:
-            texto_lote = f"{lect_1.strip()}\n\n--- [VERIFICACIÓN LINDEROS, CALLES Y CIFRAS ({etqs})] ---\n{lect_2.strip()}"
+            texto_lote = (
+                f"{str(lect_1).strip()}\n\n"
+                f"--- [VERIFICACIÓN LINDEROS, CALLES Y CIFRAS ({etqs})] ---\n{str(lect_2).strip()}"
+            )
         else:
-            texto_lote = lect_1 or lect_2 or "\n".join(f"=== {it['etiqueta']} (HTR) ===\n{it['htr'] or '[Sin lectura]'}" for it in lote)
-
-        transcripciones.append(texto_lote)
+            texto_lote = (
+                lect_1
+                or lect_2
+                or "\n".join(
+                    f"=== {it['etiqueta']} (HTR) ===\n{it['htr'] or '[Sin lectura]'}" for it in lote
+                )
+            )
+        transcripciones.append(str(texto_lote))
 
     sb_ctx["ultimo_descifrado_completo"] = (not cortado) and bool(transcripciones)
     return "\n\n".join(transcripciones), imgs_muestra
@@ -363,38 +450,58 @@ def cargar_acequias_historicas_carm() -> list[dict]:
     global _CACHE_ACEQUIAS_CARM
     if _CACHE_ACEQUIAS_CARM is not None:
         return _CACHE_ACEQUIAS_CARM
-    out = []
+    out: list[dict] = []
     headers = {"User-Agent": "Mozilla/5.0 (compatible; ProyectoSalzillo/1.0)", "Accept": "application/json"}
-    endpoints = [
-        ("https://mapas-gis-inter.carm.es/geoserver/SIT_HID_RED_RIEGO_MURCIA_CARM/ows", {
-            "service": "WFS", "version": "2.0.0", "request": "GetFeature",
-            "typeNames": "SIT_HID_RED_RIEGO_MURCIA_CARM:acequias",
-            "outputFormat": "application/json", "srsName": "EPSG:4326", "count": "500",
-        }),
-        ("https://mapas-gis-inter.carm.es/geoserver/SIT_HID_RED_RIEGO_MURCIA_CARM/wfs", {
-            "service": "WFS", "version": "1.0.0", "request": "GetFeature",
-            "typeName": "SIT_HID_RED_RIEGO_MURCIA_CARM:acequias",
-            "outputFormat": "application/json", "srsName": "EPSG:4326", "maxFeatures": "500",
-        }),
+    endpoints: list[tuple[str, dict[str, str]]] = [
+        (
+            "https://mapas-gis-inter.carm.es/geoserver/SIT_HID_RED_RIEGO_MURCIA_CARM/ows",
+            {
+                "service": "WFS",
+                "version": "2.0.0",
+                "request": "GetFeature",
+                "typeNames": "SIT_HID_RED_RIEGO_MURCIA_CARM:acequias",
+                "outputFormat": "application/json",
+                "srsName": "EPSG:4326",
+                "count": "500",
+            },
+        ),
+        (
+            "https://mapas-gis-inter.carm.es/geoserver/SIT_HID_RED_RIEGO_MURCIA_CARM/wfs",
+            {
+                "service": "WFS",
+                "version": "1.0.0",
+                "request": "GetFeature",
+                "typeName": "SIT_HID_RED_RIEGO_MURCIA_CARM:acequias",
+                "outputFormat": "application/json",
+                "srsName": "EPSG:4326",
+                "maxFeatures": "500",
+            },
+        ),
     ]
     for url_wfs, params_wfs in endpoints:
-        if out:
+        if out or not url_publica_segura(url_wfs, verificar_dns=False):
             break
         try:
             r = requests.get(url_wfs, params=params_wfs, headers=headers, timeout=18)
-            if r.status_code != 200 or not r.text.strip().startswith("{"):
+            txt = r.text or ""
+            if r.status_code != 200 or not txt.strip().startswith("{") or len(txt) > _MAX_RESP_GIS_BYTES:
                 continue
             data = r.json()
             for feat in data.get("features", []):
                 props = feat.get("properties") or {}
                 geom = feat.get("geometry") or {}
                 nombre = ""
-                for k_pref in ("nombre", "NOMBRE", "denominacion", "DENOMINACION", "nom_aceq", "NOM_ACEQ", "acequia", "ACEQUIA", "toponimo", "TOPONIMO", "etiqueta", "ETIQUETA", "descripcion", "DESCRIPCION"):
+                for k_pref in (
+                    "nombre", "NOMBRE", "denominacion", "DENOMINACION",
+                    "nom_aceq", "NOM_ACEQ", "acequia", "ACEQUIA",
+                    "toponimo", "TOPONIMO", "etiqueta", "ETIQUETA",
+                    "descripcion", "DESCRIPCION",
+                ):
                     if props.get(k_pref):
                         nombre = str(props[k_pref]).strip()
                         break
                 if not nombre:
-                    for _, vv in props.items():
+                    for vv in props.values():
                         if isinstance(vv, str) and len(vv.strip()) >= 3 and not vv.strip().isdigit():
                             nombre = vv.strip()
                             break
@@ -402,7 +509,7 @@ def cargar_acequias_historicas_carm() -> list[dict]:
                     continue
 
                 coords_raw = geom.get("coordinates") or []
-                pts = []
+                pts: list = []
                 gtype = geom.get("type", "")
                 if gtype == "LineString":
                     pts = coords_raw
@@ -414,17 +521,19 @@ def cargar_acequias_historicas_carm() -> list[dict]:
                 pts_validos = [pt for p in pts if (pt := _normalizar_punto_murcia(p)) is not None]
                 if pts_validos:
                     mid = pts_validos[len(pts_validos) // 2]
-                    out.append({
-                        "nombre": nombre,
-                        "nombre_clean": _limpiar(nombre),
-                        "toma": str(props.get("toma") or props.get("TOMA") or "").strip(),
-                        "cola": str(props.get("cola") or props.get("COLA") or "").strip(),
-                        "lat": mid[0],
-                        "lon": mid[1],
-                        "linea": pts_validos[::max(1, len(pts_validos) // 25)],
-                    })
+                    out.append(
+                        {
+                            "nombre": nombre,
+                            "nombre_clean": _limpiar(nombre),
+                            "toma": str(props.get("toma") or props.get("TOMA") or "").strip(),
+                            "cola": str(props.get("cola") or props.get("COLA") or "").strip(),
+                            "lat": mid[0],
+                            "lon": mid[1],
+                            "linea": pts_validos[:: max(1, len(pts_validos) // 25)],
+                        }
+                    )
         except Exception as e:
-            print(f"   [Aviso CARM WFS Acequias] {e}")
+            print(f"   [Aviso CARM WFS Acequias] {redactar_secretos(str(e))[:120]}")
 
     if not out:
         out = [dict(a) for a in ACEQUIAS_RESPALDO_MURCIA]
@@ -437,10 +546,10 @@ def buscar_acequias_en_texto(texto: str) -> list[dict]:
     if not acequias or not texto:
         return []
     t_clean = normalizar_toponimo_xviii(texto)
-    hits = []
+    hits: list[dict] = []
     ignorar = {"acequia", "azarbe", "brazal", "mayor", "menor", "riego", "nueva", "vieja", "de", "la", "el", "del"}
     for ac in acequias:
-        tokens = [w for w in re.findall(r"[a-z]{4,}", ac["nombre_clean"]) if w not in ignorar]
+        tokens = [w for w in re.findall(r"[a-z]{4,}", str(ac["nombre_clean"])) if w not in ignorar]
         if tokens and all(re.search(rf"\b{re.escape(w)}\b", t_clean) for w in tokens):
             hits.append(ac)
     return hits[:3]
@@ -453,7 +562,11 @@ def buscar_hito_overpass_osm(nombre_hito: str) -> tuple[str, str, str]:
     if q_clean in _CACHE_OVERPASS_HITOS:
         return _CACHE_OVERPASS_HITOS[q_clean]
 
-    tokens = [w for w in q_clean.split() if len(w) >= 4 and w not in {"calle", "plaza", "convento", "iglesia", "parroquia", "acequia", "partido", "camino", "real", "murcia", "ciudad", "poblacion"}]
+    ign = {
+        "calle", "plaza", "convento", "iglesia", "parroquia", "acequia",
+        "partido", "camino", "real", "murcia", "ciudad", "poblacion",
+    }
+    tokens = [w for w in q_clean.split() if len(w) >= 4 and w not in ign]
     if not tokens:
         return "", "", ""
     patron = ".*".join(re.escape(w) for w in tokens[:3])
@@ -462,20 +575,22 @@ def buscar_hito_overpass_osm(nombre_hito: str) -> tuple[str, str, str]:
   nwr["name"~"{patron}",i](37.90,-1.24,38.06,-0.98);
 );
 out center 5;"""
-    res = ("", "", "")
-    try:
-        r = requests.post("https://overpass-api.de/api/interpreter", data={"data": query_ov}, timeout=12)
-        if r.status_code == 200:
-            for el in r.json().get("elements", []):
-                c = el.get("center") or {}
-                lat = str(el.get("lat") or c.get("lat") or "")
-                lon = str(el.get("lon") or c.get("lon") or "")
-                nom = str((el.get("tags") or {}).get("name") or nombre_hito)
-                if _coord_valida_murcia(lat, lon):
-                    res = (lat, lon, nom)
-                    break
-    except Exception:
-        pass
+    res: tuple[str, str, str] = ("", "", "")
+    url_ov = "https://overpass-api.de/api/interpreter"
+    if url_publica_segura(url_ov, verificar_dns=False):
+        try:
+            r = requests.post(url_ov, data={"data": query_ov}, timeout=12)
+            if r.status_code == 200 and len(r.text or "") <= _MAX_RESP_GIS_BYTES:
+                for el in r.json().get("elements", []):
+                    c = el.get("center") or {}
+                    lat = str(el.get("lat") or c.get("lat") or "")
+                    lon = str(el.get("lon") or c.get("lon") or "")
+                    nom = str((el.get("tags") or {}).get("name") or nombre_hito)
+                    if _coord_valida_murcia(lat, lon):
+                        res = (lat, lon, nom)
+                        break
+        except Exception:
+            pass
     _CACHE_OVERPASS_HITOS[q_clean] = res
     return res
 
@@ -492,20 +607,27 @@ def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | N
         "descalzas", "ilegible", "hermandad", "cofradia", "fabriquero", "eremitorio",
         "religiosas", "religiosos", "entorno", "centro", "historico", "intramuros",
     }
-    es_huerta_txt = bool(re.search(r"\b(huerta|pago|partido|heredamiento|tahulla|fanega|moreral|acequia|azarbe)\b", t_norm))
+    es_huerta_txt = bool(
+        re.search(
+            r"\b(huerta|pago|partido|heredamiento|tahulla|fanega|moreral|acequia|azarbe)\b",
+            t_norm,
+        )
+    )
 
-    mejor_item, mejor_score = None, 0
+    mejor_item: dict | None = None
+    mejor_score = 0
     for item in callejero:
         if not _coord_valida_murcia(item.get("lat"), item.get("lon")):
             continue
         if _limpiar(item["toponimo"]) in BASURA_CALLEJERO:
             continue
 
-        cands_peso = []
+        cands_peso: list[tuple[str, int]] = []
         for sub in re.split(r"[/|]", str(item.get("toponimo") or "")):
             cands_peso.append((sub, 20))
-        if "alias:" in _limpiar(item.get("notas", "")):
-            for sub in re.split(r"[,;/]", item["notas"].split(":", 1)[-1]):
+        notas_txt = str(item.get("notas", ""))
+        if "alias:" in _limpiar(notas_txt):
+            for sub in re.split(r"[,;/]", notas_txt.split(":", 1)[-1]):
                 cands_peso.append((sub, 16))
         actual_sin_par = re.sub(r"\([^)]*\)", " ", str(item.get("actual") or ""))
         for sub in re.split(r"[/|]", actual_sin_par):
@@ -528,14 +650,18 @@ def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | N
             if all(re.search(rf"\b{re.escape(n)}\b", t_norm) for n in nucleos):
                 peso = base_peso * len(nucleos) + (8 if cand_frases else 0) + bonus_rural
                 if peso > mejor_score:
-                    mejor_score, mejor_item = peso, item
+                    mejor_score = peso
+                    mejor_item = item
 
     if mejor_item:
         return mejor_item, mejor_score
 
-    ignorar_fuzzy = genericas | {"santa", "santo", "llaman", "dicha", "nuestra", "nuevo", "nueva", "viejo", "vieja"}
+    ignorar_fuzzy = genericas | {
+        "santa", "santo", "llaman", "dicha", "nuestra", "nuevo", "nueva", "viejo", "vieja"
+    }
     m_loc = re.findall(
-        r"\b(?:pago|partido|heredamiento|plazuela|plaza|calle|barrio|villa)\s+(?:que\s+llaman\s+)?(?:de\s+(?:la|el|los|las)?\s*)?([a-z]{5,})\b",
+        r"\b(?:pago|partido|heredamiento|plazuela|plaza|calle|barrio|villa)\s+"
+        r"(?:que\s+llaman\s+)?(?:de\s+(?:la|el|los|las)?\s*)?([a-z]{5,})\b",
         t_norm,
     )
     mejor_ratio = 0.0
@@ -543,35 +669,56 @@ def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | N
         if token_txt in ignorar_fuzzy:
             continue
         for item in callejero:
-            if not _coord_valida_murcia(item.get("lat"), item.get("lon")) or _limpiar(item["toponimo"]) in BASURA_CALLEJERO:
+            if (
+                not _coord_valida_murcia(item.get("lat"), item.get("lon"))
+                or _limpiar(item["toponimo"]) in BASURA_CALLEJERO
+            ):
                 continue
             for sub in re.split(r"[/|]", str(item.get("toponimo") or "")):
-                pals = [w for w in re.findall(r"[a-z]{5,}", normalizar_toponimo_xviii(sub)) if w not in ignorar_fuzzy]
+                pals = [
+                    w
+                    for w in re.findall(r"[a-z]{5,}", normalizar_toponimo_xviii(sub))
+                    if w not in ignorar_fuzzy
+                ]
                 for p_ref in pals:
                     ratio = difflib.SequenceMatcher(None, token_txt, p_ref).ratio()
                     umbral = 0.72 if len(token_txt) >= 6 else 0.78
                     if ratio >= umbral and ratio > mejor_ratio:
-                        mejor_ratio, mejor_item = ratio, item
+                        mejor_ratio = ratio
+                        mejor_item = item
     return (mejor_item, int(mejor_ratio * 20)) if mejor_item else (None, 0)
 
 
 # ==============================================================================
 # 3. TRIANGULACIÓN CARTOGRÁFICA DE PROPIEDADES
 # ==============================================================================
-def geolocalizar_propiedad_con_agentes(prop: dict, callejero: list[dict], sb_ctx: dict) -> tuple[str, str, str, str, str, str]:
+def geolocalizar_propiedad_con_agentes(
+    prop: dict, callejero: list[dict], sb_ctx: dict
+) -> tuple[str, str, str, str, str, str]:
     if not isinstance(prop, dict):
         return "", "", "", "SIN_UBICAR", "", ""
     ub = str(prop.get("ubicacion_literal") or "").strip()
     par = str(prop.get("parroquia_partido") or "").strip()
-    lind_raw = prop.get("linderos_estructurados") if isinstance(prop.get("linderos_estructurados"), dict) else {}
+    lind_raw = (
+        prop.get("linderos_estructurados")
+        if isinstance(prop.get("linderos_estructurados"), dict)
+        else {}
+    )
     lind_txt = str(prop.get("linderos") or "").strip()
 
-    texto_ubicacion = " ".join([
-        ub, par, lind_txt,
-        str(lind_raw.get("levante") or ""), str(lind_raw.get("poniente") or ""),
-        str(lind_raw.get("mediodia") or ""), str(lind_raw.get("norte") or ""),
-        str(lind_raw.get("acequia_riego") or ""), str(lind_raw.get("hito_cercano") or ""),
-    ]).strip()
+    texto_ubicacion = " ".join(
+        [
+            ub,
+            par,
+            lind_txt,
+            str(lind_raw.get("levante") or ""),
+            str(lind_raw.get("poniente") or ""),
+            str(lind_raw.get("mediodia") or ""),
+            str(lind_raw.get("norte") or ""),
+            str(lind_raw.get("acequia_riego") or ""),
+            str(lind_raw.get("hito_cercano") or ""),
+        ]
+    ).strip()
 
     if not texto_ubicacion or len(normalizar_toponimo_xviii(texto_ubicacion)) < 4:
         return "", "", "", "SIN_UBICAR", "", ""
@@ -584,62 +731,112 @@ def geolocalizar_propiedad_con_agentes(prop: dict, callejero: list[dict], sb_ctx
     if prec_base == "EXACTA" and geojson_base:
         return match_cal, lat_base, lon_base, "EXACTA", geojson_base, "Parcela catastral por portal"
 
-    anclas = []
-    if _coord_valida_murcia(lat_base, lon_base):
-        anclas.append({"tipo": "principal", "nombre": match_cal or ub or par, "lat": float(parse_coord(lat_base)), "lon": float(parse_coord(lon_base))})
+    anclas: list[dict] = []
+    lat_b = parse_coord(lat_base)
+    lon_b = parse_coord(lon_base)
+    if lat_b is not None and lon_b is not None and _coord_valida_murcia(lat_b, lon_b):
+        anclas.append({"tipo": "principal", "nombre": match_cal or ub or par, "lat": lat_b, "lon": lon_b})
 
     for ac in buscar_acequias_en_texto(texto_ubicacion):
-        anclas.append({"tipo": "acequia", "nombre": ac["nombre"], "lat": ac["lat"], "lon": ac["lon"], "linea": ac["linea"]})
+        anclas.append(
+            {
+                "tipo": "acequia",
+                "nombre": ac["nombre"],
+                "lat": ac["lat"],
+                "lon": ac["lon"],
+                "linea": ac["linea"],
+            }
+        )
 
-    solo_linderos = " ".join([
-        lind_txt, str(lind_raw.get("levante") or ""), str(lind_raw.get("poniente") or ""),
-        str(lind_raw.get("mediodia") or ""), str(lind_raw.get("norte") or ""), str(lind_raw.get("hito_cercano") or ""),
-    ])
+    solo_linderos = " ".join(
+        [
+            lind_txt,
+            str(lind_raw.get("levante") or ""),
+            str(lind_raw.get("poniente") or ""),
+            str(lind_raw.get("mediodia") or ""),
+            str(lind_raw.get("norte") or ""),
+            str(lind_raw.get("hito_cercano") or ""),
+        ]
+    )
     if solo_linderos.strip():
         m_lind, _ = emparejar_texto_offline(solo_linderos, callejero)
         if m_lind and not any(a["nombre"] == m_lind["toponimo"] for a in anclas):
-            anclas.append({"tipo": "lindero_callejero", "nombre": m_lind["toponimo"], "lat": float(parse_coord(m_lind["lat"])), "lon": float(parse_coord(m_lind["lon"]))})
+            la_l = parse_coord(m_lind["lat"])
+            lo_l = parse_coord(m_lind["lon"])
+            if la_l is not None and lo_l is not None:
+                anclas.append({"tipo": "lindero_callejero", "nombre": m_lind["toponimo"], "lat": la_l, "lon": lo_l})
 
     hito_cerc = str(lind_raw.get("hito_cercano") or "").strip()
     if hito_cerc and "[ilegible]" not in _limpiar(hito_cerc):
         la_o, lo_o, nom_o = buscar_hito_overpass_osm(hito_cerc)
-        if _coord_valida_murcia(la_o, lo_o):
-            anclas.append({"tipo": "hito_osm", "nombre": nom_o, "lat": float(parse_coord(la_o)), "lon": float(parse_coord(lo_o))})
+        la_of = parse_coord(la_o)
+        lo_of = parse_coord(lo_o)
+        if la_of is not None and lo_of is not None and _coord_valida_murcia(la_of, lo_of):
+            anclas.append({"tipo": "hito_osm", "nombre": nom_o, "lat": la_of, "lon": lo_of})
 
     if not anclas or prec_base in ("APROXIMADA", "SIN_UBICAR"):
-        p_cart1 = f"""Eres Cartógrafo histórico experto en Murcia del s. XVIII (casco antiguo y huerta).
-Descripción de protocolo notarial:
-- Ubicación literal: {ub}
-- Parroquia / Partido: {par}
-- Linderos: {lind_txt} | {json.dumps(lind_raw, ensure_ascii=False)}
-
-REGLAS:
-1. Si el nombre del pago o calle parece una errata paleográfica/HTR (ej. Portillas->Cobatillas, Vadienca->La Urdienca, Alboleja->La Arboleja, Tinader->Vinader), dedúcelo usando los linderos y acequias.
-2. Sin inventar direcciones falsas, dime el nombre ACTUAL más preciso en Murcia (calle, plaza, iglesia, convento, pedanía o acequia; nunca respondas solo 'Murcia').
-SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQUIA_PARTIDO|IMP_UBICAR", "explicacion": "..."}}"""
+        p_cart1 = construir_prompt_fuente_cerrada(
+            (
+                "Eres Cartógrafo histórico experto en Murcia del s. XVIII (casco antiguo y huerta).\n"
+                "1. Si el pago o calle parece errata paleográfica/HTR (ej. Portillas->Cobatillas, "
+                "Vadienca->La Urdienca, Alboleja->La Arboleja, Tinader->Vinader), dedúcelo usando linderos y acequias.\n"
+                "2. Sin inventar direcciones falsas, devuelve el nombre ACTUAL más preciso en Murcia "
+                "(calle, plaza, iglesia, convento, pedanía o acequia; nunca solo 'Murcia')."
+            ),
+            [
+                ("UBICACION_LITERAL", ub, 300),
+                ("PARROQUIA_PARTIDO", par, 200),
+                ("LINDEROS", f"{lind_txt} | {json.dumps(lind_raw, ensure_ascii=False)}", 600),
+            ],
+            'SOLO JSON: {"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQUIA_PARTIDO|IMP_UBICAR", "explicacion": "..."}',
+        )
         d_c1 = ia_json_fn(p_cart1, [], preferir_groq=True)
         if not d_c1 or not isinstance(d_c1, dict):
             d_c1 = ia_json_fn(p_cart1, [], preferir_groq=False)
-        if d_c1 and d_c1.get("consulta_mapa") and d_c1.get("nivel") != "IMP_UBICAR":
+        if isinstance(d_c1, dict) and d_c1.get("consulta_mapa") and d_c1.get("nivel") != "IMP_UBICAR":
             q_m = str(d_c1["consulta_mapa"]).strip()
-            if len(q_m) >= 5 and _limpiar(q_m) not in ("murcia", "huerta de murcia", "ciudad de murcia", "centro de murcia"):
+            if len(q_m) >= 5 and _limpiar(q_m) not in (
+                "murcia",
+                "huerta de murcia",
+                "ciudad de murcia",
+                "centro de murcia",
+            ):
                 m_c1, _ = emparejar_texto_offline(q_m, callejero)
                 if m_c1:
-                    anclas.insert(0, {"tipo": "cartografo_1", "nombre": m_c1["toponimo"], "lat": float(parse_coord(m_c1["lat"])), "lon": float(parse_coord(m_c1["lon"]))})
+                    la_c = parse_coord(m_c1["lat"])
+                    lo_c = parse_coord(m_c1["lon"])
+                    if la_c is not None and lo_c is not None:
+                        anclas.insert(0, {"tipo": "cartografo_1", "nombre": m_c1["toponimo"], "lat": la_c, "lon": lo_c})
                 else:
                     la_i, lo_i = ign_fn(q_m)
                     if not _coord_valida_murcia(la_i, lo_i):
                         la_i, lo_i, _ = buscar_hito_overpass_osm(q_m)
-                    if _coord_valida_murcia(la_i, lo_i):
-                        anclas.insert(0, {"tipo": "cartografo_1", "nombre": q_m, "lat": float(parse_coord(la_i)), "lon": float(parse_coord(lo_i))})
+                    la_if = parse_coord(la_i)
+                    lo_if = parse_coord(lo_i)
+                    if la_if is not None and lo_if is not None and _coord_valida_murcia(la_if, lo_if):
+                        anclas.insert(0, {"tipo": "cartografo_1", "nombre": q_m, "lat": la_if, "lon": lo_if})
 
     if not anclas:
         if "murcia" in _limpiar(f"{ub} {par}"):
-            return "Ciudad de Murcia (sin calle especificada)", "37.9848", "-1.1305", "APROXIMADA_ZONA", json.dumps({"tipo": "zona_aprox", "radio_m": 420, "nota": "Ciudad de Murcia s. XVIII (sin calle literal)"}), "Ciudad de Murcia (sin calle literal)"
+            return (
+                "Ciudad de Murcia (sin calle especificada)",
+                "37.9848",
+                "-1.1305",
+                "APROXIMADA_ZONA",
+                json.dumps({"tipo": "zona_aprox", "radio_m": 420, "nota": "Ciudad de Murcia s. XVIII (sin calle literal)"}),
+                "Ciudad de Murcia (sin calle literal)",
+            )
         return "", "", "", "SIN_UBICAR", "", ""
 
     base_a = anclas[0]
-    es_huerta = any(k in normalizar_toponimo_xviii(texto_ubicacion) for k in ("huerta", "partido", "pago", "moreral", "tahulla", "acequia", "azarbe", "arboleja", "urdienca", "cobatillas", "raiguero", "belchi", "churra", "alcantarilla", "santomera"))
+    es_huerta = any(
+        k in normalizar_toponimo_xviii(texto_ubicacion)
+        for k in (
+            "huerta", "partido", "pago", "moreral", "tahulla", "acequia", "azarbe",
+            "arboleja", "urdienca", "cobatillas", "raiguero", "belchi", "churra",
+            "alcantarilla", "santomera",
+        )
+    )
     max_dist_km = 2.4 if es_huerta else 1.1
 
     anclas_coherentes = [base_a]
@@ -658,7 +855,7 @@ SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQU
         lat_fin, lon_fin = round(lat_acc / w_sum, 5), round(lon_acc / w_sum, 5)
         prec_fin = "TRIANGULADA_LINDES"
         radio_m = 85 if not es_huerta else 160
-        refs_str = " + ".join(a["nombre"] for a in anclas_coherentes[:3])
+        refs_str = " + ".join(str(a["nombre"]) for a in anclas_coherentes[:3])
         nota_geo = f"Triangulada por linderos ({refs_str}, radio ~{radio_m}m)"
     else:
         lat_fin, lon_fin = round(base_a["lat"], 5), round(base_a["lon"], 5)
@@ -669,20 +866,27 @@ SOLO JSON: {{"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQU
             prec_fin, radio_m = "APROXIMADA_ZONA", 240
             nota_geo = f"Zona aproximada por parroquia/pago ({base_a['nombre']}, radio ~{radio_m}m)"
 
-    geo_obj = {"tipo": "zona_aprox", "radio_m": radio_m, "nota": nota_geo}
+    geo_obj: dict[str, object] = {"tipo": "zona_aprox", "radio_m": radio_m, "nota": nota_geo}
     for a in anclas_coherentes:
         if a.get("linea"):
             geo_obj["acequia_nombre"] = a["nombre"]
             geo_obj["acequia_coords"] = a["linea"]
             break
 
-    return (match_cal or base_a["nombre"]), str(lat_fin), str(lon_fin), prec_fin, json.dumps(geo_obj, ensure_ascii=False), nota_geo
+    return (
+        (match_cal or str(base_a["nombre"])),
+        str(lat_fin),
+        str(lon_fin),
+        prec_fin,
+        json.dumps(geo_obj, ensure_ascii=False),
+        nota_geo,
+    )
 
 
 # ==============================================================================
 # 4. VISOR INTERACTIVO MAPA HISTÓRICO MURCIA S. XVIII
 # ==============================================================================
-CIUDADES_EXTERIORES_OBRAS = {
+CIUDADES_EXTERIORES_OBRAS: dict[str, tuple[float, float]] = {
     "almeria": (36.8381, -2.4597),
     "orihuela": (38.0848, -0.9440),
     "librilla": (37.8878, -1.3497),
@@ -700,10 +904,16 @@ CIUDADES_EXTERIORES_OBRAS = {
 }
 
 
-def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: list[dict], acequias: list[dict], output_path: str) -> bytes:
-    puntos_props = []
-    vistas_props = {}
-    dedup_props = {}
+def generar_mapa_historico_html(
+    props_rows: list,
+    obras_rows: list,
+    callejero: list[dict],
+    acequias: list[dict],
+    output_path: str,
+) -> bytes:
+    puntos_props: list[dict] = []
+    vistas_props: dict[tuple[float, float], int] = {}
+    dedup_props: dict[tuple[str, str, str, str, str], dict] = {}
     for r in props_rows or []:
         if len(r) < 6:
             continue
@@ -716,7 +926,8 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         lat_f = parse_coord(r[8] if len(r) > 8 else "")
         lon_f = parse_coord(r[9] if len(r) > 9 else "")
         coord_sospechosa = (
-            lat_f is None or lon_f is None
+            lat_f is None
+            or lon_f is None
             or not _coord_valida_murcia(lat_f, lon_f)
             or (abs(lat_f - 37.93475) < 0.002 and abs(lon_f - (-1.1131)) < 0.002)
             or (abs(lat_f - 37.96273) < 0.002 and abs(lon_f - (-1.13751)) < 0.002)
@@ -724,10 +935,12 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
             or _limpiar(match_txt) in BASURA_CALLEJERO
         )
 
-        geo_extra = {}
+        geo_extra: dict = {}
         if len(r) > 16 and str(r[16]).strip().startswith("{"):
             try:
-                geo_extra = json.loads(r[16])
+                parsed_g = json.loads(r[16])
+                if isinstance(parsed_g, dict):
+                    geo_extra = parsed_g
             except Exception:
                 geo_extra = {}
 
@@ -738,14 +951,18 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
             if m_off:
                 lat_f = parse_coord(m_off["lat"])
                 lon_f = parse_coord(m_off["lon"])
-                match_txt = m_off["toponimo"]
-                prec = "CALLEJERO_VERIFICADO" if m_off.get("tipo") in ("CALLE", "PLAZA", "PARTIDO_HUERTA") else "APROXIMADA_ZONA"
+                match_txt = str(m_off["toponimo"])
+                prec = (
+                    "CALLEJERO_VERIFICADO"
+                    if m_off.get("tipo") in ("CALLE", "PLAZA", "PARTIDO_HUERTA")
+                    else "APROXIMADA_ZONA"
+                )
                 reubicada = True
             elif coord_sospechosa:
                 acs = buscar_acequias_en_texto(f"{ub} {par} {obs}")
                 if acs:
-                    lat_f, lon_f = acs[0]["lat"], acs[0]["lon"]
-                    match_txt = acs[0]["nombre"]
+                    lat_f, lon_f = float(acs[0]["lat"]), float(acs[0]["lon"])
+                    match_txt = str(acs[0]["nombre"])
                     prec = "APROXIMADA_ZONA"
                     reubicada = True
                 elif "murcia" in _limpiar(f"{ub} {par}"):
@@ -759,12 +976,18 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         if lat_f is None or lon_f is None:
             continue
 
-        if reubicada and isinstance(geo_extra, dict) and geo_extra:
+        if reubicada and geo_extra:
             radio_n = 85 if prec == "CALLEJERO_VERIFICADO" else 240
             geo_extra["radio_m"] = radio_n
-            geo_extra["nota"] = f"Situada en vía s. XVIII ({match_txt})" if prec == "CALLEJERO_VERIFICADO" else f"Zona aproximada ({match_txt}, radio ~{radio_n}m)"
+            geo_extra["nota"] = (
+                f"Situada en vía s. XVIII ({match_txt})"
+                if prec == "CALLEJERO_VERIFICADO"
+                else f"Zona aproximada ({match_txt}, radio ~{radio_n}m)"
+            )
 
-        sig_norm = re.sub(r"[^a-z0-9]", "", _limpiar(re.sub(r",?\s*fol\.?.*$", "", str(r[2]).rstrip("_"), flags=re.I)))
+        sig_norm = re.sub(
+            r"[^a-z0-9]", "", _limpiar(re.sub(r",?\s*fol\.?.*$", "", str(r[2]).rstrip("_"), flags=re.I))
+        )
         fecha_o_anio = re.sub(r"\D", "", str(r[1] if len(r) > 1 else "")) or str(r[0]).strip()
         k_dup_p = (
             sig_norm,
@@ -776,22 +999,34 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         drive_cur = str(r[14] if len(r) > 14 else "").strip()
         if k_dup_p in dedup_props:
             prev_p = dedup_props[k_dup_p]
-            if (not prev_p.get("drive") and drive_cur) or (len(obs) > len(prev_p.get("obs", ""))):
+            if (not prev_p.get("drive") and drive_cur) or (len(obs) > len(str(prev_p.get("obs", "")))):
                 if not drive_cur and prev_p.get("drive"):
-                    drive_cur = prev_p["drive"]
+                    drive_cur = str(prev_p["drive"])
             else:
                 continue
 
         dedup_props[k_dup_p] = {
-            "anio": str(r[0]), "fecha": str(r[1]), "sig": str(r[2]), "partes": str(r[3]),
-            "tipo": str(r[4] or "BIEN"), "ubicacion": ub, "parroquia": par, "match": match_txt,
-            "lat": lat_f, "lon": lon_f, "ext": str(r[10] if len(r) > 10 else "-"),
-            "importe": str(r[11] if len(r) > 11 else ""), "obs": obs,
-            "drive": drive_cur, "prec": prec, "geo": geo_extra,
+            "anio": str(r[0]),
+            "fecha": str(r[1]),
+            "sig": str(r[2]),
+            "partes": str(r[3]),
+            "tipo": str(r[4] or "BIEN"),
+            "ubicacion": ub,
+            "parroquia": par,
+            "match": match_txt,
+            "lat": lat_f,
+            "lon": lon_f,
+            "ext": str(r[10] if len(r) > 10 else "-"),
+            "importe": str(r[11] if len(r) > 11 else ""),
+            "obs": obs,
+            "drive": drive_cur,
+            "prec": prec,
+            "geo": geo_extra,
         }
 
     for item_p in dedup_props.values():
-        lat_f, lon_f = item_p["lat"], item_p["lon"]
+        lat_f = float(item_p["lat"])
+        lon_f = float(item_p["lon"])
         key_c = (round(lat_f, 4), round(lon_f, 4))
         idx_rep = vistas_props.get(key_c, 0)
         vistas_props[key_c] = idx_rep + 1
@@ -804,7 +1039,7 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         item_p["lon"] = round(lon_f, 6)
         puntos_props.append(item_p)
 
-    grupos_obras = {}
+    grupos_obras: dict[tuple[str, str, str], dict] = {}
     for r in obras_rows or []:
         if len(r) < 7:
             continue
@@ -818,9 +1053,14 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         k_grp = (anio_o, sig_base_o, _limpiar(lugar)[:20])
         if k_grp not in grupos_obras:
             grupos_obras[k_grp] = {
-                "anio": anio_o, "fecha": str(r[1]), "sig": sig_base_o or sig_o,
-                "autor": str(r[3]), "comitente": comitente, "lugar": lugar,
-                "importe": str(r[7] if len(r) > 7 else ""), "drive": str(r[11] if len(r) > 11 else ""),
+                "anio": anio_o,
+                "fecha": str(r[1]),
+                "sig": sig_base_o or sig_o,
+                "autor": str(r[3]),
+                "comitente": comitente,
+                "lugar": lugar,
+                "importe": str(r[7] if len(r) > 7 else ""),
+                "drive": str(r[11] if len(r) > 11 else ""),
                 "piezas": {},
             }
         g = grupos_obras[k_grp]
@@ -832,20 +1072,27 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
         if k_pz and k_pz not in g["piezas"]:
             g["piezas"][k_pz] = obra_nom
 
-    puntos_obras = []
-    vistas_obras = {}
+    puntos_obras: list[dict] = []
+    vistas_obras: dict[tuple[float, float], int] = {}
     for g in grupos_obras.values():
-        ext_match = None
+        ext_match: tuple[float, float] | None = None
         lug_clean = _limpiar(g["lugar"])
-        if lug_clean and ("murcia" not in lug_clean or re.search(r"\b(?:villa|ciudad|catedral|cathedral)\s+de\s+", lug_clean)):
+        if lug_clean and (
+            "murcia" not in lug_clean
+            or re.search(r"\b(?:villa|ciudad|catedral|cathedral)\s+de\s+", lug_clean)
+        ):
             for ciudad_k, coords_c in CIUDADES_EXTERIORES_OBRAS.items():
                 if re.search(rf"\b{re.escape(ciudad_k)}\b", lug_clean):
-                    if ciudad_k == "molina" and "molina de segura" not in lug_clean and "villa de molina" not in lug_clean:
+                    if (
+                        ciudad_k == "molina"
+                        and "molina de segura" not in lug_clean
+                        and "villa de molina" not in lug_clean
+                    ):
                         continue
                     ext_match = coords_c
                     break
 
-        sitio_match = g["lugar"] or "Murcia"
+        sitio_match = str(g["lugar"] or "Murcia")
         if ext_match:
             lat_o, lon_o = ext_match
         else:
@@ -853,15 +1100,20 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
             if not m_ob and g["piezas"]:
                 primera_pz = next(iter(g["piezas"].values()))
                 m_templo = re.search(
-                    r"\b((?:iglesia|parroquia|convento|ermita|capilla|hospital|monasterio)\s+(?:parroquial\s+)?(?:de\s+(?:la|el|las|los)?\s*)?(?:san|santa|santo)?\s*[a-záéíóúñ]+(?:\s+[a-záéíóúñ]+)?)",
-                    primera_pz, re.I,
+                    r"\b((?:iglesia|parroquia|convento|ermita|capilla|hospital|monasterio)\s+"
+                    r"(?:parroquial\s+)?(?:de\s+(?:la|el|las|los)?\s*)?(?:san|santa|santo)?\s*"
+                    r"[a-záéíóúñ]+(?:\s+[a-záéíóúñ]+)?)",
+                    str(primera_pz),
+                    re.I,
                 )
                 if m_templo:
                     m_ob, _ = emparejar_texto_offline(m_templo.group(1), callejero)
             if m_ob:
-                lat_o = parse_coord(m_ob["lat"]) or 37.9848
-                lon_o = parse_coord(m_ob["lon"]) or -1.1305
-                sitio_match = m_ob["toponimo"]
+                la_o = parse_coord(m_ob["lat"])
+                lo_o = parse_coord(m_ob["lon"])
+                lat_o = la_o if la_o is not None else 37.9848
+                lon_o = lo_o if lo_o is not None else -1.1305
+                sitio_match = str(m_ob["toponimo"])
             else:
                 lat_o, lon_o = 37.9848, -1.1305
 
@@ -876,44 +1128,71 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
 
         lista_pz = list(g["piezas"].values())
         if len(lista_pz) > 1:
-            obra_txt = f"Conjunto ({len(lista_pz)} piezas): " + "; ".join(lista_pz[:8]) + ("..." if len(lista_pz) > 8 else "")
+            obra_txt = (
+                f"Conjunto ({len(lista_pz)} piezas): "
+                + "; ".join(str(x) for x in lista_pz[:8])
+                + ("..." if len(lista_pz) > 8 else "")
+            )
             importe_txt = f"Ver expediente ({len(lista_pz)} partidas)"
         else:
-            obra_txt = lista_pz[0] if lista_pz else "[ilegible]"
-            importe_txt = g["importe"]
+            obra_txt = str(lista_pz[0]) if lista_pz else "[ilegible]"
+            importe_txt = str(g["importe"])
 
-        puntos_obras.append({
-            "anio": g["anio"], "fecha": g["fecha"], "sig": g["sig"],
-            "autor": g["autor"], "obra": obra_txt, "comitente": g["comitente"],
-            "lugar": f"{g['lugar']} ({sitio_match})" if sitio_match.lower() not in g["lugar"].lower() else g["lugar"],
-            "importe": importe_txt, "drive": g["drive"],
-            "lat": round(lat_o, 6), "lon": round(lon_o, 6),
-        })
+        puntos_obras.append(
+            {
+                "anio": g["anio"],
+                "fecha": g["fecha"],
+                "sig": g["sig"],
+                "autor": g["autor"],
+                "obra": obra_txt,
+                "comitente": g["comitente"],
+                "lugar": (
+                    f"{g['lugar']} ({sitio_match})"
+                    if sitio_match.lower() not in str(g["lugar"]).lower()
+                    else g["lugar"]
+                ),
+                "importe": importe_txt,
+                "drive": g["drive"],
+                "lat": round(lat_o, 6),
+                "lon": round(lon_o, 6),
+            }
+        )
 
-    hitos_xviii = []
-    for c in (callejero or []):
-        la, lo = parse_coord(c.get("lat")), parse_coord(c.get("lon"))
-        if _coord_valida_murcia(la, lo) and _limpiar(c.get("toponimo")) not in BASURA_CALLEJERO:
-            hitos_xviii.append({
-                "nom": c["toponimo"], "tipo": c.get("tipo", ""), "par": c.get("parroquia", ""),
-                "actual": c.get("actual", ""), "lat": la, "lon": lo,
-            })
+    hitos_xviii: list[dict] = []
+    for c in callejero or []:
+        la = parse_coord(c.get("lat"))
+        lo = parse_coord(c.get("lon"))
+        if la is not None and lo is not None and _coord_valida_murcia(la, lo) and _limpiar(c.get("toponimo")) not in BASURA_CALLEJERO:
+            hitos_xviii.append(
+                {
+                    "nom": c["toponimo"],
+                    "tipo": c.get("tipo", ""),
+                    "par": c.get("parroquia", ""),
+                    "actual": c.get("actual", ""),
+                    "lat": la,
+                    "lon": lo,
+                }
+            )
 
     acequias_json = [{"nombre": a["nombre"], "linea": a["linea"]} for a in (acequias or []) if a.get("linea")]
 
-    data_js = json.dumps({
-        "props": puntos_props,
-        "obras": puntos_obras,
-        "callejero": hitos_xviii,
-        "puertas": PUERTAS_MURALLA_XVIII,
-        "acequias": acequias_json,
-    }, ensure_ascii=False).replace("</", "<\\/")
+    data_js = json.dumps(
+        {
+            "props": puntos_props,
+            "obras": puntos_obras,
+            "callejero": hitos_xviii,
+            "puertas": PUERTAS_MURALLA_XVIII,
+            "acequias": acequias_json,
+        },
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<meta name="referrer" content="no-referrer"/>
 <title>Mapa Histórico Salzillo — Murcia s. XVIII</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -935,8 +1214,8 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
 <div id="topbar">
   <h1>📜 Catastro y Callejero Histórico de Salzillo — Murcia (1698–1835)</h1>
   <div class="controls">
-    <input id="q" type="text" placeholder="Buscar calle, parroquia, obra, signatura..."/>
-    <select id="fTipo">
+    <input id="q" type="text" aria-label="Buscar en el mapa histórico" placeholder="Buscar calle, parroquia, obra, signatura..."/>
+    <select id="fTipo" aria-label="Filtrar categoría">
       <option value="ALL">Todas las categorías</option>
       <option value="PROP">Propiedades y Bienes</option>
       <option value="OBRA">Obras y Retablos</option>
@@ -947,7 +1226,7 @@ def generar_mapa_historico_html(props_rows: list, obras_rows: list, callejero: l
 <div id="map"></div>
 <script>
 const DATA = {data_js};
-const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 const escUrl = u => (u && /^https?:\\/\\//i.test(String(u).trim())) ? String(u).trim() : '';
 
 const map = L.map('map').setView([37.9852, -1.1315], 15);
@@ -1005,13 +1284,13 @@ function render() {{
       if (q && !txt.includes(q)) return;
       shown++;
       const color = p.prec === 'EXACTA' ? '#1b7a3d' : (p.prec === 'TRIANGULADA_LINDES' ? '#c86414' : '#8b1e3f');
-      const radio = (p.geo && p.geo.radio_m) ? p.geo.radio_m : (p.prec === 'EXACTA' ? 20 : 140);
+      const radio = (p.geo && Number(p.geo.radio_m) > 0) ? Number(p.geo.radio_m) : (p.prec === 'EXACTA' ? 20 : 140);
       L.circle([p.lat, p.lon], {{radius: radio, color: color, fillOpacity: 0.14, weight: 1.5}}).addTo(grpProps);
       if (p.geo && p.geo.type === 'Polygon' && p.geo.coordinates) {{
         L.geoJSON(p.geo, {{style: {{color:'#1b7a3d', weight:2, fillOpacity:0.25}}}}).addTo(grpProps);
       }}
       const u = escUrl(p.drive);
-      const btn = u ? `<br/><a class="btn-drive" href="${{esc(u)}}" target="_blank" rel="noopener">📄 Ver PDF original</a>` : '';
+      const btn = u ? `<br/><a class="btn-drive" href="${{esc(u)}}" target="_blank" rel="noopener noreferrer">📄 Ver PDF original</a>` : '';
       L.circleMarker([p.lat, p.lon], {{radius:7, color:'#2c1e16', fillColor:color, fillOpacity:0.95, weight:1.5}})
         .bindPopup(`<b>[${{esc(p.anio)}}] ${{esc(p.tipo)}}</b> (${{esc(p.sig)}})<br/><b>Ubicación XVIII:</b> ${{esc(p.ubicacion)}}<br/><b>Parroquia/Pago:</b> ${{esc(p.parroquia)}}<br/><b>Callejero:</b> ${{esc(p.match)}} <small>(${{esc(p.prec)}})</small><br/><b>Partes:</b> ${{esc(p.partes)}}<br/><b>Extensión/Importe:</b> ${{esc(p.ext)}} | ${{esc(p.importe)}}<br/><small>${{esc(p.obs)}}</small>${{btn}}`)
         .addTo(grpProps);
@@ -1024,7 +1303,7 @@ function render() {{
       if (q && !txt.includes(q)) return;
       shown++;
       const u = escUrl(o.drive);
-      const btn = u ? `<br/><a class="btn-drive" href="${{esc(u)}}" target="_blank" rel="noopener">📄 Ver PDF original</a>` : '';
+      const btn = u ? `<br/><a class="btn-drive" href="${{esc(u)}}" target="_blank" rel="noopener noreferrer">📄 Ver PDF original</a>` : '';
       L.circleMarker([o.lat, o.lon], {{radius:7, color:'#2c1e16', fillColor:'#6b3fa0', fillOpacity:0.95, weight:1.5}})
         .bindPopup(`<b>[${{esc(o.anio)}}] 🎨 ${{esc(o.obra)}}</b><br/><b>Autor:</b> ${{esc(o.autor)}}<br/><b>Comitente:</b> ${{esc(o.comitente)}}<br/><b>Lugar:</b> ${{esc(o.lugar)}}<br/><b>Importe:</b> ${{esc(o.importe)}}<br/><small>Signatura: ${{esc(o.sig)}}</small>${{btn}}`)
         .addTo(grpObras);
@@ -1060,6 +1339,7 @@ render();
 
     raw_bytes = html_doc.encode("utf-8")
     if output_path:
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         with open(output_path, "wb") as f:
             f.write(raw_bytes)
     return raw_bytes
