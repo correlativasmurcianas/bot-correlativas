@@ -418,7 +418,8 @@ def _sellar_todas_aprobadas_test(conn: object) -> None:
     """Simula el sello SHA-256 oficial de Telegram sobre filas de prueba."""
     import sqlite3
 
-    assert isinstance(conn, sqlite3.Connection)
+    if not isinstance(conn, sqlite3.Connection):
+        raise TypeError("Se esperaba sqlite3.Connection.")
     rows = conn.execute("SELECT * FROM telegram_aprobaciones").fetchall()
     for r in rows:
         dec: object = json.loads(str(r["payload_json"] or "{}"))
