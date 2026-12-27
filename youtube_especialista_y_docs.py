@@ -674,10 +674,12 @@ def ejecutar_auditoria_youtube(
             r2 = f2.result() or {"por_que_funcionan_top": "Curiosidad concreta + retención inicial.", "por_que_fallan_peores": "Miniatura débil o ritmo lento."}
             r5 = f5.result() or {"nota_escaparate": "-", "diagnostico_grid": "Sin miniaturas suficientes.", "ajuste_miniaturas": "Año grande + rostro/paso + contraste."}
 
+        raw_vv_s = tend_s.get("videos_vistos")
+        raw_vv_l = tend_l.get("videos_vistos")
         tend_txt = json.dumps(
             {
-                "shorts": tend_s.get("videos_vistos", [])[:2],
-                "long": tend_l.get("videos_vistos", [])[:1],
+                "shorts": raw_vv_s[:2] if isinstance(raw_vv_s, list) else [],
+                "long": raw_vv_l[:1] if isinstance(raw_vv_l, list) else [],
             },
             ensure_ascii=False,
         )[:1100]
