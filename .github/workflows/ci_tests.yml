@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Enlazar Remotion preinstalado
         if: hashFiles('remotion_tv/package.json') != ''
@@ -62,7 +62,7 @@ jobs:
     timeout-minutes: 8
     steps:
       - name: Checkout con historial para escaneo de secretos
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
