@@ -43,27 +43,14 @@ export default {
       const cb = upd?.callback_query;
       const msg = upd?.message;
       const incomingChatId = String(cb?.message?.chat?.id ?? msg?.chat?.id ?? "").trim();
-      const chatMatch = !expectedChatId || incomingChatId === expectedChatId;
 
-      if (!chatMatch) {
-        ctx.waitUntil((async () => {
-          if (cb?.id && botToken) {
-            await tgCall(botToken, "answerCallbackQuery", {
-              callback_query_id: cb.id,
-              text: "No autorizado.",
-            }).catch(() => {});
-          }
-          if (env.TG_UPDATES) {
-            await env.TG_UPDATES.put("last_debug", JSON.stringify({
-              time: new Date().toISOString(),
-              chat_match: false,
-              incoming_chat_len: incomingChatId.length,
-              expected_chat_len: expectedChatId.length,
-              incoming_chat_end: incomingChatId.slice(-3),
-              expected_chat_end: expectedChatId.slice(-3),
-            })).catch(() => {});
-          }
-        })());
+      if (expectedChatId && incomingChatId !== expectedChatId) {
+        if (cb?.id && botToken) {
+          ctx.waitUntil(tgCall(botToken, "answerCallbackQuery", {
+            callback_query_id: cb.id,
+            text: "No autorizado.",
+          }));
+        }
         return Response.json({ ok: true });
       }
 
@@ -79,11 +66,10 @@ export default {
       ctx.waitUntil((async () => {
         const dbg = {
           time: new Date().toISOString(),
-          chat_match: true,
           accion: cb?.data ? String(cb.data).split(":", 1)[0] : (msg ? "message" : "other"),
           edit_status: null,
-          edit_desc: null,
           gh_status: null,
+          gh_err: null,
         };
 
         if (cb?.id && cb?.data && botToken) {
@@ -123,11 +109,8 @@ export default {
                     })
               );
               dbg.edit_status = rEdit.status;
-              if (!rEdit.ok) {
-                dbg.edit_desc = (await rEdit.text()).slice(0, 180);
-              }
-            } catch (e) {
-              dbg.edit_desc = String(e).slice(0, 120);
+            } catch {
+              dbg.edit_status = "err";
             }
           } else if (accion === "MODIFICAR" && targetChat) {
             try {
@@ -138,9 +121,8 @@ export default {
                 reply_markup: { force_reply: true, selective: true },
               });
               dbg.edit_status = rMod.status;
-              if (!rMod.ok) dbg.edit_desc = (await rMod.text()).slice(0, 180);
-            } catch (e) {
-              dbg.edit_desc = String(e).slice(0, 120);
+            } catch {
+              dbg.edit_status = "err";
             }
           }
         }
@@ -164,8 +146,11 @@ export default {
               }
             );
             dbg.gh_status = rGh.status;
+            if (!rGh.ok) {
+              dbg.gh_err = (await rGh.text()).slice(0, 180);
+            }
           } catch (e) {
-            dbg.gh_status = String(e).slice(0, 80);
+            dbg.gh_err = String(e).slice(0, 120);
           }
         }
 
