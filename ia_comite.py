@@ -51,7 +51,6 @@ try:
 except Exception:
     pass
 
-# gemini-helium (dic 2026): nivel gratuito, >40% menos tokens de salida que gemini-4-hydrogen
 MODELOS_GEMINI_RESPALDO_FIJO = [
     "gemini-helium",
     "gemini-4-hydrogen",
@@ -75,7 +74,7 @@ _GEMINI_MOD_AGOTADO: set[str] = set()
 _CLIENTES_GEMINI: dict[tuple[str, int], Any] = {}
 
 _PROVS_AGOTADOS: set[tuple[str, str]] = set()
-_PROVS_COOLDOWN: dict[tuple[str, str], float] = {}
+_PROVS_MOD_COOLDOWN: dict[tuple[str, str, str], float] = {}
 _CACHE_MODELOS: dict[str, list[str]] = {}
 _CACHE_MODELOS_EXP: dict[str, float] = {}
 _PROMPT_CACHE: dict[str, dict[str, Any]] = {}
@@ -100,14 +99,15 @@ _TEL_MAX_ENTRIES = 60
 _TEL_RETENCION_S = 30 * 86400
 
 _CUOTA_BIAS: dict[str, float] = {
-    "Groq": 8.0,
+    "Groq": 8.5,
+    "Cerebras": 8.0,
     "Z.AI": 7.5,
-    "Cloudflare": 6.0,
-    "SambaNova": 5.5,
-    "NVIDIA": 5.0,
+    "NVIDIA": 6.5,
+    "Cloudflare": 5.5,
+    "SambaNova": 4.5,
     "Cohere": 3.0,
-    "Mistral": 2.0,
-    "OpenRouter": 0.5,
+    "OpenRouter": 2.0,
+    "Mistral": 0.5,
     "Gemini": 1.0,
 }
 
@@ -129,6 +129,11 @@ _THINKING_POR_TAREA: dict[str, str] = {
     "programar": "MEDIUM",
     "debug": "HIGH",
 }
+
+
+def _sanear_log(txt: object) -> str:
+    s = str(txt or "")
+    return re.sub(r"(key|token|secret)=([^&\s\"']+)", r"\1=***", s, flags=re.I)
 
 
 def _set_ultimo_proveedor(prov: str) -> None:
@@ -155,7 +160,7 @@ def reset_cache_ram() -> None:
         _GEMINI_AGOTADOS.clear()
         _GEMINI_COOLDOWN.clear()
         _GEMINI_MOD_AGOTADO.clear()
-        _PROVS_COOLDOWN.clear()
+        _PROVS_MOD_COOLDOWN.clear()
         _CLIENTES_GEMINI.clear()
     _set_ultimo_proveedor("")
 
@@ -399,8 +404,8 @@ def _score_modelo(prov: str, mod: str, tarea: str = "general") -> float:
     bias = _CUOTA_BIAS.get(prov, 0.0)
     ml = mod.lower()
     if tarea == "programar":
-        if "helium" in ml or "hydrogen" in ml or "gpt-oss-120b" in ml or "glm-4.7" in ml:
-            bias += 8.0
+        if any(x in ml for x in ("coder", "deepseek-v3", "helium", "hydrogen", "gpt-oss-120b", "glm-4.7", "glm-5.3")):
+            bias += 10.0
         elif "lite" in ml or "20b" in ml:
             bias -= 8.0
     elif tarea in ("extraer", "clasificar"):
@@ -455,7 +460,7 @@ def obtener_estado_circuitos() -> dict[str, int]:
             "gemini_modelos_agotados": len(_GEMINI_MOD_AGOTADO),
             "gemini_cooldowns_activos": sum(1 for v in _GEMINI_COOLDOWN.values() if ahora < v),
             "externos_agotados": len(_PROVS_AGOTADOS),
-            "externos_cooldowns_activos": sum(1 for v in _PROVS_COOLDOWN.values() if ahora < v),
+            "externos_cooldowns_activos": sum(1 for v in _PROVS_MOD_COOLDOWN.values() if ahora < v),
             "cache_ram_items": len(_PROMPT_CACHE),
         }
 
@@ -485,6 +490,7 @@ def resumen_proveedores_activos() -> str:
     conteos = [
         ("Gemini", len(_split_keys("GEMINI_API_KEY"))),
         ("Groq", len(_split_keys("GROQ_API_KEY"))),
+        ("Cerebras", len(_split_keys("CEREBRAS_API_KEY"))),
         ("Z.AI", len(_split_keys("ZAI_API_KEY"))),
         ("SambaNova", len(_split_keys("SAMBANOVA_API_KEY"))),
         ("NVIDIA", len(_split_keys("NVIDIA_API_KEY"))),
@@ -560,15 +566,18 @@ def _es_gemini_4_o_sin_temp(modelo: str) -> bool:
     return any(x in ml for x in ("helium", "hydrogen", "gemini-4", "gemini-3.8"))
 
 
+def _modelo_gemini_usa_thinking(modelo: str) -> bool:
+    ml = str(modelo or "").lower()
+    if not ml or "lite" in ml:
+        return False
+    return any(v in ml for v in ("helium", "hydrogen", "3.8", "4-", "3.7", "3.6")) or not bool(
+        re.search(r"gemini-\d", ml)
+    )
+
+
 def _resolver_thinking_level_gemini(modelo: str, tarea: str = "general", nivel_explicito: str = "auto") -> str | None:
     ml = str(modelo or "").lower()
-    if "lite" in ml:
-        return None
-    es_soportado = (
-        any(v in ml for v in ("helium", "hydrogen", "3.8", "4-", "3.7", "3.6"))
-        or not bool(re.search(r"gemini-\d", ml))
-    )
-    if not es_soportado:
+    if not _modelo_gemini_usa_thinking(ml):
         return None
     raw = (nivel_explicito or "auto").strip().upper()
     nivel = _THINKING_POR_TAREA.get(tarea, "LOW") if raw == "AUTO" else raw
@@ -628,7 +637,7 @@ def _extraer_contenido_openai(resp: Any) -> tuple[str, str]:
 def _prio_openrouter(mid: str) -> int:
     ml = mid.lower()
     for idx, pref in enumerate(
-        ("helium", "gemma-4", "qwen3.8", "qwen3", "deepseek", "llama-4", "mistral", "glm")
+        ("qwen3-coder", "qwen3.8", "deepseek", "gemma-4", "helium", "qwen3", "llama-4", "glm", "mistral")
     ):
         if pref in ml:
             return 100 - idx
@@ -720,14 +729,14 @@ def descubrir_modelos_gemini_tts() -> list[str]:
 
 
 def descubrir_modelos_groq(es_vision: bool = False) -> list[str]:
-    cache_k = f"groq_{es_vision}"
+    cache_k = f"groq_v2_{es_vision}"
     cached = _get_cache_modelos(cache_k)
     if cached is not None:
         return cached
     base = (
-        ["qwen/qwen3.8-27b", "meta-llama/llama-4-scout-17b-16e-instruct"]
+        ["qwen/qwen3.8-27b"]
         if es_vision
-        else ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+        else ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "moonshotai/kimi-k2-instruct", "openai/gpt-oss-20b"]
     )
     keys = _split_keys("GROQ_API_KEY")
     if not keys or _HTTP_SESSION is None:
@@ -749,11 +758,14 @@ def descubrir_modelos_groq(es_vision: bool = False) -> list[str]:
             nuevos = [
                 mid
                 for mid in activos
-                if not any(x in mid.lower() for x in ("whisper", "guard", "tts", "orpheus", "embed", "rerank"))
+                if not any(
+                    x in mid.lower()
+                    for x in ("whisper", "guard", "tts", "orpheus", "embed", "rerank", "qwen3.6", "llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+                )
                 and (
                     ("vision" in mid.lower() or "scout" in mid.lower() or "qwen3.8" in mid.lower() or "llama-4" in mid.lower())
                     if es_vision
-                    else any(k in mid.lower() for k in ("gpt-oss", "qwen3", "llama-4", "llama-3.3"))
+                    else any(k in mid.lower() for k in ("gpt-oss", "qwen3", "kimi-k2", "llama-4"))
                 )
             ]
             out = [b for b in base if b in activos] + [n for n in sorted(nuevos, reverse=True) if n not in base]
@@ -765,7 +777,7 @@ def descubrir_modelos_groq(es_vision: bool = False) -> list[str]:
 
 
 def descubrir_modelos_openrouter_gratis(es_vision: bool = False) -> list[str]:
-    cache_k = f"or_{es_vision}"
+    cache_k = f"or_v2_{es_vision}"
     cached = _get_cache_modelos(cache_k)
     if cached is not None:
         return cached
@@ -784,26 +796,31 @@ def descubrir_modelos_openrouter_gratis(es_vision: bool = False) -> list[str]:
                     continue
                 if es_vision and "image" not in ((m.get("architecture") or {}).get("input_modalities") or []):
                     continue
-                if any(k in mid.lower() for k in ("gemma-4", "qwen3.8", "qwen3", "llama-4", "mistral", "deepseek", "helium", "glm")):
+                if any(k in mid.lower() for k in ("gemma-4", "qwen3", "llama-4", "mistral", "deepseek", "helium", "glm")):
                     out.append(mid)
             out.sort(key=_prio_openrouter, reverse=True)
             for b in base:
                 if b not in out:
                     out.append(b)
-            return _set_cache_modelos(cache_k, out[:4])
+            return _set_cache_modelos(cache_k, out[:5])
     except Exception:
         pass
     return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
 
 
-def descubrir_modelos_nvidia() -> list[str]:
-    cached = _get_cache_modelos("nvidia")
+def descubrir_modelos_nvidia(tarea: str = "general") -> list[str]:
+    cache_k = f"nvidia_v2_{'cod' if tarea == 'programar' else 'gen'}"
+    cached = _get_cache_modelos(cache_k)
     if cached is not None:
         return cached
-    base = ["google/gemma-4-31b-it"]
+    base = (
+        ["qwen/qwen3-coder-480b-a35b-instruct", "deepseek-ai/deepseek-v3.2", "z-ai/glm-5.3-flash", "google/gemma-4-31b-it"]
+        if tarea == "programar"
+        else ["z-ai/glm-5.3-flash", "google/gemma-4-31b-it", "deepseek-ai/deepseek-v3.2"]
+    )
     keys = _split_keys("NVIDIA_API_KEY")
     if not keys or _HTTP_SESSION is None:
-        return _set_cache_modelos("nvidia", base, ttl=_DISCOVERY_FALLBACK_TTL)
+        return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
     for tok in keys:
         try:
             r = _HTTP_SESSION.get(
@@ -813,23 +830,25 @@ def descubrir_modelos_nvidia() -> list[str]:
             )
             if r.status_code != 200:
                 continue
-            activos = []
+            activos_set: set[str] = set()
+            otros: list[str] = []
             for m in (_safe_json_response(r) or {}).get("data", []):
                 mid = str(m.get("id") or "").strip() if isinstance(m, dict) else ""
                 ml = mid.lower()
                 if not mid or any(x in ml for x in ("embed", "rerank", "guard", "nemotron-parse", "cosmos", "reward", "whisper", "tts", "safety", "shield", "clip", "2-instruct")):
                     continue
-                if any(k in ml for k in ("gemma-4", "qwen", "llama-4", "llama-3.3", "deepseek", "mistral-large")):
-                    activos.append(mid)
-            if activos:
-                activos.sort(
-                    key=lambda s: ("gemma-4" in s.lower(), "qwen" in s.lower(), "mistral-large" in s.lower(), "llama-4" in s.lower()),
-                    reverse=True,
-                )
-                return _set_cache_modelos("nvidia", activos[:3])
+                activos_set.add(mid)
+                if any(k in ml for k in ("qwen3-coder", "deepseek-v3", "glm-5", "gemma-4", "qwen", "llama-4")):
+                    otros.append(mid)
+            priorizados = [b for b in base if b in activos_set]
+            for o in otros:
+                if o not in priorizados:
+                    priorizados.append(o)
+            if priorizados:
+                return _set_cache_modelos(cache_k, priorizados[:4])
         except Exception:
             continue
-    return _set_cache_modelos("nvidia", base, ttl=_DISCOVERY_FALLBACK_TTL)
+    return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
 
 
 def __getattr__(name: str) -> Any:
@@ -1026,7 +1045,7 @@ def _llamar_gemini_rest_texto(k: str, mod: str, prompt: str, timeout_s: float, m
         timeout=(min(10.0, timeout_s), timeout_s),
     )
     if r.status_code != 200:
-        raise RuntimeError(f"HTTP {r.status_code}: {str(r.text)[:140]}")
+        raise RuntimeError(f"HTTP {r.status_code}: {_sanear_log(str(r.text)[:140])}")
     data = _safe_json_response(r) or {}
     cands = data.get("candidates")
     if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
@@ -1052,7 +1071,8 @@ def _construir_cfg_gemini(mod: str, tarea: str, nivel_razonamiento: str, max_tok
 
 
 def _manejar_error_gemini(e: Exception, idx_k: int, mod: str, modelos: list[str], num_keys: int) -> str:
-    err, err_l = str(e), str(e).lower()
+    err = _sanear_log(e)
+    err_l = err.lower()
     with _LOCK:
         if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
             _GEMINI_KEYS_PERM_BAD.add(idx_k)
@@ -1144,7 +1164,7 @@ def _intentar_gemini_multimotor(
             restante = _tiempo_restante(inicio, max_seg)
             if restante <= 1.5:
                 return None
-            req_timeout_s = 32.0 if restante == float("inf") else max(6.0, min(90.0 if tarea == "programar" else 42.0, restante - 1.0))
+            req_timeout_s = 32.0 if restante == float("inf") else max(6.0, min(42.0, restante - 1.0))
             t_req = time.time()
             try:
                 if genai is not None and types is not None:
@@ -1209,7 +1229,7 @@ def _intentar_externos_openai(
     tarea: str = "general",
     claves_requeridas: tuple[str, ...] = (),
     validador: Callable[[dict[str, Any]], bool] | None = None,
-    max_prompt_chars_groq: int = 18_000,
+    max_prompt_chars_groq: int = 24_000,
 ) -> dict[str, Any] | None:
     if _HTTP_SESSION is None:
         return None
@@ -1221,13 +1241,14 @@ def _intentar_externos_openai(
     cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
     proveedores: list[tuple[str, str, list[str], list[str], bool]] = [
         ("Groq", "https://api.groq.com/openai/v1/chat/completions", _split_keys("GROQ_API_KEY"), descubrir_modelos_groq(es_vision=es_vis), True),
+        ("Cerebras", "https://api.cerebras.ai/v1/chat/completions", _split_keys("CEREBRAS_API_KEY"), ["qwen-3.8-27b"] if es_vis else ["gpt-oss-120b", "qwen-3.8-27b"], False),
         ("Z.AI", "https://api.z.ai/api/paas/v4/chat/completions", _split_keys("ZAI_API_KEY"), ["glm-4.6v-flash"] if es_vis else ["glm-4.7-flash", "glm-4.5-flash"], True),
-        ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"] if not es_vis else [], True),
-        ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), descubrir_modelos_nvidia() if not es_vis else ["google/gemma-4-31b-it"], False),
+        ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), descubrir_modelos_nvidia(tarea=tarea) if not es_vis else ["z-ai/glm-5.3-flash", "google/gemma-4-31b-it"], False),
+        ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), ["gpt-oss-120b", "gemma-4-31b"] if not es_vis else [], True),
         ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _split_keys("COHERE_API_KEY"), ["command-a-03-2025"] if not es_vis else ["command-a-vision-07-2025"], False),
         ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", _cf_tokens(), ["@cf/meta/llama-3.2-11b-vision-instruct"] if es_vis else ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"], False),
         ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", _split_keys("OPENROUTER_API_KEY"), descubrir_modelos_openrouter_gratis(es_vision=es_vis), False),
-        ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["pixtral-12b-2409"] if es_vis else ["mistral-small-latest", "mistral-medium-latest"], True),
+        ("Mistral", "https://api.mistral.ai/v1/chat/completions", _split_keys("MISTRAL_API_KEY"), ["pixtral-12b-2409"] if es_vis else ["mistral-small-latest"], True),
     ]
 
     proveedores.sort(
@@ -1235,23 +1256,27 @@ def _intentar_externos_openai(
         reverse=True,
     )
 
-    max_read_to = 65 if tarea == "programar" else (48 if es_vis else 28)
+    max_read_to = 45 if tarea == "programar" else (42 if es_vis else 26)
     ahora = time.time()
     for prov, url, tokens, mods, use_j in proveedores:
         if not url or not tokens or not mods:
             continue
         if prov == "Groq" and max_prompt_chars_groq > 0 and len(prompt) > max_prompt_chars_groq:
+            print(f"   [ia_comite] Groq omitido por longitud ({len(prompt)} > {max_prompt_chars_groq} car.).")
             continue
         mods_ord = sorted(mods, key=lambda m: _score_modelo(prov, m, tarea=tarea), reverse=True)
         for tok in tokens:
             restante = _tiempo_restante(inicio, max_seg)
             if restante <= 2.0:
                 return None
-            cred_id = (prov, hashlib.sha256(tok.encode("utf-8")).hexdigest()[:10])
+            cred_id = hashlib.sha256(tok.encode("utf-8")).hexdigest()[:10]
             with _LOCK:
-                if cred_id in _PROVS_AGOTADOS or ahora < _PROVS_COOLDOWN.get(cred_id, 0):
+                if (prov, cred_id) in _PROVS_AGOTADOS:
                     continue
             for mod in mods_ord:
+                with _LOCK:
+                    if ahora < _PROVS_MOD_COOLDOWN.get((prov, cred_id, mod), 0.0):
+                        continue
                 if _en_cooldown_persistente(prov, mod):
                     continue
                 restante = _tiempo_restante(inicio, max_seg)
@@ -1262,7 +1287,7 @@ def _intentar_externos_openai(
                 t_req = time.time()
                 try:
                     content = _construir_content_openai(prompt, imgs_b64, es_vis)
-                    eff_tokens = min(max_tokens, 4096) if prov == "Groq" else max_tokens
+                    eff_tokens = min(max_tokens, 8192 if tarea == "programar" else 4096) if prov == "Groq" else max_tokens
                     payload: dict[str, Any] = {
                         "model": mod,
                         "temperature": 0.0 if tarea != "programar" else 0.1,
@@ -1310,34 +1335,39 @@ def _intentar_externos_openai(
                         _registrar_tel(prov, mod, "bad_json", lat_ms)
                         mot = "truncado (length)" if finish_r == "length" else "JSON inválido/incompleto"
                         print(f"   [ia_comite] {prov}/{mod} HTTP 200 {mot}.")
-                    elif r.status_code in (401, 402, 403):
+                        continue
+                    if r.status_code in (401, 402, 403):
                         with _LOCK:
-                            _PROVS_AGOTADOS.add(cred_id)
+                            _PROVS_AGOTADOS.add((prov, cred_id))
                         if r.status_code == 402:
                             _registrar_tel(prov, mod, "402")
                         print(f"   [ia_comite] {prov} HTTP {r.status_code} (clave desactivada).")
                         break
-                    elif r.status_code in (404, 410):
+                    if r.status_code in (404, 410):
+                        with _LOCK:
+                            _PROVS_MOD_COOLDOWN[(prov, cred_id, mod)] = time.time() + 43200
                         _registrar_tel(prov, mod, "404")
                         print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code} (pausado 12h).")
-                    elif r.status_code == 413 or (r.status_code == 429 and "request too large" in str(getattr(r, "text", "")).lower()):
+                        continue
+                    if r.status_code == 413 or (r.status_code == 429 and "request too large" in str(getattr(r, "text", "")).lower()):
+                        with _LOCK:
+                            _PROVS_MOD_COOLDOWN[(prov, cred_id, mod)] = time.time() + 60
                         print(f"   [ia_comite] {prov}/{mod} prompt demasiado largo (413/TPM).")
-                        break
-                    elif r.status_code in (429, 500, 502, 503, 504):
+                        continue
+                    if r.status_code in (429, 500, 502, 503, 504):
                         espera = _retry_after_seg(r, 45) if r.status_code == 429 else 45
                         with _LOCK:
-                            _PROVS_COOLDOWN[cred_id] = time.time() + espera
+                            _PROVS_MOD_COOLDOWN[(prov, cred_id, mod)] = time.time() + espera
                         _registrar_tel(prov, mod, "429_min" if r.status_code == 429 else "net")
-                        print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code} (cooldown {espera}s).")
-                        break
-                    else:
-                        print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code}.")
+                        print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code} (cooldown modelo {espera}s).")
+                        continue
+                    print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code}: {_sanear_log(str(getattr(r, 'text', ''))[:90])}")
                 except Exception as e_ext:
                     with _LOCK:
-                        _PROVS_COOLDOWN[cred_id] = time.time() + 30
+                        _PROVS_MOD_COOLDOWN[(prov, cred_id, mod)] = time.time() + 45
                     _registrar_tel(prov, mod, "net")
-                    print(f"   [ia_comite] {prov}/{mod} error: {str(e_ext)[:90]}")
-                    break
+                    print(f"   [ia_comite] {prov}/{mod} error: {_sanear_log(e_ext)[:90]}")
+                    continue
     return None
 
 
@@ -1418,29 +1448,38 @@ def generar_codigo_multimotor(
         return ok_base and (True if validador is None else bool(validador(d)))
 
     gemini_keys = _split_keys("GEMINI_API_KEY")
-    mods_gem = _asegurar_respaldo_gemini(descubrir_modelos_gemini_gratis(rapido_primero=False), rapido_primero=False)
-    if omitir_lite:
-        mods_gem = [m for m in mods_gem if "lite" not in m.lower()] or mods_gem[:2]
+    mods_all = _asegurar_respaldo_gemini(descubrir_modelos_gemini_gratis(rapido_primero=False), rapido_primero=False)
+    mods_fuertes = [m for m in mods_all if "lite" not in m.lower()] or mods_all[:2]
+    mods_lite = [m for m in mods_all if "lite" in m.lower()]
 
-    def _run_gem() -> dict[str, Any] | None:
-        if not gemini_keys:
+    def _run_gem(mods_lista: list[str], tope_seg: int) -> dict[str, Any] | None:
+        if not gemini_keys or not mods_lista:
             return None
         return _intentar_gemini_multimotor(
-            gemini_keys, mods_gem, [prompt_codigo], inicio, max_seg,
+            gemini_keys, mods_lista, [prompt_codigo], inicio, tope_seg,
             max_tokens=max_tokens, tarea="programar", nivel_razonamiento="MEDIUM", validador=_val_cod,
         )
 
-    def _run_ext(limite_seg: int) -> dict[str, Any] | None:
+    def _run_ext(tope_seg: int) -> dict[str, Any] | None:
         return _intentar_externos_openai(
-            prompt_codigo, "", solo_texto=True, inicio=inicio, max_seg=limite_seg,
-            max_tokens=max_tokens, tarea="programar", validador=_val_cod, max_prompt_chars_groq=18_000,
+            prompt_codigo, "", solo_texto=True, inicio=inicio, max_seg=tope_seg,
+            max_tokens=max_tokens, tarea="programar", validador=_val_cod, max_prompt_chars_groq=42_000,
         )
 
+    mitad = max(25, int(max_seg * 0.50)) if (gemini_keys and max_seg > 0) else max_seg
     if preferir_externos:
-        res = _run_ext(max(20, int(max_seg * 0.50)) if gemini_keys else max_seg)
-        return res if res is not None else _run_gem()
-    res = _run_gem()
-    return res if res is not None else _run_ext(max_seg)
+        res = _run_ext(mitad)
+        if res is None:
+            res = _run_gem(mods_fuertes, max_seg)
+    else:
+        res = _run_gem(mods_fuertes, mitad)
+        if res is None:
+            res = _run_ext(max_seg)
+
+    # Último recurso real: intentar `lite` si los modelos fuertes y externos fallaron todos.
+    if res is None and omitir_lite and mods_lite and _tiempo_restante(inicio, max_seg) > 8.0:
+        res = _run_gem(mods_lite, max_seg)
+    return res
 
 
 def analizar_documento_multimotor(
@@ -1619,7 +1658,7 @@ def analizar_video_multimotor(
                             if accion == "break_mod":
                                 continue
                 except Exception as e_up:
-                    print(f"   [ia_comite] Upload/Vídeo Gemini key #{idx_k + 1}: {str(e_up)[:120]}")
+                    print(f"   [ia_comite] Upload/Vídeo Gemini key #{idx_k + 1}: {_sanear_log(e_up)[:120]}")
                 finally:
                     if uploaded_file is not None:
                         try:
