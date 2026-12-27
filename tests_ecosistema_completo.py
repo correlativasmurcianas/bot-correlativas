@@ -930,6 +930,18 @@ class TestEcosistemaCompleto(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_08_deduplicacion_fototeca_drive_nulo(self) -> None:
+        import story_curator
+
+        for svc_invalido in (None, object()):
+            with (
+                patch.object(story_curator, "drive_svc", svc_invalido),
+                self.assertLogs(level="WARNING") as cm,
+            ):
+                resultado = story_curator.listar_fotos_disponibles_fototeca("folder_test", {"id_usado"})
+            self.assertEqual(resultado, [])
+            self.assertTrue(any("drive_svc" in msg for msg in cm.output))
+
 
 if __name__ == "__main__":
     unittest.main()

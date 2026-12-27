@@ -4,6 +4,7 @@ import asyncio
 import base64
 import io
 import json
+import logging
 import os
 import random
 import re
@@ -378,7 +379,8 @@ def descargar_drive_por_id(file_id: str) -> bytes:
 def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set[str]) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     excl = ("logo", "escudo", "marca", "watermark", "lcm", "cover", "portada")
-    if drive_svc is None:
+    if drive_svc is None or not callable(getattr(drive_svc, "files", None)):
+        logging.warning("drive_svc es None o no tiene un atributo 'files' invocable; se devuelve lista vacía en fototeca.")
         return out
     try:
         pt: str | None = None
