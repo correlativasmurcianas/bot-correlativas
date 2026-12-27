@@ -455,8 +455,9 @@ def _worker_json_call(
     payload: dict[str, object] | None = None,
 ) -> dict[str, object] | None:
     if not url or not url_publica_segura(url):
+        print(f"   [TG Worker] URL inválida o bloqueada: {url}")
         return None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "User-Agent": "Correlativas-TG-Hub/1.0"}
     if secret:
         headers["Authorization"] = f"Bearer {secret}"
     data_b: bytes | None = None
@@ -467,11 +468,16 @@ def _worker_json_call(
     try:
         with urllib.request.urlopen(req, timeout=15.0) as resp:  # noqa: S310
             if int(resp.status) >= 400:
+                print(f"   [TG Worker HTTP {resp.status}] {url}")
                 return None
             raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
             dec: object = json.loads(raw) if raw.strip() else {}
             return dec if isinstance(dec, dict) else None
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+    except urllib.error.HTTPError as exc_http:
+        print(f"   [TG Worker HTTP {exc_http.code}] {url} (¿coincide TG_WEBHOOK_SECRET?)")
+        return None
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc_net:
+        print(f"   [TG Worker Error] {url}: {_sanear_tg_log(str(exc_net))[:120]}")
         return None
 
 
@@ -533,6 +539,7 @@ class TelegramAprobacionHub:
             )
             self._conn.commit()
             return True
+        print(f"   [TG sendVideo HTTP {status}] {_sanear_tg_log(str(body))[:160]}")
         return False
 
     def enviar_pendientes_revision(self, max_envios: int = 5) -> list[str]:
@@ -602,6 +609,7 @@ class TelegramAprobacionHub:
         if worker_base:
             data_w = _worker_json_call(f"{worker_base}/updates", worker_sec, method="GET")
             if data_w is not None and isinstance(data_w.get("updates"), list):
+                print(f"   [TG Worker] updates_recibidos={len(data_w['updates'])}")
                 ack_keys: list[str] = []
                 for item in data_w["updates"]:
                     if not isinstance(item, dict):
@@ -700,7 +708,6 @@ class TelegramAprobacionHub:
                 msg_id = raw_mid
             es_media = any(k in msg_obj for k in ("video", "photo", "document"))
 
-        # Seguridad estricta: ignora cualquier chat distinto al del editor.
         if chat_id != self._chat_id:
             if cb_id:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "No autorizado."})
@@ -714,6 +721,7 @@ class TelegramAprobacionHub:
             (aid,),
         ).fetchone()
         if row is None:
+            print(f"   [TG Callback] aprobacion_id '{aid}' no encontrada en ecosistema.db.")
             if cb_id:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Propuesta no encontrada."})
             return
