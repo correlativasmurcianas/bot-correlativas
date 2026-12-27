@@ -1,13 +1,15 @@
 """Fábrica de Reels de calidad broadcast para Facebook (2 fases + Visión + Voz IG).
 
-Corrige de raíz los fallos de la versión previa:
+Características clave:
+- Cross-platform: soporta tanto la composición nativa `FacebookMemoria` (TransitionSeries,
+  Lupa OCR, Mapa animado de Murcia, `<OffthreadVideo>`) como los modos editoriales de
+  `modos_lab` (`EXPEDIENTE_CENSURADO`, `DUELO_TITULARES`, `CRONOLOGIA_ACELERADA`, etc.)
+  adaptados automáticamente para audiencia 35-65+ de Murcia.
 - Logo corporativo y escudo EXACTO de la cofradía cargados desde `Cola_Reels` / Drive.
 - Imágenes de apoyo verificadas por VISIÓN REAL fail-closed (cero fotos equivocadas);
   si ninguna pasa, anima el documento original auténtico.
 - Misma voz humana de Instagram (`reels_maker.generar_audio_y_srt`: Gemini TTS 'Charon'
   -> Edge 'AlvaroNeural' -> Piper + faster-whisper + marchas -14 LUFS ducking).
-- Guion alimentado por `Feedback_FB_Auto` + Tendencias reales vistas (cero plantillas).
-- Pasa `rm_ctx` completo a `modos_lab.ejecutar_modo_lab(...)`.
 - QA visual ESTRICTAMENTE fail-closed (`auditor_creativo.reauditar_video_demo_lab`).
 - Subida Drive doble vía (`sheets_drive_seguro.subir_archivo_drive_seguro`).
 
@@ -78,15 +80,21 @@ from telegram_aprobacion_hub import (
 )
 
 ESTILOS_FB: tuple[str, ...] = (
+    "FacebookMemoria",
     "HEMEROTECA_LUPA_VIVA",
     "CURIOSIDADES_COFRADIA",
     "PRENSA_MACRO_DOC",
+    "EXPEDIENTE_CENSURADO",
+    "DUELO_TITULARES",
+    "CRONOLOGIA_ACELERADA",
 )
 
 _ALIAS_ESTILOS_FB: dict[str, str] = {
     "FB_CRONICA_RECORTE": "HEMEROTECA_LUPA_VIVA",
     "FB_ARCHIVO_VIVO": "PRENSA_MACRO_DOC",
-    "FB_MISTERIO_DEBATE": "CURIOSIDADES_COFRADIA",
+    "FB_MISTERIO_DEBATE": "DUELO_TITULARES",
+    "FB_MEMORIA_NATIVA": "FacebookMemoria",
+    "FACEBOOKMEMORIA": "FacebookMemoria",
 }
 
 MAX_BYTES_IMAGEN = 20_000_000
@@ -178,9 +186,22 @@ def elegir_estilo_fb(
 ) -> tuple[str, str]:
     _asegurar_bandit_estilos_fb(conn)
     if pieza.imagen_url and derechos_permite_imagen(pieza.derechos_uso):
-        elegibles = ["HEMEROTECA_LUPA_VIVA", "PRENSA_MACRO_DOC", "CURIOSIDADES_COFRADIA"]
+        elegibles = [
+            "FacebookMemoria",
+            "HEMEROTECA_LUPA_VIVA",
+            "PRENSA_MACRO_DOC",
+            "EXPEDIENTE_CENSURADO",
+            "DUELO_TITULARES",
+            "CRONOLOGIA_ACELERADA",
+            "CURIOSIDADES_COFRADIA",
+        ]
     else:
-        elegibles = ["CURIOSIDADES_COFRADIA", "PRENSA_MACRO_DOC"]
+        elegibles = [
+            "FacebookMemoria",
+            "CURIOSIDADES_COFRADIA",
+            "DUELO_TITULARES",
+            "PRENSA_MACRO_DOC",
+        ]
 
     rng = random.Random(seed)
     explorar = rng.random() < ratio_exploracion
@@ -473,8 +494,10 @@ def _descargar_pil_seguro(url_o_id: str) -> object | None:
                 return None
             raw = resp.read(MAX_BYTES_IMAGEN)
             if len(raw) > 2000 and not raw.startswith(b"<!DOCTYPE"):
-                pil_img = importlib.import_module("PIL.Image")
-                return _llamar_metodo(pil_img, "open", io.BytesIO(raw))
+                from PIL import Image
+
+                with Image.open(io.BytesIO(raw)) as im_raw:
+                    return im_raw.convert("RGBA")
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
         return None
     return None
@@ -548,18 +571,29 @@ def _auditar_mp4_fail_closed(
 
 
 def _resolver_modo_lab_real(estilo_raw: str, modos_lab_mod: object) -> str:
-    crudo = estilo_raw.strip().upper()
-    mapeado = _ALIAS_ESTILOS_FB.get(crudo, crudo)
-    sop_fn = getattr(modos_lab_mod, "soporta_modo", None)
-    if callable(sop_fn) and bool(sop_fn(mapeado)):
+    crudo = estilo_raw.strip()
+    mapeado = _ALIAS_ESTILOS_FB.get(crudo.upper(), crudo)
+    if mapeado in ("FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9"):
         return mapeado
+    sop_fn = getattr(modos_lab_mod, "soporta_modo", None)
+    if callable(sop_fn) and bool(sop_fn(mapeado.upper())):
+        return mapeado.upper()
     for cand in ESTILOS_FB:
+        if cand in ("FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9"):
+            continue
         if callable(sop_fn) and bool(sop_fn(cand)):
             return cand
-    disp = getattr(modos_lab_mod, "MODOS_DISPONIBLES_LAB", {})
-    if isinstance(disp, dict) and disp:
-        return str(next(iter(disp.keys())))
-    return "PRENSA_MACRO_DOC"
+    return "FacebookMemoria"
+
+
+def _cerrar_imgs_seguro(imgs: list[object]) -> None:
+    for im in imgs:
+        close_fn = getattr(im, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
 
 
 def renderizar_reel_facebook(
@@ -572,6 +606,7 @@ def renderizar_reel_facebook(
     periodico = str(payload.get("fuente_documental") or "Hemeroteca de Murcia")
     fecha_doc = str(payload.get("fecha_doc") or "Archivo")
     locucion = str(payload.get("locucion") or "")
+    hook_txt = str(payload.get("hook") or titulo[:52])
     es_cofrade = bool(payload.get("es_contexto_semana_santa", True))
     raw_lam = payload.get("laminas_txt")
     laminas_txt = [x for x in raw_lam if isinstance(x, dict)] if isinstance(raw_lam, list) else []
@@ -579,10 +614,10 @@ def renderizar_reel_facebook(
     if not locucion.strip() or len(locucion.split()) < 25:
         return False, "Locución vacía o demasiado corta para Reel FB.", {}
 
+    import herramientas_lab as hl
     import modos_lab
     import reels_maker as rm
 
-    # Garantiza logo corporativo y escudo EXACTO (si no vinieron en Fase 1, los busca aquí).
     logo_id = str(payload.get("logo_url") or "").strip()
     escudo_id = str(payload.get("escudo_url") or "").strip()
     if not logo_id or (es_cofrade and not escudo_id):
@@ -590,91 +625,149 @@ def renderizar_reel_facebook(
         logo_id = logo_id or auto_logo
         escudo_id = escudo_id or auto_esc
 
-    with tempfile.TemporaryDirectory(prefix="fb_remotion_") as tmp_str:
-        tmp_d = Path(tmp_str)
-        p_mp3 = tmp_d / "voz.mp3"
-        p_srt = tmp_d / "subs.srt"
-        p_ass = tmp_d / "subs.ass"
+    orig_img: object | None = None
+    logo_img: object | None = None
+    escudo_img: object | None = None
+    lam_imgs: list[object] = []
 
-        # Misma voz humana real que Instagram (Gemini TTS Charon -> Edge Alvaro -> Piper + Whisper).
-        dur = rm.generar_audio_y_srt(locucion, str(p_mp3), str(p_srt), str(p_ass))
-        if dur < 8.0:
-            return False, f"Audio generado demasiado corto ({dur:.1f}s).", {}
-        marcha, m_start = rm.obtener_audio_marcha(str(tmp_d))
+    try:
+        with tempfile.TemporaryDirectory(prefix="fb_remotion_") as tmp_str:
+            tmp_d = Path(tmp_str)
+            p_mp3 = tmp_d / "voz.mp3"
+            p_srt = tmp_d / "subs.srt"
+            p_ass = tmp_d / "subs.ass"
 
-        orig_img = _descargar_pil_seguro(str(payload.get("imagen_url") or payload.get("preview_url") or ""))
-        if orig_img is None:
-            orig_img = _renderizar_facsimil_tipografico(
-                titulo,
-                fecha_doc,
-                periodico,
-                str(payload.get("color_cofradia_hex") or "#6A1B1A"),
-                str(payload.get("color_acento_hex") or "#C8A35A"),
-            )
+            dur = rm.generar_audio_y_srt(locucion, str(p_mp3), str(p_srt), str(p_ass))
+            if dur < 8.0:
+                return False, f"Audio generado demasiado corto ({dur:.1f}s).", {}
+            marcha, m_start = rm.obtener_audio_marcha(str(tmp_d))
 
-        lam_imgs: list[object] = []
-        if orig_img is not None:
-            lam_imgs.append(orig_img)
+            orig_img = _descargar_pil_seguro(str(payload.get("imagen_url") or payload.get("preview_url") or ""))
+            if orig_img is None:
+                orig_img = _renderizar_facsimil_tipografico(
+                    titulo,
+                    fecha_doc,
+                    periodico,
+                    str(payload.get("color_cofradia_hex") or "#6A1B1A"),
+                    str(payload.get("color_acento_hex") or "#C8A35A"),
+                )
 
-        # Imágenes de apoyo verificadas con VISIÓN REAL (cero fotos de otra cosa).
-        raw_ents = payload.get("entidades_apoyo")
-        queries_ent: list[tuple[str, str]] = []
-        if isinstance(raw_ents, list):
-            for it in raw_ents[:3]:
-                if isinstance(it, list) and len(it) >= 2:
-                    queries_ent.append((str(it[0]), str(it[1])))
-                elif isinstance(it, dict) and it.get("entidad"):
-                    queries_ent.append((str(it["entidad"]), str(it.get("query") or it["entidad"])))
+            if orig_img is not None:
+                lam_imgs.append(orig_img)
 
-        if queries_ent:
-            verificadas = buscar_imagenes_apoyo_verificadas(
-                queries_ent,
-                cofradia_o_tema=cofradia,
-                es_cofrade=es_cofrade,
-                contexto_doc=f"{titulo} {fecha_doc} {periodico} {locucion[:450]}",
-                max_fotos=2,
-                salida_dir=tmp_d / "apoyo",
-            )
-            pil_img = importlib.import_module("PIL.Image")
-            for vf in verificadas:
-                rp = str(vf.get("ruta_local") or "")
-                if rp and Path(rp).is_file():
-                    try:
-                        lam_imgs.append(_llamar_metodo(pil_img, "open", rp))
-                    except Exception:
-                        continue
+            raw_ents = payload.get("entidades_apoyo")
+            queries_ent: list[tuple[str, str]] = []
+            if isinstance(raw_ents, list):
+                for it in raw_ents[:3]:
+                    if isinstance(it, list) and len(it) >= 2:
+                        queries_ent.append((str(it[0]), str(it[1])))
+                    elif isinstance(it, dict) and it.get("entidad"):
+                        queries_ent.append((str(it["entidad"]), str(it.get("query") or it["entidad"])))
 
-        logo_img = _descargar_pil_seguro(logo_id)
-        escudo_img = _descargar_pil_seguro(escudo_id)
+            if queries_ent:
+                verificadas = buscar_imagenes_apoyo_verificadas(
+                    queries_ent,
+                    cofradia_o_tema=cofradia,
+                    es_cofrade=es_cofrade,
+                    contexto_doc=f"{titulo} {fecha_doc} {periodico} {locucion[:450]}",
+                    max_fotos=2,
+                    salida_dir=tmp_d / "apoyo",
+                )
+                from PIL import Image
 
-        modo_elegido = _resolver_modo_lab_real(str(payload.get("estilo_fb") or "PRENSA_MACRO_DOC"), modos_lab)
-        salida_mp4.parent.mkdir(parents=True, exist_ok=True)
-        rm_ctx = rm._ctx_cine_completo() if hasattr(rm, "_ctx_cine_completo") else {}
+                for vf in verificadas:
+                    rp = str(vf.get("ruta_local") or "")
+                    if rp and Path(rp).is_file():
+                        try:
+                            with Image.open(rp) as im_ap:
+                                lam_imgs.append(im_ap.convert("RGB"))
+                        except Exception:
+                            continue
 
-        modos_lab.ejecutar_modo_lab(
-            modo_elegido,
-            str(tmp_d),
-            orig_img,
-            lam_imgs,
-            logo_img,
-            escudo_img,
-            cofradia,
-            periodico,
-            fecha_doc,
-            locucion,
-            laminas_txt,
-            str(p_mp3),
-            str(p_srt),
-            str(p_ass),
-            dur,
-            marcha,
-            m_start,
-            str(salida_mp4),
-            rm_ctx=rm_ctx,
-        )
+            logo_img = _descargar_pil_seguro(logo_id)
+            escudo_img = _descargar_pil_seguro(escudo_id)
 
-        if not salida_mp4.is_file() or salida_mp4.stat().st_size < 30_000:
-            return False, f"El render con {modo_elegido} no produjo un MP4 válido.", {}
+            clips_locales: list[str] = []
+            cand_clip = str(payload.get("video_clip_local") or payload.get("preview_url") or "").strip()
+            if cand_clip and "://" not in cand_clip and Path(cand_clip).is_file():
+                clips_locales.append(cand_clip)
+
+            citas_resaltar: list[str] = []
+            for lt in laminas_txt:
+                m_c = re.search(r"[«\"]([^»\"]{12,125})[»\"]", str(lt.get("cuerpo") or ""))
+                if m_c:
+                    citas_resaltar.append(m_c.group(1))
+
+            modo_elegido = _resolver_modo_lab_real(str(payload.get("estilo_fb") or "FacebookMemoria"), modos_lab)
+            salida_mp4.parent.mkdir(parents=True, exist_ok=True)
+            rm_ctx = rm._ctx_cine_completo() if hasattr(rm, "_ctx_cine_completo") else {}
+
+            if modo_elegido in ("FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9"):
+                from PIL import Image as PilImage
+
+                orig_typed = orig_img if isinstance(orig_img, PilImage.Image) else None
+                lam_typed = [x for x in lam_imgs if isinstance(x, PilImage.Image)]
+                logo_typed = logo_img if isinstance(logo_img, PilImage.Image) else None
+                esc_typed = escudo_img if isinstance(escudo_img, PilImage.Image) else None
+                hl.renderizar_con_remotion_plataforma(
+                    plataforma=Plataforma.FACEBOOK,
+                    modo_o_estilo=modo_elegido,
+                    tmp_dir=str(tmp_d),
+                    orig_img=orig_typed,
+                    lamina_imgs=lam_typed,
+                    logo_img=logo_typed,
+                    escudo_img=esc_typed,
+                    cofradia=cofradia,
+                    periodico=periodico,
+                    fecha_doc=fecha_doc,
+                    laminas_texto=[dict(x) for x in laminas_txt],
+                    path_mp3=str(p_mp3),
+                    path_srt=str(p_srt),
+                    dur_audio=dur,
+                    audio_marcha=marcha,
+                    marcha_start=m_start,
+                    out_mp4=str(salida_mp4),
+                    citas_resaltar=citas_resaltar,
+                    video_clips=clips_locales or None,
+                    hook_titulo=hook_txt,
+                    cta_texto=CTAS_POR_PLATAFORMA[Plataforma.FACEBOOK],
+                )
+            else:
+                modos_lab.ejecutar_modo_lab(
+                    modo_elegido,
+                    str(tmp_d),
+                    orig_img,
+                    lam_imgs,
+                    logo_img,
+                    escudo_img,
+                    cofradia,
+                    periodico,
+                    fecha_doc,
+                    locucion,
+                    laminas_txt,
+                    str(p_mp3),
+                    str(p_srt),
+                    str(p_ass),
+                    dur,
+                    marcha,
+                    m_start,
+                    str(salida_mp4),
+                    video_archivo_in=(clips_locales[0] if clips_locales else None),
+                    rm_ctx=rm_ctx,
+                )
+
+            if not salida_mp4.is_file() or salida_mp4.stat().st_size < 30_000:
+                return False, f"El render con {modo_elegido} no produjo un MP4 válido.", {}
+    finally:
+        # Cierra cualquier PIL.Image que no sea el mismo objeto (orig_img está en lam_imgs[0])
+        objs_cerrar = list(lam_imgs)
+        if orig_img is not None and orig_img not in lam_imgs:
+            objs_cerrar.append(orig_img)
+        if logo_img is not None:
+            objs_cerrar.append(logo_img)
+        if escudo_img is not None:
+            objs_cerrar.append(escudo_img)
+        _cerrar_imgs_seguro(objs_cerrar)
 
     audit_vis = _auditar_mp4_fail_closed(
         salida_mp4.read_bytes(),
@@ -699,10 +792,9 @@ def preparar_guiones_facebook(
     analista = BanditHorariosPlataforma(conn, Plataforma.FACEBOOK)
     cli_sh = SheetsClienteSeguro.desde_entorno()
     feedback_fb = _leer_feedback_fb_auto(cli_sh)
-    tendencias_fb = json.dumps(
-        obtener_tendencias_cache(conn, Plataforma.FACEBOOK).get("videos_vistos", [])[:2],
-        ensure_ascii=False,
-    )[:800]
+    raw_vv = obtener_tendencias_cache(conn, Plataforma.FACEBOOK).get("videos_vistos")
+    vv_fb = raw_vv[:2] if isinstance(raw_vv, list) else []
+    tendencias_fb = json.dumps(vv_fb, ensure_ascii=False)[:800]
 
     enviadas: list[str] = []
     descartadas: list[dict[str, object]] = []
