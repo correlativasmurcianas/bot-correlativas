@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Literal
 
 from PIL import Image, ImageEnhance, ImageOps
@@ -33,6 +34,7 @@ SANGRADO_MM: float = 3.0
 LOMO_MIN_TEXTO_MM: float = 8.0
 DPI_MOSAICO_OBJETIVO: float = 300.0
 MAX_PX_ANCHO_MOSAICO: int = 4600
+HANDLE_DEFECTO: str = "@lascorrelativasmurcianas"
 
 # ISO/IEC 15420 — EAN-13 (Bookland ISBN-13)
 _EAN13_L: tuple[str, ...] = (
@@ -212,12 +214,16 @@ def _guardar_portada_img(img_bytes: bytes, path_out: str, solo_bn: bool) -> bool
                 return False
             orientada = ImageOps.exif_transpose(im)
             base = orientada if orientada is not None else im
-            out = base.convert("L") if solo_bn else base.convert("RGB")
+            out: Image.Image | None = None
+            auto: Image.Image | None = None
             try:
+                out = base.convert("L") if solo_bn else base.convert("RGB")
+                img_guardar = out
                 if solo_bn:
-                    out = ImageOps.autocontrast(out, cutoff=1)
-                out.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
-                out.save(
+                    auto = ImageOps.autocontrast(out, cutoff=1)
+                    img_guardar = auto
+                img_guardar.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+                img_guardar.save(
                     path_out,
                     format="JPEG",
                     quality=93,
@@ -225,7 +231,12 @@ def _guardar_portada_img(img_bytes: bytes, path_out: str, solo_bn: bool) -> bool
                     optimize=True,
                 )
             finally:
-                out.close()
+                if auto is not None:
+                    auto.close()
+                if out is not None:
+                    out.close()
+                if orientada is not None and orientada is not im:
+                    orientada.close()
             return True
     except Exception:
         return False
@@ -249,7 +260,11 @@ def _construir_mosaico_continuo(
                 if im.size[0] >= 180 and im.size[1] >= 180:
                     orientada = ImageOps.exif_transpose(im)
                     base = orientada if orientada is not None else im
-                    validas.append(base.convert("RGB"))
+                    try:
+                        validas.append(base.convert("RGB"))
+                    finally:
+                        if orientada is not None and orientada is not im:
+                            orientada.close()
         except Exception:
             continue
         if len(validas) >= 64:
@@ -297,13 +312,14 @@ def _construir_mosaico_continuo(
                     )
                     try:
                         gray = tile.convert("L")
+                        gray_auto: Image.Image | None = None
                         try:
-                            gray = ImageOps.autocontrast(gray, cutoff=1)
+                            gray_auto = ImageOps.autocontrast(gray, cutoff=1)
                             if solo_bn:
-                                tile_final = gray.convert("RGB")
+                                tile_final = gray_auto.convert("RGB")
                             else:
                                 sep = ImageOps.colorize(
-                                    gray,
+                                    gray_auto,
                                     black=(26, 12, 12),
                                     white=(236, 224, 204),
                                 )
@@ -312,6 +328,8 @@ def _construir_mosaico_continuo(
                                 finally:
                                     sep.close()
                         finally:
+                            if gray_auto is not None:
+                                gray_auto.close()
                             gray.close()
                         try:
                             canvas.paste(tile_final, (x, y))
@@ -362,50 +380,69 @@ def _construir_mosaico_continuo(
     return dpi_real
 
 
+def _escribir_pdf_atomico(src_pdf: Path, out_pdf_path: str) -> None:
+    destino = Path(out_pdf_path)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    tmp_final = destino.with_suffix(destino.suffix + ".tmp")
+    try:
+        tmp_final.write_bytes(src_pdf.read_bytes())
+        tmp_final.replace(destino)
+    except OSError:
+        tmp_final.unlink(missing_ok=True)
+        raise
+
+
 def _compilar_typst_pdf_a2b(
     typ_path: str,
     out_pdf_path: str,
     root_dir: str,
 ) -> str:
-    """Compila el documento Typst intentando PDF/A-2b (Typst 0.14+/0.15+)."""
+    """Compila el documento Typst de forma atómica intentando PDF/A-2b con fallback."""
+    tmp_pdf = Path(root_dir) / "cubierta_salida_tmp.pdf"
+    errores: list[str] = []
+
     if _typst_mod is not None:
-        try:
-            _typst_mod.compile(
-                typ_path,
-                output=out_pdf_path,
-                root=root_dir,
-                pdf_standards=["a-2b"],
-            )
-            return "PDF/A-2b"
-        except TypeError:
-            _typst_mod.compile(typ_path, output=out_pdf_path, root=root_dir)
-            return "PDF-1.7"
+        compile_fn = getattr(_typst_mod, "compile", None)
+        if callable(compile_fn):
+            for etiqueta, stds in (("PDF/A-2b", ["a-2b"]), ("PDF-1.7", None)):
+                tmp_pdf.unlink(missing_ok=True)
+                try:
+                    if stds is not None:
+                        compile_fn(typ_path, output=str(tmp_pdf), root=root_dir, pdf_standards=stds)
+                    else:
+                        compile_fn(typ_path, output=str(tmp_pdf), root=root_dir)
+                    if tmp_pdf.is_file() and tmp_pdf.stat().st_size > 1000:
+                        _escribir_pdf_atomico(tmp_pdf, out_pdf_path)
+                        return etiqueta
+                    errores.append(f"python-typst {etiqueta}: PDF vacío")
+                except Exception as exc:
+                    errores.append(f"python-typst {etiqueta}: {str(exc)[:240]}")
 
     typst_bin = shutil.which("typst")
     if typst_bin is None:
-        raise RuntimeError(
-            "Typst no está disponible (ni el paquete Python 'typst' ni el binario CLI)."
-        )
+        detalle = " | ".join(errores) or "ni paquete Python 'typst' ni binario CLI disponibles"
+        raise RuntimeError(f"Error compilando cubierta Typst: {detalle}")
 
-    cmd_pdfa = [
-        typst_bin,
-        "compile",
-        "--root",
-        root_dir,
-        "--pdf-standard",
-        "a-2b",
-        typ_path,
-        out_pdf_path,
-    ]
-    res = subprocess.run(cmd_pdfa, capture_output=True, text=True, check=False)
-    if res.returncode == 0:
-        return "PDF/A-2b"
+    intentos_cli: tuple[tuple[str, list[str]], ...] = (
+        (
+            "PDF/A-2b",
+            [typst_bin, "compile", "--root", root_dir, "--pdf-standard", "a-2b", typ_path, str(tmp_pdf)],
+        ),
+        (
+            "PDF-1.7",
+            [typst_bin, "compile", "--root", root_dir, typ_path, str(tmp_pdf)],
+        ),
+    )
+    for etiqueta, cmd in intentos_cli:
+        tmp_pdf.unlink(missing_ok=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
+        if res.returncode == 0 and tmp_pdf.is_file() and tmp_pdf.stat().st_size > 1000:
+            _escribir_pdf_atomico(tmp_pdf, out_pdf_path)
+            return etiqueta
+        err_cli = (res.stderr or res.stdout or "").strip()[:260]
+        errores.append(f"cli {etiqueta} (rc={res.returncode}): {err_cli}")
 
-    cmd_std = [typst_bin, "compile", "--root", root_dir, typ_path, out_pdf_path]
-    res_std = subprocess.run(cmd_std, capture_output=True, text=True, check=False)
-    if res_std.returncode != 0:
-        raise RuntimeError(f"Error compilando cubierta Typst: {res_std.stderr.strip()}")
-    return "PDF-1.7"
+    raise RuntimeError(f"Error compilando cubierta Typst: {' | '.join(errores)}")
 
 
 def compilar_cubierta_desplegada(
@@ -423,6 +460,7 @@ def compilar_cubierta_desplegada(
     portada_img_bytes: bytes = b"",
     collage_imgs_bytes: list[bytes] | None = None,
     sangrado_mm: float = SANGRADO_MM,
+    handle: str = "",
 ) -> dict[str, str | float | int | bool]:
     if _typst_mod is None and shutil.which("typst") is None:
         raise RuntimeError("Typst no está instalado para generar la cubierta desplegada.")
@@ -446,6 +484,12 @@ def compilar_cubierta_desplegada(
             f"   ⚠️ LIBRO_ISBN inválido ({isbn!r}): no se genera código de barras EAN-13 "
             "para impedir un código defectuoso en imprenta."
         )
+
+    handle_efectivo = (
+        handle.strip()
+        or os.environ.get("LIBRO_HANDLE", "").strip()
+        or HANDLE_DEFECTO
+    )
 
     bg_hex = "#141414" if solo_bn else "#421111"
     velo_caja = "#121212d4" if solo_bn else "#290a0ad4"
@@ -501,14 +545,14 @@ def compilar_cubierta_desplegada(
         barcode_svg_file = ""
         if estado_isbn == "VALIDO":
             svg_ean = generar_svg_ean13_barras(isbn_13)
-            with open(os.path.join(work_dir, "ean13.svg"), "w", encoding="utf-8") as fs:
-                fs.write(svg_ean)
+            Path(work_dir, "ean13.svg").write_text(svg_ean, encoding="utf-8")
             barcode_svg_file = "ean13.svg"
 
         payload: dict[str, object] = {
             "titulo": titulo_obra,
             "subtitulo": subtitulo,
             "autor": autor,
+            "handle": handle_efectivo,
             "sinopsis": sinopsis_txt,
             "bullets": bullets_lst,
             "isbn_estado": estado_isbn,
@@ -525,8 +569,9 @@ def compilar_cubierta_desplegada(
             "img_file": img_file,
             "mosaico_file": mosaico_file,
         }
-        with open(os.path.join(work_dir, "cubierta.json"), "w", encoding="utf-8") as fj:
-            json.dump(payload, fj, ensure_ascii=False)
+        Path(work_dir, "cubierta.json").write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
 
         typ_code = f"""
 #let D = json("cubierta.json")
@@ -623,7 +668,7 @@ def compilar_cubierta_desplegada(
         align: (left + bottom, right + bottom),
         [
           #text(size: 8.0pt, weight: "bold", fill: C_ORO)[#D.autor] \\
-          #text(size: 7.1pt, fill: C_CREMA)[@lascorrelativasmurcianas · #D.num_paginas págs.]
+          #text(size: 7.1pt, fill: C_CREMA)[#D.handle · #D.num_paginas págs.]
         ],
         if D.isbn_estado == "VALIDO" and D.barcode_svg != "" [
           #rect(
@@ -731,8 +776,7 @@ def compilar_cubierta_desplegada(
 )
 """
         typ_path = os.path.join(work_dir, "cubierta.typ")
-        with open(typ_path, "w", encoding="utf-8") as ft:
-            ft.write(typ_code)
+        Path(typ_path).write_text(typ_code, encoding="utf-8")
         pdf_standard = _compilar_typst_pdf_a2b(typ_path, out_pdf_path, work_dir)
 
     return {
