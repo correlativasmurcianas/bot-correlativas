@@ -5,9 +5,16 @@ import { CineHuerta, CineHuertaProps } from './CineHuerta';
 import { LabEditorial, LabEditorialProps } from './LabEditorial';
 import {
   CuriosidadesCofrades,
-  CuriosidadesCofradesProps,
   defaultCuriosidadesProps,
 } from './CuriosidadesCofrades';
+import {
+  DocumentalYT16x9,
+  FacebookMemoria,
+  TikTokArchivoHook,
+  defaultDocumentalYT16x9Props,
+  defaultFacebookMemoriaProps,
+  defaultTikTokHookProps,
+} from './ModosPlataforma';
 
 const defaultDocProps: DocumentalTVProps = {
   durationInFrames: 900,
@@ -112,6 +119,42 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={defaultCuriosidadesProps}
         calculateMetadata={({ props }) => ({
           durationInFrames: Math.max(150, Number((props as any).durationInFrames) || 900),
+        })}
+      />
+      <Composition
+        id="FacebookMemoria"
+        component={FacebookMemoria}
+        durationInFrames={900}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={defaultFacebookMemoriaProps}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
+        })}
+      />
+      <Composition
+        id="TikTokArchivoHook"
+        component={TikTokArchivoHook}
+        durationInFrames={900}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={defaultTikTokHookProps}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: Math.max(150, Number(props.durationInFrames) || 900),
+        })}
+      />
+      <Composition
+        id="DocumentalYT16x9"
+        component={DocumentalYT16x9}
+        durationInFrames={1800}
+        fps={30}
+        width={1920}
+        height={1080}
+        defaultProps={defaultDocumentalYT16x9Props}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: Math.max(150, Number(props.durationInFrames) || 1800),
         })}
       />
     </>
