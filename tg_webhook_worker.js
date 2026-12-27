@@ -6,7 +6,6 @@ export default {
     const expectedChatId = String(env.TELEGRAM_CHAT_ID || "").trim();
     const ghPat = (env.GH_PAT || "").trim();
 
-    // Comprobador visual para ver desde el navegador qué variables están vivas
     if (url.pathname === "/status") {
       return Response.json({
         status: "online",
@@ -55,12 +54,14 @@ export default {
       }
 
       if (cb?.id && cb?.data && botToken) {
-        const [accion, aid] = String(cb.data).split(":", 2);
+        const [accion, aidRaw] = String(cb.data).split(":", 2);
+        const aid = String(aidRaw || "").replace(/[<>&]/g, "");
         const msgId = cb.message?.message_id;
+        const isMedia = Boolean(cb.message?.video || cb.message?.photo || cb.message?.document);
         const targetChat = incomingChatId || expectedChatId;
 
         const label = accion === "APROBAR"
-          ? "✅ Aceptada. Sincronizando..."
+          ? "✅ Aceptada. Procesando..."
           : accion === "RECHAZAR"
             ? "❌ Rechazada."
             : "✏️ Escribe tu modificación...";
@@ -71,17 +72,27 @@ export default {
         }));
 
         if (msgId && targetChat && (accion === "APROBAR" || accion === "RECHAZAR")) {
-          ctx.waitUntil(tgCall(botToken, "editMessageText", {
-            chat_id: targetChat,
-            message_id: msgId,
-            parse_mode: "HTML",
-            text: `${accion === "APROBAR" ? "✅ <b>APROBADA</b>" : "❌ <b>RECHAZADA</b>"} · <code>${aid}</code>\n<i>Sincronizando con el sistema...</i>`,
-          }));
+          const htmlTxt = `${accion === "APROBAR" ? "✅ <b>ACEPTADA</b>" : "❌ <b>RECHAZADA</b>"} · <code>${aid}</code>\n<i>Procesando en GitHub Actions...</i>`;
+          ctx.waitUntil(
+            isMedia
+              ? tgCall(botToken, "editMessageCaption", {
+                  chat_id: targetChat,
+                  message_id: msgId,
+                  parse_mode: "HTML",
+                  caption: htmlTxt,
+                })
+              : tgCall(botToken, "editMessageText", {
+                  chat_id: targetChat,
+                  message_id: msgId,
+                  parse_mode: "HTML",
+                  text: htmlTxt,
+                })
+          );
         } else if (accion === "MODIFICAR" && targetChat) {
           ctx.waitUntil(tgCall(botToken, "sendMessage", {
             chat_id: targetChat,
             parse_mode: "HTML",
-            text: `✏️ <b>Modificar</b> <code>${aid}</code>\nResponde a este mensaje con:\n<code>HORA: 2026-12-28 20:15</code>\n<code>TITULO: ...</code>\n<code>HOOK: ...</code>\n<code>COPY: ...</code>\n<code>NOTAS: ...</code>`,
+            text: `✏️ <b>Modificar</b> <code>${aid}</code>\nResponde a este mensaje con:\n<code>HORA: 2026-12-28 20:15</code>\n<code>TITULO: ...</code>\n<code>HOOK: ...</code>\n<code>GUION: ...</code>\n<code>ESTILO: FB_CRONICA_RECORTE | FB_ARCHIVO_VIVO | FB_MISTERIO_DEBATE</code>\n<code>COPY: ...</code>\n<code>NOTAS: ...</code>`,
             reply_markup: { force_reply: true, selective: true },
           }));
         }
