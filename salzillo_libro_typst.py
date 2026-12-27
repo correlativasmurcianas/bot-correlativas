@@ -3,7 +3,10 @@
 - Salida atómica reproducible PDF/A-2a + PDF/UA-1 (con fallback escalonado a a-2b y estándar).
 - Cubierta desplegada con EAN-13 vectorial real (reutiliza `libro_cubierta`), protección de
   lomo < 8 mm, sangrado 3 mm con marcas de corte/plegado y PDF/A-2b.
-- Pre-flight PyMuPDF (páginas en blanco + SHA-256) y validación SSRF en QRs.
+- Handle `@lascorrelativasmurcianas` inyectado vía JSON (`#DATA.handle`) para evitar que Typst
+  lo interprete como referencia de etiqueta (`label does not exist`).
+- Normalización defensiva de estructuras JSON, limpieza garantizada de temporales y pre-flight
+  PyMuPDF (páginas en blanco + SHA-256) con validación SSRF en QRs.
 - Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore). Cero tokens IA.
 """
 
@@ -49,6 +52,7 @@ TIMESTAMP_REPRODUCIBLE_UTC = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
 GROSOR_HOJA_MM: dict[str, float] = dict(lc.GROSOR_PAPEL_MM)
 
 LIBRO_AUTOR = os.environ.get("SALZILLO_AUTOR", "Las Correlativas Murcianas").strip()
+LIBRO_HANDLE = os.environ.get("SALZILLO_HANDLE", "@lascorrelativasmurcianas").strip() or "@lascorrelativasmurcianas"
 LIBRO_ISBN = os.environ.get("SALZILLO_ISBN", "").strip()
 LIBRO_DEPOSITO_LEGAL = os.environ.get("SALZILLO_DEPOSITO_LEGAL", "").strip()
 LIBRO_IMPRENTA = os.environ.get("SALZILLO_IMPRENTA", "").strip()
@@ -126,6 +130,99 @@ def _pulir_es(texto: str) -> str:
     return s
 
 
+def _normalizar_fuentes_cap(raw: object) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    salida: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        salida.append(
+            {
+                "ref": str(item.get("ref") or "-").strip(),
+                "anio": str(item.get("anio") or "s/f").strip(),
+                "sig": str(item.get("sig") or "-").strip(),
+                "tipo": str(item.get("tipo") or "Protocolo").strip(),
+            }
+        )
+    return salida
+
+
+def _normalizar_seda(raw: dict[str, object] | None) -> dict[str, object]:
+    src = raw if isinstance(raw, dict) else {}
+    raw_ev = src.get("evidencias_seda")
+    evidencias: list[dict[str, str]] = []
+    if isinstance(raw_ev, list):
+        for ev in raw_ev:
+            if not isinstance(ev, dict):
+                continue
+            evidencias.append(
+                {
+                    "anio": str(ev.get("anio") or "s/f").strip(),
+                    "sig": str(ev.get("sig") or "-").strip(),
+                    "ubicacion": _pulir_es(str(ev.get("ubicacion") or "-")),
+                    "detalle": _pulir_es(str(ev.get("detalle") or "")),
+                }
+            )
+    return {
+        "casas": str(src.get("casas") if src.get("casas") is not None else 0),
+        "huertos_morerales": str(src.get("huertos_morerales") if src.get("huertos_morerales") is not None else 0),
+        "registros_seda": str(src.get("registros_seda") if src.get("registros_seda") is not None else 0),
+        "censos": str(src.get("censos") if src.get("censos") is not None else 0),
+        "nota_rigor_seda": _pulir_es(
+            str(src.get("nota_rigor_seda") or "No constan evidencias adicionales en el corpus consultado.")
+        ),
+        "evidencias_seda": evidencias,
+    }
+
+
+def _normalizar_leyenda(raw: list[dict[str, object]] | None) -> list[dict[str, str]]:
+    salida: list[dict[str, str]] = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        salida.append(
+            {
+                "num": str(item.get("num") or "-"),
+                "anio": str(item.get("anio") or "s/f"),
+                "titulo": _pulir_es(str(item.get("titulo") or "")),
+                "sig": str(item.get("sig") or "-"),
+            }
+        )
+    return salida
+
+
+def _normalizar_obras_ext(raw: list[dict[str, object]] | None) -> list[dict[str, str]]:
+    salida: list[dict[str, str]] = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        salida.append(
+            {
+                "ciudad_ext": _pulir_es(str(item.get("ciudad_ext") or "Exterior")),
+                "anio": str(item.get("anio") or "s/f"),
+                "obra": _pulir_es(str(item.get("obra") or "")),
+                "sig": str(item.get("sig") or "-"),
+            }
+        )
+    return salida
+
+
+def _normalizar_fuentes_maestras(raw: list[dict[str, object]] | None) -> list[dict[str, str]]:
+    salida: list[dict[str, str]] = []
+    for item in (raw or [])[:350]:
+        if not isinstance(item, dict):
+            continue
+        salida.append(
+            {
+                "anio": str(item.get("anio") or "s/f"),
+                "sig": str(item.get("sig") or "-"),
+                "desc": _pulir_es(str(item.get("desc") or "")),
+            }
+        )
+    return salida
+
+
 def _preambulo_typst(titulo: str, solo_bn: bool, perfil: str) -> str:
     bg = "#ffffff" if (solo_bn or perfil == "final") else "#faf7f2"
     accent = "#1a1a1a" if solo_bn else "#6a1b1a"
@@ -173,7 +270,7 @@ def _preambulo_typst(titulo: str, solo_bn: bool, perfil: str) -> str:
   }},
   footer: context {{
     if ST_HF.get() {{
-      align(center, text(size: 6.8pt, fill: C_MUTED)[Las Correlativas Murcianas · Colección Salzillo])
+      align(center, text(size: 6.8pt, fill: C_MUTED)[#DATA.creditos.autor · Colección Salzillo])
     }}
   }},
 )
@@ -319,29 +416,44 @@ def _compilar_typst_escalonado(
     payload: dict[str, object],
     out_pdf_path: str,
     intentos: list[tuple[str, list[str] | str | None]],
+    errores_out: list[str] | None = None,
 ) -> tuple[bool, str]:
     typst_mod = _mod_opcional("typst")
     if typst_mod is None:
+        if errores_out is not None:
+            errores_out.append("Módulo typst no instalado")
         return False, "typst_no_instalado"
 
     json_path = os.path.join(work_dir, json_name)
     typ_path = os.path.join(work_dir, typ_name)
-    tmp_pdf = os.path.join(work_dir, "salida_tmp.pdf")
+    tmp_pdf = Path(work_dir) / "salida_tmp.pdf"
     Path(json_path).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     Path(typ_path).write_text(typ_code, encoding="utf-8")
 
     for etiqueta, stds in intentos:
+        tmp_pdf.unlink(missing_ok=True)
         try:
-            _invocar_typst_compile_seguro(typst_mod, typ_path, tmp_pdf, work_dir, stds)
-            if os.path.exists(tmp_pdf) and os.path.getsize(tmp_pdf) > 1000:
+            _invocar_typst_compile_seguro(typst_mod, typ_path, str(tmp_pdf), work_dir, stds)
+            if tmp_pdf.is_file() and tmp_pdf.stat().st_size > 1000:
                 destino = Path(out_pdf_path)
                 destino.parent.mkdir(parents=True, exist_ok=True)
                 tmp_final = destino.with_suffix(destino.suffix + ".tmp")
-                tmp_final.write_bytes(Path(tmp_pdf).read_bytes())
-                tmp_final.replace(destino)
+                try:
+                    tmp_final.write_bytes(tmp_pdf.read_bytes())
+                    tmp_final.replace(destino)
+                except OSError:
+                    tmp_final.unlink(missing_ok=True)
+                    raise
                 return True, etiqueta
+            msg_vacio = f"PDF vacío o no generado en intento [{etiqueta}]"
+            if errores_out is not None:
+                errores_out.append(msg_vacio)
+            print(f"   ⚠️ Typst Salzillo: {msg_vacio}")
         except Exception as exc:
-            print(f"   ⚠️ Typst Salzillo intento [{etiqueta}] falló: {redactar_secretos(str(exc))[:180]}")
+            det = redactar_secretos(str(exc))[:360]
+            if errores_out is not None:
+                errores_out.append(f"[{etiqueta}] {det}")
+            print(f"   ⚠️ Typst Salzillo intento [{etiqueta}] falló: {det}")
     return False, "typst_error"
 
 
@@ -368,8 +480,8 @@ def compilar_obra_salzillo_pdf(
 
     bg_hex = "#ffffff" if (solo_bn or perfil == "final") else "#faf7f2"
     with tempfile.TemporaryDirectory() as td:
-        has_c = os.path.exists(svg_centro_path)
-        has_h = os.path.exists(svg_huerta_path)
+        has_c = bool(svg_centro_path) and os.path.isfile(svg_centro_path)
+        has_h = bool(svg_huerta_path) and os.path.isfile(svg_huerta_path)
         if has_c:
             Path(td, "plano_centro.svg").write_bytes(Path(svg_centro_path).read_bytes())
         if has_h:
@@ -394,7 +506,7 @@ def compilar_obra_salzillo_pdf(
                     "titulo": _pulir_es(str(c.get("titulo") or f"Capítulo {idx}")),
                     "parrafos": pars,
                     "citas": [str(q).strip("«» ") for q in cits_lst[:4] if str(q).strip()],
-                    "fuentes": c.get("fuentes") or [],
+                    "fuentes": _normalizar_fuentes_cap(c.get("fuentes")),
                 }
             )
 
@@ -450,20 +562,21 @@ def compilar_obra_salzillo_pdf(
             "anio_ed": datetime.now(TZ_ES).year,
             "creditos": {
                 "autor": LIBRO_AUTOR,
+                "handle": LIBRO_HANDLE,
                 "isbn": LIBRO_ISBN,
                 "dl": LIBRO_DEPOSITO_LEGAL or "En trámite (Región de Murcia)",
                 "imprenta": LIBRO_IMPRENTA,
                 "fecha": datetime.now(TZ_ES).strftime("%d/%m/%Y"),
             },
             "medidas": [{"t": t, "d": d} for t, d in sla.EQUIVALENCIAS_MEDIDAS_XVIII],
-            "seda": dossier_seda,
+            "seda": _normalizar_seda(dossier_seda),
             "parte1": p1_json,
             "parte2": p2_json,
             "biografias": bio_json,
-            "leyenda_centro": leyenda_centro,
-            "leyenda_huerta": leyenda_huerta,
-            "obras_ext": obras_exteriores,
-            "fuentes_maestras": fuentes_maestras[:350],
+            "leyenda_centro": _normalizar_leyenda(leyenda_centro),
+            "leyenda_huerta": _normalizar_leyenda(leyenda_huerta),
+            "obras_ext": _normalizar_obras_ext(obras_exteriores),
+            "fuentes_maestras": _normalizar_fuentes_maestras(fuentes_maestras),
             "qr_mapa": qr_mapa,
             "url_mapa_web": url_mapa_web if qr_mapa else "",
         }
@@ -507,7 +620,7 @@ def compilar_obra_salzillo_pdf(
   #set text(size: 7.7pt, fill: C_MUTED)
   #set par(justify: false, leading: 0.56em)
   #text(size: 8.6pt, weight: "bold", fill: C_ACCENT)[#DATA.titulo] \\
-  © #DATA.anio_ed, #DATA.creditos.autor. Todos los derechos reservados sobre textos originales, curaduría documental, planos vectoriales y maquetación. \\
+  © #DATA.anio_ed, #DATA.creditos.autor (#DATA.creditos.handle). Todos los derechos reservados sobre textos originales, curaduría documental, planos vectoriales y maquetación. \\
   *Formato:* {ANCHO_MM} × {ALTO_MM} mm · *Edición:* #DATA.creditos.fecha \\
   #if DATA.creditos.isbn != "" [*ISBN:* #DATA.creditos.isbn · ] *Depósito Legal:* #DATA.creditos.dl \\
   #if DATA.creditos.imprenta != "" [*Impresión:* #DATA.creditos.imprenta \\ ]
@@ -728,11 +841,23 @@ def compilar_obra_salzillo_pdf(
             if perfil == "final"
             else [("standard", None)]
         )
+        errores_typst: list[str] = []
         ok, estandar = _compilar_typst_escalonado(
-            td, typ_code, "datos.json", "obra.typ", payload, out_pdf_path, intentos_obra
+            td,
+            typ_code,
+            "datos.json",
+            "obra.typ",
+            payload,
+            out_pdf_path,
+            intentos_obra,
+            errores_out=errores_typst,
         )
         if not ok:
-            raise RuntimeError(f"Error compilando libro Salzillo en Typst ({estandar}).")
+            detalle = " | ".join(errores_typst[-2:])
+            raise RuntimeError(
+                f"Error compilando libro Salzillo en Typst ({estandar})"
+                + (f": {detalle}" if detalle else ".")
+            )
 
     n_pags = 0
     blancas: list[int] = []
@@ -823,6 +948,7 @@ def compilar_cubierta_salzillo(
                 "Planos vectoriales de Murcia y su Huerta (s. XVIII)",
             ],
             "autor": LIBRO_AUTOR,
+            "handle": LIBRO_HANDLE,
             "isbn_estado": estado_isbn,
             "isbn_etiqueta": isbn_etiqueta,
             "barcode_svg": barcode_svg_file,
@@ -892,7 +1018,7 @@ def compilar_cubierta_salzillo(
       align: (left + bottom, right + bottom),
       [
         #text(size: 7.8pt, weight: "bold", fill: C_ORO)[#DATA.autor] \\
-        #text(size: 7.0pt, fill: C_CREMA)[@lascorrelativasmurcianas · #DATA.num_paginas págs.]
+        #text(size: 7.0pt, fill: C_CREMA)[#DATA.handle · #DATA.num_paginas págs.]
       ],
       if DATA.isbn_estado == "VALIDO" and DATA.barcode_svg != "" [
         #rect(
@@ -976,6 +1102,7 @@ def compilar_cubierta_salzillo(
 ]
 """
 
+        errores_cov: list[str] = []
         ok, estandar = _compilar_typst_escalonado(
             td,
             typ_cov,
@@ -984,9 +1111,14 @@ def compilar_cubierta_salzillo(
             payload,
             out_pdf_path,
             [("a-2b", "a-2b"), ("standard", None)],
+            errores_out=errores_cov,
         )
         if not ok:
-            raise RuntimeError(f"Error compilando cubierta Salzillo en Typst ({estandar}).")
+            detalle_cov = " | ".join(errores_cov[-2:])
+            raise RuntimeError(
+                f"Error compilando cubierta Salzillo en Typst ({estandar})"
+                + (f": {detalle_cov}" if detalle_cov else ".")
+            )
 
     return {
         "ancho_total_mm": ancho_tot,
