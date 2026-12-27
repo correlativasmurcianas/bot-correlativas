@@ -872,27 +872,39 @@ def obtener_cola_cronologica(
     limite: int = 10,
 ) -> list[dict[str, object]]:
     """Devuelve pendientes ordenados: PRIORIZAR primero, luego más antiguo -> moderno."""
-    filtro_dl = (
-        "AND derechos_video IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO') "
-        "AND url_descarga_directa LIKE 'https://%'"
-        if solo_descargables
-        else ""
-    )
-    rows = conn.execute(
-        f"""
-        SELECT * FROM videoteca_indice
-        WHERE estado IN ('INDEXADO', 'PRIORIZAR')
-          {filtro_dl}
-        ORDER BY
-            CASE WHEN estado = 'PRIORIZAR' THEN 0 ELSE 1 END ASC,
-            anio ASC,
-            es_murcia_capital DESC,
-            score_suceso DESC,
-            video_key ASC
-        LIMIT ?
-        """,
-        (max(1, min(limite, 100)),),
-    ).fetchall()
+    lim_ok = max(1, min(limite, 100))
+    if solo_descargables:
+        rows = conn.execute(
+            """
+            SELECT * FROM videoteca_indice
+            WHERE estado IN ('INDEXADO', 'PRIORIZAR')
+              AND derechos_video IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO')
+              AND url_descarga_directa LIKE 'https://%'
+            ORDER BY
+                CASE WHEN estado = 'PRIORIZAR' THEN 0 ELSE 1 END ASC,
+                anio ASC,
+                es_murcia_capital DESC,
+                score_suceso DESC,
+                video_key ASC
+            LIMIT ?
+            """,
+            (lim_ok,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT * FROM videoteca_indice
+            WHERE estado IN ('INDEXADO', 'PRIORIZAR')
+            ORDER BY
+                CASE WHEN estado = 'PRIORIZAR' THEN 0 ELSE 1 END ASC,
+                anio ASC,
+                es_murcia_capital DESC,
+                score_suceso DESC,
+                video_key ASC
+            LIMIT ?
+            """,
+            (lim_ok,),
+        ).fetchall()
     return [{k: row[k] for k in row.keys()} for row in rows]
 
 
