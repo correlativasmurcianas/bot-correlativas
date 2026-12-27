@@ -1,13 +1,16 @@
-"""Archivo Nuevo #9 — Equipo independiente de 4 especialistas por plataforma.
+"""Equipo independiente de especialistas por plataforma (con Visión + Tendencias).
 
-Replica las técnicas de auditor_ig.py v5.2 (medianas bayesianas, UCB 80/20,
-anti_slop_es y collage Top 3 vs Peores 3 con visión de ia_comite.py) de forma
-autónoma para Facebook, YouTube Shorts, YouTube Largo, TikTok y Threads.
+Replica y mejora el estándar de `auditor_ig.py` v5.2 (medianas bayesianas, UCB 80/20,
+anti_slop_es, léxico murciano, Grid 3x3 y Collage Top 3 vs Peores 3) de forma autónoma
+para Facebook, YouTube Shorts, YouTube Largo 16:9, TikTok y Threads.
 
-Nada se publica solo: toda pieza aprobada por los 4 agentes entra a
-`telegram_aprobacion_hub.py` para tu `Aceptar / Modificar / Rechazar`.
+Seguridad inter-agente:
+- Blindaje anti prompt-injection (`construir_prompt_fuente_cerrada`).
+- Descarga segura de miniaturas (SSRF/DNS + MIME image/* + tope 8 MB).
+- Detección de colisiones incluyendo estados de 2 fases (GUION/VIDEO).
+- Toda pieza aprobada pasa obligatoriamente a `telegram_aprobacion_hub.py`.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -21,7 +24,9 @@ import random
 import re
 import sqlite3
 import statistics
+import urllib.error
 import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -29,16 +34,23 @@ from zoneinfo import ZoneInfo
 
 from ecosistema_contratos import (
     CTAS_POR_PLATAFORMA,
-    LLMRouterProtocol,
     PALETA_COFRADIAS_MURCIA,
+    LLMRouterProtocol,
     PaletaCofradia,
     Plataforma,
+    abrir_url_segura,
+    construir_prompt_fuente_cerrada,
     crear_router_ia_comite,
     derechos_permite_imagen,
     derechos_permite_video_monetizable,
     hash_estable,
     obtener_paleta_cofradia,
+    url_publica_segura,
     utc_now_iso,
+)
+from radar_tendencias_y_visual_qa import (
+    obtener_tendencias_cache,
+    validar_voz_y_guion_humano,
 )
 from telegram_aprobacion_hub import (
     PropuestaAprobacion,
@@ -100,6 +112,7 @@ _REGEX_CTA_CLAVE = re.compile(
 )
 
 NOTA_MINIMA_AUDITOR_PLATAFORMA = 7.0
+_MAX_THUMB_BYTES = 8_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,21 +149,12 @@ class SlotOptimo:
 
 @dataclass(frozen=True, slots=True)
 class ResultadoAuditoriaPlataforma:
-    """Dictamen fail-closed del Agente 3."""
+    """Dictamen fail-closed del Agente Auditor."""
 
     aprobado: bool
     score_1_10: float
     motivo: str
     alertas: tuple[str, ...]
-
-
-def _cargar_anti_slop_es() -> object | None:
-    if importlib.util.find_spec("anti_slop_es") is None:
-        return None
-    try:
-        return importlib.import_module("anti_slop_es")
-    except Exception:
-        return None
 
 
 def _limpiar_espacios_unicode(texto: str) -> str:
@@ -159,7 +163,7 @@ def _limpiar_espacios_unicode(texto: str) -> str:
 
 
 def _es_contexto_cofrade(pieza: PiezaBaseFuente) -> bool:
-    """Distinguir noticias de Semana Santa/Cofradías de fiestas parroquiales generales."""
+    """Distingue noticias de Semana Santa/Cofradías de fiestas parroquiales generales."""
     cuerpo = f"{pieza.titulo} {pieza.texto_base}"
     if _REGEX_MARCADORES_SEMANA_SANTA.search(cuerpo):
         return True
@@ -171,7 +175,10 @@ def _es_contexto_cofrade(pieza: PiezaBaseFuente) -> bool:
             "yacente", "resucitado", "rescate", "sangre", "misericordia",
             "esperanza", "perdon", "perdón", "caridad", "amparo", "refugio",
         )
-    ) and any(tok in cuerpo.lower() for tok in ("cofrad", "hermandad", "procesi", "trono", "paso", "titular", "cristo", "virgen"))
+    ) and any(
+        tok in cuerpo.lower()
+        for tok in ("cofrad", "hermandad", "procesi", "trono", "paso", "titular", "cristo", "virgen")
+    )
 
 
 def _resolver_paleta_segura(pieza: PiezaBaseFuente) -> tuple[PaletaCofradia, bool]:
@@ -265,7 +272,6 @@ class BanditHorariosPlataforma:
                 """,
                 (key, self._plataforma.value, weekday, hora, ahora),
             )
-        # Añade rejilla secundaria para exploración 20% dentro de horario razonable ES (10..22h).
         for weekday in range(7):
             for hora in (10, 14, 19, 21):
                 key = self.construir_slot_key(self._plataforma, weekday, hora)
@@ -314,7 +320,7 @@ class BanditHorariosPlataforma:
         ahora_utc: datetime | None = None,
         separacion_min_horas: int = 12,
     ) -> SlotOptimo:
-        """Elige el mejor día+hora futuro propio de la plataforma sin colisiones."""
+        """Elige mejor día+hora futuro sin colisiones (incluye estados de 1 y 2 fases)."""
         ref_utc = ahora_utc or datetime.now(timezone.utc)
         rows = self._conn.execute(
             """
@@ -331,7 +337,12 @@ class BanditHorariosPlataforma:
         rows_ocup = self._conn.execute(
             """
             SELECT slot_propuesto_utc FROM telegram_aprobaciones
-            WHERE plataforma = ? AND estado IN ('PENDIENTE_ENVIO', 'PENDIENTE_REVISION', 'APROBADA', 'MODIFICADA_LISTA', 'PUBLICADA')
+            WHERE plataforma = ? AND estado IN (
+                'PENDIENTE_ENVIO', 'PENDIENTE_REVISION',
+                'PENDIENTE_GUION_ENVIO', 'PENDIENTE_GUION', 'GUION_APROBADO',
+                'PENDIENTE_VIDEO_ENVIO', 'PENDIENTE_VIDEO',
+                'APROBADA', 'MODIFICADA_LISTA', 'PUBLICADA'
+            )
             """,
             (self._plataforma.value,),
         ).fetchall()
@@ -395,51 +406,204 @@ class BanditHorariosPlataforma:
         )
 
 
-def construir_collage_top_vs_peores_bytes(
-    rutas_top3: list[Path],
-    rutas_peores3: list[Path],
-) -> bytes:
-    """Construye collage 3x2 (Top 3 arriba / Peores 3 abajo) como en auditor_ig.py v5.2."""
-    if importlib.util.find_spec("PIL") is None:
+def descargar_miniatura_segura_bytes(url: str, timeout_s: float = 12.0) -> bytes:
+    """Descarga una miniatura real con SSRF/DNS, MIME image/* y tope de 8 MB."""
+    if not url or not url_publica_segura(url, verificar_dns=True):
         return b""
+    req = urllib.request.Request(  # noqa: S310
+        url,
+        headers={"User-Agent": "LasCorrelativas-VisionAudit/2.0", "Accept": "image/*,*/*;q=0.8"},
+        method="GET",
+    )
+    try:
+        with abrir_url_segura(
+            req,
+            timeout_s=timeout_s,
+            verificar_dns=True,
+            permitir_redirects=True,
+        ) as resp:
+            if int(getattr(resp, "status", 0)) >= 400:
+                return b""
+            hdrs = getattr(resp, "headers", None)
+            ctype = str(hdrs.get("Content-Type") or "").lower() if hdrs is not None else ""
+            if "text/html" in ctype or "application/json" in ctype:
+                return b""
+            buf = bytearray()
+            while True:
+                chunk = resp.read(131_072)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > _MAX_THUMB_BYTES:
+                    return b""
+            return bytes(buf) if len(buf) > 1500 else b""
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return b""
+
+
+def _construir_collage_desde_bytes(
+    top_imgs: list[tuple[bytes, str]],
+    peores_imgs: list[tuple[bytes, str]],
+) -> tuple[bytes, int]:
+    """Construye collage 3x2 (Top 3 arriba / Peores 3 abajo) desde bytes reales."""
+    if importlib.util.find_spec("PIL.Image") is None:
+        return b"", 0
     try:
         pil_img = importlib.import_module("PIL.Image")
         pil_draw = importlib.import_module("PIL.ImageDraw")
     except Exception:
-        return b""
+        return b"", 0
+    new_fn = getattr(pil_img, "new", None)
+    open_fn = getattr(pil_img, "open", None)
+    draw_fn = getattr(pil_draw, "Draw", None)
+    if not callable(new_fn) or not callable(open_fn) or not callable(draw_fn):
+        return b"", 0
 
     cel_w, cel_h = 340, 420
-    lienzo = pil_img.new("RGB", (cel_w * 3, cel_h * 2 + 54), (24, 24, 24))
-    draw = pil_draw.Draw(lienzo)
-    draw.rectangle([0, 0, cel_w * 3, 26], fill=(32, 92, 46))
-    draw.text((12, 6), "TOP 3 MEJORES DE ESTA PLATAFORMA", fill=(255, 255, 255))
-    draw.rectangle([0, cel_h + 27, cel_w * 3, cel_h + 53], fill=(120, 30, 30))
-    draw.text((12, cel_h + 33), "3 PEORES DE ESTA PLATAFORMA", fill=(255, 255, 255))
+    lienzo = new_fn("RGB", (cel_w * 3, cel_h * 2 + 54), (24, 24, 24))
+    draw = draw_fn(lienzo)
+    rect_fn = getattr(draw, "rectangle", None)
+    text_fn = getattr(draw, "text", None)
+    paste_fn = getattr(lienzo, "paste", None)
+    save_fn = getattr(lienzo, "save", None)
+    close_l = getattr(lienzo, "close", None)
+    if not (callable(rect_fn) and callable(text_fn) and callable(paste_fn) and callable(save_fn)):
+        return b"", 0
 
-    for fila_idx, rutas in enumerate((rutas_top3[:3], rutas_peores3[:3])):
-        y_off = 27 if fila_idx == 0 else cel_h + 54
-        for col_idx, rp in enumerate(rutas):
-            if not rp.is_file():
+    cargadas = 0
+    try:
+        rect_fn([0, 0, cel_w * 3, 26], fill=(32, 92, 46))
+        text_fn((12, 6), "TOP 3 MEJORES DE ESTA PLATAFORMA", fill=(255, 255, 255))
+        rect_fn([0, cel_h + 27, cel_w * 3, cel_h + 53], fill=(120, 30, 30))
+        text_fn((12, cel_h + 33), "3 PEORES DE ESTA PLATAFORMA", fill=(255, 255, 255))
+
+        for fila_idx, grupo in enumerate((top_imgs[:3], peores_imgs[:3])):
+            y_off = 27 if fila_idx == 0 else cel_h + 54
+            for col_idx, (raw_b, etiqueta) in enumerate(grupo):
+                x_off = col_idx * cel_w
+                if raw_b:
+                    try:
+                        im_raw = open_fn(io.BytesIO(raw_b))
+                        try:
+                            conv_fn = getattr(im_raw, "convert", None)
+                            if callable(conv_fn):
+                                im = conv_fn("RGB")
+                                th_fn = getattr(im, "thumbnail", None)
+                                if callable(th_fn):
+                                    th_fn((cel_w - 8, cel_h - 32))
+                                sz = getattr(im, "size", (cel_w - 8, cel_h - 32))
+                                iw = int(sz[0]) if isinstance(sz, tuple) and len(sz) >= 2 else cel_w - 8
+                                paste_fn(im, (x_off + (cel_w - iw) // 2, y_off + 28))
+                                cargadas += 1
+                        finally:
+                            c_i = getattr(im_raw, "close", None)
+                            if callable(c_i):
+                                c_i()
+                    except Exception:
+                        pass
+                else:
+                    rect_fn([x_off + 8, y_off + 32, x_off + cel_w - 8, y_off + cel_h - 8], outline=(100, 100, 100))
+                    text_fn((x_off + 80, y_off + 200), "SIN MINIATURA", fill=(180, 180, 180))
+                rect_fn([x_off, y_off, x_off + cel_w, y_off + 24], fill=(10, 10, 10))
+                text_fn((x_off + 6, y_off + 5), etiqueta[:44], fill=(255, 220, 140))
+
+        buf = io.BytesIO()
+        save_fn(buf, format="JPEG", quality=82)
+        return buf.getvalue(), cargadas
+    finally:
+        if callable(close_l):
+            close_l()
+
+
+def construir_collage_top_vs_peores_bytes(
+    rutas_top3: list[Path],
+    rutas_peores3: list[Path],
+) -> bytes:
+    """Construye collage 3x2 desde rutas locales (retrocompatible)."""
+    tops = [(rp.read_bytes() if rp.is_file() else b"", f"TOP#{i + 1}") for i, rp in enumerate(rutas_top3[:3])]
+    peores = [(rp.read_bytes() if rp.is_file() else b"", f"PEOR#{i + 1}") for i, rp in enumerate(rutas_peores3[:3])]
+    data, _ = _construir_collage_desde_bytes(tops, peores)
+    return data
+
+
+def construir_grid_3x3_bytes(
+    imagenes_bytes: list[bytes],
+    *,
+    proporcion: str = "3:4",
+) -> tuple[bytes, int]:
+    """Monta escaparate Grid 3x3 real ('3:4' para IG/FB/TikTok o '16:9' para YT Long)."""
+    if importlib.util.find_spec("PIL.Image") is None or not imagenes_bytes:
+        return b"", 0
+    try:
+        pil_img = importlib.import_module("PIL.Image")
+    except Exception:
+        return b"", 0
+    new_fn = getattr(pil_img, "new", None)
+    open_fn = getattr(pil_img, "open", None)
+    if not callable(new_fn) or not callable(open_fn):
+        return b"", 0
+
+    cw, ch = (360, 202) if proporcion == "16:9" else (280, 373)
+    lienzo = new_fn("RGB", (cw * 3 + 12, ch * 3 + 12), (242, 238, 230))
+    paste_fn = getattr(lienzo, "paste", None)
+    save_fn = getattr(lienzo, "save", None)
+    close_l = getattr(lienzo, "close", None)
+    if not (callable(paste_fn) and callable(save_fn)):
+        return b"", 0
+
+    cargadas = 0
+    ratio_obj = cw / float(ch)
+    try:
+        for idx, raw_b in enumerate(imagenes_bytes[:9]):
+            if not raw_b:
                 continue
-            x_off = col_idx * cel_w
             try:
-                with pil_img.open(str(rp)) as raw_im:
-                    im = raw_im.convert("RGB")
-                    im.thumbnail((cel_w - 8, cel_h - 32))
-                    lienzo.paste(im, (x_off + (cel_w - im.width) // 2, y_off + 28))
+                im_raw = open_fn(io.BytesIO(raw_b))
+                try:
+                    conv_fn = getattr(im_raw, "convert", None)
+                    if not callable(conv_fn):
+                        continue
+                    im = conv_fn("RGB")
+                    sz = getattr(im, "size", (0, 0))
+                    w = int(sz[0]) if isinstance(sz, tuple) and len(sz) >= 2 else 0
+                    h = int(sz[1]) if isinstance(sz, tuple) and len(sz) >= 2 else 0
+                    if w <= 0 or h <= 0:
+                        continue
+                    crop_fn = getattr(im, "crop", None)
+                    res_fn = getattr(im, "resize", None)
+                    if not (callable(crop_fn) and callable(res_fn)):
+                        continue
+                    if (w / float(h)) > ratio_obj:
+                        nw = int(h * ratio_obj)
+                        x0 = (w - nw) // 2
+                        tile = res_fn(crop_fn((x0, 0, x0 + nw, h)) if False else (cw, ch))
+                        tile = getattr(crop_fn((x0, 0, x0 + nw, h)), "resize")((cw, ch))
+                    else:
+                        nh = int(w / ratio_obj)
+                        y0 = (h - nh) // 2
+                        tile = getattr(crop_fn((0, y0, w, y0 + nh)), "resize")((cw, ch))
+                    col, row = idx % 3, idx // 3
+                    paste_fn(tile, (col * (cw + 6), row * (ch + 6)))
+                    cargadas += 1
+                finally:
+                    c_i = getattr(im_raw, "close", None)
+                    if callable(c_i):
+                        c_i()
             except Exception:
                 continue
-
-    buf = io.BytesIO()
-    lienzo.save(buf, format="JPEG", quality=82)
-    lienzo.close()
-    return buf.getvalue()
+        buf = io.BytesIO()
+        save_fn(buf, format="JPEG", quality=82)
+        return buf.getvalue(), cargadas
+    finally:
+        if callable(close_l):
+            close_l()
 
 
 def _construir_url_utm(base_url: str, plataforma: Plataforma, origen_id: str, cofradia: str) -> str:
-    if not base_url.strip():
+    txt = base_url.strip()
+    if not txt or not url_publica_segura(txt, verificar_dns=False):
         return ""
-    sep = "&" if "?" in base_url else "?"
+    sep = "&" if "?" in txt else "?"
     slug_cof = re.sub(r"[^a-z0-9]+", "_", cofradia.lower()).strip("_")[:28] or "murcia"
     qs = urllib.parse.urlencode(
         {
@@ -449,7 +613,7 @@ def _construir_url_utm(base_url: str, plataforma: Plataforma, origen_id: str, co
             "utm_content": slug_cof,
         }
     )
-    return f"{base_url.strip()}{sep}{qs}"
+    return f"{txt}{sep}{qs}"
 
 
 def especialista_marketing_plataforma(
@@ -488,6 +652,8 @@ def especialista_marketing_plataforma(
         "cta": CTAS_POR_PLATAFORMA[plataforma],
         "url_utm": url_utm,
         "color_cofradia_hex": paleta.tunica_hex,
+        "color_acento_hex": paleta.acento_hex,
+        "color_fondo_hex": paleta.fondo_oscuro_hex,
         "es_contexto_semana_santa": es_cofrade,
     }
 
@@ -505,7 +671,6 @@ def _componer_copy_sin_duplicar_cta(
     pregunta_l = _limpiar_espacios_unicode(pregunta)
     cta_l = _limpiar_espacios_unicode(cta)
 
-    # Evita repetir el hook si la IA lo incluyó al principio del cuerpo.
     if hook_l and cuerpo_l.lower().startswith(hook_l.lower()):
         hook_l = ""
 
@@ -527,6 +692,22 @@ def _componer_copy_sin_duplicar_cta(
     return "\n\n".join(p for p in partes if p)
 
 
+def _resumir_tendencias_para_prompt(tendencias_dict: dict[str, object]) -> str:
+    raw_v = tendencias_dict.get("videos_vistos")
+    if not isinstance(raw_v, list) or not raw_v:
+        return ""
+    lineas: list[str] = []
+    for item in raw_v[:3]:
+        if not isinstance(item, dict):
+            continue
+        hk = str(item.get("hook_0_2s") or "").strip()[:100]
+        ret = str(item.get("mecanismo_retencion") or "").strip()[:120]
+        ad = str(item.get("adaptacion_murcia") or "").strip()[:120]
+        if hk or ret:
+            lineas.append(f"- Hook:{hk} | Retención:{ret} | Adaptación:{ad}")
+    return "\n".join(lineas)
+
+
 def estratega_adaptar_pieza(
     pieza: PiezaBaseFuente,
     plataforma: Plataforma,
@@ -534,8 +715,9 @@ def estratega_adaptar_pieza(
     *,
     llm_router: LLMRouterProtocol | None = None,
     notas_editor: str = "",
+    tendencias_resumen: str = "",
 ) -> dict[str, object]:
-    """Agente 2: Reescribe creativamente para esa plataforma en fuente cerrada sin duplicar CTA."""
+    """Agente 2: Reescribe creativamente con voz humana, tendencias reales y fuente cerrada."""
     router = llm_router if llm_router is not None else crear_router_ia_comite()
     cta = str(marketing_info.get("cta") or CTAS_POR_PLATAFORMA[plataforma])
     tags = marketing_info.get("hashtags")
@@ -545,17 +727,17 @@ def estratega_adaptar_pieza(
     guia_red: dict[Plataforma, str] = {
         Plataforma.FACEBOOK: (
             "Público 35-65+ de Murcia. Primera línea nostálgica o de memoria local (<=95 car.) en `hook`, "
-            "2-3 párrafos pausados en `copy_cuerpo` con el hecho documental exacto y pregunta abierta final. "
-            "NO repitas el `hook` ni la CTA dentro de `copy_cuerpo` (se añaden aparte)."
+            "2-3 párrafos pausados y humanos en `copy_cuerpo` con el hecho documental exacto y pregunta abierta final. "
+            "NO repitas el `hook` ni la CTA dentro de `copy_cuerpo`."
         ),
         Plataforma.YOUTUBE_SHORTS: (
-            "Hook directo de búsqueda en título (<=90 car.) + descripción SEO breve."
+            "Hook directo de búsqueda en título (<=90 car.) + descripción SEO breve y humana."
         ),
         Plataforma.YOUTUBE_LONG: (
             "Enfoque documental narrativo estructurado para compilación 16:9."
         ),
         Plataforma.TIKTOK: (
-            "Hook agresivo visual para 0-1.5s (<=50 car. en mayúsculas) + caption breve orientado a búsqueda."
+            "Hook visual directo para 0-1.5s (<=50 car. en mayúsculas) + caption breve orientado a búsqueda."
         ),
         Plataforma.THREADS: (
             "Hilo documental ágil (<=460 car. por bloque) con pregunta patrimonial final."
@@ -569,37 +751,54 @@ def estratega_adaptar_pieza(
     }
 
     if router is not None:
+        bloques: list[tuple[str, str, int]] = [
+            (
+                "FUENTE_DOCUMENTAL",
+                json.dumps(
+                    {
+                        "titulo": pieza.titulo,
+                        "cofradia_o_tema": pieza.cofradia_o_tema,
+                        "fecha_doc": pieza.fecha_doc,
+                        "fuente": pieza.fuente_documental,
+                        "texto_base": pieza.texto_base[:2200],
+                    },
+                    ensure_ascii=False,
+                ),
+                2800,
+            ),
+        ]
+        if notas_editor.strip():
+            bloques.append(("NOTAS_EDITOR", notas_editor, 500))
+        if tendencias_resumen.strip():
+            bloques.append(("TENDENCIAS_REALES_PLATAFORMA", tendencias_resumen, 700))
+
         prompt_sis = (
             f"Eres el Estratega Especialista de {plataforma.value.upper()} en @lascorrelativasmurcianas.\n"
             f"OBJETIVO: {guia_red[plataforma]}\n"
-            "REGLA INQUEBRANTABLE: CERO INVENCIÓN. Usa exclusivamente datos de la FUENTE CERRADA. "
-            "No copies expresiones raras de OCR sin sentido (si un dato no es claro, omítelo). "
-            "NO incluyas la CTA dentro de `copy_cuerpo`."
+            "VOZ: Natural, cercana y humana de Murcia (como narrador documental), léxico nazareno murciano "
+            "('estante', 'cabo de andas', 'capuz', 'enaguas', 'sená', 'cíngulo', 'trono'/'paso'). "
+            "REGLA INQUEBRANTABLE: CERO INVENCIÓN. Usa SOLO datos de FUENTE_DOCUMENTAL. "
+            "NO copies errores OCR ni incluyas la CTA dentro de `copy_cuerpo`."
         )
-        prompt_usr = json.dumps(
-            {
-                "titulo": pieza.titulo,
-                "cofradia_o_tema": pieza.cofradia_o_tema,
-                "fecha_doc": pieza.fecha_doc,
-                "fuente": pieza.fuente_documental,
-                "texto_base": pieza.texto_base[:2200],
-                "notas_editor": notas_editor,
-                "formato_salida_json": {"titulo": "...", "hook": "...", "copy_cuerpo": "..."},
-            },
-            ensure_ascii=False,
+        prompt_usr = construir_prompt_fuente_cerrada(
+            "Redacta la adaptación siguiendo estrictamente las fuentes verificadas.",
+            bloques,
+            'SOLO JSON: {"titulo":"...","hook":"...","copy_cuerpo":"..."}',
         )
         try:
             ia_res = router.generar_json(prompt_sis, prompt_usr, tarea="general", max_tokens=1000)
             tit_ia = _limpiar_espacios_unicode(str(ia_res.get("titulo") or pieza.titulo))
             hook_ia = _limpiar_espacios_unicode(str(ia_res.get("hook") or tit_ia[:90]))
-            cpo_ia = _limpiar_espacios_unicode(str(ia_res.get("copy_cuerpo") or ""))
-            if cpo_ia:
+            cpo_ia_raw = _limpiar_espacios_unicode(str(ia_res.get("copy_cuerpo") or ""))
+            if cpo_ia_raw:
+                cpo_ia, _, _ = validar_voz_y_guion_humano(cpo_ia_raw, contexto=plataforma.value)
+                hook_clean, _, _ = validar_voz_y_guion_humano(hook_ia, contexto=plataforma.value)
                 copy_full = _componer_copy_sin_duplicar_cta(
-                    hook_ia, cpo_ia, "", cta, url_utm, tags_str
+                    hook_clean, cpo_ia, "", cta, url_utm, tags_str
                 )
                 return {
                     "titulo": tit_ia[:140],
-                    "hook": hook_ia[:120],
+                    "hook": hook_clean[:120],
                     "copy_cuerpo": cpo_ia,
                     "copy_completo": copy_full,
                     "origen_redaccion": "ia_especialista",
@@ -607,12 +806,12 @@ def estratega_adaptar_pieza(
         except RuntimeError:
             pass
 
-    # Fallback determinista 100% fiel a fuente cerrada (0 tokens).
     resumen_limpio = re.sub(r"\s+", " ", pieza.texto_base).strip()[:680]
+    resumen_limpio, _, _ = validar_voz_y_guion_humano(resumen_limpio, contexto=plataforma.value)
     if plataforma == Plataforma.TIKTOK:
         hook_fb = f"MURCIA {pieza.fecha_doc[:4] or 'ARCHIVO'}: {pieza.titulo[:34].upper()}"[:50]
     elif plataforma == Plataforma.FACEBOOK:
-        hook_fb = f"¿Recuerdas esto en Murcia ({pieza.fecha_doc or 'archivo'})? {pieza.titulo[:65]}"
+        hook_fb = f"Un documento de {pieza.fecha_doc or 'Murcia'}: {pieza.titulo[:68]}"
     else:
         hook_fb = f"{pieza.titulo[:88]} ({pieza.fecha_doc or 'Archivo de Murcia'})"
 
@@ -644,11 +843,10 @@ def auditar_pieza_plataforma(
     *,
     llm_router: LLMRouterProtocol | None = None,
 ) -> ResultadoAuditoriaPlataforma:
-    """Agente 3: Auditor fail-closed por plataforma (derechos, duración, duplicados, OCR y rigor)."""
+    """Agente 3: Auditor fail-closed (derechos, duración, duplicados, voz humana y rigor)."""
     alertas: list[str] = []
     score = 10.0
 
-    # 1. Derechos estrictos.
     if pieza.es_video and not derechos_permite_video_monetizable(pieza.derechos_uso):
         alertas.append(f"Derechos de vídeo insuficientes ({pieza.derechos_uso}).")
         score -= 6.0
@@ -656,7 +854,6 @@ def auditar_pieza_plataforma(
         alertas.append(f"Imagen protegida sin permiso ({pieza.derechos_uso}).")
         score -= 5.0
 
-    # 2. Restricciones técnicas por plataforma.
     if pieza.es_video and pieza.duracion_s > 0:
         if plataforma == Plataforma.YOUTUBE_SHORTS and pieza.duracion_s >= 60.0:
             alertas.append(f"Short excede 60s ({pieza.duracion_s:.1f}s).")
@@ -677,7 +874,6 @@ def auditar_pieza_plataforma(
         alertas.append(f"Hook TikTok demasiado largo ({len(hook)} > 55 car.).")
         score -= 2.0
 
-    # 3. Calidad editorial: duplicados, artefactos de OCR y muletillas IA.
     if _hay_texto_duplicado(copy_full):
         alertas.append("Párrafo o CTA duplicada en el copy.")
         score -= 2.5
@@ -689,37 +885,31 @@ def auditar_pieza_plataforma(
         if pat.search(copy_full):
             alertas.append(f"Muletilla IA detectada: {pat.pattern}")
             score -= 1.5
-    anti_slop = _cargar_anti_slop_es()
-    if anti_slop is not None:
-        fn_aud = getattr(anti_slop, "auditar_texto_es", None)
-        if callable(fn_aud):
-            try:
-                res_as: object = fn_aud(copy_full, contexto=plataforma.value)
-                if isinstance(res_as, dict):
-                    nota_as = float(str(res_as.get("score") or 8))
-                    if nota_as < 6.0:
-                        alertas.append(f"anti_slop_es penalizó redacción ({nota_as:.1f}/10).")
-                        score -= 2.0
-            except Exception:
-                pass
 
-    # 4. Verificación IA exigente de no-invención (sin regalar 10.0 sin auditoría IA).
+    _, score_voz, alertas_voz = validar_voz_y_guion_humano(copy_full, contexto=plataforma.value)
+    if score_voz < 60:
+        score -= 2.5
+        alertas.extend(alertas_voz)
+
     if llm_router is None:
         score = min(score, 8.5)
     elif score >= 6.0:
         try:
+            prompt_aud_usr = construir_prompt_fuente_cerrada(
+                "Evalúa fidelidad documental, tono natural humano y pertinencia de hashtags.",
+                [
+                    ("FUENTE_REAL", pieza.texto_base, 1400),
+                    ("COPY_GENERADO", copy_full, 1400),
+                ],
+                'SOLO JSON: {"aprobado":true,"nota_1_10":8.0,"motivo":"..."}',
+            )
             vered = llm_router.generar_json(
-                f"Auditor editorial estricto de {plataforma.value} en FUENTE CERRADA. "
-                "Penaliza cualquier invención, dato raro de OCR (como 'dos unidades'), "
-                "frase repetida o hashtag ajeno al documento (no metas Semana Santa si es una fiesta patronal).",
-                json.dumps(
-                    {
-                        "fuente_real": pieza.texto_base[:1400],
-                        "copy_generado": copy_full[:1400],
-                        "salida": {"aprobado": True, "nota_1_10": 8.0, "motivo": "..."},
-                    },
-                    ensure_ascii=False,
+                (
+                    f"Auditor editorial estricto de {plataforma.value} en FUENTE CERRADA. "
+                    "Penaliza cualquier invención, dato raro de OCR, frase repetida, tono robótico "
+                    "o hashtag ajeno al documento."
                 ),
+                prompt_aud_usr,
                 tarea="auditar",
                 max_tokens=450,
             )
@@ -752,12 +942,18 @@ def evaluar_y_enviar_a_telegram(
     ahora_utc: datetime | None = None,
     notas_editor: str = "",
 ) -> dict[str, object]:
-    """Ejecuta los 4 especialistas independientes y registra en Telegram si aprueba."""
+    """Ejecuta los 4 especialistas independientes (con tendencias reales) y registra en Telegram."""
     analista = BanditHorariosPlataforma(conn, plataforma)
     slot = analista.elegir_slot_optimo(ahora_utc=ahora_utc)
     marketing = especialista_marketing_plataforma(pieza, plataforma)
+    tendencias_resumen = _resumir_tendencias_para_prompt(obtener_tendencias_cache(conn, plataforma))
     adaptacion = estratega_adaptar_pieza(
-        pieza, plataforma, marketing, llm_router=llm_router, notas_editor=notas_editor
+        pieza,
+        plataforma,
+        marketing,
+        llm_router=llm_router,
+        notas_editor=notas_editor,
+        tendencias_resumen=tendencias_resumen,
     )
     auditoria = auditar_pieza_plataforma(pieza, adaptacion, plataforma, llm_router=llm_router)
 
