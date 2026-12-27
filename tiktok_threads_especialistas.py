@@ -141,7 +141,10 @@ class UrllibPostJsonTransport:
                 raw_err = ""
             try:
                 dec_e: object = json.loads(raw_err)
-                return {"status": int(exc.code), "body": dec_e if isinstance(dec_e, dict) else {"error": redactar_secretos(raw_err)}}
+                return {
+                    "status": int(exc.code),
+                    "body": dec_e if isinstance(dec_e, dict) else {"error": redactar_secretos(raw_err)},
+                }
             except json.JSONDecodeError:
                 return {"status": int(exc.code), "body": {"error": redactar_secretos(raw_err)}}
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc_net:
@@ -349,7 +352,9 @@ def ejecutar_auditoria_tiktok(
             if escanear_tendencias
             else obtener_tendencias_cache(conn, Plataforma.TIKTOK)
         )
-        tend_txt = json.dumps(tendencias.get("videos_vistos", [])[:2], ensure_ascii=False)[:900]
+        raw_vv_tk = tendencias.get("videos_vistos")
+        vv_tk = raw_vv_tk[:2] if isinstance(raw_vv_tk, list) else []
+        tend_txt = json.dumps(vv_tk, ensure_ascii=False)[:900]
 
         # Portadas reales para VISIÓN (solo fuera de mocks offline).
         ordenados = sorted(metricas, key=lambda x: x.score_tiktok(), reverse=True)
@@ -737,13 +742,15 @@ def ejecutar_auditoria_threads(
             if escanear_tendencias
             else obtener_tendencias_cache(conn, Plataforma.THREADS)
         )
+        raw_vv_th = tendencias.get("videos_vistos")
+        vv_th = raw_vv_th[:1] if isinstance(raw_vv_th, list) else []
         horarios_th = resumen_horarios_plataforma(conn, Plataforma.THREADS)
         auditoria: dict[str, object] = {
             "fecha_iso": utc_now_iso(),
             "plataforma": Plataforma.THREADS.value,
             "threads_analizados": len(metricas),
             "mejores_horarios_threads": horarios_th,
-            "tendencias_resumen": json.dumps(tendencias.get("videos_vistos", [])[:1], ensure_ascii=False)[:600],
+            "tendencias_resumen": json.dumps(vv_th, ensure_ascii=False)[:600],
             "detalle": [m.to_dict() for m in metricas],
         }
 
