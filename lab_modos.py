@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+import urllib.parse
 from typing import Any
 
 import ia_comite
@@ -23,6 +24,11 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image
+
+try:
+    from ecosistema_contratos import redactar_secretos as _redactar_secretos_ec
+except Exception:
+    _redactar_secretos_ec = None
 
 pymupdf: Any = None
 try:
@@ -45,6 +51,7 @@ GITHUB_TOKEN = (
     or ""
 ).strip()
 GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
+GITHUB_API_VERSION = "2026-03-10"
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
@@ -65,6 +72,8 @@ PLUGINS_DIR = "modos_lab_plugins"
 PLANTILLA_LIMPIA_PLUGIN = "prensa_macro_doc.py"
 CARPETA_SANDBOX = "LAB_SANDBOX_PRUEBAS"
 PREFIJO_NO_APLICA = "NO_APLICA_ARCHIVOS:"
+
+_APPS_SCRIPT_HOSTS_OK = frozenset({"script.google.com", "script.googleusercontent.com"})
 
 # NO modificar sin sincronizar exactamente con auditor_sistema.py y watchdog_autofix.py (tests_sistema.py)
 ARCHIVOS_PROHIBIDOS_AUTO = {
@@ -105,6 +114,19 @@ def _es_ruta_local_segura(rel: str) -> bool:
     return os.path.isfile(os.path.join(ROOT, rel))
 
 
+def _es_url_apps_script_segura(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(str(url or "").strip())
+    except ValueError:
+        return False
+    return (
+        parsed.scheme.lower() == "https"
+        and (parsed.hostname or "").lower() in _APPS_SCRIPT_HOSTS_OK
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
 def _get_services() -> tuple[Any, Any]:
     global sheets_svc, drive_svc
     if sheets_svc is None or drive_svc is None:
@@ -130,14 +152,20 @@ def _leer_archivo_utf8(rel: str) -> str:
 
 def _log_seguro(msg: object) -> str:
     s = str(msg)
-    return s.replace(WEBAPP_SECRET, "***") if WEBAPP_SECRET else s
+    if _redactar_secretos_ec is not None:
+        s = _redactar_secretos_ec(s)
+    if WEBAPP_SECRET and len(WEBAPP_SECRET) >= 6:
+        s = s.replace(WEBAPP_SECRET, "***")
+    if GITHUB_TOKEN and len(GITHUB_TOKEN) >= 8:
+        s = s.replace(GITHUB_TOKEN, "***")
+    return s
 
 
 def _avisar_seguro(titulo: str, cuerpo: str) -> None:
     try:
-        notificador.enviar_aviso(titulo, cuerpo)
+        notificador.enviar_aviso(titulo, _log_seguro(cuerpo))
     except Exception as e:
-        print(f"   [Aviso notificador] {str(e)[:120]}")
+        print(f"   [Aviso notificador] {_log_seguro(e)[:120]}")
 
 
 def _sheets_exec_lab(req: Any) -> Any:
@@ -160,7 +188,18 @@ def _sheets_exec_lab(req: Any) -> Any:
 
 
 def _gh_headers() -> dict[str, str]:
-    return {"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
+    return {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
+        "User-Agent": "Correlativas-Lab-Modos/4.5",
+    }
+
+
+def _validar_repo_github() -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", GITHUB_REPO):
+        raise RuntimeError(f"GITHUB_REPOSITORY inválido: {GITHUB_REPO!r}")
+    return GITHUB_REPO
 
 
 def _run(cmd: list[str], cwd: str = ROOT, check: bool = True, timeout_s: int = 120) -> tuple[int, str]:
@@ -173,7 +212,7 @@ def _run(cmd: list[str], cwd: str = ROOT, check: bool = True, timeout_s: int = 1
         p = subprocess.run(cmd_exec, cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
         out = (p.stdout or "") + "\n" + (p.stderr or "")
         if check and p.returncode != 0:
-            raise RuntimeError(f"Comando {' '.join(cmd)} falló:\n{out[-1200:]}")
+            raise RuntimeError(f"Comando {' '.join(cmd)} falló:\n{_log_seguro(out[-1200:])}")
         return p.returncode, out
     except subprocess.TimeoutExpired as exc:
         msg = f"TIMEOUT ({timeout_s}s) en comando: {' '.join(cmd)}"
@@ -248,6 +287,27 @@ def _buscar_fila_propuesta(id_prop: str) -> tuple[int | None, list[Any] | None]:
     return None, None
 
 
+def _buscar_primera_propuesta_pendiente() -> tuple[str, int | None, list[Any] | None]:
+    """Localiza la primera propuesta en estado vacío o PROPUESTA para ejecución automática."""
+    s_svc, _ = _get_services()
+    resp = _sheets_exec_lab(
+        s_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!A2:P"
+        )
+    )
+    rows = resp.get("values", []) if isinstance(resp, dict) else []
+    for idx, r in enumerate(rows, start=2):
+        if not isinstance(r, list) or not r:
+            continue
+        pid = str(r[0]).strip()
+        if not pid:
+            continue
+        est = str(r[11] if len(r) > 11 else "PROPUESTA").strip().upper()
+        if est in ("", "PROPUESTA"):
+            return pid, idx, r
+    return "", None, None
+
+
 def _actualizar_propuesta(
     fila: int,
     estado: str,
@@ -300,11 +360,18 @@ def _eliminar_demo_drive(url_o_id: object) -> None:
     val = str(url_o_id or "").strip()
     if not val or not DRIVE_UPLOAD_URL or "http" not in val:
         return
+    if not _es_url_apps_script_segura(DRIVE_UPLOAD_URL):
+        print("   [Aviso autolimpieza Drive] DRIVE_UPLOAD_URL fuera de allowlist Apps Script.")
+        return
     try:
         pay: dict[str, str] = {"accion": "eliminar_archivo", "url": val}
         if WEBAPP_SECRET:
             pay["secret"] = WEBAPP_SECRET
-        _HTTP.post(DRIVE_UPLOAD_URL, json=pay, allow_redirects=True, timeout=20)
+        resp = _HTTP.post(DRIVE_UPLOAD_URL, json=pay, allow_redirects=False, timeout=20)
+        if resp.status_code in (301, 302, 303):
+            loc = str(resp.headers.get("Location") or "").strip()
+            if _es_url_apps_script_segura(loc):
+                _HTTP.get(loc, allow_redirects=False, timeout=15)
         print(f"   🗑️ Autolimpieza Drive: borrado demo anterior ({val[:60]})")
     except Exception as e:
         print(f"   [Aviso autolimpieza Drive] {_log_seguro(e)[:120]}")
@@ -415,7 +482,7 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
         try:
             rc_rf, out_rf = _run(["ruff", "check", *py_mods, "--select", "E9,F63,F7,F82,F823"], check=False, timeout_s=45)
             if rc_rf == 1:
-                return False, f"Ruff detectó fallo:\n{out_rf[-1000:]}"
+                return False, f"Ruff detectó fallo:\n{_log_seguro(out_rf[-1000:])}"
         except FileNotFoundError:
             pass
 
@@ -431,16 +498,16 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
     if os.path.isfile(os.path.join(ROOT, "tests_sistema.py")):
         rc, out = _run([sys.executable, "tests_sistema.py"], check=False, timeout_s=120)
         if rc != 0:
-            return False, f"tests_sistema.py falló:\n{out[-1500:]}"
+            return False, f"tests_sistema.py falló:\n{_log_seguro(out[-1500:])}"
 
     if any(r.startswith("remotion_tv/") and r.endswith((".ts", ".tsx")) for r in rutas_modificadas):
         rem_dir = os.path.join(ROOT, "remotion_tv")
         rc_ts, out_ts = _run(["npx", "tsc", "--noEmit"], cwd=rem_dir, check=False, timeout_s=90)
         if rc_ts != 0:
-            return False, f"TypeScript falló en remotion_tv:\n{out_ts[-1200:]}"
+            return False, f"TypeScript falló en remotion_tv:\n{_log_seguro(out_ts[-1200:])}"
         rc_comp, out_comp = _run(["npx", "remotion", "compositions", "src/index.ts"], cwd=rem_dir, check=False, timeout_s=90)
         if rc_comp != 0:
-            return False, f"Remotion compositions falló:\n{out_comp[-1000:]}"
+            return False, f"Remotion compositions falló:\n{_log_seguro(out_comp[-1000:])}"
 
     yml_mods = [r for r in rutas_modificadas if r.endswith((".yml", ".yaml")) and os.path.exists(os.path.join(ROOT, r))]
     if yml_mods:
@@ -456,7 +523,7 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
                 check=False, timeout_s=45,
             )
             if rc_al == 1:
-                return False, f"Actionlint falló:\n{out_al[-1000:]}"
+                return False, f"Actionlint falló:\n{_log_seguro(out_al[-1000:])}"
         except FileNotFoundError:
             pass
 
@@ -610,12 +677,12 @@ def _generar_cambios_en_rama(
 
         if usar_parches:
             esquema_salida = (
-                f"DEVUELVE SOLO JSON con PARCHES EXACTOS (ahorra tokens):\n"
+                "DEVUELVE SOLO JSON con PARCHES EXACTOS (ahorra tokens):\n"
                 f'{{"modo_lab_id":"...","resumen_cambio":"...","parches":{{"{archivos_obj[0]}":[{{"buscar":"fragmento único exacto","reemplazar":"fragmento nuevo"}}]}}}}'
             )
         else:
             esquema_salida = (
-                f"DEVUELVE SOLO JSON:\n"
+                "DEVUELVE SOLO JSON:\n"
                 f'{{"modo_lab_id":"...","resumen_cambio":"...","archivos":{{"{archivos_obj[0]}":"contenido completo..."}}}}'
             )
 
@@ -722,7 +789,7 @@ def _generar_cambios_en_rama(
             return True, str(res.get("resumen_cambio") or tit), modo_creado, sorted(set(rutas_escritas))
 
         ultimo_error = err_val
-        print(f"   [Validación fallida {intento_cod + 1}/3] {err_val[:300]}")
+        print(f"   [Validación fallida {intento_cod + 1}/3] {_log_seguro(err_val[:300])}")
         _restaurar_backups(backups, rutas_escritas)
 
     return False, ultimo_error or "No se pudo generar solución válida tras 3 intentos.", "", []
@@ -813,13 +880,15 @@ def _cargar_muestra_sandbox(rm: Any) -> dict[str, Any] | None:
                 pag = max(1, int(mp.group(1)))
             if b_orig.startswith(b"%PDF-") and pymupdf is not None:
                 doc = pymupdf.open(stream=b_orig, filetype="pdf")
-                pix = doc[max(0, min(len(doc) - 1, pag - 1))].get_pixmap(dpi=190, alpha=False)
-                orig_img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                doc.close()
+                try:
+                    pix = doc[max(0, min(len(doc) - 1, pag - 1))].get_pixmap(dpi=190, alpha=False)
+                    orig_img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                finally:
+                    doc.close()
             else:
                 orig_img = rm.bytes_a_imagen_pil(b_orig).convert("RGB")
         except Exception as e_img:
-            print(f"   [Aviso Sandbox fila {num_fila_h}] {e_img}")
+            print(f"   [Aviso Sandbox fila {num_fila_h}] {_log_seguro(e_img)[:140]}")
             continue
 
         caja = jm.get("caja_recorte_norm")
@@ -969,7 +1038,7 @@ def _renderizar_demo_y_reauditar(modo_objetivo: str, id_prop: str, prop_row: lis
             url_up = str(up.get("url") or "") if isinstance(up, dict) else ""
             return url_up, audit_res
     except Exception as e:
-        msg = f"FAIL-CLOSED: Crash en render/re-auditoría demo: {str(e)[:260]}"
+        msg = f"FAIL-CLOSED: Crash en render/re-auditoría demo: {_log_seguro(e)[:260]}"
         print(f"   ❌ {msg}")
         return "", {"aprobado": False, "nota_1_10": 0, "diagnostico_duro": msg}
 
@@ -978,14 +1047,16 @@ def _comentar_pr_existente(pr_num: str, texto_md: str) -> None:
     if not pr_num or not GITHUB_TOKEN:
         return
     try:
+        repo = _validar_repo_github()
         _HTTP.post(
-            f"https://api.github.com/repos/{GITHUB_REPO}/issues/{pr_num}/comments",
+            f"https://api.github.com/repos/{repo}/issues/{pr_num}/comments",
             headers=_gh_headers(),
             json={"body": texto_md},
+            allow_redirects=False,
             timeout=15,
         )
     except Exception as e:
-        print(f"   [Aviso comentario PR #{pr_num}] {str(e)[:100]}")
+        print(f"   [Aviso comentario PR #{pr_num}] {_log_seguro(e)[:100]}")
 
 
 def _sync_rama_con_main() -> None:
@@ -1095,8 +1166,9 @@ def accion_crear_o_probar(fila: int, row: list[Any], solo_demo: bool = False) ->
     if not pr_num_actual:
         if not GITHUB_TOKEN:
             raise RuntimeError("Falta GITHUB_PAT/GH_PAT/GITHUB_TOKEN para crear PR.")
+        repo = _validar_repo_github()
         r_pr = _HTTP.post(
-            f"https://api.github.com/repos/{GITHUB_REPO}/pulls",
+            f"https://api.github.com/repos/{repo}/pulls",
             headers=_gh_headers(),
             json={
                 "title": f"[LAB] {row[4] if len(row) > 4 else ID_PROPUESTA}",
@@ -1111,6 +1183,7 @@ def accion_crear_o_probar(fila: int, row: list[Any], solo_demo: bool = False) ->
                     f"{bloque_audit_pr}"
                 ),
             },
+            allow_redirects=False,
             timeout=20,
         )
         if r_pr.status_code in (200, 201):
@@ -1119,11 +1192,12 @@ def accion_crear_o_probar(fila: int, row: list[Any], solo_demo: bool = False) ->
                 pr_num_actual = str(d_pr.get("number") or "")
                 pr_url_actual = str(d_pr.get("html_url") or "")
         elif r_pr.status_code == 422:
-            owner = GITHUB_REPO.split("/")[0]
+            owner = repo.split("/")[0]
             r_ex = _HTTP.get(
-                f"https://api.github.com/repos/{GITHUB_REPO}/pulls",
+                f"https://api.github.com/repos/{repo}/pulls",
                 headers=_gh_headers(),
                 params={"head": f"{owner}:{rama}", "base": "main", "state": "open"},
+                allow_redirects=False,
                 timeout=15,
             )
             prs_abiertos = r_ex.json() if r_ex.status_code == 200 else []
@@ -1131,9 +1205,9 @@ def accion_crear_o_probar(fila: int, row: list[Any], solo_demo: bool = False) ->
                 pr_num_actual = str(prs_abiertos[0].get("number") or "")
                 pr_url_actual = str(prs_abiertos[0].get("html_url") or "")
             else:
-                raise RuntimeError(f"GitHub rechazó PR (HTTP 422): {r_pr.text[:250]}")
+                raise RuntimeError(f"GitHub rechazó PR (HTTP 422): {_log_seguro(r_pr.text[:250])}")
         else:
-            raise RuntimeError(f"Error creando PR (HTTP {r_pr.status_code}): {r_pr.text[:250]}")
+            raise RuntimeError(f"Error creando PR (HTTP {r_pr.status_code}): {_log_seguro(r_pr.text[:250])}")
     else:
         _comentar_pr_existente(
             pr_num_actual,
@@ -1155,19 +1229,26 @@ def accion_aprobar_merge(fila: int, row: list[Any], estado_final: str = "APLICAD
     pr_num = str(row[12] if len(row) > 12 else "").strip()
     if not pr_num:
         raise RuntimeError("No hay PR_Number en esta fila.")
+    repo = _validar_repo_github()
     r_m = _HTTP.put(
-        f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{pr_num}/merge",
+        f"https://api.github.com/repos/{repo}/pulls/{pr_num}/merge",
         headers=_gh_headers(),
         json={"merge_method": "squash", "commit_title": f"Aceptado ({estado_final}): {row[4] if len(row) > 4 else ID_PROPUESTA}"},
+        allow_redirects=False,
         timeout=25,
     )
     if r_m.status_code not in (200, 201):
-        raise RuntimeError(f"Error merge PR #{pr_num} (HTTP {r_m.status_code}): {r_m.text[:250]}")
+        raise RuntimeError(f"Error merge PR #{pr_num} (HTTP {r_m.status_code}): {_log_seguro(r_m.text[:250])}")
     d_m = r_m.json()
     sha = str(d_m.get("sha") or "") if isinstance(d_m, dict) else ""
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
     try:
-        _HTTP.delete(f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}", headers=_gh_headers(), timeout=15)
+        _HTTP.delete(
+            f"https://api.github.com/repos/{repo}/git/refs/heads/lab/{slug}",
+            headers=_gh_headers(),
+            allow_redirects=False,
+            timeout=15,
+        )
     except Exception:
         pass
     _eliminar_demo_drive(row[15] if len(row) > 15 else "")
@@ -1186,7 +1267,6 @@ def accion_auto_reparar_seguro(fila: int, row: list[Any]) -> None:
     if not archs or any(a in ARCHIVOS_PROHIBIDOS_AUTO or a == "modos_lab.py" for a in archs):
         raise RuntimeError(f"Seguridad: archivos protegidos en {archs}.")
 
-    # Evita fallo rojo en proposals RADAR_* con archivos ajenos al repositorio.
     if tipo in ("RADAR_TECH", "RADAR_GITHUB") and not any(_es_ruta_local_segura(a) for a in archs):
         _descartar_por_no_aplica(fila, f"{PREFIJO_NO_APLICA} Ninguno existe en este repo ({', '.join(archs)}).")
         return
@@ -1246,12 +1326,26 @@ def accion_descartar_pr(fila: int, row: list[Any]) -> None:
     pr_num = str(row[12] if len(row) > 12 else "").strip()
     if pr_num and GITHUB_TOKEN:
         try:
-            _HTTP.patch(f"https://api.github.com/repos/{GITHUB_REPO}/pulls/{pr_num}", headers=_gh_headers(), json={"state": "closed"}, timeout=15)
+            repo = _validar_repo_github()
+            _HTTP.patch(
+                f"https://api.github.com/repos/{repo}/pulls/{pr_num}",
+                headers=_gh_headers(),
+                json={"state": "closed"},
+                allow_redirects=False,
+                timeout=15,
+            )
         except Exception as e:
-            print(f"   [Aviso cerrando PR] {str(e)[:100]}")
+            print(f"   [Aviso cerrando PR] {_log_seguro(e)[:100]}")
     slug = re.sub(r"[^a-zA-Z0-9_-]", "-", ID_PROPUESTA.lower())
     try:
-        _HTTP.delete(f"https://api.github.com/repos/{GITHUB_REPO}/git/refs/heads/lab/{slug}", headers=_gh_headers(), timeout=15)
+        if GITHUB_TOKEN:
+            repo = _validar_repo_github()
+            _HTTP.delete(
+                f"https://api.github.com/repos/{repo}/git/refs/heads/lab/{slug}",
+                headers=_gh_headers(),
+                allow_redirects=False,
+                timeout=15,
+            )
     except Exception:
         pass
     _eliminar_demo_drive(row[15] if len(row) > 15 else "")
@@ -1290,8 +1384,9 @@ def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
             desc_cnt += 1
         except Exception as e_f:
             err_cnt += 1
-            print(f"   ❌ Falló reintento de {pid}: {str(e_f)[:200]}")
-            _actualizar_propuesta(fila_f, "ERROR_PR", video_url=f"Error: {str(e_f)[:160]}")
+            msg_ef = _log_seguro(e_f)[:200]
+            print(f"   ❌ Falló reintento de {pid}: {msg_ef}")
+            _actualizar_propuesta(fila_f, "ERROR_PR", video_url=f"Error: {msg_ef[:160]}")
             _run(["git", "reset", "--hard", "HEAD"], check=False, timeout_s=20)
             _run(["git", "clean", "-fd", PLUGINS_DIR], check=False, timeout_s=20)
         if pos + 1 < len(seleccionadas):
@@ -1303,13 +1398,26 @@ def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
 
 
 def main() -> None:
-    print(f"=== LAB MODOS v4.4 (TY + RUFF-S + RADAR-GUARD): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
+    global ID_PROPUESTA
+    print(f"=== LAB MODOS v4.5 (GH-API 2026-03-10 + AUTO-SELECT + REDIRECT-GUARD): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
     if ACCION_LAB == "reintentar_fallidas":
         accion_reintentar_fallidas()
         return
-    if not ID_PROPUESTA:
+
+    fila: int | None = None
+    row: list[Any] | None = None
+    if not ID_PROPUESTA and ACCION_LAB == "crear_pr_mejora":
+        pid_auto, fila, row = _buscar_primera_propuesta_pendiente()
+        if not pid_auto or fila is None or row is None:
+            print("✓ No hay propuestas en estado PROPUESTA pendientes de PR.")
+            return
+        ID_PROPUESTA = pid_auto
+        print(f"-> Auto-seleccionada primera propuesta pendiente: {ID_PROPUESTA} (fila {fila})")
+    elif not ID_PROPUESTA:
         raise RuntimeError(f"Falta ID_PROPUESTA para la acción '{ACCION_LAB}'.")
-    fila, row = _buscar_fila_propuesta(ID_PROPUESTA)
+    else:
+        fila, row = _buscar_fila_propuesta(ID_PROPUESTA)
+
     if fila is None or row is None:
         raise RuntimeError(f"No se encontró {ID_PROPUESTA} en '{TAB_PROPUESTAS}'.")
     try:
@@ -1332,7 +1440,7 @@ def main() -> None:
     except PropuestaNoAplicableError:
         return
     except Exception as e:
-        _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {str(e)[:160]}")
+        _actualizar_propuesta(fila, "ERROR_PR", video_url=f"Error: {_log_seguro(e)[:160]}")
         raise
 
 
