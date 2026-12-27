@@ -3,10 +3,15 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "build": "remotion render src/index.ts DocumentalTV out.mp4"
+    "build": "remotion render src/index.ts DocumentalTV out.mp4",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@remotion/cli": "4.0.551",
+    "@remotion/paths": "4.0.551",
+    "@remotion/sfx": "4.0.551",
+    "@remotion/shapes": "4.0.551",
+    "@remotion/transitions": "4.0.551",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "remotion": "4.0.551",
