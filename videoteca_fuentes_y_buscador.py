@@ -1,16 +1,22 @@
-"""Buscador multi-videoteca y sucesos Semana Santa de Murcia (techo técnico multi-mecanismo v7).
+"""Buscador multi-videoteca y sucesos Semana Santa de Murcia (techo técnico multi-mecanismo v8).
 
 Combina 6 motores reales verificados (0 tokens IA) + filtro estricto unificado de tus 4 bots:
 1. `cine.patrimonio.digital` (WP REST API `/wp-json/wp/v2/posts`): extrae episodios reales
    de *La Mañana de Salzillo*, cine doméstico años 70 y documentales de Semana Santa/Salzillo.
 2. `regmurcia.com` (crawl HTML SSRF-seguro): descubre y recorre índices reales de vídeos de
    Semana Santa y Francisco Salzillo en Fundación Integra.
-3. `yt-dlp --flat-playlist`: búsqueda archivística rápida en YouTube (`ytsearch12:...`).
+3. `yt-dlp`: búsqueda archivística rápida en YouTube (`--flat-playlist`) + verificación real
+   de licencia Creative Commons (`CC_BY_OK`) en los candidatos que pasan el filtro estricto.
 4. RTVE Play API oficial: IDs `32434` (Noticias Murcia), `76210` (Semana Santa en RTVE)
    y `50991` (NO-DO) con cursor persistente de 8 páginas/turno.
 5. Wikimedia Commons: búsqueda + recorrido real de `categorymembers` en
    `Category:Holy_Week_in_Murcia`, `Category:Francisco_Salzillo` y `Category:Salzillo_Museum`.
 6. Internet Archive: Lucene `OR` amplio + `/services/search/v1/scrape` + `Metadata API` MP4.
+
+Flujo de cierre con `videoteca_editor_identificador.py`:
+- Sincroniza `AUTORIZADO` / `PRIORIZAR` / `IGNORAR` desde Google Sheets al arranque.
+- `obtener_cola_cronologica()` entrega al editor tanto MP4 libres directos como vídeos
+  `CC_BY_OK` o `AUTORIZADO` con `url_ficha` (YouTube / CinePD / RegMurcia / RTVE).
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -180,7 +186,6 @@ _RX_PROCESION_ESTRICTA = re.compile(
     re.I,
 )
 
-# Núcleo para rescatar cuando el texto incluye ruido secundario (p.ej. "Salzillo" + mención de pasada a fiestas).
 _RX_SS_NUCLEO_RESCATE = re.compile(
     r"\b(?:semana\s+santa|procesion(?:es|al)?|cofrad(?:ia|ias)|archicofrad(?:ia|ias)|"
     r"nazaren(?:o|os)|estante(?:s)?|colora(?:o|os)|salzill(?:o|os)|museo\s+salzillo|"
@@ -188,7 +193,6 @@ _RX_SS_NUCLEO_RESCATE = re.compile(
     re.I,
 )
 
-# NO incluye "pelicula" suelta porque en un archivo de cine/vídeo describiría el propio soporte.
 _FALSOS_POSITIVOS_ADMIN_Y_CATALOGO: tuple[str, ...] = (
     "jefatura provincial de trafico", "licencias de conduccion", "permiso de conducir", "carnet de conducir",
     "servicio militar", "requisitorias", "pozos artesianos", "boletin de minas",
@@ -309,12 +313,15 @@ class HallazgoVideo:
     es_murcia_capital: bool
 
     def apto_descarga_auto(self) -> bool:
-        """Solo descarga automáticamente contenido libre con URL HTTPS pública segura."""
-        return (
-            ld.permite_monetizacion_video(self.derechos_video)
-            and self.url_descarga_directa.startswith("https://")
+        """True si es libre/autorizado y tiene URL HTTPS pública (directa o ficha yt-dlp)."""
+        tiene_url = (
+            self.url_descarga_directa.startswith("https://")
             and url_publica_segura(self.url_descarga_directa, verificar_dns=False)
+        ) or (
+            self.url_ficha.startswith("https://")
+            and url_publica_segura(self.url_ficha, verificar_dns=False)
         )
+        return ld.permite_monetizacion_video(self.derechos_video) and tiene_url
 
     def to_dict(self) -> dict[str, object]:
         data = asdict(self)
@@ -396,7 +403,6 @@ def _extraer_anio(texto: str, fallback: int = 9999) -> int:
 
 
 def _clasificar_cofradia_video(texto: str) -> str:
-    """Desambiguación murciana exacta portada de `bot_hemerotecas_libros.py` + `cazador`."""
     t = _limpiar(texto)
     t_fe = re.sub(r"\b(?:dar|buena|mala|de|acto\s+de|publica)\s+fe\b", " ", t)
     t_sal = re.sub(r"\b(?:estado\s+de|buena|mala|por|en)\s+salud\b|\bsalud\s+publica\b", " ", t)
@@ -493,7 +499,6 @@ def _es_murcia_capital_relevante(titulo: str, descripcion: str) -> bool:
 
 
 def _motivo_rechazo_tematico(titulo: str, descripcion: str) -> str:
-    """Devuelve '' si es válido, o la razón exacta por la que se descartó."""
     tit_n = _limpiar(titulo)
     todo_n = _limpiar(f"{titulo} {descripcion}")
     todo_limpio = _RX_RUIDO_COMERCIAL_SALZILLO.sub(" ", todo_n)
@@ -523,7 +528,6 @@ def _es_semana_santa_o_salzillo_estricto(titulo: str, descripcion: str) -> bool:
 
 
 def _puntuar_suceso_video(titulo: str, descripcion: str, eje_origen: str = "general") -> tuple[str, int]:
-    """Puntuación por proximidad portada de `bot_cazador_sucesos.py` v3 (<=550 chars)."""
     todo = _limpiar(f"{titulo} {descripcion}")
     todo_limpio = _RX_RUIDO_COMERCIAL_SALZILLO.sub(" ", todo)
     pos_proc = [(m.start(), m.end()) for m in _RX_PROCESION_ESTRICTA.finditer(todo_limpio)]
@@ -586,7 +590,6 @@ def _dominio(url: str) -> str:
 
 
 def _fetch_html_seguro(url: str, timeout_s: float = 12.0) -> str:
-    """Descarga HTML público con validación SSRF/DNS y redirecciones seguras."""
     if not url_publica_segura(url, verificar_dns=True):
         return ""
     req = urllib.request.Request(  # noqa: S310
@@ -643,6 +646,39 @@ def es_descarga_segura_runner(url: str, max_bytes: int = _MAX_TAMANO_SEGURO_BYTE
     return True, size, rangos
 
 
+def _verificar_licencia_youtube_ytdlp(ytdlp_bin: str, yurl: str) -> tuple[str, str, str, int]:
+    """Consulta metadatos individuales reales de YouTube para detectar Creative Commons."""
+    if not url_publica_segura(yurl, verificar_dns=False):
+        return "", "", "", 0
+    cmd = [
+        ytdlp_bin,
+        "--dump-single-json",
+        "--no-playlist",
+        "--no-warnings",
+        "--skip-download",
+        "--socket-timeout", "8",
+        "--",
+        yurl,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=14)
+    except (subprocess.TimeoutExpired, OSError):
+        return "", "", "", 0
+    if proc.returncode != 0 or not proc.stdout.strip().startswith("{"):
+        return "", "", "", 0
+    try:
+        dec: object = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return "", "", "", 0
+    if not isinstance(dec, dict):
+        return "", "", "", 0
+    lic = _extraer_str(dec.get("license"))
+    desc = _extraer_str(dec.get("description"))
+    udate = _extraer_str(dec.get("upload_date"))
+    dur = _extraer_duracion_s(dec.get("duration"))
+    return lic, desc, udate, dur
+
+
 class BuscadorVideotecas:
     """Buscador determinista estricto multi-fuente (Semana Santa de Murcia / Salzillo)."""
 
@@ -672,6 +708,7 @@ class BuscadorVideotecas:
             "cine_patrimonio_hits": 0,
             "regmurcia_hits": 0,
             "youtube_ytdlp_hits": 0,
+            "youtube_cc_ok": 0,
             "descartados_ruido": 0,
             "descartados_municipio": 0,
             "errores": [],
@@ -751,7 +788,6 @@ class BuscadorVideotecas:
         extra_geo: str = "",
         etiqueta_fuente: str = "",
     ) -> bool:
-        """Exige ámbito Murcia (+ capital si aplica) Y temática SS/Salzillo SOLO en titulo+desc."""
         todo_geo = f"{descripcion} {extra_geo}".strip()
         if self._incluir_region:
             geo_n = _limpiar(f"{titulo} {todo_geo}")
@@ -790,10 +826,9 @@ class BuscadorVideotecas:
         return ""
 
     # -------------------------------------------------------------------------
-    # MOTOR 1: cine.patrimonio.digital (WordPress REST API JSON + fallback HTML)
+    # MOTOR 1: cine.patrimonio.digital (WordPress REST API JSON)
     # -------------------------------------------------------------------------
     def _buscar_cine_patrimonio_digital(self) -> list[HallazgoVideo]:
-        """Consulta `cine.patrimonio.digital` (WP REST API JSON + HTML fallback)."""
         salida: dict[str, HallazgoVideo] = {}
         brutos = 0
         for q_wp, eje in _CINE_PATRIMONIO_QUERIES:
@@ -880,7 +915,6 @@ class BuscadorVideotecas:
             return [], []
         salida: list[HallazgoVideo] = []
         vistos_ids: set[str] = set()
-        # Acepta cualquier orden de parámetros siempre que contenga `MediatecaCRM/ServletLink` e `id=NNN`
         pat = re.compile(
             r"MediatecaCRM/ServletLink\?[^\"']*?\bid=(\d+)[^\"']*[\"'][^>]*>"
             r"([\s\S]{0,1600}?)"
@@ -969,7 +1003,7 @@ class BuscadorVideotecas:
         return res
 
     # -------------------------------------------------------------------------
-    # MOTOR 3: YouTube vía yt-dlp --flat-playlist (rápido, sin bot-check pesado)
+    # MOTOR 3: YouTube vía yt-dlp (--flat-playlist + verificación licencia CC)
     # -------------------------------------------------------------------------
     def _buscar_youtube_ytdlp(self) -> list[HallazgoVideo]:
         ytdlp_bin = shutil.which("yt-dlp")
@@ -978,6 +1012,7 @@ class BuscadorVideotecas:
 
         salida: dict[str, HallazgoVideo] = {}
         brutos = 0
+        licencias_verificadas = 0
         for _, eje, q_yt in _YTDLP_QUERIES:
             cmd = [
                 ytdlp_bin,
@@ -1018,14 +1053,35 @@ class BuscadorVideotecas:
                 wurl = _extraer_url_segura(ent.get("url") or ent.get("webpage_url")) or (
                     f"https://www.youtube.com/watch?v={yid}" if yid else ""
                 )
-                if not yid or not tit:
+                if not yid or not tit or not wurl:
                     continue
                 if not self._aceptar_ambito_y_tema(
                     tit, desc, extra_geo=uploader, etiqueta_fuente="YTDLP"
                 ):
                     continue
 
+                lic_real = _extraer_str(ent.get("license"))
+                udate = _extraer_str(ent.get("upload_date"))
+                dur_s = _extraer_duracion_s(ent.get("duration"))
+                if not lic_real and licencias_verificadas < 6:
+                    licencias_verificadas += 1
+                    l2, d2, u2, dur2 = _verificar_licencia_youtube_ytdlp(ytdlp_bin, wurl)
+                    if l2:
+                        lic_real = l2
+                    if d2 and len(d2) > len(desc):
+                        desc = d2
+                    if u2 and not udate:
+                        udate = u2
+                    if dur2 > 0 and dur_s == 0:
+                        dur_s = dur2
+
+                derechos = ld.clasificar_derechos_video("youtube_archivo", lic_real)
+                if derechos == "CC_BY_OK":
+                    self._sumar_diag("youtube_cc_ok", 1)
+
                 anio = _extraer_anio(f"{tit} {desc}")
+                if anio == 9999:
+                    anio = _extraer_anio(udate, fallback=9999)
                 tipo_s, sc_s = _puntuar_suceso_video(tit, desc, eje)
                 if "no-do" in _limpiar(tit) or "1945" in tit or "cine domestico" in _limpiar(tit):
                     sc_s = min(100, sc_s + 14)
@@ -1035,7 +1091,7 @@ class BuscadorVideotecas:
                     fuente="youtube_archivo",
                     id_externo=yid,
                     anio=anio,
-                    fecha_doc=_extraer_str(ent.get("upload_date"))[:8],
+                    fecha_doc=udate[:8],
                     titulo=tit[:220],
                     descripcion=(f"[{uploader}] {desc}" if uploader else desc)[:600],
                     cofradia_key=_clasificar_cofradia_video(f"{tit} {desc}"),
@@ -1043,16 +1099,16 @@ class BuscadorVideotecas:
                     score_suceso=sc_s,
                     url_ficha=wurl,
                     url_descarga_directa="",
-                    licencia_raw=f"YouTube / {uploader or 'Canal'} (verificar/solicitar cesión)",
-                    derechos_video="SOLICITAR_CESION",
-                    duracion_s=_extraer_duracion_s(ent.get("duration")),
+                    licencia_raw=lic_real or f"YouTube / {uploader or 'Canal'} (verificar/solicitar cesión)",
+                    derechos_video=derechos,
+                    duracion_s=dur_s,
                     resolucion="",
                     es_murcia_capital=_es_murcia_capital_relevante(tit, f"{desc} {uploader}"),
                 )
                 salida[hv.video_key] = hv
 
         res = list(salida.values())
-        print(f"   [Videoteca YT-DLP] brutos={brutos} -> aceptados={len(res)}")
+        print(f"   [Videoteca YT-DLP] brutos={brutos} -> aceptados={len(res)} (lic_verificadas={licencias_verificadas})")
         self._sumar_diag("youtube_ytdlp_hits", len(res))
         return res
 
@@ -1578,7 +1634,6 @@ class BuscadorVideotecas:
         return salida
 
     def _ejecutar_motores_directos_vivos(self) -> list[HallazgoVideo]:
-        """Ejecuta los motores reales directos (solo en runtime vivo con UrllibJsonTransport)."""
         if self._motores_extra_cache is not None:
             return self._motores_extra_cache
         if not isinstance(self._transport, UrllibJsonTransport):
@@ -1602,7 +1657,6 @@ class BuscadorVideotecas:
         catalogo_filmoteca_json: Path | None = None,
         max_queries_por_eje: int = 0,
     ) -> list[HallazgoVideo]:
-        """Barrido deduplicado y ordenado estrictamente de más antiguo a más nuevo."""
         mapa: dict[str, HallazgoVideo] = {}
         queries_vistas: set[str] = set()
 
@@ -1736,13 +1790,18 @@ def persistir_hallazgos_sqlite(conn: sqlite3.Connection, hallazgos: list[Hallazg
         if cur.rowcount > 0:
             nuevos += 1
         else:
+            # Actualiza score y metadatos legales si pasaron a CC_BY_OK, sin pisar estados humanos.
             conn.execute(
                 """
                 UPDATE videoteca_indice
-                SET score_suceso = MAX(score_suceso, ?)
+                SET score_suceso = MAX(score_suceso, ?),
+                    derechos_video = CASE
+                        WHEN derechos_video IN ('SOLICITAR_CESION', 'REFERENCIA_EXTERNA') AND ? IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK')
+                        THEN ? ELSE derechos_video END,
+                    url_ficha = CASE WHEN url_ficha = '' THEN ? ELSE url_ficha END
                 WHERE video_key = ?
                 """,
-                (int(h.score_suceso), h.video_key),
+                (int(h.score_suceso), h.derechos_video, h.derechos_video, h.url_ficha, h.video_key),
             )
     conn.commit()
     return nuevos
@@ -1754,16 +1813,22 @@ def obtener_cola_cronologica(
     solo_descargables: bool = True,
     limite: int = 10,
 ) -> list[dict[str, object]]:
+    """Devuelve pendientes: AUTORIZADO primero, luego PRIORIZAR/INDEXADO descargables."""
     lim_ok = max(1, min(limite, 100))
     if solo_descargables:
         rows = conn.execute(
             """
             SELECT * FROM videoteca_indice
-            WHERE estado IN ('INDEXADO', 'PRIORIZAR')
-              AND derechos_video IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO')
-              AND url_descarga_directa LIKE 'https://%'
+            WHERE (
+                estado = 'AUTORIZADO'
+                OR (
+                    estado IN ('INDEXADO', 'PRIORIZAR')
+                    AND derechos_video IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO')
+                )
+            )
+              AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
             ORDER BY
-                CASE WHEN estado = 'PRIORIZAR' THEN 0 ELSE 1 END ASC,
+                CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
                 anio ASC,
                 es_murcia_capital DESC,
                 score_suceso DESC,
@@ -1776,9 +1841,9 @@ def obtener_cola_cronologica(
         rows = conn.execute(
             """
             SELECT * FROM videoteca_indice
-            WHERE estado IN ('INDEXADO', 'PRIORIZAR')
+            WHERE estado IN ('INDEXADO', 'PRIORIZAR', 'AUTORIZADO')
             ORDER BY
-                CASE WHEN estado = 'PRIORIZAR' THEN 0 ELSE 1 END ASC,
+                CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
                 anio ASC,
                 es_murcia_capital DESC,
                 score_suceso DESC,
@@ -1791,6 +1856,7 @@ def obtener_cola_cronologica(
 
 
 def _importar_cambios_humanos_sheets(conn: sqlite3.Connection, cliente: SheetsClienteSeguro) -> int:
+    """Importa estados curados por el editor (`PRIORIZAR`, `IGNORAR`, `AUTORIZADO`, `REPROCESAR`)."""
     tab_idx = TABS_REALES["videoteca_indice"]
     if tab_idx not in cliente.listar_pestanas():
         return 0
@@ -1807,10 +1873,20 @@ def _importar_cambios_humanos_sheets(conn: sqlite3.Connection, cliente: SheetsCl
         if not vk or est not in _ESTADOS_HUMANOS_INDICE:
             continue
         est_db = "INDEXADO" if est == "REPROCESAR" else est
-        cur = conn.execute(
-            "UPDATE videoteca_indice SET estado = ?, actualizado_en = ? WHERE video_key = ? AND estado != ?",
-            (est_db, ahora, vk, est_db),
-        )
+        if est_db == "AUTORIZADO":
+            cur = conn.execute(
+                """
+                UPDATE videoteca_indice
+                SET estado = 'AUTORIZADO', derechos_video = 'AUTORIZADO_ARCHIVO', actualizado_en = ?
+                WHERE video_key = ? AND (estado != 'AUTORIZADO' OR derechos_video != 'AUTORIZADO_ARCHIVO')
+                """,
+                (ahora, vk),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE videoteca_indice SET estado = ?, actualizado_en = ? WHERE video_key = ? AND estado != ?",
+                (est_db, ahora, vk, est_db),
+            )
         if cur.rowcount > 0:
             aplicados += 1
     if aplicados:
@@ -1823,6 +1899,7 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
     solicitudes_perm: list[dict[str, object]],
     *,
     cliente: SheetsClienteSeguro | None = None,
+    importar_humanos: bool = True,
 ) -> tuple[bool, dict[str, int]]:
     cli = cliente if cliente is not None else SheetsClienteSeguro.desde_entorno()
     resumen = {"humanos_importados": 0, "indice_ins": 0, "indice_upd": 0, "perm_ins": 0, "perm_upd": 0}
@@ -1830,7 +1907,8 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
         return False, resumen
 
     try:
-        resumen["humanos_importados"] = _importar_cambios_humanos_sheets(conn, cli)
+        if importar_humanos:
+            resumen["humanos_importados"] = _importar_cambios_humanos_sheets(conn, cli)
 
         all_rows = conn.execute(
             """
@@ -1844,7 +1922,8 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
         for r in all_rows:
             der = str(r["derechos_video"] or "")
             u_dl = str(r["url_descarga_directa"] or "")
-            apto = "SI" if (ld.permite_monetizacion_video(der) and u_dl.startswith("https://")) else "NO"
+            u_fi = str(r["url_ficha"] or "")
+            apto = "SI" if (ld.permite_monetizacion_video(der) and (u_dl.startswith("https://") or u_fi.startswith("https://"))) else "NO"
             filas_indice.append(
                 [
                     r["video_key"],
@@ -1861,7 +1940,7 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
                     r["duracion_s"],
                     r["resolucion"],
                     "SI" if int(r["es_murcia_capital"] or 0) == 1 else "NO",
-                    r["url_ficha"],
+                    u_fi,
                     u_dl,
                     r["licencia_raw"],
                     r["descripcion"],
@@ -1943,6 +2022,7 @@ def main() -> int:
     conn = inicializar_db_ecosistema(Path(args.db))
     sync_ok = False
     stats_sheets: dict[str, int] = {}
+    humanos_pre = 0
     nuevos = 0
     ruido_purgado = 0
     cola_libre: list[dict[str, object]] = []
@@ -1951,6 +2031,12 @@ def main() -> int:
     diagnostico: dict[str, object] = {}
     cb_abiertos: list[dict[str, object]] = []
     try:
+        cli_sheets = None
+        if not args.no_sheets and not args.dry_run:
+            cli_sheets = SheetsClienteSeguro.desde_entorno()
+            if cli_sheets is not None:
+                humanos_pre = _importar_cambios_humanos_sheets(conn, cli_sheets)
+
         ruido_purgado = purgar_ruido_no_ss_sqlite(conn, incluir_region=bool(args.incluir_region))
         misiones = _rotar_misiones(conn, bool(args.rotar_ejes))
         buscador = BuscadorVideotecas(
@@ -1975,7 +2061,7 @@ def main() -> int:
             SELECT video_key, fuente, id_externo, anio, fecha_doc, titulo,
                    cofradia_key, url_ficha, derechos_video
             FROM videoteca_indice
-            WHERE estado != 'IGNORAR'
+            WHERE estado NOT IN ('IGNORAR', 'AUTORIZADO', 'PROCESADO')
               AND derechos_video NOT IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO', 'REFERENCIA_EXTERNA')
             ORDER BY anio ASC
             """
@@ -1985,10 +2071,14 @@ def main() -> int:
         if solicitudes_perm:
             ld.exportar_dossier_permisos_md(solicitudes_perm, str(args.salida_permisos_md))
 
-        if not args.no_sheets and not args.dry_run:
+        if cli_sheets is not None:
             sync_ok, stats_sheets = sincronizar_videoteca_indice_y_permisos_sheets(
-                conn, solicitudes_perm
+                conn,
+                solicitudes_perm,
+                cliente=cli_sheets,
+                importar_humanos=False,
             )
+            stats_sheets["humanos_importados"] = humanos_pre
     finally:
         conn.close()
 
