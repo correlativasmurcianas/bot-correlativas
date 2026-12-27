@@ -35,11 +35,17 @@ from pathlib import Path
 from typing import IO, Protocol, TypedDict
 
 # =============================================================================
-# 1. CONSTANTES META GRAPH API v27.0 (Nov 2026) Y DERECHOS
+# 1. CONSTANTES META GRAPH API v27.0 (Nov 2026), HTTP Y DERECHOS
 # =============================================================================
 
 META_GRAPH_VERSION: str = "v27.0"
 META_GRAPH_BASE_URL: str = f"https://graph.facebook.com/{META_GRAPH_VERSION}"
+
+# Cumple la política oficial de User-Agent de Wikimedia Foundation (evita HTTP 403).
+DEFAULT_HTTP_USER_AGENT: str = (
+    "LasCorrelativasMurcianasBot/2.3 "
+    "(+https://github.com/correlativasmurcianas/bot-correlativas)"
+)
 
 META_V27_METRICAS_PROHIBIDAS: frozenset[str] = frozenset(
     {
@@ -89,6 +95,10 @@ _ENV_SECRET_NAMES: tuple[str, ...] = (
     "TELEGRAM_BOT_TOKEN",
     "WEBAPP_SECRET",
     "TG_WEBHOOK_SECRET",
+    "GH_PAT",
+    "GITHUB_PAT",
+    "DRIVE_OAUTH_REFRESH_TOKEN",
+    "DRIVE_OAUTH_CLIENT_SECRET",
     "META_ACCESS_TOKEN",
     "FB_PAGE_TOKEN",
     "GEMINI_API_KEY",
@@ -894,10 +904,17 @@ def descubrir_modos_plugins_lab(plugins_dir: Path = Path("modos_lab_plugins")) -
 class UrllibJsonTransport:
     """Transporte HTTP JSON stdlib con SSRF/DNS guard, SafeRedirect, Retry-After y backoff."""
 
-    def __init__(self, max_reintentos: int = 3, backoff_base_s: float = 1.5, verificar_dns: bool = True) -> None:
+    def __init__(
+        self,
+        max_reintentos: int = 3,
+        backoff_base_s: float = 1.5,
+        verificar_dns: bool = True,
+        user_agent: str = DEFAULT_HTTP_USER_AGENT,
+    ) -> None:
         self._max_reintentos = max(1, min(max_reintentos, 5))
         self._backoff_base_s = max(0.2, backoff_base_s)
         self._verificar_dns = verificar_dns
+        self._user_agent = user_agent.strip() or DEFAULT_HTTP_USER_AGENT
 
     def get_json(
         self,
@@ -913,7 +930,11 @@ class UrllibJsonTransport:
         full_url = f"{url}{sep}{query}" if query else url
         if not url_publica_segura(full_url, verificar_dns=self._verificar_dns):
             return {"status": 0, "body": {"error": {"message": "URL bloqueada por política SSRF"}}}
-        req_headers = {"Accept": "application/json", "User-Agent": "LasCorrelativasBot/2.2"}
+        req_headers = {
+            "Accept": "application/json",
+            "Accept-Language": "es-ES,es;q=0.9,en;q=0.5",
+            "User-Agent": self._user_agent,
+        }
         if headers:
             req_headers.update(headers)
 
@@ -932,10 +953,26 @@ class UrllibJsonTransport:
                 ) as resp:
                     raw_bytes = resp.read(_MAX_HTTP_JSON_BYTES + 1)
                     if len(raw_bytes) > _MAX_HTTP_JSON_BYTES:
-                        return {"status": 413, "body": {"error": {"message": "Respuesta JSON excede límite seguro"}}}
+                        return {
+                            "status": 413,
+                            "body": {"error": {"message": "Respuesta JSON excede límite seguro"}},
+                        }
                     status_code = int(getattr(resp, "status", 200))
                     raw = raw_bytes.decode("utf-8", errors="replace")
-                    decoded: object = json.loads(raw) if raw.strip() else {}
+                    hdrs = getattr(resp, "headers", None)
+                    ctype = str(hdrs.get("Content-Type") or "") if hdrs is not None else ""
+                    try:
+                        decoded: object = json.loads(raw) if raw.strip() else {}
+                    except json.JSONDecodeError:
+                        extracto = redactar_secretos(raw[:160].replace("\n", " "))
+                        return {
+                            "status": 502,
+                            "body": {
+                                "error": {
+                                    "message": f"Respuesta no-JSON (HTTP {status_code}, {ctype}): {extracto}"
+                                }
+                            },
+                        }
                     body = decoded if isinstance(decoded, dict) else {"data": decoded}
                     return {"status": status_code, "body": body}
             except urllib.error.HTTPError as exc:
@@ -952,7 +989,9 @@ class UrllibJsonTransport:
                         else {"error": {"message": redactar_secretos(raw_err)}}
                     )
                 except json.JSONDecodeError:
-                    ultimo_body = {"error": {"message": redactar_secretos(raw_err), "code": ultimo_status}}
+                    ultimo_body = {
+                        "error": {"message": redactar_secretos(raw_err[:240]), "code": ultimo_status}
+                    }
                 if ultimo_status not in (429, 500, 502, 503, 504) or intento + 1 >= self._max_reintentos:
                     return {"status": ultimo_status, "body": ultimo_body}
                 retry_hdr = (exc.headers.get("Retry-After", "") if exc.headers is not None else "").strip()
@@ -1248,6 +1287,7 @@ def cb_registrar_fallo(
     *,
     umbral_fallos: int = 2,
     cooldown_s: float = 900.0,
+    bloquear_en_403: bool = True,
 ) -> None:
     """Incrementa fallos persistentes y abre el circuit breaker si procede."""
     dom = dominio.strip().lower()
@@ -1258,7 +1298,11 @@ def cb_registrar_fallo(
         (dom,),
     ).fetchone()
     fallos = (int(row["fallos"]) if row is not None else 0) + 1
-    abrir = status in (401, 403) or fallos >= max(1, umbral_fallos)
+    abrir = (
+        status == 401
+        or (status == 403 and bloquear_en_403)
+        or fallos >= max(1, umbral_fallos)
+    )
     cool_ts = (time.time() + max(60.0, cooldown_s)) if abrir else 0.0
     conn.execute(
         """
@@ -1280,6 +1324,30 @@ def cb_registrar_ok(conn: sqlite3.Connection, dominio: str) -> None:
         (dom,),
     )
     conn.commit()
+
+
+def cb_listar_abiertos(conn: sqlite3.Connection) -> list[dict[str, object]]:
+    """Lista dominios actualmente en cooldown para observabilidad y diagnóstico."""
+    ahora = time.time()
+    rows = conn.execute(
+        """
+        SELECT dominio, fallos, ultimo_status, cooldown_until_ts, actualizado_en
+        FROM circuit_breakers
+        WHERE cooldown_until_ts > ?
+        ORDER BY cooldown_until_ts DESC
+        """,
+        (ahora,),
+    ).fetchall()
+    return [
+        {
+            "dominio": str(r["dominio"]),
+            "fallos": int(r["fallos"]),
+            "ultimo_status": int(r["ultimo_status"]),
+            "seg_restantes": max(0, int(round(float(r["cooldown_until_ts"]) - ahora))),
+            "actualizado_en": str(r["actualizado_en"]),
+        }
+        for r in rows
+    ]
 
 
 def escribir_json_atomico(destino: Path, payload: dict[str, object]) -> None:
