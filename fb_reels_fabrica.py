@@ -11,7 +11,7 @@ Características clave:
 - Misma voz humana de Instagram (`reels_maker.generar_audio_y_srt`: Gemini TTS 'Charon'
   -> Edge 'AlvaroNeural' -> Piper + faster-whisper + marchas -14 LUFS ducking).
 - QA visual ESTRICTAMENTE fail-closed (`auditor_creativo.reauditar_video_demo_lab`).
-- Subida Drive doble vía con reintento compacto si supera el límite binario de Apps Script.
+- Subida Drive doble vía y envío a Telegram con reintento compacto si supera 32/45 MB.
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
+import io
 import json
 import os
 import random
@@ -103,6 +104,7 @@ _ALIAS_ESTILOS_FB: dict[str, str] = {
 }
 
 MAX_BYTES_IMAGEN = 20_000_000
+MAX_BYTES_TG_SAFE = 45_000_000
 NOTA_MINIMA_VIDEO_FB = 7
 NOTA_MINIMA_GUION_FB = 7.5
 _ENV_CLAVES_VISION: tuple[str, ...] = (
@@ -1047,6 +1049,16 @@ def renderizar_guiones_aprobados(
                 caption_html=caption_vid,
                 preview_url=drive_url,
             )
+            if not enviado_ok and mp4_path.is_file() and mp4_path.stat().st_size > MAX_BYTES_TG_SAFE:
+                with tempfile.TemporaryDirectory(prefix="fb_tg_") as td_tg:
+                    tg_cmp = Path(td_tg) / f"tg_{mp4_path.name}"
+                    if _recomprimir_mp4_para_drive(mp4_path, tg_cmp) and tg_cmp.stat().st_size <= MAX_BYTES_TG_SAFE:
+                        enviado_ok = tg_hub.enviar_video_revision(
+                            aprobacion_id=aid,
+                            ruta_mp4=tg_cmp,
+                            caption_html=caption_vid,
+                            preview_url=drive_url,
+                        )
         renderizados.append({"aprobacion_id": aid, "drive_url": drive_url, "enviado_telegram": enviado_ok})
 
     return {"renderizados": renderizados, "fallidos": fallidos}
