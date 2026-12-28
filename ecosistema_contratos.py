@@ -1,6 +1,6 @@
 """Contratos estrictos, seguridad inter-proceso y núcleo de @lascorrelativasmurcianas.
 
-Reemplaza completamente cualquier versión previa de `ecosistema_contratos.py`.
+Fuente única de verdad del ecosistema omnicanal.
 Ubicación: raíz del repositorio (NUNCA dentro de `modos_lab_plugins/`).
 
 Compatible con:
@@ -82,7 +82,8 @@ _REGEX_BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-+/=]{12,}", re.IGNORECASE)
 _REGEX_KNOWN_KEYS = re.compile(
     r"\b(?:AIza[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z]{16,}|ghp_[0-9A-Za-z]{20,}|"
     r"gho_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|sk-[0-9A-Za-z_-]{20,}|"
-    r"EA[A-Za-z0-9]{24,})\b"
+    r"sk_live_[0-9A-Za-z]{16,}|rk_live_[0-9A-Za-z]{16,}|whsec_[0-9A-Za-z]{16,}|"
+    r"hf_[0-9A-Za-z]{20,}|nvapi-[0-9A-Za-z_-]{20,}|EA[A-Za-z0-9]{24,})\b"
 )
 _REGEX_DISCORD_WEBHOOK = re.compile(
     r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]+",
@@ -101,6 +102,9 @@ _ENV_SECRET_NAMES: tuple[str, ...] = (
     "DRIVE_OAUTH_CLIENT_SECRET",
     "META_ACCESS_TOKEN",
     "FB_PAGE_TOKEN",
+    "FB_PAGE_ACCESS_TOKEN",
+    "FACEBOOK_PAGE_TOKEN",
+    "META_PAGE_ACCESS_TOKEN",
     "GEMINI_API_KEY",
     "GROQ_API_KEY",
     "ZAI_API_KEY",
@@ -114,8 +118,12 @@ _ENV_SECRET_NAMES: tuple[str, ...] = (
     "YOUTUBE_CLIENT_SECRET",
     "YOUTUBE_OAUTH_ACCESS_TOKEN",
     "YOUTUBE_OAUTH_REFRESH_TOKEN",
+    "TIKTOK_CLIENT_SECRET",
     "TIKTOK_ACCESS_TOKEN",
+    "TIKTOK_REFRESH_TOKEN",
     "THREADS_ACCESS_TOKEN",
+    "KOFI_VERIFICATION_TOKEN",
+    "STRIPE_WEBHOOK_SECRET",
     "DISCORD_WEBHOOK_URL",
     "DRIVE_UPLOAD_URL",
     "ARCHIVO_FORM_ENDPOINT",
@@ -615,6 +623,38 @@ class IaComiteRouterAdapter:
             return {str(k): v for k, v in res.items()}
         return None
 
+    def analizar_video_json(
+        self,
+        prompt_video: str,
+        *,
+        mp4_bytes: bytes = b"",
+        youtube_url: str = "",
+        tira_jpg: bytes = b"",
+        max_seg: int = 120,
+        max_tokens: int = 1200,
+        tarea: str = "auditar",
+        nivel_razonamiento: str = "LOW",
+        claves_requeridas: tuple[str, ...] = (),
+    ) -> dict[str, object] | None:
+        """Invoca `analizar_video_multimotor` de forma tipada y sin `Any`."""
+        fn = getattr(self._modulo, "analizar_video_multimotor", None)
+        if not callable(fn):
+            return None
+        res: object = fn(
+            prompt_video,
+            mp4_bytes=mp4_bytes,
+            youtube_url=youtube_url,
+            tira_jpg=tira_jpg,
+            max_seg=max_seg,
+            max_tokens=max_tokens,
+            tarea=tarea,
+            nivel_razonamiento=nivel_razonamiento,
+            claves_requeridas=claves_requeridas,
+        )
+        if isinstance(res, dict):
+            return {str(k): v for k, v in res.items()}
+        return None
+
 
 def crear_router_ia_comite() -> IaComiteRouterAdapter | None:
     """Devuelve adaptador tipado al `ia_comite.py` real si está disponible, o None offline."""
@@ -741,13 +781,12 @@ def _ip_es_publica(ip_raw: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
 
 
 def url_publica_segura(url: str, *, verificar_dns: bool = False) -> bool:
-    """Protección SSRF estricta: solo HTTP/HTTPS sin credenciales ni IPs internas.
-
-    Con `verificar_dns=True` resuelve el dominio vía DNS y bloquea si alguna IP
-    resuelta no es pública (recomendado justo antes de abrir sockets reales).
-    """
+    """Protección SSRF estricta: solo HTTP/HTTPS sin credenciales, CRLF ni IPs internas."""
+    bruto = str(url or "")
+    if any(ch in bruto for ch in ("\r", "\n", "\t", "\x00")):
+        return False
     try:
-        parsed = urllib.parse.urlsplit(str(url or "").strip())
+        parsed = urllib.parse.urlsplit(bruto.strip())
     except ValueError:
         return False
     if parsed.scheme.lower() not in ("http", "https"):
@@ -861,7 +900,7 @@ def validar_peticion_meta_v27(url: str, params: dict[str, str]) -> None:
     if parsed.path.rstrip("/") == f"/{META_GRAPH_VERSION}" and ("ids" in params or "batch" in params):
         raise ValueError("Batch/multi-ID raíz prohibido en Meta Graph v27.0.")
     for key in params:
-        if key.lower() in META_V27_PARAMS_PROHIBIDOS:
+        if key.strip().lower() in META_V27_PARAMS_PROHIBIDOS:
             raise ValueError(f"Parámetro legado prohibido en Meta Graph v27.0: {key}")
     fields_raw = params.get("fields", "")
     if fields_raw and _REGEX_FIELD_ALIAS.search(fields_raw):
