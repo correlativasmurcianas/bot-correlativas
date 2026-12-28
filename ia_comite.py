@@ -63,6 +63,17 @@ _GEMINI_EXCLUIR_RE = re.compile(
     r"customtools|latest|gemma|omni|antigravity|exp-|\b1\.0\b|\b1\.5\b|\b2\.0\b|\b2\.5\b|\b3\.[0-4]\b)"
 )
 
+_REGEX_SANITIZAR_QS = re.compile(
+    r"(api_?key|access_token|refresh_token|client_secret|key|token|secret)=([^&\s\"']+)",
+    re.IGNORECASE,
+)
+_REGEX_SANITIZAR_BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-+/=]{12,}", re.IGNORECASE)
+_REGEX_SANITIZAR_PREFIJOS = re.compile(
+    r"\b(?:AIza[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z]{16,}|ghp_[0-9A-Za-z]{20,}|"
+    r"gho_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|sk-[0-9A-Za-z_-]{20,}|"
+    r"EA[A-Za-z0-9]{24,})\b"
+)
+
 _LOCK = threading.RLock()
 _TLS = threading.local()
 
@@ -132,7 +143,10 @@ _THINKING_POR_TAREA: dict[str, str] = {
 
 def _sanear_log(txt: object) -> str:
     s = str(txt or "")
-    return re.sub(r"(key|token|secret)=([^&\s\"']+)", r"\1=***", s, flags=re.I)
+    s = _REGEX_SANITIZAR_QS.sub(r"\1=***", s)
+    s = _REGEX_SANITIZAR_BEARER.sub(r"\1***", s)
+    s = _REGEX_SANITIZAR_PREFIJOS.sub("***", s)
+    return s
 
 
 def _set_ultimo_proveedor(prov: str) -> None:
@@ -713,7 +727,7 @@ def descubrir_modelos_gemini_tts() -> list[str]:
             for m in (_safe_json_response(r) or {}).get("models", []):
                 mid = str(m.get("name") or "").replace("models/", "").strip() if isinstance(m, dict) else ""
                 ml = mid.lower()
-                if "tts" in ml and not any(x in ml for x in ("pro", "ultra", "argon", "carbon", "neon")):
+                if "gemini-" in ml and "tts" in ml and not any(x in ml for x in ("pro", "ultra", "argon", "carbon", "neon")):
                     mv = re.search(r"gemini-(\d+(?:\.\d+)?)", ml)
                     cands.append(((float(mv.group(1)) if mv else 99.0, 0 if "lite" in ml else 1), mid))
             cands.sort(key=lambda x: x[0], reverse=True)
@@ -1069,44 +1083,68 @@ def _construir_cfg_gemini(mod: str, tarea: str, nivel_razonamiento: str, max_tok
 
 
 def _manejar_error_gemini(e: Exception, idx_k: int, mod: str, modelos: list[str], num_keys: int) -> str:
+    """Clasifica el error fuera de `_LOCK` para telemetría/logs (cero riesgo de stall en threads)."""
     err = _sanear_log(e)
     err_l = err.lower()
+    accion = "next_key"
+    tel_ev = ""
+    log_msg = ""
+
+    es_key_invalida = (
+        any(c in err for c in ("401", "402", "API_KEY_INVALID"))
+        or (
+            "403" in err
+            and any(w in err_l for w in ("api key", "invalid", "billing", "suspended", "disabled"))
+        )
+    )
+
     with _LOCK:
-        if any(c in err for c in ("401", "402", "403", "API_KEY_INVALID")):
+        if es_key_invalida:
             _GEMINI_KEYS_PERM_BAD.add(idx_k)
             for m_all in modelos:
                 _GEMINI_AGOTADOS_PERM.add((idx_k, m_all))
-            if "402" in err:
-                _registrar_tel("Gemini", mod, "402")
-            print(f"   [ia_comite] Gemini key #{idx_k + 1} inválida (HTTP 401/403).")
-            return "next_key"
-        if any(c in err for c in ("404", "410", "NOT_FOUND")):
+            tel_ev = "402" if "402" in err else ""
+            log_msg = f"   [ia_comite] Gemini key #{idx_k + 1} inválida (HTTP 401/402/403)."
+            accion = "next_key"
+        elif "403" in err:
+            _GEMINI_AGOTADOS_PERM.add((idx_k, mod))
+            log_msg = f"   [ia_comite] Gemini/{mod} denegado para key #{idx_k + 1} (403 modelo)."
+            accion = "next_key"
+        elif any(c in err for c in ("404", "410", "NOT_FOUND")):
             _GEMINI_AGOTADOS_PERM.add((idx_k, mod))
             _GEMINI_MOD_AGOTADO.add(mod)
-            _registrar_tel("Gemini", mod, "404")
-            print(f"   [ia_comite] Gemini/{mod} no disponible (404), saltando.")
-            return "break_mod"
-        if any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
+            tel_ev = "404"
+            log_msg = f"   [ia_comite] Gemini/{mod} no disponible (404), saltando."
+            accion = "break_mod"
+        elif any(c in err for c in ("429", "RESOURCE_EXHAUSTED")):
             if any(x in err_l for x in ("perday", "per_day", "daily", "limit: 0", "exceeded your current quota")):
                 _GEMINI_AGOTADOS.add((idx_k, mod))
                 agotadas = sum(1 for i in range(num_keys) if (i, mod) in _GEMINI_AGOTADOS or i in _GEMINI_KEYS_PERM_BAD)
                 if agotadas >= num_keys:
                     _GEMINI_MOD_AGOTADO.add(mod)
-                    _registrar_tel("Gemini", mod, "429_day")
-                    print(f"   [ia_comite] Gemini/{mod} sin cuota diaria; pausado 6h.")
-                    return "break_mod"
-                return "next_key"
-            _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 65
-            _registrar_tel("Gemini", mod, "429_min")
-            print(f"   [ia_comite] Gemini/{mod} límite por minuto (cooldown 65s).")
-            return "next_key"
-        if any(c in err for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out", "timeout")):
+                    tel_ev = "429_day"
+                    log_msg = f"   [ia_comite] Gemini/{mod} sin cuota diaria; pausado 6h."
+                    accion = "break_mod"
+                else:
+                    accion = "next_key"
+            else:
+                _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 65
+                tel_ev = "429_min"
+                log_msg = f"   [ia_comite] Gemini/{mod} límite por minuto (cooldown 65s)."
+                accion = "next_key"
+        elif any(c in err for c in ("408", "500", "502", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "timed out", "timeout")):
             _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 40
-            _registrar_tel("Gemini", mod, "net")
-            print(f"   [ia_comite] Gemini/{mod} saturado/timeout (cooldown 40s).")
-            return "next_key"
-    print(f"   [ia_comite] Gemini/{mod}: {err[:120]}")
-    return "next_key"
+            tel_ev = "net"
+            log_msg = f"   [ia_comite] Gemini/{mod} saturado/timeout (cooldown 40s)."
+            accion = "next_key"
+        else:
+            log_msg = f"   [ia_comite] Gemini/{mod}: {err[:120]}"
+
+    if tel_ev:
+        _registrar_tel("Gemini", mod, tel_ev)
+    if log_msg:
+        print(log_msg)
+    return accion
 
 
 def _invocar_gemini_con_fallback_cfg(client: Any, mod: str, contents: list[Any], cfg_kw: dict[str, Any]) -> Any:
@@ -1254,7 +1292,6 @@ def _intentar_externos_openai(
     )
 
     max_read_to = 28 if tarea == "programar" else (38 if es_vis else 24)
-    ahora = time.time()
     for prov, url, tokens, mods, use_j in proveedores:
         if not url or not tokens or not mods:
             continue
@@ -1272,7 +1309,7 @@ def _intentar_externos_openai(
                     continue
             for mod in mods_ord:
                 with _LOCK:
-                    if ahora < _PROVS_MOD_COOLDOWN.get((prov, cred_id, mod), 0.0):
+                    if time.time() < _PROVS_MOD_COOLDOWN.get((prov, cred_id, mod), 0.0):
                         continue
                 if _en_cooldown_persistente(prov, mod):
                     continue
@@ -1346,16 +1383,25 @@ def _intentar_externos_openai(
                         _registrar_tel(prov, mod, "404")
                         print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code} (pausado 12h).")
                         continue
-                    if r.status_code == 413 or (r.status_code == 429 and "request too large" in str(getattr(r, "text", "")).lower()):
+                    err_body_l = str(getattr(r, "text", "")).lower()
+                    if r.status_code == 413 or (r.status_code == 429 and "request too large" in err_body_l):
                         with _LOCK:
                             _PROVS_MOD_COOLDOWN[(prov, cred_id, mod)] = time.time() + 60
                         print(f"   [ia_comite] {prov}/{mod} prompt demasiado largo (413/TPM).")
                         continue
                     if r.status_code in (429, 500, 502, 503, 504):
-                        espera = _retry_after_seg(r, 45) if r.status_code == 429 else 45
+                        es_diario = r.status_code == 429 and any(
+                            w in err_body_l for w in ("per day", "per_day", "daily", "quota exceeded")
+                        )
+                        if es_diario:
+                            espera = _COOLDOWNS_PERSIST["429_day"]
+                            tel_tag = "429_day"
+                        else:
+                            espera = _retry_after_seg(r, 45) if r.status_code == 429 else 45
+                            tel_tag = "429_min" if r.status_code == 429 else "net"
                         with _LOCK:
                             _PROVS_MOD_COOLDOWN[(prov, cred_id, mod)] = time.time() + espera
-                        _registrar_tel(prov, mod, "429_min" if r.status_code == 429 else "net")
+                        _registrar_tel(prov, mod, tel_tag)
                         print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code} (cooldown modelo {espera}s).")
                         continue
                     print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code}: {_sanear_log(str(getattr(r, 'text', ''))[:90])}")
@@ -1473,7 +1519,7 @@ def generar_codigo_multimotor(
         if res is None:
             res = _run_ext(max_seg)
 
-    if res is None and omitir_lite and mods_lite and _tiempo_restante(inicio, max_seg) > 8.0:
+    if res is None and not omitir_lite and mods_lite and _tiempo_restante(inicio, max_seg) > 8.0:
         res = _run_gem(mods_lite, max_seg)
     if res is not None:
         print(f"   [ia_comite] ✓ Código recibido de {obtener_ultimo_proveedor() or 'IA'}")
