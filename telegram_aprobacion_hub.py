@@ -1218,7 +1218,7 @@ def marcar_publicada(conn: sqlite3.Connection, aprobacion_id: str, url_publicada
         return
     payload = _leer_payload_dict(row["payload_json"])
     if url_publicada and url_publica_segura(url_publicada, verificar_dns=False):
-        payload["url_publicada"] = url_publica
+        payload["url_publicada"] = url_publicada
     conn.execute(
         """
         UPDATE telegram_aprobaciones
