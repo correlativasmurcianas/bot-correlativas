@@ -26,6 +26,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageDraw
 
+from ecosistema_contratos import redactar_secretos, url_publica_segura
 import estudio_vivo as ev
 import herramientas_lab as hl
 import ia_comite
@@ -52,13 +53,15 @@ WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_ACCESS_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
 
-RUBRICA_VER = "v4.3"
+RUBRICA_VER = "v4.4"
 DEADLINE_JOB_S = 540
 TAB_CREATIVO = "Auditoria_Creativa_Reels"
 TAB_PROPUESTAS = "Propuestas_Mejora"
 TAB_TENDENCIAS = "Tendencias_Reels"
 TAB_FEEDBACK_AUTO = "Feedback_IG_Auto"
 ROOT = os.path.dirname(os.path.abspath(__file__))
+_YT_CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{20,26}$")
+_MAX_IG_REF_BYTES = 25_000_000
 
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
@@ -124,8 +127,8 @@ def _parse_bool(val: object, default: bool = False) -> bool:
 
 def _parse_float_seguro(val: object, default: float | None = None) -> float | None:
     try:
-        s = str(val if val is not None else "").strip()
-        if not s or s.lower() in ("-inf", "inf", "nan"):
+        s = str(val if val is not None else "").strip().replace(",", ".")
+        if not s or s.lower() in ("-inf", "inf", "nan", "-", "n/a"):
             return default
         return round(float(s), 2)
     except Exception:
@@ -220,7 +223,7 @@ def _descargar_drive(file_id: str) -> bytes:
                 if data and len(data) > 15_000:
                     return data
         except Exception as e:
-            print(f"   [Aviso SA Drive {fid}] {e}")
+            print(f"   [Aviso SA Drive {fid}] {redactar_secretos(str(e))[:120]}")
 
     s = cffi_requests.Session(impersonate="chrome")
     try:
@@ -243,7 +246,12 @@ def _descargar_drive(file_id: str) -> bytes:
 
 
 def _subir_tira_drive(jpg_bytes: bytes, nombre: str) -> str:
-    if not DRIVE_UPLOAD_URL or not jpg_bytes:
+    if (
+        not DRIVE_UPLOAD_URL
+        or not jpg_bytes
+        or not DRIVE_UPLOAD_URL.startswith("https://")
+        or not url_publica_segura(DRIVE_UPLOAD_URL, verificar_dns=True)
+    ):
         return ""
     try:
         payload: dict[str, str] = {
@@ -259,8 +267,8 @@ def _subir_tira_drive(jpg_bytes: bytes, nombre: str) -> str:
             d = r.json()
             if isinstance(d, dict):
                 return str(d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else ""))
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"   [Aviso Drive Tira] {redactar_secretos(str(exc))[:100]}")
     return ""
 
 
@@ -547,17 +555,21 @@ def recopilar_metricas_ig_por_formato() -> dict[str, dict[str, Any]]:
             {"n": 0, "views": [], "reach": [], "saved": [], "shares": [], "watch_s": [], "skip": [], "dms": 0, "follows": 0},
         )
         d["n"] += 1
-        d["views"].append(float(r[5] or 0))
-        d["reach"].append(float(r[6] or 0))
-        d["saved"].append(float(r[7] or 0))
-        d["shares"].append(float(r[8] or 0))
-        if len(r) > 15 and str(r[15]).replace(".", "", 1).isdigit():
-            d["watch_s"].append(round(float(r[15]) / 1000.0, 1))
-        if len(r) > 16 and str(r[16]).replace(".", "", 1).isdigit():
-            d["skip"].append(float(r[16]))
-        if len(r) > 24 and str(r[24]).isdigit():
+        d["views"].append(_parse_float_seguro(r[5], 0.0) or 0.0)
+        d["reach"].append(_parse_float_seguro(r[6], 0.0) or 0.0)
+        d["saved"].append(_parse_float_seguro(r[7], 0.0) or 0.0)
+        d["shares"].append(_parse_float_seguro(r[8], 0.0) or 0.0)
+        if len(r) > 15:
+            val_w = _parse_float_seguro(r[15])
+            if val_w is not None and val_w > 0:
+                d["watch_s"].append(round(val_w / 1000.0, 1))
+        if len(r) > 16:
+            val_sk = _parse_float_seguro(r[16])
+            if val_sk is not None:
+                d["skip"].append(val_sk)
+        if len(r) > 24 and str(r[24]).strip().isdigit():
             d["dms"] += int(r[24])
-        if len(r) > 26 and str(r[26]).isdigit():
+        if len(r) > 26 and str(r[26]).strip().isdigit():
             d["follows"] += int(r[26])
     out: dict[str, dict[str, Any]] = {}
     for k, v in resumen.items():
@@ -581,21 +593,27 @@ def _normalizar_youtube_url(url: str) -> str:
     return f"https://www.youtube.com/watch?v={m.group(1)}" if m else ""
 
 
-def _descargar_clip_referencia_ytdlp(url: str, max_dur_s: int = 75, max_bytes: int = 16_000_000) -> bytes:
+def _descargar_clip_referencia_ytdlp(url: str, max_dur_s: int = 75, max_bytes: int = 18_000_000) -> bytes:
     yt_bin = shutil.which("yt-dlp")
-    if not url or not yt_bin:
+    safe_url = _normalizar_youtube_url(url)
+    if not safe_url or not yt_bin or not url_publica_segura(safe_url, verificar_dns=False):
         return b""
+    max_mb = max(4, int(max_bytes // (1024 * 1024)))
     with tempfile.TemporaryDirectory() as td:
         out_tmpl = os.path.join(td, "ref.%(ext)s")
         try:
             subprocess.run(
                 [
                     yt_bin, "--no-playlist", "--quiet", "--no-warnings",
+                    "--socket-timeout", "10",
+                    "--max-filesize", f"{max_mb}M",
                     "--match-filter", f"duration <= {max_dur_s}",
                     "-f", "mp4[height<=640]/worst[ext=mp4]/worst",
-                    "-o", out_tmpl, url,
+                    "-o", out_tmpl,
+                    "--",
+                    safe_url,
                 ],
-                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40,
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
             )
             for fn in os.listdir(td):
                 p = os.path.join(td, fn)
@@ -633,7 +651,7 @@ def _descubrir_reels_ig_oficiales(t_inicio: float) -> tuple[list[dict[str, Any]]
                 raw_j = r.json() if "json" in (r.headers.get("content-type") or "").lower() else {}
                 data_j = raw_j if isinstance(raw_j, dict) else {}
             if r.status_code != 200 or "error" in data_j:
-                print(f"   [Radar IG @{h_user}] HTTP {r.status_code}: {str(data_j)[:140]}")
+                print(f"   [Radar IG @{h_user}] HTTP {r.status_code}: {redactar_secretos(str(data_j))[:140]}")
                 continue
             bd = data_j.get("business_discovery")
             bd_d = bd if isinstance(bd, dict) else {}
@@ -657,11 +675,23 @@ def _descubrir_reels_ig_oficiales(t_inicio: float) -> tuple[list[dict[str, Any]]
                 if not m_url:
                     print(f"   [Radar IG @{h_user}] Reel sin media_url (audio con licencia Meta): {perm}")
                     continue
+                if not url_publica_segura(m_url, verificar_dns=True):
+                    continue
                 if len(obs_ig) < 2 and (time.time() - t_inicio) < DEADLINE_JOB_S - 110:
                     try:
-                        rmp = requests.get(m_url, timeout=28)
-                        if rmp.status_code == 200 and len(rmp.content) > 30_000:
-                            proxy = hl.generar_proxy_analisis_mp4(rmp.content)
+                        with requests.get(m_url, stream=True, timeout=28) as rmp:
+                            if rmp.status_code != 200:
+                                continue
+                            buf = bytearray()
+                            for chunk in rmp.iter_content(chunk_size=262_144):
+                                if not chunk:
+                                    continue
+                                buf.extend(chunk)
+                                if len(buf) > _MAX_IG_REF_BYTES:
+                                    buf.clear()
+                                    break
+                        if len(buf) > 30_000:
+                            proxy = hl.generar_proxy_analisis_mp4(bytes(buf))
                             p_ig = (
                                 "Ingeniería inversa de este Reel viral REAL. SOLO JSON: "
                                 '{"fuente":"IG_REEL_MP4","hook_0_2s":"...","cortes_ritmo":"...",'
@@ -677,9 +707,9 @@ def _descubrir_reels_ig_oficiales(t_inicio: float) -> tuple[list[dict[str, Any]]
                                 dg["url_real"], dg["outlier_ratio"], dg["verificado"] = perm, outlier, "MP4_IG_VISTO"
                                 obs_ig.append(dg)
                     except Exception as e_dl:
-                        print(f"   [Radar IG MP4 @{h_user}] {str(e_dl)[:100]}")
+                        print(f"   [Radar IG MP4 @{h_user}] {redactar_secretos(str(e_dl))[:100]}")
         except Exception as e_bd:
-            print(f"   [Radar IG @{h_user}] Error: {str(e_bd)[:100]}")
+            print(f"   [Radar IG @{h_user}] Error: {redactar_secretos(str(e_bd))[:100]}")
     return ig_datos, obs_ig
 
 
@@ -699,11 +729,46 @@ def _parsear_feed_youtube_sin_xml(xml_txt: str) -> list[tuple[int, str, str]]:
     return entradas
 
 
+def _buscar_refs_ytdlp_fallback(limite: int = 6) -> list[dict[str, Any]]:
+    yt_bin = shutil.which("yt-dlp")
+    if not yt_bin:
+        return []
+    try:
+        pr = subprocess.run(
+            [
+                yt_bin, "--flat-playlist", "--dump-single-json",
+                "--no-warnings", "--ignore-errors", "--socket-timeout", "10",
+                f"ytsearch{max(3, min(limite, 8))}:historia documental archivo periodico antiguo shorts",
+            ],
+            capture_output=True, text=True, check=False, timeout=25,
+        )
+        if not pr.stdout.strip().startswith("{"):
+            return []
+        dec = json.loads(pr.stdout)
+        entries = dec.get("entries") if isinstance(dec, dict) else None
+        if not isinstance(entries, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for ent in entries:
+            if not isinstance(ent, dict):
+                continue
+            yid = str(ent.get("id") or "").strip()
+            tit = str(ent.get("title") or "").strip()
+            views = int(ent.get("view_count") or 0) if not isinstance(ent.get("view_count"), bool) else 0
+            u = _normalizar_youtube_url(f"https://www.youtube.com/watch?v={yid}")
+            if u:
+                out.append({"url": u, "views": views, "titulo": tit})
+        return out
+    except Exception:
+        return []
+
+
 def _descubrir_youtube_rss_y_busqueda() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     yt_cands: list[dict[str, Any]] = []
     web_items: list[dict[str, Any]] = []
     vistos: set[str] = set()
-    for ch_id in [c.strip() for c in _leer_config_sistema("CANALES_REFERENCIA_YT").split(",") if c.strip().startswith("UC")][:4]:
+    canales = [c.strip() for c in _leer_config_sistema("CANALES_REFERENCIA_YT").split(",") if _YT_CHANNEL_ID_RE.fullmatch(c.strip())]
+    for ch_id in canales[:4]:
         try:
             rf = requests.get(f"https://www.youtube.com/feeds/videos.xml?channel_id={ch_id}", timeout=12)
             if rf.status_code == 200:
@@ -734,6 +799,15 @@ def _descubrir_youtube_rss_y_busqueda() -> tuple[list[dict[str, Any]], list[dict
                         web_items.append({"url": u, "titulo": str(it.get("title", "")), "resumen": str(it.get("body", ""))[:160], "fuente": "DDG"})
             except Exception:
                 pass
+
+    if len(yt_cands) < 3:
+        for it_fb in _buscar_refs_ytdlp_fallback(limite=6):
+            u_fb = str(it_fb["url"])
+            if u_fb not in vistos:
+                vistos.add(u_fb)
+                yt_cands.append(it_fb)
+                web_items.append({"url": u_fb, "titulo": f"{it_fb['titulo']} ({it_fb['views']} views)", "fuente": "yt-dlp"})
+
     yt_cands.sort(key=lambda x: int(x.get("views") or 0), reverse=True)
     return yt_cands[:4], web_items[:8]
 
