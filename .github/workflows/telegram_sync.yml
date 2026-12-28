@@ -1,8 +1,8 @@
-name: Detector Rápido Telegram (dispara Ecosistema al instante)
+name: Detector Rápido Telegram (dispara Ecosistema)
 
 on:
   schedule:
-    # Cada 15 minutos, desplazado del minuto 0 para evitar retrasos de cron en GitHub Actions
+    # Cada 15 minutos, desplazado del minuto 0
     - cron: "2,17,32,47 * * * *"
   workflow_dispatch:
 
@@ -19,46 +19,44 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Comprobar clics pendientes en TG Worker (sin ACK, sin Docker)
+      - name: Comprobar clics pendientes (TG Worker o getUpdates directo, sin consumir)
         env:
           TG_WORKER_URL: ${{ vars.TG_WORKER_URL }}
           TG_WEBHOOK_SECRET: ${{ secrets.TG_WEBHOOK_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           GITHUB_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
 
-          if [ -z "${TG_WORKER_URL:-}" ] || [ -z "${TG_WEBHOOK_SECRET:-}" ]; then
-            echo "Sin TG_WORKER_URL o TG_WEBHOOK_SECRET; nada que comprobar."
-            exit 0
-          fi
-
-          case "$TG_WORKER_URL" in
-            https://*) ;;
-            *)
-              echo "::warning::TG_WORKER_URL debe usar HTTPS."
-              exit 0
-              ;;
-          esac
-
-          BASE_URL="${TG_WORKER_URL%/}"
           RESP_FILE=$(mktemp)
-          trap 'rm -f "$RESP_FILE"' EXIT
+          trap 'rm -f "$RESP_FILE" /tmp/disp_resp.json' EXIT
+          COUNT=0
 
-          HTTP_CODE=$(curl --silent --show-error --max-time 10 \
-            --proto '=https' --tlsv1.2 \
-            -o "$RESP_FILE" -w "%{http_code}" \
-            -H "Accept: application/json" \
-            -H "Authorization: Bearer ${TG_WEBHOOK_SECRET}" \
-            -H "User-Agent: Correlativas-TG-Peek/1.0" \
-            "${BASE_URL}/updates" || echo "000")
+          if [ -n "${TG_WORKER_URL:-}" ] && [ -n "${TG_WEBHOOK_SECRET:-}" ]; then
+            case "$TG_WORKER_URL" in
+              https://*) ;;
+              *)
+                echo "::warning::TG_WORKER_URL debe usar HTTPS."
+                exit 0
+                ;;
+            esac
 
-          if [ "$HTTP_CODE" != "200" ]; then
-            echo "::warning::TG Worker devolvió HTTP ${HTTP_CODE}."
-            exit 0
-          fi
+            BASE_URL="${TG_WORKER_URL%/}"
+            HTTP_CODE=$(curl --silent --show-error --max-time 10 \
+              --proto '=https' --tlsv1.2 \
+              -o "$RESP_FILE" -w "%{http_code}" \
+              -H "Accept: application/json" \
+              -H "Authorization: Bearer ${TG_WEBHOOK_SECRET}" \
+              -H "User-Agent: Correlativas-TG-Peek/2.0" \
+              "${BASE_URL}/updates" || echo "000")
 
-          COUNT=$(python3 - "$RESP_FILE" <<'PY'
+            if [ "$HTTP_CODE" != "200" ]; then
+              echo "::warning::TG Worker devolvió HTTP ${HTTP_CODE}."
+              exit 0
+            fi
+
+            COUNT=$(python3 - "$RESP_FILE" <<'PY'
           import json, sys
           try:
               with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -68,14 +66,41 @@ jobs:
           except Exception:
               print(0)
           PY
-          )
+            )
+            echo "Modo: TG Worker | pendientes: ${COUNT}"
+          elif [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
+            # Sin offset: solo consulta si hay clics nuevos sin consumirlos antes del hub Python
+            HTTP_CODE=$(curl --silent --max-time 10 \
+              --proto '=https' --tlsv1.2 \
+              -o "$RESP_FILE" -w "%{http_code}" \
+              "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?limit=10&timeout=0&allowed_updates=%5B%22callback_query%22%2C%22message%22%5D" || echo "000")
 
-          echo "Clics/mensajes pendientes en Telegram Worker: ${COUNT}"
+            if [ "$HTTP_CODE" != "200" ]; then
+              echo "::warning::Telegram getUpdates devolvió HTTP ${HTTP_CODE} (¿sigue activo setWebhook?)."
+              exit 0
+            fi
+
+            COUNT=$(python3 - "$RESP_FILE" <<'PY'
+          import json, sys
+          try:
+              with open(sys.argv[1], "r", encoding="utf-8") as fh:
+                  data = json.load(fh)
+              res = data.get("result") if isinstance(data, dict) else []
+              print(len(res) if isinstance(res, list) else 0)
+          except Exception:
+              print(0)
+          PY
+            )
+            echo "Modo: Telegram getUpdates directo | pendientes: ${COUNT}"
+          else
+            echo "Sin TG_WORKER_URL ni TELEGRAM_BOT_TOKEN; nada que comprobar."
+            exit 0
+          fi
+
           if [ "${COUNT:-0}" -le 0 ]; then
             exit 0
           fi
 
-          # Evitar disparar otro run si ecosistema_diario.yml ya está en cola o ejecutándose
           ACTIVOS=$(curl --silent --max-time 10 \
             -H "Authorization: Bearer ${GH_TOKEN}" \
             -H "Accept: application/vnd.github+json" \
@@ -111,4 +136,3 @@ jobs:
           if [ "$DISP_CODE" != "200" ] && [ "$DISP_CODE" != "204" ]; then
             echo "::warning::No se pudo disparar ecosistema_diario.yml (HTTP ${DISP_CODE})."
           fi
-          rm -f /tmp/disp_resp.json
