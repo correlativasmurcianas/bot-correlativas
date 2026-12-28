@@ -1,4 +1,4 @@
-"""Buscador multi-videoteca y sucesos Semana Santa de Murcia (techo técnico multi-mecanismo v8).
+"""Buscador multi-videoteca y sucesos Semana Santa de Murcia (techo técnico multi-mecanismo v9).
 
 Combina 6 motores reales verificados (0 tokens IA) + filtro estricto unificado de tus 4 bots:
 1. `cine.patrimonio.digital` (WP REST API `/wp-json/wp/v2/posts`): extrae episodios reales
@@ -14,9 +14,9 @@ Combina 6 motores reales verificados (0 tokens IA) + filtro estricto unificado d
 6. Internet Archive: Lucene `OR` amplio + `/services/search/v1/scrape` + `Metadata API` MP4.
 
 Flujo de cierre con `videoteca_editor_identificador.py`:
-- Sincroniza `AUTORIZADO` / `PRIORIZAR` / `IGNORAR` desde Google Sheets al arranque.
-- `obtener_cola_cronologica()` entrega al editor tanto MP4 libres directos como vídeos
-  `CC_BY_OK` o `AUTORIZADO` con `url_ficha` (YouTube / CinePD / RegMurcia / RTVE).
+- Sincroniza `AUTORIZADO` / `PRIORIZAR` / `IGNORAR` / `REPROCESAR` desde Google Sheets al arranque.
+- `obtener_cola_cronologica()` exige URL HTTPS tanto en `solo_descargables=True` (solo libres)
+  como en `solo_descargables=False` (modo archivo privado, etiquetando clips como `PENDIENTE_PERMISO`).
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -25,8 +25,6 @@ from __future__ import annotations
 
 import argparse
 import html
-import importlib
-import importlib.util
 import json
 import os
 import re
@@ -413,7 +411,6 @@ def _clasificar_cofradia_video(texto: str) -> str:
         return "fe"
     if "caridad" in t:
         return "caridad"
-    # Rescate ANTES que Esperanza y Jesús (tiene M.ª Stma. de la Esperanza y N. P. Jesús del Rescate)
     if (
         "rescate" in t
         or "maria santisima de la esperanza" in t
@@ -1790,7 +1787,6 @@ def persistir_hallazgos_sqlite(conn: sqlite3.Connection, hallazgos: list[Hallazg
         if cur.rowcount > 0:
             nuevos += 1
         else:
-            # Actualiza score y metadatos legales si pasaron a CC_BY_OK, sin pisar estados humanos.
             conn.execute(
                 """
                 UPDATE videoteca_indice
@@ -1813,7 +1809,7 @@ def obtener_cola_cronologica(
     solo_descargables: bool = True,
     limite: int = 10,
 ) -> list[dict[str, object]]:
-    """Devuelve pendientes: AUTORIZADO primero, luego PRIORIZAR/INDEXADO descargables."""
+    """Devuelve pendientes con URL HTTPS: AUTORIZADO primero, luego PRIORIZAR/INDEXADO."""
     lim_ok = max(1, min(limite, 100))
     if solo_descargables:
         rows = conn.execute(
@@ -1842,6 +1838,7 @@ def obtener_cola_cronologica(
             """
             SELECT * FROM videoteca_indice
             WHERE estado IN ('INDEXADO', 'PRIORIZAR', 'AUTORIZADO')
+              AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
             ORDER BY
                 CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
                 anio ASC,
@@ -1856,7 +1853,6 @@ def obtener_cola_cronologica(
 
 
 def _importar_cambios_humanos_sheets(conn: sqlite3.Connection, cliente: SheetsClienteSeguro) -> int:
-    """Importa estados curados por el editor (`PRIORIZAR`, `IGNORAR`, `AUTORIZADO`, `REPROCESAR`)."""
     tab_idx = TABS_REALES["videoteca_indice"]
     if tab_idx not in cliente.listar_pestanas():
         return 0
@@ -2026,6 +2022,7 @@ def main() -> int:
     nuevos = 0
     ruido_purgado = 0
     cola_libre: list[dict[str, object]] = []
+    cola_archivo: list[dict[str, object]] = []
     hallazgos: list[HallazgoVideo] = []
     solicitudes_perm: list[dict[str, object]] = []
     diagnostico: dict[str, object] = {}
@@ -2055,6 +2052,7 @@ def main() -> int:
         cb_abiertos = cb_listar_abiertos(conn)
         nuevos = persistir_hallazgos_sqlite(conn, hallazgos)
         cola_libre = obtener_cola_cronologica(conn, solo_descargables=True, limite=15)
+        cola_archivo = obtener_cola_cronologica(conn, solo_descargables=False, limite=15)
 
         protegidos_rows = conn.execute(
             """
@@ -2097,6 +2095,7 @@ def main() -> int:
         "diagnostico_fuentes": diagnostico,
         "circuit_breakers_abiertos": cb_abiertos,
         "proximos_antiguo_a_nuevo": cola_libre,
+        "proximos_archivo_privado": cola_archivo,
         "top_sucesos_detectados": top_joyas,
     }
     escribir_json_atomico(Path(args.salida_json), resumen)
@@ -2120,6 +2119,7 @@ def main() -> int:
                     "nuevos": nuevos,
                     "ruido_ignorado": ruido_purgado,
                     "descarga_auto": resumen["aptos_descarga_auto"],
+                    "cola_archivo_privado": len(cola_archivo),
                     "titulares_licencia": len(solicitudes_perm),
                     "sheets_ok": sync_ok,
                     "diagnostico": diagnostico,
