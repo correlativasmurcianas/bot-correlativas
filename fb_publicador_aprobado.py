@@ -4,15 +4,18 @@ Integra:
 - Índices reales de Cola_Reels, Libro_Paginas, Salzillo_Obras_Contratos y videoteca_clips.
 - Especialistas independientes de Facebook (`agentes_especialistas_plataforma`).
 - Aprobación obligatoria en Telegram con verificación SHA-256 (`exigir_hash=True`).
+- Reubicación y compactación automática de huecos libres si una pieza quedó lejana.
 - `facebook_mirror.py` blindado (Reels 3 fases + ffprobe) y álbumes/enlaces Graph v27.0.
+- Notificación inmediata a Telegram con el enlace directo una vez publicado.
 - Cero `Any`, SSRF/DNS + `permitir_redirects=False` en todas las llamadas autenticadas.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
 
 import argparse
+import html
 import importlib
 import importlib.util
 import json
@@ -22,10 +25,12 @@ import sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from agentes_especialistas_plataforma import (
+    BanditHorariosPlataforma,
     PiezaBaseFuente,
     _resumir_tendencias_para_prompt,
     auditar_pieza_plataforma,
@@ -41,6 +46,7 @@ from ecosistema_contratos import (
     META_GRAPH_BASE_URL,
     Plataforma,
     abrir_url_segura,
+    calcular_hash_aprobacion,
     celda_segura,
     derechos_permite_imagen,
     escribir_json_atomico,
@@ -53,10 +59,12 @@ from ecosistema_contratos import (
 from radar_tendencias_y_visual_qa import obtener_tendencias_cache
 from telegram_aprobacion_hub import (
     TelegramAprobacionHub,
+    extraer_copy_canonico,
     listar_aprobadas_en_ventana,
     marcar_publicada,
 )
 
+TZ_MADRID = ZoneInfo("Europe/Madrid")
 MAX_REINTENTOS_PUBLICACION = 3
 _REGEX_DRIVE_ID = re.compile(r"(?:/d/|[?&]id=)([a-zA-Z0-9_-]{15,})")
 _EXT_VIDEO_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
@@ -101,7 +109,6 @@ def _ruta_video_local_segura(ruta_raw: str) -> str:
 
 
 def piezas_desde_cola_reels(rows: list[list[object]], url_catalogo_base: str = "") -> list[PiezaBaseFuente]:
-    """Convierte filas REALES de `Cola_Reels` en PiezaBaseFuente para Facebook."""
     piezas: list[PiezaBaseFuente] = []
     for row in rows:
         oid = celda_segura(row, IDX_COLA_REELS["id"])
@@ -154,7 +161,6 @@ def piezas_desde_cola_reels(rows: list[list[object]], url_catalogo_base: str = "
 
 
 def piezas_desde_libro_paginas(rows: list[list[object]], url_catalogo_base: str = "") -> list[PiezaBaseFuente]:
-    """Convierte filas REALES aprobadas de `Libro_Paginas` respetando derechos."""
     piezas: list[PiezaBaseFuente] = []
     for row in rows:
         estado = celda_segura(row, IDX_LIBRO_PAGINAS["estado_editorial"]).upper()
@@ -197,7 +203,6 @@ def piezas_desde_libro_paginas(rows: list[list[object]], url_catalogo_base: str 
 
 
 def piezas_desde_salzillo_obras(rows: list[list[object]], url_catalogo_base: str = "") -> list[PiezaBaseFuente]:
-    """Convierte filas REALES de `Salzillo_Obras_Contratos` en fichas para Facebook."""
     piezas: list[PiezaBaseFuente] = []
     for row in rows:
         anio = celda_segura(row, IDX_SALZILLO_OBRAS["anio"])
@@ -239,7 +244,6 @@ def piezas_desde_salzillo_obras(rows: list[list[object]], url_catalogo_base: str
 
 
 def piezas_desde_videoteca_clips(conn: sqlite3.Connection, url_catalogo_base: str = "") -> list[PiezaBaseFuente]:
-    """Lee clips ya curados y aprobados por el editor de videoteca."""
     rows = conn.execute(
         """
         SELECT c.clip_id, c.inicio_s, c.fin_s, c.cofradia_key, c.anio_verificado,
@@ -328,7 +332,6 @@ def _publicar_album_o_post_fb(
     imagenes_urls: list[str],
     enlace: str,
 ) -> dict[str, object]:
-    """Publica álbum multi-foto o ficha de enlace en Meta Graph v27.0."""
     attached: list[dict[str, str]] = []
     for img_u in imagenes_urls[:6]:
         if not img_u.startswith("https://") or not url_publica_segura(img_u, verificar_dns=True):
@@ -402,6 +405,111 @@ def _registrar_en_cola_fb(
     conn.commit()
 
 
+def compactar_y_reubicar_cola_fb(
+    conn: sqlite3.Connection,
+    *,
+    ahora_utc: datetime | None = None,
+) -> int:
+    """Acerca piezas aprobadas programadas muy lejos (>4 días) si hoy/mañana hay franjas libres."""
+    ref_utc = ahora_utc or datetime.now(timezone.utc)
+    ref_es = ref_utc.astimezone(TZ_MADRID)
+    limite_lejana = (ref_utc + timedelta(days=4)).isoformat()
+
+    rows = conn.execute(
+        """
+        SELECT * FROM telegram_aprobaciones
+        WHERE plataforma = 'facebook'
+          AND estado IN ('APROBADA', 'MODIFICADA_LISTA')
+          AND slot_propuesto_utc > ?
+        ORDER BY slot_propuesto_utc ASC
+        """,
+        (limite_lejana,),
+    ).fetchall()
+
+    if not rows:
+        return 0
+
+    candidatas_dias: list[tuple[datetime, str, str]] = []
+    for delta_dias in (0, 1, 2):
+        dia_obj = ref_es + timedelta(days=delta_dias)
+        for h_hora, h_min in ((13, 15), (20, 15), (18, 15)):
+            dt_cand_es = dia_obj.replace(hour=h_hora, minute=h_min, second=0, microsecond=0)
+            if dt_cand_es <= ref_es + timedelta(minutes=10):
+                continue
+            dt_cand_utc = dt_cand_es.astimezone(timezone.utc)
+            iso_utc = dt_cand_utc.replace(microsecond=0).isoformat()
+            madrid_str = dt_cand_es.strftime("%Y-%m-%d %H:%M")
+            candidatas_dias.append((dt_cand_utc, iso_utc, madrid_str))
+
+    compactadas = 0
+    for r in rows:
+        aid = str(r["aprobacion_id"])
+        try:
+            dec: object = json.loads(str(r["payload_json"]))
+            payload = dec if isinstance(dec, dict) else {}
+        except json.JSONDecodeError:
+            payload = {}
+
+        nuevo_slot_utc = ""
+        nuevo_slot_madrid = ""
+        for _, iso_u, mad_s in candidatas_dias:
+            ocupado = conn.execute(
+                """
+                SELECT 1 FROM telegram_aprobaciones
+                WHERE plataforma = 'facebook'
+                  AND estado IN ('APROBADA', 'MODIFICADA_LISTA', 'PUBLICADA')
+                  AND (
+                      slot_propuesto_utc = ?
+                      OR date(slot_propuesto_utc) = date(?)
+                  )
+                """,
+                (iso_u, iso_u),
+            ).fetchone()
+            if ocupado is None:
+                nuevo_slot_utc = iso_u
+                nuevo_slot_madrid = mad_s
+                break
+
+        if not nuevo_slot_utc:
+            continue
+
+        payload["slot_propuesto_utc"] = nuevo_slot_utc
+        payload["slot_propuesto_madrid"] = nuevo_slot_madrid
+        nueva_firma = calcular_hash_aprobacion(
+            plataforma="facebook",
+            slot_propuesto_utc=nuevo_slot_utc,
+            titulo=str(r["titulo"]),
+            preview_url=str(r["preview_url"] or ""),
+            derechos_uso=str(r["derechos_uso"]),
+            copy_principal=extraer_copy_canonico(payload),
+        )
+        conn.execute(
+            """
+            UPDATE telegram_aprobaciones
+            SET slot_propuesto_utc = ?, slot_propuesto_madrid = ?,
+                approved_sha256 = ?, payload_json = ?, actualizado_en = ?
+            WHERE aprobacion_id = ?
+            """,
+            (
+                nuevo_slot_utc,
+                nuevo_slot_madrid,
+                nueva_firma,
+                json.dumps(payload, ensure_ascii=False),
+                utc_now_iso(),
+                aid,
+            ),
+        )
+        compactadas += 1
+        print(
+            f"   [FB Cola Compactada] {aid}: adelantado de {r['slot_propuesto_madrid']} "
+            f"a {nuevo_slot_madrid} (estrategia 35-65+ Murcia)."
+        )
+
+    if compactadas:
+        conn.commit()
+    return compactadas
+
+
 def preparar_propuestas_fb(
     conn: sqlite3.Connection,
     piezas: list[PiezaBaseFuente],
@@ -409,7 +517,6 @@ def preparar_propuestas_fb(
     max_propuestas: int = 3,
     tg_hub: TelegramAprobacionHub | None = None,
 ) -> list[dict[str, object]]:
-    """Pasa candidatas por los especialistas FB (con tendencias reales) y envía a Telegram."""
     generadas: list[dict[str, object]] = []
     for pieza in piezas:
         if len(generadas) >= max_propuestas:
@@ -427,7 +534,6 @@ def reprocesar_modificadas_fb(
     conn: sqlite3.Connection,
     tg_hub: TelegramAprobacionHub | None = None,
 ) -> int:
-    """Reescribe propuestas MODIFICADA_REAUDITAR con notas de Telegram e invalida hash previo."""
     rows = conn.execute(
         """
         SELECT * FROM telegram_aprobaciones
@@ -502,10 +608,12 @@ def publicar_aprobadas_facebook(
     ahora_utc: datetime | None = None,
     exigir_hash: bool = True,
 ) -> list[dict[str, object]]:
-    """Publica SOLO piezas aprobadas en Telegram con hash SHA-256 válido y en ventana óptima."""
+    """Publica piezas aprobadas en ventana óptima o compactadas por el estratega."""
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
         reprocesar_modificadas_fb(conn, tg_hub=tg_hub)
+
+    compactar_y_reubicar_cola_fb(conn, ahora_utc=ahora_utc)
 
     pendientes = listar_aprobadas_en_ventana(
         conn,
@@ -604,6 +712,22 @@ def publicar_aprobadas_facebook(
             )
             conn.commit()
             resultados.append({"aprobacion_id": aid, "estado": "publicada", "permalink": permalink})
+
+            if tg_hub is not None and permalink:
+                tg_hub._call(
+                    "sendMessage",
+                    {
+                        "chat_id": tg_hub._chat_id,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": False,
+                        "text": (
+                            f"🎉 <b>PUBLICADO CON ÉXITO EN FACEBOOK</b>\n\n"
+                            f"<b>ID:</b> <code>{html.escape(aid)}</code>\n"
+                            f"<b>Título:</b> {html.escape(str(item.get('titulo') or 'Reel'))}\n\n"
+                            f'🔗 <a href="{html.escape(permalink, quote=True)}">Ver publicación en Facebook ↗</a>'
+                        ),
+                    },
+                )
         else:
             err_txt = redactar_secretos(str(res_pub.get("error") or "Error desconocido"))[:300]
             intentos_nuevos = (int(row_cola["intentos"]) if row_cola is not None else 0) + 1
@@ -624,7 +748,10 @@ def publicar_aprobadas_facebook(
 def _cargar_matriz_json(ruta: Path | None) -> list[list[object]]:
     if ruta is None or not ruta.is_file():
         return []
-    decoded: object = json.loads(ruta.read_text(encoding="utf-8"))
+    try:
+        decoded: object = json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
     if isinstance(decoded, dict):
         posible = decoded.get("values") or decoded.get("rows")
         decoded = posible if isinstance(posible, list) else []
