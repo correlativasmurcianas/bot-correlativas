@@ -7,7 +7,8 @@ Integra:
 - Bloqueo legal explícito para clips/Reels no autorizados (p. ej. `PENDIENTE_PERMISO`).
 - Reubicación y compactación automática de huecos libres si una pieza quedó lejana
   (con verificación de firma previa y control de colisiones en Europe/Madrid).
-- `facebook_mirror.py` blindado (Reels 3 fases + ffprobe) y álbumes/enlaces Graph v27.0.
+- `facebook_mirror.py` blindado (Reels 3 fases + ffprobe + primer comentario) y
+  álbumes/enlaces Graph v27.0 sin penalizar alcance cuando hay `primer_comentario_sugerido`.
 - Notificación inmediata en Telegram con el enlace directo una vez publicado.
 - Cero `Any`, SSRF/DNS + `permitir_redirects=False` en todas las llamadas autenticadas.
 
@@ -389,6 +390,7 @@ def _publicar_album_o_post_fb(
     *,
     imagenes_urls: list[str],
     enlace: str,
+    incluir_enlace_en_feed: bool = True,
 ) -> dict[str, object]:
     attached: list[dict[str, str]] = []
     for img_u in imagenes_urls[:6]:
@@ -411,7 +413,7 @@ def _publicar_album_o_post_fb(
     }
     if attached:
         feed_payload["attached_media"] = json.dumps(attached)
-    elif enlace.startswith("https://") and url_publica_segura(enlace, verificar_dns=False):
+    elif incluir_enlace_en_feed and enlace.startswith("https://") and url_publica_segura(enlace, verificar_dns=False):
         feed_payload["link"] = enlace
 
     st_f, body_f = _post_meta_v27_form(
@@ -702,7 +704,14 @@ def _notificar_publicacion_telegram(
     aprobacion_id: str,
     titulo: str,
     permalink: str,
+    *,
+    primer_comentario_ok: bool | None = None,
 ) -> bool:
+    extra_com = ""
+    if primer_comentario_ok is True:
+        extra_com = "\n<b>Primer comentario (ARCHIVO/UTM):</b> ✅ publicado"
+    elif primer_comentario_ok is False:
+        extra_com = "\n<b>Primer comentario (ARCHIVO/UTM):</b> ⚠️ revisar manualmente"
     try:
         tg_hub._call(
             "sendMessage",
@@ -713,7 +722,8 @@ def _notificar_publicacion_telegram(
                 "text": (
                     f"🎉 <b>PUBLICADO CON ÉXITO EN FACEBOOK</b>\n\n"
                     f"<b>ID:</b> <code>{html.escape(aprobacion_id)}</code>\n"
-                    f"<b>Título:</b> {html.escape(titulo or 'Reel')}\n\n"
+                    f"<b>Título:</b> {html.escape(titulo or 'Reel')}"
+                    f"{extra_com}\n\n"
                     f'🔗 <a href="{html.escape(permalink, quote=True)}">Ver publicación en Facebook ↗</a>'
                 ),
             },
@@ -734,7 +744,7 @@ def publicar_aprobadas_facebook(
     ahora_utc: datetime | None = None,
     exigir_hash: bool = True,
 ) -> list[dict[str, object]]:
-    """Publica piezas aprobadas en ventana óptima o compactadas por el estratega."""
+    """Publica piezas aprobadas y añade el primer comentario `ARCHIVO` / UTM si procede."""
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
         reprocesar_modificadas_fb(conn, tg_hub=tg_hub)
@@ -755,6 +765,7 @@ def publicar_aprobadas_facebook(
 
     fb_mirror = _cargar_facebook_mirror()
     pub_reel_fn = getattr(fb_mirror, "publicar_reel_facebook", None) if fb_mirror is not None else None
+    pub_com_fn = getattr(fb_mirror, "publicar_primer_comentario_facebook", None) if fb_mirror is not None else None
     resultados: list[dict[str, object]] = []
 
     for item in pendientes:
@@ -774,6 +785,7 @@ def publicar_aprobadas_facebook(
         payload = item.get("payload")
         payload_d = {str(k): v for k, v in payload.items()} if isinstance(payload, dict) else {}
         copy_full = str(payload_d.get("copy_completo") or item.get("titulo") or "")
+        primer_comentario = str(payload_d.get("primer_comentario_sugerido") or "").strip()
         preview_u = str(item.get("preview_url") or "")
         ruta_render = str(payload_d.get("ruta_video_render") or payload_d.get("video_salida") or "")
         derechos = str(item.get("derechos_uso") or "")
@@ -799,7 +811,14 @@ def publicar_aprobadas_facebook(
             continue
 
         if dry_run:
-            resultados.append({"aprobacion_id": aid, "estado": "dry_run_listo", "slot": item["slot_propuesto_madrid"]})
+            resultados.append(
+                {
+                    "aprobacion_id": aid,
+                    "estado": "dry_run_listo",
+                    "slot": item["slot_propuesto_madrid"],
+                    "con_primer_comentario": bool(primer_comentario),
+                }
+            )
             continue
 
         if not page_id or not page_token:
@@ -845,10 +864,28 @@ def publicar_aprobadas_facebook(
                 copy_full,
                 imagenes_urls=[u for u in imgs if u],
                 enlace=enlace,
+                incluir_enlace_en_feed=not bool(primer_comentario),
             )
 
         if bool(res_pub.get("ok")):
             permalink = str(res_pub.get("permalink") or "")
+            target_id = str(res_pub.get("video_id") or res_pub.get("post_id") or "").strip()
+            primer_com_ok: bool | None = None
+            if primer_comentario and target_id and callable(pub_com_fn):
+                try:
+                    raw_com: object = pub_com_fn(
+                        target_id,
+                        primer_comentario,
+                        page_id=page_id,
+                        page_token=page_token,
+                    )
+                    primer_com_ok = bool(raw_com.get("ok")) if isinstance(raw_com, dict) else False
+                    if not primer_com_ok:
+                        print(f"   [FB Primer Comentario] Fallo en {aid}: {redactar_secretos(str(raw_com))[:160]}")
+                except Exception as exc_com:
+                    primer_com_ok = False
+                    print(f"   [FB Primer Comentario] Error en {aid}: {redactar_secretos(str(exc_com))[:160]}")
+
             marcar_publicada(conn, aid, url_publicada=permalink)
             conn.execute(
                 "UPDATE fb_cola_autonoma SET estado = 'publicada' WHERE pieza_id = ?",
@@ -862,15 +899,17 @@ def publicar_aprobadas_facebook(
                     aid,
                     str(item.get("titulo") or "Reel"),
                     permalink,
+                    primer_comentario_ok=primer_com_ok,
                 )
-            resultados.append(
-                {
-                    "aprobacion_id": aid,
-                    "estado": "publicada",
-                    "permalink": permalink,
-                    "tg_notificado": tg_notificado,
-                }
-            )
+            res_item: dict[str, object] = {
+                "aprobacion_id": aid,
+                "estado": "publicada",
+                "permalink": permalink,
+                "tg_notificado": tg_notificado,
+            }
+            if primer_com_ok is not None:
+                res_item["primer_comentario_ok"] = primer_com_ok
+            resultados.append(res_item)
         else:
             err_txt = redactar_secretos(str(res_pub.get("error") or "Error desconocido"))[:300]
             intentos_nuevos = intentos_actuales + 1
