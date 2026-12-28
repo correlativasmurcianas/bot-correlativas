@@ -55,7 +55,9 @@ GITHUB_API_VERSION = "2026-03-10"
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
-MAX_CHARS_ARCHIVO_OBJ = 90_000
+MAX_CHARS_ARCHIVO_OBJ = 180_000
+MAX_CHARS_CONTEXTO_TOTAL = 22_000
+MAX_CHARS_ARCHIVO_ENTERO_PROMPT = 16_000
 UMBRAL_MODO_PARCHES_CHARS = 10_000
 MAX_TIEMPO_JOB_S = 780
 
@@ -74,6 +76,14 @@ CARPETA_SANDBOX = "LAB_SANDBOX_PRUEBAS"
 PREFIJO_NO_APLICA = "NO_APLICA_ARCHIVOS:"
 
 _APPS_SCRIPT_HOSTS_OK = frozenset({"script.google.com", "script.googleusercontent.com"})
+_STOP_TOKENS_SLICE = frozenset(
+    {
+        "para", "como", "esta", "este", "esto", "pero", "sobre", "entre", "desde",
+        "hasta", "solo", "todo", "toda", "todos", "todas", "tiene", "hacer", "puede",
+        "error", "fallo", "mejora", "propuesta", "archivo", "codigo", "funcion",
+        "true", "false", "none", "self", "return", "import", "from", "with", "async",
+    }
+)
 
 # NO modificar sin sincronizar exactamente con auditor_sistema.py y watchdog_autofix.py (tests_sistema.py)
 ARCHIVOS_PROHIBIDOS_AUTO = {
@@ -125,6 +135,114 @@ def _es_url_apps_script_segura(url: str) -> bool:
         and parsed.username is None
         and parsed.password is None
     )
+
+
+def _extraer_tokens_busqueda(*textos: str) -> set[str]:
+    tokens: set[str] = set()
+    for txt in textos:
+        norm = "".join(
+            c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn"
+        ).lower()
+        for tok in re.findall(r"[a-z0-9_]{4,}", norm):
+            if tok not in _STOP_TOKENS_SLICE and not tok.isdigit():
+                tokens.add(tok)
+                for sub in tok.split("_"):
+                    if len(sub) >= 4 and sub not in _STOP_TOKENS_SLICE:
+                        tokens.add(sub)
+    return tokens
+
+
+def _construir_vista_archivo_inteligente(
+    rel: str, raw: str, consulta_txt: str, budget_chars: int
+) -> str:
+    """Devuelve archivo entero si cabe o solo cabecera + índice + bloques AST/ventanas relevantes."""
+    if len(raw) <= min(budget_chars, MAX_CHARS_ARCHIVO_ENTERO_PROMPT):
+        return raw
+
+    lineas = raw.splitlines()
+    tokens = _extraer_tokens_busqueda(consulta_txt, os.path.basename(rel))
+    partes: list[str] = []
+    usado = 0
+
+    def _agregar(etiqueta: str, bloque: str) -> bool:
+        nonlocal usado
+        trozo = f"# --- {etiqueta} ---\n{bloque}\n"
+        if usado + len(trozo) > budget_chars:
+            libre = budget_chars - usado - 80
+            if libre < 250:
+                return False
+            trozo = f"# --- {etiqueta} (recortado) ---\n{bloque[:libre]}\n"
+        partes.append(trozo)
+        usado += len(trozo)
+        return True
+
+    # 1) Cabecera (imports / constantes globales)
+    cab = "\n".join(lineas[:85])[: min(2600, budget_chars // 4)]
+    _agregar(f"CABECERA L1-L{min(85, len(lineas))}", cab)
+
+    if rel.endswith(".py"):
+        try:
+            tree = ast.parse(raw, filename=rel)
+            outline: list[str] = []
+            bloques: list[tuple[int, int, int, str]] = []
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    ini = max(1, int(getattr(node, "lineno", 1)))
+                    fin = max(ini, int(getattr(node, "end_lineno", ini)))
+                    outline.append(f"L{ini}-L{fin}: {type(node).__name__.replace('Def', '')} {node.name}")
+                    seg = "\n".join(lineas[ini - 1 : fin])
+                    seg_low = seg.lower()
+                    nom_low = node.name.lower()
+                    score = sum(8 for t in tokens if t in nom_low) + sum(1 for t in tokens if t in seg_low)
+                    # Bonus si el bloque coincide con una línea citada en el error anterior
+                    if f"line {ini}" in consulta_txt.lower() or node.name in consulta_txt:
+                        score += 20
+                    bloques.append((score, ini, fin, seg))
+
+            if outline:
+                _agregar("INDICE DE SIMBOLOS", "\n".join(outline)[:1800])
+
+            bloques.sort(key=lambda x: (-x[0], x[1]))
+            elegidos: list[tuple[int, int, str]] = []
+            for sc, ini, fin, seg in bloques:
+                if sc <= 0 and elegidos:
+                    continue
+                if usado >= budget_chars - 300:
+                    break
+                if len(seg) > max(1200, budget_chars - usado):
+                    seg = seg[: max(800, budget_chars - usado - 120)]
+                if _agregar(f"BLOQUE L{ini}-L{fin} (score={sc})", seg):
+                    elegidos.append((ini, fin, seg))
+                if len(elegidos) >= 6:
+                    break
+            if elegidos:
+                return "\n".join(partes)
+        except SyntaxError:
+            pass
+
+    # Fallback para TSX / TS / YAML / HTML o Python con sintaxis rota
+    puntuadas: list[tuple[int, int]] = []
+    for idx, lin in enumerate(lineas):
+        ll = lin.lower()
+        sc = sum(1 for t in tokens if t in ll)
+        if sc > 0:
+            puntuadas.append((sc, idx))
+    puntuadas.sort(key=lambda x: (-x[0], x[1]))
+
+    rangos: list[tuple[int, int]] = []
+    for _, idx in puntuadas[:12]:
+        a = max(0, idx - 40)
+        b = min(len(lineas), idx + 45)
+        if any(a <= rb and b >= ra for ra, rb in rangos):
+            continue
+        rangos.append((a, b))
+        _agregar(f"VENTANA L{a + 1}-L{b}", "\n".join(lineas[a:b]))
+        if usado >= budget_chars - 300:
+            break
+
+    if not rangos:
+        _agregar("FINAL DEL ARCHIVO", "\n".join(lineas[-110:]))
+    return "\n".join(partes)
 
 
 def _get_services() -> tuple[Any, Any]:
@@ -192,7 +310,7 @@ def _gh_headers() -> dict[str, str]:
         "Authorization": f"Bearer {GITHUB_TOKEN}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": GITHUB_API_VERSION,
-        "User-Agent": "Correlativas-Lab-Modos/4.5",
+        "User-Agent": "Correlativas-Lab-Modos/4.6",
     }
 
 
@@ -288,7 +406,6 @@ def _buscar_fila_propuesta(id_prop: str) -> tuple[int | None, list[Any] | None]:
 
 
 def _buscar_primera_propuesta_pendiente() -> tuple[str, int | None, list[Any] | None]:
-    """Localiza la primera propuesta en estado vacío o PROPUESTA para ejecución automática."""
     s_svc, _ = _get_services()
     resp = _sheets_exec_lab(
         s_svc.spreadsheets().values().get(
@@ -636,7 +753,7 @@ def _generar_cambios_en_rama(
     ruta_plantilla = os.path.join(ROOT, PLUGINS_DIR, PLANTILLA_LIMPIA_PLUGIN)
     if plugin_slug_obj and tipo == "NUEVO_MODO" and os.path.isfile(ruta_plantilla):
         with open(ruta_plantilla, "r", encoding="utf-8") as fp:
-            plantilla_ref = fp.read()[:4500]
+            plantilla_ref = fp.read()[:3500]
 
     es_plugin = bool(plugin_slug_obj)
     es_tsx = any(a.startswith("remotion_tv/") for a in archivos_obj)
@@ -649,10 +766,19 @@ def _generar_cambios_en_rama(
 
     for intento_cod in range(3):
         restante = MAX_TIEMPO_JOB_S - (time.time() - t_inicio_global)
-        if restante < 90:
+        if restante < 70:
             return False, "Presupuesto global de tiempo agotado antes de generar código.", "", []
 
-        bloque_notas = f"CRÍTICAS/NOTAS:\n{notas}\n" if notas else ""
+        consulta_slice = f"{tit}\n{que_falla}\n{que_hara}\n{notas}\n{ultimo_error}"
+        n_files = max(1, len(contexto_archivos))
+        budget_por_archivo = max(6000, MAX_CHARS_CONTEXTO_TOTAL // n_files)
+        bloques_ctx: list[str] = []
+        for rel_a, raw_a in contexto_archivos.items():
+            vista = _construir_vista_archivo_inteligente(rel_a, raw_a, consulta_slice, budget_por_archivo)
+            bloques_ctx.append(f"=== ARCHIVO: {rel_a} (total={len(raw_a)} car., mostrado={len(vista)} car.) ===\n{vista}")
+        texto_ctx = "\n\n".join(bloques_ctx)
+
+        bloque_notas = f"CRÍTICAS/NOTAS:\n{notas[:1200]}\n" if notas else ""
         bloque_error = f"ERROR ANTERIOR A CORREGIR:\n{ultimo_error[:1200]}\n" if ultimo_error else ""
         bloque_plantilla = f"\nPLANTILLA LIMPIA ({PLUGINS_DIR}/{PLANTILLA_LIMPIA_PLUGIN}):\n{plantilla_ref}\n" if plantilla_ref else ""
 
@@ -677,7 +803,7 @@ def _generar_cambios_en_rama(
 
         if usar_parches:
             esquema_salida = (
-                "DEVUELVE SOLO JSON con PARCHES EXACTOS (ahorra tokens):\n"
+                "DEVUELVE SOLO JSON con PARCHES EXACTOS (copia 'buscar' literalmente del bloque mostrado):\n"
                 f'{{"modo_lab_id":"...","resumen_cambio":"...","parches":{{"{archivos_obj[0]}":[{{"buscar":"fragmento único exacto","reemplazar":"fragmento nuevo"}}]}}}}'
             )
         else:
@@ -691,25 +817,24 @@ def _generar_cambios_en_rama(
             f"PROPUESTA [{tipo}]: {tit}\nFallo/Oportunidad: {que_falla[:500]}\nSolución: {que_hara[:900]}\n"
             f"{bloque_notas}{bloque_error}"
             f"ARCHIVOS OBJETIVO: {json.dumps(archivos_obj, ensure_ascii=False)}\n"
-            f"CONTENIDO ACTUAL:\n{json.dumps(contexto_archivos, ensure_ascii=False)}\n"
+            f"{texto_ctx}\n"
             f"{bloque_plantilla}"
             f"REQUISITOS:\n{reglas_dom}\n{esquema_salida}"
         )
+        print(f"   [Intento {intento_cod + 1}/3] Prompt optimizado: {len(prompt)} car. ({'parches' if usar_parches else 'completo'})")
 
         res = ia_comite.generar_codigo_multimotor(
             prompt,
-            max_seg=int(min(180, max(45, restante - 45))),
+            max_seg=int(min(170, max(45, restante - 40))),
             max_tokens=max_out_ia,
             preferir_externos=(intento_cod == 1),
-            omitir_lite=True,
+            omitir_lite=(intento_cod == 0),
             validador=_respuesta_ia_valida,
         )
         if not isinstance(res, dict) or not _respuesta_ia_valida(res):
             ultimo_error = "Ningún proveedor devolvió JSON válido con 'archivos' o 'parches'."
             print(f"   [Intento {intento_cod + 1}/3] {ultimo_error}")
-            if intento_cod >= 1:
-                break
-            time.sleep(8)
+            time.sleep(6)
             continue
 
         rutas_escritas: list[str] = []
@@ -1086,7 +1211,6 @@ def accion_crear_o_probar(fila: int, row: list[Any], solo_demo: bool = False) ->
     )
     es_modo_video = tipo in ("NUEVO_MODO", "MEJORA_MODO")
 
-    # Pre-chequeo rápido: evita git fetch/checkout si una propuesta RADAR_* apunta fuera del repo.
     if not solo_demo:
         objetivos_pre, msg_pre = _resolver_objetivos_edicion(tipo, tit_prop, archivos_raw)
         if not objetivos_pre and msg_pre.startswith(PREFIJO_NO_APLICA):
@@ -1399,7 +1523,7 @@ def accion_reintentar_fallidas(max_por_run: int = 3) -> None:
 
 def main() -> None:
     global ID_PROPUESTA
-    print(f"=== LAB MODOS v4.5 (GH-API 2026-03-10 + AUTO-SELECT + REDIRECT-GUARD): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
+    print(f"=== LAB MODOS v4.6 (AST-SLICER + GH-API 2026-03-10 + REDIRECT-GUARD): {ACCION_LAB} | {ID_PROPUESTA or '(automático)'} ===")
     if ACCION_LAB == "reintentar_fallidas":
         accion_reintentar_fallidas()
         return
