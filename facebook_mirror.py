@@ -1,10 +1,14 @@
-"""Publicador oficial de Facebook Reels en 3 fases (Meta Graph API v27.0).
+"""Publicador oficial de Facebook Reels en 3 fases y primer comentario (Meta Graph API v27.0).
 
 Blindado para repositorio público y producción:
 - 100% stdlib + `ecosistema_contratos` (cero `requests`, cero `Any`, cero `# type: ignore`).
 - Allowlist estricta de hosts Meta (`graph.facebook.com`, `graph-video.facebook.com`,
   `rupload.facebook.com`) + `abrir_url_segura(..., verificar_dns=True, permitir_redirects=False)`.
-- Validación técnica real vía `ffprobe` (duración 3-90s, stream de vídeo y resolución).
+- Control de tamaño ANTES de leer `mp4_path` a memoria (anti-OOM) y validación real
+  vía `ffprobe` sin copiar el fichero cuando ya está en disco.
+- Anti header-injection en `file_url` y validación de `scheduled_unix_ts`.
+- Incluye `publicar_primer_comentario_facebook(...)` para colocar enlaces `ARCHIVO` / UTM
+  en el primer comentario sin penalizar el alcance orgánico del cuerpo principal.
 - Redacción automática de tokens y secretos en logs y respuestas de error.
 - 100% retrocompatible con `publicador_legado.py` y `fb_publicador_aprobado.py`.
 
@@ -25,6 +29,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from ecosistema_contratos import (
     META_GRAPH_VERSION,
@@ -43,6 +48,7 @@ _META_API_HOSTS: frozenset[str] = frozenset(
 _MAX_RESP_BYTES = 1_000_000
 _MAX_MP4_BYTES = 950 * 1024 * 1024
 _MIN_MP4_BYTES = 25_000
+_MIN_SCHEDULE_LEAD_S = 600
 
 
 def _resolver_version() -> str:
@@ -74,7 +80,7 @@ def _http_meta_seguro(
 ) -> tuple[int, dict[str, object]]:
     if not _es_url_meta_permitida(url):
         return 0, {"error": {"message": "URL fuera de allowlist Meta HTTPS."}}
-    hdrs = {"Accept": "application/json", "User-Agent": "LasCorrelativas-FBMirror/2.0"}
+    hdrs = {"Accept": "application/json", "User-Agent": "LasCorrelativas-FBMirror/2.1"}
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)  # noqa: S310
@@ -89,7 +95,8 @@ def _http_meta_seguro(
             raw = resp.read(_MAX_RESP_BYTES).decode("utf-8", errors="replace")
             if raw.strip().startswith("{"):
                 dec: object = json.loads(raw)
-                return status, dec if isinstance(dec, dict) else {"raw": redactar_secretos(raw[:240])}
+                body = {str(k): v for k, v in dec.items()} if isinstance(dec, dict) else {"raw": redactar_secretos(raw[:240])}
+                return status, body
             return status, {"raw": redactar_secretos(raw[:240])}
     except urllib.error.HTTPError as exc:
         try:
@@ -98,7 +105,12 @@ def _http_meta_seguro(
             raw_err = ""
         try:
             dec_e: object = json.loads(raw_err)
-            return int(exc.code), dec_e if isinstance(dec_e, dict) else {"error": {"message": redactar_secretos(raw_err[:240])}}
+            body_e = (
+                {str(k): v for k, v in dec_e.items()}
+                if isinstance(dec_e, dict)
+                else {"error": {"message": redactar_secretos(raw_err[:240])}}
+            )
+            return int(exc.code), body_e
         except json.JSONDecodeError:
             return int(exc.code), {"error": {"message": redactar_secretos(raw_err[:240])}}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc_net:
@@ -118,8 +130,8 @@ def _resolver_version_con_meta_api(pid: str, tok: str, graph_version: str) -> st
             res = fn(ig_id, seed)
             if isinstance(res, str) and re.fullmatch(r"v\d+\.\d+", res.strip()):
                 return res.strip()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"   [FB Mirror meta_api] Usando versión {ver}: {redactar_secretos(str(exc))[:100]}")
     return ver
 
 
@@ -158,7 +170,10 @@ def _obtener_credenciales_pagina_fb(
 
     if pid:
         qs_p = urllib.parse.urlencode({"fields": "access_token", "access_token": tok_seed})
-        st_p, jp = _http_meta_seguro(f"https://graph.facebook.com/{ver}/{urllib.parse.quote(pid, safe='')}{('?' + qs_p)}", timeout_s=15.0)
+        st_p, jp = _http_meta_seguro(
+            f"https://graph.facebook.com/{ver}/{urllib.parse.quote(pid, safe='')}?{qs_p}",
+            timeout_s=15.0,
+        )
         if st_p == 200 and isinstance(jp.get("access_token"), str):
             return pid, str(jp["access_token"])
 
@@ -191,27 +206,18 @@ def _obtener_credenciales_pagina_fb(
     return pid, (tok_seed if pid else ptok)
 
 
-def _comprobar_mp4_valido_fb(mp4_bytes: bytes) -> tuple[bool, str]:
-    if not mp4_bytes or len(mp4_bytes) < _MIN_MP4_BYTES:
-        return False, "MP4 vacío o demasiado pequeño (<25KB)."
-    if len(mp4_bytes) > _MAX_MP4_BYTES:
-        return False, "MP4 supera el límite seguro de 950MB."
+def _validar_mp4_con_ffprobe(ruta_archivo: str) -> tuple[bool, str]:
     ffprobe_bin = shutil.which("ffprobe")
     if not ffprobe_bin:
         return True, "OK"
-
-    p_tmp = ""
     try:
-        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
-            tf.write(mp4_bytes)
-            p_tmp = tf.name
         pr = subprocess.run(
             [
                 ffprobe_bin,
                 "-v", "error",
                 "-show_entries", "format=duration:stream=codec_type,codec_name,width,height",
                 "-of", "json",
-                p_tmp,
+                ruta_archivo,
             ],
             capture_output=True,
             text=True,
@@ -248,13 +254,28 @@ def _comprobar_mp4_valido_fb(mp4_bytes: bytes) -> tuple[bool, str]:
             return False, f"Resolución horizontal insuficiente para Reels ({ancho}px < 540px)."
     except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError, ValueError):
         return False, "Error validando calidad técnica del MP4 con ffprobe."
-    finally:
-        if p_tmp and os.path.exists(p_tmp):
-            try:
-                os.remove(p_tmp)
-            except OSError:
-                pass
     return True, "OK"
+
+
+def _comprobar_mp4_valido_fb(mp4_bytes: bytes) -> tuple[bool, str]:
+    if not mp4_bytes or len(mp4_bytes) < _MIN_MP4_BYTES:
+        return False, "MP4 vacío o demasiado pequeño (<25KB)."
+    if len(mp4_bytes) > _MAX_MP4_BYTES:
+        return False, "MP4 supera el límite seguro de 950MB."
+    if not shutil.which("ffprobe"):
+        return True, "OK"
+
+    p_tmp = ""
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+            tf.write(mp4_bytes)
+            p_tmp = tf.name
+        return _validar_mp4_con_ffprobe(p_tmp)
+    except OSError:
+        return False, "No se pudo crear archivo temporal para validar MP4."
+    finally:
+        if p_tmp:
+            Path(p_tmp).unlink(missing_ok=True)
 
 
 def _esperar_procesamiento_reel_fb(
@@ -286,6 +307,41 @@ def _esperar_procesamiento_reel_fb(
     return {"ok": True, "status": ultimo, "aviso": "Sigue procesándose en segundo plano en Facebook."}
 
 
+def publicar_primer_comentario_facebook(
+    target_id: str,
+    mensaje: str,
+    *,
+    page_id: str = "",
+    page_token: str = "",
+    graph_version: str = "",
+) -> dict[str, object]:
+    """Publica un primer comentario (ej. enlace ARCHIVO/UTM) sin penalizar alcance del post."""
+    tid = str(target_id or "").strip()
+    txt = str(mensaje or "").strip()
+    if not tid or not re.fullmatch(r"[0-9_]+", tid):
+        return {"ok": False, "error": "target_id de Facebook inválido para comentario."}
+    if not txt:
+        return {"ok": False, "error": "Mensaje de primer comentario vacío."}
+
+    pid, ptok = _obtener_credenciales_pagina_fb(page_id=page_id, page_token=page_token)
+    if not ptok:
+        return {"ok": False, "error": "Falta Page Token de Facebook para comentar."}
+
+    ver = _resolver_version_con_meta_api(pid, ptok, graph_version)
+    tid_enc = urllib.parse.quote(tid, safe="")
+    payload = urllib.parse.urlencode({"message": txt[:2000], "access_token": ptok}).encode("utf-8")
+    st_c, body_c = _http_meta_seguro(
+        f"https://graph.facebook.com/{ver}/{tid_enc}/comments",
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        data=payload,
+        timeout_s=20.0,
+    )
+    if st_c == 200 and isinstance(body_c.get("id"), str):
+        return {"ok": True, "comment_id": str(body_c["id"])}
+    return {"ok": False, "error": f"HTTP {st_c}: {redactar_secretos(str(body_c))[:200]}"}
+
+
 def publicar_reel_facebook(
     caption: str,
     mp4_bytes: bytes = b"",
@@ -310,17 +366,39 @@ def publicar_reel_facebook(
             ),
         }
 
+    estado_fin = video_state.strip().upper()
+    if estado_fin == "SCHEDULED":
+        ahora_unix = int(time.time())
+        if not scheduled_unix_ts or int(scheduled_unix_ts) < ahora_unix + _MIN_SCHEDULE_LEAD_S:
+            return {
+                "ok": False,
+                "error": f"scheduled_unix_ts debe ser >= ahora + {_MIN_SCHEDULE_LEAD_S}s para SCHEDULED.",
+            }
+
     if not mp4_bytes and mp4_path and os.path.isfile(mp4_path):
+        try:
+            tam_disco = os.path.getsize(mp4_path)
+        except OSError:
+            return {"ok": False, "error": "No se pudo leer el tamaño de mp4_path."}
+        if tam_disco < _MIN_MP4_BYTES:
+            return {"ok": False, "error": "MP4 en disco demasiado pequeño (<25KB)."}
+        if tam_disco > _MAX_MP4_BYTES:
+            return {"ok": False, "error": "MP4 en disco supera el límite seguro de 950MB."}
+        ok_disco, msg_disco = _validar_mp4_con_ffprobe(mp4_path)
+        if not ok_disco:
+            return {"ok": False, "error": msg_disco}
         with open(mp4_path, "rb") as fh:
             mp4_bytes = fh.read()
-    if mp4_bytes:
+    elif mp4_bytes:
         ok_mp4, msg_mp4 = _comprobar_mp4_valido_fb(mp4_bytes)
         if not ok_mp4:
             return {"ok": False, "error": msg_mp4}
     elif not video_url:
         return {"ok": False, "error": "Sin mp4_bytes, mp4_path ni video_url."}
-    elif not url_publica_segura(video_url, verificar_dns=True):
-        return {"ok": False, "error": "video_url bloqueada por política SSRF/DNS."}
+    else:
+        video_url = video_url.strip()
+        if any(ch in video_url for ch in ("\r", "\n", "\x00")) or not url_publica_segura(video_url, verificar_dns=True):
+            return {"ok": False, "error": "video_url inválida o bloqueada por política SSRF/DNS."}
 
     ver = _resolver_version_con_meta_api(pid, ptok, graph_version)
     pid_enc = urllib.parse.quote(pid, safe="")
@@ -380,11 +458,11 @@ def publicar_reel_facebook(
             pay_fin: dict[str, str] = {
                 "upload_phase": "finish",
                 "video_id": video_id,
-                "video_state": video_state.strip().upper(),
+                "video_state": estado_fin,
                 "description": (caption or "")[:2200],
                 "access_token": ptok,
             }
-            if pay_fin["video_state"] == "SCHEDULED" and scheduled_unix_ts:
+            if estado_fin == "SCHEDULED" and scheduled_unix_ts:
                 pay_fin["scheduled_publish_time"] = str(int(scheduled_unix_ts))
 
             st_f, d_fin = _http_meta_seguro(
