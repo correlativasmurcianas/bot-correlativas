@@ -977,31 +977,45 @@ def cargar_capitulos_desde_videoteca(
     limite: int = 80,
 ) -> list[CapituloVideo]:
     """Recupera clips locales monetizables desde `videoteca_clips` excluyendo `PENDIENTE_PERMISO`."""
-    params: list[object] = []
-    filtro_cof = ""
-    if cofradia_key.strip():
-        filtro_cof = "AND c.cofradia_key = ?"
-        params.append(cofradia_key.strip().lower())
-    params.append(max(1, min(limite, 200)))
-
-    rows = conn.execute(
-        f"""
-        SELECT c.inicio_s, c.fin_s, c.cofradia_key, c.anio_verificado,
-               c.paso_o_lugar, c.ruta_mp4, c.estado,
-               v.fuente, v.derechos_video
-        FROM videoteca_clips c
-        JOIN videoteca_indice v ON v.video_key = c.video_key
-        WHERE c.estado IN ('PENDIENTE_REVISION', 'APROBADO', 'LISTO')
-          AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%PENDIENTE_PERMISO%'
-          AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%SOLO_ARCHIVO%'
-          {filtro_cof}
-        ORDER BY CASE WHEN c.anio_verificado = '' THEN 1 ELSE 0 END ASC,
-                 c.anio_verificado ASC,
-                 c.calidad_score DESC
-        LIMIT ?
-        """,
-        tuple(params),
-    ).fetchall()
+    cof_clean = cofradia_key.strip().lower()
+    lim_ok = max(1, min(limite, 200))
+    if cof_clean:
+        rows = conn.execute(
+            """
+            SELECT c.inicio_s, c.fin_s, c.cofradia_key, c.anio_verificado,
+                   c.paso_o_lugar, c.ruta_mp4, c.estado,
+                   v.fuente, v.derechos_video
+            FROM videoteca_clips c
+            JOIN videoteca_indice v ON v.video_key = c.video_key
+            WHERE c.estado IN ('PENDIENTE_REVISION', 'APROBADO', 'LISTO')
+              AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%PENDIENTE_PERMISO%'
+              AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%SOLO_ARCHIVO%'
+              AND c.cofradia_key = ?
+            ORDER BY CASE WHEN c.anio_verificado = '' THEN 1 ELSE 0 END ASC,
+                     c.anio_verificado ASC,
+                     c.calidad_score DESC
+            LIMIT ?
+            """,
+            (cof_clean, lim_ok),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT c.inicio_s, c.fin_s, c.cofradia_key, c.anio_verificado,
+                   c.paso_o_lugar, c.ruta_mp4, c.estado,
+                   v.fuente, v.derechos_video
+            FROM videoteca_clips c
+            JOIN videoteca_indice v ON v.video_key = c.video_key
+            WHERE c.estado IN ('PENDIENTE_REVISION', 'APROBADO', 'LISTO')
+              AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%PENDIENTE_PERMISO%'
+              AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%SOLO_ARCHIVO%'
+            ORDER BY CASE WHEN c.anio_verificado = '' THEN 1 ELSE 0 END ASC,
+                     c.anio_verificado ASC,
+                     c.calidad_score DESC
+            LIMIT ?
+            """,
+            (lim_ok,),
+        ).fetchall()
 
     capitulos: list[CapituloVideo] = []
     for r in rows:
