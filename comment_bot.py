@@ -1,3 +1,11 @@
+"""Bot de comentarios y DM Inbox para Instagram + comentarios ARCHIVO en Facebook (v2.3).
+
+Variables opcionales:
+- FACEBOOK_AUTO_REPLY_ENABLED: "1" (por defecto) para responder comentarios ARCHIVO en Facebook Page.
+- URL_LEAD_MAGNET_ARCHIVO / LANDING_BASE_URL: respaldo HTTPS seguro para entregar el Dossier ARCHIVO
+  en Facebook cuando no hay enlace directo exacto del recorte.
+"""
+
 import inspect
 import json
 import os
@@ -8,6 +16,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from ecosistema_contratos import redactar_secretos, url_publica_segura
 import ia_comite
 import meta_api
 import requests
@@ -31,6 +40,9 @@ SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID e
 SA_KEY_RAW = os.environ.get("GCP_SA_KEY", "").strip()
 DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
+URL_LEAD_MAGNET_ARCHIVO = os.environ.get("URL_LEAD_MAGNET_ARCHIVO", "").strip()
+LANDING_BASE_URL = os.environ.get("LANDING_BASE_URL", "").strip()
+FB_AUTO_REPLY_ENABLED = os.environ.get("FACEBOOK_AUTO_REPLY_ENABLED", "1").strip() != "0"
 
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
@@ -109,8 +121,14 @@ def _get_sheets_svc():
 
 
 def _log_seguro(msg: object) -> str:
-    s = str(msg)
-    return s.replace(WEBAPP_SECRET, "***") if WEBAPP_SECRET else s
+    s = redactar_secretos(str(msg or ""))
+    for sec in (WEBAPP_SECRET, META_TOKEN):
+        if sec and len(sec) >= 8:
+            s = s.replace(sec, "***")
+    for k in GEMINI_KEYS:
+        if len(k) >= 10:
+            s = s.replace(k, "***")
+    return s
 
 
 def _norm(texto: object) -> str:
@@ -167,6 +185,14 @@ def _sanear_celda_sheet(val: object) -> str:
 
 def _ahora_es(fmt: str) -> str:
     return datetime.now(TZ_ES).strftime(fmt)
+
+
+def _url_respaldo_archivo_fb() -> str:
+    for raw in (URL_LEAD_MAGNET_ARCHIVO, LANDING_BASE_URL):
+        u = raw.strip()
+        if u.startswith("https://") and url_publica_segura(u, verificar_dns=False):
+            return u
+    return ""
 
 
 def _registrar_comentario_respondido(
@@ -359,6 +385,8 @@ def llamar_ia_respuesta(comentario: str, caption_post: str, usuario: str) -> str
 def _buscar_original_en_drive_por_folder(folder_id: str) -> tuple[str | None, str | None, bool]:
     if not DRIVE_UPLOAD_URL or not folder_id:
         return None, None, False
+    if not DRIVE_UPLOAD_URL.startswith("https://") or not url_publica_segura(DRIVE_UPLOAD_URL, verificar_dns=True):
+        return None, None, True
     fid = folder_id.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in folder_id else folder_id
     params = {"cron": "buscar_original", "folderId": fid}
     if WEBAPP_SECRET:
@@ -368,8 +396,9 @@ def _buscar_original_en_drive_por_folder(folder_id: str) -> tuple[str | None, st
             resp_raw = _HTTP.get(DRIVE_UPLOAD_URL, params=params, timeout=22)
             if resp_raw.status_code == 200 and resp_raw.text.strip().startswith("{"):
                 resp = resp_raw.json()
-                if resp.get("encontrado") and resp.get("url"):
-                    return str(resp["url"]), str(resp.get("nombre") or "documento"), False
+                u_resp = str(resp.get("url") or "").strip()
+                if resp.get("encontrado") and u_resp and url_publica_segura(u_resp, verificar_dns=False):
+                    return u_resp, str(resp.get("nombre") or "documento"), False
                 return None, None, False
         except Exception as e:
             print(f"   [Aviso Drive folderId intento {intento + 1}] {_log_seguro(e)}")
@@ -498,7 +527,7 @@ def buscar_url_archivo_post(
         if len(cands_hem) >= 2 and cands_hem[0][0] == cands_hem[1][0]:
             return None, None, "EMPATE_HEMEROTECA_INSEGURO"
         _, best_arch, best_url_hem = cands_hem[0]
-        if best_url_hem.startswith("http"):
+        if best_url_hem.startswith("https://") and url_publica_segura(best_url_hem, verificar_dns=False):
             return best_url_hem, best_arch, "EXACTO_HEMEROTECA_URL"
         if not DRIVE_UPLOAD_URL:
             return None, None, "SIN_WEBAPP"
@@ -509,8 +538,9 @@ def buscar_url_archivo_post(
             resp_raw = _HTTP.get(DRIVE_UPLOAD_URL, params=params, timeout=20)
             if resp_raw.status_code == 200 and resp_raw.text.strip().startswith("{"):
                 resp = resp_raw.json()
-                if resp.get("encontrado") and resp.get("url"):
-                    return str(resp["url"]), str(resp.get("nombre") or best_arch), "EXACTO_HEMEROTECA_DRIVE"
+                u_resp = str(resp.get("url") or "").strip()
+                if resp.get("encontrado") and u_resp and url_publica_segura(u_resp, verificar_dns=False):
+                    return u_resp, str(resp.get("nombre") or best_arch), "EXACTO_HEMEROTECA_DRIVE"
         except Exception as e:
             print(f"   [Aviso Drive Hemeroteca] {_log_seguro(e)}")
             hubo_err_red = True
@@ -560,9 +590,9 @@ def enviar_dm_privado(recipient_obj: dict, texto_dm: str, page_id: str, page_tok
             )
             if r.status_code == 200 and ("message_id" in r.text or "recipient_id" in r.text):
                 return True, "OK"
-            err = f"HTTP {r.status_code}: {r.text[:180]}"
+            err = f"HTTP {r.status_code}: {_log_seguro(r.text[:180])}"
         except Exception as e:
-            err = str(e)
+            err = _log_seguro(e)
     return False, err
 
 
@@ -578,13 +608,38 @@ def responder_comentario_publico(comment_id: str, texto: str) -> tuple[bool, str
             )
             if r.status_code == 200:
                 return True, "OK"
-            err = f"HTTP {r.status_code}: {r.text[:220]}"
+            err = f"HTTP {r.status_code}: {_log_seguro(r.text[:220])}"
             if r.status_code in (429, 500, 502, 503, 504) and intento == 0:
                 time.sleep(2.0)
                 continue
             return False, err
         except Exception as e:
-            err = str(e)
+            err = _log_seguro(e)
+            if intento == 0:
+                time.sleep(2.0)
+                continue
+    return False, err
+
+
+def responder_comentario_facebook(comment_id: str, texto: str, page_token: str) -> tuple[bool, str]:
+    err = ""
+    for intento in range(2):
+        try:
+            r = _HTTP.post(
+                meta_api.meta_url(f"{comment_id}/comments", META_GRAPH_VERSION),
+                headers=_auth_headers(page_token),
+                data={"message": texto[:1800]},
+                timeout=15,
+            )
+            if r.status_code == 200:
+                return True, "OK"
+            err = f"HTTP {r.status_code}: {_log_seguro(r.text[:200])}"
+            if r.status_code in (429, 500, 502, 503, 504) and intento == 0:
+                time.sleep(2.0)
+                continue
+            return False, err
+        except Exception as e:
+            err = _log_seguro(e)
             if intento == 0:
                 time.sleep(2.0)
                 continue
@@ -644,6 +699,148 @@ def _extraer_post_compartido_de_msg(msg: dict) -> tuple[str, str, str]:
     if isinstance(st, dict) and (st.get("id") or st.get("url")):
         return str(st.get("id") or ""), str(st.get("url") or ""), ""
     return "", "", ""
+
+
+def atender_comentarios_facebook(
+    page_id: str,
+    page_token: str,
+    ya_ids: set,
+    pares_enviados: set,
+    hojas_cache: dict,
+    ahora_utc: datetime,
+    max_respuestas: int = 5,
+) -> int:
+    """Responde comentarios ARCHIVO en Facebook Page v27.0 sin inventar enlaces."""
+    if not FB_AUTO_REPLY_ENABLED or not page_id or not page_token:
+        return 0
+    try:
+        r_posts = cffi_requests.get(
+            meta_api.meta_url(f"{page_id}/published_posts", META_GRAPH_VERSION),
+            params={
+                "fields": "id,message,created_time,permalink_url,comments.summary(total_count)",
+                "limit": 10,
+            },
+            headers=_auth_headers(page_token),
+            timeout=15,
+        ).json()
+    except Exception as exc:
+        print(f"   [Aviso FB posts] {_log_seguro(exc)[:140]}")
+        return 0
+    if not isinstance(r_posts, dict) or "error" in r_posts:
+        if isinstance(r_posts, dict) and "error" in r_posts:
+            print(f"   [Aviso FB posts API] {_log_seguro(r_posts['error'])[:160]}")
+        return 0
+
+    url_respaldo = _url_respaldo_archivo_fb()
+    atendidos_fb = 0
+    for post in r_posts.get("data") or []:
+        if atendidos_fb >= max_respuestas:
+            break
+        if not isinstance(post, dict):
+            continue
+        post_id = str(post.get("id") or "").strip()
+        if not post_id:
+            continue
+        total_coms = int((((post.get("comments") or {}).get("summary") or {}).get("total_count")) or 0)
+        if total_coms <= 0:
+            continue
+        mensaje_post = str(post.get("message") or "")
+        permalink_post = str(post.get("permalink_url") or "")
+
+        try:
+            r_coms = cffi_requests.get(
+                meta_api.meta_url(f"{post_id}/comments", META_GRAPH_VERSION),
+                params={
+                    "fields": "id,message,from,created_time,comments{from}",
+                    "limit": 20,
+                },
+                headers=_auth_headers(page_token),
+                timeout=15,
+            ).json()
+        except Exception:
+            continue
+        if not isinstance(r_coms, dict) or "error" in r_coms:
+            continue
+
+        for c in r_coms.get("data") or []:
+            if atendidos_fb >= max_respuestas:
+                break
+            if not isinstance(c, dict):
+                continue
+            cid_raw = str(c.get("id") or "").strip()
+            cid_key = f"fb_{cid_raw}"
+            txt = str(c.get("message") or "").strip()
+            if not cid_raw or cid_key in ya_ids or not KW_ARCHIVO.search(txt):
+                continue
+            frm = c.get("from") or {}
+            frm_id = str(frm.get("id") or "").strip() if isinstance(frm, dict) else ""
+            if frm_id and frm_id == page_id:
+                ya_ids.add(cid_key)
+                continue
+            respuestas_prev = (c.get("comments") or {}).get("data") or []
+            if any(
+                isinstance(rp, dict)
+                and isinstance(rp.get("from"), dict)
+                and str(rp["from"].get("id") or "") == page_id
+                for rp in respuestas_prev
+            ):
+                ya_ids.add(cid_key)
+                continue
+            try:
+                ts_raw = str(c.get("created_time") or "")
+                if ts_raw.endswith("Z"):
+                    ts_raw = ts_raw[:-1] + "+00:00"
+                if re.search(r"[+-]\d{4}$", ts_raw):
+                    ts_raw = ts_raw[:-2] + ":" + ts_raw[-2:]
+                dt_c = datetime.fromisoformat(ts_raw)
+                if dt_c.tzinfo is None:
+                    dt_c = dt_c.replace(tzinfo=timezone.utc)
+                if (ahora_utc - dt_c).days > 6:
+                    continue
+            except Exception:
+                dt_c = ahora_utc
+
+            user = str((frm.get("name") if isinstance(frm, dict) else "") or "seguidor").strip()
+            if (post_id, user.lower()) in pares_enviados:
+                ya_ids.add(cid_key)
+                continue
+
+            prog_rows, hem_rows, cola_reels_rows, hist_stories_rows = _obtener_hojas_archivo(hojas_cache)
+            url_arch, nom_arch, mot_b = buscar_url_archivo_post(
+                post_id,
+                mensaje_post,
+                prog_rows,
+                hem_rows,
+                cola_reels_rows,
+                hist_stories_rows,
+                post_url=permalink_post,
+            )
+            if not url_arch and url_respaldo:
+                url_arch = url_respaldo
+                nom_arch = "Dossier ARCHIVO gratuito"
+                mot_b = "LANDING_RESPALDO_FB"
+            if not url_arch:
+                print(f"   [ALERTA FB COMENTARIO] Sin URL exacta ni respaldo para {post_id} ({mot_b}).")
+                continue
+
+            reply_txt = (
+                f"¡Hola {user}! Gracias por tu interés. Aquí tienes acceso a {nom_arch} "
+                f"de @lascorrelativasmurcianas: {url_arch}"
+            )
+            ok_fb, err_fb = responder_comentario_facebook(cid_raw, reply_txt, page_token)
+            if ok_fb:
+                lat_seg = max(1, int((datetime.now(timezone.utc) - dt_c).total_seconds()))
+                atendidos_fb += 1
+                ya_ids.add(cid_key)
+                pares_enviados.add((post_id, user.lower()))
+                tipo_fb = f"FB_ARCHIVO_OK({mot_b})"
+                _registrar_comentario_respondido(cid_key, post_id, user, txt, tipo_fb)
+                _registrar_envio_dm(cid_key, post_id, user, url_arch, "BOT_5M_" + tipo_fb, nom_arch or "", lat_seg, mensaje_post)
+                print(f"   ✓ [FB ARCHIVO {lat_seg}s] {user} -> {nom_arch} ({mot_b})")
+                time.sleep(1.0)
+            else:
+                print(f"   [Aviso FB reply] {err_fb}")
+    return atendidos_fb
 
 
 def atender_mensajes_privados_dm(
@@ -774,7 +971,7 @@ def _fetch_media(version: str) -> dict:
 def main() -> None:
     global META_GRAPH_VERSION
     print("==================================================")
-    print("  BOT COMENTARIOS Y DM INBOX v2.2 (CERO ERRORES)")
+    print("  BOT COMENTARIOS IG/FB Y DM INBOX v2.3")
     print("==================================================")
     svc = _get_sheets_svc()
     asegurar_pestanas()
@@ -911,9 +1108,12 @@ def main() -> None:
     atendidos_dm = atender_mensajes_privados_dm(
         page_id, page_token, ya_ids, pares_enviados, hojas_cache, posts_cache, ahora_utc
     )
+    atendidos_fb = atender_comentarios_facebook(
+        page_id, page_token, ya_ids, pares_enviados, hojas_cache, ahora_utc
+    )
     print(
-        f"-> Fin ciclo 5m: {atendidos_com} comentarios | {atendidos_dm} DMs directos con post compartido atendidos | "
-        f"Hojas archivo cargadas: {'SÍ' if hojas_cache else 'NO (ahorro Sheets)'}"
+        f"-> Fin ciclo 5m: {atendidos_com} comentarios IG | {atendidos_dm} DMs directos IG | "
+        f"{atendidos_fb} comentarios ARCHIVO FB | Hojas archivo cargadas: {'SÍ' if hojas_cache else 'NO (ahorro Sheets)'}"
     )
 
 
