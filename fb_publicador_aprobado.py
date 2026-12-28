@@ -4,9 +4,11 @@ Integra:
 - Índices reales de Cola_Reels, Libro_Paginas, Salzillo_Obras_Contratos y videoteca_clips.
 - Especialistas independientes de Facebook (`agentes_especialistas_plataforma`).
 - Aprobación obligatoria en Telegram con verificación SHA-256 (`exigir_hash=True`).
-- Reubicación y compactación automática de huecos libres si una pieza quedó lejana.
+- Bloqueo legal explícito para clips/Reels no autorizados (p. ej. `PENDIENTE_PERMISO`).
+- Reubicación y compactación automática de huecos libres si una pieza quedó lejana
+  (con verificación de firma previa y control de colisiones en Europe/Madrid).
 - `facebook_mirror.py` blindado (Reels 3 fases + ffprobe) y álbumes/enlaces Graph v27.0.
-- Notificación inmediata a Telegram con el enlace directo una vez publicado.
+- Notificación inmediata en Telegram con el enlace directo una vez publicado.
 - Cero `Any`, SSRF/DNS + `permitir_redirects=False` en todas las llamadas autenticadas.
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
@@ -15,22 +17,23 @@ Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruf
 from __future__ import annotations
 
 import argparse
+import hmac
 import html
 import importlib
 import importlib.util
 import json
+import math
 import os
 import re
 import sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from agentes_especialistas_plataforma import (
-    BanditHorariosPlataforma,
     PiezaBaseFuente,
     _resumir_tendencias_para_prompt,
     auditar_pieza_plataforma,
@@ -68,6 +71,16 @@ TZ_MADRID = ZoneInfo("Europe/Madrid")
 MAX_REINTENTOS_PUBLICACION = 3
 _REGEX_DRIVE_ID = re.compile(r"(?:/d/|[?&]id=)([a-zA-Z0-9_-]{15,})")
 _EXT_VIDEO_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
+_DERECHOS_REEL_BLOQUEADOS: frozenset[str] = frozenset(
+    {
+        "PENDIENTE_PERMISO",
+        "SOLO_ARCHIVO",
+        "NO_PUBLICAR",
+        "BLOQUEADO",
+        "SIN_LICENCIA",
+        "RESTRINGIDO",
+    }
+)
 _MAX_RESP_BYTES = 1_000_000
 
 
@@ -76,7 +89,7 @@ def _cargar_facebook_mirror() -> object | None:
         return None
     try:
         return importlib.import_module("facebook_mirror")
-    except Exception:
+    except (ImportError, OSError, SyntaxError, RuntimeError):
         return None
 
 
@@ -108,6 +121,41 @@ def _ruta_video_local_segura(ruta_raw: str) -> str:
     return str(p) if p.is_file() else ""
 
 
+def _parsear_iso_utc(raw: str) -> datetime | None:
+    txt = str(raw or "").strip()
+    if not txt:
+        return None
+    if txt.endswith("Z"):
+        txt = f"{txt[:-1]}+00:00"
+    try:
+        dt = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _derechos_permite_publicar_reel(derechos_raw: str) -> bool:
+    norm = str(derechos_raw or "").strip().upper()
+    if not norm:
+        return True
+    return not any(token in norm for token in _DERECHOS_REEL_BLOQUEADOS)
+
+
+def _decodificar_dict_json(raw: object) -> dict[str, object]:
+    txt = str(raw or "").strip()
+    if not txt:
+        return {}
+    try:
+        dec: object = json.loads(txt)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(dec, dict):
+        return {}
+    return {str(k): v for k, v in dec.items()}
+
+
 def piezas_desde_cola_reels(rows: list[list[object]], url_catalogo_base: str = "") -> list[PiezaBaseFuente]:
     piezas: list[PiezaBaseFuente] = []
     for row in rows:
@@ -126,14 +174,16 @@ def piezas_desde_cola_reels(rows: list[list[object]], url_catalogo_base: str = "
         dur_s = 0.0
         mp4_url = ""
         if video_meta_raw.startswith("{"):
-            try:
-                vm: object = json.loads(video_meta_raw)
-                if isinstance(vm, dict):
-                    raw_d = vm.get("duracion_s") or vm.get("duration_s") or 0
-                    dur_s = float(str(raw_d)) if str(raw_d).replace(".", "", 1).isdigit() else 0.0
-                    mp4_url = str(vm.get("url") or vm.get("drive_url") or "")
-            except (json.JSONDecodeError, ValueError):
-                pass
+            vm = _decodificar_dict_json(video_meta_raw)
+            if vm:
+                raw_d = vm.get("duracion_s") or vm.get("duration_s") or 0
+                raw_d_str = str(raw_d).strip()
+                try:
+                    parsed_d = float(raw_d_str) if not isinstance(raw_d, bool) else 0.0
+                    dur_s = parsed_d if (math.isfinite(parsed_d) and parsed_d >= 0.0) else 0.0
+                except ValueError:
+                    dur_s = 0.0
+                mp4_url = str(vm.get("url") or vm.get("drive_url") or "")
 
         texto = locucion or resumen
         if not texto:
@@ -251,6 +301,12 @@ def piezas_desde_videoteca_clips(conn: sqlite3.Connection, url_catalogo_base: st
         FROM videoteca_clips c
         JOIN videoteca_indice v ON v.video_key = c.video_key
         WHERE c.estado = 'PENDIENTE_REVISION'
+          AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%PENDIENTE_PERMISO%'
+          AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%SOLO_ARCHIVO%'
+          AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%NO_PUBLICAR%'
+          AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%BLOQUEADO%'
+          AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%SIN_LICENCIA%'
+          AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%RESTRINGIDO%'
         ORDER BY CASE WHEN c.anio_verificado = '' THEN 1 ELSE 0 END ASC,
                  c.anio_verificado ASC,
                  c.calidad_score DESC
@@ -259,6 +315,9 @@ def piezas_desde_videoteca_clips(conn: sqlite3.Connection, url_catalogo_base: st
     ).fetchall()
     piezas: list[PiezaBaseFuente] = []
     for r in rows:
+        derechos = str(r["derechos_video"] or "")
+        if not _derechos_permite_publicar_reel(derechos):
+            continue
         dur = max(0.0, float(r["fin_s"]) - float(r["inicio_s"]))
         ruta = str(r["ruta_mp4"] or "")
         piezas.append(
@@ -270,7 +329,7 @@ def piezas_desde_videoteca_clips(conn: sqlite3.Connection, url_catalogo_base: st
                 fecha_doc=str(r["anio_verificado"] or ""),
                 fuente_documental=str(r["fuente"]),
                 texto_base=str(r["hecho_verificado"]),
-                derechos_uso=str(r["derechos_video"]),
+                derechos_uso=derechos,
                 es_video=True,
                 duracion_s=dur,
                 preview_url=ruta if ruta.startswith("https://") else "",
@@ -308,19 +367,18 @@ def _post_meta_v27_form(
         ) as resp:
             status = int(getattr(resp, "status", 200))
             raw = resp.read(_MAX_RESP_BYTES).decode("utf-8", errors="replace")
-            dec: object = json.loads(raw) if raw.strip() else {}
-            return status, dec if isinstance(dec, dict) else {"raw": redactar_secretos(raw[:240])}
+            dec = _decodificar_dict_json(raw)
+            return status, dec if dec or not raw.strip() else {"raw": redactar_secretos(raw[:240])}
     except urllib.error.HTTPError as exc:
         try:
             raw_err = exc.read(16384).decode("utf-8", errors="replace")
         except OSError:
             raw_err = ""
-        try:
-            dec_err: object = json.loads(raw_err)
-            return int(exc.code), dec_err if isinstance(dec_err, dict) else {"error": {"message": redactar_secretos(raw_err)}}
-        except json.JSONDecodeError:
-            return int(exc.code), {"error": {"message": redactar_secretos(raw_err)}}
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc_net:
+        dec_err = _decodificar_dict_json(raw_err)
+        if dec_err:
+            return int(exc.code), dec_err
+        return int(exc.code), {"error": {"message": redactar_secretos(raw_err)}}
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc_net:
         return 0, {"error": {"message": redactar_secretos(str(exc_net))}}
 
 
@@ -353,7 +411,7 @@ def _publicar_album_o_post_fb(
     }
     if attached:
         feed_payload["attached_media"] = json.dumps(attached)
-    elif enlace and url_publica_segura(enlace, verificar_dns=False):
+    elif enlace.startswith("https://") and url_publica_segura(enlace, verificar_dns=False):
         feed_payload["link"] = enlace
 
     st_f, body_f = _post_meta_v27_form(
@@ -376,12 +434,10 @@ def _registrar_en_cola_fb(
     item_tg: dict[str, object],
 ) -> None:
     payload = item_tg.get("payload")
-    payload_d = payload if isinstance(payload, dict) else {}
+    payload_d = {str(k): v for k, v in payload.items()} if isinstance(payload, dict) else {}
     slot_utc_str = str(item_tg.get("slot_propuesto_utc") or utc_now_iso())
-    try:
-        slot_unix = int(datetime.fromisoformat(slot_utc_str.replace("Z", "+00:00")).timestamp())
-    except ValueError:
-        slot_unix = int(datetime.now(timezone.utc).timestamp())
+    dt_slot = _parsear_iso_utc(slot_utc_str) or datetime.now(timezone.utc)
+    slot_unix = int(dt_slot.timestamp())
 
     conn.execute(
         """
@@ -409,68 +465,100 @@ def compactar_y_reubicar_cola_fb(
     conn: sqlite3.Connection,
     *,
     ahora_utc: datetime | None = None,
+    exigir_hash: bool = True,
 ) -> int:
-    """Acerca piezas aprobadas programadas muy lejos (>4 días) si hoy/mañana hay franjas libres."""
-    ref_utc = ahora_utc or datetime.now(timezone.utc)
+    """Acerca piezas aprobadas programadas muy lejos (>4 días) si hoy/mañana hay días libres."""
+    ref_utc = (ahora_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     ref_es = ref_utc.astimezone(TZ_MADRID)
-    limite_lejana = (ref_utc + timedelta(days=4)).isoformat()
+    limite_lejana = ref_utc + timedelta(days=4)
 
-    rows = conn.execute(
+    rows_todas = conn.execute(
         """
         SELECT * FROM telegram_aprobaciones
         WHERE plataforma = 'facebook'
-          AND estado IN ('APROBADA', 'MODIFICADA_LISTA')
-          AND slot_propuesto_utc > ?
+          AND estado IN ('APROBADA', 'MODIFICADA_LISTA', 'PUBLICADA')
         ORDER BY slot_propuesto_utc ASC
-        """,
-        (limite_lejana,),
+        """
     ).fetchall()
-
-    if not rows:
+    if not rows_todas:
         return 0
 
-    candidatas_dias: list[tuple[datetime, str, str]] = []
+    dias_ocupados_madrid: set[date] = set()
+    lejanas: list[sqlite3.Row] = []
+    for r in rows_todas:
+        dt_slot = _parsear_iso_utc(str(r["slot_propuesto_utc"] or ""))
+        if dt_slot is not None:
+            dias_ocupados_madrid.add(dt_slot.astimezone(TZ_MADRID).date())
+        estado = str(r["estado"] or "").upper()
+        if estado in ("APROBADA", "MODIFICADA_LISTA") and dt_slot is not None and dt_slot > limite_lejana:
+            lejanas.append(r)
+
+    if not lejanas:
+        return 0
+
+    candidatas_franjas: list[tuple[date, str, str, int]] = []
     for delta_dias in (0, 1, 2):
         dia_obj = ref_es + timedelta(days=delta_dias)
         for h_hora, h_min in ((13, 15), (20, 15), (18, 15)):
             dt_cand_es = dia_obj.replace(hour=h_hora, minute=h_min, second=0, microsecond=0)
             if dt_cand_es <= ref_es + timedelta(minutes=10):
                 continue
-            dt_cand_utc = dt_cand_es.astimezone(timezone.utc)
-            iso_utc = dt_cand_utc.replace(microsecond=0).isoformat()
-            madrid_str = dt_cand_es.strftime("%Y-%m-%d %H:%M")
-            candidatas_dias.append((dt_cand_utc, iso_utc, madrid_str))
+            dt_cand_utc = dt_cand_es.astimezone(timezone.utc).replace(microsecond=0)
+            candidatas_franjas.append(
+                (
+                    dt_cand_es.date(),
+                    dt_cand_utc.isoformat(),
+                    dt_cand_es.strftime("%Y-%m-%d %H:%M"),
+                    int(dt_cand_utc.timestamp()),
+                )
+            )
 
     compactadas = 0
-    for r in rows:
+    for r in lejanas:
         aid = str(r["aprobacion_id"])
-        try:
-            dec: object = json.loads(str(r["payload_json"]))
-            payload = dec if isinstance(dec, dict) else {}
-        except json.JSONDecodeError:
-            payload = {}
+        slot_prev_utc = str(r["slot_propuesto_utc"] or "")
+        titulo_r = str(r["titulo"] or "")
+        preview_r = str(r["preview_url"] or "")
+        derechos_r = str(r["derechos_uso"] or "")
+        payload = _decodificar_dict_json(r["payload_json"])
 
+        es_reel = (
+            bool(payload.get("es_video"))
+            or preview_r.lower().endswith(".mp4")
+            or str(payload.get("origen_pestana") or "") in ("Cola_Reels", "videoteca_clips")
+        )
+        if es_reel and not _derechos_permite_publicar_reel(derechos_r):
+            continue
+
+        if exigir_hash:
+            firma_actual = str(r["approved_sha256"] or "").strip()
+            firma_esperada = calcular_hash_aprobacion(
+                plataforma="facebook",
+                slot_propuesto_utc=slot_prev_utc,
+                titulo=titulo_r,
+                preview_url=preview_r,
+                derechos_uso=derechos_r,
+                copy_principal=extraer_copy_canonico(payload),
+            )
+            if not firma_actual or not hmac.compare_digest(firma_actual, firma_esperada):
+                print(
+                    f"   [FB Cola Compactada] Omitida {aid}: firma SHA-256 ausente o inválida."
+                )
+                continue
+
+        dia_elegido: date | None = None
         nuevo_slot_utc = ""
         nuevo_slot_madrid = ""
-        for _, iso_u, mad_s in candidatas_dias:
-            ocupado = conn.execute(
-                """
-                SELECT 1 FROM telegram_aprobaciones
-                WHERE plataforma = 'facebook'
-                  AND estado IN ('APROBADA', 'MODIFICADA_LISTA', 'PUBLICADA')
-                  AND (
-                      slot_propuesto_utc = ?
-                      OR date(slot_propuesto_utc) = date(?)
-                  )
-                """,
-                (iso_u, iso_u),
-            ).fetchone()
-            if ocupado is None:
+        nuevo_slot_unix = 0
+        for dia_c, iso_u, mad_s, unix_u in candidatas_franjas:
+            if dia_c not in dias_ocupados_madrid:
+                dia_elegido = dia_c
                 nuevo_slot_utc = iso_u
                 nuevo_slot_madrid = mad_s
+                nuevo_slot_unix = unix_u
                 break
 
-        if not nuevo_slot_utc:
+        if dia_elegido is None or not nuevo_slot_utc:
             continue
 
         payload["slot_propuesto_utc"] = nuevo_slot_utc
@@ -478,11 +566,12 @@ def compactar_y_reubicar_cola_fb(
         nueva_firma = calcular_hash_aprobacion(
             plataforma="facebook",
             slot_propuesto_utc=nuevo_slot_utc,
-            titulo=str(r["titulo"]),
-            preview_url=str(r["preview_url"] or ""),
-            derechos_uso=str(r["derechos_uso"]),
+            titulo=titulo_r,
+            preview_url=preview_r,
+            derechos_uso=derechos_r,
             copy_principal=extraer_copy_canonico(payload),
         )
+        payload_json_nuevo = json.dumps(payload, ensure_ascii=False)
         conn.execute(
             """
             UPDATE telegram_aprobaciones
@@ -494,11 +583,25 @@ def compactar_y_reubicar_cola_fb(
                 nuevo_slot_utc,
                 nuevo_slot_madrid,
                 nueva_firma,
-                json.dumps(payload, ensure_ascii=False),
+                payload_json_nuevo,
                 utc_now_iso(),
                 aid,
             ),
         )
+        conn.execute(
+            """
+            UPDATE fb_cola_autonoma
+            SET programada_utc = ?, programada_unix = ?, payload_json = ?
+            WHERE pieza_id = ? AND estado != 'publicada'
+            """,
+            (
+                nuevo_slot_utc,
+                nuevo_slot_unix,
+                payload_json_nuevo,
+                aid,
+            ),
+        )
+        dias_ocupados_madrid.add(dia_elegido)
         compactadas += 1
         print(
             f"   [FB Cola Compactada] {aid}: adelantado de {r['slot_propuesto_madrid']} "
@@ -543,11 +646,7 @@ def reprocesar_modificadas_fb(
     tend_resumen = _resumir_tendencias_para_prompt(obtener_tendencias_cache(conn, Plataforma.FACEBOOK))
     reprocesadas = 0
     for r in rows:
-        try:
-            dec: object = json.loads(str(r["payload_json"]))
-            payload_old = dec if isinstance(dec, dict) else {}
-        except json.JSONDecodeError:
-            payload_old = {}
+        payload_old = _decodificar_dict_json(r["payload_json"])
         notas = str(r["notas_editor"] or payload_old.get("instruccion_editor") or "").strip()
         pieza = PiezaBaseFuente(
             origen_id=str(r["origen_id"]),
@@ -574,7 +673,7 @@ def reprocesar_modificadas_fb(
         aud = auditar_pieza_plataforma(pieza, adapt, Plataforma.FACEBOOK)
         if not aud.aprobado:
             continue
-        nuevo_payload = {**payload_old, **mkt, **adapt}
+        nuevo_payload: dict[str, object] = {**payload_old, **mkt, **adapt}
         nuevo_payload.pop("instruccion_editor", None)
         conn.execute(
             """
@@ -598,6 +697,33 @@ def reprocesar_modificadas_fb(
     return reprocesadas
 
 
+def _notificar_publicacion_telegram(
+    tg_hub: TelegramAprobacionHub,
+    aprobacion_id: str,
+    titulo: str,
+    permalink: str,
+) -> bool:
+    try:
+        tg_hub._call(
+            "sendMessage",
+            {
+                "chat_id": tg_hub._chat_id,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": False,
+                "text": (
+                    f"🎉 <b>PUBLICADO CON ÉXITO EN FACEBOOK</b>\n\n"
+                    f"<b>ID:</b> <code>{html.escape(aprobacion_id)}</code>\n"
+                    f"<b>Título:</b> {html.escape(titulo or 'Reel')}\n\n"
+                    f'🔗 <a href="{html.escape(permalink, quote=True)}">Ver publicación en Facebook ↗</a>'
+                ),
+            },
+        )
+        return True
+    except Exception as exc:
+        print(f"   [FB Telegram] No se pudo notificar {aprobacion_id}: {redactar_secretos(str(exc))}")
+        return False
+
+
 def publicar_aprobadas_facebook(
     conn: sqlite3.Connection,
     *,
@@ -613,7 +739,7 @@ def publicar_aprobadas_facebook(
         tg_hub.sincronizar_respuestas_telegram()
         reprocesar_modificadas_fb(conn, tg_hub=tg_hub)
 
-    compactar_y_reubicar_cola_fb(conn, ahora_utc=ahora_utc)
+    compactar_y_reubicar_cola_fb(conn, ahora_utc=ahora_utc, exigir_hash=exigir_hash)
 
     pendientes = listar_aprobadas_en_ventana(
         conn,
@@ -638,19 +764,39 @@ def publicar_aprobadas_facebook(
             "SELECT intentos, estado FROM fb_cola_autonoma WHERE pieza_id = ?",
             (aid,),
         ).fetchone()
+        intentos_actuales = int(row_cola["intentos"] or 0) if row_cola is not None else 0
         if row_cola is not None and (
-            int(row_cola["intentos"]) >= MAX_REINTENTOS_PUBLICACION
-            or str(row_cola["estado"]) == "error_permanente"
+            intentos_actuales >= MAX_REINTENTOS_PUBLICACION
+            or str(row_cola["estado"] or "") == "error_permanente"
         ):
             continue
 
         payload = item.get("payload")
-        payload_d = payload if isinstance(payload, dict) else {}
+        payload_d = {str(k): v for k, v in payload.items()} if isinstance(payload, dict) else {}
         copy_full = str(payload_d.get("copy_completo") or item.get("titulo") or "")
         preview_u = str(item.get("preview_url") or "")
         ruta_render = str(payload_d.get("ruta_video_render") or payload_d.get("video_salida") or "")
         derechos = str(item.get("derechos_uso") or "")
         enlace = str(payload_d.get("url_utm") or "")
+
+        es_reel = (
+            bool(payload_d.get("es_video"))
+            or preview_u.lower().endswith(".mp4")
+            or str(payload_d.get("origen_pestana") or "") in ("Cola_Reels", "videoteca_clips")
+        )
+        if es_reel and not _derechos_permite_publicar_reel(derechos):
+            err_lic = f"Bloqueado por derechos no comerciales: {derechos}"
+            conn.execute(
+                """
+                UPDATE fb_cola_autonoma
+                SET ultimo_error = ?, estado = 'error_permanente'
+                WHERE pieza_id = ?
+                """,
+                (err_lic[:300], aid),
+            )
+            conn.commit()
+            resultados.append({"aprobacion_id": aid, "estado": "error_permanente", "error": err_lic})
+            continue
 
         if dry_run:
             resultados.append({"aprobacion_id": aid, "estado": "dry_run_listo", "slot": item["slot_propuesto_madrid"]})
@@ -660,11 +806,6 @@ def publicar_aprobadas_facebook(
             resultados.append({"aprobacion_id": aid, "estado": "reintentar", "error": "Faltan credenciales de página FB."})
             continue
 
-        es_reel = (
-            bool(payload_d.get("es_video"))
-            or preview_u.lower().endswith(".mp4")
-            or str(payload_d.get("origen_pestana") or "") in ("Cola_Reels", "videoteca_clips")
-        )
         res_pub: dict[str, object]
         if es_reel:
             if not callable(pub_reel_fn):
@@ -675,20 +816,23 @@ def publicar_aprobadas_facebook(
                 if not local_path and (not video_dl or not url_publica_segura(video_dl, verificar_dns=True)):
                     res_pub = {"ok": False, "error": "URL/ruta de vídeo inválida o bloqueada por SSRF/DNS."}
                 else:
-                    raw_res: object = pub_reel_fn(
-                        caption=copy_full,
-                        mp4_path=local_path,
-                        video_url=video_dl,
-                        page_id=page_id,
-                        page_token=page_token,
-                        video_state="PUBLISHED",
-                        esperar_estado=True,
-                    )
-                    res_pub = (
-                        {str(k): v for k, v in raw_res.items()}
-                        if isinstance(raw_res, dict)
-                        else {"ok": False, "error": "Respuesta inválida de facebook_mirror."}
-                    )
+                    try:
+                        raw_res: object = pub_reel_fn(
+                            caption=copy_full,
+                            mp4_path=local_path,
+                            video_url=video_dl,
+                            page_id=page_id,
+                            page_token=page_token,
+                            video_state="PUBLISHED",
+                            esperar_estado=True,
+                        )
+                        res_pub = (
+                            {str(k): v for k, v in raw_res.items()}
+                            if isinstance(raw_res, dict)
+                            else {"ok": False, "error": "Respuesta inválida de facebook_mirror."}
+                        )
+                    except Exception as exc_reel:
+                        res_pub = {"ok": False, "error": redactar_secretos(str(exc_reel))}
         else:
             imgs = (
                 [_url_descarga_drive_directa(preview_u)]
@@ -711,26 +855,25 @@ def publicar_aprobadas_facebook(
                 (aid,),
             )
             conn.commit()
-            resultados.append({"aprobacion_id": aid, "estado": "publicada", "permalink": permalink})
-
+            tg_notificado = False
             if tg_hub is not None and permalink:
-                tg_hub._call(
-                    "sendMessage",
-                    {
-                        "chat_id": tg_hub._chat_id,
-                        "parse_mode": "HTML",
-                        "disable_web_page_preview": False,
-                        "text": (
-                            f"🎉 <b>PUBLICADO CON ÉXITO EN FACEBOOK</b>\n\n"
-                            f"<b>ID:</b> <code>{html.escape(aid)}</code>\n"
-                            f"<b>Título:</b> {html.escape(str(item.get('titulo') or 'Reel'))}\n\n"
-                            f'🔗 <a href="{html.escape(permalink, quote=True)}">Ver publicación en Facebook ↗</a>'
-                        ),
-                    },
+                tg_notificado = _notificar_publicacion_telegram(
+                    tg_hub,
+                    aid,
+                    str(item.get("titulo") or "Reel"),
+                    permalink,
                 )
+            resultados.append(
+                {
+                    "aprobacion_id": aid,
+                    "estado": "publicada",
+                    "permalink": permalink,
+                    "tg_notificado": tg_notificado,
+                }
+            )
         else:
             err_txt = redactar_secretos(str(res_pub.get("error") or "Error desconocido"))[:300]
-            intentos_nuevos = (int(row_cola["intentos"]) if row_cola is not None else 0) + 1
+            intentos_nuevos = intentos_actuales + 1
             est_cola = "error_permanente" if intentos_nuevos >= MAX_REINTENTOS_PUBLICACION else "reintentar"
             conn.execute(
                 """
