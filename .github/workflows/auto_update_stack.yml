@@ -99,6 +99,7 @@ jobs:
           fi
 
       - name: Create PR if Remotion really updated
+        if: steps.remotion_upd.outputs.prev_remotion != steps.remotion_upd.outputs.latest_remotion
         env:
           GH_TOKEN: ${{ github.token }}
           PREV_REMOTION: ${{ steps.remotion_upd.outputs.prev_remotion }}
@@ -129,10 +130,10 @@ jobs:
           git commit -m "chore(auto-update): Remotion ${PREV_REMOTION} -> ${LATEST_REMOTION}"
           git push -f origin "${BRANCH}"
 
-          PR_BODY="${RISK_NOTE}
-
-Checks pasados: exact-pin + tsc --noEmit + remotion compositions + ruff + tests_sistema.py + tests_ecosistema_completo.py ✅.
-Al hacer merge, docker_base.yml reconstruirá y probará la imagen Docker automáticamente (con backup :prev)."
+          PR_BODY=$(printf '%s\n\n%s\n%s\n' \
+            "${RISK_NOTE}" \
+            "Checks pasados: exact-pin + tsc --noEmit + remotion compositions + ruff + tests_sistema.py + tests_ecosistema_completo.py ✅." \
+            "Al hacer merge, docker_base.yml reconstruirá y probará la imagen Docker automáticamente (con backup :prev).")
 
           if ! gh pr create \
             --base main \
