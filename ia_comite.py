@@ -99,14 +99,13 @@ _TEL_MAX_ENTRIES = 60
 _TEL_RETENCION_S = 30 * 86400
 
 _CUOTA_BIAS: dict[str, float] = {
-    "Groq": 8.5,
-    "Cerebras": 8.0,
+    "Groq": 18.0,
     "Z.AI": 7.5,
     "NVIDIA": 6.5,
     "Cloudflare": 5.5,
     "SambaNova": 4.5,
-    "Cohere": 3.0,
-    "OpenRouter": 2.0,
+    "Cohere": 4.0,
+    "OpenRouter": 3.0,
     "Mistral": 0.5,
     "Gemini": 1.0,
 }
@@ -490,7 +489,6 @@ def resumen_proveedores_activos() -> str:
     conteos = [
         ("Gemini", len(_split_keys("GEMINI_API_KEY"))),
         ("Groq", len(_split_keys("GROQ_API_KEY"))),
-        ("Cerebras", len(_split_keys("CEREBRAS_API_KEY"))),
         ("Z.AI", len(_split_keys("ZAI_API_KEY"))),
         ("SambaNova", len(_split_keys("SAMBANOVA_API_KEY"))),
         ("NVIDIA", len(_split_keys("NVIDIA_API_KEY"))),
@@ -1164,7 +1162,7 @@ def _intentar_gemini_multimotor(
             restante = _tiempo_restante(inicio, max_seg)
             if restante <= 1.5:
                 return None
-            req_timeout_s = 32.0 if restante == float("inf") else max(6.0, min(42.0, restante - 1.0))
+            req_timeout_s = 32.0 if restante == float("inf") else max(6.0, min(35.0, restante - 1.0))
             t_req = time.time()
             try:
                 if genai is not None and types is not None:
@@ -1241,7 +1239,6 @@ def _intentar_externos_openai(
     cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
     proveedores: list[tuple[str, str, list[str], list[str], bool]] = [
         ("Groq", "https://api.groq.com/openai/v1/chat/completions", _split_keys("GROQ_API_KEY"), descubrir_modelos_groq(es_vision=es_vis), True),
-        ("Cerebras", "https://api.cerebras.ai/v1/chat/completions", _split_keys("CEREBRAS_API_KEY"), ["qwen-3.8-27b"] if es_vis else ["gpt-oss-120b", "qwen-3.8-27b"], False),
         ("Z.AI", "https://api.z.ai/api/paas/v4/chat/completions", _split_keys("ZAI_API_KEY"), ["glm-4.6v-flash"] if es_vis else ["glm-4.7-flash", "glm-4.5-flash"], True),
         ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _split_keys("NVIDIA_API_KEY"), descubrir_modelos_nvidia(tarea=tarea) if not es_vis else ["z-ai/glm-5.3-flash", "google/gemma-4-31b-it"], False),
         ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _split_keys("SAMBANOVA_API_KEY"), ["gpt-oss-120b", "gemma-4-31b"] if not es_vis else [], True),
@@ -1256,7 +1253,7 @@ def _intentar_externos_openai(
         reverse=True,
     )
 
-    max_read_to = 45 if tarea == "programar" else (42 if es_vis else 26)
+    max_read_to = 28 if tarea == "programar" else (38 if es_vis else 24)
     ahora = time.time()
     for prov, url, tokens, mods, use_j in proveedores:
         if not url or not tokens or not mods:
@@ -1283,7 +1280,7 @@ def _intentar_externos_openai(
                 if restante <= 2.0:
                     return None
                 read_to = max_read_to if restante == float("inf") else max(5.0, min(float(max_read_to), restante - 1.0))
-                conn_to = min(10.0, read_to)
+                conn_to = min(8.0, read_to)
                 t_req = time.time()
                 try:
                     content = _construir_content_openai(prompt, imgs_b64, es_vis)
@@ -1476,9 +1473,10 @@ def generar_codigo_multimotor(
         if res is None:
             res = _run_ext(max_seg)
 
-    # Último recurso real: intentar `lite` si los modelos fuertes y externos fallaron todos.
     if res is None and omitir_lite and mods_lite and _tiempo_restante(inicio, max_seg) > 8.0:
         res = _run_gem(mods_lite, max_seg)
+    if res is not None:
+        print(f"   [ia_comite] ✓ Código recibido de {obtener_ultimo_proveedor() or 'IA'}")
     return res
 
 
