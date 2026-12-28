@@ -1,16 +1,15 @@
 """Motor compartido de Tendencias Vivas, Visión Anti-Error y Marca Corporativa.
 
-Sirve por igual a Facebook, YouTube (Shorts + Largos 16:9) y TikTok:
-1. Radar real de tendencias por plataforma (RSS YouTube sin XXE + DDG + yt-dlp proxy
-   + análisis de vídeo real via `ia_comite.analizar_video_multimotor`).
-2. Verificador visual FAIL-CLOSED de imágenes de apoyo: ninguna foto entra a un
-   vídeo sin pasar filtro anti-otra-ciudad, anti-otra-cofradía e inspección de
-   píxeles reales por visión IA. Si ninguna pasa, se anima el documento original.
+Sirve por igual a Facebook, YouTube (Shorts + Largos 16:9), TikTok y Threads:
+1. Radar real de tendencias por plataforma (RSS YouTube sin XXE + DDG + respaldo
+   `yt-dlp --flat-playlist` + análisis de vídeo real vía `ia_comite.analizar_video_multimotor`).
+2. Verificador visual FAIL-CLOSED de imágenes de apoyo con detección real de MIME por
+   magic bytes (JPEG/PNG/WebP): bloquea fotos de otra ciudad, otra cofradía o relleno.
 3. Cargador real de activos de marca (logo corporativo + escudo EXACTO de la cofradía)
    desde `Cola_Reels` / Drive.
 4. Validador de guion y voz humana alineado con Instagram (`anti_slop_es` + léxico murciano).
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -31,10 +30,12 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ecosistema_contratos import (
     IDX_COLA_REELS,
+    IaComiteRouterAdapter,
     Plataforma,
     TABS_REALES,
     UrllibJsonTransport,
@@ -56,6 +57,7 @@ _MAX_YT_PROXY_BYTES = 18_000_000
 _YT_URL_RE = re.compile(
     r"https?://(?:www\.|m\.)?(?:youtube\.com/(?:shorts/|watch\?v=)|youtu\.be/)([A-Za-z0-9_-]{8,15})"
 )
+_YT_CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{20,26}$")
 _DRIVE_ID_RE = re.compile(r"(?:/d/|[?&]id=)([A-Za-z0-9_-]{15,})")
 
 _QUERIES_TENDENCIAS_PLATAFORMA: dict[Plataforma, tuple[str, ...]] = {
@@ -107,6 +109,16 @@ def _norm_ascii(texto: str) -> str:
     return re.sub(r"\s+", " ", "".join(c for c in n if unicodedata.category(c) != "Mn")).lower().strip()
 
 
+def _detectar_mime_imagen(img_bytes: bytes) -> str:
+    if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(img_bytes) >= 12 and img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    if img_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    return "image/jpeg"
+
+
 def _extraer_drive_id(raw: str) -> str:
     txt = str(raw or "").strip()
     m = _DRIVE_ID_RE.search(txt)
@@ -155,8 +167,8 @@ def _descargar_bytes_imagen_segura(url: str) -> bytes:
             if int(getattr(resp, "status", 0)) >= 400:
                 return b""
             hdrs = getattr(resp, "headers", None)
-            ctype = str(hdrs.get("Content-Type") or "").lower() if hdrs is not None else ""
-            if "text/html" in ctype or "application/json" in ctype:
+            ctype = str(hdrs.get("Content-Type") or "").split(";", 1)[0].strip().lower() if hdrs is not None else ""
+            if ctype and not ctype.startswith("image/") and ctype != "application/octet-stream":
                 return b""
             buf = bytearray()
             while True:
@@ -189,7 +201,7 @@ def _firma_perceptual_bytes(img_bytes: bytes) -> tuple[bool, int, int, list[int]
                 return False, w, h, []
             conv_fn = getattr(im, "convert", None)
             if not callable(conv_fn):
-                return False, w, h, []
+                return True, w, h, []
             im_g = conv_fn("L")
             res_fn = getattr(im_g, "resize", None)
             data_fn = getattr(res_fn((9, 8)) if callable(res_fn) else im_g, "getdata", None)
@@ -234,12 +246,12 @@ def verificar_imagen_apoyo_con_vision(
     """Gate FAIL-CLOSED por visión real: bloquea fotos de otra cosa, ciudad o cofradía."""
     if not img_bytes:
         return False, 0.0, "Imagen vacía."
-    router = create_adapter = crear_router_ia_comite() if ia_mod is None else None
-    if router is None and ia_mod is not None:
-        from ecosistema_contratos import IaComiteRouterAdapter
-
-        create_adapter = ia_mod if isinstance(ia_mod, IaComiteRouterAdapter) else IaComiteRouterAdapter(ia_mod)
-    adapter = create_adapter
+    if ia_mod is not None:
+        adapter: IaComiteRouterAdapter | None = (
+            ia_mod if isinstance(ia_mod, IaComiteRouterAdapter) else IaComiteRouterAdapter(ia_mod)
+        )
+    else:
+        adapter = crear_router_ia_comite()
     if adapter is None:
         return False, 0.0, "FAIL-CLOSED: sin IA visual para verificar autenticidad de imagen de apoyo."
 
@@ -261,10 +273,11 @@ def verificar_imagen_apoyo_con_vision(
             '"cofradia_correcta":true,"sin_ruido":true,"calidad_1_10":8,"motivo":"..."}'
         ),
     )
+    mime_real = _detectar_mime_imagen(img_bytes)
     try:
         res = adapter.analizar_imagen_json(
             img_bytes,
-            "image/jpeg",
+            mime_real,
             prompt,
             max_seg=55,
             max_tokens=360,
@@ -291,8 +304,13 @@ def verificar_imagen_apoyo_con_vision(
     return aprobada, round(max(0.0, min(10.0, nota)), 2), motivo or ("OK" if aprobada else "Descartada por visión")
 
 
-def _buscar_candidatas_wikimedia(query: str, limit: int = 8) -> list[tuple[str, str]]:
-    tr = UrllibJsonTransport(max_reintentos=2, verificar_dns=True)
+def _buscar_candidatas_wikimedia(
+    query: str,
+    limit: int = 8,
+    *,
+    transport: UrllibJsonTransport | None = None,
+) -> list[tuple[str, str]]:
+    tr = transport or UrllibJsonTransport(max_reintentos=2, verificar_dns=True)
     resp = tr.get_json(
         "https://commons.wikimedia.org/w/api.php",
         {
@@ -339,8 +357,13 @@ def _buscar_candidatas_wikimedia(query: str, limit: int = 8) -> list[tuple[str, 
     return out
 
 
-def _buscar_candidatas_wikipedia_es(query: str, limit: int = 5) -> list[tuple[str, str]]:
-    tr = UrllibJsonTransport(max_reintentos=2, verificar_dns=True)
+def _buscar_candidatas_wikipedia_es(
+    query: str,
+    limit: int = 5,
+    *,
+    transport: UrllibJsonTransport | None = None,
+) -> list[tuple[str, str]]:
+    tr = transport or UrllibJsonTransport(max_reintentos=2, verificar_dns=True)
     resp = tr.get_json(
         "https://es.wikipedia.org/w/api.php",
         {
@@ -397,6 +420,7 @@ def buscar_imagenes_apoyo_verificadas(
     firmas: list[list[int]] = []
     cof_key = clasificar_cofradia_key(cofradia_o_tema) if es_cofrade else "otros"
     aprobadas: list[dict[str, object]] = []
+    tr = UrllibJsonTransport(max_reintentos=2, verificar_dns=True)
 
     for idx_q, (entidad, query_raw) in enumerate(queries_entidades):
         if len(aprobadas) >= max_fotos:
@@ -405,7 +429,7 @@ def buscar_imagenes_apoyo_verificadas(
         if "murcia" not in _norm_ascii(query):
             query = f"{query} Murcia"
 
-        cands = _buscar_candidatas_wikimedia(query) + _buscar_candidatas_wikipedia_es(query)
+        cands = _buscar_candidatas_wikimedia(query, transport=tr) + _buscar_candidatas_wikipedia_es(query, transport=tr)
         for url, meta_txt in cands:
             if len(aprobadas) >= max_fotos:
                 break
@@ -465,11 +489,7 @@ def cargar_activos_marca_corporativos(
     es_cofrade: bool = True,
     cliente_sheets: SheetsClienteSeguro | None = None,
 ) -> tuple[str, str]:
-    """Devuelve `(logo_url_o_id, escudo_url_o_id)` reales desde `Cola_Reels` K/L.
-
-    - Logo corporativo: toma el más reciente disponible en `Cola_Reels`.
-    - Escudo: SOLO devuelve escudo si coincide exactamente con la misma cofradía.
-    """
+    """Devuelve `(logo_url_o_id, escudo_url_o_id)` reales desde `Cola_Reels` K/L."""
     env_logo = os.environ.get("LOGO_CORPORATIVO_DRIVE_ID", "").strip()
     cli = cliente_sheets if cliente_sheets is not None else SheetsClienteSeguro.desde_entorno()
     logo_id = env_logo
@@ -542,12 +562,12 @@ def validar_voz_y_guion_humano(texto: str, *, contexto: str = "reel") -> tuple[s
                 res_a: object = fn_aud(limpio, contexto=contexto)
                 if isinstance(res_a, dict):
                     raw_sc = res_a.get("score")
-                    if isinstance(raw_sc, (int, float)):
+                    if isinstance(raw_sc, (int, float)) and not isinstance(raw_sc, bool):
                         score_h = int(round(raw_sc))
                     if score_h < 65:
                         alertas.append(f"anti_slop_es detectó tono artificial ({score_h}/100).")
-        except Exception:
-            pass
+        except Exception as exc_as:
+            print(f"   [anti_slop_es] Fallback local: {redactar_secretos(str(exc_as))[:100]}")
     return limpio, score_h, alertas
 
 
@@ -568,6 +588,56 @@ def _parsear_feed_youtube_sin_xxe(xml_txt: str) -> list[tuple[int, str, str]]:
     return entradas
 
 
+def _buscar_tendencias_ytdlp_fallback(
+    plataforma: Plataforma,
+    limite: int = 5,
+) -> list[tuple[int, str, str]]:
+    yt_bin = shutil.which("yt-dlp")
+    if yt_bin is None:
+        return []
+    queries = _QUERIES_TENDENCIAS_PLATAFORMA.get(plataforma, ())
+    if not queries:
+        return []
+    q_clean = re.sub(r"site:\S+\s*", "", queries[0]).strip()
+    if not q_clean:
+        return []
+    try:
+        pr = subprocess.run(
+            [
+                yt_bin,
+                "--flat-playlist",
+                "--dump-single-json",
+                "--no-warnings",
+                "--ignore-errors",
+                "--socket-timeout", "10",
+                f"ytsearch{max(3, min(limite, 8))}:{q_clean}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=25,
+        )
+        if not pr.stdout.strip().startswith("{"):
+            return []
+        dec: object = json.loads(pr.stdout)
+        entries = dec.get("entries") if isinstance(dec, dict) else None
+        if not isinstance(entries, list):
+            return []
+        out: list[tuple[int, str, str]] = []
+        for ent in entries:
+            if not isinstance(ent, dict):
+                continue
+            yid = str(ent.get("id") or "").strip()
+            tit = str(ent.get("title") or "").strip()
+            raw_v = ent.get("view_count")
+            views = int(raw_v) if isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool) else 0
+            if yid and re.fullmatch(r"[A-Za-z0-9_-]{8,15}", yid):
+                out.append((views, f"https://www.youtube.com/watch?v={yid}", tit))
+        return out
+    except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError):
+        return []
+
+
 def _descargar_proxy_ytdlp(yt_url: str, max_dur_s: int = 75) -> bytes:
     yt_bin = shutil.which("yt-dlp")
     m = _YT_URL_RE.search(yt_url)
@@ -580,10 +650,12 @@ def _descargar_proxy_ytdlp(yt_url: str, max_dur_s: int = 75) -> bytes:
             subprocess.run(
                 [
                     yt_bin, "--no-playlist", "--quiet", "--no-warnings",
+                    "--socket-timeout", "10",
                     "--max-filesize", "18M",
                     "--match-filter", f"duration <= {max_dur_s}",
                     "-f", "mp4[height<=480]/worst[ext=mp4]/worst",
                     "-o", out_tmpl,
+                    "--",
                     safe_url,
                 ],
                 check=True,
@@ -618,24 +690,24 @@ def escanear_tendencias_plataforma(
             dec: object = json.loads(raw_cache)
             if isinstance(dec, dict):
                 ts_str = str(dec.get("generado_en") or "")
-                from datetime import datetime, timezone
-
                 if ts_str:
                     dt_prev = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                    edad_h = (datetime.now(timezone.utc) - dt_prev).total_seconds() / 3600.0
+                    if dt_prev.tzinfo is None:
+                        dt_prev = dt_prev.replace(tzinfo=timezone.utc)
+                    edad_h = (datetime.now(timezone.utc) - dt_prev.astimezone(timezone.utc)).total_seconds() / 3600.0
                     if edad_h < ttl_horas and dec.get("videos_vistos"):
-                        return dec
-        except (json.JSONDecodeError, ValueError):
-            pass
+                        return {str(k): v for k, v in dec.items()}
+        except (json.JSONDecodeError, ValueError) as exc_c:
+            print(f"   [Radar Tendencias Cache {plataforma.value}] Cache inválida: {redactar_secretos(str(exc_c))[:80]}")
 
     candidatos_yt: list[tuple[int, str, str]] = []
     web_refs: list[dict[str, str]] = []
     vistos: set[str] = set()
 
     for ch_id in (canales_yt_ids or [])[:4]:
-        if not ch_id.startswith("UC"):
+        if not _YT_CHANNEL_ID_RE.fullmatch(ch_id.strip()):
             continue
-        feed_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={urllib.parse.quote(ch_id, safe='')}"
+        feed_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={urllib.parse.quote(ch_id.strip(), safe='')}"
         if not url_publica_segura(feed_url, verificar_dns=True):
             continue
         try:
@@ -675,8 +747,15 @@ def escanear_tendencias_plataforma(
                                 tit_d = str(it.get("title") or "")
                                 candidatos_yt.append((0, u_norm, tit_d))
                                 web_refs.append({"url": u_norm, "titulo": tit_d[:140], "fuente": "DDG"})
-        except Exception:
-            pass
+        except Exception as exc_d:
+            print(f"   [Radar Tendencias DDG] {redactar_secretos(str(exc_d))[:100]}")
+
+    if len(candidatos_yt) < max_videos_vistos:
+        for views, u_yt, tit_yt in _buscar_tendencias_ytdlp_fallback(plataforma, limite=6):
+            if u_yt not in vistos:
+                vistos.add(u_yt)
+                candidatos_yt.append((views, u_yt, tit_yt))
+                web_refs.append({"url": u_yt, "titulo": f"{tit_yt[:120]} ({views} views)", "fuente": "yt-dlp"})
 
     candidatos_yt.sort(key=lambda x: x[0], reverse=True)
     videos_vistos: list[dict[str, object]] = []
@@ -767,6 +846,6 @@ def obtener_tendencias_cache(conn: sqlite3.Connection, plataforma: Plataforma) -
         return {}
     try:
         dec: object = json.loads(raw)
-        return dec if isinstance(dec, dict) else {}
+        return {str(k): v for k, v in dec.items()} if isinstance(dec, dict) else {}
     except json.JSONDecodeError:
         return {}
