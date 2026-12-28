@@ -186,7 +186,7 @@ def _gh_headers() -> dict[str, str]:
     h = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": GITHUB_API_VERSION,
-        "User-Agent": "Correlativas-Auditor/4.0",
+        "User-Agent": "Correlativas-Auditor/4.1",
     }
     if GITHUB_TOKEN:
         h["Authorization"] = f"Bearer {GITHUB_TOKEN}"
@@ -299,12 +299,10 @@ def _validar_propuesta_grounded(
     )
     cuerpo_low = cuerpo_prop.lower()
 
-    # 1) Detectar menciones a archivos inexistentes en la propia propuesta
     fantasmas = _archivos_mencionados_existen(cuerpo_prop, permitidos)
     if fantasmas:
         return False, f"archivos_fantasma:{fantasmas[:3]}"
 
-    # 2) Detectar patrones de esquemas inventados que NO están ni en el error ni en los archivos objetivo
     codigo_obj_low = ""
     for rel in archs[:2]:
         fp = os.path.join(ROOT, rel)
@@ -318,11 +316,9 @@ def _validar_propuesta_grounded(
         if pat_f in cuerpo_low and pat_f not in evidencia_base_low and pat_f not in codigo_obj_low:
             return False, f"esquema_fantasma:{pat_f}"
 
-    # 3) Si se exige evidencia literal (propuestas de bug), comprobar anclaje real en el log/alerta
     ev = str(p.get("evidencia_literal") or "").strip().lower()
     if str(p.get("tipo") or "CORRECCION_BUG").upper() == "CORRECCION_BUG" and evidencia_base_low:
         if ev and len(ev) >= 8:
-            # Permite que al menos 1 fragmento de 8+ chars coincida literalmente
             trozos = [t.strip() for t in re.split(r"[\n|]+", ev) if len(t.strip()) >= 8]
             if trozos and not any(t[:32] in evidencia_base_low for t in trozos):
                 return False, "evidencia_no_coincide"
@@ -401,7 +397,12 @@ def _descargar_extracto_error_run(run_id: int) -> str:
         log_txt = ""
         if rl.status_code in (301, 302, 303, 307):
             loc = str(rl.headers.get("Location") or "").strip()
-            if loc.startswith("https://"):
+            url_ok = loc.startswith("https://") and (
+                True
+                if (ec is None or not hasattr(ec, "url_publica_segura"))
+                else bool(ec.url_publica_segura(loc, verificar_dns=True))
+            )
+            if url_ok:
                 # Descarga el log firmado SIN reenviar cabecera Authorization
                 r_blob = requests.get(loc, allow_redirects=False, timeout=20)
                 if r_blob.status_code == 200:
@@ -692,6 +693,10 @@ def auditar_proveedores_ia() -> str:
 def ejecutar_backup_sheet_7d() -> str:
     if not DRIVE_UPLOAD_URL:
         return "Sin DRIVE_UPLOAD_URL"
+    if not DRIVE_UPLOAD_URL.startswith("https://") or (
+        ec is not None and hasattr(ec, "url_publica_segura") and not ec.url_publica_segura(DRIVE_UPLOAD_URL, verificar_dns=True)
+    ):
+        return "Bloqueado DRIVE_UPLOAD_URL insegura"
     try:
         params = {"cron": "backup7d"}
         if WEBAPP_SECRET:
@@ -712,12 +717,16 @@ def exportar_backup_json_local(ahora_es: datetime) -> str:
     tabs = [
         "Hemeroteca", "Programadas_IG", "Cola_Reels", "Propuestas_Mejora",
         "Config_Sistema", "Historial_Historias_IG", "Memoria_Editorial_Humana",
+        "Comentarios_Respondidos", "Historial_DM_Archivo", "Trial_Reels_Lab", "Estudios_Epocas",
         "Auditoria_IG", "Historial_Auditoria_IG", "Feedback_IG_Auto",
         "Metricas_Posts_FB", "Auditoria_FB", "Feedback_FB_Auto", "Historial_Auditoria_FB",
-        "Metricas_YT", "Auditoria_YT", "Metricas_TikTok", "Auditoria_TikTok",
+        "Metricas_YT", "Auditoria_YT", "Feedback_YT_Auto", "Historial_Auditoria_YT",
+        "Metricas_TikTok", "Auditoria_TikTok", "Feedback_TikTok_Auto",
         "Metricas_Threads", "Auditoria_Threads", "Metricas_Funnel",
+        "Tendencias_Reels", "Tendencias_FACEBOOK", "Tendencias_TIKTOK",
+        "Tendencias_YOUTUBE_SHORTS", "Tendencias_YOUTUBE_LONG", "Tendencias_THREADS",
         "Videoteca_Indice", "Videoteca_Clips", "Videoteca_Permisos",
-        "Experimentos_IG", "Auditoria_Creativa_Reels", "Tendencias_Reels",
+        "Experimentos_IG", "Auditoria_Creativa_Reels",
         "Libro_Cola", "Libro_Paginas", "Libro_Fotos", "Libro_Progreso",
         "Libro_Prologos", "Libro_Permisos", "Libro_Marketing",
         "Salzillo_Indice", "Salzillo_Documentos", "Salzillo_Propiedades",
@@ -769,7 +778,7 @@ def _sondear_meta_graph_api() -> dict[str, Any]:
     svc = _get_sheets_svc()
     ver_negociada = meta_api.resolver_version_meta(sheets_svc=svc, sheet_id=SHEET_ID, forzar_probe=True)
     versiones_repo: set[str] = set()
-    for fn in ("auditor_ig.py", "auditor_facebook_v2.py", "comment_bot.py", "story_curator.py", "facebook_mirror.py"):
+    for fn in ("auditor_ig.py", "auditor_facebook_v2.py", "comment_bot.py", "story_curator.py", "facebook_mirror.py", "fb_publicador_aprobado.py"):
         fp = os.path.join(ROOT, fn)
         if os.path.isfile(fp):
             with open(fp, "r", encoding="utf-8") as fh:
@@ -1119,7 +1128,7 @@ def gestionar_issue_github(estado: str, resumen: str, cuerpo_md: str) -> None:
         rp = _HTTP.post(
             f"https://api.github.com/repos/{GITHUB_REPO}/issues",
             headers=_gh_headers(),
-            json={"title": f"[AUDITOR] {resumen[:72]}", "body": _sanear_secretos(cuerpo_md) + "\n\n---\n*Generado por `auditor_sistema.py` v4.0 (grounded).*"},
+            json={"title": f"[AUDITOR] {resumen[:72]}", "body": _sanear_secretos(cuerpo_md) + "\n\n---\n*Generado por `auditor_sistema.py` v4.1 (grounded).*"},
             allow_redirects=False,
             timeout=15,
         )
@@ -1134,7 +1143,7 @@ def main() -> None:
     ahora_utc = datetime.now(timezone.utc)
     ahora_es = ahora_utc.astimezone(TZ_ES)
     print("==========================================================")
-    print("  AUDITOR GLOBAL DEL ECOSISTEMA v4.0 (GROUNDED ANTI-ALUCINACION)")
+    print("  AUDITOR GLOBAL DEL ECOSISTEMA v4.1 (GROUNDED ANTI-ALUCINACION)")
     print("==========================================================")
 
     svc = _get_sheets_svc()
