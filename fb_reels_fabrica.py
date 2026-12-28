@@ -13,7 +13,8 @@ Características clave:
 - Misma voz humana de Instagram (`reels_maker.generar_audio_y_srt`: Gemini TTS 'Charon'
   -> Edge 'AlvaroNeural' -> Piper + faster-whisper + marchas -14 LUFS ducking).
 - QA visual ESTRICTAMENTE fail-closed (`auditor_creativo.reauditar_video_demo_lab`).
-- Caption HTML de Telegram escapado con `html.escape` (inmune a HTTP 400 por `<` / `>`).
+- Transparencia total en Telegram: avisa al arrancar el render, si falla el render/QA
+  visual (motivo exacto) o si `sendVideo` falla (entregando el enlace de Drive).
 - Subida Drive doble vía y envío a Telegram con reintento compacto si supera 32/45 MB.
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
@@ -150,6 +151,23 @@ def _llamar_metodo(obj: object, nombre: str, *args: object, **kwargs: object) ->
     if not callable(fn):
         raise RuntimeError(f"El objeto no expone '{nombre}'.")
     return fn(*args, **kwargs)
+
+
+def _avisar_tg_fb(tg_hub: TelegramAprobacionHub | None, html_txt: str) -> None:
+    if tg_hub is None:
+        return
+    try:
+        tg_hub._call(
+            "sendMessage",
+            {
+                "chat_id": tg_hub._chat_id,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "text": html_txt[:3900],
+            },
+        )
+    except Exception as exc:
+        print(f"   [FB Reels Telegram] {redactar_secretos(str(exc))[:120]}")
 
 
 def _es_url_o_ruta_video(raw: str) -> bool:
@@ -1064,14 +1082,28 @@ def renderizar_guiones_aprobados(
 
     for row in rows:
         aid = str(row["aprobacion_id"])
+        tit_raw = str(row["titulo"] or "")[:120]
         try:
             dec: object = json.loads(str(row["payload_json"] or "{}"))
             payload = {str(k): v for k, v in dec.items()} if isinstance(dec, dict) else {}
         except json.JSONDecodeError:
             payload = {}
 
+        _avisar_tg_fb(
+            tg_hub,
+            f"🎬 <b>Renderizando Reel FB</b> · <code>{html.escape(aid)}</code>\n"
+            f"<b>Título:</b> {html.escape(tit_raw)}\n"
+            "<i>Generando locución, Remotion MP4 y QA visual (2-4 min)…</i>",
+        )
+
         mp4_path = salida_dir / f"{aid}.mp4"
-        ok, msg, audit_vis = renderizar_reel_facebook(payload, mp4_path)
+        try:
+            ok, msg, audit_vis = renderizar_reel_facebook(payload, mp4_path)
+        except Exception as exc_ren:
+            ok = False
+            msg = f"Excepción en render: {redactar_secretos(str(exc_ren))[:260]}"
+            audit_vis = {}
+
         if not ok:
             conn.execute(
                 """
@@ -1083,6 +1115,13 @@ def renderizar_guiones_aprobados(
             )
             conn.commit()
             fallidos.append({"aprobacion_id": aid, "error": msg[:260]})
+            _avisar_tg_fb(
+                tg_hub,
+                f"⚠️ <b>Render / QA rechazó el Reel</b> · <code>{html.escape(aid)}</code>\n"
+                f"<b>Título:</b> {html.escape(tit_raw)}\n"
+                f"<b>Estado:</b> <code>RECHAZADO_QA_VISUAL</code>\n"
+                f"<b>Motivo exacto:</b> {html.escape(msg[:320])}",
+            )
             continue
 
         drive_url, metodo_dr = _subir_reel_drive_con_respaldo(mp4_path, f"FB_REEL_{aid}.mp4")
@@ -1113,7 +1152,7 @@ def renderizar_guiones_aprobados(
             dict_v = html.escape(str(audit_vis.get("diagnostico_duro") or "QA visual aprobado")[:220])
             estilo_esc = html.escape(str(payload.get("estilo_fb") or "FacebookMemoria"))
             slot_esc = html.escape(str(row["slot_propuesto_madrid"] or ""))
-            tit_esc = html.escape(str(row["titulo"] or "")[:120])
+            tit_esc = html.escape(tit_raw)
             caption_vid = (
                 f"🎬 <b>VÍDEO [FACEBOOK] · FASE 2/2 (QA VISIÓN OK)</b>\n"
                 f"<b>ID:</b> <code>{html.escape(aid)}</code> · <b>Modo:</b> {estilo_esc}\n"
@@ -1138,6 +1177,18 @@ def renderizar_guiones_aprobados(
                             caption_html=caption_vid,
                             preview_url=drive_url,
                         )
+            if not enviado_ok:
+                link_dr = (
+                    f'\n🔗 <a href="{html.escape(drive_url, quote=True)}">Ver MP4 en Drive ↗</a>'
+                    if drive_url
+                    else ""
+                )
+                _avisar_tg_fb(
+                    tg_hub,
+                    f"⚠️ <b>Reel renderizado pero falló sendVideo en Telegram</b> · <code>{html.escape(aid)}</code>\n"
+                    f"<b>Estado en DB:</b> <code>PENDIENTE_VIDEO_ENVIO</code>"
+                    f"{link_dr}",
+                )
         renderizados.append({"aprobacion_id": aid, "drive_url": drive_url, "enviado_telegram": enviado_ok})
 
     return {"renderizados": renderizados, "fallidos": fallidos}
