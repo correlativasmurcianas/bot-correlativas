@@ -35,6 +35,7 @@ from googleapiclient.errors import HttpError
 from PIL import Image, ImageDraw, ImageFilter
 
 import cine_huerta as ch
+from ecosistema_contratos import redactar_secretos, url_publica_segura
 import estudio_vivo as ev
 import modos_lab
 
@@ -101,7 +102,7 @@ def _limpiar_cf_account(raw: str) -> str:
     return m.group(1) if m else ("" if ("\n" in s or " " in s) else s)
 
 
-CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", "")) or "efd1615872b59df3c81add2512c09392"
+CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", ""))
 CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
 
 ia_comite: Any = None
@@ -269,7 +270,7 @@ def actualizar_fila_reel(
 ) -> None:
     _sheets_exec(sheets_svc.spreadsheets().values().update(
         spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!M{fila}:P{fila}", valueInputOption="USER_ENTERED",
-        body={"values": [[estado, reel_id, reel_url, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
+        body={"values": [[redactar_secretos(estado), reel_id, reel_url, datetime.now().strftime("%Y-%m-%d %H:%M")]]},
     ))
     if extra_json_upd:
         try:
@@ -349,20 +350,22 @@ def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: 
     }
     r = requests.post(DRIVE_UPLOAD_URL, json=payload, allow_redirects=False, timeout=(15, 90))
     if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
-        for intento in range(3):
-            time.sleep(1.2 + intento)
-            recho = requests.get(r.headers["Location"], timeout=20)
-            if recho.status_code == 200 and recho.text.strip().startswith("{"):
-                data = recho.json()
-                if isinstance(data, dict):
-                    if data.get("error"):
-                        raise RuntimeError("Error Apps Script: " + str(data["error"]))
-                    return data
+        loc = str(r.headers["Location"])
+        if url_publica_segura(loc, verificar_dns=True):
+            for intento in range(3):
+                time.sleep(1.2 + intento)
+                recho = requests.get(loc, timeout=20)
+                if recho.status_code == 200 and recho.text.strip().startswith("{"):
+                    data = recho.json()
+                    if isinstance(data, dict):
+                        if data.get("error"):
+                            raise RuntimeError("Error Apps Script: " + redactar_secretos(str(data["error"])))
+                        return data
     elif r.status_code == 200 and r.text.strip().startswith("{"):
         data = r.json()
         if isinstance(data, dict):
             if data.get("error"):
-                raise RuntimeError("Error Apps Script: " + str(data["error"]))
+                raise RuntimeError("Error Apps Script: " + redactar_secretos(str(data["error"])))
             return data
     time.sleep(2.0)
     rf = requests.get(
@@ -374,7 +377,7 @@ def subir_archivo_generico_a_drive(data_bytes: bytes, folder_id: str, filename: 
         df = rf.json()
         if isinstance(df, dict) and df.get("id"):
             return df
-    raise RuntimeError(f"Error subiendo archivo a Drive (HTTP {r.status_code}): {r.text[:250]}")
+    raise RuntimeError(f"Error subiendo archivo a Drive (HTTP {r.status_code}): {redactar_secretos(r.text[:250])}")
 
 
 def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict[str, Any]:
@@ -698,7 +701,7 @@ def _alinear_guion_con_timestamps(
         span, tot_w, ct = max(1.0, duracion - 0.1), (sum(pesos) or 1.0), 0.04
         for iw in range(n):
             dw = span * (pesos[iw] / tot_w)
-            wt.append((ct, ct + dw))
+            wt[iw] = (ct, ct + dw)
             ct += dw
 
     bloques: list[tuple[float, float, str]] = []
@@ -787,7 +790,7 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str 
             if _sintetizar_piper_offline(texto, path_mp3):
                 eventos = _extraer_timestamps_whisper(path_mp3, texto)
     dur = obtener_duracion_audio(path_mp3)
-    bloques = _alinear_guion_con_timestamps(texto, eventos, dur)
+    bloques = _alinear_guion_con_timestamps(texto, eventos, max(0.2, dur))
     with open(path_srt, "w", encoding="utf-8") as fs:
         for i, (ini, fin, txt) in enumerate(bloques, 1):
             fs.write(f"{i}\n{_formato_tiempo_srt(ini)} --> {_formato_tiempo_srt(fin)}\n{txt}\n\n")
@@ -1049,11 +1052,13 @@ def _buscar_paginas_google_y_ddg(queries: list[str], ent: str, ctx: str, urls_us
 
 
 def _extraer_imagenes_de_pagina(u_pag: str, tit: str, ent: str, q: str, ctx: str, urls_usadas: set[str]) -> list[tuple[list[str], str, str]]:
+    if not url_publica_segura(u_pag, verificar_dns=True):
+        return []
     try:
-        r = requests.get(u_pag, headers=ev.WEB_HEADERS, timeout=10, allow_redirects=True)
+        r = requests.get(u_pag, headers=ev.WEB_HEADERS, timeout=10, allow_redirects=False)
         if r.status_code != 200 or "text/html" not in (r.headers.get("content-type") or "").lower():
             return []
-        return [([ua], "WebPage", tit) for m in re.finditer(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', r.text, re.I) if (ua := urllib.parse.urljoin(u_pag, html_lib.unescape(m.group(1).strip()))) not in urls_usadas and not _contiene_otra_cofradia(ua, ctx)][:4]
+        return [([ua], "WebPage", tit) for m in re.finditer(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', r.text[:250_000], re.I) if (ua := urllib.parse.urljoin(u_pag, html_lib.unescape(m.group(1).strip()))) not in urls_usadas and url_publica_segura(ua, verificar_dns=False) and not _contiene_otra_cofradia(ua, ctx)][:4]
     except Exception:
         return []
 
@@ -1727,7 +1732,7 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
             with open(cov_jpg, "rb") as fc:
                 subir_archivo_generico_a_drive(fc.read(), folder_id, "portada_reel_cover.jpg", "image/jpeg")
         except Exception as e_cov:
-            print(f"   [Aviso portada Reel] {e_cov}")
+            print(f"   [Aviso portada Reel] {redactar_secretos(str(e_cov))[:140]}")
 
         with open(out_mp4, "rb") as fm:
             res_drive = subir_video_a_drive(fm.read(), folder_id, nombre_mp4)
@@ -1758,9 +1763,9 @@ def main() -> None:
                 procesar_trabajo(idx, row)
                 procesados += 1
             except Exception as e:
-                print(f"   [ERROR] Fila {idx}: {e}")
-                actualizar_fila_reel(idx, f"ERROR: {str(e)[:120]}")
-    print(f"-> Fábrica de Reels v5.2 finalizada. Trabajos procesados: {procesados}")
+                print(f"   [ERROR] Fila {idx}: {redactar_secretos(str(e))[:200]}")
+                actualizar_fila_reel(idx, f"ERROR: {redactar_secretos(str(e))[:120]}")
+    print(f"-> Fábrica de Reels v5.3 finalizada. Trabajos procesados: {procesados}")
 
 
 if __name__ == "__main__":
