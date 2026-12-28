@@ -4,13 +4,22 @@ Replica y mejora el estándar de `auditor_ig.py` v5.2 (medianas bayesianas, UCB 
 anti_slop_es, léxico murciano, Grid 3x3 y Collage Top 3 vs Peores 3) de forma autónoma
 para Facebook, YouTube Shorts, YouTube Largo 16:9, TikTok y Threads.
 
+Optimizaciones de alcance, retención y seguidores:
+- Facebook (35-65+ Murcia): saca el enlace externo `url_utm` del cuerpo principal hacia
+  `primer_comentario_sugerido` (evita penalización de alcance en el feed), limita hashtags
+  a 4 y asegura pregunta abierta local para impulsar comentarios y compartidos.
+- TikTok: hook visual 0-1,5s, enfoque de serie para ganar seguidores y aviso no bloqueante
+  cuando un vídeo queda en 55-59,9s (a un paso de Creator Rewards >=60s).
+- YouTube Shorts / Long 16:9: SEO por entidades locales + puente hacia suscripción y YPP.
+- Threads: foco en replies/reposts con pregunta patrimonial abierta.
+
 Seguridad inter-agente:
 - Blindaje anti prompt-injection (`construir_prompt_fuente_cerrada`).
-- Descarga segura de miniaturas (SSRF/DNS + MIME image/* + tope 8 MB).
+- Descarga segura de miniaturas (SSRF/DNS + MIME image/* estricto + tope 8 MB).
 - Detección de colisiones incluyendo estados de 2 fases (GUION/VIDEO).
 - Toda pieza aprobada pasa obligatoriamente a `telegram_aprobacion_hub.py`.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -45,6 +54,7 @@ from ecosistema_contratos import (
     derechos_permite_video_monetizable,
     hash_estable,
     obtener_paleta_cofradia,
+    redactar_secretos,
     url_publica_segura,
     utc_now_iso,
 )
@@ -359,7 +369,9 @@ class BanditHorariosPlataforma:
         explorar = self._rng.random() < self._ratio_exploracion
         puntuados: list[tuple[float, str, int, int, int]] = []
         for r in rows:
-            alpha, beta, pulls = float(r["alpha"]), float(r["beta"]), int(r["pulls"])
+            alpha = max(0.1, float(r["alpha"]))
+            beta = max(0.1, float(r["beta"]))
+            pulls = int(r["pulls"])
             media = alpha / max(alpha + beta, 1e-9)
             muestra = self._rng.betavariate(alpha, beta)
             score = (muestra + (0.25 if pulls == 0 else 0.0)) if explorar else media
@@ -407,7 +419,7 @@ class BanditHorariosPlataforma:
 
 
 def descargar_miniatura_segura_bytes(url: str, timeout_s: float = 12.0) -> bytes:
-    """Descarga una miniatura real con SSRF/DNS, MIME image/* y tope de 8 MB."""
+    """Descarga una miniatura real con SSRF/DNS, MIME image/* estricto y tope de 8 MB."""
     if not url or not url_publica_segura(url, verificar_dns=True):
         return b""
     req = urllib.request.Request(  # noqa: S310
@@ -425,8 +437,8 @@ def descargar_miniatura_segura_bytes(url: str, timeout_s: float = 12.0) -> bytes
             if int(getattr(resp, "status", 0)) >= 400:
                 return b""
             hdrs = getattr(resp, "headers", None)
-            ctype = str(hdrs.get("Content-Type") or "").lower() if hdrs is not None else ""
-            if "text/html" in ctype or "application/json" in ctype:
+            ctype = str(hdrs.get("Content-Type") or "").split(";", 1)[0].strip().lower() if hdrs is not None else ""
+            if ctype and not ctype.startswith("image/") and ctype != "application/octet-stream":
                 return b""
             buf = bytearray()
             while True:
@@ -500,7 +512,8 @@ def _construir_collage_desde_bytes(
                             if callable(c_i):
                                 c_i()
                     except Exception:
-                        pass
+                        rect_fn([x_off + 8, y_off + 32, x_off + cel_w - 8, y_off + cel_h - 8], outline=(160, 80, 80))
+                        text_fn((x_off + 64, y_off + 200), "MINIATURA NO LEGIBLE", fill=(220, 150, 150))
                 else:
                     rect_fn([x_off + 8, y_off + 32, x_off + cel_w - 8, y_off + cel_h - 8], outline=(100, 100, 100))
                     text_fn((x_off + 80, y_off + 200), "SIN MINIATURA", fill=(180, 180, 180))
@@ -622,17 +635,24 @@ def especialista_marketing_plataforma(
 
     etiqueta_tema = paleta.nombre if (es_cofrade and paleta.key != "otros") else "Patrimonio de Murcia"
     if plataforma == Plataforma.FACEBOOK:
-        angulo = f"Memoria local Murcia (35-65+): {etiqueta_tema} · enfocado a Compartir en grupos."
+        angulo = (
+            f"Memoria local Murcia (35-65+): {etiqueta_tema} · enlace en primer comentario "
+            "para proteger alcance orgánico."
+        )
+        max_tags = 4
     elif plataforma in (Plataforma.YOUTUBE_SHORTS, Plataforma.YOUTUBE_LONG):
-        angulo = f"YouTube Search SEO: {etiqueta_tema} · {pieza.fecha_doc or 'Archivo'} · retención documental."
+        angulo = f"YouTube Search SEO: {etiqueta_tema} · {pieza.fecha_doc or 'Archivo'} · retención y suscripción YPP."
+        max_tags = 6
     elif plataforma == Plataforma.TIKTOK:
         angulo = f"Retención rápida 0-1,5s + SEO entidades ({etiqueta_tema}, Murcia, {pieza.fecha_doc})."
+        max_tags = 6
     else:
         angulo = f"Debate patrimonial en hilo documentado sobre {etiqueta_tema} ({pieza.fuente_documental})."
+        max_tags = 6
 
     return {
         "angulo_marketing": angulo,
-        "hashtags": tags_base[:6],
+        "hashtags": tags_base[:max_tags],
         "cta": CTAS_POR_PLATAFORMA[plataforma],
         "url_utm": url_utm,
         "color_cofradia_hex": paleta.tunica_hex,
@@ -649,6 +669,8 @@ def _componer_copy_sin_duplicar_cta(
     cta: str,
     url_utm: str,
     tags_str: str,
+    *,
+    incluir_url_en_cuerpo: bool = True,
 ) -> str:
     hook_l = _limpiar_espacios_unicode(hook)
     cuerpo_l = _limpiar_espacios_unicode(cuerpo)
@@ -670,7 +692,7 @@ def _componer_copy_sin_duplicar_cta(
         cuerpo_l,
         pregunta_l,
         cta_l if incluir_cta else "",
-        f"Más en: {url_utm}" if url_utm else "",
+        f"Más en: {url_utm}" if (incluir_url_en_cuerpo and url_utm) else "",
         tags_str,
     ]
     return "\n\n".join(p for p in partes if p)
@@ -707,24 +729,35 @@ def estratega_adaptar_pieza(
     tags = marketing_info.get("hashtags")
     tags_str = " ".join(str(t) for t in tags) if isinstance(tags, list) else "#Murcia #ArchivoMurciano"
     url_utm = str(marketing_info.get("url_utm") or "")
+    # En Facebook, los enlaces externos en el texto principal penalizan el alcance orgánico.
+    incluir_url = plataforma != Plataforma.FACEBOOK
+    primer_comentario = (
+        f"📂 Expediente completo, archivo gratuito y fuentes verificadas aquí: {url_utm}"
+        if (plataforma == Plataforma.FACEBOOK and url_utm)
+        else ""
+    )
 
     guia_red: dict[Plataforma, str] = {
         Plataforma.FACEBOOK: (
             "Público 35-65+ de Murcia. Primera línea nostálgica o de memoria local (<=95 car.) en `hook`, "
-            "2-3 párrafos pausados y humanos en `copy_cuerpo` con el hecho documental exacto y pregunta abierta final. "
-            "NO repitas el `hook` ni la CTA dentro de `copy_cuerpo`."
+            "2-3 párrafos pausados y humanos en `copy_cuerpo` con el hecho documental exacto y pregunta abierta final "
+            "para generar comentarios/compartidos (ej. '¿Lo viviste o te lo contaron en casa?'). "
+            "NO pongas enlaces externos ni repitas `hook`/CTA dentro de `copy_cuerpo`."
         ),
         Plataforma.YOUTUBE_SHORTS: (
-            "Hook directo de búsqueda en título (<=90 car.) + descripción SEO breve y humana."
+            "Hook directo de búsqueda en título (<=90 car.) + descripción SEO breve y humana "
+            "invitando a suscribirse para ver los documentales largos del archivo."
         ),
         Plataforma.YOUTUBE_LONG: (
-            "Enfoque documental narrativo estructurado para compilación 16:9."
+            "Enfoque documental narrativo estructurado para compilación 16:9 con entidades locales claras "
+            "(cofradía, año, archivo) y llamada a suscribirse."
         ),
         Plataforma.TIKTOK: (
-            "Hook visual directo para 0-1.5s (<=50 car. en mayúsculas) + caption breve orientado a búsqueda."
+            "Hook visual directo para 0-1,5s (<=50 car. en mayúsculas) + caption breve orientado a búsqueda "
+            "y formato de serie ('síguenos para la siguiente entrega del archivo')."
         ),
         Plataforma.THREADS: (
-            "Hilo documental ágil (<=460 car. por bloque) con pregunta patrimonial final."
+            "Hilo documental ágil (<=460 car. por bloque) con pregunta patrimonial final para activar respuestas/reposts."
         ),
         Plataforma.X: (
             "Hilo conciso (<=260 car. por bloque) basado estrictamente en el documento."
@@ -777,18 +810,30 @@ def estratega_adaptar_pieza(
             if cpo_ia_raw:
                 cpo_ia, _, _ = validar_voz_y_guion_humano(cpo_ia_raw, contexto=plataforma.value)
                 hook_clean, _, _ = validar_voz_y_guion_humano(hook_ia, contexto=plataforma.value)
+                preg_extra = (
+                    "¿Conocías este episodio de la historia de Murcia? Cuéntanos en comentarios."
+                    if (plataforma in (Plataforma.FACEBOOK, Plataforma.THREADS) and "?" not in cpo_ia and "¿" not in cpo_ia)
+                    else ""
+                )
                 copy_full = _componer_copy_sin_duplicar_cta(
-                    hook_clean, cpo_ia, "", cta, url_utm, tags_str
+                    hook_clean,
+                    cpo_ia,
+                    preg_extra,
+                    cta,
+                    url_utm,
+                    tags_str,
+                    incluir_url_en_cuerpo=incluir_url,
                 )
                 return {
                     "titulo": tit_ia[:140],
                     "hook": hook_clean[:120],
                     "copy_cuerpo": cpo_ia,
                     "copy_completo": copy_full,
+                    "primer_comentario_sugerido": primer_comentario,
                     "origen_redaccion": "ia_especialista",
                 }
-        except RuntimeError:
-            pass
+        except RuntimeError as exc_ia:
+            print(f"   [Estratega {plataforma.value}] Fallback determinista: {redactar_secretos(str(exc_ia))[:120]}")
 
     resumen_limpio = re.sub(r"\s+", " ", pieza.texto_base).strip()[:680]
     resumen_limpio, _, _ = validar_voz_y_guion_humano(resumen_limpio, contexto=plataforma.value)
@@ -809,13 +854,20 @@ def estratega_adaptar_pieza(
         + (f" ({pieza.fecha_doc})." if pieza.fecha_doc else ".")
     )
     copy_full = _componer_copy_sin_duplicar_cta(
-        hook_fb, cuerpo_fb, pregunta, cta, url_utm, tags_str
+        hook_fb,
+        cuerpo_fb,
+        pregunta,
+        cta,
+        url_utm,
+        tags_str,
+        incluir_url_en_cuerpo=incluir_url,
     )
     return {
         "titulo": pieza.titulo[:140],
         "hook": hook_fb[:120],
         "copy_cuerpo": cuerpo_fb,
         "copy_completo": copy_full,
+        "primer_comentario_sugerido": primer_comentario,
         "origen_redaccion": "determinista_fuente_cerrada",
     }
 
@@ -848,6 +900,11 @@ def auditar_pieza_plataforma(
         elif plataforma == Plataforma.YOUTUBE_LONG and pieza.duracion_s < 480.0:
             alertas.append(f"Documental largo <8 min ({pieza.duracion_s:.1f}s).")
             score -= 4.0
+        elif plataforma == Plataforma.TIKTOK and 55.0 <= pieza.duracion_s < 60.0:
+            # Aviso no bloqueante: 4-5s más habilitan TikTok Creator Rewards.
+            alertas.append(
+                f"Aviso Creator Rewards: duración {pieza.duracion_s:.1f}s; alargar a >=61s para monetización nativa."
+            )
 
     hook = str(adaptacion.get("hook") or "")
     copy_full = str(adaptacion.get("copy_completo") or "")
@@ -857,6 +914,8 @@ def auditar_pieza_plataforma(
     if plataforma == Plataforma.TIKTOK and len(hook) > 55:
         alertas.append(f"Hook TikTok demasiado largo ({len(hook)} > 55 car.).")
         score -= 2.0
+    if plataforma == Plataforma.FACEBOOK and "https://" in copy_full.lower():
+        alertas.append("Aviso alcance FB: enlace externo en cuerpo; mover a primer_comentario_sugerido.")
 
     if _hay_texto_duplicado(copy_full):
         alertas.append("Párrafo o CTA duplicada en el copy.")
@@ -966,6 +1025,7 @@ def evaluar_y_enviar_a_telegram(
         "hook": adaptacion["hook"],
         "copy_cuerpo": adaptacion["copy_cuerpo"],
         "copy_completo": adaptacion["copy_completo"],
+        "primer_comentario_sugerido": adaptacion.get("primer_comentario_sugerido", ""),
         "motivo_horario": slot.motivo,
         "slot_key": slot.slot_key,
         **marketing,
