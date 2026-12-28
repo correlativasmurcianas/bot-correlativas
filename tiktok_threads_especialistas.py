@@ -2,15 +2,24 @@
 
 Reemplaza y absorbe por completo `tiktok_publicador_api.py` (cero duplicación):
 - Auditor independiente TikTok con VISIÓN REAL (`cover_image_url`: Grid 3x3 3:4 +
-  Collage Top 3 vs Peores 3) + Radar de Tendencias propio + bandit horarios.
-- Preparador TikTok (hook 0-1.5s + voz humana) + publicador API v2 (`SELF_ONLY` seguro)
-  con sello criptográfico Telegram (`exigir_hash=True`).
+  Collage Top 3 vs Peores 3 con caché por URL) + Radar de Tendencias + bandit horarios
+  + bucket `LARGO_61S_MAS` alineado con TikTok Creator Rewards.
+- OAuth auto-refresh real de TikTok (evita expiración diaria cada 24 h) sin persistir
+  tokens en claro en SQLite.
+- Preparador TikTok (hook 0-1.5s + voz humana + bloqueo `PENDIENTE_PERMISO`) y
+  publicador API v2 con doble vía real:
+    * `FILE_UPLOAD` por chunks (`<= 10 MiB`, `*.tiktokapis.com`) para MP4 locales Remotion.
+    * `PULL_FROM_URL` para vídeos en HTTPS público verificado.
+  Con consulta opcional `creator_info/query/` y verificación `status/fetch/`, SOLO tras
+  `Aceptar` en Telegram (sello SHA-256 `exigir_hash=True`).
 - Auditor independiente Threads (replies/reposts/quotes + tendencias + bandit horarios).
 - Generador de hilos patrimoniales Threads (<=500) / X (<=280) con derechos estrictos.
-- Publicador encadenado Threads Graph API (`reply_to_id`) SOLO tras `Aceptar` (SHA-256).
+- Publicador encadenado Threads Graph API (`reply_to_id`) con reanudación segura
+  (`threads_progreso`) para no duplicar posts si falla a mitad del hilo, y validación
+  de derechos de imagen antes de adjuntar `image_url`.
 - Sincronización segura Google Sheets (`Metricas_*`, `Auditoria_*`, `Feedback_*_Auto`).
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -72,6 +81,19 @@ from telegram_aprobacion_hub import (
 TIKTOK_API_BASE = "https://open.tiktokapis.com/v2"
 THREADS_API_BASE = "https://graph.threads.net/v1.0"
 _ALLOWED_POST_HOSTS: frozenset[str] = frozenset({"open.tiktokapis.com", "graph.threads.net"})
+_EXT_VIDEO_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
+_TIKTOK_CHUNK_BYTES = 10 * 1024 * 1024  # 10 MiB (dentro de rango oficial 5-64 MiB).
+_TIKTOK_MAX_FILE_BYTES = 950 * 1024 * 1024
+_DERECHOS_VIDEO_BLOQUEADOS: frozenset[str] = frozenset(
+    {
+        "PENDIENTE_PERMISO",
+        "SOLO_ARCHIVO",
+        "NO_PUBLICAR",
+        "BLOQUEADO",
+        "SIN_LICENCIA",
+        "RESTRINGIDO",
+    }
+)
 
 CABECERAS_METRICAS_TK: list[str] = [
     "video_id", "timestamp_iso", "duracion_s", "titulo",
@@ -94,6 +116,133 @@ class PostJsonTransportProtocol(Protocol):
         headers: dict[str, str] | None = None,
         timeout_s: float = 25.0,
     ) -> RespuestaHttp: ...
+
+
+def _es_url_upload_tiktok_segura(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return (
+        parsed.scheme.lower() == "https"
+        and (host == "open-upload.tiktokapis.com" or host.endswith(".tiktokapis.com"))
+        and url_publica_segura(url, verificar_dns=False)
+    )
+
+
+def _put_chunk_tiktok(
+    upload_url: str,
+    chunk: bytes,
+    start_byte: int,
+    total_size: int,
+    mime_type: str = "video/mp4",
+    timeout_s: float = 120.0,
+) -> tuple[int, str]:
+    if not _es_url_upload_tiktok_segura(upload_url):
+        return 0, "upload_url fuera de allowlist *.tiktokapis.com"
+    if not url_publica_segura(upload_url, verificar_dns=True):
+        return 0, "upload_url bloqueada por SSRF/DNS"
+    end_byte = start_byte + len(chunk) - 1
+    req = urllib.request.Request(  # noqa: S310
+        upload_url,
+        data=chunk,
+        headers={
+            "Content-Type": mime_type,
+            "Content-Length": str(len(chunk)),
+            "Content-Range": f"bytes {start_byte}-{end_byte}/{total_size}",
+        },
+        method="PUT",
+    )
+    try:
+        with abrir_url_segura(
+            req,
+            timeout_s=timeout_s,
+            verificar_dns=True,
+            permitir_redirects=False,
+        ) as resp:
+            status = int(getattr(resp, "status", 200))
+            raw = resp.read(16384).decode("utf-8", errors="replace")
+            return status, redactar_secretos(raw)[:200]
+    except urllib.error.HTTPError as exc:
+        try:
+            raw_e = exc.read(16384).decode("utf-8", errors="replace")
+        except OSError:
+            raw_e = ""
+        return int(exc.code), redactar_secretos(raw_e)[:200]
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc_net:
+        return 0, redactar_secretos(str(exc_net))[:200]
+
+
+def _subir_archivo_tiktok_por_chunks(upload_url: str, file_path: Path) -> tuple[bool, str]:
+    if not file_path.is_file():
+        return False, "Archivo MP4 inexistente."
+    total_size = file_path.stat().st_size
+    if total_size <= 0 or total_size > _TIKTOK_MAX_FILE_BYTES:
+        return False, f"Tamaño MP4 fuera de límite TikTok ({total_size} bytes)."
+    mime_t = "video/quicktime" if file_path.suffix.lower() == ".mov" else (
+        "video/webm" if file_path.suffix.lower() == ".webm" else "video/mp4"
+    )
+    # TikTok exige que el último chunk no sea menor que chunk_size (si hay >1 chunk).
+    chunk_size = total_size if total_size <= _TIKTOK_CHUNK_BYTES else _TIKTOK_CHUNK_BYTES
+    offset = 0
+    with file_path.open("rb") as fh:
+        while offset < total_size:
+            data = fh.read(chunk_size)
+            if not data:
+                break
+            st, det = _put_chunk_tiktok(upload_url, data, offset, total_size, mime_type=mime_t)
+            if st not in (200, 201, 204, 206):
+                return False, f"Chunk PUT HTTP {st}: {det}"
+            offset += len(data)
+    return True, "OK"
+
+
+def _obtener_access_token_tiktok() -> str:
+    """Refresca access_token TikTok (caduca en 24h) sin guardar tokens en claro en SQLite."""
+    ckey = os.environ.get("TIKTOK_CLIENT_KEY", "").strip()
+    csec = os.environ.get("TIKTOK_CLIENT_SECRET", "").strip()
+    rtok = os.environ.get("TIKTOK_REFRESH_TOKEN", "").strip()
+    if ckey and csec and rtok:
+        payload = urllib.parse.urlencode(
+            {
+                "client_key": ckey,
+                "client_secret": csec,
+                "grant_type": "refresh_token",
+                "refresh_token": rtok,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(  # noqa: S310
+            f"{TIKTOK_API_BASE}/oauth/token/",
+            data=payload,
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with abrir_url_segura(
+                req,
+                timeout_s=15.0,
+                verificar_dns=True,
+                permitir_redirects=False,
+            ) as resp:
+                raw = resp.read(65536).decode("utf-8", errors="replace")
+                dec: object = json.loads(raw) if raw.strip() else {}
+                if isinstance(dec, dict):
+                    new_access = str(dec.get("access_token") or "").strip()
+                    new_refresh = str(dec.get("refresh_token") or "").strip()
+                    if new_refresh and new_refresh != rtok:
+                        print(
+                            "   [TikTok OAuth] TikTok rotó el refresh_token; "
+                            "actualiza el secret TIKTOK_REFRESH_TOKEN para evitar expiración."
+                        )
+                    if new_access:
+                        return new_access
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
+            print(f"   [TikTok OAuth Refresh] Error: {redactar_secretos(str(exc))[:140]}")
+    return os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip()
 
 
 class UrllibPostJsonTransport:
@@ -130,10 +279,8 @@ class UrllibPostJsonTransport:
             ) as resp:
                 raw = resp.read(2_000_000).decode("utf-8", errors="replace")
                 dec: object = json.loads(raw) if raw.strip() else {}
-                return {
-                    "status": int(getattr(resp, "status", 200)),
-                    "body": dec if isinstance(dec, dict) else {"data": dec},
-                }
+                body = {str(k): v for k, v in dec.items()} if isinstance(dec, dict) else {"data": dec}
+                return {"status": int(getattr(resp, "status", 200)), "body": body}
         except urllib.error.HTTPError as exc:
             try:
                 raw_err = exc.read(32768).decode("utf-8", errors="replace")
@@ -141,10 +288,12 @@ class UrllibPostJsonTransport:
                 raw_err = ""
             try:
                 dec_e: object = json.loads(raw_err)
-                return {
-                    "status": int(exc.code),
-                    "body": dec_e if isinstance(dec_e, dict) else {"error": redactar_secretos(raw_err)},
-                }
+                body_e = (
+                    {str(k): v for k, v in dec_e.items()}
+                    if isinstance(dec_e, dict)
+                    else {"error": redactar_secretos(raw_err)}
+                )
+                return {"status": int(exc.code), "body": body_e}
             except json.JSONDecodeError:
                 return {"status": int(exc.code), "body": {"error": redactar_secretos(raw_err)}}
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc_net:
@@ -279,9 +428,74 @@ def _extraer_anio(texto: str) -> str:
     return m.group(1) if m is not None else ""
 
 
+def _derechos_permite_publicar_video(derechos_raw: str) -> bool:
+    norm = str(derechos_raw or "").strip().upper()
+    if not norm:
+        return True
+    return not any(tok in norm for tok in _DERECHOS_VIDEO_BLOQUEADOS)
+
+
+def _ruta_video_local_segura(ruta_raw: str) -> str:
+    txt = str(ruta_raw or "").strip()
+    if not txt or "://" in txt or "\x00" in txt or "\n" in txt or "\r" in txt:
+        return ""
+    p = Path(txt)
+    if ".." in p.parts or p.suffix.lower() not in _EXT_VIDEO_VALIDAS:
+        return ""
+    return str(p) if p.is_file() else ""
+
+
+def _decodificar_dict_json(raw: object) -> dict[str, object]:
+    txt = str(raw or "").strip()
+    if not txt:
+        return {}
+    try:
+        dec: object = json.loads(txt)
+    except json.JSONDecodeError:
+        return {}
+    return {str(k): v for k, v in dec.items()} if isinstance(dec, dict) else {}
+
+
 # =============================================================================
 # 1. TIKTOK: AUDITORÍA CON VISIÓN + TENDENCIAS + PREPARACIÓN + PUBLICACIÓN v2
 # =============================================================================
+
+
+def consultar_creator_info_tiktok(
+    tiktok_access_token: str,
+    *,
+    post_transport: PostJsonTransportProtocol | None = None,
+) -> dict[str, object]:
+    """Consulta opciones reales de privacidad, comentarios y duración máxima de la cuenta."""
+    tr = post_transport or UrllibPostJsonTransport()
+    resp = tr.post_json(
+        f"{TIKTOK_API_BASE}/post/publish/creator_info/query/",
+        {},
+        headers={"Authorization": f"Bearer {tiktok_access_token.strip()}"},
+    )
+    if resp["status"] != 200:
+        return {}
+    data = resp["body"].get("data")
+    return {str(k): v for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def consultar_estado_publish_tiktok(
+    tiktok_access_token: str,
+    publish_id: str,
+    *,
+    post_transport: PostJsonTransportProtocol | None = None,
+) -> dict[str, object]:
+    """Comprueba el estado de procesamiento/publicación de un `publish_id`."""
+    tr = post_transport or UrllibPostJsonTransport()
+    resp = tr.post_json(
+        f"{TIKTOK_API_BASE}/post/publish/status/fetch/",
+        {"publish_id": publish_id},
+        headers={"Authorization": f"Bearer {tiktok_access_token.strip()}"},
+    )
+    if resp["status"] != 200:
+        return {}
+    data = resp["body"].get("data")
+    return {str(k): v for k, v in data.items()} if isinstance(data, dict) else {}
 
 
 def ejecutar_auditoria_tiktok(
@@ -295,7 +509,7 @@ def ejecutar_auditoria_tiktok(
     escanear_tendencias: bool = False,
     sincronizar_sheets: bool = False,
 ) -> dict[str, object]:
-    """Auditor independiente TikTok con visión real (`cover_image_url`) y tendencias."""
+    """Auditor independiente TikTok con visión real (`cover_image_url`) y Creator Rewards."""
     ref = ahora_utc or datetime.now(timezone.utc)
     corte = ref - timedelta(hours=48)
     tr = post_transport or UrllibPostJsonTransport()
@@ -342,7 +556,12 @@ def ejecutar_auditoria_tiktok(
             )
             metricas.append(mt)
             if not parcial:
-                bucket = "CORTO_15_35S" if dur <= 35 else "MEDIO_36_60S"
+                if dur <= 35:
+                    bucket = "CORTO_15_35S"
+                elif dur <= 60:
+                    bucket = "MEDIO_36_60S"
+                else:
+                    bucket = "LARGO_61S_MAS"  # Elegible para TikTok Creator Rewards.
                 por_dur.setdefault(bucket, []).append(mt.score_tiktok())
                 bandit.registrar_recompensa_slot(dt_pub, mt.recompensa_normalizada_0_1())
 
@@ -356,34 +575,43 @@ def ejecutar_auditoria_tiktok(
         vv_tk = raw_vv_tk[:2] if isinstance(raw_vv_tk, list) else []
         tend_txt = json.dumps(vv_tk, ensure_ascii=False)[:900]
 
-        # Portadas reales para VISIÓN (solo fuera de mocks offline).
+        # Portadas reales con caché por URL para no duplicar descargas.
         ordenados = sorted(metricas, key=lambda x: x.score_tiktok(), reverse=True)
         top_3 = ordenados[:3]
         peores_3 = ordenados[-3:] if len(ordenados) >= 6 else ordenados[-2:]
         thumbs_top: list[tuple[bytes, str]] = []
         thumbs_peor: list[tuple[bytes, str]] = []
         grid_imgs: list[bytes] = []
+        cache_covers: dict[str, bytes] = {}
         if post_transport is None:
+            def _bajar_cover(u: str) -> bytes:
+                if not u:
+                    return b""
+                if u not in cache_covers:
+                    cache_covers[u] = descargar_miniatura_segura_bytes(u)
+                return cache_covers[u]
+
             for idx, m_tk in enumerate(top_3):
-                thumbs_top.append((descargar_miniatura_segura_bytes(m_tk.cover_image_url), f"TOP#{idx + 1} {m_tk.duracion_s}s V:{m_tk.views}"))
+                thumbs_top.append((_bajar_cover(m_tk.cover_image_url), f"TOP#{idx + 1} {m_tk.duracion_s}s V:{m_tk.views}"))
             for idx, m_tk in enumerate(peores_3):
-                thumbs_peor.append((descargar_miniatura_segura_bytes(m_tk.cover_image_url), f"PEOR#{idx + 1} {m_tk.duracion_s}s V:{m_tk.views}"))
+                thumbs_peor.append((_bajar_cover(m_tk.cover_image_url), f"PEOR#{idx + 1} {m_tk.duracion_s}s V:{m_tk.views}"))
             for m_tk in metricas[:9]:
-                cb = descargar_miniatura_segura_bytes(m_tk.cover_image_url)
+                cb = _bajar_cover(m_tk.cover_image_url)
                 if cb:
                     grid_imgs.append(cb)
         collage_jpg, n_col = _construir_collage_desde_bytes(thumbs_top, thumbs_peor)
         grid_jpg, n_grid = construir_grid_3x3_bytes(grid_imgs, proporcion="3:4")
 
         diagnostico = (
-            "TikTok premia gancho textual visible 0-1,5s, subtítulos centrados y SEO por entidades locales."
+            "TikTok premia gancho textual visible 0-1,5s, subtítulos centrados, SEO por entidades locales "
+            "y originales >=60s para Creator Rewards."
         )
         diag_visual = "Sin suficientes portadas cover_image_url para visión."
         router = llm_router if llm_router is not None else crear_router_ia_comite()
         if router is not None and metricas:
             try:
                 p_usr = construir_prompt_fuente_cerrada(
-                    "Evalúa rendimiento TikTok (duración, compartidos, ganchos 0-1.5s) y tendencias reales.",
+                    "Evalúa rendimiento TikTok (duración incl. >=60s Creator Rewards, compartidos, ganchos 0-1.5s) y tendencias reales.",
                     [
                         ("METRICAS_TIKTOK", json.dumps({"ranking": ranking_ucb, "top": [m.to_dict() for m in top_3]}, ensure_ascii=False), 1800),
                         ("TENDENCIAS_REALES", tend_txt or "Sin escaneo reciente", 900),
@@ -399,8 +627,8 @@ def ejecutar_auditoria_tiktok(
                 txt = str(ia_d.get("diagnostico") or "").strip()
                 if txt:
                     diagnostico = txt
-            except RuntimeError:
-                pass
+            except RuntimeError as exc_rt:
+                print(f"   [TikTok Auditor IA] {redactar_secretos(str(exc_rt))[:120]}")
             if (n_col >= 2 or n_grid >= 3) and hasattr(router, "analizar_imagen_json"):
                 fn_img = getattr(router, "analizar_imagen_json", None)
                 if callable(fn_img):
@@ -422,14 +650,15 @@ def ejecutar_auditoria_tiktok(
                         )
                         if isinstance(vis_r, dict):
                             diag_visual = str(vis_r.get("diagnostico_visual") or diag_visual)
-                    except Exception:
-                        pass
+                    except Exception as exc_vis:
+                        print(f"   [TikTok Visión] {redactar_secretos(str(exc_vis))[:120]}")
 
         horarios_tk = resumen_horarios_plataforma(conn, Plataforma.TIKTOK)
         auditoria: dict[str, object] = {
             "fecha_iso": utc_now_iso(),
             "plataforma": Plataforma.TIKTOK.value,
             "videos_analizados": len(metricas),
+            "videos_creator_rewards_60s": sum(1 for m in metricas if m.duracion_s >= 60),
             "grid_3x3_count": n_grid,
             "collage_count": n_col,
             "ranking_ucb_duracion": ranking_ucb,
@@ -457,7 +686,7 @@ def ejecutar_auditoria_tiktok(
                         "Auditoria_TikTok",
                         ["Metrica / Seccion", "Valor", "Detalle"],
                         [
-                            ["AUDITORÍA TIKTOK (VISIÓN + TENDENCIAS)", auditoria["fecha_iso"], f"Vídeos: {len(metricas)}"],
+                            ["AUDITORÍA TIKTOK (VISIÓN + TENDENCIAS)", auditoria["fecha_iso"], f"Vídeos: {len(metricas)} · >=60s: {auditoria['videos_creator_rewards_60s']}"],
                             ["Horarios óptimos (ES)", json.dumps(horarios_tk, ensure_ascii=False), f"Grid {n_grid}/9"],
                             ["Diagnóstico Algoritmo", diagnostico, ""],
                             ["Diagnóstico Visual (VISIÓN)", diag_visual, ""],
@@ -497,7 +726,12 @@ def preparar_tiktok_con_agentes(
     tg_hub: TelegramAprobacionHub | None = None,
     llm_router: LLMRouterProtocol | None = None,
 ) -> dict[str, object]:
-    """Evalúa pieza con los agentes TikTok (tendencias + voz humana) y envía a Telegram."""
+    """Evalúa pieza con los agentes TikTok (bloqueando no autorizadas) y envía a Telegram."""
+    if not _derechos_permite_publicar_video(pieza.derechos_uso):
+        return {
+            "aprobada_por_auditor": False,
+            "motivo_rechazo": f"Derechos no comerciales para TikTok: {pieza.derechos_uso}.",
+        }
     res = evaluar_y_enviar_a_telegram(conn, pieza, Plataforma.TIKTOK, llm_router=llm_router)
     if bool(res.get("encolada_telegram")):
         hook = construir_hook_tiktok(pieza.titulo, pieza.cofradia_o_tema, pieza.fecha_doc)
@@ -507,11 +741,7 @@ def preparar_tiktok_con_agentes(
             (aid,),
         ).fetchone()
         if row is not None:
-            try:
-                dec: object = json.loads(str(row["payload_json"]))
-                pd = dec if isinstance(dec, dict) else {}
-            except json.JSONDecodeError:
-                pd = {}
+            pd = _decodificar_dict_json(row["payload_json"])
             pd["hook"] = hook
             pd["hook_0_a_1_5s"] = hook
             conn.execute(
@@ -534,8 +764,9 @@ def publicar_aprobadas_tiktok(
     post_transport: PostJsonTransportProtocol | None = None,
     ahora_utc: datetime | None = None,
     exigir_hash: bool = True,
+    verificar_creator_info: bool = False,
 ) -> list[dict[str, object]]:
-    """Publica en TikTok Content Posting API v2 SOLO tras `Aceptar` (SHA-256 válido)."""
+    """Publica en TikTok API v2 (FILE_UPLOAD local o PULL_FROM_URL) tras `Aceptar` (SHA-256)."""
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
 
@@ -546,62 +777,144 @@ def publicar_aprobadas_tiktok(
         return []
 
     tr = post_transport or UrllibPostJsonTransport()
+    tok = tiktok_access_token.strip()
     priv_segura = (
         privacy_level
         if privacy_level in ("SELF_ONLY", "PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS")
         else "SELF_ONLY"
     )
+    disable_duet = False
+    disable_comment = False
+    disable_stitch = False
+
+    if verificar_creator_info and not dry_run and tok:
+        cinfo = consultar_creator_info_tiktok(tok, post_transport=tr)
+        if cinfo:
+            opts = cinfo.get("privacy_level_options")
+            if isinstance(opts, list) and opts:
+                opts_s = [str(o) for o in opts]
+                if priv_segura not in opts_s:
+                    priv_segura = "SELF_ONLY" if "SELF_ONLY" in opts_s else opts_s[0]
+            disable_duet = bool(cinfo.get("duet_disabled", False))
+            disable_comment = bool(cinfo.get("comment_disabled", False))
+            disable_stitch = bool(cinfo.get("stitch_disabled", False))
+
     resultados: list[dict[str, object]] = []
 
     for item in pendientes:
         aid = str(item["aprobacion_id"])
-        payload = item.get("payload")
-        pd = payload if isinstance(payload, dict) else {}
-        titulo_full = str(pd.get("copy_completo") or item.get("titulo") or "")[:2200]
-        video_url = str(item.get("preview_url") or pd.get("video_salida") or "")
-        if dry_run:
-            resultados.append({"aprobacion_id": aid, "estado": "dry_run_listo", "privacy": priv_segura})
-            continue
-        if not tiktok_access_token.strip():
-            resultados.append({"aprobacion_id": aid, "estado": "error", "error": "Falta TIKTOK_ACCESS_TOKEN."})
-            continue
-        if not video_url.startswith("https://") or not url_publica_segura(video_url, verificar_dns=True):
+        derechos = str(item.get("derechos_uso") or "")
+        if not _derechos_permite_publicar_video(derechos):
             resultados.append(
                 {
                     "aprobacion_id": aid,
                     "estado": "bloqueado",
-                    "motivo": "TikTok PULL_FROM_URL exige URL HTTPS pública en dominio verificado.",
+                    "motivo": f"Derechos no comerciales para TikTok: {derechos}",
                 }
             )
             continue
 
+        payload = item.get("payload")
+        pd = {str(k): v for k, v in payload.items()} if isinstance(payload, dict) else {}
+        titulo_full = str(pd.get("copy_completo") or item.get("titulo") or "")[:2200]
+        preview_u = str(item.get("preview_url") or "")
+        ruta_render = str(pd.get("ruta_video_render") or pd.get("video_salida") or "")
+        local_path_str = _ruta_video_local_segura(ruta_render) or _ruta_video_local_segura(preview_u)
+        video_url = "" if local_path_str else str(preview_u or pd.get("video_salida") or "")
+
+        if dry_run:
+            resultados.append(
+                {
+                    "aprobacion_id": aid,
+                    "estado": "dry_run_listo",
+                    "privacy": priv_segura,
+                    "modo_subida": "FILE_UPLOAD" if local_path_str else "PULL_FROM_URL",
+                }
+            )
+            continue
+        if not tok:
+            resultados.append({"aprobacion_id": aid, "estado": "error", "error": "Falta TIKTOK_ACCESS_TOKEN."})
+            continue
+
+        post_info: dict[str, object] = {
+            "title": titulo_full,
+            "privacy_level": priv_segura,
+            "disable_duet": disable_duet,
+            "disable_comment": disable_comment,
+            "disable_stitch": disable_stitch,
+            "video_cover_timestamp_ms": 150,
+        }
+        source_info: dict[str, object]
+        local_file: Path | None = None
+        if local_path_str:
+            local_file = Path(local_path_str)
+            total_bytes = local_file.stat().st_size
+            if total_bytes <= 0 or total_bytes > _TIKTOK_MAX_FILE_BYTES:
+                resultados.append({"aprobacion_id": aid, "estado": "error", "error": f"Tamaño MP4 inválido ({total_bytes})."})
+                continue
+            chunk_size = total_bytes if total_bytes <= _TIKTOK_CHUNK_BYTES else _TIKTOK_CHUNK_BYTES
+            total_chunks = max(1, total_bytes // chunk_size)
+            source_info = {
+                "source": "FILE_UPLOAD",
+                "video_size": total_bytes,
+                "chunk_size": chunk_size,
+                "total_chunk_count": total_chunks,
+            }
+        else:
+            if not video_url.startswith("https://") or not url_publica_segura(video_url, verificar_dns=True):
+                resultados.append(
+                    {
+                        "aprobacion_id": aid,
+                        "estado": "bloqueado",
+                        "motivo": "TikTok exige archivo MP4 local (FILE_UPLOAD) o URL HTTPS pública en dominio verificado.",
+                    }
+                )
+                continue
+            source_info = {
+                "source": "PULL_FROM_URL",
+                "video_url": video_url,
+            }
+
         resp = tr.post_json(
             f"{TIKTOK_API_BASE}/post/publish/video/init/",
-            {
-                "post_info": {
-                    "title": titulo_full,
-                    "privacy_level": priv_segura,
-                    "disable_duet": False,
-                    "disable_comment": False,
-                    "disable_stitch": False,
-                    "video_cover_timestamp_ms": 150,
-                },
-                "source_info": {
-                    "source": "PULL_FROM_URL",
-                    "video_url": video_url,
-                },
-            },
-            headers={"Authorization": f"Bearer {tiktok_access_token.strip()}"},
+            {"post_info": post_info, "source_info": source_info},
+            headers={"Authorization": f"Bearer {tok}"},
         )
         data_r = resp["body"].get("data")
         err_r = resp["body"].get("error")
         err_code = str(err_r.get("code") or "ok") if isinstance(err_r, dict) else "ok"
         pub_id = str(data_r.get("publish_id") or "") if isinstance(data_r, dict) else ""
-        if resp["status"] == 200 and err_code == "ok" and pub_id:
-            marcar_publicada(conn, aid, url_publicada=f"tiktok_publish_id:{pub_id}")
-            resultados.append({"aprobacion_id": aid, "estado": "publicada", "publish_id": pub_id, "privacy": priv_segura})
-        else:
+        if resp["status"] != 200 or err_code != "ok" or not pub_id:
             resultados.append({"aprobacion_id": aid, "estado": "error", "error": redactar_secretos(str(resp["body"]))[:240]})
+            continue
+
+        if local_file is not None:
+            upload_url = str(data_r.get("upload_url") or "").strip() if isinstance(data_r, dict) else ""
+            ok_up, det_up = _subir_archivo_tiktok_por_chunks(upload_url, local_file)
+            if not ok_up:
+                resultados.append({"aprobacion_id": aid, "estado": "error", "error": f"FILE_UPLOAD falló: {det_up}"})
+                continue
+
+        pub_status = "INIT_OK"
+        if post_transport is None:
+            st_info = consultar_estado_publish_tiktok(tok, pub_id, post_transport=tr)
+            pub_status = str(st_info.get("status") or pub_status).upper()
+            if pub_status == "FAILED":
+                fail_reason = str(st_info.get("fail_reason") or "rechazado_por_tiktok")
+                resultados.append({"aprobacion_id": aid, "estado": "error", "error": f"TikTok FAILED: {fail_reason}"})
+                continue
+
+        marcar_publicada(conn, aid, url_publicada=f"tiktok_publish_id:{pub_id}")
+        resultados.append(
+            {
+                "aprobacion_id": aid,
+                "estado": "publicada",
+                "publish_id": pub_id,
+                "privacy": priv_segura,
+                "modo_subida": "FILE_UPLOAD" if local_file is not None else "PULL_FROM_URL",
+                "publish_status": pub_status,
+            }
+        )
     return resultados
 
 
@@ -803,11 +1116,7 @@ def preparar_hilo_threads_con_agentes(
             (aid,),
         ).fetchone()
         if row is not None:
-            try:
-                dec: object = json.loads(str(row["payload_json"]))
-                pd = dec if isinstance(dec, dict) else {}
-            except json.JSONDecodeError:
-                pd = {}
+            pd = _decodificar_dict_json(row["payload_json"])
             hilo = construir_hilo_editorial(
                 str(pd.get("titulo") or pieza.titulo),
                 str(pd.get("copy_cuerpo") or pieza.texto_base),
@@ -829,6 +1138,29 @@ def preparar_hilo_threads_con_agentes(
     return res
 
 
+def _guardar_progreso_threads(
+    conn: sqlite3.Connection,
+    aprobacion_id: str,
+    payload: dict[str, object],
+    *,
+    primer_id: str,
+    ultimo_id: str,
+    indice_publicado: int,
+) -> None:
+    """Guarda progreso de hilo sin alterar campos de `extraer_copy_canonico` (preserva SHA-256)."""
+    payload["threads_progreso"] = {
+        "primer_id": primer_id,
+        "ultimo_id": ultimo_id,
+        "indice_publicado": indice_publicado,
+        "actualizado_en": utc_now_iso(),
+    }
+    conn.execute(
+        "UPDATE telegram_aprobaciones SET payload_json = ?, actualizado_en = ? WHERE aprobacion_id = ?",
+        (json.dumps(payload, ensure_ascii=False), utc_now_iso(), aprobacion_id),
+    )
+    conn.commit()
+
+
 def publicar_aprobadas_threads(
     conn: sqlite3.Connection,
     threads_user_id: str,
@@ -840,7 +1172,7 @@ def publicar_aprobadas_threads(
     ahora_utc: datetime | None = None,
     exigir_hash: bool = True,
 ) -> list[dict[str, object]]:
-    """Publica hilos encadenados en Threads Graph API SOLO tras `Aceptar` (SHA-256 válido)."""
+    """Publica hilos encadenados en Threads Graph API con reanudación anti-duplicados."""
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
 
@@ -857,8 +1189,10 @@ def publicar_aprobadas_threads(
 
     for item in pendientes:
         aid = str(item["aprobacion_id"])
+        derechos = str(item.get("derechos_uso") or "")
+        permite_img = derechos_permite_imagen(derechos)
         payload = item.get("payload")
-        pd = payload if isinstance(payload, dict) else {}
+        pd = {str(k): v for k, v in payload.items()} if isinstance(payload, dict) else {}
         hilo_raw = pd.get("hilo_posts")
         posts = (
             [p for p in hilo_raw if isinstance(p, dict)]
@@ -869,12 +1203,23 @@ def publicar_aprobadas_threads(
             resultados.append({"aprobacion_id": aid, "estado": "dry_run_listo", "num_posts_hilo": len(posts)})
             continue
 
-        prev_published_id = ""
-        primer_id = ""
+        progreso_raw = pd.get("threads_progreso")
+        prog = progreso_raw if isinstance(progreso_raw, dict) else {}
+        primer_id = str(prog.get("primer_id") or "")
+        prev_published_id = str(prog.get("ultimo_id") or "")
+        start_idx = _extraer_int(prog.get("indice_publicado")) if primer_id else 0
+
+        if start_idx >= len(posts) and primer_id:
+            marcar_publicada(conn, aid, url_publicada=f"https://www.threads.net/post/{primer_id}")
+            resultados.append({"aprobacion_id": aid, "estado": "publicada", "thread_id": primer_id, "posts_publicados": len(posts)})
+            continue
+
         error_hilo = ""
-        for p_dict in posts:
+        publicados_total = start_idx
+        for idx_p in range(start_idx, len(posts)):
+            p_dict = posts[idx_p]
             txt = str(p_dict.get("texto") or "")[:500]
-            raw_img = str(p_dict.get("imagen_url") or "").strip()
+            raw_img = str(p_dict.get("imagen_url") or "").strip() if permite_img else ""
             img_u = raw_img if (raw_img.startswith("https://") and url_publica_segura(raw_img, verificar_dns=True)) else ""
             create_payload: dict[str, object] = {
                 "media_type": "IMAGE" if img_u else "TEXT",
@@ -905,19 +1250,29 @@ def publicar_aprobadas_threads(
             if not primer_id:
                 primer_id = pub_id
             prev_published_id = pub_id
+            publicados_total = idx_p + 1
+            _guardar_progreso_threads(
+                conn,
+                aid,
+                pd,
+                primer_id=primer_id,
+                ultimo_id=prev_published_id,
+                indice_publicado=publicados_total,
+            )
 
         if error_hilo or not primer_id:
             err_entry: dict[str, object] = {
                 "aprobacion_id": aid,
                 "estado": "error",
                 "error": error_hilo or "Fallo publicando hilo",
+                "posts_publicados": publicados_total,
             }
             if primer_id:
                 err_entry["thread_id_parcial"] = primer_id
             resultados.append(err_entry)
         else:
             marcar_publicada(conn, aid, url_publicada=f"https://www.threads.net/post/{primer_id}")
-            resultados.append({"aprobacion_id": aid, "estado": "publicada", "thread_id": primer_id, "posts_publicados": len(posts)})
+            resultados.append({"aprobacion_id": aid, "estado": "publicada", "thread_id": primer_id, "posts_publicados": publicados_total})
 
     return resultados
 
@@ -932,6 +1287,7 @@ def _construir_parser() -> argparse.ArgumentParser:
     parser.add_argument("--salida-dir", type=Path, default=Path("estado"))
     parser.add_argument("--sincronizar-sheets", action="store_true")
     parser.add_argument("--no-tendencias", action="store_true")
+    parser.add_argument("--verificar-creator-info", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -939,10 +1295,10 @@ def _construir_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = _construir_parser().parse_args()
     if args.red == "tiktok":
-        tok_tk = os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip()
+        tok_tk = _obtener_access_token_tiktok()
         if args.modo == "auditar":
             if not tok_tk:
-                raise SystemExit("Falta TIKTOK_ACCESS_TOKEN.")
+                raise SystemExit("Falta TikTok OAuth (TIKTOK_REFRESH_TOKEN o TIKTOK_ACCESS_TOKEN).")
             res_tk = ejecutar_auditoria_tiktok(
                 Path(args.db),
                 Path(args.salida_dir),
@@ -950,7 +1306,18 @@ def main() -> int:
                 escanear_tendencias=not bool(args.no_tendencias),
                 sincronizar_sheets=bool(args.sincronizar_sheets),
             )
-            print(redactar_secretos(json.dumps({"ok": True, "videos": res_tk["videos_analizados"], "grid_3x3": res_tk["grid_3x3_count"]})))
+            print(
+                redactar_secretos(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "videos": res_tk["videos_analizados"],
+                            "creator_rewards_60s": res_tk["videos_creator_rewards_60s"],
+                            "grid_3x3": res_tk["grid_3x3_count"],
+                        }
+                    )
+                )
+            )
             return 0
         conn = inicializar_db_ecosistema(Path(args.db))
         try:
@@ -959,7 +1326,13 @@ def main() -> int:
             hub = TelegramAprobacionHub(conn, tg_tok, tg_chat) if (tg_tok and tg_chat) else None
             priv = os.environ.get("TIKTOK_PRIVACY_LEVEL", "SELF_ONLY").strip()
             out_tk = publicar_aprobadas_tiktok(
-                conn, tok_tk or "dry_run", privacy_level=priv, dry_run=bool(args.dry_run), tg_hub=hub, exigir_hash=True
+                conn,
+                tok_tk or "dry_run",
+                privacy_level=priv,
+                dry_run=bool(args.dry_run),
+                tg_hub=hub,
+                exigir_hash=True,
+                verificar_creator_info=bool(args.verificar_creator_info),
             )
             print(redactar_secretos(json.dumps({"ok": True, "resultados": out_tk}, ensure_ascii=False)))
             return 0
