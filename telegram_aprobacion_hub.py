@@ -5,6 +5,11 @@ para Facebook Reels:
   Fase 1: PENDIENTE_GUION_ENVIO -> PENDIENTE_GUION -> GUION_APROBADO
   Fase 2: PENDIENTE_VIDEO_ENVIO -> sendVideo -> PENDIENTE_VIDEO -> APROBADA -> PUBLICADA
 
+Autodetección `getUpdates` vs Cloudflare Worker:
+- Prueba primero `getUpdates` directo en Telegram: si responde HTTP 200 (sin webhook),
+  procesa todo directamente aunque `TG_WORKER_URL` siga definida en Variables.
+- Solo si Telegram responde HTTP 409 (webhook activo) consulta `TG_WORKER_URL/updates` + `/ack`.
+
 Seguridad inter-proceso:
 - Validación estricta de `chat_id`, `from.id` (TELEGRAM_ADMIN_USER_ID en grupos o
   chat privado positivo) y regex de `callback_data` (<=29 bytes < 64 límite TG).
@@ -13,9 +18,8 @@ Seguridad inter-proceso:
 - Disparo real a GitHub Actions (`X-GitHub-Api-Version: 2026-03-10`, HTTP 200 con run URL
   o 204) solo fuera de `completo`/`solo_telegram_y_publicar`, con mensajes 100% honestos.
 - Estado persistido en `estado_sistema_kv` (separado de `cache_ogc`) con migración única.
-- `abrir_url_segura(..., verificar_dns=True, permitir_redirects=False)` + redacción total.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -95,10 +99,7 @@ def _ya_en_ciclo_render_o_publicacion() -> bool:
 
 
 def _disparar_workflow_ecosistema(modo: str = "solo_telegram_y_publicar") -> tuple[bool, str, str]:
-    """Dispara `ecosistema_diario.yml` vía GitHub REST API `2026-03-10`.
-
-    Devuelve ``(ok, detalle, run_url_si_disponible)``.
-    """
+    """Dispara `ecosistema_diario.yml` vía GitHub REST API `2026-03-10`."""
     token = (os.environ.get("GH_PAT") or os.environ.get("GITHUB_PAT") or "").strip()
     repo = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
     if not token:
@@ -652,6 +653,7 @@ class TelegramAprobacionHub:
             admin_user_id.strip() or os.environ.get("TELEGRAM_ADMIN_USER_ID", "").strip()
         )
         self._usa_worker = transport is None
+        self._webhook_activo = False
         self._transport: TelegramTransportProtocol = transport or UrllibTelegramTransport()
 
     def _call(self, method: str, payload: dict[str, object]) -> tuple[int, dict[str, object]]:
@@ -769,7 +771,7 @@ class TelegramAprobacionHub:
         return enviados
 
     def sincronizar_respuestas_telegram(self) -> dict[str, int]:
-        """Lee clics/ediciones desde el Worker (si no es mock) o vía getUpdates."""
+        """Autodetecta `getUpdates` directo (HTTP 200) y solo usa Worker si hay webhook (409)."""
         resumen: dict[str, int] = {
             "aprobadas": 0,
             "guiones_aprobados": 0,
@@ -780,9 +782,38 @@ class TelegramAprobacionHub:
         if not self._token or not self._chat_id:
             return resumen
 
+        offset_raw = _leer_estado_tg(self._conn, _OFFSET_KV_KEY, "0")
+        offset = int(offset_raw) if offset_raw.isdigit() else 0
+        status, body = self._call(
+            "getUpdates",
+            {
+                "offset": offset,
+                "limit": 50,
+                "timeout": 0,
+                "allowed_updates": ["callback_query", "message"],
+            },
+        )
+        if status == 200 and bool(body.get("ok")):
+            self._webhook_activo = False
+            updates = body.get("result")
+            if not isinstance(updates, list) or not updates:
+                return resumen
+            max_uid = offset - 1
+            for upd in updates:
+                if not isinstance(upd, dict):
+                    continue
+                raw_uid = upd.get("update_id")
+                if isinstance(raw_uid, int):
+                    max_uid = max(max_uid, raw_uid)
+                self._despachar_update(upd, resumen)
+            if max_uid >= offset:
+                _guardar_estado_tg(self._conn, _OFFSET_KV_KEY, str(max_uid + 1))
+            return resumen
+
         worker_base = os.environ.get("TG_WORKER_URL", "").strip().rstrip("/")
         worker_sec = os.environ.get("TG_WEBHOOK_SECRET", "").strip()
-        if self._usa_worker and worker_base:
+        if status == 409 and self._usa_worker and worker_base:
+            self._webhook_activo = True
             data_w = _worker_json_call(f"{worker_base}/updates", worker_sec, method="GET")
             if data_w is not None and isinstance(data_w.get("updates"), list):
                 print(f"   [TG Worker] updates_recibidos={len(data_w['updates'])}")
@@ -804,35 +835,8 @@ class TelegramAprobacionHub:
                         payload={"keys": ack_keys},
                     )
                 return resumen
-
-        offset_raw = _leer_estado_tg(self._conn, _OFFSET_KV_KEY, "0")
-        offset = int(offset_raw) if offset_raw.isdigit() else 0
-        status, body = self._call(
-            "getUpdates",
-            {
-                "offset": offset,
-                "limit": 50,
-                "timeout": 0,
-                "allowed_updates": ["callback_query", "message"],
-            },
-        )
-        if status != 200 or not bool(body.get("ok")):
-            return resumen
-        updates = body.get("result")
-        if not isinstance(updates, list) or not updates:
-            return resumen
-
-        max_uid = offset - 1
-        for upd in updates:
-            if not isinstance(upd, dict):
-                continue
-            raw_uid = upd.get("update_id")
-            if isinstance(raw_uid, int):
-                max_uid = max(max_uid, raw_uid)
-            self._despachar_update(upd, resumen)
-
-        if max_uid >= offset:
-            _guardar_estado_tg(self._conn, _OFFSET_KV_KEY, str(max_uid + 1))
+        elif status != 200:
+            print(f"   [TG getUpdates HTTP {status}] {_sanear_tg_log(str(body.get('description') or ''))[:120]}")
         return resumen
 
     def _despachar_update(self, upd: dict[str, object], resumen: dict[str, int]) -> None:
@@ -1031,7 +1035,7 @@ class TelegramAprobacionHub:
             resumen["solicitadas_mod"] += 1
             if cb_id:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Envía tu modificación."})
-            if not (self._usa_worker and os.environ.get("TG_WORKER_URL", "").strip()):
+            if not self._webhook_activo:
                 self._call(
                     "sendMessage",
                     {
@@ -1214,7 +1218,7 @@ def marcar_publicada(conn: sqlite3.Connection, aprobacion_id: str, url_publicada
         return
     payload = _leer_payload_dict(row["payload_json"])
     if url_publicada and url_publica_segura(url_publicada, verificar_dns=False):
-        payload["url_publicada"] = url_publicada
+        payload["url_publicada"] = url_publica
     conn.execute(
         """
         UPDATE telegram_aprobaciones
