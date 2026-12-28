@@ -10,17 +10,23 @@ import statistics
 import sys
 import threading
 import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import requests
 from curl_cffi import requests as cffi_requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from PIL import Image, ImageDraw
 
+from ecosistema_contratos import (
+    DEFAULT_HTTP_USER_AGENT,
+    abrir_url_segura,
+    redactar_secretos,
+    url_publica_segura,
+)
 import meta_api
 
 ia_comite: Any = None
@@ -60,6 +66,9 @@ DIAS_ES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Dom
 
 _META_VER_LOCK = threading.Lock()
 _META_SEMAPHORE = threading.BoundedSemaphore(5)
+_THUMB_CACHE_LOCK = threading.Lock()
+_THUMB_CACHE: dict[str, bytes] = {}
+_MAX_THUMB_BYTES = 8_000_000
 
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
@@ -111,7 +120,7 @@ def meta_get(endpoint: str, params: dict[str, Any] | None = None) -> dict[str, A
             if intento == 0:
                 time.sleep(1.5)
                 continue
-            return {"error": {"message": f"Error Meta API: {str(e)[:160]}"}}
+            return {"error": {"message": f"Error Meta API: {redactar_secretos(str(e))[:160]}"}}
 
         if isinstance(data, dict) and meta_api.es_error_version_obsoleta(data) and intento == 0:
             nueva_ver = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID, forzar_probe=True)
@@ -589,17 +598,58 @@ def construir_cruce_sheets_y_dms() -> tuple[dict[str, dict[str, Any]], dict[str,
 
 
 def _descargar_miniatura(u: str) -> Image.Image | None:
-    if not u:
+    """Descarga miniatura con SSRF/DNS, MIME image/*, tope 8 MB y caché por URL."""
+    url = str(u or "").strip()
+    if not url or not url_publica_segura(url, verificar_dns=True):
+        return None
+    with _THUMB_CACHE_LOCK:
+        cached = _THUMB_CACHE.get(url)
+    if cached is not None:
+        if not cached:
+            return None
+        try:
+            with Image.open(io.BytesIO(cached)) as raw_c:
+                return raw_c.convert("RGB").copy()
+        except Exception:
+            return None
+
+    data = b""
+    req = urllib.request.Request(  # noqa: S310
+        url,
+        headers={"User-Agent": DEFAULT_HTTP_USER_AGENT, "Accept": "image/*,*/*;q=0.8"},
+        method="GET",
+    )
+    try:
+        with abrir_url_segura(req, timeout_s=10.0, verificar_dns=True, permitir_redirects=True) as resp:
+            if int(getattr(resp, "status", 0)) < 400:
+                hdrs = getattr(resp, "headers", None)
+                ct = str(hdrs.get("Content-Type") or "").split(";", 1)[0].strip().lower() if hdrs is not None else ""
+                if not ct or ct.startswith("image/") or ct == "application/octet-stream":
+                    buf = bytearray()
+                    while True:
+                        chunk = resp.read(131_072)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        if len(buf) > _MAX_THUMB_BYTES:
+                            buf.clear()
+                            break
+                    if len(buf) > 2000:
+                        data = bytes(buf)
+    except Exception:
+        data = b""
+
+    with _THUMB_CACHE_LOCK:
+        if len(_THUMB_CACHE) < 120:
+            _THUMB_CACHE[url] = data
+
+    if not data:
         return None
     try:
-        with requests.get(u, timeout=10) as r:
-            ct = str(r.headers.get("content-type") or "").lower()
-            if r.status_code == 200 and len(r.content) > 2000 and ("image" in ct or not ct):
-                with Image.open(io.BytesIO(r.content)) as raw_im:
-                    return raw_im.convert("RGB").copy()
+        with Image.open(io.BytesIO(data)) as raw_im:
+            return raw_im.convert("RGB").copy()
     except Exception:
-        pass
-    return None
+        return None
 
 
 def _recorte_3x4_centro(im: Image.Image, tw: int = 280, th: int = 373) -> Image.Image:
@@ -613,7 +663,10 @@ def _recorte_3x4_centro(im: Image.Image, tw: int = 280, th: int = 373) -> Image.
         nh = int(w / ratio_obj)
         y0 = (h - nh) // 2
         crop = im.crop((0, y0, w, y0 + nh))
-    return crop.resize((tw, th), Image.Resampling.LANCZOS)
+    try:
+        return crop.resize((tw, th), Image.Resampling.LANCZOS)
+    finally:
+        crop.close()
 
 
 def _construir_grid_3x3_perfil(posts_recientes: list[dict[str, Any]]) -> tuple[bytes, int]:
@@ -626,9 +679,12 @@ def _construir_grid_3x3_perfil(posts_recientes: list[dict[str, Any]]) -> tuple[b
             continue
         try:
             tile = _recorte_3x4_centro(im, cw, ch)
-            col, row = idx % 3, idx // 3
-            lienzo.paste(tile, (col * (cw + 6), row * (ch + 6)))
-            cargadas += 1
+            try:
+                col, row = idx % 3, idx // 3
+                lienzo.paste(tile, (col * (cw + 6), row * (ch + 6)))
+                cargadas += 1
+            finally:
+                tile.close()
         finally:
             im.close()
     with io.BytesIO() as buf:
@@ -741,7 +797,9 @@ def registrar_experimentos_ig(posts_maduros: list[dict[str, Any]], fecha_es: str
 
     stats: dict[str, list[float]] = {}
     for p in posts_maduros:
-        stats.setdefault(str(p["subformato"]), []).append(float(p["score_norm"]))
+        sc = float(p["score_norm"])
+        if math.isfinite(sc):
+            stats.setdefault(str(p["subformato"]), []).append(sc)
     n_tot = max(1, len(posts_maduros))
     ucb: list[tuple[float, float, int, str]] = []
     for sf, vals in stats.items():
@@ -1000,11 +1058,27 @@ def _compactar_post_ia(p: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _calcular_precursores_ig(posts_maduros: list[dict[str, Any]], visitas_perfil_28d: int) -> dict[str, Any]:
+    skips = [float(p["skip_rate"]) for p in posts_maduros if str(p.get("skip_rate") or "").replace(".", "", 1).isdigit()]
+    watches = [float(p["avg_watch_s"]) for p in posts_maduros if isinstance(p.get("avg_watch_s"), (int, float))]
+    saves_1k = [float(p["saves_1k"]) for p in posts_maduros if int(p["reach"]) > 0]
+    shares_1k = [float(p["shares_1k"]) for p in posts_maduros if int(p["reach"]) > 0]
+    fols_1k = [float(p["follows_por_1k_reach"]) for p in posts_maduros if int(p["reach"]) > 0]
+    return {
+        "mediana_skip_rate_3s": round(statistics.median(skips), 1) if skips else None,
+        "mediana_avg_watch_s": round(statistics.median(watches), 1) if watches else None,
+        "mediana_saves_1k": round(statistics.median(saves_1k), 2) if saves_1k else 0.0,
+        "mediana_shares_1k": round(statistics.median(shares_1k), 2) if shares_1k else 0.0,
+        "mediana_follows_1k": round(statistics.median(fols_1k), 2) if fols_1k else 0.0,
+        "visitas_perfil_28d_posts": visitas_perfil_28d,
+    }
+
+
 def main() -> None:
     t0 = time.time()
     global META_GRAPH_VERSION
     print("==========================================================")
-    print("  AUDITORÍA PROFUNDA IG v5.2 (TY + GRID 3x3 + EMBUDO)")
+    print("  AUDITORÍA PROFUNDA IG v5.3 (TY + GRID 3x3 + PRECURSORES)")
     print("==========================================================")
 
     META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID)
@@ -1073,6 +1147,7 @@ def main() -> None:
     dms_1k_glob = round((sum(int(p["dms_archivo"]) for p in posts_con_reach) * 1000.0) / tot_reach_m, 2)
     fols_1k_glob = round((tot_fols_m * 1000.0) / tot_reach_m, 2)
     conv_vis_fol_glob = round((tot_fols_m * 100.0) / tot_prof_vis_m, 1) if tot_prof_vis_m > 0 else 0.0
+    precursores_ig = _calcular_precursores_ig(posts_maduros, visitas_perfil_posts)
 
     sin_collab = [p for p in posts_maduros if not p["tiene_collab"]] or posts_maduros
     con_collab = [p for p in posts_maduros if p["tiene_collab"]]
@@ -1141,6 +1216,7 @@ def main() -> None:
     resumen_datos: dict[str, Any] = {
         "cuenta": f"@{username}", "seguidores": seguidores, "tendencia_7d": tendencia_7d, "cuota_24h": cuota_pub_str,
         "embudo": {"reach_total": tot_reach_m, "visitas_perfil": tot_prof_vis_m, "follows": tot_fols_m, "conv_visita_a_seguidor_%": conv_vis_fol_glob, "dms_1k": dms_1k_glob, "follows_1k": fols_1k_glob},
+        "precursores_28d": precursores_ig,
         "28d": {k: cuenta_28d[k] for k in ("alcance_28d", "views_28d", "viewers_28d", "active_followers_ultimo", "neto_seguidores_28d", "reach_no_seg_pct", "reposts_28d", "curva_horaria_audiencia_es", "views_por_formato")},
         "collabs_medianas": efecto_collab, "dias_mediana": ranking_dias, "horas_mediana": ranking_horas,
         "subfmt_mediana": ranking_subformatos, "bandit_80_20": bandit_ucb_txt,
@@ -1149,7 +1225,7 @@ def main() -> None:
     def _run_ag1() -> dict[str, Any] | None:
         return llamar_ia_texto(
             f"Analista Senior Algoritmo IG 2026 (@{username}, 400-5k etapa crecimiento, España).\n"
-            f"Atiende a MEDIANAS sin collab, embudo visitas->seguidor y bandit_80_20.\n"
+            f"Atiende a MEDIANAS sin collab, precursores (skip_rate_3s, avg_watch_s, saves/shares/follows por 1K), embudo visitas->seguidor y bandit_80_20.\n"
             f"Datos: {json.dumps(resumen_datos, ensure_ascii=False)}\n"
             'SOLO JSON: {"nota_salud_cuenta":8,"cuello_botella":"...","mejores_dias":["..."],"mejor_hora_es":"HH:MM","franja_test_alternativa":"HH:MM y motivo","analisis_formatos":"...","metricas_clave":"..."}',
             etiqueta_agente="Agente 1 (Algoritmo)", tarea="auditar", nivel_razonamiento="LOW",
@@ -1157,7 +1233,7 @@ def main() -> None:
         )
 
     def _run_ag2() -> dict[str, Any] | None:
-        pack = {"top": [_compactar_post_ia(p) for p in top_5], "peores": [_compactar_post_ia(p) for p in bottom_5], "trials": trial_lab[:4]}
+        pack = {"precursores": precursores_ig, "top": [_compactar_post_ia(p) for p in top_5], "peores": [_compactar_post_ia(p) for p in bottom_5], "trials": trial_lab[:4]}
         return llamar_ia_texto(
             f"Editor Jefe Visual, Social SEO y Retención (@lascorrelativasmurcianas; ciudades={cuenta_28d['top_ciudades']}).\n"
             + ("VES EL COLLAGE TOP 3 (ARRIBA) vs 3 PEORES (ABAJO).\n" if n_thumbs >= 2 else "")
@@ -1228,6 +1304,7 @@ def main() -> None:
 
     r_ag3 = llamar_ia_texto(
         f"Estratega Jefe Crecimiento IG 400->5000 (@lascorrelativasmurcianas). 7d:{tendencia_7d}. Bandit:{bandit_ucb_txt}.\n"
+        f"Precursores: {json.dumps(precursores_ig, ensure_ascii=False)}\n"
         f"Grid 3x3: {json.dumps(inf_grid, ensure_ascii=False)}\n"
         f"REGLA STORIES: Si hubo Story AYER ({ayer_es_str}), pon \"publicar_story_hoy\": false.\n"
         f"{json.dumps({'alg': inf_algoritmo, 'copy': inf_copy, 'conv': inf_conversion, 'agenda': agenda_ctx}, ensure_ascii=False)}\n"
@@ -1261,7 +1338,7 @@ def main() -> None:
     franja_test = str(inf_algoritmo.get("franja_test_alternativa") or "")
 
     filas_aud = [
-        ["AUDITORÍA ESPECIALIZADA DE INSTAGRAM v5.2", f"@{username}", "Actualizado (ES)", ahora_es],
+        ["AUDITORÍA ESPECIALIZADA DE INSTAGRAM v5.3", f"@{username}", "Actualizado (ES)", ahora_es],
         ["Publicar Story hoy (SI/NO)", "SI" if inf_estratega.get("publicar_story_hoy") else "NO", "Cuota Publicación API 24h", cuota_pub_str],
         ["Motivo decisión Story hoy", inf_estratega.get("motivo_story_hoy", ""), "Frecuencia Stories recomendada", inf_estratega.get("frecuencia_stories_recomendada", "")],
         ["Seguidores", seguidores, "Posts Auditados (>=30h)", f"{n} (de {len(posts_procesados)})"],
@@ -1308,7 +1385,7 @@ def main() -> None:
     ]
 
     escribir_hoja(PESTANA_AUDITORIA, filas_aud)
-    print(f"-> Auditoría IG v5.2 OK en {round(time.time() - t0, 1)}s | Cuota: {cuota_pub_str} | Visita→Seg: {conv_vis_fol_glob}% | Grid3x3: {n_grid}/9")
+    print(f"-> Auditoría IG v5.3 OK en {round(time.time() - t0, 1)}s | Cuota: {cuota_pub_str} | Visita→Seg: {conv_vis_fol_glob}% | Grid3x3: {n_grid}/9")
 
 
 if __name__ == "__main__":
