@@ -1,17 +1,24 @@
 """Especialista unificado de YouTube (Shorts + Documentales 16:9 YPP + Visión + API v3).
 
 Absorbe por completo `youtube_publicador_api.py` (cero duplicación):
-- Auditor independiente de 5 agentes con VISIÓN REAL (Grid 3x3 16:9 + Collage Top/Peor).
+- Auditor independiente de 5 agentes con VISIÓN REAL (Grid 3x3 16:9 + Collage Top/Peor)
+  y caché de miniaturas por URL para no duplicar descargas.
+- Ahorro del 97% de cuota YouTube Data API v3: usa `channels.list` + `playlistItems.list`
+  + `videos.list` (3 unidades vs 101+ de `search.list`), con respaldo a `search.list`.
+- Seguimiento YPP real: horas públicas 365d (objetivo 4.000 h), suscriptores totales
+  (objetivo 1.000) y views de Shorts 90d (objetivo 10 M), preservando las claves 90d previas.
 - OAuth auto-refresh real (evita expiración cada 60 min).
 - Radar de Tendencias propio (`YOUTUBE_SHORTS` y `YOUTUBE_LONG`).
 - Sincronización Google Sheets (`Metricas_YT`, `Auditoria_YT`, `Feedback_YT_Auto`,
   `Historial_Auditoria_YT`) vía `SheetsClienteSeguro`.
-- Ensamblado documental 16:9 (8-15 min YPP) con capítulos `00:00`, `.srt`,
-  ducking `sidechaincompress`, `normalize=0`, `alimiter` y `-14 LUFS`.
-- Publicación oficial YouTube Data API v3 (resumable 8 MiB + captions `.srt` + UTM)
-  SOLO tras `Aceptar` en Telegram con sello SHA-256 (`exigir_hash=True`).
+- Puente `videoteca_clips` -> documental 16:9 (8-15 min YPP) con normalización FFmpeg
+  (1080p30, fondo difuminado para clips verticales, audio 48kHz estéreo / `anullsrc`),
+  capítulos `00:00`, `.srt`, ducking `sidechaincompress`, `normalize=0`, `alimiter` y -14 LUFS.
+- Publicación oficial YouTube Data API v3 (resumable 8 MiB + miniatura + captions `.srt`
+  + comentario UTM + sanitización anti-400) SOLO tras `Aceptar` en Telegram con sello
+  SHA-256 (`exigir_hash=True`) y derechos monetizables verificados.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -76,10 +83,15 @@ from telegram_aprobacion_hub import (
 DURACION_MIN_DOC_S = 480.0   # 8 minutos (habilita mid-roll ads en YPP)
 DURACION_MAX_DOC_S = 900.0   # 15 minutos
 DURACION_MAX_SHORT_S = 59.5
+META_YPP_HORAS_365D = 4000.0
+META_YPP_SUBS = 1000
+META_YPP_SHORTS_90D = 10_000_000
+MAX_TAGS_CHARS_YT = 480  # Límite estricto YouTube Data API v3: 500 chars combinados.
 
 YT_DATA_API_BASE = "https://www.googleapis.com/youtube/v3"
 YT_ANALYTICS_API_BASE = "https://youtubeanalytics.googleapis.com/v2"
 _EXT_VIDEO_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
+_EXT_IMG_VALIDAS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 
 CABECERAS_METRICAS_YT: list[str] = [
     "video_id", "published_at", "formato", "titulo", "views", "watch_minutes",
@@ -166,8 +178,13 @@ def _formatear_srt_ts(segundos: float) -> str:
     return f"{horas:02d}:{mins:02d}:{segs:02d},{ms:03d}"
 
 
+def _sanitizar_texto_yt(texto: str) -> str:
+    """Evita HTTP 400 invalidDescription/invalidTitle por caracteres `<` o `>`."""
+    return str(texto or "").replace("<", "‹").replace(">", "›")
+
+
 def _limpiar_titulo_yt(texto: str, max_len: int = 96) -> str:
-    limpio = re.sub(r"\s+", " ", texto).strip()
+    limpio = re.sub(r"\s+", " ", _sanitizar_texto_yt(texto)).strip()
     if len(limpio) <= max_len:
         return limpio
     corte = limpio[: max_len - 1].rsplit(" ", 1)[0].rstrip(" ,.;:")
@@ -175,20 +192,27 @@ def _limpiar_titulo_yt(texto: str, max_len: int = 96) -> str:
 
 
 def _limpiar_tags_youtube(tags_raw: object) -> list[str]:
+    """Limpia hashtags y respeta el tope combinado de 500 caracteres de YouTube API v3."""
     if not isinstance(tags_raw, list):
         return ["Murcia", "Salzillo", "Semana Santa"]
     salida: list[str] = []
     vistos: set[str] = set()
+    chars_acum = 0
     for raw in tags_raw:
-        limpio = re.sub(r"\s+", " ", str(raw).lstrip("#")).strip()[:30]
+        limpio = re.sub(r"\s+", " ", _sanitizar_texto_yt(str(raw)).lstrip("#")).strip()[:30]
         if not limpio:
             continue
         clave = limpio.lower()
         if clave in vistos:
             continue
+        # YouTube cuenta comillas alrededor de tags con espacios y comas separadoras.
+        coste = len(limpio) + (2 if " " in limpio else 0) + (1 if salida else 0)
+        if chars_acum + coste > MAX_TAGS_CHARS_YT:
+            break
         vistos.add(clave)
         salida.append(limpio)
-        if len(salida) >= 12:
+        chars_acum += coste
+        if len(salida) >= 15:
             break
     return salida or ["Murcia", "Salzillo", "Semana Santa"]
 
@@ -224,14 +248,31 @@ def _parsear_duracion_iso8601(dur_str: str) -> float:
     return float(int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0))
 
 
-def _ruta_video_local_segura(ruta_raw: str) -> str:
+def _ruta_archivo_local_segura(ruta_raw: str, extensiones: frozenset[str]) -> str:
     txt = str(ruta_raw or "").strip()
     if not txt or "://" in txt or "\x00" in txt or "\n" in txt or "\r" in txt:
         return ""
     p = Path(txt)
-    if ".." in p.parts or p.suffix.lower() not in _EXT_VIDEO_VALIDAS:
+    if ".." in p.parts or p.suffix.lower() not in extensiones:
         return ""
     return str(p) if p.is_file() else ""
+
+
+def _ruta_video_local_segura(ruta_raw: str) -> str:
+    return _ruta_archivo_local_segura(ruta_raw, _EXT_VIDEO_VALIDAS)
+
+
+def _extraer_mejor_thumbnail(snip: dict[str, object]) -> str:
+    thumbs = snip.get("thumbnails")
+    if not isinstance(thumbs, dict):
+        return ""
+    for tk in ("maxres", "standard", "high", "medium", "default"):
+        tobj = thumbs.get(tk)
+        if isinstance(tobj, dict):
+            url = str(tobj.get("url") or "").strip()
+            if url.startswith("https://"):
+                return url
+    return ""
 
 
 def _obtener_access_token_oauth_yt() -> str:
@@ -276,7 +317,7 @@ def _obtener_access_token_oauth_yt() -> str:
 
 
 class YouTubeMetricsClient:
-    """Cliente de lectura YouTube Data API v3 + Analytics API v2."""
+    """Cliente de lectura eficiente YouTube Data API v3 (3 unidades) + Analytics API v2."""
 
     def __init__(
         self,
@@ -289,7 +330,79 @@ class YouTubeMetricsClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
 
-    def listar_videos_canal(self, max_results: int = 25) -> list[dict[str, object]]:
+    def obtener_stats_canal(self) -> dict[str, object]:
+        """Obtiene playlist de subidas y contadores globales reales (1 unidad de cuota)."""
+        resp = self._transport.get_json(
+            f"{YT_DATA_API_BASE}/channels",
+            {"part": "contentDetails,statistics", "mine": "true"},
+            headers=self._headers(),
+        )
+        if resp["status"] == 0 or resp["status"] >= 400:
+            return {}
+        items = resp["body"].get("items")
+        if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+            return {}
+        ch = items[0]
+        cd = ch.get("contentDetails")
+        rel = cd.get("relatedPlaylists") if isinstance(cd, dict) else None
+        uploads_id = str(rel.get("uploads") or "").strip() if isinstance(rel, dict) else ""
+        st = ch.get("statistics")
+        st_d = st if isinstance(st, dict) else {}
+        return {
+            "uploads_playlist_id": uploads_id,
+            "subscriber_count": int(_extraer_float(st_d.get("subscriberCount"))),
+            "view_count": int(_extraer_float(st_d.get("viewCount"))),
+            "video_count": int(_extraer_float(st_d.get("videoCount"))),
+        }
+
+    def _listar_ids_via_playlist_uploads(
+        self, uploads_playlist_id: str, max_results: int
+    ) -> tuple[list[str], dict[str, dict[str, str]]]:
+        resp = self._transport.get_json(
+            f"{YT_DATA_API_BASE}/playlistItems",
+            {
+                "part": "snippet,contentDetails",
+                "playlistId": uploads_playlist_id,
+                "maxResults": str(max(1, min(max_results, 50))),
+            },
+            headers=self._headers(),
+        )
+        if resp["status"] == 0 or resp["status"] >= 400:
+            return [], {}
+        items = resp["body"].get("items")
+        if not isinstance(items, list):
+            return [], {}
+        ids: list[str] = []
+        meta_por_id: dict[str, dict[str, str]] = {}
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            cd = it.get("contentDetails")
+            snip = it.get("snippet")
+            if not isinstance(snip, dict):
+                continue
+            vid = str(cd.get("videoId") or "") if isinstance(cd, dict) else ""
+            if not vid:
+                res_id = snip.get("resourceId")
+                vid = str(res_id.get("videoId") or "") if isinstance(res_id, dict) else ""
+            if not vid:
+                continue
+            ids.append(vid)
+            meta_por_id[vid] = {
+                "title": str(snip.get("title") or ""),
+                "publishedAt": str(
+                    (cd.get("videoPublishedAt") if isinstance(cd, dict) else "")
+                    or snip.get("publishedAt")
+                    or utc_now_iso()
+                ),
+                "thumbnail_url": _extraer_mejor_thumbnail({str(k): v for k, v in snip.items()}),
+            }
+        return ids, meta_por_id
+
+    def _listar_ids_via_search_fallback(
+        self, max_results: int
+    ) -> tuple[list[str], dict[str, dict[str, str]]]:
+        """Fallback de 100 unidades solo si `channels/playlistItems` no están disponibles."""
         resp = self._transport.get_json(
             f"{YT_DATA_API_BASE}/search",
             {
@@ -305,8 +418,7 @@ class YouTubeMetricsClient:
             raise RuntimeError(f"Error YT Data API ({resp['status']}): {redactar_secretos(str(resp['body']))}")
         items = resp["body"].get("items")
         if not isinstance(items, list):
-            return []
-
+            return [], {}
         ids: list[str] = []
         meta_por_id: dict[str, dict[str, str]] = {}
         for it in items:
@@ -317,26 +429,38 @@ class YouTubeMetricsClient:
             snip = it.get("snippet")
             if not vid or not isinstance(snip, dict):
                 continue
-            thumb_u = ""
-            thumbs = snip.get("thumbnails")
-            if isinstance(thumbs, dict):
-                for tk in ("maxres", "standard", "high", "medium", "default"):
-                    tobj = thumbs.get(tk)
-                    if isinstance(tobj, dict) and str(tobj.get("url") or "").startswith("https://"):
-                        thumb_u = str(tobj["url"])
-                        break
             ids.append(vid)
             meta_por_id[vid] = {
                 "title": str(snip.get("title") or ""),
                 "publishedAt": str(snip.get("publishedAt") or utc_now_iso()),
-                "thumbnail_url": thumb_u,
+                "thumbnail_url": _extraer_mejor_thumbnail({str(k): v for k, v in snip.items()}),
             }
+        return ids, meta_por_id
+
+    def listar_videos_canal(
+        self,
+        max_results: int = 25,
+        *,
+        uploads_playlist_id: str = "",
+    ) -> list[dict[str, object]]:
+        ids: list[str] = []
+        meta_por_id: dict[str, dict[str, str]] = {}
+
+        playlist_id = uploads_playlist_id.strip()
+        if not playlist_id:
+            ch_stats = self.obtener_stats_canal()
+            playlist_id = str(ch_stats.get("uploads_playlist_id") or "").strip()
+
+        if playlist_id:
+            ids, meta_por_id = self._listar_ids_via_playlist_uploads(playlist_id, max_results)
+        if not ids:
+            ids, meta_por_id = self._listar_ids_via_search_fallback(max_results)
         if not ids:
             return []
 
         det = self._transport.get_json(
             f"{YT_DATA_API_BASE}/videos",
-            {"part": "contentDetails,statistics", "id": ",".join(ids)},
+            {"part": "snippet,contentDetails,statistics", "id": ",".join(ids[:50])},
             headers=self._headers(),
         )
         det_items = det["body"].get("items") if 0 < det["status"] < 400 else []
@@ -347,17 +471,20 @@ class YouTubeMetricsClient:
             vid = str(d.get("id") or "")
             cd = d.get("contentDetails")
             st = d.get("statistics")
+            sn = d.get("snippet")
             dur_iso = str(cd.get("duration") or "PT0S") if isinstance(cd, dict) else "PT0S"
             dur_s = _parsear_duracion_iso8601(dur_iso)
             base_m = meta_por_id.get(vid, {})
+            thumb_det = _extraer_mejor_thumbnail({str(k): v for k, v in sn.items()}) if isinstance(sn, dict) else ""
+            title_ok = (str(sn.get("title") or "") if isinstance(sn, dict) else "") or base_m.get("title", vid)
             salida.append(
                 {
                     "video_id": vid,
-                    "title": base_m.get("title", vid),
+                    "title": title_ok,
                     "publishedAt": base_m.get("publishedAt", utc_now_iso()),
-                    "thumbnail_url": base_m.get("thumbnail_url", ""),
+                    "thumbnail_url": thumb_det or base_m.get("thumbnail_url", ""),
                     "duracion_s": dur_s,
-                    "es_short": dur_s <= 60.0 or "#shorts" in base_m.get("title", "").lower(),
+                    "es_short": dur_s <= 60.0 or "#shorts" in title_ok.lower(),
                     "statistics": st if isinstance(st, dict) else {},
                 }
             )
@@ -403,6 +530,32 @@ class YouTubeMetricsClient:
                 "comments": _extraer_float(r[8]),
             }
         return por_video
+
+    def consultar_analytics_ypp_365d(self, ahora_utc: datetime | None = None) -> dict[str, float]:
+        """Consulta el agregado oficial de 365 días para YPP (4.000 h)."""
+        ref = (ahora_utc or datetime.now(timezone.utc)).date()
+        inicio = (ref - timedelta(days=365)).isoformat()
+        fin = ref.isoformat()
+        resp = self._transport.get_json(
+            f"{YT_ANALYTICS_API_BASE}/reports",
+            {
+                "ids": "channel==MINE",
+                "startDate": inicio,
+                "endDate": fin,
+                "metrics": "views,estimatedMinutesWatched,subscribersGained",
+            },
+            headers=self._headers(),
+        )
+        if resp["status"] == 0 or resp["status"] >= 400:
+            return {}
+        rows = resp["body"].get("rows")
+        if not isinstance(rows, list) or not rows or not isinstance(rows[0], list) or len(rows[0]) < 3:
+            return {}
+        return {
+            "views_365d": _extraer_float(rows[0][0]),
+            "watch_minutes_365d": _extraer_float(rows[0][1]),
+            "subs_gained_365d": _extraer_float(rows[0][2]),
+        }
 
 
 def _llamar_agente_yt(
@@ -482,13 +635,38 @@ def _guardar_yt_en_sheets(
 
         cab_aud = ["Metrica / Seccion", "Valor", "Detalle", "Extra"]
         filas_aud: list[list[object]] = [
-            ["AUDITORÍA YOUTUBE v2 (5 AGENTES + VISIÓN)", auditoria.get("fecha_iso", ""), "YPP 4000h", f"{auditoria.get('progreso_ypp_4000h_pct', 0)}%"],
-            ["Horas vistas 90d", auditoria.get("horas_visualizacion_90d", 0), "Suscriptores 90d", auditoria.get("suscriptores_ganados_90d", 0)],
-            ["Formato Líder", auditoria.get("formato_lider", "-"), "Notas Salud / Miniaturas", f"{d1.get('nota_salud', '-')}/10 · Grid {d5.get('nota_escaparate', '-')}/10"],
-            ["Horarios Shorts (ES)", json.dumps(auditoria.get("mejores_horarios_shorts", []), ensure_ascii=False), "Horarios Long 16:9 (ES)", json.dumps(auditoria.get("mejores_horarios_long", []), ensure_ascii=False)],
+            [
+                "AUDITORÍA YOUTUBE v2 (5 AGENTES + VISIÓN)",
+                auditoria.get("fecha_iso", ""),
+                "YPP 4000h (365d) / Subs",
+                f"{auditoria.get('ypp_horas_4000_pct_365d', auditoria.get('progreso_ypp_4000h_pct', 0))}% · Subs {auditoria.get('suscriptores_totales_canal', 0)}/{META_YPP_SUBS}",
+            ],
+            [
+                "Horas vistas 90d",
+                auditoria.get("horas_visualizacion_90d", 0),
+                "Horas 365d / Shorts 90d",
+                f"{auditoria.get('horas_visualizacion_365d', 0)}h · {auditoria.get('shorts_views_90d', 0)} views Shorts",
+            ],
+            [
+                "Formato Líder",
+                auditoria.get("formato_lider", "-"),
+                "Notas Salud / Miniaturas",
+                f"{d1.get('nota_salud', '-')}/10 · Grid {d5.get('nota_escaparate', '-')}/10",
+            ],
+            [
+                "Horarios Shorts (ES)",
+                json.dumps(auditoria.get("mejores_horarios_shorts", []), ensure_ascii=False),
+                "Horarios Long 16:9 (ES)",
+                json.dumps(auditoria.get("mejores_horarios_long", []), ensure_ascii=False),
+            ],
             ["AGENTE 1 — YPP y Retención", d1.get("cuello_botella", ""), "Plan retención", d1.get("plan_retencion", "")],
             ["AGENTE 2 — Top vs Peores (VISIÓN)", d2.get("por_que_funcionan_top", ""), "Por qué fallan peores", d2.get("por_que_fallan_peores", "")],
-            ["AGENTE 3 — Estratega + Tendencias", d3.get("diagnostico", auditoria.get("diagnostico", "")), "Temas documentales", json.dumps(d3.get("temas_documentales_sugeridos", []), ensure_ascii=False)],
+            [
+                "AGENTE 3 — Estratega + Tendencias",
+                d3.get("diagnostico", auditoria.get("diagnostico", "")),
+                "Temas documentales",
+                json.dumps(d3.get("temas_documentales_sugeridos", []), ensure_ascii=False),
+            ],
             ["AGENTE 5 — Miniaturas 16:9 Grid (VISIÓN)", d5.get("diagnostico_grid", ""), "Ajuste CTR", d5.get("ajuste_miniaturas", "")],
         ]
         cli.upsert_por_clave("Auditoria_YT", cab_aud, filas_aud, col_clave=0)
@@ -546,15 +724,20 @@ def ejecutar_auditoria_youtube(
     escanear_tendencias: bool = False,
     sincronizar_sheets: bool = False,
 ) -> dict[str, object]:
-    """Auditor independiente YouTube con visión real, tendencias y progreso YPP."""
+    """Auditor independiente YouTube con visión real, tendencias y progreso YPP 90d/365d."""
     t0 = time.time()
     ref = ahora_utc or datetime.now(timezone.utc)
     corte_madurez = ref - timedelta(hours=48)
     conn = inicializar_db_ecosistema(db_path)
     try:
         cliente = YouTubeMetricsClient(oauth_access_token, transport=transport)
-        videos = cliente.listar_videos_canal(max_results=30)
+        ch_stats = cliente.obtener_stats_canal()
+        uploads_id = str(ch_stats.get("uploads_playlist_id") or "")
+        subs_totales = int(ch_stats.get("subscriber_count") or 0) if isinstance(ch_stats.get("subscriber_count"), (int, float)) else 0
+
+        videos = cliente.listar_videos_canal(max_results=30, uploads_playlist_id=uploads_id)
         analytics = cliente.consultar_analytics_canal_90d(ahora_utc=ref)
+        ypp_365 = cliente.consultar_analytics_ypp_365d(ahora_utc=ref)
 
         bandit_shorts = BanditHorariosPlataforma(conn, Plataforma.YOUTUBE_SHORTS)
         bandit_long = BanditHorariosPlataforma(conn, Plataforma.YOUTUBE_LONG)
@@ -599,6 +782,10 @@ def ejecutar_auditoria_youtube(
                     bandit_long.registrar_recompensa_slot(dt_pub, m.recompensa_normalizada_0_1())
 
         horas_vistas_90d = round(sum(m.watch_minutes for m in metricas) / 60.0, 2)
+        horas_vistas_365d = round(
+            float(ypp_365.get("watch_minutes_365d", 0.0)) / 60.0, 2
+        ) if ypp_365 else horas_vistas_90d
+        shorts_views_90d = sum(m.views for m in metricas if m.es_short)
         subs_90d = sum(m.subscribers_gained for m in metricas)
         ranking_ucb = calcular_ucb_subformatos(por_fmt)
         formato_lider = str(ranking_ucb[0]["subformato"]) if ranking_ucb else "YT_LONG_16_9"
@@ -614,31 +801,49 @@ def ejecutar_auditoria_youtube(
             else obtener_tendencias_cache(conn, Plataforma.YOUTUBE_LONG)
         )
 
-        # Miniaturas reales para VISIÓN (solo fuera de tests con mock sin red).
+        # Miniaturas reales con caché por URL para no repetir descargas.
         ordenados = sorted(metricas, key=lambda x: x.score_yt(), reverse=True)
         top_3 = ordenados[:3]
         peores_3 = ordenados[-3:] if len(ordenados) >= 6 else ordenados[-2:]
         thumbs_top: list[tuple[bytes, str]] = []
         thumbs_peor: list[tuple[bytes, str]] = []
         grid_imgs: list[bytes] = []
+        cache_thumbs: dict[str, bytes] = {}
         if transport is None:
+            def _bajar_cacheado(u: str) -> bytes:
+                if not u:
+                    return b""
+                if u not in cache_thumbs:
+                    cache_thumbs[u] = descargar_miniatura_segura_bytes(u)
+                return cache_thumbs[u]
+
             for idx, vm in enumerate(top_3):
-                thumbs_top.append((descargar_miniatura_segura_bytes(vm.thumbnail_url), f"TOP#{idx + 1} V:{vm.views} {vm.avg_view_pct}%"))
+                thumbs_top.append((_bajar_cacheado(vm.thumbnail_url), f"TOP#{idx + 1} V:{vm.views} {vm.avg_view_pct}%"))
             for idx, vm in enumerate(peores_3):
-                thumbs_peor.append((descargar_miniatura_segura_bytes(vm.thumbnail_url), f"PEOR#{idx + 1} V:{vm.views} {vm.avg_view_pct}%"))
+                thumbs_peor.append((_bajar_cacheado(vm.thumbnail_url), f"PEOR#{idx + 1} V:{vm.views} {vm.avg_view_pct}%"))
             for vm in metricas[:9]:
-                b_t = descargar_miniatura_segura_bytes(vm.thumbnail_url)
+                b_t = _bajar_cacheado(vm.thumbnail_url)
                 if b_t:
                     grid_imgs.append(b_t)
         collage_jpg, n_col = _construir_collage_desde_bytes(thumbs_top, thumbs_peor)
         grid_jpg, n_grid = construir_grid_3x3_bytes(grid_imgs, proporcion="16:9")
 
         router = llm_router if llm_router is not None else crear_router_ia_comite()
+        pct_ypp_90 = round(min(100.0, (horas_vistas_90d / META_YPP_HORAS_365D) * 100.0), 2)
+        pct_ypp_365 = round(min(100.0, (horas_vistas_365d / META_YPP_HORAS_365D) * 100.0), 2)
+        pct_ypp_subs = round(min(100.0, (subs_totales / float(META_YPP_SUBS)) * 100.0), 2)
+        pct_ypp_shorts = round(min(100.0, (shorts_views_90d / float(META_YPP_SHORTS_90D)) * 100.0), 3)
+
         ctx_ypp = json.dumps(
             {
                 "horas_90d": horas_vistas_90d,
-                "ypp_pct": round(min(100.0, (horas_vistas_90d / 4000.0) * 100.0), 2),
+                "horas_365d": horas_vistas_365d,
+                "ypp_horas_pct_365d": pct_ypp_365,
+                "shorts_views_90d": shorts_views_90d,
+                "ypp_shorts_pct_90d": pct_ypp_shorts,
                 "subs_90d": subs_90d,
+                "subs_totales": subs_totales,
+                "ypp_subs_pct": pct_ypp_subs,
                 "ranking_ucb": ranking_ucb,
             },
             ensure_ascii=False,
@@ -670,7 +875,7 @@ def ejecutar_auditoria_youtube(
                 'SOLO JSON: {"nota_escaparate":7,"diagnostico_grid":"...","ajuste_miniaturas":"..."}',
                 img_jpg=(grid_jpg if n_grid >= 3 else b""),
             )
-            r1 = f1.result() or {"nota_salud": 7, "cuello_botella": f"Acumulado {horas_vistas_90d}h/4000h YPP.", "plan_retencion": "Agrupar episodios en documentales 8-15 min."}
+            r1 = f1.result() or {"nota_salud": 7, "cuello_botella": f"Acumulado {horas_vistas_365d}h/4000h YPP (365d).", "plan_retencion": "Agrupar episodios en documentales 8-15 min."}
             r2 = f2.result() or {"por_que_funcionan_top": "Curiosidad concreta + retención inicial.", "por_que_fallan_peores": "Miniatura débil o ritmo lento."}
             r5 = f5.result() or {"nota_escaparate": "-", "diagnostico_grid": "Sin miniaturas suficientes.", "ajuste_miniaturas": "Año grande + rostro/paso + contraste."}
 
@@ -696,7 +901,8 @@ def ejecutar_auditoria_youtube(
             max_tokens=700,
         ) or {
             "diagnostico": (
-                f"Acumulado 90d: {horas_vistas_90d} h vistas y +{subs_90d} suscriptores hacia YPP. "
+                f"Acumulado 90d: {horas_vistas_90d} h vistas (+{subs_90d} subs) · "
+                f"365d YPP: {horas_vistas_365d} h/4.000 h ({pct_ypp_365}%) y {subs_totales}/{META_YPP_SUBS} subs. "
                 "Agrupar crónicas temáticas de 8-15 min para acelerar horas de visualización."
             ),
             "temas_documentales_sugeridos": [],
@@ -706,8 +912,14 @@ def ejecutar_auditoria_youtube(
             "fecha_iso": utc_now_iso(),
             "tiempo_s": round(time.time() - t0, 1),
             "horas_visualizacion_90d": horas_vistas_90d,
-            "progreso_ypp_4000h_pct": round(min(100.0, (horas_vistas_90d / 4000.0) * 100.0), 2),
+            "horas_visualizacion_365d": horas_vistas_365d,
+            "progreso_ypp_4000h_pct": pct_ypp_90,
+            "ypp_horas_4000_pct_365d": pct_ypp_365,
             "suscriptores_ganados_90d": subs_90d,
+            "suscriptores_totales_canal": subs_totales,
+            "ypp_subs_1000_pct": pct_ypp_subs,
+            "shorts_views_90d": shorts_views_90d,
+            "ypp_shorts_10m_pct_90d": pct_ypp_shorts,
             "formato_lider": formato_lider,
             "ranking_ucb_formatos": ranking_ucb,
             "mejores_horarios_shorts": resumen_horarios_plataforma(conn, Plataforma.YOUTUBE_SHORTS),
@@ -741,16 +953,81 @@ def preparar_short_youtube(
     tg_hub: TelegramAprobacionHub | None = None,
     llm_router: LLMRouterProtocol | None = None,
 ) -> dict[str, object]:
-    """Valida <60s, aplica voz humana/tendencias y envía a Telegram."""
+    """Valida <60s, derechos monetizables, aplica voz humana/tendencias y envía a Telegram."""
     if not pieza.es_video or pieza.duracion_s <= 0 or pieza.duracion_s >= 60.0:
         return {
             "aprobada_por_auditor": False,
             "motivo_rechazo": f"YouTube Short requiere duración (0, 60) s; recibida: {pieza.duracion_s:.1f}s.",
         }
+    if not derechos_permite_video_monetizable(pieza.derechos_uso):
+        return {
+            "aprobada_por_auditor": False,
+            "motivo_rechazo": f"Derechos no monetizables para YouTube Short: {pieza.derechos_uso}.",
+        }
     res = evaluar_y_enviar_a_telegram(conn, pieza, Plataforma.YOUTUBE_SHORTS, llm_router=llm_router)
     if tg_hub is not None and bool(res.get("encolada_telegram")):
         tg_hub.enviar_pendientes_revision(max_envios=1)
     return res
+
+
+def cargar_capitulos_desde_videoteca(
+    conn: sqlite3.Connection,
+    *,
+    cofradia_key: str = "",
+    limite: int = 80,
+) -> list[CapituloVideo]:
+    """Recupera clips locales monetizables desde `videoteca_clips` excluyendo `PENDIENTE_PERMISO`."""
+    params: list[object] = []
+    filtro_cof = ""
+    if cofradia_key.strip():
+        filtro_cof = "AND c.cofradia_key = ?"
+        params.append(cofradia_key.strip().lower())
+    params.append(max(1, min(limite, 200)))
+
+    rows = conn.execute(
+        f"""
+        SELECT c.inicio_s, c.fin_s, c.cofradia_key, c.anio_verificado,
+               c.paso_o_lugar, c.ruta_mp4, c.estado,
+               v.fuente, v.derechos_video
+        FROM videoteca_clips c
+        JOIN videoteca_indice v ON v.video_key = c.video_key
+        WHERE c.estado IN ('PENDIENTE_REVISION', 'APROBADO', 'LISTO')
+          AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%PENDIENTE_PERMISO%'
+          AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%SOLO_ARCHIVO%'
+          {filtro_cof}
+        ORDER BY CASE WHEN c.anio_verificado = '' THEN 1 ELSE 0 END ASC,
+                 c.anio_verificado ASC,
+                 c.calidad_score DESC
+        LIMIT ?
+        """,
+        tuple(params),
+    ).fetchall()
+
+    capitulos: list[CapituloVideo] = []
+    for r in rows:
+        derechos = str(r["derechos_video"] or "")
+        if not derechos_permite_video_monetizable(derechos):
+            continue
+        ruta_ok = _ruta_video_local_segura(str(r["ruta_mp4"] or ""))
+        if not ruta_ok:
+            continue
+        dur = max(0.0, float(r["fin_s"] or 0.0) - float(r["inicio_s"] or 0.0))
+        if dur < 10.0:
+            continue
+        anio = str(r["anio_verificado"] or "").strip()
+        paso = str(r["paso_o_lugar"] or r["cofradia_key"] or "Murcia").strip()
+        titulo = f"{paso} ({anio})" if anio else paso
+        capitulos.append(
+            CapituloVideo(
+                titulo=titulo[:75],
+                ruta_mp4=ruta_ok,
+                duracion_s=round(dur, 2),
+                cofradia_o_tema=str(r["cofradia_key"] or "otros"),
+                fuente=str(r["fuente"] or ""),
+                derechos_video=derechos,
+            )
+        )
+    return capitulos
 
 
 def seleccionar_capitulos_documental(
@@ -789,7 +1066,8 @@ def generar_capitulos_youtube(capitulos: list[CapituloVideo]) -> str:
     for idx, cap in enumerate(capitulos):
         if cap.duracion_s < 10.0:
             raise ValueError(f"Capítulo '{cap.titulo}' dura <10s ({cap.duracion_s:.1f}s).")
-        etiqueta = f"Introducción: {cap.titulo}" if idx == 0 else cap.titulo
+        tit_limpio = re.sub(r"\s+", " ", _sanitizar_texto_yt(cap.titulo)).strip()
+        etiqueta = f"Introducción: {tit_limpio}" if idx == 0 else tit_limpio
         lineas.append(f"{_formatear_mmss(cursor)} {etiqueta[:75]}")
         cursor += cap.duracion_s
     return "\n".join(lineas)
@@ -806,6 +1084,70 @@ def escribir_srt_capitulos(capitulos: list[CapituloVideo], salida_srt: Path) -> 
         cursor += cap.duracion_s
     salida_srt.write_text("\n".join(bloques), encoding="utf-8")
     return salida_srt
+
+
+def _clip_tiene_audio(ruta_mp4: Path) -> bool:
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin is None or not ruta_mp4.is_file():
+        return False
+    try:
+        pr = subprocess.run(
+            [ffprobe_bin, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(ruta_mp4)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        return pr.returncode == 0 and "audio" in (pr.stdout or "").lower()
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
+def normalizar_capitulo_16_9(
+    cap: CapituloVideo,
+    salida_mp4: Path,
+) -> CapituloVideo | None:
+    """Normaliza un clip cualquiera (vertical/B&N/mudo) a 1920x1080@30fps + 48kHz estéreo."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    ruta_in = _ruta_video_local_segura(cap.ruta_mp4)
+    if ffmpeg_bin is None or not ruta_in:
+        return None
+    salida_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tiene_audio = _clip_tiene_audio(Path(ruta_in))
+    vf = (
+        "split=2[bg][fg];"
+        "[bg]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,boxblur=20:10[bgb];"
+        "[fg]scale=1920:1080:force_original_aspect_ratio=decrease[fgb];"
+        "[bgb][fgb]overlay=(W-w)/2:(H-h)/2,fps=30,format=yuv420p,setsar=1[vout]"
+    )
+    cmd: list[str] = [ffmpeg_bin, "-y", "-i", ruta_in]
+    if not tiene_audio:
+        cmd.extend(["-f", "lavfi", "-t", f"{cap.duracion_s:.2f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"])
+    cmd.extend(
+        [
+            "-filter_complex", vf,
+            "-map", "[vout]",
+            "-map", "0:a:0" if tiene_audio else "1:a:0",
+            "-t", f"{cap.duracion_s:.2f}",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart", str(salida_mp4),
+        ]
+    )
+    try:
+        pr = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=240)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if pr.returncode != 0 or not salida_mp4.is_file() or salida_mp4.stat().st_size < 10_000:
+        return None
+    return CapituloVideo(
+        titulo=cap.titulo,
+        ruta_mp4=str(salida_mp4),
+        duracion_s=cap.duracion_s,
+        cofradia_o_tema=cap.cofradia_o_tema,
+        fuente=cap.fuente,
+        derechos_video=cap.derechos_video,
+    )
 
 
 def escribir_lista_concat_ffmpeg(capitulos: list[CapituloVideo], ruta_lista: Path) -> Path:
@@ -851,6 +1193,30 @@ def construir_cmd_documental_16_9(
     )
 
 
+def _extraer_miniatura_documental_jpg(video_mp4: Path, salida_jpg: Path, ts_s: float = 3.0) -> str:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin is None or not video_mp4.is_file():
+        return ""
+    salida_jpg.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        pr = subprocess.run(
+            [
+                ffmpeg_bin, "-y", "-ss", f"{max(0.0, ts_s):.2f}", "-i", str(video_mp4),
+                "-frames:v", "1", "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720",
+                "-q:v", "3", str(salida_jpg),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        if pr.returncode == 0 and salida_jpg.is_file() and salida_jpg.stat().st_size > 5000:
+            return str(salida_jpg)
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
+    return ""
+
+
 def preparar_documental_largo_y_enviar_telegram(
     conn: sqlite3.Connection,
     titulo_documental: str,
@@ -865,14 +1231,26 @@ def preparar_documental_largo_y_enviar_telegram(
     tg_hub: TelegramAprobacionHub | None = None,
     llm_router: LLMRouterProtocol | None = None,
 ) -> dict[str, object]:
-    """Ensambla documental 8-15 min, valida redacción humana y pide tu `Aceptar` en Telegram."""
+    """Ensambla documental 8-15 min (normalizando clips), valida voz humana y envía a Telegram."""
     elegidos = seleccionar_capitulos_documental(candidatos)
     capitulos_ts = generar_capitulos_youtube(elegidos)
     dur_total = round(sum(c.duracion_s for c in elegidos), 2)
 
-    lista_concat = escribir_lista_concat_ffmpeg(elegidos, salida_dir / f"{slug}_concat.txt")
+    elegidos_concat = elegidos
+    norm_dir = salida_dir / f"{slug}_norm"
+    if ejecutar_ffmpeg and shutil.which("ffmpeg") is not None:
+        normalizados: list[CapituloVideo] = []
+        for idx, cap in enumerate(elegidos):
+            cap_n = normalizar_capitulo_16_9(cap, norm_dir / f"cap_{idx:02d}.mp4")
+            if cap_n is not None:
+                normalizados.append(cap_n)
+        if len(normalizados) == len(elegidos):
+            elegidos_concat = normalizados
+
+    lista_concat = escribir_lista_concat_ffmpeg(elegidos_concat, salida_dir / f"{slug}_concat.txt")
     srt_path = escribir_srt_capitulos(elegidos, salida_dir / f"{slug}_capitulos.srt")
     salida_mp4 = salida_dir / f"{slug}_16_9.mp4"
+    thumb_path = ""
     cmd_ffmpeg = construir_cmd_documental_16_9(
         lista_concat, salida_mp4, banda_sonora_mp3=banda_sonora_mp3
     )
@@ -883,6 +1261,7 @@ def preparar_documental_largo_y_enviar_telegram(
             raise RuntimeError(f"Error ejecutando FFmpeg documental 16:9: {exc_ff}") from exc_ff
         if proc.returncode != 0:
             raise RuntimeError(f"Error ensamblando documental 16:9: {(proc.stderr or '')[-400:]}")
+        thumb_path = _extraer_miniatura_documental_jpg(salida_mp4, salida_dir / f"{slug}_thumb.jpg")
 
     sinopsis_limpia, _, _ = validar_voz_y_guion_humano(sinopsis, contexto="youtube_long")
     fuentes_txt = "\n".join(f"- {c.titulo}: {c.fuente}" for c in elegidos if c.fuente.strip())
@@ -917,6 +1296,8 @@ def preparar_documental_largo_y_enviar_telegram(
     res_tg["capitulos_timestamps"] = capitulos_ts
     res_tg["archivo_srt"] = str(srt_path)
     res_tg["video_salida"] = str(salida_mp4)
+    if thumb_path:
+        res_tg["thumbnail_path"] = thumb_path
     res_tg["comando_ffmpeg"] = list(cmd_ffmpeg)
 
     if bool(res_tg.get("encolada_telegram")):
@@ -927,12 +1308,14 @@ def preparar_documental_largo_y_enviar_telegram(
         ).fetchone()
         if row is not None:
             try:
-                dec: object = json.loads(str(row["payload_json"]))
-                pd = dec if isinstance(dec, dict) else {}
+                dec: object = json.loads(str(row["payload_json"] or "{}"))
+                pd = {str(k): v for k, v in dec.items()} if isinstance(dec, dict) else {}
             except json.JSONDecodeError:
                 pd = {}
             pd["video_salida"] = str(salida_mp4)
             pd["archivo_srt"] = str(srt_path)
+            if thumb_path:
+                pd["thumbnail_path"] = thumb_path
             conn.execute(
                 "UPDATE telegram_aprobaciones SET payload_json = ? WHERE aprobacion_id = ?",
                 (json.dumps(pd, ensure_ascii=False), aid),
@@ -976,7 +1359,8 @@ def _construir_servicio_youtube_oauth() -> object | None:
             ],
         )
         return build_fn("youtube", "v3", credentials=creds, cache_discovery=False)
-    except Exception:
+    except Exception as exc:
+        print(f"   [YT OAuth Client] Error: {redactar_secretos(str(exc))[:140]}")
         return None
 
 
@@ -988,7 +1372,7 @@ def publicar_aprobadas_youtube(
     ahora_utc: datetime | None = None,
     exigir_hash: bool = True,
 ) -> list[dict[str, object]]:
-    """Sube Shorts o Documentales Largos + `.srt` + UTM SOLO tras `Aceptar` (SHA-256 válido)."""
+    """Sube Shorts o Documentales Largos + miniatura + `.srt` + UTM SOLO tras `Aceptar`."""
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
 
@@ -1011,11 +1395,23 @@ def publicar_aprobadas_youtube(
 
     for item in pendientes:
         aid = str(item["aprobacion_id"])
+        derechos = str(item.get("derechos_uso") or "")
+        if not derechos_permite_video_monetizable(derechos):
+            resultados.append(
+                {
+                    "aprobacion_id": aid,
+                    "estado": "bloqueado",
+                    "motivo": f"Derechos no monetizables para YouTube: {derechos}",
+                }
+            )
+            continue
+
         payload = item.get("payload")
-        pd = payload if isinstance(payload, dict) else {}
+        pd = {str(k): v for k, v in payload.items()} if isinstance(payload, dict) else {}
         titulo = _limpiar_titulo_yt(str(pd.get("titulo") or item.get("titulo") or ""), max_len=100)
-        desc = str(pd.get("copy_completo") or pd.get("descripcion") or "")[:4900]
+        desc = _sanitizar_texto_yt(str(pd.get("copy_completo") or pd.get("descripcion") or ""))[:4900]
         video_path = _ruta_video_local_segura(str(pd.get("video_salida") or item.get("preview_url") or ""))
+        thumb_path = _ruta_archivo_local_segura(str(pd.get("thumbnail_path") or ""), _EXT_IMG_VALIDAS)
         srt_raw = str(pd.get("archivo_srt") or "").strip()
         srt_ok = bool(srt_raw and ".." not in Path(srt_raw).parts and Path(srt_raw).suffix.lower() == ".srt" and Path(srt_raw).is_file())
         tags = _limpiar_tags_youtube(pd.get("hashtags"))
@@ -1073,7 +1469,26 @@ def publicar_aprobadas_youtube(
                 continue
             url_yt = f"https://www.youtube.com/watch?v={vid_id}"
 
+            # Miniatura personalizada (clave para CTR en documentales 16:9).
+            thumbnail_ok = False
+            if thumb_path:
+                try:
+                    thumbs_fn = getattr(yt_svc, "thumbnails", None)
+                    if callable(thumbs_fn):
+                        t_set = getattr(thumbs_fn(), "set", None)
+                        if callable(t_set):
+                            mime_t = "image/png" if thumb_path.lower().endswith(".png") else "image/jpeg"
+                            t_media = media_cls(thumb_path, mimetype=mime_t, resumable=False)
+                            t_req = t_set(videoId=vid_id, media_body=t_media)
+                            t_exec = getattr(t_req, "execute", None)
+                            if callable(t_exec):
+                                t_exec()
+                                thumbnail_ok = True
+                except Exception as exc_t:
+                    print(f"   [YT Thumbnail] No subida en {vid_id}: {redactar_secretos(str(exc_t))[:120]}")
+
             # Subida automática de subtítulos .srt (si existen).
+            captions_ok = False
             if srt_ok:
                 try:
                     captions_fn = getattr(yt_svc, "captions", None)
@@ -1096,10 +1511,12 @@ def publicar_aprobadas_youtube(
                             c_exec = getattr(c_req, "execute", None)
                             if callable(c_exec):
                                 c_exec()
-                except Exception:
-                    pass
+                                captions_ok = True
+                except Exception as exc_c:
+                    print(f"   [YT Captions] No subidos en {vid_id}: {redactar_secretos(str(exc_c))[:120]}")
 
             # Comentario inicial con enlace UTM.
+            comment_ok = False
             url_utm = str(pd.get("url_utm") or "")
             if url_utm:
                 try:
@@ -1114,7 +1531,9 @@ def publicar_aprobadas_youtube(
                                         "videoId": vid_id,
                                         "topLevelComment": {
                                             "snippet": {
-                                                "textOriginal": f"Expediente documental, libros y archivo digital: {url_utm}"
+                                                "textOriginal": _sanitizar_texto_yt(
+                                                    f"Expediente documental, archivo digital y mecenazgo: {url_utm}"
+                                                )
                                             }
                                         },
                                     }
@@ -1123,11 +1542,22 @@ def publicar_aprobadas_youtube(
                             ct_exec = getattr(ct_req, "execute", None)
                             if callable(ct_exec):
                                 ct_exec()
-                except Exception:
-                    pass
+                                comment_ok = True
+                except Exception as exc_cm:
+                    print(f"   [YT Comment] No publicado en {vid_id}: {redactar_secretos(str(exc_cm))[:120]}")
 
             marcar_publicada(conn, aid, url_publicada=url_yt)
-            resultados.append({"aprobacion_id": aid, "estado": "publicada", "url": url_yt, "privacy": privacy_def})
+            resultados.append(
+                {
+                    "aprobacion_id": aid,
+                    "estado": "publicada",
+                    "url": url_yt,
+                    "privacy": privacy_def,
+                    "thumbnail_ok": thumbnail_ok,
+                    "captions_ok": captions_ok,
+                    "comment_ok": comment_ok,
+                }
+            )
         except Exception as exc:
             resultados.append({"aprobacion_id": aid, "estado": "error", "error": redactar_secretos(str(exc))[:240]})
 
@@ -1139,7 +1569,11 @@ def _construir_parser() -> argparse.ArgumentParser:
         description="Auditor con visión, compilador documental 16:9 YPP y publicador unificado YouTube."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
-    parser.add_argument("--modo", choices=("auditar", "publicar"), default="publicar")
+    parser.add_argument("--modo", choices=("auditar", "ensamblar", "publicar"), default="publicar")
+    parser.add_argument("--cofradia", type=str, default="")
+    parser.add_argument("--titulo-doc", type=str, default="Crónicas de Archivo: Semana Santa de Murcia")
+    parser.add_argument("--sinopsis-doc", type=str, default="Recorrido documental verificado por la historia procesional de Murcia.")
+    parser.add_argument("--ejecutar-ffmpeg", action="store_true")
     parser.add_argument("--salida-dir", type=Path, default=Path("estado"))
     parser.add_argument("--salida-json", type=Path, default=Path("estado/youtube_publicador_resultado.json"))
     parser.add_argument("--sincronizar-sheets", action="store_true")
@@ -1167,6 +1601,8 @@ def main() -> int:
                     {
                         "ok": True,
                         "horas_90d": res_aud["horas_visualizacion_90d"],
+                        "horas_365d": res_aud["horas_visualizacion_365d"],
+                        "subs_totales": res_aud["suscriptores_totales_canal"],
                         "grid_3x3": res_aud["grid_3x3_count"],
                     }
                 )
@@ -1179,6 +1615,24 @@ def main() -> int:
         tg_tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
         tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
         hub = TelegramAprobacionHub(conn, tg_tok, tg_chat) if (tg_tok and tg_chat) else None
+
+        if args.modo == "ensamblar":
+            cands = cargar_capitulos_desde_videoteca(conn, cofradia_key=str(args.cofradia))
+            slug = re.sub(r"[^a-z0-9_]", "_", str(args.cofradia or "doc_murcia").lower())[:30] or "doc_murcia"
+            res_ens = preparar_documental_largo_y_enviar_telegram(
+                conn,
+                str(args.titulo_doc),
+                str(args.sinopsis_doc),
+                cands,
+                Path(args.salida_dir) / "documentales_yt",
+                slug=slug,
+                ejecutar_ffmpeg=bool(args.ejecutar_ffmpeg) and not bool(args.dry_run),
+                tg_hub=hub,
+            )
+            escribir_json_atomico(Path(args.salida_json), {"generado_en": utc_now_iso(), "documental": res_ens})
+            print(redactar_secretos(json.dumps({"ok": True, "documental": res_ens}, ensure_ascii=False)))
+            return 0
+
         res_pub = publicar_aprobadas_youtube(conn, dry_run=bool(args.dry_run), tg_hub=hub, exigir_hash=True)
     finally:
         conn.close()
