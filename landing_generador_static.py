@@ -1,8 +1,10 @@
 """Pilar 6B + Fase 8: Generador estático SEO, RGPD, PWA Android y Modo Salón TV 4K.
 
 Genera en `docs/` (0€/mes en GitHub Pages):
-- `index.html`: catálogo Libros 1 y 2, facsímiles PDF/A, formulario ARCHIVO con RGPD,
-  paleta real de las 15 cofradías, Schema.org JSON-LD, UTM y registro de `sw.js`.
+- `index.html`: Dossier gratuito ARCHIVO con RGPD, mecenazgo Ko-fi/Stripe activo hoy,
+  patrocinios/colaboraciones locales de Murcia, enlace al canal de YouTube (si está
+  configurado `YOUTUBE_CHANNEL_URL`), lista de espera futura de Libros 1 y 2, paleta
+  real de las 15 cofradías, Schema.org JSON-LD, UTM y registro de `sw.js`.
 - `tv.html`: Modo Salón 16:9 para Google TV 4K (TCL C855) con navegación completa
   por mando D-pad y presentación a pantalla completa de las 15 cofradías.
 - `manifest.webmanifest`, `sw.js`, `icon-192.png`, `icon-512.png`,
@@ -42,6 +44,13 @@ def _url_segura_o_ancla(url: str, fallback: str = "#catalogo") -> str:
     if limpia.startswith("https://") and url_publica_segura(limpia, verificar_dns=False):
         return limpia
     return fallback
+
+
+def _url_youtube_activa() -> str:
+    raw = os.environ.get("YOUTUBE_CHANNEL_URL", "").strip()
+    if raw.startswith("https://") and url_publica_segura(raw, verificar_dns=False):
+        return raw
+    return ""
 
 
 def _hex_a_rgba(hex_color: str) -> tuple[int, int, int, int]:
@@ -165,8 +174,8 @@ def _construir_json_ld_libros(base_url: str) -> str:
             "bookFormat": "https://schema.org/Paperback",
             "url": f"{url_limpia}/#libro1_cronica_fisico",
             "description": (
-                "Crónica documental en fuente cerrada sobre las cofradías y procesiones "
-                "de Murcia capital (ss. XVII-XX)."
+                "Crónica documental en fuente cerrada (en preparación editorial) sobre las "
+                "cofradías y procesiones de Murcia capital (ss. XVII-XX)."
             ),
         },
         {
@@ -178,8 +187,8 @@ def _construir_json_ld_libros(base_url: str) -> str:
             "bookFormat": "https://schema.org/Paperback",
             "url": f"{url_limpia}/#libro2_salzillo_fisico",
             "description": (
-                "Biografía documental basada en protocolos notariales del s. XVIII, "
-                "vida posterior de sus esculturas y cartografía histórica de Murcia."
+                "Biografía documental (en preparación editorial) basada en protocolos notariales "
+                "del s. XVIII, vida posterior de sus esculturas y cartografía histórica de Murcia."
             ),
         },
     ]
@@ -189,16 +198,18 @@ def _construir_json_ld_libros(base_url: str) -> str:
 def _render_tarjetas_productos(landing_base_url: str) -> str:
     tarjetas: list[str] = []
     etiqueta_tipo: dict[str, str] = {
-        "lead_magnet": "Descarga gratuita",
-        "preventa_fisica": "Preventa edición impresa",
-        "facsimil_digital": "Edición digital PDF/A",
-        "mecenazgo": "Mecenazgo cultural",
+        "lead_magnet": "Descarga gratuita · Activo",
+        "mecenazgo": "Mecenazgo cultural · Activo",
+        "patrocinio": "Colaboración local Murcia",
+        "preventa_fisica": "En preparación · Lista de espera",
+        "facsimil_digital": "Edición futura PDF/A",
     }
     texto_boton: dict[str, str] = {
         "lead_magnet": "Solicitar muestra gratis",
-        "preventa_fisica": "Reservar ejemplar físico",
-        "facsimil_digital": "Descargar edición PDF/A",
         "mecenazgo": "Apoyar digitalización",
+        "patrocinio": "Proponer colaboración",
+        "preventa_fisica": "Apuntarme a la lista",
+        "facsimil_digital": "Avisarme al publicar",
     }
 
     for prod in CATALOGO_PRODUCTOS:
@@ -209,9 +220,16 @@ def _render_tarjetas_productos(landing_base_url: str) -> str:
             utm_campaign="catalogo_web",
         )
         href = html.escape(_url_segura_o_ancla(url_btn, f"#{prod.producto_id}"), quote=True)
-        precio_txt = "Gratis" if prod.precio_eur <= 0 else f"{prod.precio_eur:.2f} €".replace(".", ",")
-        if prod.tipo == "mecenazgo":
-            precio_txt = f"Desde {precio_txt}"
+        if prod.tipo == "patrocinio":
+            precio_txt = "A medida"
+        elif prod.precio_eur <= 0:
+            precio_txt = "Gratis"
+        elif prod.tipo in ("preventa_fisica", "facsimil_digital"):
+            precio_txt = f"Est. {prod.precio_eur:.2f} €".replace(".", ",")
+        elif prod.tipo == "mecenazgo":
+            precio_txt = f"Desde {prod.precio_eur:.2f} €".replace(".", ",")
+        else:
+            precio_txt = f"{prod.precio_eur:.2f} €".replace(".", ",")
         badge = html.escape(etiqueta_tipo.get(prod.tipo, "Archivo"))
         btn_lbl = html.escape(texto_boton.get(prod.tipo, "Acceder"))
         tarjetas.append(
@@ -257,6 +275,17 @@ def generar_landing_html(
         and url_publica_segura(form_endpoint, verificar_dns=False)
         else ""
     )
+    yt_url = _url_youtube_activa()
+    btn_yt = (
+        f'<a class="btn btn-sec" href="{html.escape(yt_url, quote=True)}" rel="noopener noreferrer">Documentales en YouTube ↗</a>'
+        if yt_url
+        else ""
+    )
+    pie_yt = (
+        f' · <a href="{html.escape(yt_url, quote=True)}" rel="noopener noreferrer" style="color:#E6C987">YouTube</a>'
+        if yt_url
+        else ""
+    )
     json_ld = _construir_json_ld_libros(base_url_clean)
     tarjetas_html = _render_tarjetas_productos(landing_base_url)
     cofradias_html = _render_cinta_cofradias()
@@ -288,11 +317,12 @@ def generar_landing_html(
             "</form>"
         )
     else:
-        correo_fb = os.environ.get("LIBRO_EMAIL_RESPUESTA", "contacto@lascorrelativasmurcianas.es").strip()
+        correo_raw = os.environ.get("LIBRO_EMAIL_RESPUESTA", "contacto@lascorrelativasmurcianas.es")
+        correo_fb = correo_raw.replace("\r", "").replace("\n", "").strip()
         mailto = f"mailto:{html.escape(correo_fb, quote=True)}?subject=Solicitud%20Dossier%20ARCHIVO"
         form_html = (
             '<div class="archivo-form">'
-            "<p>Solicita el envío gratuito de la muestra documental y aviso de tirada impresa:</p>"
+            "<p>Solicita el envío gratuito de la muestra documental, colaboraciones o aviso de futuras ediciones:</p>"
             f'<a class="btn" href="{mailto}">Solicitar Dossier ARCHIVO por correo</a>'
             "</div>"
         )
@@ -311,10 +341,10 @@ def generar_landing_html(
 <link rel="icon" type="image/svg+xml" href="icon.svg">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<title>Las Correlativas Murcianas · Archivo, Libros y Catálogo de Salzillo</title>
+<title>Las Correlativas Murcianas · Archivo, Mecenazgo y Documentales</title>
 <meta name="description" content="Divulgación documental en fuente cerrada de la Semana Santa de Murcia y los protocolos notariales de Francisco Salzillo (ss. XVII-XX).">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Las Correlativas Murcianas · Libros y Archivo Documental">
+<meta property="og:title" content="Las Correlativas Murcianas · Archivo Documental y Mecenazgo">
 <meta property="og:description" content="Crónica histórica de la Semana Santa de Murcia y Catálogo Razonado Documental de Francisco Salzillo.">
 <meta property="og:url" content="{html.escape(base_url_clean, quote=True)}/">
 <link rel="canonical" href="{html.escape(base_url_clean, quote=True)}/">
@@ -361,19 +391,20 @@ footer{{background:#221814;color:#e7ded1;text-align:center;padding:24px 16px;fon
   <p>Investigación en fuente cerrada sobre prensa histórica, actas capitulares y protocolos notariales (ss. XVII–XX). Sin invención ni clichés.</p>
   <div class="nav-cta">
     <a class="btn" href="#archivo-gratis">Descargar Dossier ARCHIVO gratis</a>
-    <a class="btn btn-sec" href="#catalogo">Ver Libros y Facsímiles</a>
+    {btn_yt}
+    <a class="btn btn-sec" href="#catalogo">Mecenazgo y Futuras Ediciones</a>
     <a class="btn btn-sec" href="tv.html">Modo Salón TV 4K</a>
   </div>
 </header>
 <main>
   <section class="panel-archivo" id="archivo-gratis">
     <h2>¿Vienes por el comentario «ARCHIVO»?</h2>
-    <p>Recibe gratis nuestra selección de recortes históricos verificados y apúntate a la lista prioritaria para la tirada impresa de los tomos.</p>
+    <p>Recibe gratis nuestra selección de recortes históricos verificados, apoya el rescate de documentos y apúntate a la lista prioritaria de los libros en preparación.</p>
     {form_html}
   </section>
 
   <section id="catalogo">
-    <h2>Ediciones Impresas, Facsímiles Digitales y Mecenazgo</h2>
+    <h2>Mecenazgo, Patrocinios y Futuras Ediciones</h2>
     <div class="grid">
       {tarjetas_html}
     </div>
@@ -389,7 +420,7 @@ footer{{background:#221814;color:#e7ded1;text-align:center;padding:24px 16px;fon
   </section>
 </main>
 <footer>
-  <p>© Las Correlativas Murcianas · Edición documental en fuente cerrada · Murcia, España</p>
+  <p>© Las Correlativas Murcianas · Edición documental en fuente cerrada · Murcia, España{pie_yt}</p>
 </footer>
 <script>
 (function(){{
@@ -450,9 +481,9 @@ def generar_tv_salon_html(*, tiene_mapa_salzillo: bool = False) -> str:
         if tiene_mapa_salzillo
         else (
             '<button type="button" class="tv-card" data-row="0" data-col="2" data-href="index.html#catalogo">'
-            '<span class="tv-kicker">Ediciones y Facsímiles</span>'
-            "<strong>Catálogo PDF/A y Preventa</strong>"
-            "<small>Libro 1 (Cofradías) y Libro 2 (Salzillo)</small>"
+            '<span class="tv-kicker">Mecenazgo y Archivo</span>'
+            "<strong>Archivo y Futuras Ediciones</strong>"
+            "<small>Apoya la digitalización y lista de espera Libros 1 y 2</small>"
             "</button>"
         )
     )
@@ -534,7 +565,7 @@ html,body{{margin:0;padding:0;width:100%;min-height:100vh;background:radial-grad
     <button type="button" class="tv-card" data-row="0" data-col="1" data-href="index.html">
       <span class="tv-kicker">Web Editorial</span>
       <strong>Archivo y Formulario ARCHIVO</strong>
-      <small>Volver al catálogo principal y preventa</small>
+      <small>Volver al archivo gratuito y mecenazgo</small>
     </button>
     {card_mapa}
   </section>
