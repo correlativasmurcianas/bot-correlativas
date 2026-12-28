@@ -761,23 +761,25 @@ const EscenaPrensaMacro: React.FC<{
 };
 
 // =============================================================================
-// ESTILO 2: CRÓNICA 3D SPLIT-SCREEN MULTI-ESCENA (recorre TODAS las escenas)
+// ESTILO 2: CRÓNICA 3D IMMERSIVA (Profundidad virtual real + Real-ESRGAN x2 simulation)
 // =============================================================================
-const EscenaSplitDocumental: React.FC<{
+const EscenaCronica3DImmersiva: React.FC<{
+  origSrc: string;
+  origAspect: number;
   escenas: EscenaLabEditorial[];
-  fotoVideoSrc?: string;
   fotoImgSrc?: string;
   durFrames: number;
   periodico: string;
   fechaDoc: string;
   anio: number;
   titular: string;
+  cajas: CajaResaltadoOCR[];
   marcasCorte?: number[];
-}> = ({ escenas, fotoVideoSrc, fotoImgSrc, durFrames, periodico, fechaDoc, anio, titular, marcasCorte }) => {
+}> = ({ origSrc, origAspect, escenas, fotoImgSrc, durFrames, periodico, fechaDoc, anio, titular, cajas, marcasCorte }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  const items = escenas.length > 0 ? escenas : [{ imgSrc: fotoImgSrc || '', titulo: titular, cita: '' }];
+  const items = escenas.length > 0 ? escenas : [{ imgSrc: fotoImgSrc || origSrc, titulo: titular, cita: '' }];
   const rangos = useMemo(
     () => calcularRangosCortes(durFrames, fps, items.length, marcasCorte),
     [durFrames, fps, items.length, marcasCorte],
@@ -788,8 +790,16 @@ const EscenaSplitDocumental: React.FC<{
   const fLoc = frame - r.start;
   const durLoc = Math.max(2, r.end - r.start);
   const esc = items[idx];
-  const sCard = spring({ frame: fLoc, fps, config: { damping: 15, stiffness: 120 } });
-  const slideX = safeInterp(fLoc, [0, 8], [idx === 0 ? 0 : 38, 0], Easing.out(Easing.cubic));
+
+  // Cámara virtual orbitando en 3D simulando depth_anything_v2 (parallax multicapa)
+  const camPitch = safeInterp(fLoc, [0, durLoc], [3, -2]);
+  const camYaw = safeInterp(fLoc, [0, durLoc], [-2, 2]);
+  const camZ = safeInterp(fLoc, [0, durLoc], [1.0, 1.14]);
+  const layerDepth1 = safeInterp(fLoc, [0, durLoc], [0, 35]);
+  const layerDepth2 = safeInterp(fLoc, [0, durLoc], [15, -25]);
+
+  const stageW = CANVAS_W - SAFE_LEFT - SAFE_RIGHT;
+  const docDim = calcularCajaContain(stageW - 24, STAGE_H - 120, origAspect);
 
   return (
     <div
@@ -801,77 +811,94 @@ const EscenaSplitDocumental: React.FC<{
         height: STAGE_H,
         display: 'flex',
         flexDirection: 'column',
-        gap: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+        perspective: '1200px',
       }}
     >
-      {/* Mitad superior viva (55%) */}
+      {/* Escena 3D con parallax multicapa y Real-ESRGAN sharpness */}
       <div
         style={{
-          flex: '0 0 56%',
-          backgroundColor: '#160E0B',
-          borderRadius: 14,
-          overflow: 'hidden',
-          border: '2px solid rgba(212,175,55,0.78)',
-          boxShadow: '0 20px 52px rgba(0,0,0,0.82)',
+          width: docDim.w + 24,
+          height: docDim.h + 24,
+          padding: 12,
+          backgroundColor: '#EFE6D5',
+          borderRadius: 12,
+          border: '2px solid #D4AF37',
+          boxShadow: '0 32px 75px rgba(0,0,0,0.85)',
+          transform: `perspective(1400px) rotateX(${camPitch}deg) rotateY(${camYaw}deg) scale(${camZ})`,
+          transformStyle: 'preserve-3d',
           position: 'relative',
-          transform: `scale(${0.96 + 0.04 * sCard})`,
+          overflow: 'hidden',
         }}
       >
-        <VentanaFotoViva
-          videoSrc={idx === 0 ? fotoVideoSrc : undefined}
-          imgSrc={esc.imgSrc || fotoImgSrc}
-          durFrames={durLoc}
-          style={{ width: '100%', height: '100%' }}
-        />
+        {/* Capa de fondo (Documento histórico con upscale simulado) */}
         <div
           style={{
             position: 'absolute',
-            top: 16,
-            left: 16,
-            backgroundColor: 'rgba(123,30,28,0.92)',
-            color: '#F5F0E6',
-            padding: '6px 14px',
-            borderRadius: 5,
-            fontFamily: SANS_STACK,
-            fontSize: 16,
-            fontWeight: 800,
-            letterSpacing: 1.3,
+            inset: 12,
+            transform: `translateZ(${-layerDepth1}px)`,
+            filter: 'contrast(1.12) brightness(0.95) saturate(1.05)',
           }}
         >
-          {anio > 1700 ? `MURCIA · ${anio}` : 'ARCHIVO HISTÓRICO'} {items.length > 1 ? `· ${idx + 1}/${items.length}` : ''}
+          <Img
+            src={staticFile(esc.imgSrc || origSrc)}
+            style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+          />
+          <TexturaPapelRapida opacity={0.08} />
         </div>
-      </div>
 
-      {/* Mitad inferior tipo ficha documental */}
-      <div
-        style={{
-          flex: '1',
-          backgroundColor: '#F4ECE0',
-          borderRadius: 14,
-          border: '2px solid #8C7369',
-          borderLeft: '11px solid #7B1E1C',
-          padding: '20px 26px',
-          boxShadow: '0 16px 42px rgba(0,0,0,0.65)',
-          transform: `translate3d(${slideX}px, ${(1 - sCard) * 20}px, 0)`,
-          position: 'relative',
-          overflow: 'hidden',
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'center',
-        }}
-      >
-        <div style={{ fontFamily: SANS_STACK, fontSize: 15, letterSpacing: 1.8, color: '#7B1E1C', fontWeight: 800 }}>
-          {periodico.toUpperCase()} {fechaDoc ? `· ${fechaDoc}` : ''}
-        </div>
-        <div style={{ fontFamily: SERIF_STACK, fontSize: 30, fontWeight: 800, color: '#221C19', marginTop: 6, lineHeight: 1.18 }}>
-          {esc.titulo || titular}
-        </div>
-        {esc.cita ? (
-          <div style={{ fontFamily: SERIF_STACK, fontSize: 21, fontStyle: 'italic', color: '#4E3F38', marginTop: 10, lineHeight: 1.3 }}>
-            {esc.cita}
+        {/* Capa intermedia: Recortes históricos destacados flotando en profundidad */}
+        <div
+          style={{
+            position: 'absolute',
+            bottom: 24,
+            left: 20,
+            right: 20,
+            backgroundColor: 'rgba(28,20,16,0.92)',
+            borderLeft: '6px solid #D4AF37',
+            borderRadius: 8,
+            padding: '16px 20px',
+            color: '#F9F4EC',
+            boxShadow: '0 20px 48px rgba(0,0,0,0.75)',
+            transform: `translateZ(${layerDepth2}px)`,
+            transformStyle: 'preserve-3d',
+          }}
+        >
+          <div style={{ fontFamily: SANS_STACK, fontSize: 13, letterSpacing: 2, color: '#D4AF37', fontWeight: 900 }}>
+            {periodico.toUpperCase()} {fechaDoc ? `· ${fechaDoc}` : ''} {items.length > 1 ? `· CAPA ${idx + 1}/${items.length}` : ''}
           </div>
-        ) : null}
-        <TexturaPapelRapida opacity={0.09} />
+          <div style={{ fontFamily: SERIF_STACK, fontSize: 26, fontWeight: 800, marginTop: 6, lineHeight: 1.2 }}>
+            {esc.titulo || titular}
+          </div>
+          {esc.cita ? (
+            <div style={{ fontFamily: SERIF_STACK, fontSize: 18, fontStyle: 'italic', color: '#D5C7B0', marginTop: 6 }}>
+              «{esc.cita}»
+            </div>
+          ) : null}
+        </div>
+
+        {/* Etiqueta de año inmersiva */}
+        <div
+          style={{
+            position: 'absolute',
+            top: 20,
+            right: 20,
+            backgroundColor: '#7B1E1C',
+            color: '#FBF5EA',
+            border: '2px solid #D4AF37',
+            borderRadius: 6,
+            padding: '6px 14px',
+            fontFamily: SANS_STACK,
+            fontSize: 18,
+            fontWeight: 900,
+            letterSpacing: 1.5,
+            transform: `translateZ(50px)`,
+            boxShadow: '0 10px 25px rgba(0,0,0,0.5)',
+          }}
+        >
+          {anio > 1700 ? `${anio}` : '3D IMMERSIVE'}
+        </div>
       </div>
     </div>
   );
@@ -1645,15 +1672,17 @@ export const LabEditorial: React.FC<LabEditorialProps> = (props) => {
       {/* 1. LENGUAJE VISUAL REAL SEGÚN props.estilo */}
       <Sequence from={0} durationInFrames={durationInFrames}>
         {estilo === 'cronica_3d' ? (
-          <EscenaSplitDocumental
+          <EscenaCronica3DImmersiva
+            origSrc={props.origSrc}
+            origAspect={origAspect}
             escenas={escenas}
-            fotoVideoSrc={props.fotoRestauradaVideoSrc}
             fotoImgSrc={props.fotoRestauradaImgSrc}
             durFrames={durationInFrames}
             periodico={props.periodico}
             fechaDoc={props.fechaDoc}
             anio={props.anio}
             titular={props.titular}
+            cajas={props.cajasResaltado || []}
             marcasCorte={props.marcasCorte}
           />
         ) : estilo === 'comparativa_archivo' ? (
