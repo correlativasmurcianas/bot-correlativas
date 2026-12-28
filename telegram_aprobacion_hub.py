@@ -5,21 +5,12 @@ para Facebook Reels:
   Fase 1: PENDIENTE_GUION_ENVIO -> PENDIENTE_GUION -> GUION_APROBADO -> (render + QA) -> Fase 2
   Fase 2: PENDIENTE_VIDEO_ENVIO -> sendVideo -> PENDIENTE_VIDEO -> APROBADA -> PUBLICADA
 
-UX sin memorizar comandos:
-- Registra en Telegram el botón `≡ Menú` (`setMyCommands`: `/cola`, `/ayuda`, `/menu`) y
-  envía una barra fija inferior con botones clicables (`📋 Ver cola`, `❓ Ayuda botones`).
-- Cada aviso de confirmación incluye además botones inline (`📋 Ver cola` / `❓ Ayuda botones`).
-- Tras pulsar cualquier botón, además de editar la tarjeta, envía un mensaje nuevo
-  de confirmación con el estado real en SQLite y el resultado real (con enlace) de
-  GitHub Actions, para que nunca quede opaco.
-
-Seguridad inter-proceso:
-- Validación estricta de chat_id, from.id y regex de callback_data (<=32 bytes < 64 límite TG).
-- Bloqueo explícito de aprobación para vídeos/Reels con derechos no comerciales
-  (p. ej. `PENDIENTE_PERMISO` del modo archivo privado).
-- Firma criptográfica approved_sha256 + nonce al aprobar; listar_aprobadas_en_ventana
-  verifica integridad fail-closed y compara timestamps reales en UTC (inmune a Z/+00:00/micros).
-- Disparo a GitHub Actions (X-GitHub-Api-Version: 2026-03-10, permitir_redirects=False).
+Conexión dual y tolerante a fallos:
+- Si el webhook instantáneo de Code.gs (o Cloudflare Worker) está activo (getUpdates devuelve HTTP 409),
+  descarga y confirma automáticamente los eventos pendientes desde la cola de la WebApp (?cron=tg_updates).
+- Si no hay webhook, consulta directamente getUpdates con TELEGRAM_BOT_TOKEN.
+- Registra el botón `≡ Menú` (`/cola`, `/ayuda`, `/menu`) y la barra fija inferior con botones.
+- En Fase 2 (vídeo) ofrece `⚡ Adelantar y publicar hoy` y `📅 Mantener horario óptimo`.
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -774,6 +765,89 @@ def construir_resumen_cola_html(conn: sqlite3.Connection) -> str:
     return "\n".join(lineas)[:_MAX_TELEGRAM_TEXT]
 
 
+def _consultar_cola_webhook_webapp(
+    base_url: str,
+    secret: str,
+    *,
+    ack_update_id: int = 0,
+) -> tuple[int, list[dict[str, object]]]:
+    """Descarga o confirma la cola de actualizaciones desde Code.gs (?cron=tg_updates)."""
+    if not base_url or not base_url.startswith("https://") or not url_publica_segura(base_url, verificar_dns=True):
+        return 0, []
+    params: dict[str, str] = {"cron": "tg_updates"}
+    if secret:
+        params["secret"] = secret
+    if ack_update_id > 0:
+        params["ack_update_id"] = str(int(ack_update_id))
+    sep = "&" if "?" in base_url else "?"
+    full_url = f"{base_url}{sep}{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(  # noqa: S310
+        full_url,
+        headers={"User-Agent": DEFAULT_HTTP_USER_AGENT, "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with abrir_url_segura(
+            req,
+            timeout_s=15.0,
+            verificar_dns=True,
+            permitir_redirects=True,
+        ) as resp:
+            status = int(getattr(resp, "status", 200))
+            raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
+            try:
+                dec: object = json.loads(raw) if raw.strip() else {}
+            except json.JSONDecodeError:
+                dec = {}
+            if isinstance(dec, dict) and bool(dec.get("ok")):
+                raw_upds = dec.get("updates")
+                if isinstance(raw_upds, list):
+                    return status, [u for u in raw_upds if isinstance(u, dict)]
+            return status, []
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        print(f"   [TG WebApp Queue] Error {redactar_secretos(str(exc))[:120]}")
+        return 0, []
+
+
+def _consultar_cola_webhook_worker(
+    worker_url: str,
+    secret: str,
+) -> tuple[int, list[dict[str, object]]]:
+    """Descarga actualizaciones desde Cloudflare Worker si estuviera configurado."""
+    if not worker_url or not worker_url.startswith("https://") or not url_publica_segura(worker_url, verificar_dns=True):
+        return 0, []
+    full_url = f"{worker_url.rstrip('/')}/updates"
+    req = urllib.request.Request(  # noqa: S310
+        full_url,
+        headers={
+            "User-Agent": DEFAULT_HTTP_USER_AGENT,
+            "Accept": "application/json",
+            "Authorization": f"Bearer {secret.strip()}",
+        },
+        method="GET",
+    )
+    try:
+        with abrir_url_segura(
+            req,
+            timeout_s=12.0,
+            verificar_dns=True,
+            permitir_redirects=False,
+        ) as resp:
+            status = int(getattr(resp, "status", 200))
+            raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
+            try:
+                dec: object = json.loads(raw) if raw.strip() else {}
+            except json.JSONDecodeError:
+                dec = {}
+            if isinstance(dec, dict):
+                raw_upds = dec.get("updates") or dec.get("result")
+                if isinstance(raw_upds, list):
+                    return status, [u for u in raw_upds if isinstance(u, dict)]
+            return status, []
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return 0, []
+
+
 class TelegramAprobacionHub:
     """Gestor de tarjetas, vídeos y aprobaciones vía Telegram Bot API nativa."""
 
@@ -992,18 +1066,45 @@ class TelegramAprobacionHub:
                 "allowed_updates": ["callback_query", "message"],
             },
         )
-        if status != 200 or not bool(body.get("ok")):
+
+        updates: list[dict[str, object]] = []
+        origen_canal = "getUpdates"
+        usar_ack_webapp = False
+        webapp_url = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
+        webapp_sec = os.environ.get("WEBAPP_SECRET", "").strip()
+        worker_url = os.environ.get("TG_WORKER_URL", "").strip()
+        worker_sec = os.environ.get("TG_WEBHOOK_SECRET", "").strip()
+
+        if status == 200 and bool(body.get("ok")):
+            raw_upds = body.get("result")
+            if isinstance(raw_upds, list):
+                updates = [u for u in raw_upds if isinstance(u, dict)]
+        elif status == 409 or int(body.get("error_code") or 0) == 409:
+            # Webhook activo en Telegram: consultar la cola de Code.gs o Cloudflare Worker
+            if webapp_url:
+                st_w, upds_w = _consultar_cola_webhook_webapp(webapp_url, webapp_sec, ack_update_id=0)
+                if st_w == 200 and upds_w:
+                    updates = upds_w
+                    origen_canal = "Code.gs Webhook"
+                    usar_ack_webapp = True
+            elif worker_url and worker_sec:
+                st_k, upds_k = _consultar_cola_webhook_worker(worker_url, worker_sec)
+                if st_k == 200 and upds_k:
+                    updates = upds_k
+                    origen_canal = "TG Worker"
+            if not updates:
+                print("   [TG Sync] Webhook activo en Telegram pero sin eventos pendientes en la cola WebApp/Worker.")
+                return resumen
+        else:
             print(f"   [TG getUpdates HTTP {status}] {_sanear_tg_log(str(body.get('description') or ''))[:120]}")
             return resumen
 
-        updates = body.get("result")
-        if not isinstance(updates, list) or not updates:
+        if not updates:
             return resumen
 
+        print(f"   [TG Sync] Procesando {len(updates)} actualización(es) vía {origen_canal}...")
         max_uid = offset - 1
         for upd in updates:
-            if not isinstance(upd, dict):
-                continue
             raw_uid = upd.get("update_id")
             if isinstance(raw_uid, int):
                 max_uid = max(max_uid, raw_uid)
@@ -1011,6 +1112,8 @@ class TelegramAprobacionHub:
 
         if max_uid >= offset:
             _guardar_estado_tg(self._conn, _OFFSET_KV_KEY, str(max_uid + 1))
+            if usar_ack_webapp and webapp_url:
+                _consultar_cola_webhook_webapp(webapp_url, webapp_sec, ack_update_id=max_uid)
 
         if (
             (resumen["guiones_aprobados"] > 0 or resumen["aprobadas_inmediatas"] > 0)
@@ -1023,14 +1126,16 @@ class TelegramAprobacionHub:
                 self._enviar_aviso_html(
                     f"⚙️ <b>GitHub Actions lanzado</b> (<code>{html.escape(det_d)}</code>)\n"
                     "Procesando guiones aprobados / publicaciones inmediatas…"
-                    f"{enlace}"
+                    f"{enlace}",
+                    con_boton_cola=True,
                 )
             else:
                 self._enviar_aviso_html(
                     f"⚠️ <b>No se pudo lanzar GitHub Actions automáticamente</b> (<code>{html.escape(det_d)}</code>)\n"
                     "Tus aprobaciones SÍ están guardadas en <code>ecosistema.db</code>, pero requieren "
                     "<code>GH_PAT</code> con permiso de workflows o ejecutar manualmente "
-                    "<code>ecosistema_diario.yml</code> (modo <code>solo_telegram_y_publicar</code>)."
+                    "<code>ecosistema_diario.yml</code> (modo <code>solo_telegram_y_publicar</code>).",
+                    con_boton_cola=True,
                 )
         return resumen
 
