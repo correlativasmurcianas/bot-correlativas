@@ -16,17 +16,17 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -58,6 +58,11 @@ jobs:
           echo "risk_label=${RISK_LABEL}" >> "$GITHUB_OUTPUT"
           echo "risk_note=${RISK_NOTE}" >> "$GITHUB_OUTPUT"
 
+          if [ "${PREV}" = "${LATEST}" ]; then
+            echo "Remotion ya está en la última versión (${LATEST})."
+            exit 0
+          fi
+
           node -e '
             const fs = require("fs");
             const latest = process.argv[1];
@@ -78,6 +83,7 @@ jobs:
           npx remotion compositions src/index.ts
 
       - name: Run CI quality gate (Ruff + AppsScript + Tests)
+        if: steps.remotion_upd.outputs.prev_remotion != steps.remotion_upd.outputs.latest_remotion
         run: |
           set -euo pipefail
           ruff check . --select E9,F63,F7,F82,F823
@@ -92,7 +98,7 @@ jobs:
             python -m unittest -v tests_ecosistema_completo.py
           fi
 
-      - name: Create PR if stack updated cleanly
+      - name: Create PR if Remotion really updated
         env:
           GH_TOKEN: ${{ github.token }}
           PREV_REMOTION: ${{ steps.remotion_upd.outputs.prev_remotion }}
@@ -101,23 +107,37 @@ jobs:
           RISK_NOTE: ${{ steps.remotion_upd.outputs.risk_note }}
         run: |
           set -euo pipefail
-          if [ -z "$(git status --porcelain remotion_tv/package.json remotion_tv/package-lock.json)" ]; then
+          if [ "${PREV_REMOTION}" = "${LATEST_REMOTION}" ]; then
+            echo "Sin cambio de versión de Remotion (${LATEST_REMOTION})."
+            exit 0
+          fi
+          if [ -z "$(git status --porcelain remotion_tv/package.json)" ]; then
             echo "Todo el stack ya está al día."
             exit 0
           fi
+
           BRANCH="auto-update/remotion-${LATEST_REMOTION}"
           git config user.name "Correlativas Auto-Updater"
           git config user.email "updater@correlativas.local"
           git checkout -B "${BRANCH}"
-          git add remotion_tv/package.json remotion_tv/package-lock.json
+          git add remotion_tv/package.json
+          if git ls-files --error-unmatch remotion_tv/package-lock.json >/dev/null 2>&1; then
+            git add remotion_tv/package-lock.json
+          else
+            rm -f remotion_tv/package-lock.json
+          fi
           git commit -m "chore(auto-update): Remotion ${PREV_REMOTION} -> ${LATEST_REMOTION}"
           git push -f origin "${BRANCH}"
-          gh pr create \
+
+          PR_BODY="${RISK_NOTE}
+
+Checks pasados: exact-pin + tsc --noEmit + remotion compositions + ruff + tests_sistema.py + tests_ecosistema_completo.py ✅.
+Al hacer merge, docker_base.yml reconstruirá y probará la imagen Docker automáticamente (con backup :prev)."
+
+          if ! gh pr create \
             --base main \
             --head "${BRANCH}" \
             --title "${RISK_LABEL} Remotion ${PREV_REMOTION} → ${LATEST_REMOTION}" \
-            --body "${RISK_NOTE}
-
-          Checks pasados: exact-pin + tsc --noEmit + remotion compositions + ruff + tests_sistema.py + tests_ecosistema_completo.py ✅.
-          Al hacer merge, docker_base.yml reconstruirá y probará la imagen Docker automáticamente (con backup :prev)."
-          || echo "El PR para ${BRANCH} ya existe y ha sido actualizado."
+            --body "${PR_BODY}"; then
+            echo "El PR para ${BRANCH} ya existe y ha sido actualizado."
+          fi
