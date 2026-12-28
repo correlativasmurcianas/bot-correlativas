@@ -119,5 +119,5 @@ jobs:
             --body "${RISK_NOTE}
 
           Checks pasados: exact-pin + tsc --noEmit + remotion compositions + ruff + tests_sistema.py + tests_ecosistema_completo.py ✅.
-          Al hacer merge, docker_base.yml reconstruirá y probará la imagen Docker automáticamente (con backup :prev)." \
-            || echo "El PR para ${BRANCH} ya existe y ha sido actualizado."
+          Al hacer merge, docker_base.yml reconstruirá y probará la imagen Docker automáticamente (con backup :prev)."
+          || echo "El PR para ${BRANCH} ya existe y ha sido actualizado."
