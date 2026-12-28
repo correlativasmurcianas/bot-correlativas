@@ -11,9 +11,9 @@ Características clave:
 - Misma voz humana de Instagram (`reels_maker.generar_audio_y_srt`: Gemini TTS 'Charon'
   -> Edge 'AlvaroNeural' -> Piper + faster-whisper + marchas -14 LUFS ducking).
 - QA visual ESTRICTAMENTE fail-closed (`auditor_creativo.reauditar_video_demo_lab`).
-- Subida Drive doble vía (`sheets_drive_seguro.subir_archivo_drive_seguro`).
+- Subida Drive doble vía con reintento compacto si supera el límite binario de Apps Script.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -21,12 +21,13 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
-import io
 import json
 import os
 import random
 import re
+import shutil
 import sqlite3
+import subprocess
 import tempfile
 import textwrap
 import urllib.error
@@ -71,7 +72,11 @@ from radar_tendencias_y_visual_qa import (
     obtener_tendencias_cache,
     validar_voz_y_guion_humano,
 )
-from sheets_drive_seguro import SheetsClienteSeguro, subir_archivo_drive_seguro
+from sheets_drive_seguro import (
+    MAX_BYTES_APPS_SCRIPT_BIN,
+    SheetsClienteSeguro,
+    subir_archivo_drive_seguro,
+)
 from telegram_aprobacion_hub import (
     PropuestaAprobacion,
     TelegramAprobacionHub,
@@ -100,6 +105,14 @@ _ALIAS_ESTILOS_FB: dict[str, str] = {
 MAX_BYTES_IMAGEN = 20_000_000
 NOTA_MINIMA_VIDEO_FB = 7
 NOTA_MINIMA_GUION_FB = 7.5
+_ENV_CLAVES_VISION: tuple[str, ...] = (
+    "GEMINI_API_KEY",
+    "GROQ_API_KEY",
+    "ZAI_API_KEY",
+    "NVIDIA_API_KEY",
+    "OPENROUTER_API_KEY",
+    "COHERE_API_KEY",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -480,7 +493,7 @@ def _descargar_pil_seguro(url_o_id: str) -> object | None:
         return None
     req = urllib.request.Request(  # noqa: S310
         url_directa,
-        headers={"User-Agent": "LasCorrelativasMurcianas-FBReels/3.0"},
+        headers={"User-Agent": "LasCorrelativasMurcianas-FBReels/3.1"},
         method="GET",
     )
     try:
@@ -516,7 +529,8 @@ def _auditar_mp4_fail_closed(
             "nota_1_10": 0,
             "diagnostico_duro": "FAIL-CLOSED: auditor_creativo.py no disponible.",
         }
-    if not os.environ.get("GEMINI_API_KEY", "").strip() and not os.environ.get("GROQ_API_KEY", "").strip():
+    tiene_clave_vision = any(os.environ.get(k, "").strip() for k in _ENV_CLAVES_VISION)
+    if not tiene_clave_vision:
         return {
             "aprobado": False,
             "nota_1_10": 0,
@@ -594,6 +608,67 @@ def _cerrar_imgs_seguro(imgs: list[object]) -> None:
                 close_fn()
             except Exception:
                 pass
+
+
+def _recomprimir_mp4_para_drive(src_mp4: Path, dst_mp4: Path) -> bool:
+    """Reduce bitrate para que el MP4 quepa bajo el límite binario de Apps Script (<32 MB)."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin is None or not src_mp4.is_file():
+        return False
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-threads", "2",
+        "-i", str(src_mp4),
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", "26",
+        "-maxrate", "2200k",
+        "-bufsize", "4400k",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(dst_mp4),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return proc.returncode == 0 and dst_mp4.is_file() and dst_mp4.stat().st_size > 20_000
+
+
+def _subir_reel_drive_con_respaldo(mp4_path: Path, nombre_drive: str) -> tuple[str, str]:
+    drive_url_env = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
+    webapp_sec = os.environ.get("WEBAPP_SECRET", "").strip()
+    folder = os.environ.get("FB_REELS_DRIVE_FOLDER_ID", "FACEBOOK_REELS_PROPIOS").strip() or "FACEBOOK_REELS_PROPIOS"
+
+    drive_url, metodo_dr = subir_archivo_drive_seguro(
+        mp4_path,
+        nombre_drive,
+        mime_type="video/mp4",
+        folder_id=folder,
+        drive_upload_url=drive_url_env,
+        webapp_secret=webapp_sec,
+    )
+    if drive_url:
+        return drive_url, metodo_dr
+
+    if mp4_path.is_file() and mp4_path.stat().st_size > MAX_BYTES_APPS_SCRIPT_BIN:
+        with tempfile.TemporaryDirectory(prefix="fb_cmp_") as td:
+            cmp_mp4 = Path(td) / f"cmp_{mp4_path.name}"
+            if _recomprimir_mp4_para_drive(mp4_path, cmp_mp4):
+                drive_url, metodo_dr = subir_archivo_drive_seguro(
+                    cmp_mp4,
+                    nombre_drive,
+                    mime_type="video/mp4",
+                    folder_id=folder,
+                    drive_upload_url=drive_url_env,
+                    webapp_secret=webapp_sec,
+                )
+                if drive_url:
+                    return drive_url, f"{metodo_dr}_compacto"
+    return "", metodo_dr
 
 
 def renderizar_reel_facebook(
@@ -759,7 +834,6 @@ def renderizar_reel_facebook(
             if not salida_mp4.is_file() or salida_mp4.stat().st_size < 30_000:
                 return False, f"El render con {modo_elegido} no produjo un MP4 válido.", {}
     finally:
-        # Cierra cualquier PIL.Image que no sea el mismo objeto (orig_img está en lam_imgs[0])
         objs_cerrar = list(lam_imgs)
         if orig_img is not None and orig_img not in lam_imgs:
             objs_cerrar.append(orig_img)
@@ -776,6 +850,7 @@ def renderizar_reel_facebook(
         titulo,
     )
     if not bool(audit_vis.get("aprobado", False)):
+        salida_mp4.unlink(missing_ok=True)
         return False, f"QA visual rechazó el MP4: {str(audit_vis.get('diagnostico_duro') or '')[:260]}", audit_vis
     return True, "OK", audit_vis
 
@@ -932,14 +1007,12 @@ def renderizar_guiones_aprobados(
             fallidos.append({"aprobacion_id": aid, "error": msg[:260]})
             continue
 
-        drive_url, metodo_dr = subir_archivo_drive_seguro(
-            mp4_path,
-            f"FB_REEL_{aid}.mp4",
-            mime_type="video/mp4",
-            folder_id=os.environ.get("FB_REELS_DRIVE_FOLDER_ID", "FACEBOOK_REELS_PROPIOS").strip() or "FACEBOOK_REELS_PROPIOS",
-        )
+        drive_url, metodo_dr = _subir_reel_drive_con_respaldo(mp4_path, f"FB_REEL_{aid}.mp4")
         if drive_url:
             print(f"   [FB Reel Drive] {aid} subido vía {metodo_dr}.")
+        else:
+            print(f"   ⚠️ [FB Reel Drive] {aid} sin URL de Drive ({metodo_dr}); quedará solo local en este ciclo.")
+
         payload["fase"] = "VIDEO"
         payload["video_salida"] = str(mp4_path)
         payload["ruta_video_render"] = str(mp4_path)
