@@ -2,13 +2,16 @@ name: Detector Rápido Telegram (dispara Ecosistema)
 
 on:
   schedule:
-    # Cada 15 minutos, desplazado del minuto 0
-    - cron: "2,17,32,47 * * * *"
+    # Cada 5 minutos, desplazado del minuto 0
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
+  repository_dispatch:
+    types:
+      - telegram_update
   workflow_dispatch:
 
 concurrency:
   group: telegram-worker-peek
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -19,8 +22,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Comprobar clics pendientes (getUpdates directo o Worker si hay webhook)
+      - name: Comprobar clics pendientes y disparar Ecosistema
         env:
+          EVENT_NAME: ${{ github.event_name }}
           TG_WORKER_URL: ${{ vars.TG_WORKER_URL }}
           TG_WEBHOOK_SECRET: ${{ secrets.TG_WEBHOOK_SECRET }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -34,10 +38,13 @@ jobs:
           COUNT=0
           USAR_WORKER=0
 
-          if [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
+          if [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            COUNT=1
+            echo "Modo: repository_dispatch instantáneo (telegram_update)"
+          elif [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
             # 1) Intenta getUpdates sin offset (no consume clics).
             #    Telegram devuelve 200 si NO hay webhook y 409 si hay webhook activo.
-            HTTP_TG=$(curl --silent --max-time 10 \
+            HTTP_TG=$(curl --silent --max-time 10 --max-redirs 0 \
               --proto '=https' --tlsv1.2 \
               -o "$RESP_FILE" -w "%{http_code}" \
               "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?limit=10&timeout=0&allowed_updates=%5B%22callback_query%22%2C%22message%22%5D" || echo "000")
@@ -77,12 +84,12 @@ jobs:
               esac
 
               BASE_URL="${TG_WORKER_URL%/}"
-              HTTP_CODE=$(curl --silent --show-error --max-time 10 \
+              HTTP_CODE=$(curl --silent --show-error --max-time 10 --max-redirs 0 \
                 --proto '=https' --tlsv1.2 \
                 -o "$RESP_FILE" -w "%{http_code}" \
                 -H "Accept: application/json" \
                 -H "Authorization: Bearer ${TG_WEBHOOK_SECRET}" \
-                -H "User-Agent: Correlativas-TG-Peek/2.1" \
+                -H "User-Agent: Correlativas-TG-Peek/2.2" \
                 "${BASE_URL}/updates" || echo "000")
 
               if [ "$HTTP_CODE" != "200" ]; then
@@ -112,28 +119,30 @@ jobs:
             exit 0
           fi
 
-          ACTIVOS=$(curl --silent --max-time 10 \
+          # Comprueba solo si YA hay un run en cola (queued/waiting).
+          # Si solo hay un run in_progress (p. ej. videoteca), encolamos otro para no perder el clic.
+          EN_COLA=$(curl --silent --max-time 10 --max-redirs 0 \
             -H "Authorization: Bearer ${GH_TOKEN}" \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2026-03-10" \
-            "https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/ecosistema_diario.yml/runs?per_page=5" \
+            "https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/ecosistema_diario.yml/runs?per_page=8" \
             | python3 - <<'PY'
           import json, sys
           try:
               d = json.load(sys.stdin)
               runs = d.get("workflow_runs") or []
-              print(sum(1 for r in runs if str(r.get("status") or "") in ("queued", "in_progress", "waiting")))
+              print(sum(1 for r in runs if str(r.get("status") or "") in ("queued", "waiting")))
           except Exception:
               print(0)
           PY
           )
 
-          if [ "${ACTIVOS:-0}" -gt 0 ]; then
-            echo "ecosistema_diario.yml ya está activo (${ACTIVOS}); procesará los ${COUNT} clics."
+          if [ "${EN_COLA:-0}" -gt 0 ]; then
+            echo "ecosistema_diario.yml ya tiene ${EN_COLA} ejecución(es) en cola; procesará los ${COUNT} clics."
             exit 0
           fi
 
-          DISP_CODE=$(curl --silent --show-error --max-time 15 \
+          DISP_CODE=$(curl --silent --show-error --max-time 15 --max-redirs 0 \
             -o /tmp/disp_resp.json -w "%{http_code}" \
             -X POST \
             -H "Authorization: Bearer ${GH_TOKEN}" \
@@ -145,5 +154,5 @@ jobs:
 
           echo "Dispatch ecosistema_diario.yml (solo_telegram_y_publicar) -> HTTP ${DISP_CODE}"
           if [ "$DISP_CODE" != "200" ] && [ "$DISP_CODE" != "204" ]; then
-            echo "::warning::No se pudo disparar ecosistema_diario.yml (HTTP ${DISP_CODE})."
+            echo "::warning::No se pudo disparar ecosistema_diario.yml (HTTP ${DISP_CODE}): $(cat /tmp/disp_resp.json 2>/dev/null | head -c 200)"
           fi
