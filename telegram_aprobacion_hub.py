@@ -5,19 +5,16 @@ para Facebook Reels:
   Fase 1: PENDIENTE_GUION_ENVIO -> PENDIENTE_GUION -> GUION_APROBADO
   Fase 2: PENDIENTE_VIDEO_ENVIO -> sendVideo -> PENDIENTE_VIDEO -> APROBADA -> PUBLICADA
 
-Autodetección `getUpdates` vs Cloudflare Worker:
-- Prueba primero `getUpdates` directo en Telegram: si responde HTTP 200 (sin webhook),
-  procesa todo directamente aunque `TG_WORKER_URL` siga definida en Variables.
-- Solo si Telegram responde HTTP 409 (webhook activo) consulta `TG_WORKER_URL/updates` + `/ack`.
+Conexión 100% directa y nativa con Telegram Bot API (sin dependencia de Cloudflare):
+- Consulta getUpdates directamente con TELEGRAM_BOT_TOKEN.
+- Al pulsar Aceptar en Fase 2 (vídeo), ajusta la franja a AHORA MISMO, sella el SHA-256
+  y dispara inmediatamente GitHub Actions para publicar sin esperas.
 
 Seguridad inter-proceso:
-- Validación estricta de `chat_id`, `from.id` (TELEGRAM_ADMIN_USER_ID en grupos o
-  chat privado positivo) y regex de `callback_data` (<=29 bytes < 64 límite TG).
-- Firma criptográfica `approved_sha256` + `nonce` al aprobar; `listar_aprobadas_en_ventana`
+- Validación estricta de chat_id, from.id y regex de callback_data.
+- Firma criptográfica approved_sha256 + nonce al aprobar; listar_aprobadas_en_ventana
   verifica integridad fail-closed antes de entregar una pieza a cualquier publicador.
-- Disparo real a GitHub Actions (`X-GitHub-Api-Version: 2026-03-10`, HTTP 200 con run URL
-  o 204) solo fuera de `completo`/`solo_telegram_y_publicar`, con mensajes 100% honestos.
-- Estado persistido en `estado_sistema_kv` (separado de `cache_ogc`) con migración única.
+- Disparo a GitHub Actions (X-GitHub-Api-Version: 2026-03-10).
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -99,7 +96,7 @@ def _ya_en_ciclo_render_o_publicacion() -> bool:
 
 
 def _disparar_workflow_ecosistema(modo: str = "solo_telegram_y_publicar") -> tuple[bool, str, str]:
-    """Dispara `ecosistema_diario.yml` vía GitHub REST API `2026-03-10`."""
+    """Dispara `ecosistema_diario.yml` vía GitHub REST API `2026-03-10` [7]."""
     token = (os.environ.get("GH_PAT") or os.environ.get("GITHUB_PAT") or "").strip()
     repo = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
     if not token:
@@ -502,7 +499,7 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
 
 def _construir_teclado_revision(aprobacion_id: str, preview_url: str, *, es_guion: bool = False) -> dict[str, object]:
     fila_acciones: list[dict[str, str]] = [
-        {"text": "✅ Aceptar guion" if es_guion else "✅ Aceptar", "callback_data": f"APROBAR:{aprobacion_id}"},
+        {"text": "✅ Aceptar guion" if es_guion else "🚀 Aceptar y Publicar", "callback_data": f"APROBAR:{aprobacion_id}"},
         {"text": "✏️ Modificar", "callback_data": f"MODIFICAR:{aprobacion_id}"},
         {"text": "❌ Rechazar", "callback_data": f"RECHAZAR:{aprobacion_id}"},
     ]
@@ -594,48 +591,8 @@ def _parsear_directivas_edicion(
     return nuevo, nuevo_slot_utc, nuevo_slot_es, " | ".join(notas_extra), advertencias
 
 
-def _worker_json_call(
-    url: str,
-    secret: str,
-    *,
-    method: str = "GET",
-    payload: dict[str, object] | None = None,
-) -> dict[str, object] | None:
-    if not url or not url.lower().startswith("https://") or not url_publica_segura(url, verificar_dns=True):
-        print(f"   [TG Worker] URL bloqueada (exige HTTPS público): {_sanear_tg_log(url)}")
-        return None
-    headers = {"Accept": "application/json", "User-Agent": DEFAULT_HTTP_USER_AGENT}
-    if secret:
-        headers["Authorization"] = f"Bearer {secret}"
-    data_b: bytes | None = None
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-        data_b = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data_b, headers=headers, method=method)  # noqa: S310
-    try:
-        with abrir_url_segura(
-            req,
-            timeout_s=15.0,
-            verificar_dns=True,
-            permitir_redirects=False,
-        ) as resp:
-            status_code = int(getattr(resp, "status", 0))
-            if status_code >= 400:
-                print(f"   [TG Worker HTTP {status_code}]")
-                return None
-            raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
-            dec: object = json.loads(raw) if raw.strip() else {}
-            return dec if isinstance(dec, dict) else None
-    except urllib.error.HTTPError as exc_http:
-        print(f"   [TG Worker HTTP {exc_http.code}] (¿coincide TG_WEBHOOK_SECRET?)")
-        return None
-    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc_net:
-        print(f"   [TG Worker Error] {_sanear_tg_log(str(exc_net))[:120]}")
-        return None
-
-
 class TelegramAprobacionHub:
-    """Gestor blindado de tarjetas, vídeos de vista previa y respuestas Telegram Bot API."""
+    """Gestor de tarjetas, vídeos y aprobaciones vía Telegram Bot API nativa."""
 
     def __init__(
         self,
@@ -652,8 +609,6 @@ class TelegramAprobacionHub:
         self._admin_user_id = (
             admin_user_id.strip() or os.environ.get("TELEGRAM_ADMIN_USER_ID", "").strip()
         )
-        self._usa_worker = transport is None
-        self._webhook_activo = False
         self._transport: TelegramTransportProtocol = transport or UrllibTelegramTransport()
 
     def _call(self, method: str, payload: dict[str, object]) -> tuple[int, dict[str, object]]:
@@ -661,7 +616,6 @@ class TelegramAprobacionHub:
         return self._transport.post_json(url, payload)
 
     def _remitente_autorizado(self, chat_id: str, from_user_obj: object) -> tuple[bool, str]:
-        """Valida estrictamente chat_id y, cuando exista, from.id."""
         if chat_id != self._chat_id:
             return False, ""
         from_id = ""
@@ -771,7 +725,7 @@ class TelegramAprobacionHub:
         return enviados
 
     def sincronizar_respuestas_telegram(self) -> dict[str, int]:
-        """Autodetecta `getUpdates` directo (HTTP 200) y solo usa Worker si hay webhook (409)."""
+        """Consulta directamente la cola oficial de getUpdates de Telegram."""
         resumen: dict[str, int] = {
             "aprobadas": 0,
             "guiones_aprobados": 0,
@@ -793,50 +747,25 @@ class TelegramAprobacionHub:
                 "allowed_updates": ["callback_query", "message"],
             },
         )
-        if status == 200 and bool(body.get("ok")):
-            self._webhook_activo = False
-            updates = body.get("result")
-            if not isinstance(updates, list) or not updates:
-                return resumen
-            max_uid = offset - 1
-            for upd in updates:
-                if not isinstance(upd, dict):
-                    continue
-                raw_uid = upd.get("update_id")
-                if isinstance(raw_uid, int):
-                    max_uid = max(max_uid, raw_uid)
-                self._despachar_update(upd, resumen)
-            if max_uid >= offset:
-                _guardar_estado_tg(self._conn, _OFFSET_KV_KEY, str(max_uid + 1))
+        if status != 200 or not bool(body.get("ok")):
+            print(f"   [TG getUpdates HTTP {status}] {_sanear_tg_log(str(body.get('description') or ''))[:120]}")
             return resumen
 
-        worker_base = os.environ.get("TG_WORKER_URL", "").strip().rstrip("/")
-        worker_sec = os.environ.get("TG_WEBHOOK_SECRET", "").strip()
-        if status == 409 and self._usa_worker and worker_base:
-            self._webhook_activo = True
-            data_w = _worker_json_call(f"{worker_base}/updates", worker_sec, method="GET")
-            if data_w is not None and isinstance(data_w.get("updates"), list):
-                print(f"   [TG Worker] updates_recibidos={len(data_w['updates'])}")
-                ack_keys: list[str] = []
-                for item in data_w["updates"]:
-                    if not isinstance(item, dict):
-                        continue
-                    k_w = str(item.get("key") or "")
-                    upd_w = item.get("update")
-                    if isinstance(upd_w, dict):
-                        self._despachar_update(upd_w, resumen)
-                        if k_w:
-                            ack_keys.append(k_w)
-                if ack_keys:
-                    _worker_json_call(
-                        f"{worker_base}/ack",
-                        worker_sec,
-                        method="POST",
-                        payload={"keys": ack_keys},
-                    )
-                return resumen
-        elif status != 200:
-            print(f"   [TG getUpdates HTTP {status}] {_sanear_tg_log(str(body.get('description') or ''))[:120]}")
+        updates = body.get("result")
+        if not isinstance(updates, list) or not updates:
+            return resumen
+
+        max_uid = offset - 1
+        for upd in updates:
+            if not isinstance(upd, dict):
+                continue
+            raw_uid = upd.get("update_id")
+            if isinstance(raw_uid, int):
+                max_uid = max(max_uid, raw_uid)
+            self._despachar_update(upd, resumen)
+
+        if max_uid >= offset:
+            _guardar_estado_tg(self._conn, _OFFSET_KV_KEY, str(max_uid + 1))
         return resumen
 
     def _despachar_update(self, upd: dict[str, object], resumen: dict[str, int]) -> None:
@@ -871,35 +800,6 @@ class TelegramAprobacionHub:
                     "text": html_txt[:_MAX_TELEGRAM_TEXT],
                 },
             )
-
-    def _estado_render_honesto(self) -> tuple[str, str]:
-        """Devuelve (texto_popup_corto, texto_html_cuerpo) según si hay render real."""
-        if _ya_en_ciclo_render_o_publicacion():
-            return (
-                "🎬 Guion aprobado. Renderizando en este ciclo.",
-                "<i>Renderizando vídeo MP4 en este mismo ciclo de GitHub Actions...</i>",
-            )
-        auto_disp = os.environ.get("TG_AUTO_DISPATCH_GITHUB", "1").strip() != "0"
-        if self._usa_worker and auto_disp:
-            ok_d, det_d, run_url = _disparar_workflow_ecosistema("solo_telegram_y_publicar")
-            if ok_d:
-                enlace = (
-                    f' (<a href="{html.escape(run_url, quote=True)}">ver ejecución</a>)'
-                    if run_url
-                    else ""
-                )
-                return (
-                    f"🎬 Guion aprobado. Render lanzado ({det_d}).",
-                    f"<i>Render lanzado en GitHub Actions ({html.escape(det_d)}){enlace}. Te enviaré el MP4 aquí al terminar.</i>",
-                )
-            return (
-                f"Guardado ({det_d}). Pendiente de ciclo.",
-                f"<i>Guardado como GUION_APROBADO; no se lanzó workflow automático ({html.escape(det_d)}). Se renderizará en el próximo ciclo.</i>",
-            )
-        return (
-            "Guion guardado como GUION_APROBADO.",
-            "<i>Guardado como GUION_APROBADO. Se renderizará en el próximo ciclo de GitHub Actions.</i>",
-        )
 
     def _procesar_callback(self, cb: dict[str, object], resumen: dict[str, int]) -> None:
         cb_id = str(cb.get("id") or "")
@@ -961,43 +861,95 @@ class TelegramAprobacionHub:
                 )
                 self._conn.commit()
                 resumen["guiones_aprobados"] += 1
-                popup_txt, html_estado = self._estado_render_honesto()
+
+                if _ya_en_ciclo_render_o_publicacion():
+                    txt_popup = "🎬 Guion aprobado. Renderizando en este ciclo."
+                    txt_cuerpo = "<i>Renderizando vídeo MP4 en este mismo ciclo de GitHub Actions...</i>"
+                else:
+                    ok_d, det_d, run_url = _disparar_workflow_ecosistema("solo_telegram_y_publicar")
+                    enlace = f' (<a href="{html.escape(run_url, quote=True)}">ver ejecución</a>)' if run_url else ""
+                    txt_popup = f"🎬 Guion aprobado. {det_d}"
+                    txt_cuerpo = (
+                        f"<i>Render lanzado en GitHub Actions ({html.escape(det_d)}){enlace}. "
+                        "Te enviaré el MP4 aquí al terminar.</i>"
+                        if ok_d
+                        else f"<i>Guardado como GUION_APROBADO ({html.escape(det_d)}). Se renderizará en el próximo ciclo.</i>"
+                    )
+
                 if cb_id:
-                    self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": popup_txt})
+                    self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": txt_popup})
                 self._editar_mensaje_o_caption(
                     msg_id,
                     es_media,
                     (
                         f"🎬 <b>GUION APROBADO</b> · <code>{html.escape(aid)}</code>\n"
                         f"<b>Título:</b> {html.escape(str(row['titulo']))}\n"
-                        f"{html_estado}"
+                        f"{txt_cuerpo}"
                     ),
                 )
             else:
-                firma_sha = _calcular_hash_fila(row, payload)
+                # FASE 2: VÍDEO APROBADO -> SELLAR Y PUBLICAR INMEDIATAMENTE
+                slot_ahora_utc = utc_now_iso()
+                slot_ahora_madrid = datetime.now(TZ_MADRID).strftime("%Y-%m-%d %H:%M")
+                payload["slot_propuesto_utc"] = slot_ahora_utc
+                payload["slot_propuesto_madrid"] = slot_ahora_madrid
+
+                firma_sha = calcular_hash_aprobacion(
+                    plataforma=str(row["plataforma"]),
+                    slot_propuesto_utc=slot_ahora_utc,
+                    titulo=str(row["titulo"]),
+                    preview_url=str(row["preview_url"] or ""),
+                    derechos_uso=str(row["derechos_uso"]),
+                    copy_principal=extraer_copy_canonico(payload),
+                )
                 nonce = secrets.token_hex(16)
                 self._conn.execute(
                     """
                     UPDATE telegram_aprobaciones
-                    SET estado = 'APROBADA', approved_sha256 = ?, approved_by_user_id = ?,
-                        approved_at = ?, nonce = ?, actualizado_en = ?
+                    SET estado = 'APROBADA', slot_propuesto_utc = ?, slot_propuesto_madrid = ?,
+                        approved_sha256 = ?, approved_by_user_id = ?,
+                        approved_at = ?, nonce = ?, payload_json = ?, actualizado_en = ?
                     WHERE aprobacion_id = ?
                     """,
-                    (firma_sha, from_id, ahora, nonce, ahora, aid),
+                    (
+                        slot_ahora_utc,
+                        slot_ahora_madrid,
+                        firma_sha,
+                        from_id,
+                        ahora,
+                        nonce,
+                        json.dumps(payload, ensure_ascii=False),
+                        ahora,
+                        aid,
+                    ),
                 )
                 self._conn.commit()
                 resumen["aprobadas"] += 1
+
+                if _ya_en_ciclo_render_o_publicacion():
+                    txt_popup = "🚀 Aprobada. Publicando en este ciclo."
+                    txt_cuerpo = "<i>Publicando ahora en Facebook dentro de este ciclo...</i>"
+                else:
+                    ok_d, det_d, run_url = _disparar_workflow_ecosistema("solo_telegram_y_publicar")
+                    enlace = f' (<a href="{html.escape(run_url, quote=True)}">ver ejecución</a>)' if run_url else ""
+                    txt_popup = f"🚀 Aprobada. {det_d}"
+                    txt_cuerpo = (
+                        f"<i>Publicación lanzada en GitHub Actions ({html.escape(det_d)}){enlace}...</i>"
+                        if ok_d
+                        else f"<i>Guardada como APROBADA ({html.escape(det_d)}). Se publicará en el próximo ciclo.</i>"
+                    )
+
                 if cb_id:
-                    self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "✅ Aprobada y sellada para su franja."})
+                    self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": txt_popup})
                 self._editar_mensaje_o_caption(
                     msg_id,
                     es_media,
                     (
-                        f"✅ <b>APROBADA</b> · <code>{html.escape(aid)}</code>\n"
+                        f"🚀 <b>APROBADA Y PUBLICANDO</b> · <code>{html.escape(aid)}</code>\n"
                         f"<b>Plataforma:</b> {html.escape(str(row['plataforma']).upper())}\n"
-                        f"<b>Se publicará en franja óptima:</b> {html.escape(str(row['slot_propuesto_madrid']))}\n"
                         f"<b>Sello integridad:</b> <code>{firma_sha[:12]}</code>\n"
-                        f"<b>Título:</b> {html.escape(str(row['titulo']))}"
+                        f"<b>Título:</b> {html.escape(str(row['titulo']))}\n\n"
+                        f"{txt_cuerpo}"
                     ),
                 )
         elif accion == "RECHAZAR":
@@ -1035,26 +987,25 @@ class TelegramAprobacionHub:
             resumen["solicitadas_mod"] += 1
             if cb_id:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Envía tu modificación."})
-            if not self._webhook_activo:
-                self._call(
-                    "sendMessage",
-                    {
-                        "chat_id": self._chat_id,
-                        "parse_mode": "HTML",
-                        "text": (
-                            f"✏️ <b>Modificar</b> <code>{html.escape(aid)}</code> ({html.escape(str(row['titulo']))})\n\n"
-                            "Responde con cualquiera de estas líneas:\n"
-                            "<code>HORA: 2026-12-28 20:15</code>\n"
-                            "<code>TITULO: Nuevo título</code>\n"
-                            "<code>HOOK: Nuevo gancho</code>\n"
-                            "<code>GUION: Nueva locución completa</code>\n"
-                            "<code>ESTILO: FB_CRONICA_RECORTE | FB_ARCHIVO_VIVO | FB_MISTERIO_DEBATE</code>\n"
-                            "<code>COPY: Nuevo texto del post</code>\n"
-                            "<code>NOTAS: Indicaciones para el agente</code>"
-                        ),
-                        "reply_markup": {"force_reply": True, "selective": True},
-                    },
-                )
+            self._call(
+                "sendMessage",
+                {
+                    "chat_id": self._chat_id,
+                    "parse_mode": "HTML",
+                    "text": (
+                        f"✏️ <b>Modificar</b> <code>{html.escape(aid)}</code> ({html.escape(str(row['titulo']))})\n\n"
+                        "Responde con cualquiera de estas líneas:\n"
+                        "<code>HORA: 2026-12-28 20:15</code>\n"
+                        "<code>TITULO: Nuevo título</code>\n"
+                        "<code>HOOK: Nuevo gancho</code>\n"
+                        "<code>GUION: Nueva locución completa</code>\n"
+                        "<code>ESTILO: FB_CRONICA_RECORTE | FB_ARCHIVO_VIVO | FB_MISTERIO_DEBATE</code>\n"
+                        "<code>COPY: Nuevo texto del post</code>\n"
+                        "<code>NOTAS: Indicaciones para el agente</code>"
+                    ),
+                    "reply_markup": {"force_reply": True, "selective": True},
+                },
+            )
 
     def _procesar_mensaje_edicion(self, msg: dict[str, object], resumen: dict[str, int]) -> None:
         chat_obj = msg.get("chat")
@@ -1148,7 +1099,7 @@ class TelegramAprobacionHub:
                 "reply_markup": {
                     "inline_keyboard": [
                         [
-                            {"text": "✅ Aceptar guion" if es_fase_guion else "✅ Aceptar ya", "callback_data": f"APROBAR:{aid}"},
+                            {"text": "✅ Aceptar guion" if es_fase_guion else "🚀 Aceptar y Publicar", "callback_data": f"APROBAR:{aid}"},
                             {"text": "❌ Rechazar", "callback_data": f"RECHAZAR:{aid}"},
                         ]
                     ]
