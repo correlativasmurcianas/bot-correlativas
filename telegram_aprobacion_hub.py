@@ -5,19 +5,21 @@ para Facebook Reels:
   Fase 1: PENDIENTE_GUION_ENVIO -> PENDIENTE_GUION -> GUION_APROBADO -> (render + QA) -> Fase 2
   Fase 2: PENDIENTE_VIDEO_ENVIO -> sendVideo -> PENDIENTE_VIDEO -> APROBADA -> PUBLICADA
 
-Conexión directa y nativa con Telegram Bot API:
-- Consulta getUpdates directamente con TELEGRAM_BOT_TOKEN.
-- Soporta comando `/cola` o `/estado` en el chat para ver exactamente qué está
-  esperando guion, render, revisión de vídeo o programado con fecha/hora de España.
-- Tras pulsar cualquier botón, además de actualizar la tarjeta, envía un mensaje nuevo
+UX sin memorizar comandos:
+- Registra en Telegram el botón `≡ Menú` (`setMyCommands`: `/cola`, `/ayuda`, `/menu`) y
+  envía una barra fija inferior con botones clicables (`📋 Ver cola`, `❓ Ayuda botones`).
+- Cada aviso de confirmación incluye además botones inline (`📋 Ver cola` / `❓ Ayuda botones`).
+- Tras pulsar cualquier botón, además de editar la tarjeta, envía un mensaje nuevo
   de confirmación con el estado real en SQLite y el resultado real (con enlace) de
   GitHub Actions, para que nunca quede opaco.
-- En Fase 2 (vídeo) ofrece:
-    a) `⚡ Adelantar y publicar hoy`: ajusta el slot a AHORA MISMO, sella SHA-256,
-       sincroniza fb_cola_autonoma y dispara publicación inmediata.
-    b) `📅 Mantener horario óptimo`: preserva el slot estratégico y sella SHA-256.
-- Soporta `TG_DEFER_DISPATCH=1` (o `--defer-dispatch`) para que el workflow guarde
-  `estado/ecosistema.db` ANTES de lanzar `ecosistema_diario.yml` (evita race conditions).
+
+Seguridad inter-proceso:
+- Validación estricta de chat_id, from.id y regex de callback_data (<=32 bytes < 64 límite TG).
+- Bloqueo explícito de aprobación para vídeos/Reels con derechos no comerciales
+  (p. ej. `PENDIENTE_PERMISO` del modo archivo privado).
+- Firma criptográfica approved_sha256 + nonce al aprobar; listar_aprobadas_en_ventana
+  verifica integridad fail-closed y compara timestamps reales en UTC (inmune a Z/+00:00/micros).
+- Disparo a GitHub Actions (X-GitHub-Api-Version: 2026-03-10, permitir_redirects=False).
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -61,6 +63,11 @@ GITHUB_API_VERSION = "2026-03-10"
 
 _OFFSET_KV_KEY = "telegram_getupdates_offset"
 _PENDING_EDIT_KV_KEY = "telegram_pending_edit_id"
+_MENU_CMDS_KV_KEY = "telegram_bot_commands_ver"
+_MENU_KB_KV_KEY = "telegram_quick_kb_ver"
+_MENU_CMDS_VER = "v2"
+_MENU_KB_VER = "v1"
+
 _REGEX_CALLBACK = re.compile(r"^(APROBAR|APROBAR_YA|MODIFICAR|RECHAZAR):([a-z0-9]{2,6}_[a-f0-9]{12})$")
 _REGEX_GH_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_TG_RESPONSE_BYTES = 2_000_000
@@ -674,8 +681,26 @@ def _parsear_directivas_edicion(
     return nuevo, nuevo_slot_utc, nuevo_slot_es, " | ".join(notas_extra), advertencias
 
 
+def construir_ayuda_botones_html() -> str:
+    """Guía breve en español de cada fase y botón para consultar en 1 toque."""
+    return (
+        "❓ <b>QUÉ HACE CADA BOTÓN</b>\n\n"
+        "<b>FASE 1 — Propuesta de Guion (texto)</b>\n"
+        "• <b>✅ Aceptar guion</b>: aprueba el texto y lanza el render MP4 (2–4 min). "
+        "Cuando termine te llegará el vídeo para que decidas cuándo publicarlo.\n"
+        "• <b>✏️ Modificar</b>: te pide cambios (<code>TITULO:</code>, <code>GUION:</code>, <code>NOTAS:</code>…).\n"
+        "• <b>❌ Rechazar</b>: descarta la propuesta.\n\n"
+        "<b>FASE 2 — Vídeo MP4 listo (o post YT/TikTok/Threads)</b>\n"
+        "• <b>⚡ Adelantar y publicar hoy</b>: lo publica inmediatamente en el ciclo actual.\n"
+        "• <b>📅 Mantener horario óptimo</b>: lo deja programado en la fecha/hora de España indicada.\n"
+        "• <b>✏️ Modificar</b>: cambia título, copy o <code>HORA: AAAA-MM-DD HH:MM</code>.\n"
+        "• <b>❌ Rechazar</b>: cancela la publicación.\n\n"
+        "💡 Pulsa <b>📋 Ver cola</b> aquí abajo cuando quieras ver qué está pendiente o programado."
+    )
+
+
 def construir_resumen_cola_html(conn: sqlite3.Connection) -> str:
-    """Genera informe legible del estado real de la cola para el comando `/cola` o `/estado`."""
+    """Genera informe legible del estado real de la cola para el botón `📋 Ver cola`."""
     rows = conn.execute(
         """
         SELECT aprobacion_id, plataforma, titulo, estado, slot_propuesto_madrid, actualizado_en
@@ -789,18 +814,68 @@ class TelegramAprobacionHub:
             return False, from_id
         return True, from_id
 
-    def _enviar_aviso_html(self, html_txt: str) -> None:
+    def _enviar_aviso_html(self, html_txt: str, *, con_boton_cola: bool = True) -> None:
+        payload: dict[str, object] = {
+            "chat_id": self._chat_id,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "text": html_txt[:_MAX_TELEGRAM_TEXT],
+        }
+        if con_boton_cola:
+            payload["reply_markup"] = {
+                "inline_keyboard": [
+                    [
+                        {"text": "📋 Ver cola", "callback_data": "VER_COLA"},
+                        {"text": "❓ Ayuda botones", "callback_data": "VER_AYUDA"},
+                    ]
+                ]
+            }
+        st, body = self._call("sendMessage", payload)
+        if st != 200 or not bool(body.get("ok")):
+            print(f"   [TG sendMessage HTTP {st}] {_sanear_tg_log(str(body))[:140]}")
+
+    def _enviar_teclado_fijo_inferior(self) -> bool:
         st, body = self._call(
             "sendMessage",
             {
                 "chat_id": self._chat_id,
                 "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-                "text": html_txt[:_MAX_TELEGRAM_TEXT],
+                "text": (
+                    "🎛️ <b>Panel rápido activado abajo</b>\n"
+                    "Usa los botones fijos <b>📋 Ver cola</b> o <b>❓ Ayuda botones</b> cuando quieras."
+                ),
+                "reply_markup": {
+                    "keyboard": [
+                        [{"text": "📋 Ver cola"}, {"text": "❓ Ayuda botones"}],
+                    ],
+                    "resize_keyboard": True,
+                    "is_persistent": True,
+                },
             },
         )
-        if st != 200 or not bool(body.get("ok")):
-            print(f"   [TG sendMessage HTTP {st}] {_sanear_tg_log(str(body))[:140]}")
+        return st == 200 and bool(body.get("ok"))
+
+    def asegurar_menu_rapido(self) -> None:
+        """Registra una sola vez el botón `≡ Menú` y la barra fija inferior de Telegram."""
+        if not self._token or not self._chat_id:
+            return
+        if _leer_estado_tg(self._conn, _MENU_CMDS_KV_KEY, "") != _MENU_CMDS_VER:
+            st, _ = self._call(
+                "setMyCommands",
+                {
+                    "commands": [
+                        {"command": "cola", "description": "Ver guiones, renders y vídeos programados"},
+                        {"command": "ayuda", "description": "Qué hace cada botón (Fase 1 y Fase 2)"},
+                        {"command": "menu", "description": "Mostrar barra fija con botones abajo"},
+                    ]
+                },
+            )
+            if st == 200:
+                _guardar_estado_tg(self._conn, _MENU_CMDS_KV_KEY, _MENU_CMDS_VER)
+
+        if _leer_estado_tg(self._conn, _MENU_KB_KV_KEY, "") != _MENU_KB_VER:
+            if self._enviar_teclado_fijo_inferior():
+                _guardar_estado_tg(self._conn, _MENU_KB_KV_KEY, _MENU_KB_VER)
 
     def enviar_video_revision(
         self,
@@ -1016,6 +1091,19 @@ class TelegramAprobacionHub:
                 self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "No autorizado."})
             return
 
+        if data == "VER_COLA":
+            resumen["consultas_cola"] += 1
+            if cb_id:
+                self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Actualizando cola…"})
+            self._enviar_aviso_html(construir_resumen_cola_html(self._conn), con_boton_cola=True)
+            return
+        if data == "VER_AYUDA":
+            resumen["consultas_cola"] += 1
+            if cb_id:
+                self._call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Mostrando guía…"})
+            self._enviar_aviso_html(construir_ayuda_botones_html(), con_boton_cola=True)
+            return
+
         m_cb = _REGEX_CALLBACK.match(data)
         if m_cb is None:
             if cb_id:
@@ -1085,7 +1173,7 @@ class TelegramAprobacionHub:
                     f"✅ <b>Fase 1 confirmada</b> · <code>{html.escape(aid)}</code> [{html.escape(plat_r.upper())}]\n"
                     f"<b>Estado en DB:</b> <code>GUION_APROBADO</code>\n"
                     f"<b>Título:</b> {html.escape(titulo_r[:120])}\n"
-                    "Siguiente paso: renderizado MP4 + QA visual -> recibirás el vídeo aquí para elegir hora o publicar hoy."
+                    "Siguiente paso: renderizado MP4 + QA visual → recibirás el vídeo aquí para elegir hora o publicar hoy."
                 )
             else:
                 if _es_video_pieza(payload, preview_r) and _derechos_bloquean_publicacion_video(derechos_r):
@@ -1192,8 +1280,7 @@ class TelegramAprobacionHub:
                     f"{'🚀' if publicar_inmediato else '📅'} <b>Fase 2 confirmada</b> · <code>{html.escape(aid)}</code> [{html.escape(plat_r.upper())}]\n"
                     f"<b>Estado en DB:</b> <code>APROBADA</code>\n"
                     f"<b>Programado (ES):</b> {html.escape(slot_final_madrid)}\n"
-                    f"<b>Título:</b> {html.escape(titulo_r[:120])}\n"
-                    "Escribe <code>/cola</code> en cualquier momento para ver toda la programación."
+                    f"<b>Título:</b> {html.escape(titulo_r[:120])}"
                 )
         elif accion == "RECHAZAR":
             self._conn.execute(
@@ -1263,10 +1350,18 @@ class TelegramAprobacionHub:
         if not texto:
             return
 
-        cmd_norm = texto.split()[0].lower().split("@", 1)[0]
-        if cmd_norm in ("/cola", "/estado", "cola", "estado"):
+        txt_low = texto.lower()
+        cmd_norm = txt_low.split()[0].split("@", 1)[0]
+        if cmd_norm in ("/cola", "/estado") or txt_low in ("📋 ver cola", "ver cola", "cola", "estado"):
             resumen["consultas_cola"] += 1
-            self._enviar_aviso_html(construir_resumen_cola_html(self._conn))
+            self._enviar_aviso_html(construir_resumen_cola_html(self._conn), con_boton_cola=True)
+            return
+        if cmd_norm in ("/ayuda", "/help") or txt_low in ("❓ ayuda botones", "ayuda botones", "ayuda"):
+            resumen["consultas_cola"] += 1
+            self._enviar_aviso_html(construir_ayuda_botones_html(), con_boton_cola=True)
+            return
+        if cmd_norm in ("/menu", "/start") or txt_low == "menu":
+            self._enviar_teclado_fijo_inferior()
             return
 
         aid = ""
@@ -1477,6 +1572,7 @@ def main() -> int:
     conn = inicializar_db_ecosistema(Path(args.db))
     try:
         hub = TelegramAprobacionHub(conn, token, chat_id)
+        hub.asegurar_menu_rapido()
         respuestas = hub.sincronizar_respuestas_telegram()
         enviadas = hub.enviar_pendientes_revision(max_envios=int(args.max_envios))
     finally:
