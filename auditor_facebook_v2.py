@@ -1,11 +1,14 @@
 """Auditor independiente de Facebook Page v3 (Meta Graph v27.0 + 5 Agentes con Visión).
 
 Replica y supera `auditor_ig.py` v5.2 para audiencia 35-65+ de Murcia:
-- Métricas reales v27.0 (Página, Posts y Reels: replays, watch time, clics, ciudades).
-- Visión real: Collage Top 3 vs Peores 3 + Escaparate Grid 3x3 (3:4) desde `full_picture`.
+- Métricas reales v27.0 (Página, Posts y Reels: replays, watch time, retención inicial, clics, ciudades).
+- Ahorro del 50% de cuota por post (`post_media_view,post_clicks` en 1 llamada con fallback).
+- Fallback métrica a métrica en `video_insights` (evita perder todas las métricas de un Reel por un HTTP 400).
+- Precursores de alcance y retención (`precursores_alcance_retencion`) inyectados a los agentes IA.
+- Visión real: Collage Top 3 vs Peores 3 + Escaparate Grid 3x3 (3:4) con caché de miniaturas.
 - Radar de Tendencias real propio de Facebook (`radar_tendencias_y_visual_qa`).
 - Aprendizaje independiente de días/horas en `slot_bandit_plataforma` (Europe/Madrid).
-- Minería de comentarios y triggers `ARCHIVO` hacia `leads_archivo`.
+- Minería de comentarios y triggers `ARCHIVO` hacia `leads_archivo` (filtrando respuestas propias).
 - Sincronización segura Google Sheets (`Metricas_Posts_FB`, `Auditoria_FB`,
   `Feedback_FB_Auto`, `Historial_Auditoria_FB`) vía `SheetsClienteSeguro`.
 - Blindado anti prompt-injection y cero `Any` (Astral ty 1.0).
@@ -70,6 +73,14 @@ METRICAS_PAGINA_FB_V27: tuple[str, ...] = (
     "page_follows",
 )
 
+_METRICAS_REEL_V27: tuple[str, ...] = (
+    "blue_reels_play_count",
+    "fb_reels_total_plays",
+    "fb_reels_replay_count",
+    "post_video_avg_time_watched",
+    "post_video_view_time",
+)
+
 _REGEX_ARCHIVO = re.compile(r"\barchivo[s]?\b", re.IGNORECASE)
 _REGEX_PREGUNTA = re.compile(
     r"(\?|¿|\b(d[oó]nde|cu[aá]ndo|c[oó]mo|qui[eé]n|qu[eé]\s+calle|recuerd|sab[eé]is)\b)",
@@ -118,6 +129,8 @@ class MetricaPostFB:
     avg_watch_s: float = 0.0
     clicks: int = 0
     video_id: str = ""
+    total_watch_s: float = 0.0
+    retencion_inicial_pct: float = 0.0
 
     def shares_por_1k(self) -> float:
         base = max(100, self.views, self.plays_total)
@@ -131,6 +144,12 @@ class MetricaPostFB:
         if self.plays_total <= 0:
             return 0.0
         return round((self.replays * 100.0) / max(1, self.plays_total), 2)
+
+    def ctr_clics_pct(self) -> float:
+        base = max(self.views, self.plays_total)
+        if base <= 0:
+            return 0.0
+        return round((self.clicks * 100.0) / base, 2)
 
     def score_fb(self) -> float:
         """Puntuación enfocada al algoritmo 35-65+ de FB (compartidos, debate y replays)."""
@@ -157,6 +176,7 @@ class MetricaPostFB:
         data["shares_1k"] = self.shares_por_1k()
         data["comments_1k"] = self.comments_por_1k()
         data["replay_rate_pct"] = self.replay_rate_pct()
+        data["ctr_clics_pct"] = self.ctr_clics_pct()
         data["score_fb"] = self.score_fb()
         return data
 
@@ -175,6 +195,18 @@ def _extraer_int(valor: object) -> int:
         except ValueError:
             return 0
     return 0
+
+
+def _extraer_float(valor: object) -> float:
+    if isinstance(valor, bool):
+        return float(int(valor))
+    if isinstance(valor, (int, float)):
+        return float(valor)
+    try:
+        num = float(str(valor if valor is not None else 0).replace(",", "."))
+        return num if math.isfinite(num) else 0.0
+    except ValueError:
+        return 0.0
 
 
 def _parsear_ts(ts: str) -> datetime:
@@ -411,6 +443,14 @@ class FacebookV27Client:
         data = resp["body"].get("data")
         return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
 
+    def obtener_metricas_post(self, post_id: str) -> tuple[int, int]:
+        """Obtiene `(views, clicks)` en 1 sola llamada (50% menos cuota) con fallback individual."""
+        resp = self._get(f"{post_id}/insights", {"metric": "post_media_view,post_clicks"})
+        if resp["status"] == 200:
+            vals = self._extraer_ultima_serie(resp)
+            return vals.get("post_media_view", 0), vals.get("post_clicks", 0)
+        return self.obtener_views_post(post_id), self.obtener_clicks_post(post_id)
+
     def obtener_views_post(self, post_id: str) -> int:
         resp = self._get(f"{post_id}/insights", {"metric": "post_media_view"})
         vals = self._extraer_ultima_serie(resp)
@@ -422,33 +462,68 @@ class FacebookV27Client:
         return vals.get("post_clicks", 0)
 
     def obtener_insights_reel(self, video_id: str) -> dict[str, int]:
-        """Lee métricas nativas reales de Reels en Meta Graph API v27.0."""
-        out = {
-            "blue_reels_play_count": 0,
-            "fb_reels_total_plays": 0,
-            "fb_reels_replay_count": 0,
-            "post_video_avg_time_watched": 0,
-            "post_video_view_time": 0,
-        }
+        """Lee métricas nativas de Reels con fallback métrica a métrica si falla el lote."""
+        out: dict[str, int] = {m: 0 for m in _METRICAS_REEL_V27}
         if not video_id or not video_id.isdigit():
             return out
         resp = self._get(
             f"{video_id}/video_insights",
-            {"metric": ",".join(out.keys())},
+            {"metric": ",".join(_METRICAS_REEL_V27)},
+        )
+        if resp["status"] == 200:
+            raw_data = resp["body"].get("data")
+            if isinstance(raw_data, list):
+                for item in raw_data:
+                    if not isinstance(item, dict):
+                        continue
+                    nom = str(item.get("name") or "")
+                    vals = item.get("values")
+                    if nom in out and isinstance(vals, list) and vals and isinstance(vals[0], dict):
+                        out[nom] = _extraer_int(vals[0].get("value"))
+            return out
+
+        for metrica in _METRICAS_REEL_V27:
+            r_ind = self._get(f"{video_id}/video_insights", {"metric": metrica})
+            if r_ind["status"] != 200:
+                continue
+            raw_i = r_ind["body"].get("data")
+            if not isinstance(raw_i, list):
+                continue
+            for item in raw_i:
+                if not isinstance(item, dict):
+                    continue
+                nom = str(item.get("name") or "")
+                vals = item.get("values")
+                if nom == metrica and isinstance(vals, list) and vals and isinstance(vals[0], dict):
+                    out[metrica] = _extraer_int(vals[0].get("value"))
+        return out
+
+    def obtener_retencion_inicial_reel(self, video_id: str) -> float:
+        """Lee el ratio retenido tras el arranque (`post_video_retention_graph`, bucket 1)."""
+        if not video_id or not video_id.isdigit():
+            return 0.0
+        resp = self._get(
+            f"{video_id}/video_insights",
+            {"metric": "post_video_retention_graph"},
         )
         if resp["status"] != 200:
-            return out
+            return 0.0
         raw_data = resp["body"].get("data")
-        if not isinstance(raw_data, list):
-            return out
-        for item in raw_data:
-            if not isinstance(item, dict):
-                continue
-            nom = str(item.get("name") or "")
-            vals = item.get("values")
-            if nom in out and isinstance(vals, list) and vals and isinstance(vals[0], dict):
-                out[nom] = _extraer_int(vals[0].get("value"))
-        return out
+        if not isinstance(raw_data, list) or not raw_data or not isinstance(raw_data[0], dict):
+            return 0.0
+        vals = raw_data[0].get("values")
+        if not isinstance(vals, list) or not vals or not isinstance(vals[0], dict):
+            return 0.0
+        curva = vals[0].get("value")
+        if not isinstance(curva, dict) or not curva:
+            return 0.0
+        val_raw = curva.get("1")
+        if val_raw is None:
+            val_raw = curva.get("0")
+        ratio = _extraer_float(val_raw)
+        if ratio <= 0.0:
+            return 0.0
+        return round(min(100.0, ratio * 100.0 if ratio <= 1.0 else ratio), 1)
 
     def listar_comentarios_post(self, post_id: str, limit: int = 40) -> list[dict[str, object]]:
         resp = self._get(
@@ -490,18 +565,22 @@ class FacebookV27Client:
             com_sum = com_obj.get("summary") if isinstance(com_obj, dict) else None
             comments = _extraer_int(com_sum.get("total_count")) if isinstance(com_sum, dict) else 0
 
-            views = self.obtener_views_post(pid)
-            clicks = self.obtener_clicks_post(pid)
+            views, clicks = self.obtener_metricas_post(pid)
             plays_total = 0
             replays = 0
             avg_watch_s = 0.0
+            total_watch_s = 0.0
+            ret_inicial_pct = 0.0
             if video_id:
                 ri = self.obtener_insights_reel(video_id)
                 plays_total = max(ri["fb_reels_total_plays"], ri["blue_reels_play_count"])
                 replays = ri["fb_reels_replay_count"]
                 avg_watch_s = round(ri["post_video_avg_time_watched"] / 1000.0, 1)
+                total_watch_s = round(ri["post_video_view_time"] / 1000.0, 1)
                 if views == 0 and ri["blue_reels_play_count"] > 0:
                     views = ri["blue_reels_play_count"]
+                if plays_total > 0:
+                    ret_inicial_pct = self.obtener_retencion_inicial_reel(video_id)
 
             salida.append(
                 MetricaPostFB(
@@ -523,20 +602,52 @@ class FacebookV27Client:
                     avg_watch_s=avg_watch_s,
                     clicks=clicks,
                     video_id=video_id,
+                    total_watch_s=total_watch_s,
+                    retencion_inicial_pct=ret_inicial_pct,
                 )
             )
         return salida
 
 
+def _calcular_precursores_fb(
+    maduros: list[MetricaPostFB],
+    page_stats: dict[str, int],
+    leads_pendientes_total: int,
+) -> dict[str, object]:
+    """Resume los precursores reales de alcance, retención y conversión en Facebook."""
+    reels = [p for p in maduros if p.formato == "REEL_9_16"]
+    shares_1k = [p.shares_por_1k() for p in maduros]
+    comments_1k = [p.comments_por_1k() for p in maduros]
+    ctrs = [p.ctr_clics_pct() for p in maduros if max(p.views, p.plays_total) > 0]
+    replay_rates = [p.replay_rate_pct() for p in reels if p.plays_total > 0]
+    watch_s_vals = [p.avg_watch_s for p in reels if p.avg_watch_s > 0]
+    ret_ini_vals = [p.retencion_inicial_pct for p in reels if p.retencion_inicial_pct > 0]
+    watch_min_total = round(sum(p.total_watch_s for p in reels) / 60.0, 2)
+    return {
+        "mediana_shares_1k": round(statistics.median(shares_1k), 2) if shares_1k else 0.0,
+        "mediana_comments_1k": round(statistics.median(comments_1k), 2) if comments_1k else 0.0,
+        "mediana_ctr_clics_pct": round(statistics.median(ctrs), 2) if ctrs else 0.0,
+        "mediana_replay_rate_pct": round(statistics.median(replay_rates), 2) if replay_rates else 0.0,
+        "mediana_avg_watch_s": round(statistics.median(watch_s_vals), 1) if watch_s_vals else 0.0,
+        "mediana_retencion_inicial_pct": round(statistics.median(ret_ini_vals), 1) if ret_ini_vals else 0.0,
+        "watch_minutes_reels_total": watch_min_total,
+        "balance_follows_dia": page_stats.get("page_daily_follows_unique", 0) - page_stats.get("page_daily_unfollows_unique", 0),
+        "leads_fb_pendientes_total": leads_pendientes_total,
+    }
+
+
 def minar_comentarios_facebook(
     conn: sqlite3.Connection,
     comentarios_por_post: dict[str, list[dict[str, object]]],
+    *,
+    page_id: str = "",
 ) -> dict[str, object]:
-    """Extrae preguntas reales del público 35-65+ y leads ARCHIVO hacia Pilar 6."""
+    """Extrae preguntas reales del público 35-65+ y leads ARCHIVO (ignorando respuestas propias)."""
     ahora = utc_now_iso()
     nuevos_leads = 0
     preguntas: list[dict[str, object]] = []
     total_coms = 0
+    pid_propia = page_id.strip()
 
     for post_id, lista in comentarios_por_post.items():
         for com in lista:
@@ -544,8 +655,11 @@ def minar_comentarios_facebook(
             texto = re.sub(r"\s+", " ", str(com.get("message") or "")).strip()
             if not cid_raw or not texto:
                 continue
-            total_coms += 1
             from_obj = com.get("from")
+            from_id = str(from_obj.get("id") or "").strip() if isinstance(from_obj, dict) else ""
+            if pid_propia and from_id and from_id == pid_propia:
+                continue
+            total_coms += 1
             username = (
                 str(from_obj.get("name") or "lector_fb")
                 if isinstance(from_obj, dict)
@@ -688,9 +802,10 @@ def _guardar_en_sheets_seguro(
             ["Page Follows", auditoria.get("page_follows", 0), "Altas/Bajas día", f"+{auditoria.get('page_daily_follows_unique', 0)} / -{auditoria.get('page_daily_unfollows_unique', 0)}"],
             ["Page Media Views 28d", auditoria.get("page_media_view_28d", 0), "Espectadores Únicos 28d", auditoria.get("page_total_media_view_unique_28d", 0)],
             ["Engagements 28d", auditoria.get("page_post_engagements_28d", 0), "Video Views día", auditoria.get("page_video_views_day", 0)],
-            ["Ciudades Seguidores", ", ".join(str(x) for x in (auditoria.get("ciudades_seguidores") or [])) or "Sin datos (<100 likes o API)", "Posts Auditados", f"{auditoria.get('posts_maduros', 0)} / {auditoria.get('posts_analizados', 0)}"],
+            ["Precursores Alcance y Retención", json.dumps(auditoria.get("precursores_alcance_retencion", {}), ensure_ascii=False), "Posts Auditados", f"{auditoria.get('posts_maduros', 0)} / {auditoria.get('posts_analizados', 0)}"],
+            ["Ciudades Seguidores", ", ".join(str(x) for x in (auditoria.get("ciudades_seguidores") or [])) or "Sin datos (<100 likes o API)", "Leads ARCHIVO nuevos", auditoria.get("nuevos_leads_archivo", 0)],
             ["Formato Líder (UCB 80/20)", auditoria.get("formato_lider", "-"), "Notas Salud / Grid 3x3", f"{d1.get('nota_salud', '-')}/10 · Grid {d5.get('nota_escaparate', '-')}/10"],
-            ["Mejores Horarios FB (ES)", json.dumps(auditoria.get("mejores_horarios_fb", []), ensure_ascii=False), "Leads ARCHIVO nuevos", auditoria.get("nuevos_leads_archivo", 0)],
+            ["Mejores Horarios FB (ES)", json.dumps(auditoria.get("mejores_horarios_fb", []), ensure_ascii=False), "Nota Escaparate", d5.get("nota_escaparate", "-")],
             ["AGENTE 1 — Cuello botella", d1.get("cuello_botella", ""), "Plan formatos", d1.get("analisis_formatos", "")],
             ["AGENTE 2 — Top 3 vs Peores 3 (VISIÓN)", d2.get("por_que_funcionan_top", ""), "Por qué fallan peores", d2.get("por_que_fallan_peores", "")],
             ["AGENTE 2 — 5 Ganchos FB", json.dumps(d2.get("ganchos_fb", []), ensure_ascii=False), "Miniaturas vistas", auditoria.get("thumbs_top_peor_count", 0)],
@@ -794,7 +909,13 @@ def ejecutar_auditoria_facebook(
         for p in posts[:14]:
             if p.comments > 0:
                 coms_por_post[p.post_id] = cliente.listar_comentarios_post(p.post_id)
-        mineria = minar_comentarios_facebook(conn, coms_por_post)
+        mineria = minar_comentarios_facebook(conn, coms_por_post, page_id=page_id)
+
+        row_pend = conn.execute(
+            "SELECT COUNT(*) AS n FROM leads_archivo WHERE plataforma = 'facebook' AND estado_envio = 'pendiente'"
+        ).fetchone()
+        leads_pend_fb = int(row_pend["n"]) if row_pend is not None else 0
+        precursores = _calcular_precursores_fb(maduros or posts, page_stats, leads_pend_fb)
         mejores_horarios = resumen_horarios_plataforma(conn, Plataforma.FACEBOOK)
 
         tendencias = (
@@ -817,15 +938,21 @@ def ejecutar_auditoria_facebook(
         thumbs_top: list[tuple[bytes, str]] = []
         thumbs_peor: list[tuple[bytes, str]] = []
         grid_imgs: list[bytes] = []
+        cache_thumbs: dict[str, bytes] = {}
         if transport is None:
+            def _bajar_thumb(u: str) -> bytes:
+                if not u:
+                    return b""
+                if u not in cache_thumbs:
+                    cache_thumbs[u] = descargar_miniatura_segura_bytes(u)
+                return cache_thumbs[u]
+
             for idx, p in enumerate(top_3):
-                tb = descargar_miniatura_segura_bytes(p.thumbnail_url)
-                thumbs_top.append((tb, f"TOP#{idx + 1} {p.formato[:6]} V:{p.views} Sh:{p.shares}"))
+                thumbs_top.append((_bajar_thumb(p.thumbnail_url), f"TOP#{idx + 1} {p.formato[:6]} V:{p.views} Sh:{p.shares}"))
             for idx, p in enumerate(peores_3):
-                pb = descargar_miniatura_segura_bytes(p.thumbnail_url)
-                thumbs_peor.append((pb, f"PEOR#{idx + 1} {p.formato[:6]} V:{p.views} Sh:{p.shares}"))
+                thumbs_peor.append((_bajar_thumb(p.thumbnail_url), f"PEOR#{idx + 1} {p.formato[:6]} V:{p.views} Sh:{p.shares}"))
             for p in posts[:9]:
-                gb = descargar_miniatura_segura_bytes(p.thumbnail_url)
+                gb = _bajar_thumb(p.thumbnail_url)
                 if gb:
                     grid_imgs.append(gb)
 
@@ -836,6 +963,7 @@ def ejecutar_auditoria_facebook(
         ctx_metricas = json.dumps(
             {
                 "page_28d": page_stats,
+                "precursores": precursores,
                 "ciudades": ciudades,
                 "ranking_formatos_ucb": ranking_ucb,
                 "ranking_dias": ranking_dias,
@@ -846,11 +974,11 @@ def ejecutar_auditoria_facebook(
         pack_top_peor = json.dumps(
             {
                 "top_3": [
-                    {"fmt": p.formato, "views": p.views, "plays": p.plays_total, "replays": p.replays, "watch_s": p.avg_watch_s, "shares": p.shares, "coms": p.comments, "msg": p.mensaje[:120]}
+                    {"fmt": p.formato, "views": p.views, "plays": p.plays_total, "replays": p.replays, "watch_s": p.avg_watch_s, "ret_ini_pct": p.retencion_inicial_pct, "shares": p.shares, "coms": p.comments, "msg": p.mensaje[:120]}
                     for p in top_3
                 ],
                 "peores_3": [
-                    {"fmt": p.formato, "views": p.views, "plays": p.plays_total, "replays": p.replays, "watch_s": p.avg_watch_s, "shares": p.shares, "coms": p.comments, "msg": p.mensaje[:120]}
+                    {"fmt": p.formato, "views": p.views, "plays": p.plays_total, "replays": p.replays, "watch_s": p.avg_watch_s, "ret_ini_pct": p.retencion_inicial_pct, "shares": p.shares, "coms": p.comments, "msg": p.mensaje[:120]}
                     for p in peores_3
                 ],
             },
@@ -863,7 +991,7 @@ def ejecutar_auditoria_facebook(
                 router,
                 "FB Agente 1 (Algoritmo v27.0)",
                 "Eres Analista Senior de Facebook Page v27.0 (público 35-65+ Murcia).",
-                [("METRICAS_FB", ctx_metricas, 2200)],
+                [("METRICAS_FB", ctx_metricas, 2400)],
                 'SOLO JSON: {"nota_salud":7,"cuello_botella":"...","analisis_formatos":"...","mejor_horario_es":"..."}',
             )
             f2 = ex.submit(
@@ -896,7 +1024,7 @@ def ejecutar_auditoria_facebook(
             )
             r1 = f1.result() or {
                 "nota_salud": 7,
-                "cuello_botella": f"Formato líder {formato_lider}; reforzar compartidos y replays en 35-65+.",
+                "cuello_botella": f"Formato líder {formato_lider}; reforzar compartidos, replays y retención inicial en 35-65+.",
                 "analisis_formatos": json.dumps(ranking_ucb, ensure_ascii=False)[:300],
             }
             r2 = f2.result() or {
@@ -905,7 +1033,7 @@ def ejecutar_auditoria_facebook(
                 "ganchos_fb": [],
             }
             r4 = f4.result() or {
-                "diagnostico_debate": f"{mineria['nuevos_leads_archivo']} nuevos leads ARCHIVO detectados.",
+                "diagnostico_debate": f"{mineria['nuevos_leads_archivo']} nuevos leads ARCHIVO detectados ({leads_pend_fb} pendientes).",
                 "preguntas_clave": [],
             }
             r5 = f5.result() or {
@@ -920,6 +1048,7 @@ def ejecutar_auditoria_facebook(
             "Eres el Estratega Jefe de Facebook @lascorrelativasmurcianas (35-65+ Murcia).",
             [
                 ("AGENTES_1_2_4_5", json.dumps({"ag1": r1, "ag2": r2, "ag4": r4, "ag5": r5}, ensure_ascii=False), 2600),
+                ("PRECURSORES", json.dumps(precursores, ensure_ascii=False), 600),
                 ("TENDENCIAS_REALES_VISTAS", tend_txt or "Sin escaneo reciente", 1000),
             ],
             'SOLO JSON: {"diagnostico_estrategico":"...","resumen_ejecutivo":"...","plan_semanal":"...","que_potenciar":"...","que_corregir":"...","idea_modo_fb_nuevo":"..."}',
@@ -957,6 +1086,7 @@ def ejecutar_auditoria_facebook(
             "ranking_ucb_formatos": ranking_ucb,
             "ranking_dias_fb": ranking_dias,
             "mejores_horarios_fb": mejores_horarios,
+            "precursores_alcance_retencion": precursores,
             "nuevos_leads_archivo": mineria["nuevos_leads_archivo"],
             "thumbs_top_peor_count": n_collage,
             "grid_3x3_count": n_grid,
