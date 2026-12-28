@@ -8,16 +8,18 @@ para Facebook Reels:
 Conexión 100% directa y nativa con Telegram Bot API (sin dependencia de Cloudflare):
 - Consulta getUpdates directamente con TELEGRAM_BOT_TOKEN.
 - En Fase 2 (vídeo) ofrece dos decisiones al editor:
-    a) `⚡ Adelantar y publicar hoy`: ajusta el slot a AHORA MISMO, actualiza el hash SHA-256
-       y dispara inmediatamente GitHub Actions para publicar sin esperas.
+    a) `⚡ Adelantar y publicar hoy`: ajusta el slot a AHORA MISMO, actualiza el hash SHA-256,
+       sincroniza fb_cola_autonoma (si existe) y dispara GitHub Actions para publicar sin esperas.
     b) `📅 Mantener horario óptimo`: preserva el slot estratégico calculado por el bandit de
        Facebook y deja la pieza sellada para su publicación en ventana.
 
 Seguridad inter-proceso:
 - Validación estricta de chat_id, from.id y regex de callback_data (<=32 bytes < 64 límite TG).
+- Bloqueo explícito de aprobación para vídeos/Reels con derechos no comerciales
+  (p. ej. `PENDIENTE_PERMISO` del modo archivo privado).
 - Firma criptográfica approved_sha256 + nonce al aprobar; listar_aprobadas_en_ventana
-  verifica integridad fail-closed antes de entregar una pieza a cualquier publicador.
-- Disparo a GitHub Actions (X-GitHub-Api-Version: 2026-03-10).
+  verifica integridad fail-closed y compara timestamps reales en UTC (inmune a Z/+00:00/micros).
+- Disparo a GitHub Actions (X-GitHub-Api-Version: 2026-03-10, permitir_redirects=False).
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -67,6 +69,16 @@ _MAX_TG_RESPONSE_BYTES = 2_000_000
 _MAX_TG_VIDEO_BYTES = 50_000_000
 _EXT_VIDEO_LOCAL = frozenset({".mp4", ".mov", ".webm"})
 _ESTILOS_FB_VALIDOS = frozenset({"FB_CRONICA_RECORTE", "FB_ARCHIVO_VIVO", "FB_MISTERIO_DEBATE"})
+_DERECHOS_VIDEO_BLOQUEADOS = frozenset(
+    {
+        "PENDIENTE_PERMISO",
+        "SOLO_ARCHIVO",
+        "NO_PUBLICAR",
+        "BLOQUEADO",
+        "SIN_LICENCIA",
+        "RESTRINGIDO",
+    }
+)
 _MAX_TELEGRAM_TEXT = 3900
 _MAX_TELEGRAM_CAPTION = 1000
 
@@ -80,6 +92,36 @@ class TelegramTransportProtocol(Protocol):
         payload: dict[str, object],
         timeout_s: float = 20.0,
     ) -> tuple[int, dict[str, object]]: ...
+
+
+def _parsear_iso_utc(raw: str) -> datetime | None:
+    txt = str(raw or "").strip()
+    if not txt:
+        return None
+    if txt.endswith("Z"):
+        txt = f"{txt[:-1]}+00:00"
+    try:
+        dt = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _es_video_pieza(payload: dict[str, object], preview_url: str) -> bool:
+    return (
+        bool(payload.get("es_video"))
+        or preview_url.strip().lower().endswith(".mp4")
+        or str(payload.get("origen_pestana") or "") in ("Cola_Reels", "videoteca_clips")
+    )
+
+
+def _derechos_bloquean_publicacion_video(derechos_raw: str) -> bool:
+    norm = str(derechos_raw or "").strip().upper()
+    if not norm:
+        return False
+    return any(tok in norm for tok in _DERECHOS_VIDEO_BLOQUEADOS)
 
 
 def _es_url_telegram_api(url: str) -> bool:
@@ -99,7 +141,7 @@ def _ya_en_ciclo_render_o_publicacion() -> bool:
 
 
 def _disparar_workflow_ecosistema(modo: str = "solo_telegram_y_publicar") -> tuple[bool, str, str]:
-    """Dispara `ecosistema_diario.yml` vía GitHub REST API `2026-03-10` [7]."""
+    """Dispara `ecosistema_diario.yml` vía GitHub REST API `2026-03-10`."""
     token = (os.environ.get("GH_PAT") or os.environ.get("GITHUB_PAT") or "").strip()
     repo = os.environ.get("GITHUB_REPOSITORY", "correlativasmurcianas/bot-correlativas").strip()
     if not token:
@@ -180,7 +222,7 @@ class UrllibTelegramTransport:
             ) as resp:
                 raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
                 decoded: object = json.loads(raw) if raw.strip() else {}
-                body = decoded if isinstance(decoded, dict) else {"ok": False}
+                body = {str(k): v for k, v in decoded.items()} if isinstance(decoded, dict) else {"ok": False}
                 return int(getattr(resp, "status", 200)), body
         except urllib.error.HTTPError as exc:
             try:
@@ -190,7 +232,7 @@ class UrllibTelegramTransport:
             try:
                 decoded_err: object = json.loads(raw_err)
                 body_err = (
-                    decoded_err
+                    {str(k): v for k, v in decoded_err.items()}
                     if isinstance(decoded_err, dict)
                     else {"ok": False, "description": raw_err}
                 )
@@ -260,7 +302,8 @@ def _post_multipart_telegram(
         ) as resp:
             raw = resp.read(_MAX_TG_RESPONSE_BYTES).decode("utf-8", errors="replace")
             decoded: object = json.loads(raw) if raw.strip() else {}
-            return int(getattr(resp, "status", 200)), decoded if isinstance(decoded, dict) else {"ok": False}
+            body = {str(k): v for k, v in decoded.items()} if isinstance(decoded, dict) else {"ok": False}
+            return int(getattr(resp, "status", 200)), body
     except urllib.error.HTTPError as exc:
         try:
             raw_err = _sanear_tg_log(exc.read(16384).decode("utf-8", errors="replace"))
@@ -268,7 +311,12 @@ def _post_multipart_telegram(
             raw_err = ""
         try:
             dec_e: object = json.loads(raw_err)
-            return int(exc.code), dec_e if isinstance(dec_e, dict) else {"ok": False, "description": raw_err}
+            body_e = (
+                {str(k): v for k, v in dec_e.items()}
+                if isinstance(dec_e, dict)
+                else {"ok": False, "description": raw_err}
+            )
+            return int(exc.code), body_e
         except json.JSONDecodeError:
             return int(exc.code), {"ok": False, "description": raw_err}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc_net:
@@ -312,7 +360,7 @@ def _sanear_preview_al_guardar(preview_url: str) -> str:
 def _leer_payload_dict(raw_json: object) -> dict[str, object]:
     try:
         dec: object = json.loads(str(raw_json or "{}"))
-        return dec if isinstance(dec, dict) else {}
+        return {str(k): v for k, v in dec.items()} if isinstance(dec, dict) else {}
     except json.JSONDecodeError:
         return {}
 
@@ -335,6 +383,28 @@ def _calcular_hash_fila(row: sqlite3.Row, payload: dict[str, object]) -> str:
         preview_url=str(row["preview_url"] or ""),
         derechos_uso=str(row["derechos_uso"]),
         copy_principal=extraer_copy_canonico(payload),
+    )
+
+
+def _sincronizar_fb_cola_si_existe(
+    conn: sqlite3.Connection,
+    aprobacion_id: str,
+    slot_utc: str,
+    slot_unix: int,
+    payload_json: str,
+) -> None:
+    tabla = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fb_cola_autonoma'"
+    ).fetchone()
+    if tabla is None:
+        return
+    conn.execute(
+        """
+        UPDATE fb_cola_autonoma
+        SET programada_utc = ?, programada_unix = ?, payload_json = ?
+        WHERE pieza_id = ? AND estado != 'publicada'
+        """,
+        (slot_utc, slot_unix, payload_json, aprobacion_id),
     )
 
 
@@ -449,7 +519,7 @@ def _formatear_tarjeta_html(row: sqlite3.Row) -> str:
             txt += "\n\n<b>Escenas en pantalla:</b>\n" + "\n".join(f"• {e}" for e in escenas)
         return txt + pie
 
-    es_video = bool(payload.get("es_video")) or preview_url.lower().endswith(".mp4")
+    es_video = _es_video_pieza(payload, preview_url)
     tipo_pieza = (
         "🎬 VÍDEO / REEL"
         if es_video
@@ -769,7 +839,7 @@ class TelegramAprobacionHub:
             raw_uid = upd.get("update_id")
             if isinstance(raw_uid, int):
                 max_uid = max(max_uid, raw_uid)
-            self._despachar_update(upd, resumen)
+            self._despachar_update({str(k): v for k, v in upd.items()}, resumen)
 
         if max_uid >= offset:
             _guardar_estado_tg(self._conn, _OFFSET_KV_KEY, str(max_uid + 1))
@@ -778,11 +848,11 @@ class TelegramAprobacionHub:
     def _despachar_update(self, upd: dict[str, object], resumen: dict[str, int]) -> None:
         cb = upd.get("callback_query")
         if isinstance(cb, dict):
-            self._procesar_callback(cb, resumen)
+            self._procesar_callback({str(k): v for k, v in cb.items()}, resumen)
             return
         msg = upd.get("message")
         if isinstance(msg, dict):
-            self._procesar_mensaje_edicion(msg, resumen)
+            self._procesar_mensaje_edicion({str(k): v for k, v in msg.items()}, resumen)
 
     def _editar_mensaje_o_caption(self, msg_id: int, es_media: bool, html_txt: str) -> None:
         if msg_id <= 0:
@@ -854,7 +924,10 @@ class TelegramAprobacionHub:
 
         payload = _leer_payload_dict(row["payload_json"])
         es_fase_guion = str(payload.get("fase") or "").upper() == "GUION"
-        ahora = utc_now_iso()
+        preview_r = str(row["preview_url"] or "")
+        derechos_r = str(row["derechos_uso"] or "")
+        ahora_dt = datetime.now(timezone.utc).replace(microsecond=0)
+        ahora = ahora_dt.isoformat()
 
         if accion in ("APROBAR", "APROBAR_YA"):
             if es_fase_guion:
@@ -895,24 +968,41 @@ class TelegramAprobacionHub:
                     ),
                 )
             else:
-                # FASE 2: VÍDEO APROBADO
-                publicar_inmediato = (accion == "APROBAR_YA")
+                if _es_video_pieza(payload, preview_r) and _derechos_bloquean_publicacion_video(derechos_r):
+                    if cb_id:
+                        self._call(
+                            "answerCallbackQuery",
+                            {
+                                "callback_query_id": cb_id,
+                                "text": f"Bloqueado por derechos: {derechos_r[:40]}",
+                            },
+                        )
+                    print(f"   [SEGURIDAD TG] Aprobación bloqueada en {aid}: derechos={derechos_r}")
+                    return
+
+                # FASE 2: VÍDEO / PIEZA APROBADA
+                publicar_inmediato = accion == "APROBAR_YA"
                 if publicar_inmediato:
-                    slot_final_utc = utc_now_iso()
-                    slot_final_madrid = datetime.now(TZ_MADRID).strftime("%Y-%m-%d %H:%M")
+                    dt_slot_final = ahora_dt
+                    slot_final_utc = dt_slot_final.isoformat()
+                    slot_final_madrid = dt_slot_final.astimezone(TZ_MADRID).strftime("%Y-%m-%d %H:%M")
                 else:
-                    slot_final_utc = str(row["slot_propuesto_utc"])
-                    slot_final_madrid = str(row["slot_propuesto_madrid"])
+                    slot_prev_raw = str(row["slot_propuesto_utc"] or "")
+                    dt_prev = _parsear_iso_utc(slot_prev_raw)
+                    dt_slot_final = dt_prev if dt_prev is not None else ahora_dt
+                    slot_final_utc = dt_prev.replace(microsecond=0).isoformat() if dt_prev is not None else slot_prev_raw
+                    slot_final_madrid = str(row["slot_propuesto_madrid"] or dt_slot_final.astimezone(TZ_MADRID).strftime("%Y-%m-%d %H:%M"))
 
                 payload["slot_propuesto_utc"] = slot_final_utc
                 payload["slot_propuesto_madrid"] = slot_final_madrid
+                payload_json_str = json.dumps(payload, ensure_ascii=False)
 
                 firma_sha = calcular_hash_aprobacion(
                     plataforma=str(row["plataforma"]),
                     slot_propuesto_utc=slot_final_utc,
                     titulo=str(row["titulo"]),
-                    preview_url=str(row["preview_url"] or ""),
-                    derechos_uso=str(row["derechos_uso"]),
+                    preview_url=preview_r,
+                    derechos_uso=derechos_r,
                     copy_principal=extraer_copy_canonico(payload),
                 )
                 nonce = secrets.token_hex(16)
@@ -931,18 +1021,26 @@ class TelegramAprobacionHub:
                         from_id,
                         ahora,
                         nonce,
-                        json.dumps(payload, ensure_ascii=False),
+                        payload_json_str,
                         ahora,
                         aid,
                     ),
                 )
+                if str(row["plataforma"]).lower() == "facebook":
+                    _sincronizar_fb_cola_si_existe(
+                        self._conn,
+                        aid,
+                        slot_final_utc,
+                        int(dt_slot_final.timestamp()),
+                        payload_json_str,
+                    )
                 self._conn.commit()
                 resumen["aprobadas"] += 1
 
                 if publicar_inmediato:
                     if _ya_en_ciclo_render_o_publicacion():
                         txt_popup = "🚀 Aprobada. Publicando en este ciclo."
-                        txt_cuerpo = "<i>Publicando ahora en Facebook dentro de este ciclo...</i>"
+                        txt_cuerpo = "<i>Publicando ahora dentro de este ciclo...</i>"
                     else:
                         ok_d, det_d, run_url = _disparar_workflow_ecosistema("solo_telegram_y_publicar")
                         enlace = f' (<a href="{html.escape(run_url, quote=True)}">ver ejecución</a>)' if run_url else ""
@@ -1151,21 +1249,31 @@ def listar_aprobadas_en_ventana(
     exigir_hash: bool = False,
 ) -> list[dict[str, object]]:
     """Devuelve SOLO piezas aprobadas en ventana y con integridad SHA-256 verificada."""
-    ref = ahora_utc or datetime.now(timezone.utc)
-    limite_iso = (ref + timedelta(minutes=max(0, tolerancia_min))).replace(microsecond=0).isoformat()
+    ref = (ahora_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    limite_dt = ref + timedelta(minutes=max(0, tolerancia_min))
     rows = conn.execute(
         """
         SELECT * FROM telegram_aprobaciones
         WHERE plataforma = ?
           AND estado IN ('APROBADA', 'MODIFICADA_LISTA')
-          AND slot_propuesto_utc <= ?
-        ORDER BY slot_propuesto_utc ASC
         """,
-        (plataforma, limite_iso),
+        (plataforma,),
     ).fetchall()
-    salida: list[dict[str, object]] = []
+
+    en_ventana: list[tuple[datetime, str, sqlite3.Row]] = []
     for r in rows:
         aid = str(r["aprobacion_id"])
+        dt_slot = _parsear_iso_utc(str(r["slot_propuesto_utc"] or ""))
+        if dt_slot is None:
+            print(f"   [SEGURIDAD TG] Slot UTC inválido en {aid}; omitida fail-closed.")
+            continue
+        if dt_slot <= limite_dt:
+            en_ventana.append((dt_slot, aid, r))
+
+    en_ventana.sort(key=lambda t: (t[0], t[1]))
+
+    salida: list[dict[str, object]] = []
+    for _, aid, r in en_ventana:
         payload = _leer_payload_dict(r["payload_json"])
         estado = str(r["estado"])
         hash_guardado = str(r["approved_sha256"] or "").strip()
