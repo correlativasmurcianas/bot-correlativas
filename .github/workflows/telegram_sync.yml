@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Comprobar clics pendientes (TG Worker o getUpdates directo, sin consumir)
+      - name: Comprobar clics pendientes (getUpdates directo o Worker si hay webhook)
         env:
           TG_WORKER_URL: ${{ vars.TG_WORKER_URL }}
           TG_WEBHOOK_SECRET: ${{ secrets.TG_WEBHOOK_SECRET }}
@@ -32,55 +32,18 @@ jobs:
           RESP_FILE=$(mktemp)
           trap 'rm -f "$RESP_FILE" /tmp/disp_resp.json' EXIT
           COUNT=0
+          USAR_WORKER=0
 
-          if [ -n "${TG_WORKER_URL:-}" ] && [ -n "${TG_WEBHOOK_SECRET:-}" ]; then
-            case "$TG_WORKER_URL" in
-              https://*) ;;
-              *)
-                echo "::warning::TG_WORKER_URL debe usar HTTPS."
-                exit 0
-                ;;
-            esac
-
-            BASE_URL="${TG_WORKER_URL%/}"
-            HTTP_CODE=$(curl --silent --show-error --max-time 10 \
-              --proto '=https' --tlsv1.2 \
-              -o "$RESP_FILE" -w "%{http_code}" \
-              -H "Accept: application/json" \
-              -H "Authorization: Bearer ${TG_WEBHOOK_SECRET}" \
-              -H "User-Agent: Correlativas-TG-Peek/2.0" \
-              "${BASE_URL}/updates" || echo "000")
-
-            if [ "$HTTP_CODE" != "200" ]; then
-              echo "::warning::TG Worker devolvió HTTP ${HTTP_CODE}."
-              exit 0
-            fi
-
-            COUNT=$(python3 - "$RESP_FILE" <<'PY'
-          import json, sys
-          try:
-              with open(sys.argv[1], "r", encoding="utf-8") as fh:
-                  data = json.load(fh)
-              upd = data.get("updates") if isinstance(data, dict) else []
-              print(len(upd) if isinstance(upd, list) else 0)
-          except Exception:
-              print(0)
-          PY
-            )
-            echo "Modo: TG Worker | pendientes: ${COUNT}"
-          elif [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
-            # Sin offset: solo consulta si hay clics nuevos sin consumirlos antes del hub Python
-            HTTP_CODE=$(curl --silent --max-time 10 \
+          if [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
+            # 1) Intenta getUpdates sin offset (no consume clics).
+            #    Telegram devuelve 200 si NO hay webhook y 409 si hay webhook activo.
+            HTTP_TG=$(curl --silent --max-time 10 \
               --proto '=https' --tlsv1.2 \
               -o "$RESP_FILE" -w "%{http_code}" \
               "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?limit=10&timeout=0&allowed_updates=%5B%22callback_query%22%2C%22message%22%5D" || echo "000")
 
-            if [ "$HTTP_CODE" != "200" ]; then
-              echo "::warning::Telegram getUpdates devolvió HTTP ${HTTP_CODE} (¿sigue activo setWebhook?)."
-              exit 0
-            fi
-
-            COUNT=$(python3 - "$RESP_FILE" <<'PY'
+            if [ "$HTTP_TG" = "200" ]; then
+              COUNT=$(python3 - "$RESP_FILE" <<'PY'
           import json, sys
           try:
               with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -90,11 +53,59 @@ jobs:
           except Exception:
               print(0)
           PY
-            )
-            echo "Modo: Telegram getUpdates directo | pendientes: ${COUNT}"
+              )
+              echo "Modo: Telegram getUpdates directo | pendientes: ${COUNT}"
+            elif [ "$HTTP_TG" = "409" ]; then
+              echo "Webhook de Telegram activo (HTTP 409); consultando TG Worker..."
+              USAR_WORKER=1
+            else
+              echo "::warning::Telegram getUpdates devolvió HTTP ${HTTP_TG}."
+              USAR_WORKER=1
+            fi
           else
-            echo "Sin TG_WORKER_URL ni TELEGRAM_BOT_TOKEN; nada que comprobar."
-            exit 0
+            USAR_WORKER=1
+          fi
+
+          if [ "$USAR_WORKER" = "1" ]; then
+            if [ -n "${TG_WORKER_URL:-}" ] && [ -n "${TG_WEBHOOK_SECRET:-}" ]; then
+              case "$TG_WORKER_URL" in
+                https://*) ;;
+                *)
+                  echo "::warning::TG_WORKER_URL debe usar HTTPS."
+                  exit 0
+                  ;;
+              esac
+
+              BASE_URL="${TG_WORKER_URL%/}"
+              HTTP_CODE=$(curl --silent --show-error --max-time 10 \
+                --proto '=https' --tlsv1.2 \
+                -o "$RESP_FILE" -w "%{http_code}" \
+                -H "Accept: application/json" \
+                -H "Authorization: Bearer ${TG_WEBHOOK_SECRET}" \
+                -H "User-Agent: Correlativas-TG-Peek/2.1" \
+                "${BASE_URL}/updates" || echo "000")
+
+              if [ "$HTTP_CODE" != "200" ]; then
+                echo "::warning::TG Worker devolvió HTTP ${HTTP_CODE}."
+                exit 0
+              fi
+
+              COUNT=$(python3 - "$RESP_FILE" <<'PY'
+          import json, sys
+          try:
+              with open(sys.argv[1], "r", encoding="utf-8") as fh:
+                  data = json.load(fh)
+              upd = data.get("updates") if isinstance(data, dict) else []
+              print(len(upd) if isinstance(upd, list) else 0)
+          except Exception:
+              print(0)
+          PY
+              )
+              echo "Modo: TG Worker | pendientes: ${COUNT}"
+            else
+              echo "Sin getUpdates ni TG Worker disponible."
+              exit 0
+            fi
           fi
 
           if [ "${COUNT:-0}" -le 0 ]; then
