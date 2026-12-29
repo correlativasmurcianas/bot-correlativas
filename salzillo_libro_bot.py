@@ -1,10 +1,14 @@
-"""Orquestador editorial del Libro 2 (Francisco Salzillo) — v3.4.
+"""Orquestador editorial del Libro 2 (Francisco Salzillo) — v3.5.
 
-Conectado a:
-- `sheets_drive_seguro.SheetsClienteSeguro` (RAW + fila 1 congelada + sanitización).
-- `sheets_drive_seguro.subir_archivo_drive_seguro` (Resumable API v3 >32 MB + WebApp <=32 MB).
-- `ecosistema_contratos` (`redactar_secretos`, `sanitizar_celda_sheets`).
-- Pre-flight independiente PyMuPDF -> `out_libro_salzillo/preflight_salzillo.json`.
+Novedades v3.5:
+- Integración de `Salzillo_Bibliografia_Secundaria` (`BIBLIOGRAFIA_SECUNDARIA_CITADA`) con
+  marcas `[B#]` estrictamente separadas de las fuentes primarias `[S#]`.
+- Integración del `AgenteCronologoReconciliador` (nueva pestaña `Salzillo_Libro_Reconciliacion`,
+  nuevo modo `reconciliar_capitulos` y gate en `compilar_final`).
+- Exportación de `out_libro_salzillo/ANEXO_BIBLIOGRAFIA_SECUNDARIA_CITADA.md` y
+  `out_libro_salzillo/reconciliacion_salzillo.json` sin alterar las firmas no leídas de
+  `salzillo_libro_typst.py` ni `salzillo_libro_cartografia_svg.py`.
+- Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -91,6 +95,7 @@ MODOS_VALIDOS: frozenset[str] = frozenset(
         "construir_bases",
         "redactar_parte1",
         "redactar_parte2",
+        "reconciliar_capitulos",
         "generar_mapas_svg",
         "preparar_permisos",
         "generar_marketing",
@@ -101,6 +106,7 @@ MODOS_VALIDOS: frozenset[str] = frozenset(
 )
 
 TAB_DOCS = "Salzillo_Documentos"
+TAB_BIBLIO = "Salzillo_Bibliografia_Secundaria"
 TAB_PROPS = "Salzillo_Propiedades"
 TAB_OBRAS = "Salzillo_Obras_Contratos"
 TAB_CALLEJERO = "Salzillo_Callejero"
@@ -108,6 +114,7 @@ TAB_CRUCE = sbl.TAB_HEM_CRUCE
 TAB_BIO = "Salzillo_Biografias_Entorno"
 TAB_CAT = "Salzillo_Obras_Catalogo"
 TAB_CAPS = "Salzillo_Libro_Capitulos"
+TAB_RECONC = "Salzillo_Libro_Reconciliacion"
 TAB_PERM = "Salzillo_Libro_Permisos"
 TAB_MKT = "Salzillo_Libro_Marketing"
 
@@ -124,7 +131,13 @@ ESQUEMAS_LIBRO_SALZILLO: dict[str, list[str]] = {
     ],
     TAB_CAPS: [
         "Cap_ID", "Parte", "Titulo", "Texto_Narrativo", "Citas_JSON",
-        "Fuentes_JSON", "Dictamen_Juez", "Notas_Juez", "Vision_Usada", "Actualizado_ES",
+        "Fuentes_JSON", "Dictamen_Juez", "Notas_Juez", "Vision_Usada",
+        "Actualizado_ES", "Biblio_Secundaria_JSON",
+    ],
+    TAB_RECONC: [
+        "Fecha_Auditoria", "Dictamen", "Anacronismos", "Contradicciones",
+        "Repeticiones", "Alertas_Facsimil", "Alertas_Biblio",
+        "Notas_Editoriales", "Frases_Puente_JSON", "Proveedor",
     ],
     TAB_PERM: [
         "Archivo_Titular", "Canal_Oficial", "Tipo_Tramite", "Num_Docs",
@@ -187,13 +200,13 @@ def _sanear_fila(fila: list[object]) -> list[str]:
     return [_sanear_celda(x) for x in fila]
 
 
-def _json_lista(raw: object) -> list:
+def _json_lista(raw: object) -> list[object]:
     txt = _desescapar(raw).strip()
     if not txt:
         return []
     try:
-        data = json.loads(txt)
-        return data if isinstance(data, list) else []
+        data: object = json.loads(txt)
+        return list(data) if isinstance(data, list) else []
     except Exception:
         return []
 
@@ -236,7 +249,7 @@ def _escribir_tabla_segura(
 def _extraer_drive_id(url_o_id: str) -> str:
     u = str(url_o_id or "").strip()
     m = re.search(r"/d/([a-zA-Z0-9_-]{15,120})", u) or re.search(r"[?&]id=([a-zA-Z0-9_-]{15,120})", u)
-    if m:
+    if m is not None:
         return m.group(1)
     return u if _RE_DRIVE_ID.match(u) else ""
 
@@ -337,7 +350,7 @@ def _descargar_facsimil_vision(drive_url: str, max_pags: int = 1) -> list[bytes]
 def _leer_transcripcion_completa_drive(texto_celda: str) -> str:
     txt = _desescapar(texto_celda)
     m = re.search(r"\[Transcripci[oó]n completa \(\.txt\):\s*(https://drive\.google\.com/[^\s\]]+)", txt)
-    if not m:
+    if m is None:
         return txt
     fid = _extraer_drive_id(m.group(1))
     if not fid:
@@ -377,7 +390,7 @@ def _subir_drive(path_file: str, nombre: str, mime: str) -> str:
     return ""
 
 
-def _cargar_callejero(sheets_cli: SheetsClienteSeguro) -> list[dict]:
+def _cargar_callejero(sheets_cli: SheetsClienteSeguro) -> list[dict[str, str]]:
     return [
         {
             "toponimo": _desescapar(r[0]),
@@ -393,10 +406,13 @@ def _cargar_callejero(sheets_cli: SheetsClienteSeguro) -> list[dict]:
     ]
 
 
-def _construir_fuentes_maestras(docs_rows: list, cruces_rows: list) -> list[dict]:
-    out: list[dict] = []
+def _construir_fuentes_maestras(docs_rows: list[list[str]], cruces_rows: list[list[str]]) -> list[dict[str, str]]:
+    """Índice maestro SOLO de fuentes primarias (protocolos + hemeroteca), nunca bibliografía secundaria."""
+    out: list[dict[str, str]] = []
     vistos: set[tuple[str, str]] = set()
-    for r in docs_rows or []:
+    for r in docs_rows:
+        if len(r) >= 13 and sla.ETQ_BIBLIO_SECUNDARIA in str(r[12]).upper():
+            continue
         if len(r) >= 8 and (str(r[1]), str(r[3])) not in vistos:
             vistos.add((str(r[1]), str(r[3])))
             out.append(
@@ -406,7 +422,7 @@ def _construir_fuentes_maestras(docs_rows: list, cruces_rows: list) -> list[dict
                     "desc": f"Protocolo — {_desescapar(r[5])} | {_desescapar(r[7])[:110]}",
                 }
             )
-    for r in cruces_rows or []:
+    for r in cruces_rows:
         if (
             len(r) >= 7
             and str(r[13] if len(r) > 13 else "").upper() != "DESCARTADO"
@@ -422,6 +438,74 @@ def _construir_fuentes_maestras(docs_rows: list, cruces_rows: list) -> list[dict
             )
     out.sort(key=lambda x: (str(x["anio"] or "9999"), str(x["sig"])))
     return out
+
+
+def _exportar_anexo_biblio_secundaria_md(apendice: list[dict[str, str]], ruta_md: str) -> None:
+    lineas: list[str] = [
+        f"# Anexo — {sla.ETQ_BIBLIO_SECUNDARIA}",
+        "",
+        "Referencias académicas secundarias utilizadas únicamente para cubrir lagunas sobre fondos "
+        "no digitalizados o sin facsímil primario disponible. **No constituyen transcripción primaria.**",
+        "",
+    ]
+    if not apendice:
+        lineas.append("_(Sin referencias secundarias registradas todavía.)_")
+    else:
+        for idx, item in enumerate(apendice, start=1):
+            sigs = f" — Legajos citados: `{item['signaturas_citadas']}`" if item.get("signaturas_citadas") else ""
+            url = f" — [Enlace]({item['url']})" if item.get("url") else ""
+            lineas.append(
+                f"{idx}. **[B{idx}] [{item['anio']}] ({item['fuente']})** {item['titulo']}{sigs}{url}"
+            )
+            if item.get("resumen"):
+                lineas.append(f"   > {item['resumen'][:380]}")
+    Path(ruta_md).write_text("\n".join(lineas) + "\n", encoding="utf-8")
+
+
+def _ejecutar_reconciliacion_parte1(
+    sheets_svc,
+    sheets_cli: SheetsClienteSeguro,
+    caps_p1_map: dict[str, list[str]],
+    *,
+    vinculo_seda_probado: bool,
+    usar_ia: bool,
+    ahora: str,
+) -> dict[str, object]:
+    caps_ordenados: list[dict[str, object]] = []
+    for cap_id, _, _, _ in sla.CAPITULOS_PARTE_I:
+        rc = caps_p1_map.get(cap_id)
+        if not rc or len(rc) < 6:
+            continue
+        caps_ordenados.append(
+            {
+                "cap_id": cap_id,
+                "titulo": _desescapar(rc[2]),
+                "texto": _desescapar(rc[3]),
+                "fuentes": _json_lista(rc[5]),
+            }
+        )
+    informe = sla.AgenteCronologoReconciliador().auditar_y_reconciliar(
+        caps_ordenados,
+        vinculo_seda_probado=vinculo_seda_probado,
+        usar_ia=usar_ia,
+    )
+    fila_rec: list[object] = [
+        ahora,
+        informe.get("dictamen", "OBSERVACIONES"),
+        informe.get("anacronismos", []),
+        informe.get("contradicciones", []),
+        informe.get("repeticiones", []),
+        informe.get("alertas_facsimil", []),
+        informe.get("alertas_biblio", []),
+        informe.get("notas_editoriales", ""),
+        informe.get("frases_puente", []),
+        informe.get("proveedor", "determinista"),
+    ]
+    _escribir_tabla_segura(sheets_svc, sheets_cli, TAB_RECONC, "J", [fila_rec])
+    Path(OUT_DIR, "reconciliacion_salzillo.json").write_text(
+        json.dumps(informe, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return informe
 
 
 def _inspeccionar_pdf_preflight(pdf_path: str) -> dict[str, object]:
@@ -474,7 +558,7 @@ def main() -> int:
     os.makedirs(OUT_DIR, exist_ok=True)
     perfil = "final" if MODO == "compilar_final" else "borrador"
     print("==========================================================")
-    print("  OBRA BIOGRÁFICA Y CATÁLOGO DOCUMENTAL — SALZILLO v3.4")
+    print("  OBRA BIOGRÁFICA Y CATÁLOGO DOCUMENTAL — SALZILLO v3.5")
     print(f"  Modo: {MODO} | Perfil: {perfil} | B&N: {SOLO_BN} | Papel: {TIPO_PAPEL}")
     print("==========================================================")
 
@@ -499,6 +583,7 @@ def main() -> int:
     asegurar_pestanas(sheets_cli)
 
     docs_rows = _leer(sheets_cli, TAB_DOCS, "A2:N10000")
+    biblio_rows = _leer(sheets_cli, TAB_BIBLIO, "A2:L5000")
     props_rows = _leer(sheets_cli, TAB_PROPS, "A2:Q10000")
     obras_rows = _leer(sheets_cli, TAB_OBRAS, "A2:L10000")
     cruces_rows = _leer(sheets_cli, TAB_CRUCE, "A2:N10000")
@@ -506,12 +591,20 @@ def main() -> int:
     dossier_seda = sla.construir_dossier_seda_y_economia(props_rows, obras_rows)
     ahora = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
 
+    # Exportar anexo separado de bibliografía secundaria citada en cada ejecución
+    apendice_bib = sla.construir_apendice_bibliografia_secundaria(biblio_rows)
+    anexo_bib_md = os.path.join(OUT_DIR, "ANEXO_BIBLIOGRAFIA_SECUNDARIA_CITADA.md")
+    _exportar_anexo_biblio_secundaria_md(apendice_bib, anexo_bib_md)
+
     errores_criticos: list[str] = []
     preflight: dict[str, object] = {
         "modo": MODO,
         "perfil": perfil,
         "solo_bn": SOLO_BN,
         "timestamp_es": ahora,
+        "biblio_secundaria_total": len(apendice_bib),
+        "anexo_biblio_md": anexo_bib_md,
+        "reconciliacion": None,
         "obra_pdf": None,
         "cubierta_pdf": None,
         "errores_criticos": errores_criticos,
@@ -545,15 +638,17 @@ def main() -> int:
                 kb = sla._limpiar(r[1])
                 if kb not in vistas_b:
                     vistas_b.add(kb)
-                    combinadas.append(_sanear_fila(list(r)))
-            _escribir_tabla_segura(sheets_svc, sheets_cli, TAB_BIO, "H", [list(x) for x in combinadas])
+                    combinadas.append(_sanear_fila([x for x in r]))
+            _escribir_tabla_segura(
+                sheets_svc, sheets_cli, TAB_BIO, "H", [[x for x in row] for row in combinadas]
+            )
             bio_rows = combinadas
             print(f"   ✓ Guardadas {len(combinadas)} personas documentadas.")
 
     narrador = sla.AgenteNarradorSalzillo()
     juez = sla.AgenteJuezSalzillo()
     caps_p1_map: dict[str, list[str]] = {
-        str(r[0]): r for r in _leer(sheets_cli, TAB_CAPS, "A2:J1000") if r and str(r[0]).startswith("p1_")
+        str(r[0]): r for r in _leer(sheets_cli, TAB_CAPS, "A2:K1000") if r and str(r[0]).startswith("p1_")
     }
     personajes_presentados = [_desescapar(r[1]) for r in bio_rows if len(r) >= 2 and str(r[1]).strip()]
 
@@ -583,33 +678,50 @@ def main() -> int:
                     continuidad_previa=continuidad,
                     personajes_ya_presentados=(personajes_presentados if continuidad else []),
                     hechos_ya_narrados=hechos_acumulados,
+                    biblio_secundaria_rows=biblio_rows,
                 )
-                if borr.get("sin_fuentes") or not borr.get("texto"):
+                txt_borr = str(borr.get("texto") or "")
+                if bool(borr.get("sin_fuentes")) or not txt_borr:
                     print("   (Sin fuentes suficientes aún para este tramo.)")
                     continue
-                imgs_juez: list[bytes] = []
-                for u_fac in (borr.get("urls_facsimil_juez") or [])[:2]:
-                    imgs_juez.extend(_descargar_facsimil_vision(str(u_fac), max_pags=1))
 
+                urls_fac_raw = borr.get("urls_facsimil_juez")
+                urls_fac = [str(u) for u in urls_fac_raw][:2] if isinstance(urls_fac_raw, list) else []
+                imgs_juez: list[bytes] = []
+                for u_fac in urls_fac:
+                    imgs_juez.extend(_descargar_facsimil_vision(u_fac, max_pags=1))
+
+                fuentes_raw = borr.get("fuentes")
+                fuentes_list = [f for f in fuentes_raw if isinstance(f, dict)] if isinstance(fuentes_raw, list) else []
                 src_juez = "\n\n".join(
-                    f"[{f['ref']}] {f['anio']} {f['sig']}:\n{f['texto']}" for f in borr["fuentes"]
+                    f"[{f['ref']}] {f['anio']} {f['sig']}:\n{f['texto']}" for f in fuentes_list
                 )
+                bloque_bib_cap = str(borr.get("bloque_biblio_secundaria") or "")
+                bib_sec_raw = borr.get("biblio_secundaria")
+                bib_sec_list = [b for b in bib_sec_raw if isinstance(b, dict)] if isinstance(bib_sec_raw, list) else []
+                refs_b_validas = {str(b.get("ref") or "") for b in bib_sec_list if b.get("ref")}
+
                 dicta = juez.auditar_texto(
                     cap_tit,
-                    str(borr["texto"]),
+                    txt_borr,
                     src_juez,
-                    modelo_redactor=str(borr["prov"]),
+                    modelo_redactor=str(borr.get("prov") or ""),
                     imgs_facsimil=imgs_juez[:2],
-                    vinculo_seda_probado=bool(dossier_seda["vinculo_seda_escultura_probado"]),
+                    vinculo_seda_probado=bool(dossier_seda.get("vinculo_seda_escultura_probado")),
+                    bloque_biblio_secundaria=bloque_bib_cap,
                 )
                 txt_final, fuentes_finales = sla.renumerar_fuentes_citadas(
-                    str(dicta["texto_corregido"]), list(borr["fuentes"])
+                    str(dicta.get("texto_corregido") or txt_borr),
+                    fuentes_list,
+                    refs_biblio_validas=refs_b_validas,
                 )
+                citas_borr_raw = borr.get("citas")
+                citas_borr = list(citas_borr_raw) if isinstance(citas_borr_raw, list) else []
                 citas_finales = (
                     sla._extraer_citas_de_prosa(txt_final, str(borr.get("dossier_txt") or src_juez))
-                    or list(borr["citas"])
+                    or citas_borr
                 )
-                vis_etq = f"SÍ ({len(imgs_juez[:2])} img)" if dicta["vision_usada"] else "NO"
+                vis_etq = f"SÍ ({len(imgs_juez[:2])} img)" if bool(dicta.get("vision_usada")) else "NO"
 
                 caps_p1_map[cap_id] = _sanear_fila(
                     [
@@ -631,21 +743,54 @@ def main() -> int:
                             ],
                             ensure_ascii=False,
                         ),
-                        dicta["dictamen"],
-                        dicta["notas"],
+                        dicta.get("dictamen", "OBSERVACIONES"),
+                        dicta.get("notas", ""),
                         vis_etq,
                         ahora,
+                        json.dumps(bib_sec_list, ensure_ascii=False),
                     ]
                 )
-                _escribir_tabla_segura(sheets_svc, sheets_cli, TAB_CAPS, "J", [list(v) for v in caps_p1_map.values()])
+                _escribir_tabla_segura(
+                    sheets_svc, sheets_cli, TAB_CAPS, "K", [[c for c in v] for v in caps_p1_map.values()]
+                )
                 continuidad = txt_final[-420:]
                 hechos_acumulados.append(f"{cap_tit}: {txt_final[:220]}")
                 print(
-                    f"   ✓ {cap_id}: {dicta['dictamen']} | Visión: {vis_etq} | "
-                    f"{len(txt_final.split())} pal. | {len(fuentes_finales)} fuentes"
+                    f"   ✓ {cap_id}: {dicta.get('dictamen')} | Visión: {vis_etq} | "
+                    f"{len(txt_final.split())} pal. | {len(fuentes_finales)} [S#] | {len(bib_sec_list)} [B#]"
                 )
             except Exception as e_cap:
                 print(f"   ❌ Error en {cap_id}: {redactar_secretos(str(e_cap))[:180]}")
+
+    # --- Especialista Cronólogo & Reconciliador Inter-Capítulos ---
+    if MODO in ("reconciliar_capitulos", "redactar_parte1", "todo_borrador", "compilar_final"):
+        print("-> Ejecutando Cronólogo & Reconciliador Inter-Capítulos...")
+        inf_rec = _ejecutar_reconciliacion_parte1(
+            sheets_svc,
+            sheets_cli,
+            caps_p1_map,
+            vinculo_seda_probado=bool(dossier_seda.get("vinculo_seda_escultura_probado")),
+            usar_ia=(MODO in ("reconciliar_capitulos", "redactar_parte1", "todo_borrador")),
+            ahora=ahora,
+        )
+        preflight["reconciliacion"] = inf_rec
+        dic_rec = str(inf_rec.get("dictamen") or "OBSERVACIONES")
+        ab_raw = inf_rec.get("alertas_biblio")
+        ab_lst = ab_raw if isinstance(ab_raw, list) else []
+        print(
+            f"   ✓ Reconciliación: {dic_rec} | prov={inf_rec.get('proveedor')} | "
+            f"anac={len(inf_rec.get('anacronismos') if isinstance(inf_rec.get('anacronismos'), list) else [])} | "
+            f"cont={len(inf_rec.get('contradicciones') if isinstance(inf_rec.get('contradicciones'), list) else [])} | "
+            f"bib_alerta={len(ab_lst)}"
+        )
+        if MODO == "compilar_final":
+            if dic_rec == "CONTRADICCION":
+                errores_criticos.append("reconciliacion:contradiccion")
+            if ab_lst:
+                errores_criticos.append("reconciliacion:biblio_mezclada")
+        if MODO == "reconciliar_capitulos":
+            _guardar_preflight(preflight)
+            return 0
 
     cat_obras = sla.construir_catalogo_canonico_obras(
         obras_rows, cruces_rows, docs_rows=docs_enriquecidos
@@ -657,7 +802,8 @@ def main() -> int:
         hist_mat = sla.AgenteHistoriadorMaterialObra()
         filas_cat: list[list[object]] = []
         for ob in cat_obras:
-            prev_r = cat_map_prev.get(str(ob["id_obra"]))
+            id_ob = str(ob["id_obra"])
+            prev_r = cat_map_prev.get(id_ob)
             if (
                 prev_r
                 and MODO != "redactar_parte2"
@@ -666,20 +812,22 @@ def main() -> int:
                     or (len(prev_r) >= 16 and str(prev_r[15]).upper() == "APROBADO")
                 )
             ):
-                filas_cat.append(list(prev_r))
+                filas_cat.append([x for x in prev_r])
                 continue
             if (time.time() - t0) > (MAX_SEGUNDOS - 120):
                 if prev_r:
-                    filas_cat.append(list(prev_r))
+                    filas_cat.append([x for x in prev_r])
                 continue
+            cruces_ob_raw = ob.get("cruces_hem")
+            cruces_ob = [c for c in cruces_ob_raw if isinstance(c, dict)] if isinstance(cruces_ob_raw, list) else []
             if MODO == "construir_bases":
                 filas_cat.append(
                     [
-                        ob["id_obra"], ob["anio"], ob["fecha"], ob["signatura"], ob["autor"],
+                        id_ob, ob["anio"], ob["fecha"], ob["signatura"], ob["autor"],
                         ob["obra"], ob["comitente"], ob["lugar"], ob["importe_literal"],
                         ob["materiales_s18"] or "No documentado en el corpus consultado.",
                         "Pendiente redactar", "Pendiente redactar", "Pendiente redactar", "", "[]",
-                        "PENDIENTE", "", ob["drive_url"], len(ob["cruces_hem"]),
+                        "PENDIENTE", "", ob["drive_url"], len(cruces_ob),
                     ]
                 )
             else:
@@ -687,7 +835,7 @@ def main() -> int:
                     print(f"-> Redactando Parte II: [{ob['anio']}] {str(ob['obra'])[:60]}")
                     ficha = hist_mat.redactar_ficha_obra(ob)
                     imgs_ob = _descargar_facsimil_vision(str(ob.get("drive_url") or ""), max_pags=1)
-                    for cr in ob.get("cruces_hem") or []:
+                    for cr in cruces_ob:
                         if len(imgs_ob) >= 2:
                             break
                         if cr.get("url") and "drive.google.com" in str(cr["url"]):
@@ -699,33 +847,36 @@ def main() -> int:
                             f"CONTRATO: {ob['obra']} | {contrato_full}",
                             "PRENSA HISTÓRICA:\n"
                             + "\n".join(
-                                f"[{c['anio']}] {c['fuente']}: {c['resumen']}"
-                                for c in (ob["cruces_hem"] or [])[:8]
+                                f"[{c.get('anio')}] {c.get('fuente')}: {c.get('resumen')}"
+                                for c in cruces_ob[:8]
                             ),
                         ]
                     )
                     dicta = juez.auditar_texto(
                         str(ob["obra"]),
-                        str(ficha["narrativa"]),
+                        str(ficha.get("narrativa") or ""),
                         src_ob,
-                        modelo_redactor=str(ficha["prov"]),
+                        modelo_redactor=str(ficha.get("prov") or ""),
                         imgs_facsimil=imgs_ob[:2],
-                        vinculo_seda_probado=bool(dossier_seda["vinculo_seda_escultura_probado"]),
+                        vinculo_seda_probado=bool(dossier_seda.get("vinculo_seda_escultura_probado")),
                     )
+                    citas_ficha_raw = ficha.get("citas")
+                    citas_ficha = list(citas_ficha_raw) if isinstance(citas_ficha_raw, list) else []
                     filas_cat.append(
                         [
-                            ob["id_obra"], ob["anio"], ob["fecha"], ob["signatura"], ob["autor"],
+                            id_ob, ob["anio"], ob["fecha"], ob["signatura"], ob["autor"],
                             ob["obra"], ob["comitente"], ob["lugar"], ob["importe_literal"],
-                            ficha["entrega_s18"], ficha["transformaciones"],
-                            ficha["guerra_restauraciones"], ficha["paradero"],
-                            dicta["texto_corregido"], json.dumps(ficha["citas"], ensure_ascii=False),
-                            dicta["dictamen"], dicta["notas"], ob["drive_url"], len(ob["cruces_hem"]),
+                            ficha.get("entrega_s18", ""), ficha.get("transformaciones", ""),
+                            ficha.get("guerra_restauraciones", ""), ficha.get("paradero", ""),
+                            dicta.get("texto_corregido", ""), json.dumps(citas_ficha, ensure_ascii=False),
+                            dicta.get("dictamen", "OBSERVACIONES"), dicta.get("notas", ""),
+                            ob["drive_url"], len(cruces_ob),
                         ]
                     )
                 except Exception as e_ob:
-                    print(f"   ❌ Error obra {ob['id_obra']}: {redactar_secretos(str(e_ob))[:160]}")
+                    print(f"   ❌ Error obra {id_ob}: {redactar_secretos(str(e_ob))[:160]}")
                     if prev_r:
-                        filas_cat.append(list(prev_r))
+                        filas_cat.append([x for x in prev_r])
         if filas_cat:
             _escribir_tabla_segura(sheets_svc, sheets_cli, TAB_CAT, "S", filas_cat)
             cat_rows_prev = [_sanear_fila(r) for r in filas_cat]
@@ -752,10 +903,12 @@ def main() -> int:
         agrm_sigs = [str(r[3]) for r in docs_rows if len(r) >= 4 and "NOT," in str(r[3]).upper()]
         um_sigs = [str(r[3]) for r in docs_rows if len(r) >= 4 and "DIGITUM" in str(r[3]).upper()]
         hem_sigs = [str(r[6]) for r in cruces_rows if len(r) >= 7]
+        bib_sigs = [b["signatura"] for b in apendice_bib if b.get("signatura")]
         filas_perm: list[list[object]] = [
             ["AGRM (Archivo General Región de Murcia)", "archivo.general@carm.es (Procedimiento 371)", "AUTORIZACION_PUBLICACION_ARCHIVO", len(agrm_sigs), "; ".join(agrm_sigs[:18]), "PENDIENTE_SOLICITAR", ahora],
             ["Digitum UM (Universidad de Murcia)", "https://digitum.um.es", "CITA_Y_VERIFICACION_LICENCIA", len(um_sigs), "; ".join(um_sigs[:18]), "PENDIENTE_REVISAR", ahora],
             ["Hemeroteca / Prensa Histórica (cruce)", "Según cabecera (ver Libro_Permisos)", "DERECHO_CITA_ART_32_TRLPI", len(hem_sigs), "; ".join(hem_sigs[:18]), "SOLO_CITA_TEXTO", ahora],
+            [f"Bibliografía Académica ({sla.ETQ_BIBLIO_SECUNDARIA})", "OpenAlex / Crossref / Europeana", "CITA_BIBLIOGRAFICA_ART_32_TRLPI", len(bib_sigs), "; ".join(bib_sigs[:18]), "SEPARADO_NO_PRIMARIO", ahora],
         ]
         _escribir_tabla_segura(sheets_svc, sheets_cli, TAB_PERM, "G", filas_perm)
         return 0
@@ -843,7 +996,7 @@ def main() -> int:
             f"   ✓ PDF compilado: {pf.get('paginas', qa.get('paginas', 0))} págs | "
             f"std={qa.get('pdf_standard_usado', '-')} | "
             f"blancas={len(pf.get('paginas_blancas', []) if isinstance(pf.get('paginas_blancas'), list) else [])} | "
-            f"P1={qa.get('capitulos_p1', 0)} | P2={qa.get('obras_p2', 0)}"
+            f"P1={qa.get('capitulos_p1', 0)} | P2={qa.get('obras_p2', 0)} | BibSec={len(apendice_bib)}"
         )
         if not pf.get("ok"):
             errores_criticos.append(f"preflight_obra:{pf.get('error')}")
@@ -892,7 +1045,7 @@ def main() -> int:
 
     _guardar_preflight(preflight)
     print(
-        f"[FIN OBRA SALZILLO v3.4] Tiempo total: {int(time.time() - t0)}s | "
+        f"[FIN OBRA SALZILLO v3.5] Tiempo total: {int(time.time() - t0)}s | "
         f"Pre-flight críticos: {len(errores_criticos)}"
     )
     return 1 if (errores_criticos and MODO == "compilar_final") else 0
