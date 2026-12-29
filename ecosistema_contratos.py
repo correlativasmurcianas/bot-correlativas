@@ -1,6 +1,6 @@
 """Contratos estrictos, seguridad inter-proceso y núcleo de @lascorrelativasmurcianas.
 
-Fuente única de verdad del ecosistema omnicanal.
+Fuente única de verdad del ecosistema omnicanal independiente.
 Ubicación: raíz del repositorio (NUNCA dentro de `modos_lab_plugins/`).
 
 Compatible con:
@@ -43,7 +43,7 @@ META_GRAPH_BASE_URL: str = f"https://graph.facebook.com/{META_GRAPH_VERSION}"
 
 # Cumple la política oficial de User-Agent de Wikimedia Foundation (evita HTTP 403).
 DEFAULT_HTTP_USER_AGENT: str = (
-    "LasCorrelativasMurcianasBot/2.3 "
+    "LasCorrelativasMurcianasBot/2.4 "
     "(+https://github.com/correlativasmurcianas/bot-correlativas)"
 )
 
@@ -91,6 +91,7 @@ _REGEX_DISCORD_WEBHOOK = re.compile(
 )
 _REGEX_CTRL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _REGEX_FORMULA_PREFIX = re.compile(r"^[\s]*[=+\-@\t\r]")
+_REGEX_DRIVE_FILE_ID = re.compile(r"(?:/d/|[?&]id=)([A-Za-z0-9_-]{15,})")
 
 _ENV_SECRET_NAMES: tuple[str, ...] = (
     "TELEGRAM_BOT_TOKEN",
@@ -153,8 +154,22 @@ DERECHOS_PERMITE_VIDEO_MONETIZABLE: frozenset[str] = frozenset(
     }
 )
 
+# Carpetas canónicas en Google Drive (deben estar sincronizadas con Code.gs doPost allowlist).
+DRIVE_CARPETAS_ECOSISTEMA: frozenset[str] = frozenset(
+    {
+        "INVESTIGACION_SALZILLO",
+        "HEMEROTECA_MARCADOS",
+        "LAB_SANDBOX_PRUEBAS",
+        "LIBRO_MURCIA",
+        "VIDEOTECA_CLIPS_MURCIA",
+        "FACEBOOK_REELS_PROPIOS",
+        "YOUTUBE_VIDEOS_PROPIOS",
+        "TIKTOK_VIDEOS_PROPIOS",
+    }
+)
+
 # =============================================================================
-# 2. PESTAÑAS E ÍNDICES REALES VERIFICADOS DE GOOGLE SHEETS
+# 2. PESTAÑAS, CABECERAS E ÍNDICES CANÓNICOS DE GOOGLE SHEETS
 # =============================================================================
 
 TABS_REALES: dict[str, str] = {
@@ -186,7 +201,60 @@ TABS_REALES: dict[str, str] = {
     "videoteca_indice": "Videoteca_Indice",
     "videoteca_clips": "Videoteca_Clips",
     "videoteca_permisos": "Videoteca_Permisos",
+    # Plano de control omnicanal independiente (Sheets <-> SQLite bidireccional)
+    "cola_fb": "Cola_FB",
+    "programadas_fb": "Programadas_FB",
+    "cola_yt": "Cola_YT",
+    "programadas_yt": "Programadas_YT",
+    "cola_tiktok": "Cola_TikTok",
+    "programadas_tiktok": "Programadas_TikTok",
+    "uso_por_plataforma": "Uso_Por_Plataforma",
+    "memoria_fb": "Memoria_Editorial_FB",
+    "memoria_yt": "Memoria_Editorial_YT",
+    "memoria_tiktok": "Memoria_Editorial_TT",
+    "config_plataformas": "Config_Plataformas",
+    "tendencias_cambios": "Tendencias_Cambios",
 }
+
+CABECERAS_COLA_OMNICANAL: list[str] = [
+    "id_pieza", "plataforma", "modo_video", "origen_pestana", "origen_id",
+    "cofradia_key", "paso_key", "fecha_doc", "fuente_documental",
+    "derechos_uso", "titulo", "hook", "locucion", "copy_completo",
+    "primer_comentario", "url_utm", "entidades_apoyo_json", "media_url",
+    "drive_file_id", "score_juez", "dictamen_juez", "lexico_condicional",
+    "dossier_fase1", "estado", "notas_editor", "actualizado_en",
+]
+
+CABECERAS_PROGRAMADAS_OMNICANAL: list[str] = [
+    "id_prog", "id_pieza", "plataforma", "modo_video", "cofradia_key",
+    "paso_key", "titulo", "fecha_madrid", "hora_madrid", "slot_utc_iso",
+    "media_url", "copy_completo", "primer_comentario", "bloqueado",
+    "estado", "id_publicacion_red", "url_publicada", "resultado_auditoria",
+    "reorden_prioridad", "actualizado_en",
+]
+
+CABECERAS_USO_PLATAFORMA: list[str] = [
+    "uso_key", "plataforma", "origen_pestana", "origen_id",
+    "estado_uso", "ref_publicacion", "notas", "actualizado_en",
+]
+
+CABECERAS_MEMORIA_PLATAFORMA: list[str] = [
+    "id_evento", "fecha_es", "plataforma", "tipo_evento",
+    "cofradia_key", "modo_video", "ref_id", "antes_ia",
+    "despues_humano", "leccion_destilada", "estado",
+]
+
+CABECERAS_CONFIG_PLATAFORMAS: list[str] = [
+    "plataforma", "vinculada", "modo_autonomia", "confianza_score",
+    "muestras_metricas", "muestras_editor", "ratio_aprobacion_directa",
+    "modos_activos_json", "ultimo_radar_utc", "actualizado_en",
+]
+
+IDX_COLA_OMNICANAL: dict[str, int] = {k: i for i, k in enumerate(CABECERAS_COLA_OMNICANAL)}
+IDX_PROGRAMADAS_OMNICANAL: dict[str, int] = {k: i for i, k in enumerate(CABECERAS_PROGRAMADAS_OMNICANAL)}
+IDX_USO_PLATAFORMA: dict[str, int] = {k: i for i, k in enumerate(CABECERAS_USO_PLATAFORMA)}
+IDX_MEMORIA_PLATAFORMA: dict[str, int] = {k: i for i, k in enumerate(CABECERAS_MEMORIA_PLATAFORMA)}
+IDX_CONFIG_PLATAFORMAS: dict[str, int] = {k: i for i, k in enumerate(CABECERAS_CONFIG_PLATAFORMAS)}
 
 IDX_COLA_REELS: dict[str, int] = {
     "id": 0,
@@ -304,6 +372,9 @@ IDX_VIDEOTECA_CLIPS: dict[str, int] = {
     "ruta_mp4_o_drive": 12,
     "video_url_ficha": 13,
     "creado_en": 14,
+    "paso_key": 15,
+    "paso_nombre": 16,
+    "drive_file_id": 17,
 }
 
 IDX_VIDEOTECA_PERMISOS: dict[str, int] = {
@@ -322,7 +393,7 @@ IDX_VIDEOTECA_PERMISOS: dict[str, int] = {
 }
 
 # =============================================================================
-# 3. PALETA OFICIAL VERIFICADA DE LAS 15 COFRADÍAS DE MURCIA CAPITAL
+# 3. PALETA OFICIAL DE LAS 15 COFRADÍAS Y PASOS REALES DE MURCIA CAPITAL
 # =============================================================================
 
 
@@ -358,6 +429,44 @@ PALETA_COFRADIAS_MURCIA: dict[str, PaletaCofradia] = {
     "resucitado": PaletaCofradia("resucitado", "Jesucristo Resucitado", "Domingo de Resurrección", "Santa Eulalia", "#F4F1EA", "#C8A35A", "#1E1912", "#1A1714"),
     "otros": PaletaCofradia("otros", "Semana Santa de Murcia", "Archivo histórico", "Murcia capital", "#6A1B1A", "#C8A35A", "#1B1512", "#F7F4EE"),
 }
+
+# Catálogo canónico de pasos para clasificar clips de Videoteca (sin inventar si no consta).
+_REGLAS_PASOS_MURCIA: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    ("jesus", "santa_cena", "La Santa Cena", ("santa cena", "la cena")),
+    ("jesus", "oracion_huerto", "La Oración en el Huerto", ("oracion en el huerto", "huerto")),
+    ("jesus", "prendimiento_jesus", "El Prendimiento (El Beso)", ("prendimiento", "beso de judas")),
+    ("jesus", "los_azotes", "Los Azotes / La Flagelación", ("azotes", "flagelacion")),
+    ("jesus", "la_veronica", "La Verónica", ("veronica",)),
+    ("jesus", "la_caida", "La Caída", ("la caida", "caida de jesus")),
+    ("jesus", "nuestro_padre_jesus", "Nuestro Padre Jesús Nazareno", ("nuestro padre jesus", "padre jesus")),
+    ("jesus", "san_juan_jesus", "San Juan", ("san juan evangelista",)),
+    ("jesus", "la_dolorosa_jesus", "La Dolorosa", ("la dolorosa", "dolorosa")),
+    ("sangre", "samaritana", "La Samaritana", ("samaritana",)),
+    ("sangre", "lavatorio", "El Lavatorio", ("lavatorio",)),
+    ("sangre", "negacion_pedro", "La Negación de San Pedro", ("negacion",)),
+    ("sangre", "pretorio", "El Pretorio", ("pretorio",)),
+    ("sangre", "hijas_jerusalen", "Las Hijas de Jerusalén", ("hijas de jerusalen",)),
+    ("sangre", "cristo_sangre", "Cristo de la Sangre", ("cristo de la sangre",)),
+    ("sangre", "soledad_coloraos", "Virgen de la Soledad", ("soledad",)),
+    ("amparo", "cristo_amparo", "Cristo del Amparo", ("cristo del amparo", "amparo")),
+    ("amparo", "gran_poder", "Jesús del Gran Poder", ("gran poder",)),
+    ("fe", "cristo_fe", "Cristo de la Fe", ("cristo de la fe",)),
+    ("caridad", "cristo_caridad", "Cristo de la Caridad", ("cristo de la caridad",)),
+    ("esperanza", "cristo_esperanza", "Cristo de la Esperanza", ("cristo de la esperanza",)),
+    ("perdon", "cristo_perdon", "Cristo del Perdón", ("cristo del perdon",)),
+    ("salud", "cristo_salud", "Cristo de la Salud", ("cristo de la salud",)),
+    ("rescate", "cristo_rescate", "Cristo del Rescate", ("cristo del rescate",)),
+    ("refugio", "cristo_refugio", "Cristo del Refugio", ("cristo del refugio",)),
+    ("misericordia", "cristo_misericordia", "Cristo de la Misericordia", ("cristo de la misericordia",)),
+    ("servitas", "virgen_angustias", "Virgen de las Angustias", ("angustias",)),
+    ("sepulcro", "santo_sepulcro", "Santo Sepulcro", ("santo sepulcro", "urna")),
+    ("sepulcro", "virgen_amargura", "Virgen de la Amargura", ("amargura",)),
+    ("sepulcro", "soledad_sepulcro", "Virgen de la Soledad", ("soledad",)),
+    ("yacente", "cristo_yacente", "Cristo Yacente", ("cristo yacente", "yacente")),
+    ("yacente", "virgen_luz", "Virgen de la Luz", ("virgen de la luz",)),
+    ("resucitado", "jesucristo_resucitado", "Jesucristo Resucitado", ("resucitado",)),
+    ("resucitado", "virgen_gloriosa", "Virgen Gloriosa", ("virgen gloriosa",)),
+)
 
 
 def clasificar_cofradia_key(clave_o_nombre: str) -> str:
@@ -400,13 +509,30 @@ def clasificar_cofradia_key(clave_o_nombre: str) -> str:
     return "otros"
 
 
+def clasificar_paso_murcia(texto: str, cofradia_key: str = "") -> tuple[str, str]:
+    """Identifica `(paso_key, paso_nombre)` solo cuando consta explícitamente en el texto."""
+    norm = "".join(c for c in unicodedata.normalize("NFD", str(texto or "").lower()) if unicodedata.category(c) != "Mn")
+    norm = re.sub(r"\s+", " ", norm).strip()
+    if not norm:
+        return "sin_especificar", "Sin especificar"
+    cof_k = clasificar_cofradia_key(cofradia_key) if cofradia_key else "otros"
+    if cof_k != "otros":
+        for r_cof, p_key, p_nom, pats in _REGLAS_PASOS_MURCIA:
+            if r_cof == cof_k and any(p in norm for p in pats):
+                return p_key, p_nom
+    for _, p_key, p_nom, pats in _REGLAS_PASOS_MURCIA:
+        if any(p in norm for p in pats):
+            return p_key, p_nom
+    return "sin_especificar", "Sin especificar"
+
+
 def obtener_paleta_cofradia(clave_o_nombre: str) -> PaletaCofradia:
     """Devuelve la paleta cromática real a partir de cofradia_key o texto libre."""
     return PALETA_COFRADIAS_MURCIA[clasificar_cofradia_key(clave_o_nombre)]
 
 
 # =============================================================================
-# 4. ENUMS, ZONAS SEGURAS MULTI-RED Y CTAs POR PLATAFORMA
+# 4. ENUMS, AUTONOMÍA, ZONAS SEGURAS MULTI-RED Y CTAs POR PLATAFORMA
 # =============================================================================
 
 
@@ -420,6 +546,14 @@ class Plataforma(StrEnum):
     TIKTOK = "tiktok"
     THREADS = "threads"
     X = "x"
+
+
+class ModoAutonomia(StrEnum):
+    """Interruptor independiente de autonomía por plataforma."""
+
+    MANUAL = "MANUAL"
+    SEMIAUTOMATICO = "SEMIAUTOMATICO"
+    PILOTO_AUTOMATICO = "PILOTO_AUTOMATICO"
 
 
 class ModoEditorial(StrEnum):
@@ -484,9 +618,9 @@ ZONAS_SEGURAS: dict[Plataforma, ZonaSegura] = {
 CTAS_POR_PLATAFORMA: dict[Plataforma, str] = {
     Plataforma.INSTAGRAM: "Comenta ARCHIVO y te envío la ficha documental y la muestra en alta resolución por privado.",
     Plataforma.FACEBOOK: "Comenta ARCHIVO para recibir la lámina completa y compártelo con quien vivió esta Murcia.",
-    Plataforma.YOUTUBE_SHORTS: "Suscríbete para la crónica completa. Enlace al expediente y libros fijado en el primer comentario.",
-    Plataforma.YOUTUBE_LONG: "Suscríbete al archivo, activa la campana y accede al catálogo de facsímiles y preventa en la descripción.",
-    Plataforma.TIKTOK: "Guarda este documento y toca el enlace de la bio para acceder a la serie histórica y libros.",
+    Plataforma.YOUTUBE_SHORTS: "Suscríbete para la crónica completa. Enlace al expediente y mecenazgo fijado en el primer comentario.",
+    Plataforma.YOUTUBE_LONG: "Suscríbete al archivo, activa la campana y accede al dossier gratuito y mecenazgo en la descripción.",
+    Plataforma.TIKTOK: "Guarda este documento y toca el enlace de la bio para acceder a la serie histórica y dossier gratuito.",
     Plataforma.THREADS: "Sigue el hilo para ver el expediente completo y cuéntanos qué detalle histórico te ha sorprendido.",
     Plataforma.X: "Abre el hilo completo y responde si reconoces este rincón o cofradía de Murcia.",
 }
@@ -668,13 +802,26 @@ def crear_router_ia_comite() -> IaComiteRouterAdapter | None:
 
 
 # =============================================================================
-# 6. SEGURIDAD: REDACCIÓN, SANITIZACIÓN SHEETS, HASH APROBACIÓN, SSRF + REDIRECT
+# 6. SEGURIDAD: REDACCIÓN, SANITIZACIÓN, HASH APROBACIÓN, SSRF + REDIRECT
 # =============================================================================
 
 
 def utc_now_iso() -> str:
     """Timestamp UTC ISO 8601 sin microsegundos."""
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def extraer_drive_file_id(url_o_id: str) -> str:
+    """Extrae el ID limpio de Google Drive desde una URL o cadena de ID."""
+    txt = str(url_o_id or "").strip()
+    if not txt:
+        return ""
+    m = _REGEX_DRIVE_FILE_ID.search(txt)
+    if m is not None:
+        return m.group(1)
+    if re.fullmatch(r"[A-Za-z0-9_-]{15,120}", txt):
+        return txt
+    return ""
 
 
 def redactar_secretos(texto: str) -> str:
@@ -741,7 +888,7 @@ def calcular_hash_aprobacion(
     derechos_uso: str,
     copy_principal: str,
 ) -> str:
-    """Firma de integridad SHA-256 para impedir mutaciones tras la aprobación en Telegram."""
+    """Firma de integridad SHA-256 para impedir mutaciones tras la aprobación."""
     canonico = json.dumps(
         {
             "p": str(plataforma).strip().lower(),
@@ -1045,7 +1192,7 @@ class UrllibJsonTransport:
 
 
 # =============================================================================
-# 7. PERSISTENCIA SQLITE UNIFICADA (15 TABLAS + MIGRACIONES + KV + CIRCUIT BREAKER)
+# 7. PERSISTENCIA SQLITE UNIFICADA + MIGRACIONES + PLANO OMNICANAL
 # =============================================================================
 
 
@@ -1055,6 +1202,9 @@ def _migrar_columnas_si_faltan(conn: sqlite3.Connection) -> None:
         ("videoteca_indice", "score_suceso", "INTEGER NOT NULL DEFAULT 0"),
         ("videoteca_indice", "drive_clip_count", "INTEGER NOT NULL DEFAULT 0"),
         ("videoteca_clips", "video_url_ficha", "TEXT NOT NULL DEFAULT ''"),
+        ("videoteca_clips", "paso_key", "TEXT NOT NULL DEFAULT 'sin_especificar'"),
+        ("videoteca_clips", "paso_nombre", "TEXT NOT NULL DEFAULT 'Sin especificar'"),
+        ("videoteca_clips", "drive_file_id", "TEXT NOT NULL DEFAULT ''"),
         ("telegram_aprobaciones", "approved_sha256", "TEXT NOT NULL DEFAULT ''"),
         ("telegram_aprobaciones", "approved_by_user_id", "TEXT NOT NULL DEFAULT ''"),
         ("telegram_aprobaciones", "approved_at", "TEXT NOT NULL DEFAULT ''"),
@@ -1208,6 +1358,13 @@ def inicializar_db_ecosistema(db_path: Path) -> sqlite3.Connection:
             creado_en TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS videoteca_tombstones (
+            item_key TEXT PRIMARY KEY,
+            tipo TEXT NOT NULL,
+            motivo TEXT NOT NULL DEFAULT '',
+            eliminado_en TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS slot_bandit_plataforma (
             slot_key TEXT PRIMARY KEY,
             plataforma TEXT NOT NULL,
@@ -1267,6 +1424,111 @@ def inicializar_db_ecosistema(db_path: Path) -> sqlite3.Connection:
             creado_en TEXT NOT NULL
         );
 
+        -- Independencia estricta por plataforma (misma base, cero bloqueos cruzados).
+        CREATE TABLE IF NOT EXISTS uso_por_plataforma (
+            plataforma TEXT NOT NULL,
+            origen_id TEXT NOT NULL,
+            origen_pestana TEXT NOT NULL DEFAULT '',
+            estado_uso TEXT NOT NULL DEFAULT 'USADO',
+            ref_publicacion TEXT NOT NULL DEFAULT '',
+            notas TEXT NOT NULL DEFAULT '',
+            actualizado_en TEXT NOT NULL,
+            PRIMARY KEY (plataforma, origen_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_uso_origen ON uso_por_plataforma(origen_id);
+
+        CREATE TABLE IF NOT EXISTS cola_editorial_plataforma (
+            id_pieza TEXT PRIMARY KEY,
+            plataforma TEXT NOT NULL,
+            modo_video TEXT NOT NULL DEFAULT '',
+            origen_pestana TEXT NOT NULL DEFAULT '',
+            origen_id TEXT NOT NULL,
+            cofradia_key TEXT NOT NULL DEFAULT 'otros',
+            paso_key TEXT NOT NULL DEFAULT 'sin_especificar',
+            fecha_doc TEXT NOT NULL DEFAULT '',
+            fuente_documental TEXT NOT NULL DEFAULT '',
+            derechos_uso TEXT NOT NULL DEFAULT '',
+            titulo TEXT NOT NULL DEFAULT '',
+            hook TEXT NOT NULL DEFAULT '',
+            locucion TEXT NOT NULL DEFAULT '',
+            copy_completo TEXT NOT NULL DEFAULT '',
+            primer_comentario TEXT NOT NULL DEFAULT '',
+            url_utm TEXT NOT NULL DEFAULT '',
+            entidades_apoyo_json TEXT NOT NULL DEFAULT '[]',
+            media_url TEXT NOT NULL DEFAULT '',
+            drive_file_id TEXT NOT NULL DEFAULT '',
+            score_juez REAL NOT NULL DEFAULT 0.0,
+            dictamen_juez TEXT NOT NULL DEFAULT '',
+            lexico_condicional INTEGER NOT NULL DEFAULT 0,
+            dossier_fase1 TEXT NOT NULL DEFAULT '',
+            estado TEXT NOT NULL DEFAULT 'BORRADOR',
+            notas_editor TEXT NOT NULL DEFAULT '',
+            actualizado_en TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cola_plat_est ON cola_editorial_plataforma(plataforma, estado);
+
+        CREATE TABLE IF NOT EXISTS programadas_plataforma (
+            id_prog TEXT PRIMARY KEY,
+            id_pieza TEXT NOT NULL DEFAULT '',
+            plataforma TEXT NOT NULL,
+            modo_video TEXT NOT NULL DEFAULT '',
+            cofradia_key TEXT NOT NULL DEFAULT 'otros',
+            paso_key TEXT NOT NULL DEFAULT 'sin_especificar',
+            titulo TEXT NOT NULL DEFAULT '',
+            fecha_madrid TEXT NOT NULL DEFAULT '',
+            hora_madrid TEXT NOT NULL DEFAULT '',
+            slot_utc_iso TEXT NOT NULL DEFAULT '',
+            media_url TEXT NOT NULL DEFAULT '',
+            copy_completo TEXT NOT NULL DEFAULT '',
+            primer_comentario TEXT NOT NULL DEFAULT '',
+            bloqueado INTEGER NOT NULL DEFAULT 0,
+            estado TEXT NOT NULL DEFAULT 'PROGRAMADO',
+            id_publicacion_red TEXT NOT NULL DEFAULT '',
+            url_publicada TEXT NOT NULL DEFAULT '',
+            resultado_auditoria TEXT NOT NULL DEFAULT '',
+            reorden_prioridad INTEGER NOT NULL DEFAULT 100,
+            actualizado_en TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_prog_plat_slot ON programadas_plataforma(plataforma, estado, slot_utc_iso);
+
+        CREATE TABLE IF NOT EXISTS memoria_editorial_plataforma (
+            id_evento TEXT PRIMARY KEY,
+            fecha_es TEXT NOT NULL,
+            plataforma TEXT NOT NULL,
+            tipo_evento TEXT NOT NULL,
+            cofradia_key TEXT NOT NULL DEFAULT 'otros',
+            modo_video TEXT NOT NULL DEFAULT '',
+            ref_id TEXT NOT NULL DEFAULT '',
+            antes_ia TEXT NOT NULL DEFAULT '',
+            despues_humano TEXT NOT NULL DEFAULT '',
+            leccion_destilada TEXT NOT NULL DEFAULT '',
+            estado TEXT NOT NULL DEFAULT 'PENDIENTE_DESTILAR'
+        );
+        CREATE INDEX IF NOT EXISTS idx_mem_plat_est ON memoria_editorial_plataforma(plataforma, estado);
+
+        CREATE TABLE IF NOT EXISTS config_autonomia_plataforma (
+            plataforma TEXT PRIMARY KEY,
+            vinculada INTEGER NOT NULL DEFAULT 0,
+            modo_autonomia TEXT NOT NULL DEFAULT 'MANUAL',
+            confianza_score REAL NOT NULL DEFAULT 0.0,
+            muestras_metricas INTEGER NOT NULL DEFAULT 0,
+            muestras_editor INTEGER NOT NULL DEFAULT 0,
+            ratio_aprobacion_directa REAL NOT NULL DEFAULT 0.0,
+            modos_activos_json TEXT NOT NULL DEFAULT '[]',
+            ultimo_radar_utc TEXT NOT NULL DEFAULT '',
+            actualizado_en TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS tendencias_snapshots (
+            snapshot_id TEXT PRIMARY KEY,
+            plataforma TEXT NOT NULL,
+            fecha_dia TEXT NOT NULL,
+            resumen_json TEXT NOT NULL,
+            cambio_detectado TEXT NOT NULL DEFAULT '',
+            creado_en TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tend_snap_plat ON tendencias_snapshots(plataforma, fecha_dia DESC);
+
         CREATE TABLE IF NOT EXISTS funnel_eventos (
             evento_id TEXT PRIMARY KEY,
             lead_key TEXT NOT NULL,
@@ -1280,8 +1542,287 @@ def inicializar_db_ecosistema(db_path: Path) -> sqlite3.Connection:
         """
     )
     _migrar_columnas_si_faltan(conn)
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_vid_clips_cof_paso
+        ON videoteca_clips(cofradia_key, paso_key, estado)
+        """
+    )
     conn.commit()
     return conn
+
+
+# =============================================================================
+# 8. HELPERS DE INDEPENDENCIA, OBSERVADORES, AUTONOMÍA Y TOMBSTONES
+# =============================================================================
+
+
+def marcar_uso_plataforma(
+    conn: sqlite3.Connection,
+    plataforma: Plataforma | str,
+    origen_id: str,
+    estado_uso: str,
+    *,
+    origen_pestana: str = "",
+    ref_publicacion: str = "",
+    notas: str = "",
+) -> None:
+    """Registra uso/descarte de una fuente SOLO para esa plataforma (cero bloqueo cruzado)."""
+    plat = plataforma.value if isinstance(plataforma, Plataforma) else str(plataforma).strip().lower()
+    oid = str(origen_id or "").strip()
+    if not plat or not oid:
+        return
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO uso_por_plataforma
+        (plataforma, origen_id, origen_pestana, estado_uso, ref_publicacion, notas, actualizado_en)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            plat,
+            oid,
+            str(origen_pestana or "").strip(),
+            str(estado_uso or "USADO").strip().upper(),
+            str(ref_publicacion or "").strip(),
+            str(notas or "").strip()[:300],
+            utc_now_iso(),
+        ),
+    )
+    conn.commit()
+
+
+def esta_usado_en_plataforma(
+    conn: sqlite3.Connection,
+    plataforma: Plataforma | str,
+    origen_id: str,
+) -> bool:
+    """True si esa pieza ya fue usada/programada/descartada en ESA plataforma concreta."""
+    plat = plataforma.value if isinstance(plataforma, Plataforma) else str(plataforma).strip().lower()
+    row = conn.execute(
+        """
+        SELECT estado_uso FROM uso_por_plataforma
+        WHERE plataforma = ? AND origen_id = ?
+        """,
+        (plat, str(origen_id or "").strip()),
+    ).fetchone()
+    if row is None:
+        return False
+    return str(row["estado_uso"]).upper() in ("USADO", "PROGRAMADO", "PUBLICADO", "DESCARTADO", "EN_COLA")
+
+
+def obtener_usos_por_origen(conn: sqlite3.Connection, origen_id: str) -> dict[str, str]:
+    """Devuelve `{plataforma: estado_uso}` para mostrar uso independiente en la Suite."""
+    rows = conn.execute(
+        """
+        SELECT plataforma, estado_uso FROM uso_por_plataforma
+        WHERE origen_id = ?
+        """,
+        (str(origen_id or "").strip(),),
+    ).fetchall()
+    return {str(r["plataforma"]): str(r["estado_uso"]) for r in rows}
+
+
+def obtener_modo_autonomia(conn: sqlite3.Connection, plataforma: Plataforma | str) -> ModoAutonomia:
+    plat = plataforma.value if isinstance(plataforma, Plataforma) else str(plataforma).strip().lower()
+    row = conn.execute(
+        "SELECT modo_autonomia FROM config_autonomia_plataforma WHERE plataforma = ?",
+        (plat,),
+    ).fetchone()
+    if row is None:
+        return ModoAutonomia.MANUAL
+    raw = str(row["modo_autonomia"] or "MANUAL").strip().upper()
+    if raw == ModoAutonomia.PILOTO_AUTOMATICO.value:
+        return ModoAutonomia.PILOTO_AUTOMATICO
+    if raw == ModoAutonomia.SEMIAUTOMATICO.value:
+        return ModoAutonomia.SEMIAUTOMATICO
+    return ModoAutonomia.MANUAL
+
+
+def establecer_modo_autonomia(
+    conn: sqlite3.Connection,
+    plataforma: Plataforma | str,
+    modo: ModoAutonomia,
+    *,
+    vinculada: bool | None = None,
+    confianza_score: float | None = None,
+    muestras_metricas: int | None = None,
+    muestras_editor: int | None = None,
+    ratio_aprobacion_directa: float | None = None,
+) -> None:
+    plat = plataforma.value if isinstance(plataforma, Plataforma) else str(plataforma).strip().lower()
+    ahora = utc_now_iso()
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO config_autonomia_plataforma
+        (plataforma, vinculada, modo_autonomia, actualizado_en)
+        VALUES (?, 0, 'MANUAL', ?)
+        """,
+        (plat, ahora),
+    )
+    row = conn.execute(
+        """
+        SELECT vinculada, confianza_score, muestras_metricas, muestras_editor, ratio_aprobacion_directa
+        FROM config_autonomia_plataforma WHERE plataforma = ?
+        """,
+        (plat,),
+    ).fetchone()
+    v_ok = int(bool(vinculada)) if vinculada is not None else (int(row["vinculada"]) if row is not None else 0)
+    c_sc = float(confianza_score) if confianza_score is not None else (float(row["confianza_score"]) if row is not None else 0.0)
+    m_met = int(muestras_metricas) if muestras_metricas is not None else (int(row["muestras_metricas"]) if row is not None else 0)
+    m_ed = int(muestras_editor) if muestras_editor is not None else (int(row["muestras_editor"]) if row is not None else 0)
+    r_ap = (
+        float(ratio_aprobacion_directa)
+        if ratio_aprobacion_directa is not None
+        else (float(row["ratio_aprobacion_directa"]) if row is not None else 0.0)
+    )
+    conn.execute(
+        """
+        UPDATE config_autonomia_plataforma
+        SET vinculada = ?, modo_autonomia = ?, confianza_score = ?,
+            muestras_metricas = ?, muestras_editor = ?, ratio_aprobacion_directa = ?,
+            actualizado_en = ?
+        WHERE plataforma = ?
+        """,
+        (v_ok, modo.value, max(0.0, min(1.0, c_sc)), max(0, m_met), max(0, m_ed), max(0.0, min(1.0, r_ap)), ahora, plat),
+    )
+    conn.commit()
+
+
+def puede_autopublicar_fail_closed(
+    conn: sqlite3.Connection,
+    plataforma: Plataforma | str,
+    *,
+    derechos_ok: bool,
+    juez_fuente_cerrada_ok: bool,
+    qa_visual_ok: bool,
+    cuota_ok: bool,
+) -> tuple[bool, str]:
+    """Freno fail-closed para PILOTO_AUTOMATICO: exige modo, confianza y 4 candados verdes."""
+    modo = obtener_modo_autonomia(conn, plataforma)
+    if modo != ModoAutonomia.PILOTO_AUTOMATICO:
+        return False, f"Modo actual={modo.value} (requiere PILOTO_AUTOMATICO)."
+    if not derechos_ok:
+        return False, "Bloqueo fail-closed: derechos no monetizables."
+    if not juez_fuente_cerrada_ok:
+        return False, "Bloqueo fail-closed: Juez de Fuente Cerrada no aprobó."
+    if not qa_visual_ok:
+        return False, "Bloqueo fail-closed: QA visual no superado."
+    if not cuota_ok:
+        return False, "Bloqueo fail-closed: cuota de API en reserva."
+    plat = plataforma.value if isinstance(plataforma, Plataforma) else str(plataforma).strip().lower()
+    row = conn.execute(
+        "SELECT vinculada, confianza_score, muestras_editor FROM config_autonomia_plataforma WHERE plataforma = ?",
+        (plat,),
+    ).fetchone()
+    if row is None or int(row["vinculada"]) != 1:
+        return False, "Plataforma no vinculada."
+    if float(row["confianza_score"]) < 0.70 or int(row["muestras_editor"]) < 10:
+        return False, "Confianza insuficiente del observador (<0.70 o <10 decisiones humanas)."
+    return True, "OK"
+
+
+def registrar_senal_editor(
+    conn: sqlite3.Connection,
+    plataforma: Plataforma | str,
+    tipo_evento: str,
+    *,
+    cofradia_key: str = "otros",
+    modo_video: str = "",
+    ref_id: str = "",
+    antes_ia: str = "",
+    despues_humano: str = "",
+    leccion_destilada: str = "",
+) -> str:
+    """Registra una decisión humana (aprobación/rechazo/edición/cambio de modo/horario/borrado)."""
+    plat = plataforma.value if isinstance(plataforma, Plataforma) else str(plataforma).strip().lower()
+    ahora_iso = utc_now_iso()
+    ev_id = "OBS_" + hash_estable(f"{plat}|{tipo_evento}|{ref_id}|{time.time_ns()}", 14)
+    lec = str(leccion_destilada or "").strip()[:450]
+    estado = "ACTIVA" if lec else "PENDIENTE_DESTILAR"
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO memoria_editorial_plataforma (
+            id_evento, fecha_es, plataforma, tipo_evento, cofradia_key,
+            modo_video, ref_id, antes_ia, despues_humano, leccion_destilada, estado
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            ev_id,
+            ahora_iso[:16].replace("T", " "),
+            plat,
+            str(tipo_evento or "").strip().upper(),
+            clasificar_cofradia_key(cofradia_key) if cofradia_key else "otros",
+            str(modo_video or "").strip(),
+            str(ref_id or "").strip(),
+            str(antes_ia or "")[:3000],
+            str(despues_humano or "")[:3000],
+            lec,
+            estado,
+        ),
+    )
+    conn.commit()
+    return ev_id
+
+
+def obtener_reglas_estilo_editor(
+    conn: sqlite3.Connection,
+    plataforma: Plataforma | str,
+    *,
+    cofradia_key: str = "",
+    max_reglas: int = 8,
+) -> str:
+    """Compila las lecciones activas del observador humano de ESA plataforma."""
+    plat = plataforma.value if isinstance(plataforma, Plataforma) else str(plataforma).strip().lower()
+    rows = conn.execute(
+        """
+        SELECT tipo_evento, cofradia_key, leccion_destilada
+        FROM memoria_editorial_plataforma
+        WHERE plataforma = ? AND estado = 'ACTIVA' AND leccion_destilada != ''
+        ORDER BY fecha_es DESC
+        LIMIT 80
+        """,
+        (plat,),
+    ).fetchall()
+    if not rows:
+        return ""
+    cof_target = clasificar_cofradia_key(cofradia_key) if cofradia_key else ""
+    puntuadas: list[tuple[int, str]] = []
+    for idx, r in enumerate(rows):
+        rc = str(r["cofradia_key"] or "")
+        sc = (100 - idx) + (50 if (cof_target and cof_target != "otros" and rc == cof_target) else 0)
+        puntuadas.append((sc, f"[{str(r['tipo_evento'])}] {str(r['leccion_destilada'])}"))
+    puntuadas.sort(key=lambda x: x[0], reverse=True)
+    top = [f"- {txt}" for _, txt in puntuadas[: max(1, max_reglas)]]
+    return f"CRITERIO APRENDIDO DEL EDITOR ({plat.upper()}):\n" + "\n".join(top)
+
+
+def registrar_tombstone_videoteca(
+    conn: sqlite3.Connection,
+    item_key: str,
+    tipo: str,
+    *,
+    motivo: str = "eliminado_editor",
+) -> None:
+    """Lápida permanente: impide que vídeos o clips borrados vuelvan a indexarse."""
+    k = str(item_key or "").strip()
+    if not k:
+        return
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO videoteca_tombstones (item_key, tipo, motivo, eliminado_en)
+        VALUES (?, ?, ?, ?)
+        """,
+        (k, str(tipo or "video").strip().lower(), str(motivo or "")[:200], utc_now_iso()),
+    )
+    conn.commit()
+
+
+def es_tombstone_videoteca(conn: sqlite3.Connection, item_key: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM videoteca_tombstones WHERE item_key = ?",
+        (str(item_key or "").strip(),),
+    ).fetchone()
+    return row is not None
 
 
 def kv_get(conn: sqlite3.Connection, key: str, default: str = "") -> str:
