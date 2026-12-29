@@ -20,13 +20,14 @@ def _leer_txt(path: str) -> str:
         return fh.read()
 
 
-def _extraer_set_constante(rel_path: str, nombre_const: str) -> set:
+def _extraer_set_constante(rel_path: str, nombre_const: str) -> set[str]:
     tree = ast.parse(_leer_txt(os.path.join(ROOT, rel_path)), filename=rel_path)
     for node in tree.body:
         if isinstance(node, ast.Assign):
             for tgt in node.targets:
                 if isinstance(tgt, ast.Name) and tgt.id == nombre_const:
-                    return set(ast.literal_eval(node.value))
+                    val = ast.literal_eval(node.value)
+                    return {str(x) for x in val} if isinstance(val, (set, list, tuple)) else set()
     return set()
 
 
@@ -300,7 +301,7 @@ class TestIntegridadCodigoYWorkflows(unittest.TestCase):
         mod_ast = ast.Module(body=[fn_node], type_ignores=[])
         ast.fix_missing_locations(mod_ast)
         ns: dict[str, object] = {"ast": ast, "PLUGINS_DIR": "modos_lab_plugins"}
-        exec(compile(mod_ast, filename="lab_modos.py", mode="exec"), ns)
+        exec(compile(mod_ast, filename="lab_modos.py", mode="exec"), ns)  # noqa: S102
         auditar = ns["_auditar_seguridad_ast_lab"]
         self.assertFalse(_ejecutar_auditoria_ast(auditar, "modos_lab.py", "import os\nx = os.environ.get('GITHUB_TOKEN')"))
         self.assertFalse(_ejecutar_auditoria_ast(auditar, "modos_lab_plugins/test.py", "import subprocess\nsubprocess.run(['env'])"))
@@ -341,9 +342,24 @@ class TestReglasStoryCurator(unittest.TestCase):
         oauth2_mod.service_account = sa_mod
         g_mod.genai = genai_mod
 
+        pil_mod = MagicMock()
+        pil_img = MagicMock()
+        pil_draw = MagicMock()
+        pil_filter = MagicMock()
+        pil_font = MagicMock()
+        pil_mod.Image = pil_img
+        pil_mod.ImageDraw = pil_draw
+        pil_mod.ImageFilter = pil_filter
+        pil_mod.ImageFont = pil_font
+
         fake_mods = {
+            "cv2": MagicMock(),
             "numpy": MagicMock(),
-            "PIL": MagicMock(),
+            "PIL": pil_mod,
+            "PIL.Image": pil_img,
+            "PIL.ImageDraw": pil_draw,
+            "PIL.ImageFilter": pil_filter,
+            "PIL.ImageFont": pil_font,
             "edge_tts": MagicMock(),
             "requests": MagicMock(),
             "curl_cffi": MagicMock(),
@@ -363,6 +379,10 @@ class TestReglasStoryCurator(unittest.TestCase):
             import story_curator
 
             cls.sc = story_curator
+
+    @classmethod
+    def tearDownClass(cls):
+        sys.modules.pop("story_curator", None)
 
     def test_alternancia_ignora_captura_24h(self):
         hoja_fake = [
