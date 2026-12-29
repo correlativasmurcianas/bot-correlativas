@@ -12,7 +12,7 @@ import {
   useVideoConfig,
 } from 'remotion';
 import { evolvePath } from '@remotion/paths';
-import { TransitionSeries, linearTiming } from '@remotion/transitions';
+import { TransitionSeries, linearTiming, springTiming } from '@remotion/transitions';
 import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
 import rough from 'roughjs';
@@ -82,6 +82,7 @@ export type PlataformaVideoProps = {
   fotoCajaNorm?: CajaResaltadoPlataforma | null;
   mapaPuntos?: PuntoMapaPlataforma[];
   marcasCorte?: number[];
+  anioInicio?: number;
 };
 
 const SERIF_FONT =
@@ -131,7 +132,7 @@ export const defaultDocumentalYT16x9Props: PlataformaVideoProps = {
 };
 
 // =============================================================================
-// HELPERS DETERMINISTAS (incluye cámara orgánica sin dependencias externas)
+// HELPERS DETERMINISTAS (cero dependencias externas extra)
 // =============================================================================
 
 function safeInterp(
@@ -154,7 +155,6 @@ function safeInterp(
   });
 }
 
-// Pseudo-ruido armónico suave continuo (cero dependencias externas para CI)
 function pseudoNoise2D(seedStr: string, t: number): number {
   let h = 0;
   for (let i = 0; i < seedStr.length; i++) {
@@ -179,7 +179,7 @@ function calcularCajaContain(
   boxH: number,
   aspect: number,
 ): { w: number; h: number } {
-  const safeAspect = Math.max(0.45, Math.min(1.9, aspect || 0.74));
+  const safeAspect = Math.max(0.45, Math.min(2.1, aspect || 0.74));
   if (boxW / boxH > safeAspect) {
     const h = Math.round(boxH);
     return { w: Math.round(h * safeAspect), h };
@@ -261,7 +261,7 @@ function obtenerCitaPrincipal(props: PlataformaVideoProps): string {
 }
 
 // =============================================================================
-// PRIMITIVAS VISUALES COMPARTIDAS
+// PRIMITIVAS VISUALES BROADCAST v2
 // =============================================================================
 
 const TexturaGranoSutil: React.FC<{ oscuro?: boolean }> = ({ oscuro = true }) => (
@@ -278,6 +278,109 @@ const TexturaGranoSutil: React.FC<{ oscuro?: boolean }> = ({ oscuro = true }) =>
     }}
   />
 );
+
+const ParticulasArchivoDorado: React.FC<{ color: string; count?: number }> = ({
+  color,
+  count = 16,
+}) => {
+  const frame = useCurrentFrame();
+  const particulas = useMemo(
+    () =>
+      Array.from({ length: count }, (_, i) => ({
+        x: ((i * 67 + 19) % 100),
+        y0: ((i * 43 + 7) % 100),
+        size: 3 + (i % 4),
+        speed: 0.04 + (i % 5) * 0.014,
+        op: 0.14 + (i % 4) * 0.07,
+      })),
+    [count],
+  );
+  return (
+    <AbsoluteFill style={{ pointerEvents: 'none', overflow: 'hidden' }}>
+      {particulas.map((p, idx) => {
+        const y = (p.y0 - frame * p.speed) % 100;
+        const yPos = y < 0 ? y + 100 : y;
+        const driftX = Math.sin(frame * 0.025 + idx) * 1.6;
+        return (
+          <div
+            key={`pt-${idx}`}
+            style={{
+              position: 'absolute',
+              left: `${p.x + driftX}%`,
+              top: `${yPos}%`,
+              width: p.size,
+              height: p.size,
+              borderRadius: 99,
+              backgroundColor: color,
+              opacity: p.op,
+              boxShadow: `0 0 ${p.size * 3}px ${color}`,
+            }}
+          />
+        );
+      })}
+    </AbsoluteFill>
+  );
+};
+
+const FondoAtmosfericoImagen: React.FC<{ imgSrc: string; tinteHex: string }> = ({
+  imgSrc,
+  tinteHex,
+}) => {
+  const frame = useCurrentFrame();
+  const { durationInFrames } = useVideoConfig();
+  const scaleBg = safeInterp(frame, [0, Math.max(2, durationInFrames)], [1.14, 1.24], Easing.inOut(Easing.sin));
+  if (!imgSrc) return null;
+  return (
+    <AbsoluteFill style={{ overflow: 'hidden', pointerEvents: 'none' }}>
+      <Img
+        src={staticFile(imgSrc)}
+        style={{
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          filter: 'blur(36px) saturate(0.62) brightness(0.32)',
+          transform: `scale(${scaleBg})`,
+        }}
+      />
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background: `radial-gradient(circle at 50% 35%, rgba(0,0,0,0.08) 0%, ${tinteHex}D6 72%, rgba(8,5,4,0.94) 100%)`,
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
+
+const DestelloTransicionArchivo: React.FC<{
+  duraciones: number[];
+  transDur: number;
+  color: string;
+}> = ({ duraciones, transDur, color }) => {
+  const frame = useCurrentFrame();
+  let cursor = 0;
+  let intensidad = 0;
+  for (let i = 0; i < duraciones.length - 1; i++) {
+    cursor += duraciones[i] - transDur;
+    const dist = Math.abs(frame - cursor);
+    if (dist <= 9) {
+      intensidad = Math.max(intensidad, (1 - dist / 9) * 0.24);
+    }
+  }
+  if (intensidad <= 0.01) return null;
+  return (
+    <AbsoluteFill
+      style={{
+        pointerEvents: 'none',
+        zIndex: 50,
+        background: `radial-gradient(circle at 50% 50%, ${color} 0%, transparent 72%)`,
+        opacity: intensidad,
+        mixBlendMode: 'screen',
+      }}
+    />
+  );
+};
 
 const TrazosSubrayadoRough: React.FC<{
   cajas: CajaResaltadoPlataforma[];
@@ -351,7 +454,7 @@ const TrazosSubrayadoRough: React.FC<{
             strokeWidth={seg.strokeWidth || 12}
             fill="none"
             strokeLinecap="round"
-            opacity={modo === 'marco' ? 0.85 : 0.45}
+            opacity={modo === 'marco' ? 0.88 : 0.46}
             strokeDasharray={it.len}
             strokeDashoffset={it.len * (1 - p)}
           />
@@ -361,6 +464,7 @@ const TrazosSubrayadoRough: React.FC<{
   );
 };
 
+// Encuadre profesional: vídeo llena plano; foto usa fondo atmosférico + pieza completa sin recortar esculturas
 const VisorMediaVivo: React.FC<{
   videoSrc?: string;
   imgSrc?: string;
@@ -381,9 +485,9 @@ const VisorMediaVivo: React.FC<{
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
 
-  const zoom = safeInterp(frame, [0, Math.max(2, durationInFrames)], [1.02, 1.11], Easing.inOut(Easing.sin));
-  const nx = pseudoNoise2D(`${noiseSeed}_x`, frame * 0.04) * 9;
-  const ny = pseudoNoise2D(`${noiseSeed}_y`, frame * 0.04) * 6;
+  const zoom = safeInterp(frame, [0, Math.max(2, durationInFrames)], [1.0, 1.08], Easing.inOut(Easing.sin));
+  const nx = pseudoNoise2D(`${noiseSeed}_x`, frame * 0.04) * 7;
+  const ny = pseudoNoise2D(`${noiseSeed}_y`, frame * 0.04) * 5;
 
   if (videoSrc) {
     const loopLen = 180;
@@ -391,7 +495,7 @@ const VisorMediaVivo: React.FC<{
     const zLoop = safeInterp(fLoop, [0, loopLen * 0.5, loopLen], [1.0, 1.035, 1.0]);
     return (
       <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', backgroundColor: '#120D0B' }}>
-        <div style={{ width: '100%', height: '100%', transform: `scale(${zLoop}) translate3d(${nx * 0.4}px, ${ny * 0.4}px, 0)` }}>
+        <div style={{ width: '100%', height: '100%', transform: `scale(${zLoop}) translate3d(${nx * 0.35}px, ${ny * 0.35}px, 0)` }}>
           <Loop durationInFrames={loopLen}>
             <OffthreadVideo
               src={staticFile(videoSrc)}
@@ -407,15 +511,31 @@ const VisorMediaVivo: React.FC<{
 
   if (imgSrc) {
     return (
-      <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', backgroundColor: '#1A1310' }}>
+      <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', backgroundColor: '#140F0C' }}>
+        {/* Capa trasera desenfocada para eliminar barras negras en fotos horizontales o panorámicas */}
         <Img
           src={staticFile(imgSrc)}
           style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            filter: 'blur(26px) brightness(0.42) saturate(0.75)',
+            transform: 'scale(1.18)',
+          }}
+        />
+        {/* Pieza completa nítida con Ken Burns orgánico respetando esculturas */}
+        <Img
+          src={staticFile(imgSrc)}
+          style={{
+            position: 'relative',
             width: '100%',
             height: '100%',
             objectFit: 'contain',
             transform: `translate3d(${nx}px, ${ny}px, 0) scale(${zoom})`,
-            filter: 'contrast(1.07) sepia(0.08)',
+            filter: 'contrast(1.07) sepia(0.06)',
+            boxShadow: '0 14px 38px rgba(0,0,0,0.45)',
           }}
         />
       </div>
@@ -461,7 +581,7 @@ const EscenaLupaPopOutDocumento: React.FC<{
 
   const popBox = useMemo(() => calcularPopBoxUnida(cajas), [cajas]);
   const docDim = calcularCajaContain(boxW - 24, boxH - 24, origAspect);
-  const sPop = spring({ frame, fps, config: { damping: 15, stiffness: 118 } });
+  const sPop = spring({ frame, fps, config: { damping: 14, stiffness: 120 } });
 
   if (!origSrc || !popBox) {
     return (
@@ -511,8 +631,8 @@ const EscenaLupaPopOutDocumento: React.FC<{
           backgroundColor: '#EFE6D5',
           borderRadius: 8,
           overflow: 'hidden',
-          opacity: safeInterp(sPop, [0, 1], [1, 0.30]),
-          filter: 'brightness(0.62) sepia(0.14)',
+          opacity: safeInterp(sPop, [0, 1], [1, 0.28]),
+          filter: 'brightness(0.58) sepia(0.14)',
         }}
       >
         <Img src={staticFile(origSrc)} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
@@ -543,7 +663,7 @@ const EscenaLupaPopOutDocumento: React.FC<{
             width: docDim.w,
             height: docDim.h,
             objectFit: 'contain',
-            filter: 'contrast(1.10) sepia(0.06)',
+            filter: 'contrast(1.11) sepia(0.05)',
           }}
         />
         <TrazosSubrayadoRough
@@ -696,7 +816,7 @@ const MapaRutaMurciaAnimado: React.FC<{
 };
 
 // =============================================================================
-// 1. COMPOSICIÓN NATIVA FACEBOOK (35-65+ MURCIA, 1080x1920)
+// 1. COMPOSICIÓN NATIVA FACEBOOK v2 (35-65+ MURCIA, 1080x1920)
 // =============================================================================
 
 export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
@@ -746,25 +866,29 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
     props.escenas,
   ]);
 
-  const { duraciones, transDur } = calcularDuracionesConTransitionSeries(durationInFrames, beats.length, 10);
-  const esCierre = frame >= durationInFrames - Math.round(fps * 4.2);
-  const sCierre = spring({
-    frame: Math.max(0, frame - (durationInFrames - Math.round(fps * 4.2))),
-    fps,
-    config: { damping: 14, stiffness: 130 },
-  });
+  const { duraciones, transDur } = calcularDuracionesConTransitionSeries(durationInFrames, beats.length, 12);
+  const esCierre = frame >= durationInFrames - Math.round(fps * 4.4);
+  const fCierre = Math.max(0, frame - (durationInFrames - Math.round(fps * 4.4)));
+  const sCierre = spring({ frame: fCierre, fps, config: { damping: 14, stiffness: 130 } });
+  const shimmerX = safeInterp(fCierre % 90, [0, 90], [-140, 140]);
+  const sSello = spring({ frame, fps, config: { damping: 12, stiffness: 180 } });
+  const pulsoBg = 22 + Math.sin(frame * 0.03) * 6;
+
   const subActivo = (props.subtitulos || []).find((s) => tSec >= s.start && tSec <= s.end);
   const stageW = 952;
   const stageH = 760;
   const docDim = calcularCajaContain(stageW - 36, stageH - 36, origAspect);
+  const progPct = Math.min(100, (frame / Math.max(1, durationInFrames - 1)) * 100);
 
   return (
     <AbsoluteFill
       style={{
-        background: `radial-gradient(circle at 50% 24%, ${tunica} 0%, ${fondo} 58%, #0E0B0A 100%)`,
+        background: `radial-gradient(circle at 50% ${pulsoBg}%, ${tunica} 0%, ${fondo} 58%, #0E0B0A 100%)`,
       }}
     >
+      <FondoAtmosfericoImagen imgSrc={props.origSrc} tinteHex={fondo} />
       <TexturaGranoSutil oscuro />
+      <ParticulasArchivoDorado color={acento} count={14} />
 
       <div
         style={{
@@ -800,11 +924,29 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
+              boxShadow: '0 8px 22px rgba(0,0,0,0.4)',
             }}
           >
             <Img src={staticFile(props.logoSrc)} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
           </div>
         ) : null}
+      </div>
+
+      {/* Barra fina de progreso de lectura */}
+      <div
+        style={{
+          position: 'absolute',
+          top: 374,
+          left: 64,
+          right: 64,
+          height: 4,
+          borderRadius: 99,
+          backgroundColor: 'rgba(255,255,255,0.16)',
+          overflow: 'hidden',
+          zIndex: 25,
+        }}
+      >
+        <div style={{ width: `${progPct}%`, height: '100%', backgroundColor: acento }} />
       </div>
 
       <div
@@ -884,8 +1026,8 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
                 </TransitionSeries.Sequence>
                 {i < beats.length - 1 ? (
                   <TransitionSeries.Transition
-                    presentation={fade()}
-                    timing={linearTiming({ durationInFrames: transDur })}
+                    presentation={i % 2 === 0 ? fade() : slide({ direction: 'from-bottom' })}
+                    timing={springTiming({ config: { damping: 200 }, durationInFrames: transDur })}
                   />
                 ) : null}
               </React.Fragment>
@@ -930,6 +1072,8 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
               fontSize: 32,
               fontWeight: 900,
               zIndex: 25,
+              transform: `scale(${0.86 + 0.14 * sSello})`,
+              boxShadow: '0 8px 22px rgba(0,0,0,0.45)',
             }}
           >
             {props.anio}
@@ -983,22 +1127,34 @@ export const FacebookMemoria: React.FC<PlataformaVideoProps> = (props) => {
             padding: '18px 24px',
             boxShadow: '0 14px 36px rgba(0,0,0,0.5)',
             zIndex: 35,
+            overflow: 'hidden',
           }}
         >
-          <div style={{ fontFamily: SERIF_FONT, fontSize: 30, fontWeight: 800, color: '#1F1814' }}>
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: `linear-gradient(105deg, transparent 35%, ${acento}33 50%, transparent 65%)`,
+              transform: `translateX(${shimmerX}%)`,
+              pointerEvents: 'none',
+            }}
+          />
+          <div style={{ position: 'relative', fontFamily: SERIF_FONT, fontSize: 30, fontWeight: 800, color: '#1F1814' }}>
             {props.preguntaDebate || '¿Lo recordabas tú o te hablaron de ello en casa?'}
           </div>
-          <div style={{ fontFamily: SANS_FONT, fontSize: 22, fontWeight: 800, color: tunica, marginTop: 8 }}>
+          <div style={{ position: 'relative', fontFamily: SANS_FONT, fontSize: 22, fontWeight: 800, color: tunica, marginTop: 8 }}>
             {props.ctaTexto || 'Comenta ARCHIVO para recibir la lámina completa'}
           </div>
         </div>
       ) : null}
+
+      <DestelloTransicionArchivo duraciones={duraciones} transDur={transDur} color={acento} />
     </AbsoluteFill>
   );
 };
 
 // =============================================================================
-// 2. COMPOSICIÓN NATIVA TIKTOK (HOOK 0-1.5s + CORTES + LUPA + MAPA + VIDEO)
+// 2. COMPOSICIÓN NATIVA TIKTOK v2 (HOOK 0-1.5s + OPEN-LOOP + KARAOKE)
 // =============================================================================
 
 export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
@@ -1052,9 +1208,24 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
   const stageW = 840;
   const stageH = 920;
 
+  // Cálculo del beat activo para contador visual open-loop (01/04)
+  let acc = 0;
+  let beatIdx = 0;
+  for (let i = 0; i < duraciones.length; i++) {
+    acc += duraciones[i] - (i < duraciones.length - 1 ? transDur : 0);
+    if (frame < acc) {
+      beatIdx = i;
+      break;
+    }
+    beatIdx = i;
+  }
+
   const hookEnd = Math.round(fps * 2.2);
-  const sHook = spring({ frame, fps, config: { damping: 11, stiffness: 220 } });
+  const sHook = spring({ frame, fps, config: { damping: 10, stiffness: 240 } });
+  const punchShakeX = frame < 6 ? Math.sin(frame * 2.4) * (6 - frame) * 1.1 : 0;
+  const flashObturador = frame < 4 ? (1 - frame / 4) * 0.34 : 0;
   const progPct = Math.min(100, (frame / Math.max(1, durationInFrames - 1)) * 100);
+  const pulsoCta = 1 + Math.sin(frame * 0.14) * 0.035;
 
   const gruposPal = useMemo(() => agruparPalabras(props.palabras || [], 3), [props.palabras]);
   const usarPal = Boolean(props.palabras && props.palabras.length > 0);
@@ -1069,7 +1240,8 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
       : [];
 
   return (
-    <AbsoluteFill style={{ backgroundColor: fondo }}>
+    <AbsoluteFill style={{ backgroundColor: fondo, transform: `translateX(${punchShakeX}px)` }}>
+      <FondoAtmosfericoImagen imgSrc={props.origSrc} tinteHex={fondo} />
       <TexturaGranoSutil oscuro />
 
       <div
@@ -1150,13 +1322,34 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
               </TransitionSeries.Sequence>
               {i < beats.length - 1 ? (
                 <TransitionSeries.Transition
-                  presentation={slide({ direction: 'from-right' })}
-                  timing={linearTiming({ durationInFrames: transDur })}
+                  presentation={slide({ direction: i % 2 === 0 ? 'from-right' : 'from-bottom' })}
+                  timing={springTiming({ config: { damping: 24, stiffness: 220 }, durationInFrames: transDur })}
                 />
               ) : null}
             </React.Fragment>
           ))}
         </TransitionSeries>
+
+        {/* Contador open-loop de escenas */}
+        <div
+          style={{
+            position: 'absolute',
+            bottom: 20,
+            right: 20,
+            backgroundColor: 'rgba(14,10,9,0.88)',
+            border: `2px solid ${acento}`,
+            borderRadius: 99,
+            padding: '5px 14px',
+            fontFamily: SANS_FONT,
+            fontSize: 16,
+            fontWeight: 900,
+            color: acento,
+            fontVariantNumeric: 'tabular-nums',
+            zIndex: 28,
+          }}
+        >
+          {String(beatIdx + 1).padStart(2, '0')} / {String(beats.length).padStart(2, '0')}
+        </div>
       </div>
 
       {props.logoSrc ? (
@@ -1203,7 +1396,7 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
             top: 256,
             left: 88,
             right: 260,
-            transform: `scale(${0.86 + 0.14 * sHook})`,
+            transform: `scale(${0.82 + 0.18 * sHook})`,
             opacity: safeInterp(frame, [hookEnd - 6, hookEnd + 5], [1, 0]),
             backgroundColor: tunica,
             border: `2px solid ${acento}`,
@@ -1236,7 +1429,7 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
               fontWeight: 900,
               color: '#FBF7F0',
               textAlign: 'center',
-              lineHeight: 1.2,
+              lineHeight: 1.24,
               textTransform: 'uppercase',
             }}
           >
@@ -1247,7 +1440,7 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
                     ? spring({
                         frame: Math.max(0, frame - Math.round(w.start * fps)),
                         fps,
-                        config: { damping: 14, stiffness: 230 },
+                        config: { damping: 14, stiffness: 240 },
                       })
                     : 0;
                   return (
@@ -1255,9 +1448,12 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
                       key={`${i}-${w.text}`}
                       style={{
                         display: 'inline-block',
-                        marginRight: 10,
+                        marginRight: 8,
+                        padding: activa ? '0px 8px' : '0px 2px',
+                        borderRadius: 6,
+                        backgroundColor: activa ? tunica : 'transparent',
                         color: activa ? acento : '#FBF7F0',
-                        transform: activa ? `scale(${1 + 0.08 * popW})` : undefined,
+                        transform: activa ? `scale(${1 + 0.08 * popW}) rotate(${i % 2 === 0 ? -1 : 1}deg)` : undefined,
                       }}
                     >
                       {w.text}
@@ -1288,20 +1484,26 @@ export const TikTokArchivoHook: React.FC<PlataformaVideoProps> = (props) => {
               fontFamily: SANS_FONT,
               fontSize: 22,
               fontWeight: 900,
-              padding: '10px 22px',
+              padding: '10px 24px',
               borderRadius: 99,
+              transform: `scale(${pulsoCta})`,
+              boxShadow: '0 10px 28px rgba(0,0,0,0.55)',
             }}
           >
             {props.ctaTexto || 'Guarda este documento · Enlace en bio'}
           </div>
         </div>
       ) : null}
+
+      {flashObturador > 0.01 ? (
+        <AbsoluteFill style={{ backgroundColor: '#FFF6E0', opacity: flashObturador, pointerEvents: 'none', zIndex: 60 }} />
+      ) : null}
     </AbsoluteFill>
   );
 };
 
 // =============================================================================
-// 3. COMPOSICIÓN NATIVA YOUTUBE DOCUMENTAL 16:9 (1920x1080 YPP + TV TCL C855)
+// 3. COMPOSICIÓN NATIVA YOUTUBE DOCUMENTAL 16:9 v2 (1920x1080 YPP + TV)
 // =============================================================================
 
 export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
@@ -1317,20 +1519,21 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
   const citaPrincipal = useMemo(() => obtenerCitaPrincipal(props), [props]);
 
   type BeatYT =
-    | { tipo: 'portada_doc' }
-    | { tipo: 'lupa_ocr' }
-    | { tipo: 'clip_video'; videoSrc?: string; imgSrc?: string; titulo: string; cita?: string }
-    | { tipo: 'mapa_murcia' }
-    | { tipo: 'cierre_fuentes' };
+    | { tipo: 'portada_doc'; label: string }
+    | { tipo: 'lupa_ocr'; label: string }
+    | { tipo: 'clip_video'; label: string; videoSrc?: string; imgSrc?: string; titulo: string; cita?: string }
+    | { tipo: 'mapa_murcia'; label: string }
+    | { tipo: 'cierre_fuentes'; label: string };
 
   const beats = useMemo<BeatYT[]>(() => {
-    const out: BeatYT[] = [{ tipo: 'portada_doc' }];
-    if (popBox && props.origSrc) out.push({ tipo: 'lupa_ocr' });
+    const out: BeatYT[] = [{ tipo: 'portada_doc', label: 'DOC' }];
+    if (popBox && props.origSrc) out.push({ tipo: 'lupa_ocr', label: 'DETALLE' });
     const vid0 = props.fotoRestauradaVideoSrc || (props.videoClips && props.videoClips[0]) || '';
     const img0 = props.fotoRestauradaImgSrc || (props.escenas[0] ? props.escenas[0].imgSrc : '');
     if (vid0 || img0) {
       out.push({
         tipo: 'clip_video',
+        label: 'ARCHIVO',
         videoSrc: vid0 || undefined,
         imgSrc: img0,
         titulo: props.escenas[0]?.titulo || props.titular,
@@ -1341,6 +1544,7 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
       if (esc.imgSrc || esc.videoSrc) {
         out.push({
           tipo: 'clip_video',
+          label: 'ESCENA',
           videoSrc: esc.videoSrc,
           imgSrc: esc.imgSrc,
           titulo: esc.titulo,
@@ -1348,8 +1552,8 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
         });
       }
     }
-    out.push({ tipo: 'mapa_murcia' });
-    out.push({ tipo: 'cierre_fuentes' });
+    out.push({ tipo: 'mapa_murcia', label: 'MAPA' });
+    out.push({ tipo: 'cierre_fuentes', label: 'FUENTES' });
     return out;
   }, [
     popBox,
@@ -1363,9 +1567,27 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
 
   const { duraciones, transDur } = calcularDuracionesConTransitionSeries(durationInFrames, beats.length, 14);
   const subActivo = (props.subtitulos || []).find((s) => tSec >= s.start && tSec <= s.end);
-  const progPct = Math.min(100, (frame / Math.max(1, durationInFrames - 1)) * 100);
   const leftStageW = 980;
   const stageH = 740;
+
+  // Odómetro broadcast para año
+  const anioFin = props.anio > 1600 ? props.anio : 0;
+  const anioIni = props.anioInicio && props.anioInicio > 1600 ? props.anioInicio : Math.max(1700, anioFin - 24);
+  const anioAnim = anioFin > 0
+    ? Math.round(safeInterp(frame, [0, Math.round(fps * 1.4)], [anioIni, anioFin], Easing.out(Easing.cubic)))
+    : 0;
+
+  // Barra superior segmentada por capítulo
+  let acc = 0;
+  let beatActivo = 0;
+  for (let i = 0; i < duraciones.length; i++) {
+    acc += duraciones[i] - (i < duraciones.length - 1 ? transDur : 0);
+    if (frame < acc) {
+      beatActivo = i;
+      break;
+    }
+    beatActivo = i;
+  }
 
   return (
     <AbsoluteFill
@@ -1373,7 +1595,9 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
         background: `linear-gradient(125deg, ${fondo} 0%, ${tunica} 115%)`,
       }}
     >
+      <FondoAtmosfericoImagen imgSrc={props.origSrc} tinteHex={fondo} />
       <TexturaGranoSutil oscuro />
+      <ParticulasArchivoDorado color={acento} count={10} />
 
       <div
         style={{
@@ -1403,11 +1627,36 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
               </div>
             </div>
           </div>
-          {props.logoSrc ? (
-            <div style={{ width: 70, height: 70, borderRadius: 10, backgroundColor: '#F6F0E6', padding: 5, border: `2px solid ${acento}` }}>
-              <Img src={staticFile(props.logoSrc)} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
-            </div>
-          ) : null}
+
+          {/* Indicador broadcast de capítulos */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {beats.map((b, idx) => {
+              const activo = idx === beatActivo;
+              return (
+                <div
+                  key={`yt-chip-${idx}`}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: 6,
+                    fontFamily: SANS_FONT,
+                    fontSize: 13,
+                    fontWeight: 800,
+                    letterSpacing: 1.2,
+                    border: `1px solid ${activo ? acento : 'rgba(255,255,255,0.22)'}`,
+                    backgroundColor: activo ? acento : 'rgba(14,10,9,0.5)',
+                    color: activo ? '#160E0A' : '#E6DCCB',
+                  }}
+                >
+                  {b.label}
+                </div>
+              );
+            })}
+            {props.logoSrc ? (
+              <div style={{ width: 64, height: 64, marginLeft: 12, borderRadius: 10, backgroundColor: '#F6F0E6', padding: 5, border: `2px solid ${acento}` }}>
+                <Img src={staticFile(props.logoSrc)} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+              </div>
+            ) : null}
+          </div>
         </div>
 
         <div style={{ position: 'relative', flex: 1, marginTop: 22, marginBottom: 18, overflow: 'hidden' }}>
@@ -1467,6 +1716,7 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
                             fontWeight: 900,
                             padding: '14px 32px',
                             borderRadius: 99,
+                            boxShadow: '0 12px 30px rgba(0,0,0,0.45)',
                           }}
                         >
                           {props.ctaTexto || 'Suscríbete y consulta el expediente completo'}
@@ -1478,9 +1728,9 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
                           style={{
                             flex: `0 0 ${leftStageW}px`,
                             borderRadius: 14,
-                            backgroundColor: '#EFE6D5',
+                            backgroundColor: '#1B1411',
                             border: `3px solid ${acento}`,
-                            padding: 16,
+                            padding: 14,
                             overflow: 'hidden',
                             boxShadow: '0 24px 60px rgba(0,0,0,0.65)',
                             display: 'flex',
@@ -1493,8 +1743,8 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
                               origSrc={props.origSrc}
                               origAspect={origAspect}
                               cajas={props.cajasResaltado || []}
-                              boxW={leftStageW - 32}
-                              boxH={stageH - 32}
+                              boxW={leftStageW - 28}
+                              boxH={stageH - 28}
                               acentoHex={acento}
                               tunicaHex={tunica}
                             />
@@ -1521,9 +1771,19 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
                         </div>
 
                         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-                          {props.anio > 1600 ? (
-                            <div style={{ fontFamily: SERIF_FONT, fontSize: 92, fontWeight: 900, color: acento, lineHeight: 1, marginBottom: 14 }}>
-                              {props.anio}
+                          {anioAnim > 1600 ? (
+                            <div
+                              style={{
+                                fontFamily: SERIF_FONT,
+                                fontSize: 96,
+                                fontWeight: 900,
+                                color: acento,
+                                lineHeight: 1,
+                                marginBottom: 14,
+                                fontVariantNumeric: 'tabular-nums',
+                              }}
+                            >
+                              {anioAnim}
                             </div>
                           ) : null}
                           <div style={{ fontFamily: SERIF_FONT, fontSize: 44, fontWeight: 800, color: '#FAF5EC', lineHeight: 1.18 }}>
@@ -1567,7 +1827,7 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
             <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 14 }}>
               <div
                 style={{
-                  backgroundColor: 'rgba(10,8,7,0.88)',
+                  backgroundColor: 'rgba(10,8,7,0.90)',
                   border: `1px solid ${acento}`,
                   borderRadius: 8,
                   padding: '10px 26px',
@@ -1583,10 +1843,12 @@ export const DocumentalYT16x9: React.FC<PlataformaVideoProps> = (props) => {
             </div>
           ) : null}
           <div style={{ height: 5, backgroundColor: 'rgba(255,255,255,0.18)', borderRadius: 99, overflow: 'hidden' }}>
-            <div style={{ width: `${progPct}%`, height: '100%', backgroundColor: acento }} />
+            <div style={{ width: `${Math.min(100, (frame / Math.max(1, durationInFrames - 1)) * 100)}%`, height: '100%', backgroundColor: acento }} />
           </div>
         </div>
       </div>
+
+      <DestelloTransicionArchivo duraciones={duraciones} transDur={transDur} color={acento} />
     </AbsoluteFill>
   );
 };
