@@ -1,4 +1,4 @@
-"""Agentes editoriales del Libro 1 — Semana Santa de Murcia (Techo Técnico).
+"""Agentes editoriales del Libro 1 — Semana Santa de Murcia (v2 Techo Técnico).
 
 Roles estrictamente delimitados:
 1. AgenteArchiveroRecortador: descarga segura (SSRF/60MB), recorte inteligente +
@@ -8,8 +8,14 @@ Roles estrictamente delimitados:
 4. AgenteJuezLibro: cotejo adversarial usando un proveedor distinto al Cronista.
 5. AgenteEditorCapitulo: estudio preliminar/prólogo en fuente cerrada.
 6. AgenteMarketingEditorial: naming, sinopsis, nota de prensa y guiones preventa.
+7. AgenteBuscadorLagunasSemanaSanta: detector de lagunas por cofradía/década con
+   búsqueda abierta segura (BVPH, Hemeroteca Digital BNE, AMM Pandora4, Digitum UM
+   y OpenAlex etiquetado como `BIBLIOGRAFIA_SECUNDARIA_CITADA`).
+8. AgenteReconciliadorFuentesParalelas: agrupa y contrasta crónicas paralelas
+   (*La Verdad* vs *El Tiempo* vs *Línea* y otras cabeceras), preservando
+   discrepancias verificadas sin promediar ni inventar jamás.
 
-Compatible con Python 3.12+, Astral ty 1.0 (cero `Any`), ruff y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -31,6 +38,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pymupdf
+from bs4 import BeautifulSoup
 from PIL import Image, ImageOps
 
 from ecosistema_contratos import (
@@ -42,9 +50,15 @@ from ecosistema_contratos import (
 from sheets_drive_seguro import subir_archivo_drive_seguro
 
 _MAX_DOWNLOAD_BYTES = 60_000_000
+_MAX_API_BYTES = 2_000_000
 _DRIVE_DL_HOSTS: frozenset[str] = frozenset(
     {"drive.usercontent.google.com", "lh3.googleusercontent.com", "drive.google.com"}
 )
+_UA_ACADEMICA = (
+    "LasCorrelativasLibro1/2.0 "
+    "(+https://github.com/correlativasmurcianas/bot-correlativas)"
+)
+ETQ_BIBLIO_SECUNDARIA = "BIBLIOGRAFIA_SECUNDARIA_CITADA"
 
 
 def _mod_opcional(nombre: str) -> object | None:
@@ -107,6 +121,24 @@ GLOSARIO_MURCIANO: list[tuple[str, str, str]] = [
     ("tarima", "Tarima", "Base estructural del trono donde descansan las peanas de las imágenes."),
 ]
 
+_TERMINOS_BUSQUEDA_COFRADIA: dict[str, str] = {
+    "amparo": "Cristo del Amparo",
+    "fe": "Cofradía de la Fe",
+    "caridad": "Cristo de la Caridad",
+    "esperanza": "Cristo de la Esperanza",
+    "perdon": "Cofradía del Perdón",
+    "salud": "Cristo de la Salud",
+    "rescate": "Cristo del Rescate",
+    "sangre": "Archicofradía de la Sangre",
+    "refugio": "Cristo del Refugio",
+    "jesus": "Cofradía de Jesús",
+    "misericordia": "Cofradía de la Misericordia",
+    "servitas": "Virgen de las Angustias Servitas",
+    "sepulcro": "Santo Sepulcro",
+    "yacente": "Cristo Yacente",
+    "resucitado": "Jesucristo Resucitado",
+}
+
 _MESES_ES: dict[str, int] = {
     "enero": 1, "ene": 1, "febrero": 2, "feb": 2, "marzo": 3, "mar": 3, "abril": 4, "abr": 4,
     "mayo": 5, "may": 5, "junio": 6, "jun": 6, "julio": 7, "jul": 7, "agosto": 8, "ago": 8,
@@ -125,6 +157,15 @@ def limpiar_texto(txt: object) -> str:
     return "".join(
         c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn"
     ).lower().strip()
+
+
+def _safe_int(valor: object, default: int = 0) -> int:
+    if isinstance(valor, bool):
+        return default
+    if isinstance(valor, (int, float)):
+        return int(valor)
+    m = re.search(r"-?\d+", str(valor or ""))
+    return int(m.group(0)) if m is not None else default
 
 
 def _romano_a_int(s: str) -> int:
@@ -274,10 +315,10 @@ def calcular_domingo_resurreccion(anio: int) -> date:
     g = (b - f + 1) // 3
     h = (19 * a + b - d - g + 15) % 30
     i, k = c // 4, c % 4
-    l = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * l) // 451
-    mes = (h + l - 7 * m + 114) // 31
-    dia = ((h + l - 7 * m + 114) % 31) + 1
+    l_val = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l_val) // 451
+    mes = (h + l_val - 7 * m + 114) // 31
+    dia = ((h + l_val - 7 * m + 114) % 31) + 1
     return date(anio, mes, dia)
 
 
@@ -314,7 +355,7 @@ def llamar_ia_cascada_meta(
     max_segundos: int = 120,
 ) -> tuple[dict[str, object] | None, str]:
     """Router unificado sobre `ia_comite.py` (con telemetría, caché y diversidad Juez)."""
-    del temperatura  # ia_comite aplica temperatura determinista por tarea.
+    del temperatura
     ia_mod = _mod_opcional("ia_comite")
     if ia_mod is None:
         return None, ""
@@ -469,7 +510,10 @@ def limpiar_firma_en_dossier(texto: str) -> tuple[str, list[str]]:
         registrar(mc.group(1), False)
 
     for firma in firmas:
-        rx = re.compile(r"[ \t]*(?:(?:fdo\.?|firma(?:do\s+por)?|autor|redactor)\s*:?\s*)?" + _regex_flexible_tildes(firma) + r"\.?", re.I)
+        rx = re.compile(
+            r"[ \t]*(?:(?:fdo\.?|firma(?:do\s+por)?|autor|redactor)\s*:?\s*)?" + _regex_flexible_tildes(firma) + r"\.?",
+            re.I,
+        )
         t = rx.sub("", t)
 
     t = re.sub(r"^\s*[-*]?\s*(?:autor|firma(?:do\s+por)?|redactor|articulista|columnista)\s*:.*$", "", t, flags=re.I | re.M)
@@ -573,7 +617,7 @@ def verificar_citas_en_fuente(citas: list[object], fuente: str) -> list[str]:
 
     out: list[str] = []
     vistos: set[str] = set()
-    for c in (citas or []):
+    for c in citas:
         raw = re.sub(r"^[«»\"'\s]+|[«»\"'\s]+$", "", re.sub(r"\s+", " ", str(c or "")).strip()).strip()
         if raw.count("«") != raw.count("»"):
             raw = raw.replace("«", "'").replace("»", "'")
@@ -947,7 +991,7 @@ class AgenteDocumentalistaFotos:
         ]
         if not cands or prec < 1 or anio_f <= 0:
             return ""
-        cands.sort(key=lambda p: abs((int(str(p.get("anio") or 9999))) - anio_f))
+        cands.sort(key=lambda p: abs(int(str(p.get("anio") or 9999)) - anio_f))
         best_anio = int(str(cands[0].get("anio") or 9999))
         return f"{cands[0]['id_entrada']} ({cands[0].get('anio') or 's/f'})" if abs(best_anio - anio_f) <= 12 else ""
 
@@ -1095,7 +1139,6 @@ class AgenteCronistaLibro:
         lit_ctx = contexto_liturgico(fecha_s)
         foco_exc = str(doc.get("foco_exclusivo") or "").strip()
         fuente_limpia, firmas_excl = limpiar_firma_en_dossier(texto_fuente)
-        # Visión real siempre que haya escaneo (salvo PDF digital nativo limpio sin foco).
         es_pdf_dig = bool(doc.get("es_pdf_digital"))
         img_envio = img_bytes if (img_bytes and (not es_pdf_dig or _texto_ocr_parece_ruidoso(fuente_limpia) or foco_exc)) else b""
 
@@ -1370,6 +1413,433 @@ class AgenteMarketingEditorial:
             "nota_prensa": depurar_lexico_murciano(str(res.get("nota_prensa") or "").strip(), muestra),
             "propuesta_cofradias": depurar_lexico_murciano(str(res.get("propuesta_cofradias") or "").strip(), muestra),
             "guiones_ig_preventa": [depurar_lexico_murciano(str(g), muestra) for g in (raw_gui[:5] if isinstance(raw_gui, list) else [])],
+        }
+
+
+# =====================================================================
+# AGENTE 7: BUSCADOR DE LAGUNAS POR COFRADÍA Y DÉCADA (0 TOKENS IA)
+# =====================================================================
+def _leer_url_texto_segura(url: str, *, accept: str = "application/json", timeout_s: float = 12.0) -> str:
+    if not url_publica_segura(url, verificar_dns=False):
+        return ""
+    req = urllib.request.Request(  # noqa: S310
+        url,
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": accept},
+        method="GET",
+    )
+    try:
+        with abrir_url_segura(req, timeout_s=timeout_s, verificar_dns=False, permitir_redirects=False) as resp:
+            if int(getattr(resp, "status", 0)) != 200:
+                return ""
+            buf = bytearray()
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > _MAX_API_BYTES:
+                    break
+            return buf.decode("utf-8", errors="ignore")
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
+        return ""
+
+
+class AgenteBuscadorLagunasSemanaSanta:
+    """Detecta huecos por cofradía/década y sondea BVPH, BNE, AMM Pandora4, Digitum UM y OpenAlex."""
+
+    def detectar_lagunas_por_cofradia_decada(
+        self,
+        paginas: list[dict[str, object]],
+        *,
+        decadas_objetivo: tuple[int, ...] = (1890, 1900, 1910, 1920, 1930, 1940, 1950, 1960, 1970, 1980, 1990),
+        umbral_min: int = 1,
+        cofradia_filtro: str = "",
+    ) -> list[dict[str, object]]:
+        conteos: dict[tuple[str, int], int] = {}
+        for p in paginas:
+            if str(p.get("estado_editorial") or "").upper() == "DESCARTADA_LIBRO":
+                continue
+            ck = str(p.get("cofradia_key") or "otros")
+            if ck == "otros":
+                continue
+            anio = _safe_int(p.get("anio"), 0)
+            if anio < 1850 or anio > 2026:
+                continue
+            dec = (anio // 10) * 10
+            conteos[(ck, dec)] = conteos.get((ck, dec), 0) + 1
+
+        hoy = datetime.now(TZ_ES).strftime("%Y-%m-%d %H:%M")
+        lagunas: list[dict[str, object]] = []
+        filtro_k = clasificar_cofradia(cofradia_filtro)[0] if cofradia_filtro else ""
+
+        for ck, cnom in ORDEN_COFRADIAS:
+            if ck == "otros" or (filtro_k and ck != filtro_k):
+                continue
+            termino = _TERMINOS_BUSQUEDA_COFRADIA.get(ck, cnom)
+            for dec in decadas_objetivo:
+                n = conteos.get((ck, dec), 0)
+                if n > umbral_min:
+                    continue
+                dec_fin = dec + 9
+                q_base = f'"{termino}" Murcia {dec}'
+                q_enc = urllib.parse.quote(f"{termino} Murcia")
+                prio = "ALTA" if (n == 0 and 1900 <= dec <= 1980) else "MEDIA"
+                lid = "L1LAG_" + hashlib.md5(f"{ck}|{dec}".encode("utf-8"), usedforsecurity=False).hexdigest()[:10].upper()
+                lagunas.append(
+                    {
+                        "id_laguna": lid,
+                        "cofradia_key": ck,
+                        "cofradia_nombre": cnom,
+                        "decada": f"{dec}-{dec_fin}",
+                        "anio_ini": dec,
+                        "anio_fin": dec_fin,
+                        "docs_actuales": n,
+                        "prioridad": prio,
+                        "query": q_base,
+                        "url_bvph": f"https://prensahistorica.mcu.es/es/consulta/busqueda.do?campo={q_enc}&fechaIni={dec}&fechaFin={dec_fin}",
+                        "url_bne": f"https://hemerotecadigital.bne.es/hd/es/advanced?t={q_enc}",
+                        "url_amm": f"https://www.archivodemurcia.es/p_pandora4/results.vm?w={q_enc}&view=hemeroteca",
+                        "url_digitum": f"https://digitum.um.es/digitum/discover?query={q_enc}",
+                        "url_openalex": f"https://api.openalex.org/works?search={q_enc}",
+                        "hallazgos_json": "[]",
+                        "estado": "PENDIENTE",
+                        "actualizado_es": hoy,
+                    }
+                )
+        lagunas.sort(key=lambda x: (0 if x["prioridad"] == "ALTA" else 1, _safe_int(x["anio_ini"]), str(x["cofradia_key"])))
+        return lagunas
+
+    def _sondear_digitum(self, termino: str, anio_ini: int, anio_fin: int) -> list[dict[str, str]]:
+        q = urllib.parse.urlencode({"query": f"{termino} Murcia {anio_ini}", "size": "5"})
+        raw = _leer_url_texto_segura(f"https://digitum.um.es/digitum_server/api/discover/search/objects?{q}")
+        if not raw or not raw.lstrip().startswith("{"):
+            return []
+        try:
+            data: object = json.loads(raw)
+        except Exception:
+            return []
+        out: list[dict[str, str]] = []
+        emb = data.get("_embedded") if isinstance(data, dict) else None
+        sr = emb.get("searchResult") if isinstance(emb, dict) else None
+        emb2 = sr.get("_embedded") if isinstance(sr, dict) else None
+        objs = emb2.get("objects") if isinstance(emb2, dict) else None
+        for obj in (objs if isinstance(objs, list) else []):
+            if not isinstance(obj, dict):
+                continue
+            eo = obj.get("_embedded")
+            it = eo.get("indexableObject") if isinstance(eo, dict) else None
+            if not isinstance(it, dict):
+                continue
+            uuid = str(it.get("uuid") or "").strip()
+            nom = str(it.get("name") or "").strip()
+            if uuid and nom:
+                out.append(
+                    {
+                        "fuente": "DIGITUM_UM",
+                        "etiqueta_rigor": "PENDIENTE_VERIFICAR_ORIGINAL",
+                        "titulo": f"{nom[:200]} ({anio_ini}-{anio_fin})",
+                        "url": f"https://digitum.um.es/digitum/handle/10201/{uuid}",
+                    }
+                )
+        return out
+
+    def _sondear_openalex(self, termino: str, anio_ini: int, anio_fin: int) -> list[dict[str, str]]:
+        q = urllib.parse.urlencode(
+            {
+                "search": f"{termino} Semana Santa Murcia",
+                "per-page": "5",
+                "select": "id,doi,title,publication_year,open_access",
+            }
+        )
+        raw = _leer_url_texto_segura(f"https://api.openalex.org/works?{q}")
+        if not raw or not raw.lstrip().startswith("{"):
+            return []
+        try:
+            data: object = json.loads(raw)
+        except Exception:
+            return []
+        results = data.get("results") if isinstance(data, dict) else None
+        out: list[dict[str, str]] = []
+        for wk in (results if isinstance(results, list) else []):
+            if not isinstance(wk, dict):
+                continue
+            tit = str(wk.get("title") or "").strip()
+            if not tit or "murcia" not in limpiar_texto(tit):
+                continue
+            doi = str(wk.get("doi") or "").strip()
+            oa_obj = wk.get("open_access")
+            oa_url = str(oa_obj.get("oa_url") or "") if isinstance(oa_obj, dict) else ""
+            u = oa_url or doi or str(wk.get("id") or "")
+            if not u or not url_publica_segura(u, verificar_dns=False):
+                continue
+            out.append(
+                {
+                    "fuente": "OPENALEX",
+                    "etiqueta_rigor": ETQ_BIBLIO_SECUNDARIA,
+                    "titulo": f"[{wk.get('publication_year') or 's/f'}] {tit[:190]} ({anio_ini}-{anio_fin})",
+                    "url": u,
+                }
+            )
+        return out
+
+    def _sondear_amm_pandora(self, url_amm: str) -> list[dict[str, str]]:
+        raw = _leer_url_texto_segura(url_amm, accept="text/html", timeout_s=12.0)
+        if not raw or len(raw) < 400:
+            return []
+        out: list[dict[str, str]] = []
+        for a in BeautifulSoup(raw, "html.parser").find_all("a", href=True):
+            href = str(a["href"]).strip()
+            txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
+            if ("viewer.vm" not in href and "results.vm?q=" not in href) or len(txt) < 8:
+                continue
+            full_u = urllib.parse.urljoin(url_amm, href)
+            if not url_publica_segura(full_u, verificar_dns=False):
+                continue
+            out.append(
+                {
+                    "fuente": "AMM_HEMEROTECA",
+                    "etiqueta_rigor": "PENDIENTE_VERIFICAR_ORIGINAL",
+                    "titulo": txt[:200],
+                    "url": full_u,
+                }
+            )
+            if len(out) >= 5:
+                break
+        return out
+
+    def ejecutar_sondeo_lagunas(
+        self,
+        lagunas: list[dict[str, object]],
+        *,
+        max_lagunas: int = 12,
+        max_segundos: float = 180.0,
+    ) -> list[dict[str, object]]:
+        """Consulta en vivo APIs abiertas (Digitum UM, OpenAlex, AMM Pandora4) con guardas SSRF."""
+        t0 = time.time()
+        sondeadas = 0
+        for lag in lagunas:
+            if sondeadas >= max_lagunas or (time.time() - t0) > max_segundos:
+                break
+            ck = str(lag.get("cofradia_key") or "")
+            termino = _TERMINOS_BUSQUEDA_COFRADIA.get(ck, str(lag.get("cofradia_nombre") or ""))
+            a_ini = _safe_int(lag.get("anio_ini"), 1900)
+            a_fin = _safe_int(lag.get("anio_fin"), a_ini + 9)
+            hallazgos: list[dict[str, str]] = []
+            try:
+                hallazgos.extend(self._sondear_digitum(termino, a_ini, a_fin))
+                hallazgos.extend(self._sondear_openalex(termino, a_ini, a_fin))
+                hallazgos.extend(self._sondear_amm_pandora(str(lag.get("url_amm") or "")))
+            except Exception as exc:
+                print(f"   [Lagunas L1 {ck} {a_ini}] {redactar_secretos(str(exc))[:120]}")
+            lag["hallazgos_json"] = json.dumps(hallazgos[:15], ensure_ascii=False)
+            lag["estado"] = "HALLAZGOS_PENDIENTES_VERIFICAR" if hallazgos else "REVISADO_SIN_HALLAZGOS_API"
+            sondeadas += 1
+        return lagunas
+
+
+# =====================================================================
+# AGENTE 8: RECONCILIADOR DE FUENTES PARALELAS (La Verdad / El Tiempo / Línea)
+# =====================================================================
+def _normalizar_periodico(raw: str) -> str:
+    n = limpiar_texto(raw)
+    if "verdad" in n:
+        return "La Verdad"
+    if "tiempo" in n:
+        return "El Tiempo"
+    if "linea" in n:
+        return "Línea"
+    if "liberal" in n:
+        return "El Liberal"
+    if "opinion" in n:
+        return "La Opinión"
+    if "hoja del lunes" in n:
+        return "Hoja del Lunes"
+    return str(raw or "Archivo").strip()[:60]
+
+
+def _extraer_horas_y_cifras(texto: str) -> tuple[list[str], list[str]]:
+    horas = sorted(
+        set(
+            m.group(0).lower().strip()
+            for m in re.finditer(
+                r"\b(?:[01]?\d|2[0-3]):[0-5]\d\b|\b(?:[1-9]|1[0-2])\s*(?:y\s+media|y\s+cuarto|en\s+punto)?\s*(?:de\s+la\s+(?:tarde|noche|madrugada|manana)|horas)\b",
+                limpiar_texto(texto),
+            )
+        )
+    )[:10]
+    cifras = sorted(
+        set(
+            m.group(0).lower().strip()
+            for m in re.finditer(
+                r"\b\d{1,3}(?:[.,]\d{3})*\s*(?:pesetas|reales|duros|estantes|nazarenos|pasos|tronos|penitentes|hermanos)\b",
+                limpiar_texto(texto),
+            )
+        )
+    )[:12]
+    return horas, cifras
+
+
+class AgenteReconciliadorFuentesParalelas:
+    """Agrupa y reconcilia crónicas paralelas (*La Verdad* vs *El Tiempo* vs *Línea*)."""
+
+    def agrupar_noticias_paralelas(
+        self,
+        paginas: list[dict[str, object]],
+        *,
+        max_dias: int = 3,
+    ) -> list[list[dict[str, object]]]:
+        activas = [
+            p
+            for p in paginas
+            if str(p.get("estado_editorial") or "").upper() != "DESCARTADA_LIBRO"
+            and re.match(r"^\d{4}-\d{2}-\d{2}$", str(p.get("fecha_iso") or ""))
+            and str(p.get("fecha_iso") or "") < "9999-01-01"
+        ]
+        usadas: set[str] = set()
+        grupos: list[list[dict[str, object]]] = []
+        rf_mod = _mod_opcional("rapidfuzz.fuzz")
+        tsr_fn = getattr(rf_mod, "token_sort_ratio", None) if rf_mod is not None else None
+
+        for i, base in enumerate(activas):
+            id_b = str(base.get("id_entrada") or "")
+            if not id_b or id_b in usadas:
+                continue
+            try:
+                d_b = date.fromisoformat(str(base["fecha_iso"]))
+            except ValueError:
+                continue
+            ck_b = str(base.get("cofradia_key") or "otros")
+            per_b = _normalizar_periodico(str(base.get("periodico") or ""))
+            txt_b = f"{base.get('titulo_pagina', '')} {base.get('texto_libro', '')}"
+            txt_b_low = limpiar_texto(txt_b)
+
+            grupo: list[dict[str, object]] = [base]
+            pers_grupo: set[str] = {per_b}
+
+            for cand in activas[i + 1 :]:
+                id_c = str(cand.get("id_entrada") or "")
+                if not id_c or id_c in usadas:
+                    continue
+                if str(cand.get("cofradia_key") or "otros") != ck_b:
+                    continue
+                per_c = _normalizar_periodico(str(cand.get("periodico") or ""))
+                if per_c in pers_grupo:
+                    continue
+                try:
+                    d_c = date.fromisoformat(str(cand["fecha_iso"]))
+                except ValueError:
+                    continue
+                if abs((d_b - d_c).days) > max_dias:
+                    continue
+                txt_c = f"{cand.get('titulo_pagina', '')} {cand.get('texto_libro', '')}"
+                if callable(tsr_fn):
+                    sim = float(str(tsr_fn(txt_b_low, limpiar_texto(txt_c)))) / 100.0
+                    umbral = 0.56
+                else:
+                    sim = similitud_bigramas(txt_b, txt_c)
+                    umbral = 0.32
+                if sim >= umbral or abs((d_b - d_c).days) <= 1:
+                    grupo.append(cand)
+                    pers_grupo.add(per_c)
+
+            if len(grupo) >= 2:
+                for it in grupo:
+                    usadas.add(str(it.get("id_entrada") or ""))
+                grupos.append(grupo)
+        return grupos
+
+    def reconciliar_grupo(
+        self,
+        grupo: list[dict[str, object]],
+        *,
+        usar_ia: bool = True,
+    ) -> dict[str, object]:
+        p0 = grupo[0]
+        ck = str(p0.get("cofradia_key") or "otros")
+        cnom = str(p0.get("cofradia_nombre") or NOMBRES_COF_MAP.get(ck, ck))
+        f_ref = str(p0.get("fecha_iso") or "")
+        periodicos = [_normalizar_periodico(str(p.get("periodico") or "")) for p in grupo]
+        ids_ent = [str(p.get("id_entrada") or "") for p in grupo]
+        id_grupo = "PAR_" + hashlib.md5("|".join(sorted(ids_ent)).encode("utf-8"), usedforsecurity=False).hexdigest()[:10].upper()
+
+        # Contrastar horas y cifras entre cabeceras (0 tokens)
+        horas_por_per: dict[str, list[str]] = {}
+        cifras_por_per: dict[str, list[str]] = {}
+        for p, per in zip(grupo, periodicos, strict=True):
+            hs, cs = _extraer_horas_y_cifras(f"{p.get('titulo_pagina', '')} {p.get('texto_libro', '')}")
+            horas_por_per[per] = hs
+            cifras_por_per[per] = cs
+
+        discrepancias: list[str] = []
+        conj_horas = {tuple(v) for v in horas_por_per.values() if v}
+        if len(conj_horas) > 1:
+            det_h = "; ".join(f"{per}: {', '.join(hs)}" for per, hs in horas_por_per.items() if hs)
+            discrepancias.append(f"Horas distintas entre cabeceras -> {det_h}")
+        conj_cifras = {tuple(v) for v in cifras_por_per.values() if v}
+        if len(conj_cifras) > 1:
+            det_c = "; ".join(f"{per}: {', '.join(cs)}" for per, cs in cifras_por_per.items() if cs)
+            discrepancias.append(f"Cifras distintas entre cabeceras -> {det_c}")
+
+        consenso = ""
+        divergencias_fin = list(discrepancias)
+        dictamen = "DIVERGENCIA_REGISTRADA" if discrepancias else "CONSENSO"
+        prov_used = "determinista"
+
+        if usar_ia:
+            bloques: list[tuple[str, str, int]] = [
+                (
+                    f"TESTIMONIO_{per.replace(' ', '_').upper()}",
+                    f"Fecha: {p.get('fecha_doc') or p.get('fecha_iso')} | Título: {p.get('titulo_pagina')}\n"
+                    f"{str(p.get('texto_libro') or '')}",
+                    4200,
+                )
+                for p, per in zip(grupo, periodicos, strict=True)
+            ]
+            prompt = construir_prompt_fuente_cerrada(
+                (
+                    f"Eres el RECONCILIADOR EDITORIAL de fuentes paralelas ({' vs '.join(periodicos)}) "
+                    f"para el capítulo '{cnom}' ({f_ref}).\n"
+                    f"{LEXICO_MURCIANO_POSITIVO}\n"
+                    "REGLAS INQUEBRANTABLES:\n"
+                    "1. CERO INVENCIÓN: basa cada frase exclusivamente en los testimonios adjuntos.\n"
+                    "2. Si dos periódicos se contradicen (hora, coste, número de estantes, recorrido, nombre), "
+                    "NO promedies ni elijas uno en silencio: explica explícitamente qué dice cada cabecera.\n"
+                    "3. Redacta 'consenso_editorial' (120–220 palabras) integrando datos coincidentes y atribuyendo "
+                    "matices propios de cada diario («según *La Verdad*…; *El Tiempo* añade…; *Línea* señala…»)."
+                ),
+                bloques,
+                'SOLO JSON: {"dictamen":"CONSENSO|DIVERGENCIA_REGISTRADA|REVISAR_HUMANO","consenso_editorial":"...","divergencias":["..."]}',
+            )
+            res, prov_ia = llamar_ia_cascada_meta(prompt, temperatura=0.05)
+            if prov_ia:
+                prov_used = f"determinista+{prov_ia}"
+            if isinstance(res, dict):
+                consenso = str(res.get("consenso_editorial") or "").strip()
+                dic_ia = str(res.get("dictamen") or "").upper()
+                if dic_ia in ("CONSENSO", "DIVERGENCIA_REGISTRADA", "REVISAR_HUMANO"):
+                    if discrepancias and dic_ia == "CONSENSO":
+                        dictamen = "DIVERGENCIA_REGISTRADA"
+                    else:
+                        dictamen = dic_ia
+                div_raw = res.get("divergencias")
+                if isinstance(div_raw, list):
+                    for dv in div_raw:
+                        dvs = str(dv or "").strip()
+                        if dvs and dvs not in divergencias_fin:
+                            divergencias_fin.append(dvs)
+
+        return {
+            "id_grupo": id_grupo,
+            "cofradia_key": ck,
+            "cofradia_nombre": cnom,
+            "fecha_ref": f_ref,
+            "periodicos": periodicos,
+            "ids_entrada": ids_ent,
+            "discrepancias_deterministas": discrepancias,
+            "consenso_editorial": consenso,
+            "divergencias": divergencias_fin[:15],
+            "dictamen": dictamen,
+            "proveedor": prov_used,
         }
 
 
