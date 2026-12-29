@@ -1,11 +1,14 @@
-"""Orquestador del Libro 1 (Historia de la Semana Santa de Murcia) — v4.2.
+"""Orquestador del Libro 1 (Historia de la Semana Santa de Murcia) — v4.3.
 
-Conectado directamente a:
-- `sheets_drive_seguro.SheetsClienteSeguro` (RAW + fila 1 congelada + upsert idempotente).
-- `sheets_drive_seguro.subir_archivo_drive_seguro` (respaldo Resumable API v3 >32 MB).
-- `ecosistema_contratos.sanitizar_celda_sheets` y `redactar_secretos`.
-- `libro_maquetador_typst` (PDF/A-2a + UA-1, pre-flight SHA-256 y cruce con videoteca_indice).
-- `libro_cubierta` (EAN-13 vectorial real, lomo protegido < 8 mm y sangrado 3 mm).
+Novedades v4.3:
+- Conectado a `libro_agentes.py` v2:
+  * Nuevo modo `buscar_lagunas` -> pestaña `Libro_Lagunas` (BVPH, BNE, AMM Pandora4,
+    Digitum UM y OpenAlex etiquetado como `BIBLIOGRAFIA_SECUNDARIA_CITADA`).
+  * Nuevo modo `reconciliar_paralelas` -> pestaña `Libro_Reconciliacion` (contraste
+    *La Verdad* vs *El Tiempo* vs *Línea* preservando discrepancias sin inventar).
+  * Chequeo determinista de noticias paralelas en `compilar_final` -> `preflight_libro.json`.
+- `usedforsecurity=False` en todos los hashes MD5 (ruff S324).
+- Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -101,6 +104,8 @@ MODOS_VALIDOS: frozenset[str] = frozenset(
         "enriquecer_borradores",
         "rehacer_recortes",
         "reintentar_errores",
+        "buscar_lagunas",
+        "reconciliar_paralelas",
         "generar_prologos",
         "preparar_permisos",
         "generar_marketing",
@@ -119,6 +124,8 @@ TAB_PAGINAS = "Libro_Paginas"
 TAB_FOTOS = "Libro_Fotos"
 TAB_PROGRESO = "Libro_Progreso"
 TAB_PROLOGOS = "Libro_Prologos"
+TAB_LAGUNAS = "Libro_Lagunas"
+TAB_RECONC = "Libro_Reconciliacion"
 TAB_PERMISOS = "Libro_Permisos"
 TAB_MARKETING = "Libro_Marketing"
 TAB_MEMORIA = "Memoria_Editorial_Humana"
@@ -154,6 +161,18 @@ ESQUEMAS_LIBRO: dict[str, list[str]] = {
     TAB_PROLOGOS: [
         "Cofradia_Key", "Cofradia_Nombre", "Prologo_Texto",
         "Hash_Capitulo", "Actualizado_ES", "Estado_Editorial",
+    ],
+    TAB_LAGUNAS: [
+        "ID_Laguna", "Cofradia_Key", "Cofradia_Nombre", "Decada",
+        "Anio_Ini", "Anio_Fin", "Docs_Actuales", "Prioridad", "Query",
+        "URL_BVPH", "URL_BNE", "URL_AMM", "URL_Digitum", "URL_OpenAlex",
+        "Hallazgos_JSON", "Estado", "Actualizado_ES",
+    ],
+    TAB_RECONC: [
+        "ID_Grupo", "Cofradia_Key", "Cofradia_Nombre", "Fecha_Ref",
+        "Periodicos", "IDs_Entrada", "Dictamen", "Consenso_Editorial",
+        "Divergencias_JSON", "Discrepancias_Det_JSON", "Proveedor",
+        "Actualizado_ES",
     ],
     TAB_PERMISOS: [
         "ID_Solicitud", "Titular_Key", "Titular_Nombre", "Email_o_Portal",
@@ -371,7 +390,9 @@ def sincronizar_hemeroteca_a_cola(
 
         cof_key, cof_nom = la.clasificar_cofradia(cof_raw)
         arch_base = re.sub(r"^\d+-", "", la.limpiar_texto(arch))
-        id_ent = "LIB_" + hashlib.md5(f"{arch_base}|{cof_key}".encode("utf-8")).hexdigest()[:12]
+        id_ent = "LIB_" + hashlib.md5(
+            f"{arch_base}|{cof_key}".encode("utf-8"), usedforsecurity=False
+        ).hexdigest()[:12]
         f_iso, anio = la.parsear_fecha_iso(fecha_s, fallback_archivo=arch)
 
         if id_ent in ya_en_cola:
@@ -445,8 +466,8 @@ def _json_lista(raw: str) -> list[object]:
     if not raw:
         return []
     try:
-        data = json.loads(raw)
-        return data if isinstance(data, list) else []
+        data: object = json.loads(raw)
+        return list(data) if isinstance(data, list) else []
     except Exception:
         return []
 
@@ -455,8 +476,8 @@ def _json_dict(raw: str) -> dict[str, object]:
     if not raw:
         return {}
     try:
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
+        data: object = json.loads(raw)
+        return {str(k): v for k, v in data.items()} if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -765,7 +786,6 @@ def _subir_archivo_con_respaldo(
     mime_type: str,
     reemplazar_file_id: str = "",
 ) -> tuple[str, str]:
-    """Intenta archivero.subir_archivo_drive y respalda con Resumable API v3 (>32 MB)."""
     p = Path(ruta_local)
     if not p.is_file():
         return "", ""
@@ -803,13 +823,14 @@ def _hash_capitulo_real(
         eid = str(p["id_entrada"])
         fids = sorted(fm["fid"] for fm in fotos_meta.get(eid, []))
         t_h = hashlib.md5(
-            f"{p.get('titulo_pagina', '')}|{p.get('texto_libro', '')}".encode("utf-8")
+            f"{p.get('titulo_pagina', '')}|{p.get('texto_libro', '')}".encode("utf-8"),
+            usedforsecurity=False,
         ).hexdigest()[:6]
         partes.append(
             f"{eid}:{p['orden_capitulo']}:{p['fecha_iso']}:{p['estado_editorial']}:"
             f"{p.get('recorte_drive_id', '')}:{t_h}:{','.join(fids)}"
         )
-    return hashlib.md5("|".join(partes).encode("utf-8")).hexdigest()[:12]
+    return hashlib.md5("|".join(partes).encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def _cargar_progreso_previo(sheets_cli: SheetsClienteSeguro) -> dict[str, list[str]]:
@@ -866,7 +887,8 @@ def _actualizar_progreso_sheet(
                 fotos_meta,
             )
             for ck, _ in la.ORDEN_COFRADIAS
-        ).encode("utf-8")
+        ).encode("utf-8"),
+        usedforsecurity=False,
     ).hexdigest()[:12]
     filas.append(
         [
@@ -1042,7 +1064,7 @@ def main() -> int:
     )
 
     print("==========================================================")
-    print("  LIBRO HISTORIA SEMANA SANTA DE MURCIA (v4.2 Editorial)")
+    print("  LIBRO HISTORIA SEMANA SANTA DE MURCIA (v4.3 Editorial)")
     print(
         f"  Modo: {MODO_LIBRO} | Cofradía: {COFRADIA_OBJETIVO or 'Todas'} | "
         f"MaxDocs: {MAX_DOCS_TURNO} | Motor: {motor_pdf} | B&N: {SOLO_BN}"
@@ -1109,6 +1131,8 @@ def main() -> int:
         "solo_bn": SOLO_BN,
         "videoteca": vid_stats,
         "timestamp_es": datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M"),
+        "lagunas_detectadas": 0,
+        "reconciliacion_paralelas": None,
         "capitulos": caps_preflight,
         "tomo": None,
         "cubierta": None,
@@ -1136,6 +1160,84 @@ def main() -> int:
         except Exception as e_fot:
             print(f"   ⚠️ Aviso FOTOTECA: {redactar_secretos(str(e_fot))}")
         if MODO_LIBRO == "indexar_fotos":
+            return 0
+
+    # 1B. Buscador de lagunas por cofradía y década (BVPH, BNE, AMM Pandora4, Digitum UM, OpenAlex)
+    if MODO_LIBRO == "buscar_lagunas":
+        buscador = la.AgenteBuscadorLagunasSemanaSanta()
+        lagunas = buscador.detectar_lagunas_por_cofradia_decada(
+            paginas,
+            cofradia_filtro=COFRADIA_OBJETIVO,
+        )
+        max_s = max(60.0, float(MAX_SEGUNDOS_TURNO) - 90.0)
+        lagunas = buscador.ejecutar_sondeo_lagunas(
+            lagunas,
+            max_lagunas=14,
+            max_segundos=min(220.0, max_s),
+        )
+        filas_lag: list[list[object]] = [
+            [
+                lg["id_laguna"], lg["cofradia_key"], lg["cofradia_nombre"],
+                lg["decada"], lg["anio_ini"], lg["anio_fin"],
+                lg["docs_actuales"], lg["prioridad"], lg["query"],
+                lg["url_bvph"], lg["url_bne"], lg["url_amm"],
+                lg["url_digitum"], lg["url_openalex"], lg["hallazgos_json"],
+                lg["estado"], lg["actualizado_es"],
+            ]
+            for lg in lagunas
+        ]
+        if filas_lag:
+            sheets_cli.upsert_por_clave(TAB_LAGUNAS, ESQUEMAS_LIBRO[TAB_LAGUNAS], filas_lag, col_clave=0)
+        Path(_ruta_salida_segura("lagunas_libro1.json")).write_text(
+            json.dumps(lagunas, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        preflight_reporte["lagunas_detectadas"] = len(lagunas)
+        _guardar_reporte_preflight(preflight_reporte)
+        print(f"   ✓ Lagunas Libro 1: {len(lagunas)} rutas guardadas en '{TAB_LAGUNAS}'.")
+        return 0
+
+    # 1C. Reconciliador de noticias paralelas (La Verdad vs El Tiempo vs Línea)
+    if MODO_LIBRO in ("reconciliar_paralelas", "compilar_final"):
+        reconciliador = la.AgenteReconciliadorFuentesParalelas()
+        grupos = reconciliador.agrupar_noticias_paralelas(paginas, max_dias=3)
+        if COFRADIA_OBJETIVO:
+            ck_obj_r, _ = la.clasificar_cofradia(COFRADIA_OBJETIVO)
+            grupos = [g for g in grupos if str(g[0].get("cofradia_key") or "") == ck_obj_r]
+        ahora_r = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
+        resultados_r: list[dict[str, object]] = []
+        usar_ia_r = MODO_LIBRO == "reconciliar_paralelas"
+        for grp in grupos:
+            if usar_ia_r and (time.time() - t0) > (MAX_SEGUNDOS_TURNO - 90):
+                break
+            resultados_r.append(reconciliador.reconciliar_grupo(grp, usar_ia=usar_ia_r))
+        filas_rec: list[list[object]] = [
+            [
+                res["id_grupo"], res["cofradia_key"], res["cofradia_nombre"],
+                res["fecha_ref"], ", ".join(str(x) for x in res["periodicos"]) if isinstance(res["periodicos"], list) else "",
+                ", ".join(str(x) for x in res["ids_entrada"]) if isinstance(res["ids_entrada"], list) else "",
+                res["dictamen"], res["consenso_editorial"],
+                json.dumps(res["divergencias"], ensure_ascii=False),
+                json.dumps(res["discrepancias_deterministas"], ensure_ascii=False),
+                res["proveedor"], ahora_r,
+            ]
+            for res in resultados_r
+        ]
+        if filas_rec:
+            sheets_cli.upsert_por_clave(TAB_RECONC, ESQUEMAS_LIBRO[TAB_RECONC], filas_rec, col_clave=0)
+        Path(_ruta_salida_segura("reconciliacion_libro1.json")).write_text(
+            json.dumps(resultados_r, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        n_div = sum(1 for r_it in resultados_r if str(r_it.get("dictamen")) != "CONSENSO")
+        preflight_reporte["reconciliacion_paralelas"] = {
+            "grupos": len(resultados_r),
+            "con_divergencias": n_div,
+        }
+        print(
+            f"   ✓ Reconciliador fuentes paralelas: {len(resultados_r)} grupo(s) "
+            f"| divergencias={n_div} -> '{TAB_RECONC}'."
+        )
+        if MODO_LIBRO == "reconciliar_paralelas":
+            _guardar_reporte_preflight(preflight_reporte)
             return 0
 
     # 2. Goteo incremental / reintentar errores
@@ -1176,6 +1278,8 @@ def main() -> int:
             f_iso, anio = la.parsear_fecha_iso(fecha_raw, fallback_archivo=archivo_item)
             meta_raw = _cel(r_h, col_h["meta_json"], desescapar=True)
             jm = _json_dict(meta_raw) if meta_raw.startswith("{") else {}
+            caja_raw = jm.get("caja_recorte_norm")
+            caja_norm = caja_raw if isinstance(caja_raw, list) else None
 
             _sheets_exec(
                 sheets_svc.spreadsheets().values().update(
@@ -1191,7 +1295,7 @@ def main() -> int:
                 rec_b, txt_pdf = archivero.procesar_recorte(
                     raw_b,
                     ubicacion=ubic,
-                    caja_norm=jm.get("caja_recorte_norm"),
+                    caja_norm=caja_norm,
                     citas_obj=re.findall(r"«([^»]{10,120})»", literal)[:3],
                 )
                 rec_id, rec_url = (
@@ -1219,7 +1323,7 @@ def main() -> int:
                         ],
                     )
                 )
-                doc_ctx = {
+                doc_ctx: dict[str, object] = {
                     "cofradia_key": ck_item,
                     "cofradia_nombre": cnom_item,
                     "fecha": fecha_raw,
@@ -1250,7 +1354,8 @@ def main() -> int:
                     ),
                 )
 
-                dk_fin = dict(borrador["datos_clave"])
+                raw_dk = borrador.get("datos_clave")
+                dk_fin: dict[str, object] = dict(raw_dk) if isinstance(raw_dk, dict) else {}
                 dk_fin["_v3"] = 1
                 est_ed = (
                     "REVISAR_PERTENENCIA"
@@ -1363,12 +1468,14 @@ def main() -> int:
             _, rh = por_par.get((arch_b, str(p["cofradia_key"]))) or por_arch.get(arch_b) or (0, [])
             meta_h = _cel(rh, col_h["meta_json"], desescapar=True) if rh else ""
             jm_h = _json_dict(meta_h) if meta_h.startswith("{") else {}
+            caja_h_raw = jm_h.get("caja_recorte_norm")
+            caja_h = caja_h_raw if isinstance(caja_h_raw, list) else None
             lit_h = _cel(rh, col_h["literal"], desescapar=True) if rh else ""
             citas_h = re.findall(r"«([^»]{10,120})»", lit_h)[:3]
             rec_b, _ = archivero.procesar_recorte(
                 raw_b,
                 ubicacion=str(p.get("ubicacion_plana") or ""),
-                caja_norm=jm_h.get("caja_recorte_norm"),
+                caja_norm=caja_h,
                 citas_obj=citas_h,
             )
             if not rec_b:
@@ -1451,10 +1558,12 @@ def main() -> int:
                 if raw_b:
                     meta_h = _cel(rh, col_h["meta_json"], desescapar=True) if rh else ""
                     jm_h = _json_dict(meta_h) if meta_h.startswith("{") else {}
+                    caja_h_raw = jm_h.get("caja_recorte_norm")
+                    caja_h = None if foco_exc else (caja_h_raw if isinstance(caja_h_raw, list) else None)
                     rec_b, txt_pdf = archivero.procesar_recorte(
                         raw_b,
                         ubicacion=ubic,
-                        caja_norm=(None if foco_exc else jm_h.get("caja_recorte_norm")),
+                        caja_norm=caja_h,
                         citas_obj=re.findall(r"«([^»]{10,120})»", literal)[:3],
                     )
                     if rec_b:
@@ -1519,7 +1628,8 @@ def main() -> int:
                     ("FALSO_POSITIVO_RIGOR", "RECLASIFICACION_COFRADIA", "DESCARTE_LIBRO"),
                 ),
             )
-            dk_fin = dict(borrador["datos_clave"])
+            raw_dk = borrador.get("datos_clave")
+            dk_fin: dict[str, object] = dict(raw_dk) if isinstance(raw_dk, dict) else {}
             dk_fin["_v3"] = 1
             if foco_exc:
                 dk_fin["_foco_cofradia"] = foco_exc
@@ -1677,9 +1787,10 @@ def main() -> int:
         ]
         sheets_cli.upsert_por_clave(TAB_MARKETING, ESQUEMAS_LIBRO[TAB_MARKETING], [fila_mkt], col_clave=0)
 
+        props_raw = kit.get("propuestas_titulo")
         props_txt = "\n".join(
             f"- **{x.get('coleccion', '')}** | _{x.get('titulo', '')}_ — {x.get('subtitulo', '')}"
-            for x in (kit.get("propuestas_titulo") or [])
+            for x in (props_raw if isinstance(props_raw, list) else [])
             if isinstance(x, dict)
         )
         Path(_ruta_salida_segura("KIT_MARKETING_LANZAMIENTO.md")).write_text(
@@ -1973,7 +2084,7 @@ def main() -> int:
         html_url=html_url,
     )
     print(
-        f"[FIN LIBRO v4.2] Tiempo: {int(time.time() - t0)}s | "
+        f"[FIN LIBRO v4.3] Tiempo: {int(time.time() - t0)}s | "
         f"PDFs: {len(pdfs_subidos)} | Errores subida: {len(errores_subida)} | "
         f"Pre-flight críticos: {len(errores_criticos)}"
     )
