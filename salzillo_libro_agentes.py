@@ -1,27 +1,28 @@
-"""Agentes editoriales del Libro 2 (Francisco Salzillo: Biografía y Catálogo Razonado).
+"""Agentes editoriales del Libro 2 (Francisco Salzillo: Biografía y Catálogo Razonado) — v2.
 
-Características clave:
+Novedades v2:
+- Especialista `AgenteCronologoReconciliador` (anacronismos, contradicciones de cifras/fechas
+  entre capítulos, repeticiones narrativas, falsos «sin facsímil» y coherencia editorial).
+- Integración explícita y SEPARADA de `BIBLIOGRAFIA_SECUNDARIA_CITADA` mediante marcas `[B#]`
+  (jamás mezcladas con fuentes primarias de archivo `[S#]`).
 - Frontera IA estricta con `ecosistema_contratos.construir_prompt_fuente_cerrada()`.
 - Protección anti-recorte en el Juez Verificador y rigor estricto sobre la seda.
-- IDs `PER_` y `OBR_` deterministas y compatibles con las pestañas existentes de Sheets.
-- Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore).
+- Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
+import importlib
+import importlib.util
 import re
 import unicodedata
+from collections.abc import Sequence
 
 import salzillo_grafologia as sg
 from ecosistema_contratos import construir_prompt_fuente_cerrada
 
-try:
-    from rapidfuzz import fuzz as rf_fuzz
-except Exception:
-    rf_fuzz = None
-
+ETQ_BIBLIO_SECUNDARIA = "BIBLIOGRAFIA_SECUNDARIA_CITADA"
 
 EQUIVALENCIAS_MEDIDAS_XVIII: list[tuple[str, str]] = [
     ("Real de vellón (rs. vn.)", "Unidad monetaria básica de cuenta en la Corona de Castilla en el s. XVIII."),
@@ -63,8 +64,8 @@ _PATRONES_TICS_IA: tuple[str, ...] = (
 )
 
 _DOCS_PRIORITARIOS_VISION: tuple[str, ...] = (
-    "not,3961", "not,2785/1", "not,4222", "not,4007", "not,2995",
-    "not,2789", "not,2932", "not,2673", "4109", "4107", "3121",
+    "not,2887", "not,9230/3", "not,3961", "not,2785/1", "not,4222", "not,4007",
+    "not,2995", "not,2789", "not,2932", "not,2673", "4109", "4107", "3121",
 )
 
 _MANUAL_ESTILO_BIOGRAFICO = """VOZ Y OFICIO DE ESCRITOR BIOGRÁFICO DE REFERENCIA:
@@ -76,9 +77,44 @@ _MANUAL_ESTILO_BIOGRAFICO = """VOZ Y OFICIO DE ESCRITOR BIOGRÁFICO DE REFERENCI
 - Jamás inventes sensaciones, pensamientos íntimos, diálogos ni intenciones que no figuren en los protocolos."""
 
 
+def _mod_opcional(nombre: str) -> object | None:
+    if importlib.util.find_spec(nombre) is None:
+        return None
+    try:
+        return importlib.import_module(nombre)
+    except Exception:
+        return None
+
+
+def _partial_ratio_seguro(a: str, b: str) -> float:
+    rf_mod = _mod_opcional("rapidfuzz.fuzz")
+    pr_fn = getattr(rf_mod, "partial_ratio", None) if rf_mod is not None else None
+    if callable(pr_fn):
+        try:
+            return _safe_float(pr_fn(a, b), 0.0)
+        except Exception:
+            pass
+    return 86.0 if (a and a in b) else (85.0 if (len(a) >= 18 and a[:18] in b) else 0.0)
+
+
 def _safe_int(valor: object, default: int = 0) -> int:
-    s = str(valor or "").strip()
-    return int(s) if s.isdigit() else default
+    if isinstance(valor, bool):
+        return default
+    if isinstance(valor, (int, float)):
+        return int(valor)
+    m = re.search(r"-?\d+", str(valor or ""))
+    return int(m.group(0)) if m is not None else default
+
+
+def _safe_float(valor: object, default: float = 0.0) -> float:
+    if isinstance(valor, bool):
+        return default
+    if isinstance(valor, (int, float)):
+        return float(valor)
+    try:
+        return float(str(valor or "").replace(",", ".").strip())
+    except ValueError:
+        return default
 
 
 def _normalizar_abreviaturas_s18(txt: str) -> str:
@@ -94,24 +130,24 @@ def _limpiar(txt: object) -> str:
     ).lower().strip()
 
 
-def _extraer_json(txt: str) -> dict | None:
+def _extraer_json(txt: str) -> dict[str, object] | None:
     return sg._extraer_json(txt)
 
 
-def _verificar_citas_en_corpus(citas: list, corpus_fuente: str) -> list[str]:
+def _verificar_citas_en_corpus(citas: Sequence[object], corpus_fuente: str) -> list[str]:
     norm_src = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", _limpiar(corpus_fuente)))
     if not norm_src:
         return []
     out: list[str] = []
     vistos: set[str] = set()
-    for c in citas or []:
+    for c in citas:
         raw = re.sub(r"^[«»\"'\s]+|[«»\"'\s]+$", "", str(c or "").strip())
         if len(raw) < 20:
             continue
         cn = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", _limpiar(raw))).strip()
         if not cn or cn in vistos:
             continue
-        if (cn in norm_src) or (rf_fuzz is not None and rf_fuzz.partial_ratio(cn, norm_src) >= 86.0):
+        if (cn in norm_src) or (_partial_ratio_seguro(cn, norm_src) >= 86.0):
             vistos.add(cn)
             out.append(f"«{raw}»")
     return out[:6]
@@ -121,16 +157,28 @@ def _extraer_citas_de_prosa(texto: str, corpus_fuente: str) -> list[str]:
     return _verificar_citas_en_corpus(re.findall(r"«([^»]{20,260})»", str(texto or "")), corpus_fuente)
 
 
-def _sanear_refs_fantasma(texto: str, refs_validas: set[str]) -> str:
+def _sanear_refs_fantasma(
+    texto: str, refs_validas: set[str], refs_biblio_validas: set[str] | None = None
+) -> str:
+    validas_b = refs_biblio_validas or set()
     out = re.sub(
-        r"\[(S\d{1,3})\]",
-        lambda m: m.group(0) if m.group(1) in refs_validas else "",
+        r"\[([SB]\d{1,3})\]",
+        lambda m: (
+            m.group(0)
+            if (m.group(1) in refs_validas or m.group(1) in validas_b)
+            else ""
+        ),
         str(texto or ""),
     )
     return re.sub(r"[ \t]{2,}", " ", re.sub(r"[ \t]+([.,;:])", r"\1", out)).strip()
 
 
-def renumerar_fuentes_citadas(texto: str, fuentes: list[dict]) -> tuple[str, list[dict]]:
+def renumerar_fuentes_citadas(
+    texto: str,
+    fuentes: list[dict[str, object]],
+    *,
+    refs_biblio_validas: set[str] | None = None,
+) -> tuple[str, list[dict[str, object]]]:
     citadas: list[str] = []
     for m_ref in re.finditer(r"\[(S\d{1,3})\]", str(texto or "")):
         if m_ref.group(1) not in citadas:
@@ -138,17 +186,23 @@ def renumerar_fuentes_citadas(texto: str, fuentes: list[dict]) -> tuple[str, lis
     if not citadas:
         return texto, fuentes
     mapa_re = {old_r: f"S{ni}" for ni, old_r in enumerate(citadas, start=1)}
+    validas_b = refs_biblio_validas or set()
+
+    def _reemplazar(m: re.Match[str]) -> str:
+        tag = m.group(1)
+        if tag.startswith("S"):
+            return f"[{mapa_re[tag]}]" if tag in mapa_re else ""
+        if tag.startswith("B") and (not validas_b or tag in validas_b):
+            return m.group(0)
+        return ""
+
     prosa_re = re.sub(
         r"[ \t]+([.,;:])",
         r"\1",
-        re.sub(
-            r"\[(S\d{1,3})\]",
-            lambda m: f"[{mapa_re[m.group(1)]}]" if m.group(1) in mapa_re else "",
-            str(texto or ""),
-        ),
+        re.sub(r"\[([SB]\d{1,3})\]", _reemplazar, str(texto or "")),
     )
     fuentes_by_ref = {
-        str(f["ref"]): f for f in (fuentes or []) if isinstance(f, dict) and f.get("ref")
+        str(f["ref"]): f for f in fuentes if f.get("ref")
     }
     usadas = [
         dict(fuentes_by_ref[old_r], ref=mapa_re[old_r])
@@ -158,7 +212,7 @@ def renumerar_fuentes_citadas(texto: str, fuentes: list[dict]) -> tuple[str, lis
     return prosa_re.strip(), (usadas if usadas else fuentes)
 
 
-def auditar_tics_ia(texto: str) -> dict:
+def auditar_tics_ia(texto: str) -> dict[str, object]:
     t_norm = _limpiar(texto)
     tics = [m.group(0) for pat in _PATRONES_TICS_IA for m in re.finditer(pat, t_norm)]
     pars = [p.strip() for p in str(texto or "").split("\n") if len(p.strip()) > 30]
@@ -200,15 +254,132 @@ def _detectar_afirmacion_seda_no_probada(texto: str, vinculo_seda_probado: bool)
     )
 
 
-def construir_dossier_seda_y_economia(props_rows: list, obras_rows: list) -> dict:
+def _detectar_biblio_mezclada_como_primaria(texto: str) -> bool:
+    """Detecta si el texto cita una referencia `[B#]` fingiendo que es facsímil o protocolo original."""
+    return bool(
+        re.search(
+            r"(?:facs[ií]mil|transcripci[oó]n\s+literal\s+del\s+protocolo|original\s+notarial)\s*[^.]{0,60}\[B\d+\]",
+            str(texto or ""),
+            re.I,
+        )
+    )
+
+
+# ==============================================================================
+# BIBLIOGRAFÍA SECUNDARIA CITADA (BLOQUE SEPARADO [B#] — JAMÁS MEZCLADA CON [S#])
+# ==============================================================================
+def filtrar_biblio_secundaria_para_rango(
+    biblio_rows: Sequence[Sequence[object]] | None,
+    rango: tuple[int, int],
+    keywords: tuple[str, ...] = (),
+    max_refs: int = 10,
+) -> list[dict[str, str]]:
+    """Selecciona referencias etiquetadas `BIBLIOGRAFIA_SECUNDARIA_CITADA` relevantes al capítulo."""
+    if not biblio_rows:
+        return []
+    a0, a1 = rango[0], rango[1]
+    kws_norm = [_limpiar(k) for k in keywords if len(str(k).strip()) >= 4]
+    out: list[dict[str, str]] = []
+    vistas: set[str] = set()
+    for r in biblio_rows:
+        if len(r) < 10:
+            continue
+        etq = str(r[9] or "").strip().upper()
+        if etq != ETQ_BIBLIO_SECUNDARIA:
+            continue
+        clave = str(r[0] or "").strip()
+        if not clave or clave in vistas:
+            continue
+        anio_ref = _safe_int(r[1], 0)
+        tit = str(r[4] or "").strip()
+        resumen = str(r[5] or "").strip()
+        sigs_cit = str(r[6] or "").strip()
+        txt_norm = _limpiar(f"{tit} {resumen} {sigs_cit}")
+        en_rango = (a0 - 2 <= anio_ref <= a1 + 2) if anio_ref > 0 else False
+        por_kw = any(kw in txt_norm for kw in kws_norm[:8])
+        if not (en_rango or por_kw):
+            continue
+        vistas.add(clave)
+        out.append(
+            {
+                "ref": f"B{len(out) + 1}",
+                "clave_doc": clave,
+                "anio": str(anio_ref) if anio_ref > 0 else "s/f",
+                "signatura_cita": str(r[2] or "").strip(),
+                "fuente_academica": str(r[3] or "ACADEMICO").strip(),
+                "titulo": tit[:320],
+                "resumen_atribuido": resumen[:1100],
+                "signaturas_citadas": sigs_cit[:220],
+                "url": str(r[7] or "").strip(),
+                "etiqueta": ETQ_BIBLIO_SECUNDARIA,
+            }
+        )
+        if len(out) >= max_refs:
+            break
+    return out
+
+
+def construir_bloque_biblio_secundaria(refs_biblio: Sequence[dict[str, str]]) -> str:
+    """Genera un bloque editorial estrictamente separado para referencias secundarias `[B#]`."""
+    if not refs_biblio:
+        return ""
+    lineas: list[str] = [
+        f"[{ETQ_BIBLIO_SECUNDARIA} — Referencias académicas sobre fondos no digitalizados; NO son transcripción primaria]",
+    ]
+    for b in refs_biblio:
+        sig_extra = f" | Legajos citados: {b['signaturas_citadas']}" if b.get("signaturas_citadas") else ""
+        url_extra = f" ({b['url']})" if b.get("url") else ""
+        lineas.append(
+            f"- [{b['ref']}] [{b['anio']}] ({b['fuente_academica']}) {b['titulo']}{sig_extra}{url_extra}"
+        )
+    return "\n".join(lineas)
+
+
+def construir_apendice_bibliografia_secundaria(
+    biblio_rows: Sequence[Sequence[object]] | None,
+) -> list[dict[str, str]]:
+    """Prepara la lista maestra de `BIBLIOGRAFIA_SECUNDARIA_CITADA` para el anexo separado del PDF."""
+    if not biblio_rows:
+        return []
+    out: list[dict[str, str]] = []
+    vistos: set[str] = set()
+    for r in biblio_rows:
+        if len(r) < 10:
+            continue
+        if str(r[9] or "").strip().upper() != ETQ_BIBLIO_SECUNDARIA:
+            continue
+        clave = str(r[0] or "").strip()
+        if not clave or clave in vistos:
+            continue
+        vistos.add(clave)
+        out.append(
+            {
+                "anio": str(r[1] or "s/f"),
+                "signatura": str(r[2] or "").strip(),
+                "fuente": str(r[3] or "ACADEMICO").strip(),
+                "titulo": str(r[4] or "").strip()[:300],
+                "resumen": str(r[5] or "").strip()[:600],
+                "signaturas_citadas": str(r[6] or "").strip()[:220],
+                "url": str(r[7] or "").strip(),
+                "etiqueta": ETQ_BIBLIO_SECUNDARIA,
+            }
+        )
+    out.sort(key=lambda x: (str(x["anio"] or "9999"), str(x["titulo"])))
+    return out
+
+
+def construir_dossier_seda_y_economia(
+    props_rows: Sequence[Sequence[object]],
+    obras_rows: Sequence[Sequence[object]],
+) -> dict[str, object]:
     casas = huertos = censos = seda_regs = 0
-    evidencias_seda: list[dict] = []
+    evidencias_seda: list[dict[str, str]] = []
     tot_reales_props = 0.0
     tot_reales_obras = 0.0
     sigs_vistas: set[tuple[str, str, str, str, str]] = set()
     vistos_ob: set[tuple[str, str, str]] = set()
 
-    for r in props_rows or []:
+    for r in props_rows:
         if len(r) < 6:
             continue
         anio = str(r[0] or "").strip()
@@ -216,10 +387,7 @@ def construir_dossier_seda_y_economia(props_rows: list, obras_rows: list) -> dic
         tb = str(r[4] or "").upper()
         ub = str(r[5] or "").strip()
         imp_lit = str(r[11] if len(r) > 11 else "").strip()
-        try:
-            imp_n = float(str(r[12] if len(r) > 12 else "0").replace(",", "."))
-        except ValueError:
-            imp_n = 0.0
+        imp_n = _safe_float(r[12] if len(r) > 12 else 0.0, 0.0)
         obs = str(r[13] if len(r) > 13 else "").strip()
         kp = (
             anio,
@@ -252,17 +420,14 @@ def construir_dossier_seda_y_economia(props_rows: list, obras_rows: list) -> dic
                 }
             )
 
-    for r in obras_rows or []:
+    for r in obras_rows:
         if len(r) < 9:
             continue
         ko = (str(r[0]), str(r[2]), _limpiar(r[4])[:22])
         if ko in vistos_ob:
             continue
         vistos_ob.add(ko)
-        try:
-            tot_reales_obras += float(str(r[8] or "0").replace(",", "."))
-        except ValueError:
-            pass
+        tot_reales_obras += _safe_float(r[8], 0.0)
 
     vinc = any(
         any(x in _limpiar(ev["detalle"]) for x in ("tunica", "manto", "vestid", "imagen", "escultur", "enlienz"))
@@ -291,19 +456,21 @@ def construir_dossier_seda_y_economia(props_rows: list, obras_rows: list) -> dic
 
 
 def extraer_biografias_entorno(
-    docs_rows: list, props_rows: list, obras_rows: list
+    docs_rows: Sequence[Sequence[object]],
+    props_rows: Sequence[Sequence[object]],
+    obras_rows: Sequence[Sequence[object]],
 ) -> list[list[str]]:
     personas_vistas: set[str] = set()
     bloq: list[str] = []
-    for r in docs_rows or []:
+    for r in docs_rows:
         if len(r) >= 9:
             bloq.append(f"[{r[1]}] {r[3]} | Prot: {r[5]} | {r[7]} | {str(r[8])[:650]}")
-    for r in props_rows or []:
+    for r in props_rows:
         if len(r) >= 6:
             bloq.append(
                 f"[{r[0]}] {r[2]} | Partes: {r[3]} | {r[4]} | {r[5]} | {r[13] if len(r) > 13 else ''}"
             )
-    for r in obras_rows or []:
+    for r in obras_rows:
         if len(r) >= 7:
             bloq.append(f"[{r[0]}] {r[2]} | Autor: {r[3]} | Obra: {r[4]} | Comitente: {r[5]}")
 
@@ -321,7 +488,8 @@ def extraer_biografias_entorno(
     )
     filas: list[list[str]] = []
     datos = _extraer_json(raw) or {}
-    for p in datos.get("personas") or []:
+    personas_raw = datos.get("personas")
+    for p in (personas_raw if isinstance(personas_raw, list) else []):
         if not isinstance(p, dict) or not str(p.get("nombre") or "").strip():
             continue
         nom = str(p["nombre"]).strip()
@@ -345,19 +513,19 @@ def extraer_biografias_entorno(
 
 
 def construir_catalogo_canonico_obras(
-    obras_rows: list,
-    cruces_rows: list,
-    docs_rows: list | None = None,
-) -> list[dict]:
+    obras_rows: Sequence[Sequence[object]],
+    cruces_rows: Sequence[Sequence[object]],
+    docs_rows: Sequence[Sequence[object]] | None = None,
+) -> list[dict[str, object]]:
     """Construye el catálogo canónico uniendo contratos notariales, cruces hemerográficos y transcripciones."""
     transcripciones_por_sig: dict[str, str] = {}
-    for r in docs_rows or []:
+    for r in docs_rows or ():
         if len(r) >= 9 and r[3]:
             sig_k = _limpiar(re.sub(r",?\s*fol\.?.*$", "", str(r[3]), flags=re.I))
             transcripciones_por_sig.setdefault(sig_k, str(r[8] or ""))
 
-    catalogo: dict[tuple[str, str, str], dict] = {}
-    for r in obras_rows or []:
+    catalogo: dict[tuple[str, str, str], dict[str, object]] = {}
+    for r in obras_rows:
         if len(r) < 7:
             continue
         anio = str(r[0] or "").strip()
@@ -396,17 +564,17 @@ def construir_catalogo_canonico_obras(
                 "cruces_hem": [],
             }
         else:
-            piezas_lst = catalogo[k_ob]["piezas"]
-            if obra not in piezas_lst:
-                piezas_lst.append(obra)
-                catalogo[k_ob]["obra"] = f"Conjunto ({len(piezas_lst)} piezas): {str(piezas_lst[0])[:60]}…"
+            piezas_raw = catalogo[k_ob]["piezas"]
+            if isinstance(piezas_raw, list) and obra not in piezas_raw:
+                piezas_raw.append(obra)
+                catalogo[k_ob]["obra"] = f"Conjunto ({len(piezas_raw)} piezas): {str(piezas_raw[0])[:60]}…"
             if not catalogo[k_ob]["drive_url"] and drive_u:
                 catalogo[k_ob]["drive_url"] = drive_u
 
     cruces_ordenados = sorted(
         [
             x
-            for x in (cruces_rows or [])
+            for x in cruces_rows
             if len(x) >= 11 and str(x[13] if len(x) > 13 else "").upper() != "DESCARTADO"
         ],
         key=lambda x: 0 if str(x[13] if len(x) > 13 else "").upper() == "VALIDADO" else 1,
@@ -420,28 +588,28 @@ def construir_catalogo_canonico_obras(
         mejor_sc = 0
         for k_ob, entry in catalogo.items():
             o_norm = _limpiar(entry["obra"])
-            sc = int(
-                rf_fuzz.partial_ratio(o_norm[:55], norm_c)
-                if rf_fuzz is not None
-                else (85 if o_norm[:18] in norm_c else 0)
-            ) + (18 if (entry["anio"] and entry["anio"] in match_txt) else 0)
+            sc = int(_partial_ratio_seguro(o_norm[:55], norm_c)) + (
+                18 if (str(entry["anio"]) and str(entry["anio"]) in match_txt) else 0
+            )
             if sc > mejor_sc:
                 mejor_sc = sc
                 mejor_k = k_ob
         if mejor_k is not None and mejor_sc >= 72:
-            catalogo[mejor_k]["cruces_hem"].append(
-                {
-                    "origen": str(c[1]),
-                    "anio": str(c[3]),
-                    "fecha": str(c[4]),
-                    "fuente": str(c[5]),
-                    "archivo": str(c[6]),
-                    "tags": str(c[9] or ""),
-                    "resumen": resumen[:850],
-                    "cita": cita[:400],
-                    "url": str(c[12] if len(c) > 12 else ""),
-                }
-            )
+            cruces_dst = catalogo[mejor_k]["cruces_hem"]
+            if isinstance(cruces_dst, list):
+                cruces_dst.append(
+                    {
+                        "origen": str(c[1]),
+                        "anio": str(c[3]),
+                        "fecha": str(c[4]),
+                        "fuente": str(c[5]),
+                        "archivo": str(c[6]),
+                        "tags": str(c[9] or ""),
+                        "resumen": resumen[:850],
+                        "cita": cita[:400],
+                        "url": str(c[12] if len(c) > 12 else ""),
+                    }
+                )
 
     return sorted(
         catalogo.values(),
@@ -449,7 +617,7 @@ def construir_catalogo_canonico_obras(
     )
 
 
-def _elegir_urls_facsimil_prioritarias(fuentes: list[dict], max_urls: int = 2) -> list[str]:
+def _elegir_urls_facsimil_prioritarias(fuentes: Sequence[dict[str, object]], max_urls: int = 2) -> list[str]:
     cands = [
         f
         for f in fuentes
@@ -470,19 +638,20 @@ def _elegir_urls_facsimil_prioritarias(fuentes: list[dict], max_urls: int = 2) -
 
 def _asignar_documento_a_capitulo(anio: int, tipo_f: str, texto_clean: str, cat_doc: str) -> str:
     """Clasificación única determinista: evita que un mismo documento se cuente en 4 capítulos."""
+    sin_avisos = re.sub(r"\[aviso_folios_pendientes:[^\]]*\]", " ", texto_clean, flags=re.I)
     if 0 < anio <= 1727:
         return "p1_origenes"
-    if anio >= 1776 or "testamento" in texto_clean or "codicilo" in cat_doc.lower() or "herederos" in cat_doc.lower():
+    if anio >= 1776 or "testamento" in sin_avisos or "codicilo" in cat_doc.lower() or "herederos" in cat_doc.lower():
         return "p1_legado"
     if any(
-        k in texto_clean
+        k in sin_avisos
         for k in ("morera", "moreral", "seda", "andana", "barraca", "urdienca", "cobatillas", "belchi", "arboleja")
-    ) or ("casa" in texto_clean and any(k in texto_clean for k in ("censo", "redimible", "almoneda"))):
+    ) or ("casa" in sin_avisos and any(k in sin_avisos for k in ("censo", "redimible", "almoneda"))):
         return "p1_patrimonio_seda"
-    if any(k in texto_clean for k in ("escultor", "retablo", "aprendiz", "aprendizaje", "oficial", "roque lopez")) or tipo_f == "OBRA":
+    if any(k in sin_avisos for k in ("escultor", "retablo", "aprendiz", "aprendizaje", "oficial", "roque lopez")) or tipo_f == "OBRA":
         return "p1_taller"
     if any(
-        k in texto_clean
+        k in sin_avisos
         for k in ("matrimonio", "dote", "arras", "taibilla", "taivilla", "vallejo", "hija", "dorotea", "josefa", "patricio", "ines")
     ):
         return "p1_familia"
@@ -520,23 +689,25 @@ class AgenteNarradorSalzillo:
         return esc.strip()
 
     def _pulir_estilo_humano(
-        self, prosa: str, audit: dict, refs_validas: list[str]
+        self, prosa: str, audit: dict[str, object], refs_validas: list[str]
     ) -> tuple[str, str]:
         probs: list[str] = []
-        if audit["tics"]:
-            probs.append("muletillas IA: " + ", ".join(audit["tics"]))
-        if audit["arranques_anio"] >= 3:
-            probs.append(f"{audit['arranques_anio']} párrafos arrancan con 'En 17XX...'")
-        if audit["arranques_repetidos"] >= 3:
+        tics_raw = audit.get("tics")
+        if isinstance(tics_raw, list) and tics_raw:
+            probs.append("muletillas IA: " + ", ".join(str(t) for t in tics_raw))
+        arr_a = _safe_int(audit.get("arranques_anio"), 0)
+        if arr_a >= 3:
+            probs.append(f"{arr_a} párrafos arrancan con 'En 17XX...'")
+        if _safe_int(audit.get("arranques_repetidos"), 0) >= 3:
             probs.append("arranques repetitivos")
-        if audit["exceso_gerundios"]:
+        if bool(audit.get("exceso_gerundios")):
             probs.append("exceso de gerundios")
-        if audit.get("disculpas_repetidas", 0) >= 2:
+        if _safe_int(audit.get("disculpas_repetidas"), 0) >= 2:
             probs.append("disculpas archivísticas repetitivas")
 
         pulido, prov = sg.llamar_ia_forense(
             f"Eres corrector de estilo de libros históricos de referencia. Elimina SOLO estos defectos de redacción: {'; '.join(probs)}.\n"
-            f"Conserva intactas todas las fechas, cifras en reales/maravedíes, nombres, citas « » y etiquetas [{', '.join(refs_validas[:18])}]. "
+            f"Conserva intactas todas las fechas, cifras en reales/maravedíes, nombres, citas « » y etiquetas [{', '.join(refs_validas[:22])}]. "
             "Devuelve SOLO la prosa en párrafos continuos (sin títulos):\n\n" + prosa,
             json_mode=False,
             preferir_distinto_de="gemini/",
@@ -553,15 +724,16 @@ class AgenteNarradorSalzillo:
         cap_titulo: str,
         rango: tuple[int, int],
         keywords: tuple[str, ...],
-        docs_rows: list,
-        props_rows: list,
-        obras_rows: list,
-        dossier_seda: dict,
+        docs_rows: Sequence[Sequence[object]],
+        props_rows: Sequence[Sequence[object]],
+        obras_rows: Sequence[Sequence[object]],
+        dossier_seda: dict[str, object],
         continuidad_previa: str = "",
         personajes_ya_presentados: list[str] | None = None,
         hechos_ya_narrados: list[str] | None = None,
-    ) -> dict:
-        fuentes: list[dict] = []
+        biblio_secundaria_rows: Sequence[Sequence[object]] | None = None,
+    ) -> dict[str, object]:
+        fuentes: list[dict[str, object]] = []
         claves_f_vistas: set[tuple[str, str, str]] = set()
         a0, a1 = rango[0], rango[1]
 
@@ -581,8 +753,12 @@ class AgenteNarradorSalzillo:
                 }
             )
 
-        for r in docs_rows or []:
+        for r in docs_rows:
             if len(r) < 9:
+                continue
+            # Salvaguarda extra: nunca incorporar bibliografía secundaria en [S#]
+            grado_doc = str(r[12] if len(r) > 12 else "").upper()
+            if ETQ_BIBLIO_SECUNDARIA in grado_doc:
                 continue
             y = _safe_int(r[1], 0)
             todo_txt = _limpiar(f"{r[5]} {r[6]} {r[7]} {str(r[8])[:2500]}")
@@ -595,7 +771,7 @@ class AgenteNarradorSalzillo:
                     if url_d
                     else (
                         "NO_DISPONIBLE_SOLO_CATALOGO"
-                        if "CATALOGO_SIN_IMAGEN" in str(r[12] if len(r) > 12 else "").upper()
+                        if "CATALOGO_SIN_IMAGEN" in grado_doc
                         else "PENDIENTE_DESCARGA"
                     )
                 )
@@ -608,7 +784,7 @@ class AgenteNarradorSalzillo:
                     url_d,
                 )
 
-        for r in props_rows or []:
+        for r in props_rows:
             if len(r) < 12:
                 continue
             y = _safe_int(r[0], 0)
@@ -625,7 +801,7 @@ class AgenteNarradorSalzillo:
                     url_d,
                 )
 
-        for r in obras_rows or []:
+        for r in obras_rows:
             if len(r) < 8:
                 continue
             y = _safe_int(r[0], 0)
@@ -642,13 +818,19 @@ class AgenteNarradorSalzillo:
                     url_d,
                 )
 
-        if not fuentes:
+        refs_biblio = filtrar_biblio_secundaria_para_rango(biblio_secundaria_rows, rango, keywords=keywords)
+        bloque_biblio = construir_bloque_biblio_secundaria(refs_biblio)
+        refs_b_validas = {b["ref"] for b in refs_biblio}
+
+        if not fuentes and not refs_biblio:
             return {
                 "cap_id": cap_id,
                 "titulo": cap_titulo,
                 "texto": "",
                 "citas": [],
                 "fuentes": [],
+                "biblio_secundaria": [],
+                "bloque_biblio_secundaria": "",
                 "prov": "",
                 "sin_fuentes": True,
                 "urls_facsimil_juez": [],
@@ -659,21 +841,39 @@ class AgenteNarradorSalzillo:
         dossier_txt = "\n\n".join(
             f"[{f['ref']} | {f['tipo']} | {f['anio']} | {f['sig']}]\n{f['texto']}" for f in fuentes_sel
         )
+        biblio_prompt_txt = "\n\n".join(
+            f"[{b['ref']} | {ETQ_BIBLIO_SECUNDARIA} | {b['anio']} | {b['fuente_academica']}]\n"
+            f"Título: {b['titulo']}\nSignaturas citadas: {b['signaturas_citadas'] or 'no indicadas'}\n"
+            f"Síntesis atribuida: {b['resumen_atribuido']}"
+            for b in refs_biblio
+        )
         escaleta = self._planificar_escenas(
-            cap_titulo, dossier_txt, continuidad_previa, hechos_ya_narrados or []
+            cap_titulo, dossier_txt or biblio_prompt_txt, continuidad_previa, hechos_ya_narrados or []
         )
         extra_seda = (
-            f"\nDICTAMEN OBLIGATORIO SOBRE LA SEDA:\n{dossier_seda['nota_rigor_seda']}"
+            f"\nDICTAMEN OBLIGATORIO SOBRE LA SEDA:\n{dossier_seda.get('nota_rigor_seda', '')}"
             if "seda" in cap_id
             else ""
         )
         ya_pres = ", ".join((personajes_ya_presentados or [])[:15])
 
-        bloques_ext: list[tuple[str, str, int]] = [("DOSSIER_DOCUMENTAL", dossier_txt, 34000)]
+        bloques_ext: list[tuple[str, str, int]] = []
+        if dossier_txt:
+            bloques_ext.append(("DOSSIER_FUENTES_PRIMARIAS_S", dossier_txt, 32000))
+        if biblio_prompt_txt:
+            bloques_ext.append(("BIBLIOGRAFIA_SECUNDARIA_CITADA_B", biblio_prompt_txt, 8000))
         if continuidad_previa:
             bloques_ext.append(("CONTINUIDAD_CAP_ANTERIOR", continuidad_previa, 500))
         if escaleta:
             bloques_ext.append(("ESCALETA", escaleta, 1800))
+
+        regla_biblio = (
+            "\n4. SEPARACIÓN BIBLIOGRÁFICA OBLIGATORIA: las etiquetas [B1], [B2]... pertenecen a BIBLIOGRAFIA_SECUNDARIA_CITADA "
+            "(fondos no digitalizados o estudios académicos). Si mencionas un dato procedente de [B#], atribúyelo explícitamente "
+            "(«según la bibliografía secundaria citada [B#]…»). JAMÁS presentes un dato [B#] como facsímil o transcripción primaria [S#]."
+            if refs_biblio
+            else ""
+        )
 
         prompt_pluma = construir_prompt_fuente_cerrada(
             (
@@ -684,8 +884,9 @@ class AgenteNarradorSalzillo:
                 + f"{extra_seda}\n"
                 "REGLAS INQUEBRANTABLES:\n"
                 "1. Cero invención: cada dato, fecha, nombre, cifra en reales/maravedíes, lindero o cita « » debe figurar en el DOSSIER.\n"
-                "2. Cada dato importante debe llevar su marca de fuente discreta [S1], [S2]... en el texto.\n"
+                "2. Cada dato primario importante debe llevar su marca de fuente discreta [S1], [S2]... en el texto.\n"
                 "3. En materia de seda: no afirmes que su seda propia se usó en vestimentas escultóricas sin prueba literal expresa."
+                + regla_biblio
             ),
             bloques_ext,
             "Devuelve ÚNICAMENTE la prosa narrativa completa y extensa (sin listas, sin títulos de sección, sin JSON).",
@@ -695,37 +896,241 @@ class AgenteNarradorSalzillo:
             prompt_pluma, json_mode=False, temperatura=0.38, max_tokens=4400
         )
         prosa = _sanear_refs_fantasma(
-            re.sub(r"^#+\s*.*$", "", prosa or "", flags=re.M).strip(), refs_validas
+            re.sub(r"^#+\s*.*$", "", prosa or "", flags=re.M).strip(),
+            refs_validas,
+            refs_b_validas,
         )
         audit = auditar_tics_ia(prosa)
         prov_pul = ""
-        if prosa and audit["necesita_pulido"]:
-            prosa, prov_pul = self._pulir_estilo_humano(prosa, audit, sorted(refs_validas))
-            prosa = _sanear_refs_fantasma(prosa, refs_validas)
+        if prosa and bool(audit.get("necesita_pulido")):
+            prosa, prov_pul = self._pulir_estilo_humano(
+                prosa, audit, sorted(refs_validas | refs_b_validas)
+            )
+            prosa = _sanear_refs_fantasma(prosa, refs_validas, refs_b_validas)
 
+        tics_raw = audit.get("tics")
         return {
             "cap_id": cap_id,
             "titulo": cap_titulo,
             "texto": prosa,
             "citas": _extraer_citas_de_prosa(prosa, dossier_txt),
             "fuentes": fuentes_sel,
+            "biblio_secundaria": refs_biblio,
+            "bloque_biblio_secundaria": bloque_biblio,
             "dossier_txt": dossier_txt,
             "prov": f"{prov_w}" + (f"→pulido:{prov_pul}" if prov_pul else ""),
             "sin_fuentes": False,
-            "tics_detectados": audit["tics"],
+            "tics_detectados": list(tics_raw) if isinstance(tics_raw, list) else [],
             "urls_facsimil_juez": _elegir_urls_facsimil_prioritarias(fuentes_sel, max_urls=2),
+        }
+
+
+class AgenteCronologoReconciliador:
+    """Especialista Cronólogo & Reconciliador Inter-Capítulos (Parte I completa)."""
+
+    def auditar_y_reconciliar(
+        self,
+        capitulos: Sequence[dict[str, object]],
+        *,
+        vinculo_seda_probado: bool = False,
+        usar_ia: bool = True,
+    ) -> dict[str, object]:
+        """Detecta anacronismos, contradicciones cruzadas, repeticiones y saltos cronológicos."""
+        anacronismos: list[str] = []
+        contradicciones: list[str] = []
+        repeticiones: list[str] = []
+        alertas_facsimil: list[str] = []
+        alertas_biblio: list[str] = []
+
+        # Índice cruzado de importes por signatura notarial citada en varios capítulos
+        importes_por_sig: dict[str, list[tuple[str, str]]] = {}
+        frases_vistas: dict[str, str] = {}
+
+        for cap in capitulos:
+            cid = str(cap.get("cap_id") or "")
+            tit = str(cap.get("titulo") or cid)
+            txt = str(cap.get("texto") or "").strip()
+            if not txt:
+                continue
+            txt_l = _limpiar(txt)
+            fuentes_raw = cap.get("fuentes")
+            fuentes = [f for f in fuentes_raw if isinstance(f, dict)] if isinstance(fuentes_raw, list) else []
+
+            # 1) Anacronismos biográficos deterministas
+            for m_nic in re.finditer(
+                r"\bnicol[aá]s\s+sal[czr]illo\b[^.]{0,100}\b(172[89]|17[3-9]\d|18\d{2})\b",
+                txt_l,
+            ):
+                ctx = txt_l[max(0, m_nic.start() - 50) : min(len(txt_l), m_nic.end() + 50)]
+                if not any(k in ctx for k in ("difunt", "muert", "fallec", "viud", "herenci", "particion", "testament", "hijo de")):
+                    anacronismos.append(
+                        f"[{cid}] Posible anacronismo Nicolás Salzillo (m. 1727) citado junto a {m_nic.group(1)} sin aclarar difunto/herencia."
+                    )
+
+            for m_fr_pre in re.finditer(
+                r"\bfrancisco\s+sal[czr]illo\b[^.]{0,80}\b(170[7-9]|171\d|172[0-4])\b",
+                txt_l,
+            ):
+                ctx = txt_l[max(0, m_fr_pre.start() - 45) : min(len(txt_l), m_fr_pre.end() + 45)]
+                if any(k in ctx for k in ("contrato", "escritura", "otorgo", "escultor titular", "vendio", "compro")) and not any(
+                    k in ctx for k in ("bautism", "naci", "menor", "hijo", "padre", "nicolas")
+                ):
+                    anacronismos.append(
+                        f"[{cid}] Posible anacronismo: Francisco Salzillo (n. 1707) actuando como adulto en {m_fr_pre.group(1)}."
+                    )
+
+            for m_fr_post in re.finditer(
+                r"\bfrancisco\s+sal[czr]illo\b[^.]{0,80}\b(178[4-9]|179\d|18[0-3]\d)\b",
+                txt_l,
+            ):
+                ctx = txt_l[max(0, m_fr_post.start() - 50) : min(len(txt_l), m_fr_post.end() + 50)]
+                if any(k in ctx for k in ("otorgo", "firmo", "escultio", "prometio", "comparecio")) and not any(
+                    k in ctx for k in ("hereder", "difunt", "testament", "inventario", "almoneda", "post-mortem", "fallec")
+                ):
+                    anacronismos.append(
+                        f"[{cid}] Posible anacronismo: Francisco Salzillo (m. 1783) otorgando acto en {m_fr_post.group(1)}."
+                    )
+
+            # 2) Falsas afirmaciones de "sin facsímil" cuando las fuentes citadas SÍ tienen Drive URL
+            tiene_drive_citado = any("drive.google.com" in str(f.get("url") or "") for f in fuentes)
+            if tiene_drive_citado and re.search(
+                r"\b(?:no\s+existe\s+facs[ií]mil|carece\s+de\s+facs[ií]mil|sin\s+ning[uú]n\s+facs[ií]mil)\b",
+                txt_l,
+            ):
+                alertas_facsimil.append(
+                    f"[{cid}] «{tit}» niega la existencia de facsímil pero contiene fuente(s) con enlace Drive."
+                )
+
+            # 3) Control de seda no probada y mezcla indebida de [B#]
+            if _detectar_afirmacion_seda_no_probada(txt, vinculo_seda_probado):
+                contradicciones.append(
+                    f"[{cid}] Afirmación no probada sobre uso de seda propia en esculturas."
+                )
+            if _detectar_biblio_mezclada_como_primaria(txt):
+                alertas_biblio.append(
+                    f"[{cid}] Referencia [B#] de {ETQ_BIBLIO_SECUNDARIA} presentada junto a fórmula de facsímil/original primario."
+                )
+
+            # 4) Índice cruzado de importes por signatura NOT,xxxx
+            for m_sig in re.finditer(
+                r"\b(NOT,\d+(?:/\d+)?)\b[^.\n]{0,120}?(\d{1,3}(?:[.,]\d{3})*|\d{2,6})\s*reales",
+                txt,
+                re.I,
+            ):
+                sig_k = m_sig.group(1).upper()
+                val_norm = re.sub(r"[.,]", "", m_sig.group(2))
+                importes_por_sig.setdefault(sig_k, []).append((cid, val_norm))
+
+            # 5) Repetición de frases largas entre capítulos distintos
+            for frase in re.split(r"[.!?;\n]+", txt):
+                fn = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", _limpiar(frase))).strip()
+                if len(fn) < 75:
+                    continue
+                if fn in frases_vistas and frases_vistas[fn] != cid:
+                    repeticiones.append(
+                        f"[{frases_vistas[fn]} ↔ {cid}] Frase repetida: «{frase.strip()[:120]}…»"
+                    )
+                else:
+                    frases_vistas[fn] = cid
+
+        # Verificar contradicciones de importe para la misma signatura entre capítulos
+        for sig_k, entradas in importes_por_sig.items():
+            valores = sorted({v for _, v in entradas})
+            caps_env = sorted({c for c, _ in entradas})
+            if len(valores) > 1 and len(caps_env) > 1:
+                contradicciones.append(
+                    f"Importes divergentes para {sig_k} entre capítulos {caps_env}: {valores} reales."
+                )
+
+        hallazgos_det = (
+            anacronismos + contradicciones + repeticiones + alertas_facsimil + alertas_biblio
+        )
+        notas_ia = ""
+        sugerencias_puente: list[dict[str, str]] = []
+        dictamen = "COHERENTE" if not hallazgos_det else (
+            "CONTRADICCION" if (anacronismos or contradicciones) else "OBSERVACIONES"
+        )
+        prov_reconc = "determinista"
+
+        if usar_ia and capitulos:
+            resumenes_caps = "\n\n".join(
+                f"=== {c.get('cap_id')} | {c.get('titulo')} ===\n"
+                f"Inicio: {str(c.get('texto') or '')[:900]}\n"
+                f"Cierre: {str(c.get('texto') or '')[-650:]}"
+                for c in capitulos
+                if str(c.get("texto") or "").strip()
+            )
+            alerta_txt = "\n".join(f"- {h}" for h in hallazgos_det[:20]) or "(Ninguna alerta determinista)"
+            prompt = construir_prompt_fuente_cerrada(
+                (
+                    "Eres el ESPECIALISTA CRONÓLOGO Y RECONCILIADOR INTER-CAPÍTULOS de una biografía documental de Francisco Salzillo.\n"
+                    "Revisa la continuidad temporal, los saltos entre capítulos, las contradicciones de nombres/cifras/parentescos "
+                    "y las repeticiones narrativas.\n"
+                    "REGLA ABSOLUTA: Cero invención. Si dos capítulos discrepan, señálalo para cotejar con la signatura primaria [S#]."
+                ),
+                [
+                    ("ALERTAS_DETERMINISTAS", alerta_txt, 3000),
+                    ("CAPITULOS_INICIO_Y_CIERRE", resumenes_caps, 14000),
+                ],
+                'SOLO JSON: {"dictamen":"COHERENTE|OBSERVACIONES|CONTRADICCION","notas_editoriales":"...","conflictos_adicionales":["..."],"frases_puente":[{"desde":"p1_...","hacia":"p1_...","sugerencia":"..."}]}',
+            )
+            raw, prov_ia = sg.llamar_ia_forense(
+                prompt,
+                json_mode=True,
+                preferir_distinto_de="gemini/",
+                temperatura=0.0,
+                max_tokens=2000,
+            )
+            if prov_ia:
+                prov_reconc = f"determinista+{prov_ia}"
+            di = _extraer_json(raw)
+            if isinstance(di, dict):
+                dic_ia = str(di.get("dictamen") or "").upper()
+                if dic_ia == "CONTRADICCION" or (dic_ia == "OBSERVACIONES" and dictamen == "COHERENTE"):
+                    dictamen = dic_ia
+                notas_ia = str(di.get("notas_editoriales") or "").strip()
+                conf_ad = di.get("conflictos_adicionales")
+                if isinstance(conf_ad, list):
+                    for cf in conf_ad[:10]:
+                        cs = str(cf or "").strip()
+                        if cs and cs not in contradicciones:
+                            contradicciones.append(f"[IA] {cs}")
+                fp_raw = di.get("frases_puente")
+                if isinstance(fp_raw, list):
+                    for fp in fp_raw[:6]:
+                        if isinstance(fp, dict):
+                            sugerencias_puente.append(
+                                {
+                                    "desde": str(fp.get("desde") or ""),
+                                    "hacia": str(fp.get("hacia") or ""),
+                                    "sugerencia": str(fp.get("sugerencia") or ""),
+                                }
+                            )
+
+        return {
+            "dictamen": dictamen,
+            "anacronismos": anacronismos[:20],
+            "contradicciones": contradicciones[:20],
+            "repeticiones": repeticiones[:20],
+            "alertas_facsimil": alertas_facsimil[:10],
+            "alertas_biblio": alertas_biblio[:10],
+            "notas_editoriales": notas_ia[:1200],
+            "frases_puente": sugerencias_puente,
+            "proveedor": prov_reconc,
         }
 
 
 class AgenteHistoriadorMaterialObra:
     """Redacta la biografía material de cada escultura cruzando contrato s. XVIII con hemeroteca."""
 
-    def redactar_ficha_obra(self, obra_cat: dict) -> dict:
+    def redactar_ficha_obra(self, obra_cat: dict[str, object]) -> dict[str, object]:
+        cruces_raw = obra_cat.get("cruces_hem")
+        cruces_list = [c for c in cruces_raw if isinstance(c, dict)] if isinstance(cruces_raw, list) else []
         cruces_txt = (
             "\n".join(
-                f"- [{c['anio'] or 's/f'}] ({c['fuente']} / {c['archivo']}) Tags: {c['tags']}\n"
-                f"  Extracto: {c['resumen']}\n  Cita: {c['cita']}"
-                for c in (obra_cat.get("cruces_hem") or [])[:12]
+                f"- [{c.get('anio') or 's/f'}] ({c.get('fuente')} / {c.get('archivo')}) Tags: {c.get('tags')}\n"
+                f"  Extracto: {c.get('resumen')}\n  Cita: {c.get('cita')}"
+                for c in cruces_list[:12]
             )
             or "(Sin noticias cruzadas aún en Hemeroteca.)"
         )
@@ -756,9 +1161,10 @@ class AgenteHistoriadorMaterialObra:
         d = _extraer_json(raw) or {}
         narr = str(d.get("narrativa_material") or "").strip()
         audit = auditar_tics_ia(narr)
-        if narr and audit["tics"]:
+        tics_raw = audit.get("tics")
+        if narr and isinstance(tics_raw, list) and tics_raw:
             n2, _ = sg.llamar_ia_forense(
-                f"Elimina SOLO las muletillas IA ({', '.join(audit['tics'])}). Mantén todas las fechas, cifras, nombres y citas intactas:\n"
+                f"Elimina SOLO las muletillas IA ({', '.join(str(t) for t in tics_raw)}). Mantén todas las fechas, cifras, nombres y citas intactas:\n"
                 + narr,
                 json_mode=False,
                 preferir_distinto_de="gemini/",
@@ -768,6 +1174,8 @@ class AgenteHistoriadorMaterialObra:
             if len(n2.split()) >= max(60, int(len(narr.split()) * 0.75)):
                 narr = n2.strip()
 
+        citas_raw = d.get("citas_literales")
+        citas_seq: list[object] = citas_raw if isinstance(citas_raw, list) else []
         return {
             "narrativa": narr,
             "entrega_s18": str(d.get("entrega_original_s18") or "No documentado en el corpus consultado.").strip(),
@@ -775,7 +1183,7 @@ class AgenteHistoriadorMaterialObra:
             "guerra_restauraciones": str(d.get("incidentes_guerra_restauraciones") or "No documentado en el corpus consultado.").strip(),
             "paradero": str(d.get("paradero_actual") or "No documentado en el corpus consultado.").strip(),
             "citas": _verificar_citas_en_corpus(
-                d.get("citas_literales") or [], f"{obra_cat['obra']} {contrato_full} {cruces_txt}"
+                citas_seq, f"{obra_cat['obra']} {contrato_full} {cruces_txt}"
             ),
             "prov": prov,
         }
@@ -792,12 +1200,21 @@ class AgenteJuezSalzillo:
         modelo_redactor: str = "",
         imgs_facsimil: list[bytes] | None = None,
         vinculo_seda_probado: bool = False,
-    ) -> dict:
+        bloque_biblio_secundaria: str = "",
+    ) -> dict[str, object]:
         if not texto_borrador.strip():
             return {"dictamen": "OBSERVACIONES", "notas": "Texto vacío.", "texto_corregido": "", "vision_usada": False}
 
         imgs_ok = [b for b in (imgs_facsimil or []) if b][:2]
         alerta_seda = _detectar_afirmacion_seda_no_probada(texto_borrador, vinculo_seda_probado)
+        alerta_bib = _detectar_biblio_mezclada_como_primaria(texto_borrador)
+
+        bloques_juez: list[tuple[str, str, int]] = [
+            ("FUENTES_PRIMARIAS_VERIFICABLES", dossier_fuentes, 24000),
+        ]
+        if bloque_biblio_secundaria.strip():
+            bloques_juez.append(("BIBLIOGRAFIA_SECUNDARIA_CITADA_SEPARADA", bloque_biblio_secundaria, 5000))
+        bloques_juez.append(("BORRADOR_A_AUDITAR", texto_borrador, 9500))
 
         prompt = construir_prompt_fuente_cerrada(
             (
@@ -808,12 +1225,10 @@ class AgenteJuezSalzillo:
                 "1. Cero invención: corrige o elimina cualquier fecha, cifra en reales/maravedíes, tahúlla, parentesco o cita « » ausente del dossier/imagen.\n"
                 "2. Prohibido decir que falta el facsímil si el dossier indica FACSIMIL: SÍ.\n"
                 "3. Prohibido afirmar uso propio de seda en esculturas sin prueba literal.\n"
-                "4. PRESERVA LA PROSA EXTENSA Y CONTINUA y todas sus referencias [S#] válidas (prohibido resumir o recortar párrafos documentados)."
+                "4. PRESERVA LA PROSA EXTENSA Y CONTINUA y todas sus referencias [S#] y [B#] válidas (prohibido resumir o recortar párrafos documentados).\n"
+                "5. Si se cita [B#], debe constar claramente como bibliografía secundaria citada y JAMÁS como facsímil primario."
             ),
-            [
-                ("FUENTES_VERIFICABLES", dossier_fuentes, 26000),
-                ("BORRADOR_A_AUDITAR", texto_borrador, 9500),
-            ],
+            bloques_juez,
             'SOLO JSON: {"dictamen":"APROBADO|OBSERVACIONES|ALERTA","notas":"...","texto_corregido":"..."}',
         )
         raw, prov_j = sg.llamar_ia_forense(
@@ -831,7 +1246,6 @@ class AgenteJuezSalzillo:
         txt_cand = str(d.get("texto_corregido") or texto_borrador).strip()
         notas = str(d.get("notas") or "").strip()
 
-        # Protección anti-recorte: nunca aceptar que el juez borre >60% de un capítulo extenso.
         pals_orig = len(texto_borrador.split())
         pals_cand = len(txt_cand.split())
         if pals_orig >= 400 and pals_cand < int(pals_orig * 0.40):
@@ -844,6 +1258,9 @@ class AgenteJuezSalzillo:
         if alerta_seda and _detectar_afirmacion_seda_no_probada(txt_ok, vinculo_seda_probado):
             dic = "ALERTA"
             notas = f"[ALERTA SEDA NO PROBADA] {notas}"
+        if alerta_bib and _detectar_biblio_mezclada_como_primaria(txt_ok):
+            dic = "ALERTA"
+            notas = f"[ALERTA BIBLIO_SECUNDARIA MEZCLADA CON PRIMARIA] {notas}"
 
         vis_tag = f"VISIÓN ({len(imgs_ok)} img)" if imgs_ok else "solo texto"
         return {
@@ -855,7 +1272,7 @@ class AgenteJuezSalzillo:
 
 
 class AgenteMarketingSalzillo:
-    def generar_kit(self, titulo_obra: str, resumen_hechos: str) -> dict:
+    def generar_kit(self, titulo_obra: str, resumen_hechos: str) -> dict[str, object]:
         prompt = construir_prompt_fuente_cerrada(
             (
                 f"Eres Director Editorial y de Marketing en Murcia (@lascorrelativasmurcianas).\n"
