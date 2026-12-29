@@ -4,11 +4,14 @@ import asyncio
 import base64
 import difflib
 import html as html_lib
+import importlib
+import importlib.util
 import inspect
 import io
 import json
 import math
 import os
+from pathlib import Path
 import random
 import re
 import shutil
@@ -117,6 +120,24 @@ except Exception:
     MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 
 PESTANA_REELS, PESTANA_ESTUDIOS, PESTANA_FEEDBACK_AUTO = "Cola_Reels", "Estudios_Epocas", "Feedback_IG_Auto"
+_MAP_MODOS_DEPARTAMENTO: dict[str, str] = {
+    "AUTO_DEPARTAMENTO": "auto",
+    "DEPARTAMENTO_AUDIOVISUAL": "auto",
+    "HISTORIA_ILUSTRADA": "HistoriaIlustrada",
+    "HISTORIAILUSTRADA": "HistoriaIlustrada",
+    "PROCESION_NOCTURNA": "ProcesionNocturna",
+    "PROCESIONNOCTURNA": "ProcesionNocturna",
+    "CRONICA_ATMOSFERICA": "CronicaAtmosferica",
+    "CRONICAATMOSFERICA": "CronicaAtmosferica",
+    "DIORAMA_PAPEL": "DioramaPapel",
+    "DIORAMAPAPEL": "DioramaPapel",
+    "LEYENDA_ANIMADA": "LeyendaAnimada",
+    "LEYENDAANIMADA": "LeyendaAnimada",
+    "CUADERNO_ACUARELA": "CuadernoAcuarela",
+    "CUADERNOACUARELA": "CuadernoAcuarela",
+    "SELLOS_GEOMETRICOS": "SellosGeometricos",
+    "SELLOSGEOMETRICOS": "SellosGeometricos",
+}
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
 MARCHAS_LIBRES = [
     ("marcha_metal_procesional.ogg", "https://commons.wikimedia.org/wiki/Special:FilePath/Kevin_MacLeod_-_Funeral_March_for_Brass.ogg", 0),
@@ -1582,7 +1603,8 @@ def generar_portadas_reels_programados() -> None:
         try:
             rl = requests.post(DRIVE_UPLOAD_URL, json={"accion": "listar_carpeta", "folderId": folder_id, **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})}, allow_redirects=True, timeout=25)
             rj = rl.json() if (rl.status_code == 200 and rl.text.strip().startswith("{")) else {}
-            files = rj.get("files") if isinstance(rj, dict) and isinstance(rj.get("files"), list) else []
+            files_raw = rj.get("files") if isinstance(rj, dict) else None
+            files = files_raw if isinstance(files_raw, list) else []
         except Exception:
             continue
         nombres = {str(f.get("name", "")).lower(): str(f.get("id", "")) for f in files if isinstance(f, dict)}
@@ -1603,6 +1625,63 @@ def generar_portadas_reels_programados() -> None:
             with open(out_jpg, "rb") as fc:
                 subir_archivo_generico_a_drive(fc.read(), folder_id, "portada_reel_cover.jpg", "image/jpeg")
         hechas += 1
+
+
+def _ejecutar_departamento_en_reel(
+    modo_dep: str,
+    titulo: str,
+    laminas_texto: list[Any],
+    caption: str,
+    cofradia_eff: str,
+    fecha_doc: str,
+    periodico: str,
+    correcciones: str,
+    datos_verif: str,
+    out_mp4: str,
+) -> tuple[str, str]:
+    import departamento_audiovisual as depto
+
+    bloques: list[str] = []
+    for l_it in laminas_texto:
+        if isinstance(l_it, dict):
+            t_l = str(l_it.get("titulo") or "").strip()
+            c_l = str(l_it.get("cuerpo") or "").strip()
+            if t_l or c_l:
+                bloques.append(f"{t_l}. {c_l}".strip(". "))
+    if caption.strip():
+        bloques.append(caption.strip()[:1600])
+    if correcciones:
+        bloques.append(f"Correcciones del editor: {correcciones}")
+    if datos_verif:
+        bloques.append(datos_verif)
+
+    texto_fuente = "\n\n".join(bloques).strip() or titulo or cofradia_eff
+    res = depto.producir_pieza_audiovisual(
+        titulo=titulo[:90] or cofradia_eff,
+        texto_fuente=texto_fuente,
+        cofradia=cofradia_eff,
+        fecha_doc=fecha_doc,
+        fuente_doc=periodico or "Archivo Histórico de Murcia",
+        modo=modo_dep,
+        salida_mp4=Path(out_mp4),
+    )
+    qa_raw = res.get("qa")
+    qa = qa_raw if isinstance(qa_raw, dict) else {}
+    if not bool(qa.get("aprobado", False)):
+        raise RuntimeError(f"QA Departamento rechazó MP4: {qa.get('motivo', 'sin detalle')}")
+    brief_raw = res.get("brief_showrunner")
+    modo_final = str((brief_raw if isinstance(brief_raw, dict) else {}).get("modo_remotion") or modo_dep)
+    props_p = Path(str(res.get("props_path") or ""))
+    loc_real = ""
+    if props_p.is_file():
+        try:
+            p_dec = json.loads(props_p.read_text(encoding="utf-8"))
+            pals = p_dec.get("palabras") if isinstance(p_dec, dict) else None
+            if isinstance(pals, list):
+                loc_real = " ".join(str(x.get("texto") or "") for x in pals if isinstance(x, dict)).strip()
+        except Exception:
+            pass
+    return modo_final, loc_real
 
 
 def procesar_trabajo(fila: int, row: list[Any]) -> None:
@@ -1686,38 +1765,51 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
             )
             return
 
-        datos_verif = ""
-        if locucion_manual:
-            texto_loc = validar_lexico_nazareno_murciano(re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", locucion_manual)).strip())
-        else:
-            datos_verif = _verificar_datos_correccion_ia(cofradia_eff, correcciones)
-            pal_obj, max_p = (
-                ("90 a 108 palabras exactas", 116)
-                if (modo in ("CRONICA_HUERTA", "DOCUMENTAL_TV", "CINE_HUERTA") or modos_lab.soporta_modo(modo))
-                else ("55 y 68 palabras exactas", 74)
-            )
-            texto_loc = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption, palabras_objetivo=pal_obj, max_palabras_tope=max_p, foco=foco, correcciones=correcciones, datos_verificados=datos_verif)
-
-        path_mp3, path_srt, path_ass = os.path.join(tmp_dir, "voz.mp3"), os.path.join(tmp_dir, "subs.srt"), os.path.join(tmp_dir, "subs.ass")
-        dur_audio = generar_audio_y_srt(texto_loc, path_mp3, path_srt, path_ass)
+        modo_dep = _MAP_MODOS_DEPARTAMENTO.get(modo)
         nombre_mp4 = f"reel_{modo.lower()}_{int(time.time())}.mp4"
         out_mp4 = os.path.join(tmp_dir, nombre_mp4)
+        dur_audio = 30.0
+        texto_loc = ""
 
-        if modo == "PERIODICO":
-            doc_periodico = orig_img or (lamina_imgs[-1] if lamina_imgs else None)
-            if doc_periodico is None:
-                raise RuntimeError("Falta imagen original y láminas para PERIODICO.")
-            construir_reel_periodico(tmp_dir, doc_periodico, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
-        elif modo == "CRONICA_HUERTA":
-            construir_reel_cronica_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_ass, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom)
-        elif modo == "DOCUMENTAL_TV":
-            construir_reel_documental_tv(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom)
-        elif modo == "CINE_HUERTA":
-            ch.construir_reel_cine_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom, rm_ctx=_ctx_cine_completo())
-        elif modos_lab.soporta_modo(modo):
-            modos_lab.ejecutar_modo_lab(modo, tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, path_ass, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom, rm_ctx=_ctx_cine_completo())
+        if modo_dep is not None:
+            datos_verif = _verificar_datos_correccion_ia(cofradia_eff, correcciones)
+            titulo_dep = _extraer_gancho_portada(caption, laminas_texto, cofradia_eff)
+            modo_usado, texto_loc = _ejecutar_departamento_en_reel(
+                modo_dep, titulo_dep, laminas_texto, caption, cofradia_eff,
+                fecha_doc, periodico, correcciones, datos_verif, out_mp4,
+            )
+            extra_dict["modo_departamento_usado"] = modo_usado
         else:
-            construir_reel_carrusel(tmp_dir, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
+            datos_verif = ""
+            if locucion_manual:
+                texto_loc = validar_lexico_nazareno_murciano(re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", locucion_manual)).strip())
+            else:
+                datos_verif = _verificar_datos_correccion_ia(cofradia_eff, correcciones)
+                pal_obj, max_p = (
+                    ("90 a 108 palabras exactas", 116)
+                    if (modo in ("CRONICA_HUERTA", "DOCUMENTAL_TV", "CINE_HUERTA") or modos_lab.soporta_modo(modo))
+                    else ("55 y 68 palabras exactas", 74)
+                )
+                texto_loc = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption, palabras_objetivo=pal_obj, max_palabras_tope=max_p, foco=foco, correcciones=correcciones, datos_verificados=datos_verif)
+
+            path_mp3, path_srt, path_ass = os.path.join(tmp_dir, "voz.mp3"), os.path.join(tmp_dir, "subs.srt"), os.path.join(tmp_dir, "subs.ass")
+            dur_audio = generar_audio_y_srt(texto_loc, path_mp3, path_srt, path_ass)
+
+            if modo == "PERIODICO":
+                doc_periodico = orig_img or (lamina_imgs[-1] if lamina_imgs else None)
+                if doc_periodico is None:
+                    raise RuntimeError("Falta imagen original y láminas para PERIODICO.")
+                construir_reel_periodico(tmp_dir, doc_periodico, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
+            elif modo == "CRONICA_HUERTA":
+                construir_reel_cronica_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_ass, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom)
+            elif modo == "DOCUMENTAL_TV":
+                construir_reel_documental_tv(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom)
+            elif modo == "CINE_HUERTA":
+                ch.construir_reel_cine_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom, rm_ctx=_ctx_cine_completo())
+            elif modos_lab.soporta_modo(modo):
+                modos_lab.ejecutar_modo_lab(modo, tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, path_ass, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom, rm_ctx=_ctx_cine_completo())
+            else:
+                construir_reel_carrusel(tmp_dir, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
 
         try:
             dur_mp4_real = round(obtener_duracion_audio(out_mp4), 1)
@@ -1765,7 +1857,7 @@ def main() -> None:
             except Exception as e:
                 print(f"   [ERROR] Fila {idx}: {redactar_secretos(str(e))[:200]}")
                 actualizar_fila_reel(idx, f"ERROR: {redactar_secretos(str(e))[:120]}")
-    print(f"-> Fábrica de Reels v5.3 finalizada. Trabajos procesados: {procesados}")
+    print(f"-> Fábrica de Reels v5.4 finalizada. Trabajos procesados: {procesados}")
 
 
 if __name__ == "__main__":
