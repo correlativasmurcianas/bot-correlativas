@@ -1,8 +1,9 @@
-"""Curador de Historias Dual IG v4.5 (Encuadre Fotográfico Profesional + Tipado Estricto).
+"""Curador de Historias Dual IG v4.6 (Encuadre Fotográfico Profesional + Tipado Estricto).
 
-Novedades v4.5:
-- Archivo íntegro sin truncados con todas las funciones definidas en orden estricto.
-- Guardas `if sheets_svc is not None:` antes de llamar a `.spreadsheets()` para satisfacer Astral ty 1.0.
+Novedades v4.6:
+- Restauración íntegra de envolver_texto, elegir_post_y_hora_con_agentes,
+  descargar_post_y_caption, redactar_y_verificar_guion_cliffhanger y generar_voz_y_srt.
+- Guardas `if sheets_svc is not None:` y protocolo `_SheetsRequest` para Astral ty 1.0.
 - Encuadre museo fotográfico para imágenes horizontales (cero esculturas cortadas).
 - Detección de saliencia y fallback local OpenCV.
 - Cero Any, cero # type: ignore, Python 3.12+, ruff limpio y redactar_secretos.
@@ -26,6 +27,7 @@ import tempfile
 import time
 import wave
 from datetime import date, datetime, timedelta, timezone
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
 import cv2
@@ -42,6 +44,10 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import meta_api
 from ecosistema_contratos import redactar_secretos, url_publica_segura
+
+
+class _SheetsRequest(Protocol):
+    def execute(self) -> object: ...
 
 
 def _mod_opcional(nombre: str) -> object | None:
@@ -130,7 +136,7 @@ def _bin(nombre: str) -> str:
     return shutil.which(nombre) or nombre
 
 
-def _sheets_exec(req):
+def _sheets_exec(req: _SheetsRequest) -> object:
     for intento in range(4):
         try:
             return req.execute()
@@ -187,6 +193,68 @@ def cargar_fuente(path: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.Im
             except Exception:
                 pass
     return ImageFont.load_default()
+
+
+def _ancho_texto(
+    draw: ImageDraw.ImageDraw,
+    texto: str,
+    fuente: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+) -> int:
+    bbox = draw.textbbox((0, 0), texto, font=fuente)
+    return int(round(bbox[2] - bbox[0]))
+
+
+def envolver_texto(
+    draw: ImageDraw.ImageDraw,
+    texto: str,
+    fuente: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_ancho: int,
+    max_lineas: int = 2,
+) -> list[str]:
+    limpio = re.sub(r"\s+", " ", str(texto or "")).strip()
+    if not limpio or max_lineas <= 0:
+        return []
+    palabras = limpio.split(" ")
+    lineas: list[str] = []
+    actual = ""
+    truncado = False
+
+    for palabra in palabras:
+        cand = palabra if not actual else f"{actual} {palabra}"
+        if _ancho_texto(draw, cand, fuente) <= max_ancho:
+            actual = cand
+            continue
+        if actual:
+            lineas.append(actual)
+            if len(lineas) >= max_lineas:
+                truncado = True
+                actual = ""
+                break
+            actual = palabra
+        else:
+            lineas.append(palabra)
+            if len(lineas) >= max_lineas:
+                truncado = True
+                actual = ""
+                break
+            actual = ""
+
+    if actual and len(lineas) < max_lineas:
+        lineas.append(actual)
+    elif actual:
+        truncado = True
+
+    if truncado and lineas:
+        ultima = lineas[-1].rstrip(".,;: ")
+        while ultima and _ancho_texto(draw, f"{ultima}…", fuente) > max_ancho:
+            partes = ultima.rsplit(" ", 1)
+            if len(partes) > 1:
+                ultima = partes[0].rstrip(".,;: ")
+            else:
+                ultima = ultima[:-1].rstrip()
+        lineas[-1] = f"{ultima}…" if ultima else "…"
+
+    return lineas[:max_lineas]
 
 
 def asegurar_pestana(nombre: str, cabecera: list[str]) -> None:
@@ -282,6 +350,31 @@ def _normalizar_fecha_dmy(fecha_txt: str) -> str:
     return f"{int(m.group(1))}/{int(m.group(2))}/{int(m.group(3))}" if m is not None else str(fecha_txt or "").strip()
 
 
+def _as_int(val: object, default: int = 0) -> int:
+    try:
+        return int(str(val).strip())
+    except (ValueError, TypeError):
+        return default
+
+
+def _meta_graph_get(endpoint: str, params: dict[str, str]) -> dict[str, object]:
+    if not META_TOKEN:
+        return {}
+    ver = str(getattr(meta_api, "GRAPH_VERSION", META_GRAPH_VERSION) or META_GRAPH_VERSION).strip()
+    url = f"https://graph.facebook.com/{ver}/{endpoint.lstrip('/')}"
+    if not url_publica_segura(url, verificar_dns=False):
+        return {}
+    try:
+        r = requests.get(url, params={**params, "access_token": META_TOKEN}, timeout=25)
+        if r.status_code == 200 and r.text.strip().startswith("{"):
+            raw: object = r.json()
+            if isinstance(raw, dict):
+                return {str(k): v for k, v in raw.items()}
+    except Exception as e:
+        print(f"   [Aviso Graph API] {redactar_secretos(str(e))[:140]}")
+    return {}
+
+
 def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, str]:
     if os.environ.get("FORZAR_STORY", "").strip().lower() in ("true", "1", "si"):
         return True, "Forzado manualmente."
@@ -330,6 +423,441 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
     if isinstance(dec, dict) and "publicar_hoy" in dec:
         return bool(dec["publicar_hoy"]), str(dec.get("motivo") or "Evaluación estratégica.")
     return True, "Autorizada: sin Story ayer ni hoy."
+
+
+def _normalizar_hora_hhmm(hora_raw: str, default: str = "20:30") -> str:
+    m = re.search(r"(\d{1,2}):(\d{2})", str(hora_raw or "").strip())
+    if m is None:
+        return default
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return f"{hh:02d}:{mm:02d}"
+    return default
+
+
+def elegir_post_y_hora_con_agentes() -> dict[str, str]:
+    mapa = _leer_mapa_auditoria()
+    hora_default = _normalizar_hora_hhmm(
+        mapa.get("Mejor hora Story") or mapa.get("Hora óptima Story") or mapa.get("Hora Story", "20:30"),
+        "20:30",
+    )
+    res_base: dict[str, str] = {
+        "post_id": "",
+        "hora_es": hora_default,
+        "etiqueta_superior": "ARCHIVO HISTÓRICO",
+        "estrategia": "RESCATE_ARCHIVO",
+    }
+    if not META_IG_ID or not META_TOKEN:
+        return res_base
+
+    hist_rows = leer_hoja("Historial_Historias_IG")
+    ids_usados = {
+        str(r[0]).strip()
+        for r in hist_rows[1:]
+        if len(r) >= 1 and r[0] and not str(r[0]).strip().upper().startswith("FOTO_")
+    }
+
+    resp = _meta_graph_get(
+        f"{META_IG_ID}/media",
+        {
+            "fields": "id,caption,media_type,timestamp,permalink,like_count,comments_count",
+            "limit": "25",
+        },
+    )
+    data_raw = resp.get("data", [])
+    items = data_raw if isinstance(data_raw, list) else []
+
+    candidatos: list[dict[str, object]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or "").strip()
+        cap = re.sub(r"\s+", " ", str(item.get("caption") or "")).strip()
+        if not pid or len(cap) < 40:
+            continue
+        likes = _as_int(item.get("like_count"), 0)
+        comments = _as_int(item.get("comments_count"), 0)
+        candidatos.append(
+            {
+                "id": pid,
+                "usado": pid in ids_usados,
+                "tipo": str(item.get("media_type") or ""),
+                "timestamp": str(item.get("timestamp") or "")[:10],
+                "likes": likes,
+                "comments": comments,
+                "score": likes + comments * 3,
+                "resumen": cap[:180],
+            }
+        )
+
+    if not candidatos:
+        return res_base
+
+    no_usados = [c for c in candidatos if not bool(c["usado"])]
+    pool = no_usados if no_usados else candidatos
+    pool.sort(key=lambda x: _as_int(x.get("score"), 0), reverse=True)
+    seleccion = pool[:10]
+    ids_validos = {str(c["id"]) for c in seleccion}
+
+    prompt = (
+        "Eres Director de Estrategia de @lascorrelativasmurcianas (Semana Santa de Murcia).\n"
+        "Elige el mejor post del muro para rescatar hoy en formato Story vertical 9:16 con gancho hacia el muro.\n"
+        f"AUDITORÍA:\n{mapa.get('Resumen ejecutivo', '-')}\n"
+        f"Hora sugerida por defecto: {hora_default}\n"
+        f"CANDIDATOS:\n{json.dumps(seleccion, ensure_ascii=False)}\n"
+        'SOLO JSON: {"post_id":"...","hora_es":"20:30","etiqueta_superior":"ARCHIVO HISTÓRICO","estrategia":"RESCATE_ARCHIVO"}'
+    )
+    dec = llamar_ia_json(prompt, tarea="estrategia", claves_requeridas=("post_id",))
+    if isinstance(dec, dict):
+        pid_ia = str(dec.get("post_id") or "").strip()
+        if pid_ia in ids_validos:
+            eti = _sanear_palabros_murcia(str(dec.get("etiqueta_superior") or "ARCHIVO HISTÓRICO")).strip().upper()[:32]
+            est = re.sub(r"\s+", " ", str(dec.get("estrategia") or "RESCATE_ARCHIVO")).strip()[:60]
+            return {
+                "post_id": pid_ia,
+                "hora_es": _normalizar_hora_hhmm(str(dec.get("hora_es") or hora_default), hora_default),
+                "etiqueta_superior": eti or "ARCHIVO HISTÓRICO",
+                "estrategia": est or "RESCATE_ARCHIVO",
+            }
+
+    mejor = seleccion[0]
+    return {
+        "post_id": str(mejor["id"]),
+        "hora_es": hora_default,
+        "etiqueta_superior": "ARCHIVO HISTÓRICO",
+        "estrategia": "RESCATE_TOP_ENGAGEMENT",
+    }
+
+
+def _formatear_fecha_iso_es(ts_raw: str) -> str:
+    txt = str(ts_raw or "").strip()
+    if not txt:
+        return ""
+    try:
+        dt = datetime.fromisoformat(txt.replace("Z", "+00:00"))
+        return dt.astimezone(TZ_ES).strftime("%d/%m/%Y")
+    except Exception:
+        m = re.match(r"(\d{4})-(\d{2})-(\d{2})", txt)
+        return f"{m.group(3)}/{m.group(2)}/{m.group(1)}" if m is not None else ""
+
+
+def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str, str]:
+    data = _meta_graph_get(
+        post_id,
+        {
+            "fields": (
+                "id,caption,media_type,media_url,thumbnail_url,timestamp,"
+                "children{id,media_type,media_url,thumbnail_url}"
+            )
+        },
+    )
+    if not data:
+        raise RuntimeError(f"No se pudieron obtener datos del post IG {post_id}.")
+
+    caption = str(data.get("caption") or "").strip()
+    post_fecha_es = _formatear_fecha_iso_es(str(data.get("timestamp") or ""))
+
+    urls: list[str] = []
+    children = data.get("children")
+    if isinstance(children, dict):
+        ch_data = children.get("data")
+        if isinstance(ch_data, list):
+            for ch in ch_data[:4]:
+                if not isinstance(ch, dict):
+                    continue
+                mt = str(ch.get("media_type") or "").upper()
+                u = str(ch.get("thumbnail_url") if mt == "VIDEO" else (ch.get("media_url") or ch.get("thumbnail_url") or "")).strip()
+                if u:
+                    urls.append(u)
+
+    if not urls:
+        mt_root = str(data.get("media_type") or "").upper()
+        u_root = str(
+            data.get("thumbnail_url") if mt_root == "VIDEO" else (data.get("media_url") or data.get("thumbnail_url") or "")
+        ).strip()
+        if u_root:
+            urls.append(u_root)
+
+    imagenes: list[Image.Image] = []
+    for u in urls[:4]:
+        if not url_publica_segura(u, verificar_dns=False):
+            continue
+        try:
+            r = requests.get(u, timeout=25)
+            if r.status_code == 200 and len(r.content) > 1000:
+                with Image.open(io.BytesIO(r.content)) as raw_im:
+                    imagenes.append(raw_im.convert("RGB").copy())
+        except Exception as e:
+            print(f"   [Aviso descarga lámina IG] {redactar_secretos(str(e))[:120]}")
+
+    if not imagenes:
+        raise RuntimeError(f"No se pudieron descargar imágenes válidas del post {post_id}.")
+    return imagenes, caption, post_fecha_es
+
+
+def redactar_y_verificar_guion_cliffhanger(
+    caption_post: str, post_fecha_es: str, ahora_es: datetime
+) -> dict[str, object]:
+    ctx = contexto_temporal_y_liturgico(caption_post, post_fecha_es, ahora_es)
+    prompt = (
+        "Eres guionista e historiador de @lascorrelativasmurcianas.\n"
+        f"{ctx}\n\n"
+        f"{LEXICO_MURCIANO_REGLA}\n\n"
+        "REGLAS DE RIGOR:\n"
+        "- Usa ÚNICAMENTE hechos, nombres y fechas presentes en el texto original. No inventes nada.\n"
+        "- Tono sobrio, documental, cercano y sin clichés vacíos.\n"
+        "- La locución debe durar entre 18 y 30 segundos (42 a 68 palabras) y cerrar invitando a entrar al muro "
+        "para leer la crónica completa y ver el facsímil original.\n\n"
+        f"TEXTO ORIGINAL DEL POST:\n{(caption_post or '')[:2600]}\n\n"
+        "SOLO JSON:\n"
+        '{"titular_historia":"...","subtitulo_historia":"...","locucion":"...",'
+        '"datos_pantalla":["...","..."],"profundidad":"CLIFFHANGER"}'
+    )
+    res = llamar_ia_json(
+        prompt,
+        tarea="redactar",
+        claves_requeridas=("titular_historia", "locucion"),
+    )
+    if isinstance(res, dict):
+        tit = _sanear_palabros_murcia(re.sub(r"[*_#\[\]\"]", "", str(res.get("titular_historia") or "")).strip())
+        sub = _sanear_palabros_murcia(re.sub(r"[*_#\[\]\"]", "", str(res.get("subtitulo_historia") or "")).strip())
+        loc = _sanear_palabros_murcia(re.sub(r"\s+", " ", str(res.get("locucion") or "")).strip())
+        datos_raw = res.get("datos_pantalla")
+        datos = (
+            [_sanear_palabros_murcia(re.sub(r"\s+", " ", str(d)).strip())[:140] for d in datos_raw if str(d).strip()][:3]
+            if isinstance(datos_raw, list)
+            else []
+        )
+        prof = str(res.get("profundidad") or "CLIFFHANGER").strip().upper()
+        if prof not in ("BREVE", "CLIFFHANGER", "PROFUNDA"):
+            prof = "CLIFFHANGER"
+        if tit and len(loc.split()) >= 14:
+            return {
+                "titular_historia": tit[:64],
+                "subtitulo_historia": (sub or "Archivo Histórico de Murcia")[:64],
+                "locucion": loc,
+                "datos_pantalla": datos if datos else [tit[:120]],
+                "profundidad": prof,
+            }
+
+    limpio = _sanear_palabros_murcia(re.sub(r"#\w+", "", caption_post or ""))
+    limpio = re.sub(r"\s+", " ", limpio).strip()
+    frases = [f.strip() for f in re.split(r"(?<=[.!?])\s+", limpio) if len(f.strip()) > 12]
+    tit_fb = (frases[0][:58].rstrip(".,;:") if frases else "Hallazgo de archivo")
+    dato_fb = (frases[1][:130] if len(frases) > 1 else (frases[0][:130] if frases else "Crónica recuperada del archivo."))
+    loc_fb = (
+        f"{tit_fb}. {dato_fb} "
+        "Tienes la crónica completa y el facsímil original ahora mismo en nuestro muro."
+    )
+    return {
+        "titular_historia": tit_fb,
+        "subtitulo_historia": f"Publicación de archivo ({post_fecha_es})" if post_fecha_es else "Archivo Histórico de Murcia",
+        "locucion": loc_fb,
+        "datos_pantalla": [dato_fb],
+        "profundidad": "BREVE",
+    }
+
+
+def _formatear_ts_srt(seg: float) -> str:
+    ms_total = max(0, int(round(seg * 1000.0)))
+    hh = ms_total // 3_600_000
+    mm = (ms_total % 3_600_000) // 60_000
+    ss = (ms_total % 60_000) // 1000
+    ms = ms_total % 1000
+    return f"{hh:02d}:{mm:02d}:{ss:02d},{ms:03d}"
+
+
+def _escribir_srt_desde_cues(cues: list[tuple[float, float, str]], path_srt: str) -> None:
+    bloques: list[str] = []
+    for idx, (t0, t1, txt) in enumerate(cues, start=1):
+        limpio = re.sub(r"\s+", " ", txt).strip()
+        if not limpio:
+            continue
+        t_ini = max(0.0, t0)
+        t_fin = max(t_ini + 0.25, t1)
+        bloques.append(f"{idx}\n{_formatear_ts_srt(t_ini)} --> {_formatear_ts_srt(t_fin)}\n{limpio}\n")
+    with open(path_srt, "w", encoding="utf-8") as f:
+        f.write("\n".join(bloques))
+
+
+def _escribir_srt_desde_texto(texto: str, duracion: float, path_srt: str) -> None:
+    palabras = re.sub(r"\s+", " ", texto).strip().split(" ")
+    palabras = [p for p in palabras if p]
+    if not palabras:
+        _escribir_srt_desde_cues([], path_srt)
+        return
+    trozos: list[str] = []
+    actual: list[str] = []
+    for p in palabras:
+        actual.append(p)
+        if len(actual) >= 7 or (len(actual) >= 4 and p.endswith((".", "!", "?", ":", ";"))):
+            trozos.append(" ".join(actual))
+            actual = []
+    if actual:
+        trozos.append(" ".join(actual))
+
+    pesos = [max(4, len(t)) for t in trozos]
+    total_peso = float(sum(pesos))
+    dur_util = max(1.5, duracion - 0.15)
+    t_cur = 0.05
+    cues: list[tuple[float, float, str]] = []
+    for t_txt, peso in zip(trozos, pesos, strict=True):
+        seg = dur_util * (float(peso) / total_peso)
+        cues.append((t_cur, t_cur + seg, t_txt))
+        t_cur += seg
+    _escribir_srt_desde_cues(cues, path_srt)
+
+
+def _medir_duracion_audio(path_audio: str, texto_respaldo: str = "") -> float:
+    try:
+        r = subprocess.run(
+            [
+                _bin("ffprobe"), "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", path_audio,
+            ],
+            check=True, capture_output=True, text=True, timeout=20,
+        )
+        dur = float(r.stdout.strip())
+        if dur > 0.5:
+            return dur
+    except Exception:
+        pass
+    palabras = len(texto_respaldo.split())
+    return max(6.0, round(palabras / 2.45, 2))
+
+
+def _convertir_a_mp3(path_in: str, path_out: str) -> None:
+    subprocess.run(
+        [_bin("ffmpeg"), "-y", "-i", path_in, "-vn", "-ac", "2", "-ar", "48000", "-b:a", "160k", path_out],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+    )
+
+
+def _generar_voz_gemini_tts(texto: str, path_voz: str) -> bool:
+    if not GEMINI_KEYS or not MODELOS_GEMINI_TTS:
+        return False
+    with tempfile.TemporaryDirectory() as tmp_tts:
+        for key in GEMINI_KEYS:
+            for modelo in MODELOS_GEMINI_TTS:
+                try:
+                    client = genai.Client(api_key=key)
+                    config = types.GenerateContentConfig(
+                        response_modalities=["AUDIO"],
+                        speech_config=types.SpeechConfig(
+                            voice_config=types.VoiceConfig(
+                                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")
+                            )
+                        ),
+                    )
+                    resp = client.models.generate_content(model=modelo, contents=texto, config=config)
+                    cands = getattr(resp, "candidates", None)
+                    if not isinstance(cands, list) or not cands:
+                        continue
+                    content = getattr(cands[0], "content", None)
+                    parts = getattr(content, "parts", None) if content is not None else None
+                    if not isinstance(parts, list) or not parts:
+                        continue
+                    inline = getattr(parts[0], "inline_data", None)
+                    raw_data = getattr(inline, "data", None) if inline is not None else None
+                    mime = str(getattr(inline, "mime_type", "") or "").lower() if inline is not None else ""
+                    if raw_data is None:
+                        continue
+                    audio_bytes = (
+                        bytes(raw_data)
+                        if isinstance(raw_data, (bytes, bytearray))
+                        else base64.b64decode(str(raw_data))
+                    )
+                    if len(audio_bytes) < 1000:
+                        continue
+
+                    if "wav" in mime:
+                        raw_p = os.path.join(tmp_tts, "gemini.wav")
+                        with open(raw_p, "wb") as f:
+                            f.write(audio_bytes)
+                    elif "mp3" in mime or "mpeg" in mime:
+                        raw_p = os.path.join(tmp_tts, "gemini.mp3")
+                        with open(raw_p, "wb") as f:
+                            f.write(audio_bytes)
+                    elif "ogg" in mime or "opus" in mime:
+                        raw_p = os.path.join(tmp_tts, "gemini.ogg")
+                        with open(raw_p, "wb") as f:
+                            f.write(audio_bytes)
+                    else:
+                        m_rate = re.search(r"rate=(\d+)", mime)
+                        rate = int(m_rate.group(1)) if m_rate is not None else 24000
+                        raw_p = os.path.join(tmp_tts, "gemini_pcm.wav")
+                        with wave.open(raw_p, "wb") as wf:
+                            wf.setnchannels(1)
+                            wf.setsampwidth(2)
+                            wf.setframerate(rate)
+                            wf.writeframes(audio_bytes)
+
+                    _convertir_a_mp3(raw_p, path_voz)
+                    if os.path.exists(path_voz) and os.path.getsize(path_voz) > 2000:
+                        return True
+                except Exception as e:
+                    print(f"   [Aviso Gemini TTS {modelo}] {redactar_secretos(str(e))[:120]}")
+    return False
+
+
+async def _generar_voz_edge_tts_async(texto: str, path_voz: str) -> list[tuple[float, float, str]]:
+    cues_sent: list[tuple[float, float, str]] = []
+    cues_word: list[tuple[float, float, str]] = []
+    comm = edge_tts.Communicate(texto, VOZ_NARRACION_RESPALDO, rate="-4%")
+    with open(path_voz, "wb") as f_out:
+        async for chunk in comm.stream():
+            if not isinstance(chunk, dict):
+                continue
+            ctype = str(chunk.get("type") or "")
+            if ctype == "audio":
+                data = chunk.get("data")
+                if isinstance(data, (bytes, bytearray)):
+                    f_out.write(data)
+            elif ctype in ("SentenceBoundary", "WordBoundary"):
+                txt = str(chunk.get("text") or "").strip()
+                off = float(_as_int(chunk.get("offset"), 0)) / 10_000_000.0
+                dur = float(_as_int(chunk.get("duration"), 0)) / 10_000_000.0
+                if txt and dur > 0.0:
+                    if ctype == "SentenceBoundary":
+                        cues_sent.append((off, off + dur, txt))
+                    else:
+                        cues_word.append((off, off + dur, txt))
+    if cues_sent:
+        return cues_sent
+    if not cues_word:
+        return []
+    agrupadas: list[tuple[float, float, str]] = []
+    buf: list[tuple[float, float, str]] = []
+    for item in cues_word:
+        buf.append(item)
+        if len(buf) >= 7:
+            agrupadas.append((buf[0][0], buf[-1][1], " ".join(x[2] for x in buf)))
+            buf = []
+    if buf:
+        agrupadas.append((buf[0][0], buf[-1][1], " ".join(x[2] for x in buf)))
+    return agrupadas
+
+
+def generar_voz_y_srt(locucion: str, path_voz: str, path_srt: str) -> float:
+    texto = re.sub(r"[*_#`]+", "", str(locucion or ""))
+    texto = re.sub(r"\s+", " ", texto).strip()
+    if not texto:
+        raise RuntimeError("La locución de la Story está vacía.")
+
+    if _generar_voz_gemini_tts(texto, path_voz):
+        dur = _medir_duracion_audio(path_voz, texto)
+        _escribir_srt_desde_texto(texto, dur, path_srt)
+        return max(3.0, dur)
+
+    cues = asyncio.run(_generar_voz_edge_tts_async(texto, path_voz))
+    if not os.path.exists(path_voz) or os.path.getsize(path_voz) < 1000:
+        raise RuntimeError("No se pudo generar el audio de narración con Gemini TTS ni edge-tts.")
+    dur = _medir_duracion_audio(path_voz, texto)
+    if cues:
+        _escribir_srt_desde_cues(cues, path_srt)
+    else:
+        _escribir_srt_desde_texto(texto, dur, path_srt)
+    return max(3.0, dur)
 
 
 def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
@@ -477,7 +1005,8 @@ def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set[str]) -> l
                     and nom_l not in ids_usados
                 ):
                     out.append({"id": fid, "nombre": nom, "mime": mime})
-            pt = r.get("nextPageToken") if isinstance(r, dict) else None
+            pt_raw = r.get("nextPageToken") if isinstance(r, dict) else None
+            pt = str(pt_raw) if isinstance(pt_raw, str) and pt_raw else None
             if not pt or len(out) >= 100:
                 break
     except Exception as e:
@@ -709,7 +1238,7 @@ def construir_story_pro_mp4(
     trans_dur = 0.45 if n > 1 else 0.0
     dur_clip = max(3.0, (dur_total + (n - 1) * trans_dur) / n)
     frames_clip = int(round(dur_clip * 30))
-    clips = []
+    clips: list[str] = []
     ffmpeg_bin = _bin("ffmpeg")
 
     for idx, im in enumerate(imagenes):
@@ -950,7 +1479,7 @@ def construir_story_fotografia_inedita_mp4(
 
 def main() -> None:
     print("==================================================")
-    print("  CURADOR DE HISTORIAS DUAL v4.5 (ENCUADRE MUSEO)")
+    print("  CURADOR DE HISTORIAS DUAL v4.6 (ENCUADRE MUSEO)")
     print("==================================================")
     ahora_check = datetime.now(TZ_ES)
     autorizado, motivo_aut = comprobar_autorizacion_especialistas_ig(ahora_check)
@@ -1056,6 +1585,8 @@ def main() -> None:
             return
 
     post_id = decision_aud["post_id"]
+    if not post_id:
+        raise RuntimeError("No hay publicaciones disponibles en Instagram para rescatar en Story.")
     with tempfile.TemporaryDirectory() as tmp_dir:
         imagenes, caption_post, post_fecha_es = descargar_post_y_caption(post_id)
         guion = redactar_y_verificar_guion_cliffhanger(caption_post, post_fecha_es, ahora_es)
