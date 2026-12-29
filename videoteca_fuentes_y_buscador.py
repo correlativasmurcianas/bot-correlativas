@@ -2302,7 +2302,7 @@ def main() -> int:
             catalogo_videorepo_json=args.catalogo_videorepo,
             catalogo_mediateca_json=args.catalogo_mediateca,
             catalogo_filmoteca_json=args.catalogo_filmoteca,
-            max_queries_por_eje=max(0, int(args.max_queries_por_eje)),
+            max_queries_por_eje=max(0, int(args.max_queries_eje)),
         )
         diagnostico = buscador.diagnostico
         cb_abiertos = cb_listar_abiertos(conn)
