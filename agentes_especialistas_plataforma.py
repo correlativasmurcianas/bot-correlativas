@@ -24,6 +24,7 @@ import importlib
 import importlib.util
 import io
 import math
+import os
 import random
 import re
 import sqlite3
@@ -157,6 +158,22 @@ class ResultadoAuditoriaPlataforma:
     score_1_10: float
     motivo: str
     alertas: tuple[str, ...]
+
+
+def _hay_claves_ia_en_entorno() -> bool:
+    return any(
+        bool(os.environ.get(k, "").strip())
+        for k in (
+            "GEMINI_API_KEY",
+            "GROQ_API_KEY",
+            "ZAI_API_KEY",
+            "CEREBRAS_API_KEY",
+            "NVIDIA_API_KEY",
+            "SAMBANOVA_API_KEY",
+            "COHERE_API_KEY",
+            "OPENROUTER_API_KEY",
+        )
+    )
 
 
 def _limpiar_espacios_unicode(texto: str) -> str:
@@ -721,7 +738,11 @@ def estratega_adaptar_pieza(
     tendencias_resumen: str = "",
     memoria_editorial_prompt: str = "",
 ) -> dict[str, object]:
-    router = llm_router if llm_router is not None else crear_router_ia_comite()
+    router = (
+        llm_router
+        if llm_router is not None
+        else (crear_router_ia_comite() if _hay_claves_ia_en_entorno() else None)
+    )
     cta = str(marketing_info.get("cta") or CTAS_POR_PLATAFORMA[plataforma])
     tags = marketing_info.get("hashtags")
     tags_str = " ".join(str(t) for t in tags) if isinstance(tags, list) else "#Murcia #ArchivoMurciano"
