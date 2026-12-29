@@ -1,6 +1,6 @@
-"""Motor visual compartido v2 para todas las plataformas (Remotion + OpenCV + ONNX + EBU R128).
+"""Motor visual compartido v2.1 para todas las plataformas (Remotion + OpenCV + ONNX + EBU R128).
 
-Novedades v2:
+Novedades v2.1:
 - `CATALOGO_MODOS_VIDEO_UI` y `describir_modo_video(...)`: fuente única de verdad con
   descripción humana, aspecto (`9:16` / `16:9`), duración objetivo y contenido visual
   de cada modo para que la Suite Web no muestre jamás códigos técnicos opacos.
@@ -8,8 +8,7 @@ Novedades v2:
   `renderizar_clip_foto_25d(...)` para no amputar esculturas en fotos horizontales.
 - SFX sincronizados con `ModosPlataforma.tsx` v2 (`TikTokArchivoHook`, `FacebookMemoria`,
   `DocumentalYT16x9`) y propagación limpia de `anioInicio` / `plataforma`.
-- Guardas SSRF (`url_publica_segura`) y `redactar_secretos` en logs.
-- Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
+- Limpio para ruff (`F401,B,S`, cero B009/B010) y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -28,6 +27,7 @@ import time
 import unicodedata
 import wave
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 import cv2
 import numpy as np
@@ -43,6 +43,16 @@ from ecosistema_contratos import (
     redactar_secretos,
     url_publica_segura,
 )
+
+try:
+    import onnxruntime as ort
+except Exception:
+    ort = None
+
+try:
+    import pytesseract
+except Exception:
+    pytesseract = None
 
 REALESRGAN_X2_ONNX_URL = (
     "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/main/real_esrgan_x2.onnx"
@@ -60,6 +70,14 @@ _SEG_ONNX_SESSION: object | None = None
 _PADDLE_OCR_ENGINE: object | None = None
 
 _EXT_CLIP_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
+
+
+@runtime_checkable
+class _DnnSuperResProto(Protocol):
+    def readModel(self, path: str) -> None: ...
+    def setModel(self, algo: str, scale: int) -> None: ...
+    def upsample(self, img: np.ndarray) -> np.ndarray: ...
+
 
 CATALOGO_MODOS_VIDEO_UI: tuple[dict[str, object], ...] = (
     {
@@ -185,15 +203,6 @@ def describir_modo_video(modo_id: str) -> dict[str, object]:
     }
 
 
-def _mod_opcional(nombre: str) -> object | None:
-    try:
-        if importlib.util.find_spec(nombre) is None:
-            return None
-        return importlib.import_module(nombre)
-    except Exception:
-        return None
-
-
 def _bin(nombre: str) -> str:
     return shutil.which(nombre) or nombre
 
@@ -276,7 +285,7 @@ def obtener_capacidades_reales_lab() -> dict[str, object]:
         "composiciones_plataforma": ["FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9", "LabEditorial"],
         "catalogo_modos_ui": list(CATALOGO_MODOS_VIDEO_UI),
         "ocr": {
-            "tesseract": bool(_mod_opcional("pytesseract") is not None and shutil.which("tesseract")),
+            "tesseract": bool(pytesseract is not None and shutil.which("tesseract")),
             "paddleocr": _tiene_modulo("paddleocr"),
         },
         "alineacion_palabras": {
@@ -289,7 +298,7 @@ def obtener_capacidades_reales_lab() -> dict[str, object]:
             "fallback_hist_opencv": True,
         },
         "vision_25d_onnx": {
-            "onnxruntime": _mod_opcional("onnxruntime") is not None,
+            "onnxruntime": ort is not None,
             "real_esrgan_x2": bool(_ruta_modelo_cache("real_esrgan_x2.onnx")),
             "depth_anything_v2": tiene_dav2,
             "birefnet_lite": bool(_ruta_modelo_cache("birefnet_lite.onnx")),
@@ -554,113 +563,94 @@ def localizar_cajas_palabras_ocr(
     if p_cands:
         return p_cands
 
-    pyt_mod = _mod_opcional("pytesseract")
-    if pyt_mod is not None and shutil.which("tesseract"):
-        img_to_data = getattr(pyt_mod, "image_to_data", None)
-        get_langs = getattr(pyt_mod, "get_languages", None)
-        out_cls = getattr(pyt_mod, "Output", None)
-        out_dict = getattr(out_cls, "DICT", None) if out_cls is not None else None
-        if callable(img_to_data) and out_dict is not None:
+    if pytesseract is not None and shutil.which("tesseract"):
+        try:
+            gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+            scale = 1.0
+            if max(h, w) > 2200:
+                scale = 2200.0 / max(h, w)
+                gray_in = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+            else:
+                gray_in = gray
+            gray_ocr, m_inv = _deskew_texto_ocr(gray_in)
+            gh, gw = gray_ocr.shape[:2]
+            lang = "spa"
             try:
-                gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-                scale = 1.0
-                if max(h, w) > 2200:
-                    scale = 2200.0 / max(h, w)
-                    gray_in = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-                else:
-                    gray_in = gray
-                gray_ocr, m_inv = _deskew_texto_ocr(gray_in)
-                gh, gw = gray_ocr.shape[:2]
-                lang = "spa"
-                if callable(get_langs):
-                    try:
-                        langs_raw: object = get_langs(config="")
-                        if isinstance(langs_raw, list) and "spa" not in langs_raw:
-                            lang = "eng"
-                    except Exception:
-                        lang = "eng"
-                data_obj: object = img_to_data(gray_ocr, lang=lang, output_type=out_dict, timeout=22)
-                data = data_obj if isinstance(data_obj, dict) else {}
-                textos_raw = data.get("text")
-                textos = textos_raw if isinstance(textos_raw, list) else []
-                confs = data.get("conf") if isinstance(data.get("conf"), list) else []
-                blocks = data.get("block_num") if isinstance(data.get("block_num"), list) else []
-                pars = data.get("par_num") if isinstance(data.get("par_num"), list) else []
-                lines_n = data.get("line_num") if isinstance(data.get("line_num"), list) else []
-                lefts = data.get("left") if isinstance(data.get("left"), list) else []
-                tops = data.get("top") if isinstance(data.get("top"), list) else []
-                widths = data.get("width") if isinstance(data.get("width"), list) else []
-                heights = data.get("height") if isinstance(data.get("height"), list) else []
-
-                lineas_all: dict[tuple[int, int, int], dict[str, object]] = {}
-                for i in range(len(textos)):
-                    txt = str(textos[i] or "").strip()
-                    if len(txt) < 2:
-                        continue
-                    conf_raw = str(confs[i]) if i < len(confs) else "0"
-                    conf = int(float(conf_raw)) if conf_raw.lstrip("-").isdigit() else 0
-                    if conf < 30:
-                        continue
-                    norm_t = re.sub(r"[^a-z0-9]", "", _norm_ocr(txt))
-                    es_hit = bool(tokens_obj and _token_coincide_estricto(norm_t, tokens_obj))
-                    key = (
-                        int(str(blocks[i])) if i < len(blocks) else 0,
-                        int(str(pars[i])) if i < len(pars) else 0,
-                        int(str(lines_n[i])) if i < len(lines_n) else 0,
-                    )
-                    x = int(str(lefts[i])) if i < len(lefts) else 0
-                    y = int(str(tops[i])) if i < len(tops) else 0
-                    bw = int(str(widths[i])) if i < len(widths) else 0
-                    bh = int(str(heights[i])) if i < len(heights) else 0
-                    x1, y1, x2, y2 = _proyectar_caja_inversa(x, y, bw, bh, m_inv, gw, gh)
-                    if scale != 1.0:
-                        x1, y1 = int(x1 / scale), int(y1 / scale)
-                        x2, y2 = int(x2 / scale), int(y2 / scale)
-                    ent = lineas_all.setdefault(
-                        key, {"xmin": x1, "ymin": y1, "xmax": x2, "ymax": y2, "palabras": [], "hits": 0}
-                    )
-                    ent["xmin"] = min(int(str(ent["xmin"])), x1)
-                    ent["ymin"] = min(int(str(ent["ymin"])), y1)
-                    ent["xmax"] = max(int(str(ent["xmax"])), x2)
-                    ent["ymax"] = max(int(str(ent["ymax"])), y2)
-                    p_lst = ent["palabras"]
-                    if isinstance(p_lst, list):
-                        p_lst.append(txt)
-                    if es_hit:
-                        ent["hits"] = int(str(ent["hits"])) + 1
-
-                cands = [
-                    v
-                    for v in lineas_all.values()
-                    if (int(str(v["xmax"])) - int(str(v["xmin"]))) > 36
-                    and (int(str(v["ymax"])) - int(str(v["ymin"]))) > 10
-                    and isinstance(v["palabras"], list)
-                    and len(v["palabras"]) >= 2
-                ]
-                if tokens_obj:
-                    con_hit = [v for v in cands if int(str(v["hits"])) > 0]
-                    if con_hit:
-                        cands = con_hit
-                cands.sort(
-                    key=lambda v: (
-                        -int(str(v["hits"])),
-                        -(len(v["palabras"]) if isinstance(v["palabras"], list) else 0),
-                        int(str(v["ymin"])),
-                    )
-                )
-                if cands:
-                    return [
-                        {
-                            "ymin": max(0, min(1000, int((int(str(c["ymin"])) / h) * 1000))),
-                            "xmin": max(0, min(1000, int((int(str(c["xmin"])) / w) * 1000))),
-                            "ymax": max(0, min(1000, int((int(str(c["ymax"])) / h) * 1000))),
-                            "xmax": max(0, min(1000, int((int(str(c["xmax"])) / w) * 1000))),
-                            "texto": " ".join(str(x) for x in (c["palabras"] if isinstance(c["palabras"], list) else []))[:95],
-                        }
-                        for c in cands[:4]
-                    ]
+                if "spa" not in pytesseract.get_languages(config=""):
+                    lang = "eng"
             except Exception:
-                pass
+                lang = "eng"
+            data = pytesseract.image_to_data(
+                gray_ocr, lang=lang, output_type=pytesseract.Output.DICT, timeout=22
+            )
+            lineas_all: dict[tuple[int, int, int], dict[str, object]] = {}
+            n_items = len(data.get("text") or [])
+            for i in range(n_items):
+                txt = str(data["text"][i] or "").strip()
+                if len(txt) < 2:
+                    continue
+                conf_raw = str(data["conf"][i])
+                conf = int(float(conf_raw)) if conf_raw.lstrip("-").isdigit() else 0
+                if conf < 30:
+                    continue
+                norm_t = re.sub(r"[^a-z0-9]", "", _norm_ocr(txt))
+                es_hit = bool(tokens_obj and _token_coincide_estricto(norm_t, tokens_obj))
+                key = (int(data["block_num"][i]), int(data["par_num"][i]), int(data["line_num"][i]))
+                x, y, bw, bh = (
+                    int(data["left"][i]),
+                    int(data["top"][i]),
+                    int(data["width"][i]),
+                    int(data["height"][i]),
+                )
+                x1, y1, x2, y2 = _proyectar_caja_inversa(x, y, bw, bh, m_inv, gw, gh)
+                if scale != 1.0:
+                    x1, y1 = int(x1 / scale), int(y1 / scale)
+                    x2, y2 = int(x2 / scale), int(y2 / scale)
+                ent = lineas_all.setdefault(
+                    key, {"xmin": x1, "ymin": y1, "xmax": x2, "ymax": y2, "palabras": [], "hits": 0}
+                )
+                ent["xmin"] = min(int(str(ent["xmin"])), x1)
+                ent["ymin"] = min(int(str(ent["ymin"])), y1)
+                ent["xmax"] = max(int(str(ent["xmax"])), x2)
+                ent["ymax"] = max(int(str(ent["ymax"])), y2)
+                p_lst = ent["palabras"]
+                if isinstance(p_lst, list):
+                    p_lst.append(txt)
+                if es_hit:
+                    ent["hits"] = int(str(ent["hits"])) + 1
+
+            cands = [
+                v
+                for v in lineas_all.values()
+                if (int(str(v["xmax"])) - int(str(v["xmin"]))) > 36
+                and (int(str(v["ymax"])) - int(str(v["ymin"]))) > 10
+                and isinstance(v["palabras"], list)
+                and len(v["palabras"]) >= 2
+            ]
+            if tokens_obj:
+                con_hit = [v for v in cands if int(str(v["hits"])) > 0]
+                if con_hit:
+                    cands = con_hit
+            cands.sort(
+                key=lambda v: (
+                    -int(str(v["hits"])),
+                    -(len(v["palabras"]) if isinstance(v["palabras"], list) else 0),
+                    int(str(v["ymin"])),
+                )
+            )
+            if cands:
+                return [
+                    {
+                        "ymin": max(0, min(1000, int((int(str(c["ymin"])) / h) * 1000))),
+                        "xmin": max(0, min(1000, int((int(str(c["xmin"])) / w) * 1000))),
+                        "ymax": max(0, min(1000, int((int(str(c["ymax"])) / h) * 1000))),
+                        "xmax": max(0, min(1000, int((int(str(c["xmax"])) / w) * 1000))),
+                        "texto": " ".join(str(x) for x in (c["palabras"] if isinstance(c["palabras"], list) else []))[:95],
+                    }
+                    for c in cands[:4]
+                ]
+        except Exception:
+            pass
 
     zonas = detector_zonas_texto_y_titular(rgb)
     tit_box = zonas["titular"]
@@ -730,11 +720,13 @@ def _calcular_foco_saliencia_25d(rgb: np.ndarray) -> tuple[float, float]:
         gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
         edge = cv2.GaussianBlur(cv2.magnitude(gx, gy), (0, 0), sigmaX=7.0)
         lap = cv2.GaussianBlur(np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3)), (0, 0), sigmaX=7.0)
-        sal = (0.60 * (edge / max(1e-5, float(np.max(edge)))) + 0.40 * (lap / max(1e-5, float(np.max(lap))))).astype(np.float32)
+        sal = (
+            0.60 * (edge / max(1e-5, float(np.max(edge))))
+            + 0.40 * (lap / max(1e-5, float(np.max(lap))))
+        ).astype(np.float32)
         ys, xs = np.where(sal >= float(np.percentile(sal, 78)))
         if len(xs) >= 15:
             cx_n = float(np.median(xs)) / float(max(1, small.shape[1]))
-            # Ligero sesgo superior para proteger coronas, halos y rostros escultóricos
             cy_n = max(0.18, min(0.82, float(np.percentile(ys, 42)) / float(max(1, small.shape[0]))))
             return max(0.15, min(0.85, cx_n)), cy_n
     except Exception:
@@ -838,14 +830,8 @@ def _obtener_sesion_esrgan_x2() -> object | None:
     global _SR_ONNX_SESSION
     if _SR_ONNX_SESSION is not None:
         return _SR_ONNX_SESSION
-    ort_mod = _mod_opcional("onnxruntime")
-    if ort_mod is None:
+    if ort is None:
         return None
-    sess_opts_cls = getattr(ort_mod, "SessionOptions", None)
-    inf_sess_cls = getattr(ort_mod, "InferenceSession", None)
-    if not (callable(sess_opts_cls) and callable(inf_sess_cls)):
-        return None
-
     cache_p = _ruta_modelo_cache("real_esrgan_x2.onnx")
     if not cache_p and _AUTO_DL_MODELS and url_publica_segura(REALESRGAN_X2_ONNX_URL, verificar_dns=False):
         dest = os.path.join(tempfile.gettempdir(), "real_esrgan_x2.onnx")
@@ -859,10 +845,9 @@ def _obtener_sesion_esrgan_x2() -> object | None:
     if not cache_p:
         return None
     try:
-        opts = sess_opts_cls()
-        if hasattr(opts, "intra_op_num_threads"):
-            setattr(opts, "intra_op_num_threads", max(1, min(4, os.cpu_count() or 2)))
-        _SR_ONNX_SESSION = inf_sess_cls(cache_p, sess_options=opts, providers=["CPUExecutionProvider"])
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+        _SR_ONNX_SESSION = ort.InferenceSession(cache_p, sess_options=opts, providers=["CPUExecutionProvider"])
         return _SR_ONNX_SESSION
     except Exception:
         return None
@@ -932,11 +917,12 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
             try:
                 create_fn = getattr(dnn_sr_mod, "DnnSuperResImpl_create", None)
                 if callable(create_fn):
-                    sr = create_fn()
-                    getattr(sr, "readModel")(pb_path)
-                    getattr(sr, "setModel")("fsrcnn", 2)
-                    up = getattr(sr, "upsample")(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-                    return Image.fromarray(cv2.cvtColor(up, cv2.COLOR_BGR2RGB))
+                    sr_obj: object = create_fn()
+                    if isinstance(sr_obj, _DnnSuperResProto):
+                        sr_obj.readModel(pb_path)
+                        sr_obj.setModel("fsrcnn", 2)
+                        up = sr_obj.upsample(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+                        return Image.fromarray(cv2.cvtColor(up, cv2.COLOR_BGR2RGB))
             except Exception:
                 pass
 
@@ -948,21 +934,17 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
 
 def _estimar_profundidad_onnx_si_existe(rgb: np.ndarray) -> np.ndarray | None:
     global _DEPTH_ONNX_SESSION
-    ort_mod = _mod_opcional("onnxruntime")
-    if ort_mod is None:
+    if ort is None:
         return None
-    sess_opts_cls = getattr(ort_mod, "SessionOptions", None)
-    inf_sess_cls = getattr(ort_mod, "InferenceSession", None)
 
     sess = _DEPTH_ONNX_SESSION
     if sess is None:
         p = _ruta_modelo_cache("depth_anything_v2_small.onnx") or _ruta_modelo_cache("dav2_small_fp16.onnx")
-        if p and callable(sess_opts_cls) and callable(inf_sess_cls):
+        if p:
             try:
-                opts = sess_opts_cls()
-                if hasattr(opts, "intra_op_num_threads"):
-                    setattr(opts, "intra_op_num_threads", max(1, min(4, os.cpu_count() or 2)))
-                sess = inf_sess_cls(p, sess_options=opts, providers=["CPUExecutionProvider"])
+                opts = ort.SessionOptions()
+                opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+                sess = ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
                 _DEPTH_ONNX_SESSION = sess
             except Exception:
                 sess = None
@@ -999,22 +981,16 @@ def _estimar_profundidad_onnx_si_existe(rgb: np.ndarray) -> np.ndarray | None:
 
 def _estimar_mascara_birefnet_si_existe(rgb: np.ndarray) -> np.ndarray | None:
     global _SEG_ONNX_SESSION
-    ort_mod = _mod_opcional("onnxruntime")
-    if ort_mod is None:
+    if ort is None:
         return None
     p = _ruta_modelo_cache("birefnet_lite.onnx")
     if not p:
         return None
-    sess_opts_cls = getattr(ort_mod, "SessionOptions", None)
-    inf_sess_cls = getattr(ort_mod, "InferenceSession", None)
     try:
-        if _SEG_ONNX_SESSION is None and callable(sess_opts_cls) and callable(inf_sess_cls):
-            opts = sess_opts_cls()
-            if hasattr(opts, "intra_op_num_threads"):
-                setattr(opts, "intra_op_num_threads", max(1, min(4, os.cpu_count() or 2)))
-            _SEG_ONNX_SESSION = inf_sess_cls(p, sess_options=opts, providers=["CPUExecutionProvider"])
         if _SEG_ONNX_SESSION is None:
-            return None
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+            _SEG_ONNX_SESSION = ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
         get_ins = getattr(_SEG_ONNX_SESSION, "get_inputs", None)
         run_fn = getattr(_SEG_ONNX_SESSION, "run", None)
         if not callable(get_ins) or not callable(run_fn):
@@ -1069,7 +1045,6 @@ def renderizar_clip_foto_25d(
         tw = int(round(th * r_img))
 
     arr_base = np.array(src.resize((tw, th), Image.Resampling.LANCZOS))
-    # Encuadre inteligente focal: prioriza la escultura/sujeto en lugar del centro ciego
     fx_n, fy_n = _calcular_foco_saliencia_25d(arr_base)
     cx0 = max(0, min(tw - out_w, int(round(fx_n * tw - out_w * 0.5))))
     cy0 = max(0, min(th - out_h, int(round(fy_n * th - out_h * 0.5))))
@@ -1208,7 +1183,7 @@ def extraer_palabras_sincronizadas(
                     segments: object = res_tr[0] if isinstance(res_tr, tuple) and res_tr else ()
                     out_w: list[dict[str, object]] = []
                     if hasattr(segments, "__iter__"):
-                        for seg in segments:  # noqa: B007
+                        for seg in segments:
                             if (time.time() - t0) > timeout_s:
                                 break
                             words_raw = getattr(seg, "words", None)
@@ -1534,324 +1509,4 @@ def renderizar_con_remotion_lab(
     dur_real_mp3 = _obtener_duracion_media(path_mp3, fallback=float(dur_audio or 0.0))
     dur_base = max(float(dur_audio or 0.0), dur_real_mp3)
     dur_total = min(88.0, max(dur_base + 1.8, 12.0))
-    total_frames = int(math.ceil(dur_total * 30))
-
-    composicion_id = str(
-        kwargs.get("composicion_id") or kwargs.get("composition_id") or "LabEditorial"
-    ).strip()
-
-    job_dir = os.path.join(remotion_dir, "public", "job_lab")
-    if os.path.exists(job_dir):
-        shutil.rmtree(job_dir, ignore_errors=True)
-    os.makedirs(job_dir, exist_ok=True)
-    props_path = os.path.join(remotion_dir, "props_lab.json")
-
-    try:
-        doc_base = orig_img or (lamina_imgs[-1] if lamina_imgs else None)
-        orig_src = ""
-        orig_aspect = 0.75
-        cajas_ocr: list[dict[str, object]] = []
-        foto_rest_img_src = ""
-        foto_rest_vid_src = ""
-        foto_caja_norm: dict[str, object] | None = None
-        tit_raw = (
-            laminas_texto[0].get("titulo")
-            if (laminas_texto and isinstance(laminas_texto[0], dict))
-            else ""
-        )
-        titular = str(tit_raw or cofradia).strip()[:76]
-
-        if video_archivo:
-            va_ok = _ruta_clip_local_segura(video_archivo)
-            if va_ok:
-                shutil.copyfile(va_ok, os.path.join(job_dir, "video_archivo.mp4"))
-                foto_rest_vid_src = "job_lab/video_archivo.mp4"
-
-        clips_public: list[str] = []
-        for idx_vc, vc_raw in enumerate((video_clips or [])[:4]):
-            vc_ok = _ruta_clip_local_segura(vc_raw)
-            if not vc_ok:
-                continue
-            nom_vc = f"clip_archivo_{idx_vc}{Path(vc_ok).suffix.lower()}"
-            shutil.copyfile(vc_ok, os.path.join(job_dir, nom_vc))
-            clips_public.append(f"job_lab/{nom_vc}")
-        if clips_public and not foto_rest_vid_src:
-            foto_rest_vid_src = clips_public[0]
-
-        if doc_base is not None:
-            doc_rgb = doc_base.convert("RGB")
-            orig_aspect = round(doc_rgb.width / max(1, doc_rgb.height), 4)
-            if max(doc_rgb.size) > 2200:
-                doc_save = doc_rgb.copy()
-                doc_save.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
-                doc_save.save(os.path.join(job_dir, "orig.jpg"), quality=90)
-            else:
-                doc_rgb.save(os.path.join(job_dir, "orig.jpg"), quality=90)
-            orig_src = "job_lab/orig.jpg"
-
-            citas_auto = list(citas_resaltar or [])
-            for lt in laminas_texto:
-                m = re.search(
-                    r"[«\"]([^»\"]{12,120})[»\"]",
-                    str((lt if isinstance(lt, dict) else {}).get("cuerpo") or ""),
-                )
-                if m is not None:
-                    citas_auto.append(m.group(1))
-            cajas_ocr = localizar_cajas_palabras_ocr(doc_rgb, citas_auto)
-
-            if extraer_foto_periodico and not foto_rest_vid_src:
-                fotos_ext = localizar_y_extraer_fotos_periodico(doc_rgb, cofradia=cofradia, titular=titular)
-                if fotos_ext:
-                    f_item = fotos_ext[0]
-                    caja_raw = f_item.get("caja")
-                    foto_caja_norm = caja_raw if isinstance(caja_raw, dict) else None
-                    pil_ext = f_item.get("pil")
-                    if isinstance(pil_ext, Image.Image):
-                        foto_hd = mejorar_calidad_foto_superres(pil_ext)
-                        foto_hd.save(os.path.join(job_dir, "foto_restaurada.jpg"), quality=92)
-                        foto_rest_img_src = "job_lab/foto_restaurada.jpg"
-                        try:
-                            clip_p = os.path.join(job_dir, "foto_25d.mp4")
-                            renderizar_clip_foto_25d(foto_hd, clip_p, dur_seg=6.0, timeout_s=65)
-                            if os.path.exists(clip_p) and os.path.getsize(clip_p) > 10_000:
-                                foto_rest_vid_src = "job_lab/foto_25d.mp4"
-                        except Exception:
-                            pass
-
-        logo_src = ""
-        if logo_img is not None:
-            logo_img.save(os.path.join(job_dir, "logo.png"))
-            logo_src = "job_lab/logo.png"
-
-        escudo_src = ""
-        if escudo_img is not None:
-            escudo_img.save(os.path.join(job_dir, "escudo.png"))
-            escudo_src = "job_lab/escudo.png"
-
-        escenas: list[dict[str, str]] = []
-        fuentes_lam = lamina_imgs[:-1] if len(lamina_imgs) > 1 else lamina_imgs
-        for idx, im in enumerate(fuentes_lam[:6]):
-            fn = f"esc_{idx}.jpg"
-            im_s = im.convert("RGB")
-            if max(im_s.size) > 1800:
-                im_s = im_s.copy()
-                im_s.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
-            im_s.save(os.path.join(job_dir, fn), quality=90)
-            lt = laminas_texto[idx] if (idx < len(laminas_texto) and isinstance(laminas_texto[idx], dict)) else {}
-            mc = re.search(r"[«\"]([^»\"]{12,135})[»\"]", str(lt.get("cuerpo") or ""))
-            escenas.append(
-                {
-                    "imgSrc": f"job_lab/{fn}",
-                    "titulo": str(lt.get("titulo") or cofradia).strip()[:76],
-                    "cita": f"«{mc.group(1)}»" if mc is not None else "",
-                }
-            )
-
-        bloques_srt = leer_bloques_srt(path_srt)
-        palabras = extraer_palabras_sincronizadas(path_mp3, path_srt, bloques_srt=bloques_srt)
-        marcas_corte = calcular_marcas_corte_inteligentes(bloques_srt, dur_total)
-        anio = ev.extraer_anio_documento(fecha_doc, cofradia, laminas_texto)
-        hook_auto, mito_auto = _extraer_hook_y_mito(cofradia, titular, laminas_texto, anio)
-        anio_ini_final = (
-            int(anio_inicio)
-            if (anio_inicio is not None and int(anio_inicio) > 1600)
-            else (max(1800, anio - 24) if anio > 1830 else 1910)
-        )
-        paleta = obtener_paleta_cofradia(cofradia)
-
-        props: dict[str, object] = {
-            "durationInFrames": total_frames,
-            "estilo": estilo or "prensa_macro",
-            "cofradia": cofradia,
-            "cofradiaNombre": cofradia,
-            "periodico": periodico,
-            "fechaDoc": fecha_doc,
-            "anio": anio,
-            "titular": titular,
-            "tunicaHex": paleta.tunica_hex,
-            "acentoHex": paleta.acento_hex,
-            "fondoOscuroHex": paleta.fondo_oscuro_hex,
-            "logoSrc": logo_src,
-            "escudoSrc": escudo_src,
-            "origSrc": orig_src,
-            "origAspect": orig_aspect,
-            "fotoRestauradaImgSrc": foto_rest_img_src,
-            "fotoRestauradaVideoSrc": foto_rest_vid_src,
-            "videoClips": clips_public,
-            "fotoCajaNorm": foto_caja_norm,
-            "cajasResaltado": cajas_ocr,
-            "escenas": escenas,
-            "subtitulos": bloques_srt,
-            "palabras": palabras,
-            "hookTitulo": hook_titulo or hook_auto,
-            "mitoTexto": mito_texto or mito_auto,
-            "ctaTexto": cta_texto or "Comenta «ARCHIVO» para el documento completo",
-            "marcasCorte": marcas_corte,
-            "anioInicio": anio_ini_final,
-            "mostrarGuiaSafeZone": bool(kwargs.get("mostrar_guia_safe_zone", False)),
-        }
-        if mapa_puntos:
-            props["mapaPuntos"] = mapa_puntos
-
-        for k_ext, v_ext in kwargs.items():
-            if k_ext not in props and k_ext not in ("composicion_id", "composition_id"):
-                props[k_ext] = v_ext
-
-        Path(props_path).write_text(json.dumps(props, ensure_ascii=False), encoding="utf-8")
-
-        raw_mp4 = os.path.join(tmp_dir, "remotion_lab_raw.mp4")
-        cmd_remotion = [
-            _bin("npx"), "remotion", "render", "src/index.ts", composicion_id, raw_mp4,
-            "--props=./props_lab.json",
-            *_resolver_flags_remotion(),
-        ]
-        subprocess.run(cmd_remotion, cwd=remotion_dir, check=True, timeout=timeout_render_s)
-
-        # SFX sincronizados con los nuevos beats visuales de ModosPlataforma.tsx v2
-        sfx_wav = os.path.join(tmp_dir, "sfx_lab.wav")
-        marcas_sello: list[float] = []
-        if composicion_id == "TikTokArchivoHook":
-            marcas_sello = [0.06, round(max(1.2, dur_total - 2.9), 2)]
-        elif composicion_id == "FacebookMemoria":
-            marcas_sello = [0.22, round(max(2.0, dur_total - 4.3), 2)]
-        elif composicion_id == "DocumentalYT16x9":
-            marcas_sello = [0.18, round(dur_total * 0.65, 2)]
-        elif estilo == "expediente_censurado":
-            marcas_sello = [round(dur_total * 0.36, 2), round(dur_total * 0.36 + 0.22, 2)]
-        elif estilo == "duelo_titulares":
-            marcas_sello = [1.15]
-        elif estilo == "comparativa_archivo":
-            marcas_sello = [0.08]
-        elif estilo == "curiosidades_cofradia" or composicion_id == "CuriosidadesCofrades":
-            marcas_sello = [round(dur_total * 0.14, 2), round(dur_total * 0.86, 2)]
-
-        generar_sfx_cinematograficos_wav(
-            sfx_wav, dur_total=dur_total, marcas_whoosh=marcas_corte,
-            golpe_inicio=True, marcas_sello=marcas_sello,
-        )
-
-        inputs_all = ["-i", raw_mp4, "-i", path_mp3]
-        inputs_audio_p1 = ["-i", path_mp3]
-        idx_m_all = idx_m_p1 = None
-        if audio_marcha and os.path.exists(audio_marcha):
-            idx_m_all = inputs_all.count("-i")
-            idx_m_p1 = inputs_audio_p1.count("-i")
-            inputs_all.extend(["-ss", str(max(0, int(marcha_start or 0))), "-i", audio_marcha])
-            inputs_audio_p1.extend(["-ss", str(max(0, int(marcha_start or 0))), "-i", audio_marcha])
-
-        idx_sfx_all = idx_sfx_p1 = None
-        if os.path.exists(sfx_wav) and os.path.getsize(sfx_wav) > 2048:
-            idx_sfx_all = inputs_all.count("-i")
-            idx_sfx_p1 = inputs_audio_p1.count("-i")
-            inputs_all.extend(["-i", sfx_wav])
-            inputs_audio_p1.extend(["-i", sfx_wav])
-
-        af_p1 = construir_filtro_audio_sidechain_broadcast(0, idx_m_p1, idx_sfx_p1, dur_total, loudnorm_params=None)
-        medicion = _medir_pass1_mix_audio(inputs_audio_p1, af_p1, dur_total, timeout_s=45)
-        af_final = construir_filtro_audio_sidechain_broadcast(1, idx_m_all, idx_sfx_all, dur_total, loudnorm_params=medicion)
-
-        subprocess.run(
-            [
-                _bin("ffmpeg"), "-y", *inputs_all,
-                "-filter_complex", af_final,
-                "-map", "0:v", "-map", "[aout]",
-                "-t", f"{dur_total:.2f}", "-r", "30",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
-                "-movflags", "+faststart", out_mp4,
-            ],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
-        )
-        return out_mp4
-    finally:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        if os.path.exists(props_path):
-            try:
-                os.remove(props_path)
-            except OSError:
-                pass
-
-
-def renderizar_con_remotion_plataforma(
-    *,
-    plataforma: str | Plataforma,
-    modo_o_estilo: str,
-    tmp_dir: str,
-    orig_img: Image.Image | None,
-    lamina_imgs: list[Image.Image],
-    logo_img: Image.Image | None,
-    escudo_img: Image.Image | None,
-    cofradia: str,
-    periodico: str,
-    fecha_doc: str,
-    laminas_texto: list[object],
-    path_mp3: str,
-    path_srt: str,
-    dur_audio: float,
-    audio_marcha: str,
-    marcha_start: int,
-    out_mp4: str,
-    citas_resaltar: list[str] | None = None,
-    video_clips: list[str] | None = None,
-    mapa_puntos: list[dict[str, object]] | None = None,
-    hook_titulo: str = "",
-    pregunta_debate: str = "",
-    capitulo_label: str = "",
-    cta_texto: str = "",
-    timeout_render_s: int = 300,
-) -> str:
-    """Adaptador universal cross-plataforma: permite usar cualquier modo en cualquier red."""
-    plat_enum = plataforma if isinstance(plataforma, Plataforma) else Plataforma(plataforma.strip().lower())
-    modo_norm = modo_o_estilo.strip()
-    estilos_lab = set(_leer_estilos_remotion_reales())
-
-    if plat_enum == Plataforma.YOUTUBE_LONG:
-        comp_id = "DocumentalYT16x9"
-        estilo_eff = "prensa_macro"
-    elif modo_norm.lower() in estilos_lab:
-        comp_id = "LabEditorial"
-        estilo_eff = modo_norm.lower()
-    elif modo_norm in ("FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9", "CuriosidadesCofrades", "LabEditorial"):
-        comp_id = modo_norm
-        estilo_eff = "prensa_macro"
-    elif plat_enum == Plataforma.FACEBOOK:
-        comp_id = "FacebookMemoria"
-        estilo_eff = "prensa_macro"
-    elif plat_enum in (Plataforma.TIKTOK, Plataforma.YOUTUBE_SHORTS):
-        comp_id = "TikTokArchivoHook"
-        estilo_eff = "prensa_macro"
-    else:
-        comp_id = "LabEditorial"
-        estilo_eff = "prensa_macro"
-
-    cta_default = CTAS_POR_PLATAFORMA.get(plat_enum, "Comenta «ARCHIVO» para el documento completo")
-    try:
-        return renderizar_con_remotion_lab(
-            tmp_dir=tmp_dir,
-            estilo=estilo_eff,
-            orig_img=orig_img,
-            lamina_imgs=lamina_imgs,
-            logo_img=logo_img,
-            escudo_img=escudo_img,
-            cofradia=cofradia,
-            periodico=periodico,
-            fecha_doc=fecha_doc,
-            laminas_texto=laminas_texto,
-            path_mp3=path_mp3,
-            path_srt=path_srt,
-            dur_audio=dur_audio,
-            audio_marcha=audio_marcha,
-            marcha_start=marcha_start,
-            out_mp4=out_mp4,
-            citas_resaltar=citas_resaltar,
-            video_clips=video_clips,
-            mapa_puntos=mapa_puntos,
-            hook_titulo=hook_titulo,
-            cta_texto=cta_texto or cta_default,
-            timeout_render_s=timeout_render_s,
-            composicion_id=comp_id,
-            preguntaDebate=pregunta_debate or "¿Lo recordabas tú o te hablaron de ello en casa?",
-            capituloLabel=capitulo_label or f"ARCHIVO DOCUMENTAL · {periodico.upper()}",
-        )
-    except Exception as exc:
-        print(f"   [Remotion {plat_enum.value}/{comp_id}] {redactar_secretos(str(exc))[:180]}")
-        raise
+    total_frames = int(math.ceil(dur_total
