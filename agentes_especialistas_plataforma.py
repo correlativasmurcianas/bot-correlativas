@@ -23,7 +23,6 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import io
-import json
 import math
 import random
 import re
@@ -80,7 +79,6 @@ DIAS_SEMANA_ES: tuple[str, ...] = (
     "Domingo",
 )
 
-# Priors iniciales por plataforma (Europe/Madrid) hasta acumular métricas propias reales.
 PRIORS_HORARIOS_PLATAFORMA: dict[Plataforma, tuple[tuple[int, int], ...]] = {
     Plataforma.FACEBOOK: ((1, 13), (2, 20), (3, 13), (6, 10), (6, 20), (0, 20)),
     Plataforma.YOUTUBE_SHORTS: ((1, 18), (3, 20), (4, 18), (5, 14), (6, 19), (0, 19)),
@@ -127,8 +125,6 @@ _MAX_THUMB_BYTES = 8_000_000
 
 @dataclass(frozen=True, slots=True)
 class PiezaBaseFuente:
-    """Material fuente verificado procedente de Cola_Reels, Libro_Paginas, Salzillo o Videoteca."""
-
     origen_id: str
     origen_pestana: str
     titulo: str
@@ -146,8 +142,6 @@ class PiezaBaseFuente:
 
 @dataclass(frozen=True, slots=True)
 class SlotOptimo:
-    """Día y hora propuestos por el Agente Analista propio de la plataforma."""
-
     slot_key: str
     weekday: int
     hora_bucket: int
@@ -159,8 +153,6 @@ class SlotOptimo:
 
 @dataclass(frozen=True, slots=True)
 class ResultadoAuditoriaPlataforma:
-    """Dictamen fail-closed del Agente Auditor."""
-
     aprobado: bool
     score_1_10: float
     motivo: str
@@ -172,7 +164,6 @@ def _limpiar_espacios_unicode(texto: str) -> str:
 
 
 def _es_contexto_cofrade(pieza: PiezaBaseFuente) -> bool:
-    """Distingue noticias de Semana Santa/Cofradías de fiestas parroquiales generales."""
     cuerpo = f"{pieza.titulo} {pieza.texto_base}"
     if _REGEX_MARCADORES_SEMANA_SANTA.search(cuerpo):
         return True
@@ -191,7 +182,6 @@ def _es_contexto_cofrade(pieza: PiezaBaseFuente) -> bool:
 
 
 def _resolver_paleta_segura(pieza: PiezaBaseFuente) -> tuple[PaletaCofradia, bool]:
-    """Evita mapear fiestas patronales (ej. San Nicolás en diciembre) a Cristo del Amparo."""
     es_cofrade = _es_contexto_cofrade(pieza)
     if not es_cofrade:
         return PALETA_COFRADIAS_MURCIA["otros"], False
@@ -202,12 +192,10 @@ def _resolver_paleta_segura(pieza: PiezaBaseFuente) -> tuple[PaletaCofradia, boo
 
 
 def _hay_texto_duplicado(texto: str) -> bool:
-    """Detecta párrafos o frases largas repetidas (como CTA duplicada)."""
     return hay_texto_duplicado(texto)
 
 
 def mediana_bayesiana(valores: list[float], mediana_global: float, c_peso: int = 3) -> float:
-    """Suavizado bayesiano idéntico al de auditor_ig.py v5.2 para evitar falsos líderes."""
     if not valores:
         return round(mediana_global, 2)
     med = statistics.median(valores)
@@ -215,7 +203,6 @@ def mediana_bayesiana(valores: list[float], mediana_global: float, c_peso: int =
 
 
 def calcular_ucb_subformatos(metricas_por_subformato: dict[str, list[float]]) -> list[dict[str, object]]:
-    """Ranking UCB 80/20 de subformatos propios de cada red."""
     todos = [v for vals in metricas_por_subformato.values() for v in vals]
     n_tot = max(1, len(todos))
     med_global = statistics.median(todos) if todos else 50.0
@@ -238,8 +225,6 @@ def calcular_ucb_subformatos(metricas_por_subformato: dict[str, list[float]]) ->
 
 
 class BanditHorariosPlataforma:
-    """Agente Analista: Bandit independiente de días y horas por plataforma."""
-
     def __init__(
         self,
         conn: sqlite3.Connection,
@@ -287,7 +272,6 @@ class BanditHorariosPlataforma:
         self._conn.commit()
 
     def resumen_confianza_piloto(self) -> dict[str, object]:
-        """Mide cuánta evidencia real ha acumulado la plataforma antes de habilitar piloto automático."""
         rows = self._conn.execute(
             """
             SELECT alpha, beta, pulls
@@ -296,11 +280,11 @@ class BanditHorariosPlataforma:
             """,
             (self._plataforma.value,),
         ).fetchall()
-        total_pulls = sum(int(r["pulls"]) for r in rows)
+        total_pulls = sum(int(str(r["pulls"])) for r in rows)
         tasas = [
-            float(r["alpha"]) / max(float(r["alpha"]) + float(r["beta"]), 1e-9)
+            float(str(r["alpha"])) / max(float(str(r["alpha"])) + float(str(r["beta"])), 1e-9)
             for r in rows
-            if int(r["pulls"]) > 0
+            if int(str(r["pulls"])) > 0
         ]
         mejor_tasa = round(max(tasas), 4) if tasas else 0.0
         maduro = total_pulls >= 25 and len(tasas) >= 4 and mejor_tasa >= 0.55
@@ -313,7 +297,6 @@ class BanditHorariosPlataforma:
         }
 
     def registrar_recompensa_slot(self, fecha_pub_utc: datetime, recompensa_0_1: float) -> None:
-        """Actualiza día+hora real de esa plataforma con métricas propias (acotado 0..1)."""
         r_raw = float(recompensa_0_1)
         if not math.isfinite(r_raw):
             return
@@ -347,7 +330,6 @@ class BanditHorariosPlataforma:
         ahora_utc: datetime | None = None,
         separacion_min_horas: int = 12,
     ) -> SlotOptimo:
-        """Elige mejor día+hora futuro sin colisiones (incluye estados de 1 y 2 fases)."""
         ref_utc = ahora_utc or datetime.now(timezone.utc)
         rows = self._conn.execute(
             """
@@ -386,13 +368,13 @@ class BanditHorariosPlataforma:
         explorar = self._rng.random() < self._ratio_exploracion
         puntuados: list[tuple[float, str, int, int, int]] = []
         for r in rows:
-            alpha = max(0.1, float(r["alpha"]))
-            beta = max(0.1, float(r["beta"]))
-            pulls = int(r["pulls"])
+            alpha = max(0.1, float(str(r["alpha"])))
+            beta = max(0.1, float(str(r["beta"])))
+            pulls = int(str(r["pulls"]))
             media = alpha / max(alpha + beta, 1e-9)
             muestra = self._rng.betavariate(alpha, beta)
             score = (muestra + (0.25 if pulls == 0 else 0.0)) if explorar else media
-            puntuados.append((score, str(r["slot_key"]), int(r["weekday"]), int(r["hora_bucket"]), pulls))
+            puntuados.append((score, str(r["slot_key"]), int(str(r["weekday"])), int(str(r["hora_bucket"])), pulls))
         puntuados.sort(key=lambda x: x[0], reverse=True)
 
         ahora_es = ref_utc.astimezone(TZ_MADRID)
@@ -436,7 +418,6 @@ class BanditHorariosPlataforma:
 
 
 def descargar_miniatura_segura_bytes(url: str, timeout_s: float = 12.0) -> bytes:
-    """Descarga una miniatura real con SSRF/DNS, MIME image/* estricto y tope de 8 MB."""
     if not url or not url_publica_segura(url, verificar_dns=True):
         return b""
     req = urllib.request.Request(  # noqa: S310
@@ -474,7 +455,6 @@ def _construir_collage_desde_bytes(
     top_imgs: list[tuple[bytes, str]],
     peores_imgs: list[tuple[bytes, str]],
 ) -> tuple[bytes, int]:
-    """Construye collage 3x2 (Top 3 arriba / Peores 3 abajo) desde bytes reales."""
     if importlib.util.find_spec("PIL.Image") is None:
         return b"", 0
     try:
@@ -521,7 +501,7 @@ def _construir_collage_desde_bytes(
                                 if callable(th_fn):
                                     th_fn((cel_w - 8, cel_h - 32))
                                 sz = getattr(im, "size", (cel_w - 8, cel_h - 32))
-                                iw = int(sz[0]) if isinstance(sz, tuple) and len(sz) >= 2 else cel_w - 8
+                                iw = int(str(sz[0])) if isinstance(sz, tuple) and len(sz) >= 2 else cel_w - 8
                                 paste_fn(im, (x_off + (cel_w - iw) // 2, y_off + 28))
                                 cargadas += 1
                         finally:
@@ -549,7 +529,6 @@ def construir_collage_top_vs_peores_bytes(
     rutas_top3: list[Path],
     rutas_peores3: list[Path],
 ) -> bytes:
-    """Construye collage 3x2 desde rutas locales (retrocompatible)."""
     tops = [(rp.read_bytes() if rp.is_file() else b"", f"TOP#{i + 1}") for i, rp in enumerate(rutas_top3[:3])]
     peores = [(rp.read_bytes() if rp.is_file() else b"", f"PEOR#{i + 1}") for i, rp in enumerate(rutas_peores3[:3])]
     data, _ = _construir_collage_desde_bytes(tops, peores)
@@ -561,7 +540,6 @@ def construir_grid_3x3_bytes(
     *,
     proporcion: str = "3:4",
 ) -> tuple[bytes, int]:
-    """Monta escaparate Grid 3x3 real ('3:4' para IG/FB/TikTok o '16:9' para YT Long)."""
     if not imagenes_bytes:
         return b"", 0
     try:
@@ -634,7 +612,6 @@ def especialista_marketing_plataforma(
     pieza: PiezaBaseFuente,
     plataforma: Plataforma,
 ) -> dict[str, object]:
-    """Agente Marketing/SEO: entidades, atribución UTM y ángulo específico de cada red."""
     paleta, es_cofrade = _resolver_paleta_segura(pieza)
     url_utm = _construir_url_utm(pieza.url_catalogo, plataforma, pieza.origen_id, paleta.key)
     tags_base = ["#Murcia", "#HistoriaDeMurcia", "#ArchivoMurciano"]
@@ -744,13 +721,11 @@ def estratega_adaptar_pieza(
     tendencias_resumen: str = "",
     memoria_editorial_prompt: str = "",
 ) -> dict[str, object]:
-    """Redacta la adaptación usando `motor_editorial_rigor` (Paleógrafo + Léxico condicional + Juez)."""
     router = llm_router if llm_router is not None else crear_router_ia_comite()
     cta = str(marketing_info.get("cta") or CTAS_POR_PLATAFORMA[plataforma])
     tags = marketing_info.get("hashtags")
     tags_str = " ".join(str(t) for t in tags) if isinstance(tags, list) else "#Murcia #ArchivoMurciano"
     url_utm = str(marketing_info.get("url_utm") or "")
-    # En Facebook, los enlaces externos en el feed penalizan el alcance orgánico.
     incluir_url = plataforma != Plataforma.FACEBOOK
     primer_comentario = (
         f"📂 Expediente completo, archivo gratuito y fuentes verificadas aquí: {url_utm}"
@@ -821,7 +796,6 @@ def estratega_adaptar_pieza(
             "rechazado_fail_closed": False,
         }
 
-    # Modo offline sin IA (tests/entornos sin claves): resumen literal sin invención.
     resumen_limpio = depurar_vocabulario_murciano_condicional(
         re.sub(r"\s+", " ", pieza.texto_base).strip()[:680],
         pieza.texto_base,
@@ -873,7 +847,6 @@ def auditar_pieza_plataforma(
     *,
     llm_router: LLMRouterProtocol | None = None,
 ) -> ResultadoAuditoriaPlataforma:
-    """Auditor fail-closed: derechos, duración, reglas deterministas y Juez de Fuente Cerrada."""
     if bool(adaptacion.get("rechazado_fail_closed", False)):
         mot_rej = str(adaptacion.get("dictamen_juez_motivo") or "Rechazado por motor de fuente cerrada.")
         return ResultadoAuditoriaPlataforma(
@@ -910,7 +883,6 @@ def auditar_pieza_plataforma(
             bloqueo_duro = True
             score -= 4.0
         elif plataforma == Plataforma.TIKTOK and 55.0 <= pieza.duracion_s < 60.0:
-            # Aviso no bloqueante: 4-5s más habilitan TikTok Creator Rewards.
             alertas.append(
                 f"Aviso Creator Rewards: duración {pieza.duracion_s:.1f}s; alargar a >=61s para monetización nativa."
             )
@@ -1015,7 +987,6 @@ def evaluar_y_enviar_a_telegram(
     notas_editor: str = "",
     memoria_editorial_prompt: str = "",
 ) -> dict[str, object]:
-    """Ejecuta los especialistas independientes (Fuente Cerrada + Tendencias) y encola."""
     analista = BanditHorariosPlataforma(conn, plataforma)
     slot = analista.elegir_slot_optimo(ahora_utc=ahora_utc)
     marketing = especialista_marketing_plataforma(pieza, plataforma)
@@ -1094,7 +1065,6 @@ def evaluar_y_enviar_a_telegram(
 
 
 def resumen_horarios_plataforma(conn: sqlite3.Connection, plataforma: Plataforma) -> list[dict[str, object]]:
-    """Devuelve el ranking aprendido de días y horas propios de una plataforma."""
     rows = conn.execute(
         """
         SELECT weekday, hora_bucket, alpha, beta, pulls
@@ -1105,13 +1075,13 @@ def resumen_horarios_plataforma(conn: sqlite3.Connection, plataforma: Plataforma
     ).fetchall()
     ranking: list[dict[str, object]] = []
     for r in rows:
-        alpha, beta = float(r["alpha"]), float(r["beta"])
+        alpha, beta = float(str(r["alpha"])), float(str(r["beta"]))
         ranking.append(
             {
-                "dia": DIAS_SEMANA_ES[int(r["weekday"])],
-                "hora": f"{int(r['hora_bucket']):02d}:15",
+                "dia": DIAS_SEMANA_ES[int(str(r["weekday"]))],
+                "hora": f"{int(str(r['hora_bucket'])):02d}:15",
                 "tasa_esperada": round(alpha / max(alpha + beta, 1e-9), 4),
-                "muestras": int(r["pulls"]),
+                "muestras": int(str(r["pulls"])),
             }
         )
     ranking.sort(key=lambda x: (float(str(x["tasa_esperada"])), int(str(x["muestras"]))), reverse=True)
