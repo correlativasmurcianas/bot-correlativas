@@ -891,7 +891,8 @@ def auditar_video_comite_real(
         "silencio_pct": it.get("silencio_pct"),
         "redundante_dhash": f"{red_modo} ({red_sim})" if red_modo != "ninguno" else "no",
     }
-    estilos_disp = list(hl.obtener_capacidades_reales_lab().get("estilos_remotion_reales") or [])
+    raw_estilos = hl.obtener_capacidades_reales_lab().get("estilos_remotion_reales")
+    estilos_disp: list[str] = [str(x) for x in raw_estilos] if isinstance(raw_estilos, list) else []
     tira_bytes = bytes(it.get("tira_jpg") or b"")
 
     def _ag_montador() -> dict[str, Any] | None:
@@ -1146,9 +1147,12 @@ def generar_propuestas_y_tendencias(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     feedback_h = leer_feedback_humano_para_creativo()
     fb_ig_auto = _leer_feedback_ig_auto()
-    videos_vistos = list(inteligencia_externa.get("videos_vistos") or [])
-    ig_reales = list(inteligencia_externa.get("ig_metricas_reales") or [])
-    web_items = list(inteligencia_externa.get("web_items") or [])
+    raw_vv = inteligencia_externa.get("videos_vistos")
+    raw_ig = inteligencia_externa.get("ig_metricas_reales")
+    raw_web = inteligencia_externa.get("web_items")
+    videos_vistos: list[Any] = raw_vv if isinstance(raw_vv, list) else []
+    ig_reales: list[Any] = raw_ig if isinstance(raw_ig, list) else []
+    web_items: list[Any] = raw_web if isinstance(raw_web, list) else []
     hay_fuentes = bool(videos_vistos or ig_reales or web_items)
 
     prompt = f"""Director Creativo Jefe de '@lascorrelativasmurcianas' (documental histórico museográfico de Murcia, cero neones).
