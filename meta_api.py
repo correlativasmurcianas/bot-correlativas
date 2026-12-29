@@ -174,7 +174,8 @@ def _probar_version_detalle(version: str, account_id: str, token: str) -> str:
         j = _safe_json_obj(r)
         if r.status_code == 200 and j.get("id"):
             return "OK"
-        err = j.get("error") if isinstance(j.get("error"), dict) else {}
+        err_raw = j.get("error")
+        err = err_raw if isinstance(err_raw, dict) else {}
         code = err.get("code")
         if code == 190:
             return "TOKEN_INVALIDO"
@@ -214,7 +215,8 @@ def verificar_salud_token_meta(
         j = _safe_json_obj(r)
         if r.status_code == 200 and j.get("id"):
             return True, f"Token Meta OK (@{j.get('username') or acc}, {ver})"
-        err = j.get("error") if isinstance(j.get("error"), dict) else {}
+        err_raw = j.get("error")
+        err = err_raw if isinstance(err_raw, dict) else {}
         code = err.get("code")
         msg = str(err.get("message") or f"HTTP {r.status_code}")
         if code == 190:
