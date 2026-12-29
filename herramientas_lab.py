@@ -1,12 +1,15 @@
-"""Motor visual compartido para todas las plataformas (Remotion + OpenCV + ONNX + EBU R128).
+"""Motor visual compartido v2 para todas las plataformas (Remotion + OpenCV + ONNX + EBU R128).
 
-Permite que cualquier modo visual (LabEditorial o ModosPlataforma) sea reutilizado
-y adaptado entre Instagram, Facebook, TikTok, YouTube Shorts y YouTube 16:9 con:
-- Paleta oficial de las 15 cofradías (`ecosistema_contratos.obtener_paleta_cofradia`).
-- Parallax 2.5D neuronal real con Depth-Anything-V2-Small ONNX (Apache-2.0, CPU).
-- Cajas OCR exactas (PaddleOCR / Tesseract deskew / OpenCV) para lupa pop-out.
-- Clips reales de `Videoteca_Clips` y puntos cartográficos `mapa_puntos`.
-- Mezcla broadcast EBU R128 2-Pass (-14 LUFS) + sidechain + SFX procedurales.
+Novedades v2:
+- `CATALOGO_MODOS_VIDEO_UI` y `describir_modo_video(...)`: fuente única de verdad con
+  descripción humana, aspecto (`9:16` / `16:9`), duración objetivo y contenido visual
+  de cada modo para que la Suite Web no muestre jamás códigos técnicos opacos.
+- Encuadre inteligente por saliencia (Sobel + Laplaciano + sesgo superior protector) en
+  `renderizar_clip_foto_25d(...)` para no amputar esculturas en fotos horizontales.
+- SFX sincronizados con `ModosPlataforma.tsx` v2 (`TikTokArchivoHook`, `FacebookMemoria`,
+  `DocumentalYT16x9`) y propagación limpia de `anioInicio` / `plataforma`.
+- Guardas SSRF (`url_publica_segura`) y `redactar_secretos` en logs.
+- Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -38,17 +41,8 @@ from ecosistema_contratos import (
     Plataforma,
     obtener_paleta_cofradia,
     redactar_secretos,
+    url_publica_segura,
 )
-
-try:
-    import onnxruntime as ort
-except Exception:
-    ort = None
-
-try:
-    import pytesseract
-except Exception:
-    pytesseract = None
 
 REALESRGAN_X2_ONNX_URL = (
     "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/main/real_esrgan_x2.onnx"
@@ -67,6 +61,99 @@ _PADDLE_OCR_ENGINE: object | None = None
 
 _EXT_CLIP_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
 
+CATALOGO_MODOS_VIDEO_UI: tuple[dict[str, object], ...] = (
+    {
+        "id": "DocumentalYT16x9",
+        "nombre": "Documental TV 16:9 (YPP)",
+        "plataformas": ["youtube_long"],
+        "aspecto": "16:9 (1920×1080)",
+        "duracion_objetivo": "8–15 min (mid-roll YPP) o cápsula 1–3 min",
+        "objetivo": "Retención larga, horas de visualización YPP y suscripciones.",
+        "que_muestra": "Barra de capítulos, año odómetro, documento en marco museo, lupa OCR, clips de archivo, mapa animado de Murcia y cierre con fuentes.",
+    },
+    {
+        "id": "TikTokArchivoHook",
+        "nombre": "Short / TikTok Gancho Rápido",
+        "plataformas": ["youtube_shorts", "tiktok"],
+        "aspecto": "9:16 (1080×1920)",
+        "duracion_objetivo": "25–58 s (YT Shorts) o 61–90 s (TikTok Creator Rewards)",
+        "objetivo": "Retención 0–1,5 s, repeticiones y compartidos.",
+        "que_muestra": "Hook de impacto con flash obturador, contador 01/04, cortes dinámicos, lupa OCR, karaoke palabra a palabra y CTA final.",
+    },
+    {
+        "id": "FacebookMemoria",
+        "nombre": "Memoria de Murcia (FB 35–65+)",
+        "plataformas": ["facebook"],
+        "aspecto": "9:16 (1080×1920)",
+        "duracion_objetivo": "30–75 s",
+        "objetivo": "Compartidos, comentarios de recuerdo local y leads ARCHIVO.",
+        "que_muestra": "Fondo cálido con partículas doradas, sello del año, documento completo sin recortes, lupa OCR, subtítulos grandes y pregunta final de debate.",
+    },
+    {
+        "id": "prensa_macro",
+        "nombre": "Prensa Macro Multi-Beat",
+        "plataformas": ["facebook", "youtube_shorts", "tiktok", "instagram"],
+        "aspecto": "9:16 (1080×1920)",
+        "duracion_objetivo": "28–55 s",
+        "objetivo": "Autoridad documental mostrando el periódico original.",
+        "que_muestra": "Recorte de prensa nítido desde el frame 0, pop-out 3D sobre la cita OCR y foto restaurada 2.5D si el original la incluye.",
+    },
+    {
+        "id": "cronica_3d",
+        "nombre": "Crónica 3D Profundidad",
+        "plataformas": ["facebook", "youtube_shorts", "tiktok", "instagram"],
+        "aspecto": "9:16 (1080×1920)",
+        "duracion_objetivo": "30–60 s",
+        "objetivo": "Impacto visual moderno sobre documentos antiguos.",
+        "que_muestra": "Cámara virtual orbitando en 3D con capas flotantes, Real-ESRGAN/enfoque y año destacado.",
+    },
+    {
+        "id": "comparativa_archivo",
+        "nombre": "Expediente de Legajo",
+        "plataformas": ["facebook", "youtube_shorts", "tiktok", "instagram"],
+        "aspecto": "9:16 (1080×1920)",
+        "duracion_objetivo": "30–55 s",
+        "objetivo": "Guardar/compartir por rareza histórica.",
+        "que_muestra": "Sello notarial animado con año, pase de legajos/escenas y cita textual verificada.",
+    },
+    {
+        "id": "dossier_citas",
+        "nombre": "Dossier Claro de Citas",
+        "plataformas": ["facebook", "youtube_shorts", "instagram"],
+        "aspecto": "9:16 (1080×1920)",
+        "duracion_objetivo": "25–50 s",
+        "objetivo": "Lectura muy limpia en móvil (ideal audiencia madura).",
+        "que_muestra": "Fondo pergamino claro, plana histórica con subrayado Rough.js alineado y tarjeta tipográfica de citas literales.",
+    },
+    {
+        "id": "expediente_censurado",
+        "nombre": "Expediente Desclasificado",
+        "plataformas": ["tiktok", "youtube_shorts", "facebook", "instagram"],
+        "aspecto": "9:16 (1080×1920)",
+        "duracion_objetivo": "25–48 s",
+        "objetivo": "Retención alta mediante open-loop (revela al 36 %).",
+        "que_muestra": "Sello CONFIDENCIAL→DESCLASIFICADO y barras negras que se retiran para descubrir la cita literal.",
+    },
+    {
+        "id": "duelo_titulares",
+        "nombre": "Mito vs. Hemeroteca Real",
+        "plataformas": ["facebook", "tiktok", "youtube_shorts", "instagram"],
+        "aspecto": "9:16 (1080×1920)",
+        "duracion_objetivo": "25–50 s",
+        "objetivo": "Debate y compartidos corrigiendo mitos locales.",
+        "que_muestra": "Pantalla partida: creencia popular arriba vs. prueba documental impresa abajo.",
+    },
+    {
+        "id": "cronologia_acelerada",
+        "nombre": "Cronología Acelerada",
+        "plataformas": ["youtube_shorts", "tiktok", "facebook", "instagram"],
+        "aspecto": "9:16 (1080×1920)",
+        "duracion_objetivo": "25–55 s",
+        "objetivo": "Retención rápida contando evolución en décadas.",
+        "que_muestra": "Odómetro mecánico del año en cabecera y carrusel de recortes con whip corto.",
+    },
+)
+
 _STOPWORDS_ES: frozenset[str] = frozenset(
     {
         "para", "como", "pero", "sobre", "entre", "desde", "hasta", "todos", "todas",
@@ -79,6 +166,32 @@ _STOPWORDS_ES: frozenset[str] = frozenset(
         "anos", "dias", "días", "tras", "hacia", "ante", "segun", "según", "contra",
     }
 )
+
+
+def describir_modo_video(modo_id: str) -> dict[str, object]:
+    """Devuelve la ficha explicativa de un modo de vídeo (o un fallback claro)."""
+    clave = str(modo_id or "").strip().lower()
+    for item in CATALOGO_MODOS_VIDEO_UI:
+        if str(item.get("id") or "").lower() == clave:
+            return dict(item)
+    return {
+        "id": modo_id or "LabEditorial",
+        "nombre": modo_id or "Modo Editorial",
+        "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"],
+        "aspecto": "9:16 (1080×1920)",
+        "duracion_objetivo": "25–60 s",
+        "objetivo": "Divulgación documental verificada.",
+        "que_muestra": "Documento original animado con subtítulos y fuentes.",
+    }
+
+
+def _mod_opcional(nombre: str) -> object | None:
+    try:
+        if importlib.util.find_spec(nombre) is None:
+            return None
+        return importlib.import_module(nombre)
+    except Exception:
+        return None
 
 
 def _bin(nombre: str) -> str:
@@ -123,7 +236,7 @@ def _leer_estilos_remotion_reales(remotion_dir: str = "remotion_tv") -> list[str
         try:
             src = Path(tsx).read_text(encoding="utf-8")
             m = re.search(r"export\s+type\s+EstiloLabEditorial\s*=([\s\S]*?);", src)
-            if m:
+            if m is not None:
                 estilos = re.findall(r"'([a-z0-9_]+)'", m.group(1))
                 if estilos:
                     return estilos
@@ -142,7 +255,7 @@ def _leer_estilos_remotion_reales(remotion_dir: str = "remotion_tv") -> list[str
 
 
 def obtener_capacidades_reales_lab() -> dict[str, object]:
-    """Inventario VERÍDICO de binarios, librerías y modelos disponibles en este entorno."""
+    """Inventario VERÍDICO de binarios, librerías, modelos y modos documentados."""
     plugins_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modos_lab_plugins")
     plugins = (
         sorted(
@@ -153,18 +266,17 @@ def obtener_capacidades_reales_lab() -> dict[str, object]:
         if os.path.isdir(plugins_dir)
         else []
     )
-
     tiene_dav2 = bool(
         _ruta_modelo_cache("depth_anything_v2_small.onnx")
         or _ruta_modelo_cache("dav2_small_fp16.onnx")
     )
-
     return {
         "motor_video": "Remotion v4 + FFmpeg EBU R128 2-Pass + Sidechain + SFX procedurales",
         "estilos_remotion_reales": _leer_estilos_remotion_reales(),
         "composiciones_plataforma": ["FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9", "LabEditorial"],
+        "catalogo_modos_ui": list(CATALOGO_MODOS_VIDEO_UI),
         "ocr": {
-            "tesseract": bool(pytesseract is not None and shutil.which("tesseract")),
+            "tesseract": bool(_mod_opcional("pytesseract") is not None and shutil.which("tesseract")),
             "paddleocr": _tiene_modulo("paddleocr"),
         },
         "alineacion_palabras": {
@@ -177,7 +289,7 @@ def obtener_capacidades_reales_lab() -> dict[str, object]:
             "fallback_hist_opencv": True,
         },
         "vision_25d_onnx": {
-            "onnxruntime": ort is not None,
+            "onnxruntime": _mod_opcional("onnxruntime") is not None,
             "real_esrgan_x2": bool(_ruta_modelo_cache("real_esrgan_x2.onnx")),
             "depth_anything_v2": tiene_dav2,
             "birefnet_lite": bool(_ruta_modelo_cache("birefnet_lite.onnx")),
@@ -216,7 +328,7 @@ def _obtener_duracion_media(path_media: str, fallback: float = 0.0) -> float:
 
 
 def calcular_dhash_frame(img_arr: np.ndarray, hash_size: int = 8) -> int:
-    if img_arr is None or img_arr.size == 0:
+    if img_arr.size == 0:
         return 0
     gray = cv2.cvtColor(img_arr, cv2.COLOR_BGR2GRAY) if img_arr.ndim == 3 else img_arr
     small = cv2.resize(gray, (hash_size + 1, hash_size), interpolation=cv2.INTER_AREA)
@@ -392,22 +504,29 @@ def _localizar_cajas_paddleocr(rgb: np.ndarray, tokens_obj: set[str]) -> list[di
         ocr_fn = getattr(_PADDLE_OCR_ENGINE, "ocr", None)
         if not callable(ocr_fn):
             return []
-        res = ocr_fn(rgb, cls=True)
-        if not isinstance(res, list) or not res or not res[0]:
+        res: object = ocr_fn(rgb, cls=True)
+        if not isinstance(res, list) or not res or not isinstance(res[0], list):
             return []
         cands: list[dict[str, object]] = []
         for item in res[0]:
-            if not item or len(item) < 2:
+            if not isinstance(item, (list, tuple)) or len(item) < 2:
                 continue
-            pts, (txt, conf) = item[0], item[1]
-            if float(conf or 0) < 0.50:
+            pts, meta = item[0], item[1]
+            if not isinstance(meta, (list, tuple)) or len(meta) < 2:
+                continue
+            txt, conf = meta[0], meta[1]
+            if float(str(conf or 0)) < 0.50:
                 continue
             palabras = [re.sub(r"[^a-z0-9]", "", _norm_ocr(t)) for t in str(txt).split()]
             hits = sum(1 for p in palabras if _token_coincide_estricto(p, tokens_obj)) if tokens_obj else 1
             if tokens_obj and hits == 0:
                 continue
-            xs = [p[0] for p in pts]
-            ys = [p[1] for p in pts]
+            if not isinstance(pts, (list, tuple)):
+                continue
+            xs = [float(p[0]) for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+            ys = [float(p[1]) for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+            if not xs or not ys:
+                continue
             cands.append(
                 {
                     "ymin": max(0, min(1000, int((min(ys) / h) * 1000))),
@@ -435,94 +554,113 @@ def localizar_cajas_palabras_ocr(
     if p_cands:
         return p_cands
 
-    if pytesseract is not None and shutil.which("tesseract"):
-        try:
-            gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-            scale = 1.0
-            if max(h, w) > 2200:
-                scale = 2200.0 / max(h, w)
-                gray_in = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-            else:
-                gray_in = gray
-            gray_ocr, m_inv = _deskew_texto_ocr(gray_in)
-            gh, gw = gray_ocr.shape[:2]
-            lang = "spa"
+    pyt_mod = _mod_opcional("pytesseract")
+    if pyt_mod is not None and shutil.which("tesseract"):
+        img_to_data = getattr(pyt_mod, "image_to_data", None)
+        get_langs = getattr(pyt_mod, "get_languages", None)
+        out_cls = getattr(pyt_mod, "Output", None)
+        out_dict = getattr(out_cls, "DICT", None) if out_cls is not None else None
+        if callable(img_to_data) and out_dict is not None:
             try:
-                if "spa" not in pytesseract.get_languages(config=""):
-                    lang = "eng"
-            except Exception:
-                lang = "eng"
-            data = pytesseract.image_to_data(
-                gray_ocr, lang=lang, output_type=pytesseract.Output.DICT, timeout=22
-            )
-            lineas_all: dict[tuple[int, int, int], dict[str, object]] = {}
-            n_items = len(data.get("text") or [])
-            for i in range(n_items):
-                txt = str(data["text"][i] or "").strip()
-                if len(txt) < 2:
-                    continue
-                conf_raw = str(data["conf"][i])
-                conf = int(float(conf_raw)) if conf_raw.lstrip("-").isdigit() else 0
-                if conf < 30:
-                    continue
-                norm_t = re.sub(r"[^a-z0-9]", "", _norm_ocr(txt))
-                es_hit = bool(tokens_obj and _token_coincide_estricto(norm_t, tokens_obj))
-                key = (int(data["block_num"][i]), int(data["par_num"][i]), int(data["line_num"][i]))
-                x, y, bw, bh = (
-                    int(data["left"][i]),
-                    int(data["top"][i]),
-                    int(data["width"][i]),
-                    int(data["height"][i]),
-                )
-                x1, y1, x2, y2 = _proyectar_caja_inversa(x, y, bw, bh, m_inv, gw, gh)
-                if scale != 1.0:
-                    x1, y1 = int(x1 / scale), int(y1 / scale)
-                    x2, y2 = int(x2 / scale), int(y2 / scale)
-                ent = lineas_all.setdefault(
-                    key, {"xmin": x1, "ymin": y1, "xmax": x2, "ymax": y2, "palabras": [], "hits": 0}
-                )
-                ent["xmin"] = min(int(str(ent["xmin"])), x1)
-                ent["ymin"] = min(int(str(ent["ymin"])), y1)
-                ent["xmax"] = max(int(str(ent["xmax"])), x2)
-                ent["ymax"] = max(int(str(ent["ymax"])), y2)
-                p_lst = ent["palabras"]
-                if isinstance(p_lst, list):
-                    p_lst.append(txt)
-                if es_hit:
-                    ent["hits"] = int(str(ent["hits"])) + 1
+                gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+                scale = 1.0
+                if max(h, w) > 2200:
+                    scale = 2200.0 / max(h, w)
+                    gray_in = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+                else:
+                    gray_in = gray
+                gray_ocr, m_inv = _deskew_texto_ocr(gray_in)
+                gh, gw = gray_ocr.shape[:2]
+                lang = "spa"
+                if callable(get_langs):
+                    try:
+                        langs_raw: object = get_langs(config="")
+                        if isinstance(langs_raw, list) and "spa" not in langs_raw:
+                            lang = "eng"
+                    except Exception:
+                        lang = "eng"
+                data_obj: object = img_to_data(gray_ocr, lang=lang, output_type=out_dict, timeout=22)
+                data = data_obj if isinstance(data_obj, dict) else {}
+                textos_raw = data.get("text")
+                textos = textos_raw if isinstance(textos_raw, list) else []
+                confs = data.get("conf") if isinstance(data.get("conf"), list) else []
+                blocks = data.get("block_num") if isinstance(data.get("block_num"), list) else []
+                pars = data.get("par_num") if isinstance(data.get("par_num"), list) else []
+                lines_n = data.get("line_num") if isinstance(data.get("line_num"), list) else []
+                lefts = data.get("left") if isinstance(data.get("left"), list) else []
+                tops = data.get("top") if isinstance(data.get("top"), list) else []
+                widths = data.get("width") if isinstance(data.get("width"), list) else []
+                heights = data.get("height") if isinstance(data.get("height"), list) else []
 
-            cands = [
-                v
-                for v in lineas_all.values()
-                if (int(str(v["xmax"])) - int(str(v["xmin"]))) > 36
-                and (int(str(v["ymax"])) - int(str(v["ymin"]))) > 10
-                and isinstance(v["palabras"], list)
-                and len(v["palabras"]) >= 2
-            ]
-            if tokens_obj:
-                con_hit = [v for v in cands if int(str(v["hits"])) > 0]
-                if con_hit:
-                    cands = con_hit
-            cands.sort(
-                key=lambda v: (
-                    -int(str(v["hits"])),
-                    -(len(v["palabras"]) if isinstance(v["palabras"], list) else 0),
-                    int(str(v["ymin"])),
-                )
-            )
-            if cands:
-                return [
-                    {
-                        "ymin": max(0, min(1000, int((int(str(c["ymin"])) / h) * 1000))),
-                        "xmin": max(0, min(1000, int((int(str(c["xmin"])) / w) * 1000))),
-                        "ymax": max(0, min(1000, int((int(str(c["ymax"])) / h) * 1000))),
-                        "xmax": max(0, min(1000, int((int(str(c["xmax"])) / w) * 1000))),
-                        "texto": " ".join(str(x) for x in (c["palabras"] if isinstance(c["palabras"], list) else []))[:95],
-                    }
-                    for c in cands[:4]
+                lineas_all: dict[tuple[int, int, int], dict[str, object]] = {}
+                for i in range(len(textos)):
+                    txt = str(textos[i] or "").strip()
+                    if len(txt) < 2:
+                        continue
+                    conf_raw = str(confs[i]) if i < len(confs) else "0"
+                    conf = int(float(conf_raw)) if conf_raw.lstrip("-").isdigit() else 0
+                    if conf < 30:
+                        continue
+                    norm_t = re.sub(r"[^a-z0-9]", "", _norm_ocr(txt))
+                    es_hit = bool(tokens_obj and _token_coincide_estricto(norm_t, tokens_obj))
+                    key = (
+                        int(str(blocks[i])) if i < len(blocks) else 0,
+                        int(str(pars[i])) if i < len(pars) else 0,
+                        int(str(lines_n[i])) if i < len(lines_n) else 0,
+                    )
+                    x = int(str(lefts[i])) if i < len(lefts) else 0
+                    y = int(str(tops[i])) if i < len(tops) else 0
+                    bw = int(str(widths[i])) if i < len(widths) else 0
+                    bh = int(str(heights[i])) if i < len(heights) else 0
+                    x1, y1, x2, y2 = _proyectar_caja_inversa(x, y, bw, bh, m_inv, gw, gh)
+                    if scale != 1.0:
+                        x1, y1 = int(x1 / scale), int(y1 / scale)
+                        x2, y2 = int(x2 / scale), int(y2 / scale)
+                    ent = lineas_all.setdefault(
+                        key, {"xmin": x1, "ymin": y1, "xmax": x2, "ymax": y2, "palabras": [], "hits": 0}
+                    )
+                    ent["xmin"] = min(int(str(ent["xmin"])), x1)
+                    ent["ymin"] = min(int(str(ent["ymin"])), y1)
+                    ent["xmax"] = max(int(str(ent["xmax"])), x2)
+                    ent["ymax"] = max(int(str(ent["ymax"])), y2)
+                    p_lst = ent["palabras"]
+                    if isinstance(p_lst, list):
+                        p_lst.append(txt)
+                    if es_hit:
+                        ent["hits"] = int(str(ent["hits"])) + 1
+
+                cands = [
+                    v
+                    for v in lineas_all.values()
+                    if (int(str(v["xmax"])) - int(str(v["xmin"]))) > 36
+                    and (int(str(v["ymax"])) - int(str(v["ymin"]))) > 10
+                    and isinstance(v["palabras"], list)
+                    and len(v["palabras"]) >= 2
                 ]
-        except Exception:
-            pass
+                if tokens_obj:
+                    con_hit = [v for v in cands if int(str(v["hits"])) > 0]
+                    if con_hit:
+                        cands = con_hit
+                cands.sort(
+                    key=lambda v: (
+                        -int(str(v["hits"])),
+                        -(len(v["palabras"]) if isinstance(v["palabras"], list) else 0),
+                        int(str(v["ymin"])),
+                    )
+                )
+                if cands:
+                    return [
+                        {
+                            "ymin": max(0, min(1000, int((int(str(c["ymin"])) / h) * 1000))),
+                            "xmin": max(0, min(1000, int((int(str(c["xmin"])) / w) * 1000))),
+                            "ymax": max(0, min(1000, int((int(str(c["ymax"])) / h) * 1000))),
+                            "xmax": max(0, min(1000, int((int(str(c["xmax"])) / w) * 1000))),
+                            "texto": " ".join(str(x) for x in (c["palabras"] if isinstance(c["palabras"], list) else []))[:95],
+                        }
+                        for c in cands[:4]
+                    ]
+            except Exception:
+                pass
 
     zonas = detector_zonas_texto_y_titular(rgb)
     tit_box = zonas["titular"]
@@ -579,6 +717,29 @@ def _candidatos_fotos_opencv(rgb: np.ndarray) -> list[list[int]]:
             )
     cands.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
     return cands[:4]
+
+
+def _calcular_foco_saliencia_25d(rgb: np.ndarray) -> tuple[float, float]:
+    """Devuelve `(cx_norm, cy_norm)` sobre el sujeto/escultura para no recortar mal en 2.5D."""
+    try:
+        h, w = rgb.shape[:2]
+        esc = min(1.0, 420.0 / float(max(h, w)))
+        small = cv2.resize(rgb, (max(1, int(w * esc)), max(1, int(h * esc))), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+        gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        edge = cv2.GaussianBlur(cv2.magnitude(gx, gy), (0, 0), sigmaX=7.0)
+        lap = cv2.GaussianBlur(np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3)), (0, 0), sigmaX=7.0)
+        sal = (0.60 * (edge / max(1e-5, float(np.max(edge)))) + 0.40 * (lap / max(1e-5, float(np.max(lap))))).astype(np.float32)
+        ys, xs = np.where(sal >= float(np.percentile(sal, 78)))
+        if len(xs) >= 15:
+            cx_n = float(np.median(xs)) / float(max(1, small.shape[1]))
+            # Ligero sesgo superior para proteger coronas, halos y rostros escultóricos
+            cy_n = max(0.18, min(0.82, float(np.percentile(ys, 42)) / float(max(1, small.shape[0]))))
+            return max(0.15, min(0.85, cx_n)), cy_n
+    except Exception:
+        pass
+    return 0.50, 0.45
 
 
 def localizar_y_extraer_fotos_periodico(
@@ -677,10 +838,16 @@ def _obtener_sesion_esrgan_x2() -> object | None:
     global _SR_ONNX_SESSION
     if _SR_ONNX_SESSION is not None:
         return _SR_ONNX_SESSION
-    if ort is None:
+    ort_mod = _mod_opcional("onnxruntime")
+    if ort_mod is None:
         return None
+    sess_opts_cls = getattr(ort_mod, "SessionOptions", None)
+    inf_sess_cls = getattr(ort_mod, "InferenceSession", None)
+    if not (callable(sess_opts_cls) and callable(inf_sess_cls)):
+        return None
+
     cache_p = _ruta_modelo_cache("real_esrgan_x2.onnx")
-    if not cache_p and _AUTO_DL_MODELS:
+    if not cache_p and _AUTO_DL_MODELS and url_publica_segura(REALESRGAN_X2_ONNX_URL, verificar_dns=False):
         dest = os.path.join(tempfile.gettempdir(), "real_esrgan_x2.onnx")
         try:
             r = requests.get(REALESRGAN_X2_ONNX_URL, timeout=60, allow_redirects=True)
@@ -692,9 +859,10 @@ def _obtener_sesion_esrgan_x2() -> object | None:
     if not cache_p:
         return None
     try:
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
-        _SR_ONNX_SESSION = ort.InferenceSession(cache_p, sess_options=opts, providers=["CPUExecutionProvider"])
+        opts = sess_opts_cls()
+        if hasattr(opts, "intra_op_num_threads"):
+            setattr(opts, "intra_op_num_threads", max(1, min(4, os.cpu_count() or 2)))
+        _SR_ONNX_SESSION = inf_sess_cls(cache_p, sess_options=opts, providers=["CPUExecutionProvider"])
         return _SR_ONNX_SESSION
     except Exception:
         return None
@@ -707,7 +875,10 @@ def _esrgan_tiled_x2(rgb: np.ndarray, sess: object, max_seg: float = 25.0) -> np
     run_fn = getattr(sess, "run", None)
     if not callable(get_ins) or not callable(run_fn):
         return None
-    in_name = str(get_ins()[0].name)
+    ins_list: object = get_ins()
+    if not isinstance(ins_list, list) or not ins_list:
+        return None
+    in_name = str(getattr(ins_list[0], "name", ""))
     tile, pad = 256, 16
     out = np.zeros((h * 2, w * 2, 3), dtype=np.uint8)
     for y0 in range(0, h, tile):
@@ -719,7 +890,10 @@ def _esrgan_tiled_x2(rgb: np.ndarray, sess: object, max_seg: float = 25.0) -> np
             py1, px1 = min(h, y1 + pad), min(w, x1 + pad)
             patch = rgb[py0:py1, px0:px1].astype(np.float32) / 255.0
             inp = np.transpose(patch, (2, 0, 1))[None, ...].astype(np.float32)
-            pred = run_fn(None, {in_name: inp})[0][0]
+            pred_all: object = run_fn(None, {in_name: inp})
+            if not isinstance(pred_all, list) or not pred_all:
+                return None
+            pred = np.asarray(pred_all[0])[0]
             pred_rgb = np.clip(np.transpose(pred, (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
             oy0, ox0 = (y0 - py0) * 2, (x0 - px0) * 2
             out[y0 * 2 : y1 * 2, x0 * 2 : x1 * 2] = pred_rgb[
@@ -747,7 +921,7 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
     dnn_sr_mod = getattr(cv2, "dnn_superres", None)
     if dnn_sr_mod is not None:
         pb_path = os.path.join(tempfile.gettempdir(), "FSRCNN_x2.pb")
-        if not os.path.exists(pb_path) and _AUTO_DL_MODELS:
+        if not os.path.exists(pb_path) and _AUTO_DL_MODELS and url_publica_segura(FSRCNN_X2_PB_URL, verificar_dns=False):
             try:
                 r = requests.get(FSRCNN_X2_PB_URL, timeout=20, allow_redirects=True)
                 if r.status_code == 200 and len(r.content) > 10_000:
@@ -756,11 +930,13 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
                 pass
         if os.path.exists(pb_path) and os.path.getsize(pb_path) > 10_000:
             try:
-                sr = dnn_sr_mod.DnnSuperResImpl_create()
-                sr.readModel(pb_path)
-                sr.setModel("fsrcnn", 2)
-                up = sr.upsample(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-                return Image.fromarray(cv2.cvtColor(up, cv2.COLOR_BGR2RGB))
+                create_fn = getattr(dnn_sr_mod, "DnnSuperResImpl_create", None)
+                if callable(create_fn):
+                    sr = create_fn()
+                    getattr(sr, "readModel")(pb_path)
+                    getattr(sr, "setModel")("fsrcnn", 2)
+                    up = getattr(sr, "upsample")(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+                    return Image.fromarray(cv2.cvtColor(up, cv2.COLOR_BGR2RGB))
             except Exception:
                 pass
 
@@ -771,19 +947,22 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
 
 
 def _estimar_profundidad_onnx_si_existe(rgb: np.ndarray) -> np.ndarray | None:
-    """Usa Depth-Anything-V2-Small ONNX (Apache-2.0); auto-descarga vía estudio_vivo si falta."""
     global _DEPTH_ONNX_SESSION
-    if ort is None:
+    ort_mod = _mod_opcional("onnxruntime")
+    if ort_mod is None:
         return None
+    sess_opts_cls = getattr(ort_mod, "SessionOptions", None)
+    inf_sess_cls = getattr(ort_mod, "InferenceSession", None)
 
     sess = _DEPTH_ONNX_SESSION
     if sess is None:
         p = _ruta_modelo_cache("depth_anything_v2_small.onnx") or _ruta_modelo_cache("dav2_small_fp16.onnx")
-        if p:
+        if p and callable(sess_opts_cls) and callable(inf_sess_cls):
             try:
-                opts = ort.SessionOptions()
-                opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
-                sess = ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
+                opts = sess_opts_cls()
+                if hasattr(opts, "intra_op_num_threads"):
+                    setattr(opts, "intra_op_num_threads", max(1, min(4, os.cpu_count() or 2)))
+                sess = inf_sess_cls(p, sess_options=opts, providers=["CPUExecutionProvider"])
                 _DEPTH_ONNX_SESSION = sess
             except Exception:
                 sess = None
@@ -799,14 +978,19 @@ def _estimar_profundidad_onnx_si_existe(rgb: np.ndarray) -> np.ndarray | None:
         run_fn = getattr(sess, "run", None)
         if not callable(get_ins) or not callable(run_fn):
             return None
+        ins_list: object = get_ins()
+        if not isinstance(ins_list, list) or not ins_list:
+            return None
         h, w = rgb.shape[:2]
         inp = cv2.resize(rgb, (518, 518), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
         mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
         std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
         tensor = np.transpose((inp - mean) / std, (2, 0, 1))[None, ...].astype(np.float32)
-        in_name = str(get_ins()[0].name)
-        pred = run_fn(None, {in_name: tensor})[0]
-        depth = np.squeeze(pred).astype(np.float32)
+        in_name = str(getattr(ins_list[0], "name", ""))
+        pred_all: object = run_fn(None, {in_name: tensor})
+        if not isinstance(pred_all, list) or not pred_all:
+            return None
+        depth = np.squeeze(np.asarray(pred_all[0])).astype(np.float32)
         depth = (depth - float(np.min(depth))) / max(1e-6, float(np.max(depth) - np.min(depth)))
         return cv2.resize(depth, (w, h), interpolation=cv2.INTER_CUBIC)
     except Exception:
@@ -815,29 +999,42 @@ def _estimar_profundidad_onnx_si_existe(rgb: np.ndarray) -> np.ndarray | None:
 
 def _estimar_mascara_birefnet_si_existe(rgb: np.ndarray) -> np.ndarray | None:
     global _SEG_ONNX_SESSION
-    if ort is None:
+    ort_mod = _mod_opcional("onnxruntime")
+    if ort_mod is None:
         return None
     p = _ruta_modelo_cache("birefnet_lite.onnx")
     if not p:
         return None
+    sess_opts_cls = getattr(ort_mod, "SessionOptions", None)
+    inf_sess_cls = getattr(ort_mod, "InferenceSession", None)
     try:
+        if _SEG_ONNX_SESSION is None and callable(sess_opts_cls) and callable(inf_sess_cls):
+            opts = sess_opts_cls()
+            if hasattr(opts, "intra_op_num_threads"):
+                setattr(opts, "intra_op_num_threads", max(1, min(4, os.cpu_count() or 2)))
+            _SEG_ONNX_SESSION = inf_sess_cls(p, sess_options=opts, providers=["CPUExecutionProvider"])
         if _SEG_ONNX_SESSION is None:
-            opts = ort.SessionOptions()
-            opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
-            _SEG_ONNX_SESSION = ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
+            return None
         get_ins = getattr(_SEG_ONNX_SESSION, "get_inputs", None)
         run_fn = getattr(_SEG_ONNX_SESSION, "run", None)
         if not callable(get_ins) or not callable(run_fn):
             return None
+        ins_list: object = get_ins()
+        if not isinstance(ins_list, list) or not ins_list:
+            return None
         h, w = rgb.shape[:2]
-        in_info = get_ins()[0]
+        in_info = ins_list[0]
+        shape_info = getattr(in_info, "shape", ())
         sz = 512
-        if isinstance(in_info.shape[-1], int) and in_info.shape[-1] in (256, 384, 512, 768, 1024):
-            sz = in_info.shape[-1]
+        if isinstance(shape_info, (list, tuple)) and shape_info and isinstance(shape_info[-1], int) and shape_info[-1] in (256, 384, 512, 768, 1024):
+            sz = int(shape_info[-1])
         inp = cv2.resize(rgb, (sz, sz), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
         tensor = np.transpose(inp, (2, 0, 1))[None, ...].astype(np.float32)
-        pred = np.squeeze(run_fn(None, {in_info.name: tensor})[0]).astype(np.float32)
-        if pred.min() < 0 or pred.max() > 1.2:
+        pred_all: object = run_fn(None, {str(getattr(in_info, "name", "")): tensor})
+        if not isinstance(pred_all, list) or not pred_all:
+            return None
+        pred = np.squeeze(np.asarray(pred_all[0])).astype(np.float32)
+        if float(pred.min()) < 0 or float(pred.max()) > 1.2:
             pred = 1.0 / (1.0 + np.exp(-np.clip(pred, -20, 20)))
         return np.clip(cv2.resize(pred, (w, h), interpolation=cv2.INTER_LINEAR), 0.0, 1.0)
     except Exception:
@@ -872,7 +1069,10 @@ def renderizar_clip_foto_25d(
         tw = int(round(th * r_img))
 
     arr_base = np.array(src.resize((tw, th), Image.Resampling.LANCZOS))
-    cx0, cy0 = (tw - out_w) // 2, (th - out_h) // 2
+    # Encuadre inteligente focal: prioriza la escultura/sujeto en lugar del centro ciego
+    fx_n, fy_n = _calcular_foco_saliencia_25d(arr_base)
+    cx0 = max(0, min(tw - out_w, int(round(fx_n * tw - out_w * 0.5))))
+    cy0 = max(0, min(th - out_h, int(round(fy_n * th - out_h * 0.5))))
     crop_arr = arr_base[cy0 : cy0 + out_h, cx0 : cx0 + out_w]
 
     mask_bi = _estimar_mascara_birefnet_si_existe(crop_arr)
@@ -946,11 +1146,11 @@ def leer_bloques_srt(path_srt: str) -> list[dict[str, object]]:
         return bloques
     raw_srt = Path(path_srt).read_text(encoding="utf-8").strip()
     for blk in re.split(r"\n\s*\n", raw_srt):
-        ls = [l.strip() for l in blk.splitlines() if l.strip()]
+        ls = [lin.strip() for lin in blk.splitlines() if lin.strip()]
         if len(ls) < 3:
             continue
         m = re.match(r"(\d+):(\d+):(\d+),(\d+)\s*-->\s*(\d+):(\d+):(\d+),(\d+)", ls[1])
-        if m:
+        if m is not None:
             h1, m1, s1, ms1, h2, m2, s2, ms2 = [int(x) for x in m.groups()]
             bloques.append(
                 {
@@ -964,7 +1164,7 @@ def leer_bloques_srt(path_srt: str) -> list[dict[str, object]]:
 
 def _interpolar_palabras_srt(bloques_srt: list[dict[str, object]]) -> list[dict[str, object]]:
     palabras: list[dict[str, object]] = []
-    for b in bloques_srt or []:
+    for b in bloques_srt:
         tokens = [t for t in str(b.get("text") or "").split() if t.strip()]
         if not tokens:
             continue
@@ -1004,23 +1204,28 @@ def extraer_palabras_sincronizadas(
                 model = wm_cls("base", device="cpu", compute_type="int8")
                 tr_fn = getattr(model, "transcribe", None)
                 if callable(tr_fn):
-                    segments, _ = tr_fn(path_mp3, language="es", word_timestamps=True, vad_filter=True)
+                    res_tr: object = tr_fn(path_mp3, language="es", word_timestamps=True, vad_filter=True)
+                    segments: object = res_tr[0] if isinstance(res_tr, tuple) and res_tr else ()
                     out_w: list[dict[str, object]] = []
-                    for seg in segments:
-                        if (time.time() - t0) > timeout_s:
-                            break
-                        for w in (getattr(seg, "words", None) or []):
-                            txt = str(getattr(w, "word", "") or "").strip()
-                            if txt:
-                                ws = float(getattr(w, "start", 0.0))
-                                we = float(getattr(w, "end", ws + 0.08))
-                                out_w.append(
-                                    {
-                                        "start": round(ws, 3),
-                                        "end": round(max(we, ws + 0.08), 3),
-                                        "text": txt,
-                                    }
-                                )
+                    if hasattr(segments, "__iter__"):
+                        for seg in segments:  # noqa: B007
+                            if (time.time() - t0) > timeout_s:
+                                break
+                            words_raw = getattr(seg, "words", None)
+                            if not isinstance(words_raw, list):
+                                continue
+                            for w in words_raw:
+                                txt = str(getattr(w, "word", "") or "").strip()
+                                if txt:
+                                    ws = float(getattr(w, "start", 0.0))
+                                    we = float(getattr(w, "end", ws + 0.08))
+                                    out_w.append(
+                                        {
+                                            "start": round(ws, 3),
+                                            "end": round(max(we, ws + 0.08), 3),
+                                            "text": txt,
+                                        }
+                                    )
                     if len(out_w) >= 3:
                         return out_w
         except Exception:
@@ -1038,7 +1243,7 @@ def calcular_marcas_corte_inteligentes(
     ideales = [(dur_total * i) / float(n_objetivo) for i in range(1, n_objetivo)]
     fronteras = [
         float(str(b["start"]))
-        for b in (bloques_srt or [])
+        for b in bloques_srt
         if 1.6 < float(str(b.get("start") or 0.0)) < dur_total - 1.5
     ]
     marcas: list[float] = []
@@ -1105,7 +1310,7 @@ def generar_sfx_cinematograficos_wav(
         peak_s = float(np.max(np.abs(sello))) or 1.0
         sello = sello / peak_s
         for t_s in marcas_sello:
-            if 0.3 <= float(t_s) <= dur_total - 0.4:
+            if 0.05 <= float(t_s) <= dur_total - 0.4:
                 _mezclar_pulso(buf, float(t_s), sello, ganancia=0.36, sr=sr)
 
     peak_tot = float(np.max(np.abs(buf)))
@@ -1191,8 +1396,8 @@ def medir_loudness_ebur128(path_audio: str, timeout_s: int = 30) -> dict[str, ob
             capture_output=True, text=True, timeout=timeout_s, check=False,
         )
         m = re.search(r"(\{[\s\S]*?\"input_i\"[\s\S]*?\})", p.stderr or "")
-        if m:
-            d = json.loads(m.group(1))
+        if m is not None:
+            d: object = json.loads(m.group(1))
             return {str(k): v for k, v in d.items()} if isinstance(d, dict) else {}
     except Exception:
         pass
@@ -1218,8 +1423,8 @@ def _medir_pass1_mix_audio(
             capture_output=True, text=True, timeout=timeout_s, check=False,
         )
         m = re.search(r"(\{[\s\S]*?\"input_i\"[\s\S]*?\})", p.stderr or "")
-        if m:
-            d = json.loads(m.group(1))
+        if m is not None:
+            d: object = json.loads(m.group(1))
             if isinstance(d, dict) and str(d.get("input_i", "")).strip() not in ("-inf", "inf", ""):
                 return {str(k): v for k, v in d.items()}
     except Exception:
@@ -1284,7 +1489,7 @@ def _extraer_hook_y_mito(cofradia: str, titular: str, laminas_texto: list[object
     if laminas_texto and isinstance(laminas_texto[0], dict):
         cuerpo0 = str(laminas_texto[0].get("cuerpo") or "").strip()
         m_q = re.search(r"([A-ZÁÉÍÓÚÑ][^.!?\n]{14,52})", cuerpo0)
-        if m_q and len(hook) < 12:
+        if m_q is not None and len(hook) < 12:
             hook = m_q.group(1).strip()
         if any(k in cuerpo0.lower() for k in ("creía", "decía", "mito", "siempre", "según la tradición")):
             mito = cuerpo0.split(".")[0][:118]
@@ -1385,12 +1590,12 @@ def renderizar_con_remotion_lab(
             orig_src = "job_lab/orig.jpg"
 
             citas_auto = list(citas_resaltar or [])
-            for lt in laminas_texto or []:
+            for lt in laminas_texto:
                 m = re.search(
                     r"[«\"]([^»\"]{12,120})[»\"]",
                     str((lt if isinstance(lt, dict) else {}).get("cuerpo") or ""),
                 )
-                if m:
+                if m is not None:
                     citas_auto.append(m.group(1))
             cajas_ocr = localizar_cajas_palabras_ocr(doc_rgb, citas_auto)
 
@@ -1425,7 +1630,7 @@ def renderizar_con_remotion_lab(
 
         escenas: list[dict[str, str]] = []
         fuentes_lam = lamina_imgs[:-1] if len(lamina_imgs) > 1 else lamina_imgs
-        for idx, im in enumerate((fuentes_lam or [])[:6]):
+        for idx, im in enumerate(fuentes_lam[:6]):
             fn = f"esc_{idx}.jpg"
             im_s = im.convert("RGB")
             if max(im_s.size) > 1800:
@@ -1438,7 +1643,7 @@ def renderizar_con_remotion_lab(
                 {
                     "imgSrc": f"job_lab/{fn}",
                     "titulo": str(lt.get("titulo") or cofradia).strip()[:76],
-                    "cita": f"«{mc.group(1)}»" if mc else "",
+                    "cita": f"«{mc.group(1)}»" if mc is not None else "",
                 }
             )
 
@@ -1450,7 +1655,7 @@ def renderizar_con_remotion_lab(
         anio_ini_final = (
             int(anio_inicio)
             if (anio_inicio is not None and int(anio_inicio) > 1600)
-            else (max(1800, anio - 28) if anio > 1830 else 1910)
+            else (max(1800, anio - 24) if anio > 1830 else 1910)
         )
         paleta = obtener_paleta_cofradia(cofradia)
 
@@ -1502,9 +1707,16 @@ def renderizar_con_remotion_lab(
         ]
         subprocess.run(cmd_remotion, cwd=remotion_dir, check=True, timeout=timeout_render_s)
 
+        # SFX sincronizados con los nuevos beats visuales de ModosPlataforma.tsx v2
         sfx_wav = os.path.join(tmp_dir, "sfx_lab.wav")
         marcas_sello: list[float] = []
-        if estilo == "expediente_censurado":
+        if composicion_id == "TikTokArchivoHook":
+            marcas_sello = [0.06, round(max(1.2, dur_total - 2.9), 2)]
+        elif composicion_id == "FacebookMemoria":
+            marcas_sello = [0.22, round(max(2.0, dur_total - 4.3), 2)]
+        elif composicion_id == "DocumentalYT16x9":
+            marcas_sello = [0.18, round(dur_total * 0.65, 2)]
+        elif estilo == "expediente_censurado":
             marcas_sello = [round(dur_total * 0.36, 2), round(dur_total * 0.36 + 0.22, 2)]
         elif estilo == "duelo_titulares":
             marcas_sello = [1.15]
