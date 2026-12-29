@@ -1,12 +1,11 @@
-"""Curador de Historias Dual IG v4.4 (Encuadre Fotográfico Profesional + Tipado Estricto).
+"""Curador de Historias Dual IG v4.5 (Encuadre Fotográfico Profesional + Tipado Estricto).
 
-Novedades v4.4:
-- Añade guardas seguras `if sheets_svc is not None:` antes de invocar `.spreadsheets()`
-  para satisfacer el chequeo estricto de tipos de Astral ty 1.0.
-- Mantiene el encuadre museo fotográfico para imágenes horizontales (cero esculturas cortadas),
-  detección de saliencia y todas las características de producción.
-
-Compatible con Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
+Novedades v4.5:
+- Archivo íntegro sin truncados con todas las funciones definidas en orden estricto.
+- Guardas `if sheets_svc is not None:` antes de llamar a `.spreadsheets()` para satisfacer Astral ty 1.0.
+- Encuadre museo fotográfico para imágenes horizontales (cero esculturas cortadas).
+- Detección de saliencia y fallback local OpenCV.
+- Cero Any, cero # type: ignore, Python 3.12+, ruff limpio y redactar_secretos.
 """
 
 from __future__ import annotations
@@ -322,309 +321,183 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
     dec = llamar_ia_json(
         f"Director de Estrategia @lascorrelativasmurcianas. Hoy {ahora_es.strftime('%A %d/%m/%Y %H:%M')}.\n"
         "Prioriza posts que generen FOLLOWS, DMs ARCHIVO y GUARDADOS.\n"
-        f"AUDITORÍA:\n{aud_resumen}\nCANDIDATAS:\n{json.dumps(candidatos[:30], ensure_ascii=False)}\n"
-        'SOLO JSON: {"post_id":"...","estrategia":"...","hora_es":"HH:MM","etiqueta_superior":"MAX 4 PALABRAS"}',
-        tarea="estrategia",
-        claves_requeridas=("post_id", "hora_es"),
+        f"AUDITORÍA:\n{mapa.get('Resumen ejecutivo', '-')}\nMuro hoy: {json.dumps(posts_hoy, ensure_ascii=False)}\n"
+        f"Últimas Stories: {json.dumps(ult_stories, ensure_ascii=False)}\n"
+        'SOLO JSON: {"publicar_hoy": true, "motivo": "..."}',
+        tarea="clasificar",
+        claves_requeridas=("publicar_hoy",),
     )
-    if not isinstance(dec, dict) or not dec.get("post_id"):
-        mejor = sorted(
-            candidatos,
-            key=lambda x: float(str(x.get("tasa_guardado_pct", 0)).replace(",", ".") or 0),
-            reverse=True,
-        )[0]
-        return {
-            "post_id": str(mejor["id"]),
-            "estrategia": "Rescate por Tasa de Guardados",
-            "hora_es": "20:30",
-            "etiqueta_superior": "ARCHIVO HISTÓRICO",
-        }
-    return {
-        "post_id": str(dec.get("post_id") or ""),
-        "estrategia": str(dec.get("estrategia") or "Rescate estratégico"),
-        "hora_es": str(dec.get("hora_es") or "20:30"),
-        "etiqueta_superior": str(dec.get("etiqueta_superior") or "ARCHIVO HISTÓRICO"),
-    }
+    if isinstance(dec, dict) and "publicar_hoy" in dec:
+        return bool(dec["publicar_hoy"]), str(dec.get("motivo") or "Evaluación estratégica.")
+    return True, "Autorizada: sin Story ayer ni hoy."
 
 
-def descargar_post_y_caption(post_id: str) -> tuple[list[Image.Image], str, str]:
-    global META_GRAPH_VERSION
-    META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID)
-    raw = cffi_requests.get(
-        meta_api.meta_url(post_id, META_GRAPH_VERSION),
-        params={
-            "fields": "id,caption,timestamp,media_type,media_url,thumbnail_url,children{media_type,media_url,thumbnail_url}",
-            "access_token": META_TOKEN,
-        },
-        timeout=20,
-    ).json()
-    r: dict[str, object] = raw if isinstance(raw, dict) else {"error": {"message": "Respuesta Meta inválida"}}
-    if meta_api.es_error_version_obsoleta(r):
-        META_GRAPH_VERSION = meta_api.resolver_version_meta(META_IG_ID, META_TOKEN, sheets_svc, SHEET_ID, forzar_probe=True)
-        raw2 = cffi_requests.get(
-            meta_api.meta_url(post_id, META_GRAPH_VERSION),
-            params={
-                "fields": "id,caption,timestamp,media_type,media_url,thumbnail_url,children{media_type,media_url,thumbnail_url}",
-                "access_token": META_TOKEN,
-            },
-            timeout=20,
-        ).json()
-        r = raw2 if isinstance(raw2, dict) else {"error": {"message": "Respuesta Meta inválida"}}
-    if "error" in r:
-        raise RuntimeError(f"Error leyendo post {post_id}: {redactar_secretos(str(r['error']))}")
+def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
+    if os.path.isdir("musica"):
+        locales = [
+            os.path.join("musica", f)
+            for f in os.listdir("musica")
+            if f.lower().endswith((".mp3", ".ogg", ".wav", ".m4a"))
+        ]
+        if locales:
+            return random.choice(locales), 0
+    candidatas = list(MARCHAS_LIBRES)
+    random.shuffle(candidatas)
+    headers = {"User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"}
+    for nombre, url, start_sec in candidatas:
+        if not url_publica_segura(url, verificar_dns=False):
+            continue
+        destino = os.path.join(tmp_dir, nombre)
+        for metodo in ("requests", "curl_cffi"):
+            try:
+                r = (
+                    requests.get(url, headers=headers, timeout=30, allow_redirects=True)
+                    if metodo == "requests"
+                    else cffi_requests.get(url, headers=headers, impersonate="chrome", timeout=30)
+                )
+                if r.status_code == 200 and len(r.content) > 50_000:
+                    with open(destino, "wb") as f:
+                        f.write(r.content)
+                    return destino, start_sec
+            except Exception:
+                pass
+    raise RuntimeError("No se pudo descargar ninguna marcha libre de derechos.")
 
-    caption = str(r.get("caption") or "").strip()
-    post_fecha_es = ""
-    if r.get("timestamp"):
+
+def _recortar_logo_circular(img_pil: Image.Image, size: int = 86) -> Image.Image:
+    im = img_pil.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.paste(im, (0, 0), mask)
+    return out
+
+
+def _obtener_logo_corporativo_pil() -> Image.Image | None:
+    if drive_svc is None:
+        return None
+    for q in (
+        "(name = 'logo_corporativo_fijo.jpeg' or name = 'logo_corporativo_fijo.png' or name = 'logo.png') and trashed = false",
+        "(name contains 'logo_corporativo' or name contains 'extra_logo') and trashed = false",
+    ):
         try:
-            post_fecha_es = (
-                datetime.strptime(str(r["timestamp"]), "%Y-%m-%dT%H:%M:%S%z")
-                .astimezone(TZ_ES)
-                .strftime("%d/%m/%Y")
+            resp = (
+                drive_svc.files()
+                .list(
+                    q=q,
+                    pageSize=3,
+                    fields="files(id, name)",
+                    includeItemsFromAllDrives=True,
+                    supportsAllDrives=True,
+                )
+                .execute()
             )
+            files = resp.get("files") if isinstance(resp, dict) else []
+            if isinstance(files, list) and files and isinstance(files[0], dict):
+                b = descargar_drive_por_id(str(files[0].get("id") or ""))
+                if b:
+                    with Image.open(io.BytesIO(b)) as im:
+                        return im.convert("RGBA")
         except Exception:
             pass
-    urls_img: list[str] = []
-    children_obj = r.get("children")
-    hijos = children_obj.get("data") if isinstance(children_obj, dict) else None
-    if isinstance(hijos, list) and hijos:
-        indices = [0] + ([1] if len(hijos) >= 3 else []) + ([len(hijos) // 2] if len(hijos) >= 5 else []) + ([len(hijos) - 1] if len(hijos) >= 2 else [])
-        for i in dict.fromkeys(indices):
-            it = hijos[i]
-            if isinstance(it, dict):
-                u = it.get("thumbnail_url") if it.get("media_type") == "VIDEO" else it.get("media_url")
-                if u:
-                    urls_img.append(str(u))
-    else:
-        u = r.get("thumbnail_url") if r.get("media_type") == "VIDEO" else r.get("media_url")
-        if u:
-            urls_img.append(str(u))
-    imagenes: list[Image.Image] = []
-    for u in urls_img[:4]:
-        if not url_publica_segura(u, verificar_dns=False):
-            continue
-        resp = requests.get(u, timeout=20)
-        if resp.status_code == 200 and len(resp.content) > 2000:
-            with Image.open(io.BytesIO(resp.content)) as im:
-                imagenes.append(im.convert("RGBA"))
-    if not imagenes:
-        raise RuntimeError(f"No se pudieron descargar imágenes del post {post_id}.")
-    return imagenes, caption, post_fecha_es
+    return None
 
 
-def redactar_y_verificar_guion_cliffhanger(
-    caption_post: str, post_fecha_es: str, ahora_es: datetime
-) -> dict[str, object]:
-    ctx_temp = contexto_temporal_y_liturgico(caption_post, post_fecha_es, ahora_es)
-    mapa_aud = _leer_mapa_auditoria()
-    ganchos_top = mapa_aud.get("Qué funciona en tus Top 5", "") + "\n" + mapa_aud.get("5 Ganchos listos para usar", "")
-    d: dict[str, object] = llamar_ia_json(
-        f"""Eres Director Editorial de 'Las Correlativas Murcianas' (Murcia capital).
-{ctx_temp}
-{LEXICO_MURCIANO_REGLA}
-Patrones Top IG:\n{ganchos_top[:700]}
-Caption:\n{caption_post[:2200]}
-Crea una Story cliffhanger con 'profundidad' ('BREVE_IMPACTO' 45-55 pal. o 'CRONICA_RICA' 68-85 pal.), 'titular_historia' (máx 8 pal.), 'subtitulo_historia' (máx 7 pal.), 'datos_pantalla' (2-3 frases con hechos/citas « ») y 'locucion' (sin cliches IA, invitando a tocar el perfil arriba).
-SOLO JSON: {{"profundidad":"BREVE_IMPACTO|CRONICA_RICA","titular_historia":"...","subtitulo_historia":"...","datos_pantalla":["..."],"locucion":"..."}}""",
-        tarea="estrategia",
-        claves_requeridas=("titular_historia", "locucion"),
-    ) or {
-        "profundidad": "CRONICA_RICA",
-        "titular_historia": "El documento olvidado que explica esta cofradía",
-        "subtitulo_historia": "Hemeroteca Histórica de Murcia",
-        "datos_pantalla": ["Testimonio conservado en nuestra hemeroteca murciana.", "Consulta el facsímil original completo en el muro."],
-        "locucion": "Este documento de la hemeroteca murciana guarda detalles poco conocidos sobre nuestra Semana Santa. Toca nuestro perfil arriba para leerlo.",
-    }
-
-    ver = llamar_ia_json(
-        f"Verificador Temporal y de Léxico Murciano.\n{ctx_temp}\n{LEXICO_MURCIANO_REGLA}\nCaption: {caption_post[:1400]}\nBorrador: {json.dumps(d, ensure_ascii=False)}\n"
-        'SOLO JSON: {"aprobado":true,"motivo":"...","titular_corregido":"...","datos_pantalla_corregidos":["..."],"locucion_corregida":"..."}',
-        tarea="auditar",
-        claves_requeridas=("aprobado",),
-    )
-    if isinstance(ver, dict) and ver.get("aprobado") is False and ver.get("locucion_corregida"):
-        d["titular_historia"] = ver.get("titular_corregido") or d["titular_historia"]
-        if isinstance(ver.get("datos_pantalla_corregidos"), list) and ver["datos_pantalla_corregidos"]:
-            d["datos_pantalla"] = ver["datos_pantalla_corregidos"]
-        d["locucion"] = ver["locucion_corregida"]
-
-    loc = _sanear_palabros_murcia(re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", str(d.get("locucion", "")))).strip())
-    tit = _sanear_palabros_murcia(re.sub(r"[*_#\[\]]", "", str(d.get("titular_historia", "Hallazgo en nuestro archivo"))).strip())
-    sub = _sanear_palabros_murcia(re.sub(r"[*_#\[\]]", "", str(d.get("subtitulo_historia", "Archivo de Murcia"))).strip())
-    raw_datos = d.get("datos_pantalla")
-    datos_p = [
-        _sanear_palabros_murcia(re.sub(r"[*_#\[\]]", "", str(x)).strip())
-        for x in (raw_datos if isinstance(raw_datos, list) else [])
-        if str(x).strip()
-    ]
-    return {
-        "profundidad": str(d.get("profundidad") or "CRONICA_RICA").upper(),
-        "titular_historia": tit,
-        "subtitulo_historia": sub,
-        "datos_pantalla": datos_p,
-        "locucion": loc,
-    }
-
-
-def _formato_tiempo_srt(segundos: float) -> str:
-    ms = max(0, int(round(segundos * 1000)))
-    return f"{ms // 3600000:02d}:{(ms % 3600000) // 60000:02d}:{(ms % 60000) // 1000:02d},{ms % 1000:03d}"
-
-
-def obtener_duracion_audio(path_audio: str) -> float:
-    out = subprocess.check_output(
-        [_bin("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path_audio],
-        timeout=20,
-    )
-    return float(out.decode().strip())
-
-
-def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str) -> None:
-    path_wav = path_mp3 + ".src.wav"
-    if audio_bytes.startswith(b"RIFF"):
-        with open(path_wav, "wb") as fw:
-            fw.write(audio_bytes)
-    else:
-        with wave.open(path_wav, "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(24000)
-            wf.writeframes(audio_bytes)
-    subprocess.run(
-        [_bin("ffmpeg"), "-y", "-i", path_wav, "-ar", "48000", "-ac", "2", "-b:a", "128k", path_mp3],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
-    )
+def descargar_drive_por_id(file_id: str) -> bytes:
+    if not file_id:
+        return b""
+    if drive_svc is not None:
+        try:
+            with io.BytesIO() as fh:
+                dl = MediaIoBaseDownload(fh, drive_svc.files().get_media(fileId=file_id, supportsAllDrives=True))
+                done = False
+                while not done:
+                    _, done = dl.next_chunk()
+                data = fh.getvalue()
+                if data and len(data) > 300:
+                    return data
+        except Exception:
+            pass
+    s = cffi_requests.Session(impersonate="chrome")
     try:
-        os.remove(path_wav)
-    except Exception:
-        pass
-
-
-def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> bool:
-    estilo = "Mature adult male Spanish documentary narrator from Spain (Castilian accent). Deep warm baritone voice."
-    for k in GEMINI_KEYS:
-        client = genai.Client(api_key=k, http_options=types.HttpOptions(api_version="v1beta", timeout=45_000))
-        for mod in MODELOS_GEMINI_TTS:
+        for url in (
+            f"https://drive.google.com/uc?export=download&id={file_id}",
+            f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
+            f"https://lh3.googleusercontent.com/d/{file_id}=s2400",
+        ):
             try:
-                sc = types.SpeechConfig(
-                    voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")),
-                    language_code="es-ES",
-                )
-                resp = client.models.generate_content(
-                    model=mod,
-                    contents=f"[{estilo}] {texto}",
-                    config=types.GenerateContentConfig(response_modalities=["AUDIO"], speech_config=sc),
-                )
-                for cand in (getattr(resp, "candidates", None) or []):
-                    for part in (getattr(getattr(cand, "content", None), "parts", None) or []):
-                        inl = getattr(part, "inline_data", None)
-                        if inl and getattr(inl, "data", None):
-                            _guardar_bytes_audio_a_mp3(bytes(inl.data), path_mp3)
-                            return True
-            except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                    break
-    return False
+                r = s.get(url, timeout=25)
+                if (
+                    r.status_code == 200
+                    and len(r.content) > 300
+                    and "text/html" not in (r.headers.get("content-type") or "").lower()
+                ):
+                    return bytes(r.content)
+            except Exception:
+                pass
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+    return b""
 
 
-async def _sintetizar_edge_tts(texto: str, path_mp3: str) -> list[tuple[float, float, str]]:
-    comm = edge_tts.Communicate(texto, VOZ_NARRACION_RESPALDO, rate="-2%", pitch="-6Hz", boundary="WordBoundary")
-    eventos: list[tuple[float, float, str]] = []
-    with open(path_mp3, "wb") as f_out:
-        async for chunk in comm.stream():
-            if chunk.get("type") == "audio":
-                data_b = chunk.get("data")
-                if isinstance(data_b, (bytes, bytearray)):
-                    f_out.write(data_b)
-            elif chunk.get("type") in ("WordBoundary", "SentenceBoundary"):
-                off = float(str(chunk.get("offset", 0) or 0)) / 10_000_000.0
-                dur = float(str(chunk.get("duration", 0) or 0)) / 10_000_000.0
-                txt = str(chunk.get("text") or "").strip()
-                if txt:
-                    eventos.append((off, off + max(dur, 0.14), txt))
-    return eventos
-
-
-def generar_voz_y_srt(texto: str, path_mp3: str, path_srt: str) -> float:
-    ok_gemini = False
+def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set[str]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    excl = ("logo", "escudo", "marca", "watermark", "lcm", "cover", "portada")
+    if drive_svc is None:
+        return out
     try:
-        ok_gemini = _sintetizar_gemini_tts(texto, path_mp3)
-    except Exception:
-        pass
-    eventos: list[tuple[float, float, str]] = []
-    if ok_gemini:
-        duracion = obtener_duracion_audio(path_mp3)
-        palabras = [w for w in texto.split() if w.strip()]
-        pesos = [
-            max(2.0, float(len(w)) + (1.3 if w.endswith((".", "!", "?")) else 0.7 if w.endswith((",", ";", ":")) else 0.0))
-            for w in palabras
-        ]
-        tot, cur_t = (sum(pesos) or 1.0), 0.04
-        for w, p in zip(palabras, pesos, strict=True):
-            dw = max(0.08, (duracion - 0.08) * (p / tot))
-            eventos.append((cur_t, cur_t + dw, w))
-            cur_t += dw
-    else:
-        eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
-        duracion = obtener_duracion_audio(path_mp3)
-
-    bloques: list[tuple[float, float, str]] = []
-    grupo: list[tuple[float, float, str]] = []
-    for ev in eventos:
-        grupo.append(ev)
-        if len(grupo) >= 4 or ev[2].endswith((".", ",", ";", ":", "!", "?")):
-            t_ini = grupo[0][0] + 0.04
-            bloques.append((t_ini, max(grupo[-1][1] + 0.04, t_ini + 0.42), " ".join(g[2] for g in grupo)))
-            grupo = []
-    if grupo:
-        bloques.append((grupo[0][0] + 0.04, max(grupo[-1][1] + 0.04, duracion + 0.04), " ".join(g[2] for g in grupo)))
-    with open(path_srt, "w", encoding="utf-8") as f_srt:
-        for i, (ini, fin, txt) in enumerate(bloques, 1):
-            f_srt.write(f"{i}\n{_formato_tiempo_srt(ini)} --> {_formato_tiempo_srt(fin)}\n{txt}\n\n")
-    return duracion
-
-
-def envolver_texto(
-    draw: ImageDraw.ImageDraw,
-    texto: str,
-    fuente: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-    max_w: int,
-    max_lineas: int = 2,
-) -> list[str]:
-    lineas: list[str] = []
-    actual = ""
-    for p in (texto or "").split():
-        prueba = f"{actual} {p}".strip()
-        if draw.textbbox((0, 0), prueba, font=fuente)[2] <= max_w or not actual:
-            actual = prueba
-        else:
-            lineas.append(actual)
-            actual = p
-    if actual:
-        lineas.append(actual)
-    return lineas[:max_lineas]
+        pt: str | None = None
+        while True:
+            r = (
+                drive_svc.files()
+                .list(
+                    q=f"'{folder_id}' in parents and trashed = false",
+                    pageSize=100,
+                    pageToken=pt,
+                    fields="nextPageToken, files(id, name, mimeType)",
+                    includeItemsFromAllDrives=True,
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+            files = r.get("files", []) if isinstance(r, dict) else []
+            for f in files if isinstance(files, list) else []:
+                if not isinstance(f, dict):
+                    continue
+                fid, nom = str(f.get("id") or "").strip(), str(f.get("name") or "").strip()
+                nom_l, mime = nom.lower(), str(f.get("mimeType") or "").lower()
+                if any(p in nom_l for p in excl):
+                    continue
+                if (
+                    ("image" in mime or os.path.splitext(nom_l)[1] in (".jpg", ".jpeg", ".png", ".webp", ".jfif"))
+                    and fid.lower() not in ids_usados
+                    and nom_l not in ids_usados
+                ):
+                    out.append({"id": fid, "nombre": nom, "mime": mime})
+            pt = r.get("nextPageToken") if isinstance(r, dict) else None
+            if not pt or len(out) >= 100:
+                break
+    except Exception as e:
+        print(f"   [Aviso listar fototeca] {redactar_secretos(str(e))[:140]}")
+    out.sort(key=lambda x: x["nombre"].lower())
+    return out
 
 
-def _recortar_foco_vertical(
-    src_rgb: Image.Image,
-    target_w: int,
-    target_h: int,
-    caja_sujeto: tuple[float, float, float, float],
-) -> Image.Image:
-    rw, rh = src_rgb.size
-    ratio_src = rw / max(1, rh)
-    ratio_dst = target_w / max(1, target_h)
-    if ratio_src >= ratio_dst:
-        nh = target_h
-        nw = max(target_w, int(round(target_h * ratio_src)))
-    else:
-        nw = target_w
-        nh = max(target_h, int(round(target_w / max(0.1, ratio_src))))
-    scaled = src_rgb.resize((nw, nh), Image.Resampling.LANCZOS)
-    y0, x0, y1, x1 = caja_sujeto
-    cx = max(0, min(nw - target_w, int(round((x0 + x1) * 0.5 * nw - target_w * 0.5))))
-    cy = max(0, min(nh - target_h, int(round((y0 + (y1 - y0) * 0.44) * nh - target_h * 0.5))))
-    return scaled.crop((cx, cy, cx + target_w, cy + target_h))
+def _normalizar_caja_sujeto(raw_caja: object) -> tuple[float, float, float, float] | None:
+    if not isinstance(raw_caja, list) or len(raw_caja) != 4:
+        return None
+    try:
+        vals = [float(str(v)) for v in raw_caja]
+    except ValueError:
+        return None
+    esc = 1.0 if max(vals) <= 1.05 else 1000.0
+    y0, x0, y1, x1 = [max(0.0, min(1.0, v / esc)) for v in vals]
+    if y1 <= y0 + 0.08 or x1 <= x0 + 0.08:
+        return None
+    return y0, x0, y1, x1
 
 
 def _detectar_sujeto_saliencia_opencv(img_pil: Image.Image) -> tuple[float, float, float, float]:
@@ -657,6 +530,76 @@ def _detectar_sujeto_saliencia_opencv(img_pil: Image.Image) -> tuple[float, floa
     except Exception:
         pass
     return 0.12, 0.18, 0.88, 0.82
+
+
+def _analizar_contexto_y_encuadre_vision(
+    img_pil: Image.Image,
+) -> tuple[str, tuple[float, float, float, float]]:
+    subtitulo = "Archivo Histórico de Murcia"
+    caja_vis: tuple[float, float, float, float] | None = None
+    try:
+        thumb = img_pil.convert("RGB").copy()
+        thumb.thumbnail((896, 896), Image.Resampling.LANCZOS)
+        with io.BytesIO() as buf:
+            thumb.save(buf, format="JPEG", quality=84)
+            jpg_b = buf.getvalue()
+        thumb.close()
+
+        ia_mod = _mod_opcional("ia_comite")
+        fn = getattr(ia_mod, "analizar_documento_multimotor", None) if ia_mod is not None else None
+        if callable(fn):
+            prompt = (
+                "Eres director de fotografía y conservador de arte de la Semana Santa de Murcia.\n"
+                "1) Escribe 'subtitulo' (máximo 5 palabras: cofradía/templo/paso o 'Archivo Histórico de Murcia').\n"
+                "2) Localiza en 'caja_sujeto' [ymin, xmin, ymax, xmax] (escala 0 a 1000) el elemento principal "
+                "a mostrar en un encuadre vertical profesional (normalmente la escultura, Cristo, Virgen o paso entero "
+                "incluyendo coronas/cruces y sin cortar rostros).\n"
+                'SOLO JSON: {"subtitulo":"...","caja_sujeto":[120,200,880,800]}'
+            )
+            d: object = fn(
+                jpg_b,
+                "image/jpeg",
+                prompt,
+                max_seg=45,
+                max_tokens=260,
+                tarea="extraer",
+                nivel_razonamiento="MINIMAL",
+                claves_requeridas=("subtitulo",),
+            )
+            if isinstance(d, dict):
+                raw_sub = str(d.get("subtitulo") or "").strip()
+                if raw_sub:
+                    txt = _sanear_palabros_murcia(re.sub(r"[*_#\[\]\"]", "", raw_sub).strip())
+                    if txt and len(txt) <= 50 and "no puedo" not in txt.lower():
+                        subtitulo = txt
+                caja_vis = _normalizar_caja_sujeto(d.get("caja_sujeto"))
+    except Exception:
+        pass
+
+    caja_final = caja_vis if caja_vis is not None else _detectar_sujeto_saliencia_opencv(img_pil)
+    return subtitulo, caja_final
+
+
+def _recortar_foco_vertical(
+    src_rgb: Image.Image,
+    target_w: int,
+    target_h: int,
+    caja_sujeto: tuple[float, float, float, float],
+) -> Image.Image:
+    rw, rh = src_rgb.size
+    ratio_src = rw / max(1, rh)
+    ratio_dst = target_w / max(1, target_h)
+    if ratio_src >= ratio_dst:
+        nh = target_h
+        nw = max(target_w, int(round(target_h * ratio_src)))
+    else:
+        nw = target_w
+        nh = max(target_h, int(round(target_w / max(0.1, ratio_src))))
+    scaled = src_rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+    y0, x0, y1, x1 = caja_sujeto
+    cx = max(0, min(nw - target_w, int(round((x0 + x1) * 0.5 * nw - target_w * 0.5))))
+    cy = max(0, min(nh - target_h, int(round((y0 + (y1 - y0) * 0.44) * nh - target_h * 0.5))))
+    return scaled.crop((cx, cy, cx + target_w, cy + target_h))
 
 
 def _preparar_fondo_atmosferico_museo(src_rgb: Image.Image, caja: tuple[float, float, float, float], W: int = 1080, H: int = 1920) -> Image.Image:
@@ -876,9 +819,138 @@ def determinar_turno_story() -> str:
     return "FOTOTECA"
 
 
+def construir_story_fotografia_inedita_mp4(
+    tmp_dir: str,
+    img_pil: Image.Image,
+    audio_marcha: str,
+    marcha_start: int,
+    out_mp4: str,
+    subtitulo_contexto: str = "Archivo Histórico de Murcia",
+    caja_sujeto: tuple[float, float, float, float] | None = None,
+) -> str:
+    W, H, fps, duracion = 1080, 1920, 30, 15.0
+    frames_total = int(round(duracion * fps))
+    src = img_pil.convert("RGB")
+    rw, rh = src.size
+    ratio_src = rw / max(1, rh)
+    caja = caja_sujeto if caja_sujeto is not None else _detectar_sujeto_saliencia_opencv(src)
+    es_horizontal = ratio_src >= 1.15
+
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    f_top = cargar_fuente(FONT_SERIF_BOLD, 20)
+    f_titulo = cargar_fuente(FONT_SERIF_BOLD, 46)
+    f_sub = cargar_fuente(FONT_SERIF_ITALIC, 24)
+    f_pie = cargar_fuente(FONT_SERIF_BOLD, 22)
+    f_pie_sub = cargar_fuente(FONT_SERIF_ITALIC, 18)
+
+    draw.rectangle([(36, 36), (W - 36, H - 36)], outline=(212, 175, 55, 115), width=2)
+    draw.text((W // 2, 266), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 245), font=f_top, anchor="mm")
+    draw.line([(300, 290), (780, 290)], fill=(212, 175, 55, 165), width=2)
+    draw.text((W // 2 + 3, 344), "Imágenes de nuestro pasado", fill=(0, 0, 0, 220), font=f_titulo, anchor="mm")
+    draw.text((W // 2, 341), "Imágenes de nuestro pasado", fill=(245, 240, 230, 255), font=f_titulo, anchor="mm")
+    if subtitulo_contexto:
+        sub_s = _sanear_palabros_murcia(subtitulo_contexto)[:45]
+        draw.text((W // 2 + 1, 396), sub_s, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
+        draw.text((W // 2, 395), sub_s, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
+
+    logo_img = _obtener_logo_corporativo_pil()
+    bx1, by1 = (W - 540) // 2, 1500
+    draw.rounded_rectangle([(bx1, by1), (bx1 + 540, by1 + 114)], radius=20, fill=(18, 9, 9, 232), outline=(212, 175, 55, 230), width=2)
+    if logo_img is not None:
+        logo_circ = _recortar_logo_circular(logo_img, 86)
+        overlay.paste(logo_circ, (bx1 + 16, by1 + 14), logo_circ)
+        tx = bx1 + 118
+    else:
+        tx = bx1 + 26
+    draw.text((tx, by1 + 42), "@lascorrelativasmurcianas", fill=(212, 175, 55, 255), font=f_pie, anchor="lm")
+    draw.text((tx, by1 + 74), "Fototeca Histórica de Murcia", fill=(244, 239, 230, 230), font=f_pie_sub, anchor="lm")
+
+    af = (
+        f"[2:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+        f"atrim=0:{duracion:.2f},dynaudnorm=f=150:g=15,"
+        f"afade=t=in:st=0:d=1.0,afade=t=out:st={duracion - 2.2:.2f}:d=2.2,"
+        f"loudnorm=I=-14:TP=-1.5:LRA=7[aout]"
+    )
+
+    if es_horizontal:
+        rec_fg, vp_x, vp_y, vp_w, vp_h, fx_rel, fy_rel = _preparar_recorte_museo_horizontal(src, caja)
+        bg_img = _preparar_fondo_atmosferico_museo(src, caja, W=W, H=H)
+
+        draw.rectangle([(vp_x - 8, vp_y - 6), (vp_x + vp_w + 8, vp_y + vp_h + 12)], fill=(0, 0, 0, 120))
+        draw.rectangle([(vp_x - 3, vp_y - 3), (vp_x + vp_w + 3, vp_y + vp_h + 3)], outline=(212, 175, 55, 225), width=3)
+
+        bg_path = os.path.join(tmp_dir, "foto_bg_museo.jpg")
+        fg_path = os.path.join(tmp_dir, "foto_fg_museo.jpg")
+        ov_path = os.path.join(tmp_dir, "foto_overlay.png")
+        bg_img.save(bg_path, quality=92)
+        rec_fg.resize((int(vp_w * 1.35), int(vp_h * 1.35)), Image.Resampling.LANCZOS).save(fg_path, quality=95)
+        overlay.save(ov_path)
+
+        zp_fg = (
+            f"z='1.0+0.07*(on/{frames_total})':"
+            f"x='max(0,min(iw-iw/zoom,iw*{fx_rel:.3f}-iw/(2*zoom)))':"
+            f"y='max(0,min(ih-ih/zoom,ih*{fy_rel:.3f}-ih/(2*zoom)))'"
+        )
+        vf = (
+            f"[0:v]scale={W}:{H}[bg];"
+            f"[3:v]zoompan={zp_fg}:d={frames_total}:s={vp_w}x{vp_h}:fps={fps}[fg];"
+            f"[bg][fg]overlay={vp_x}:{vp_y}[comp];"
+            f"[comp][1:v]overlay=0:0,format=yuv420p[vout]"
+        )
+        subprocess.run(
+            [
+                _bin("ffmpeg"), "-y",
+                "-loop", "1", "-i", bg_path,
+                "-i", ov_path,
+                "-ss", str(marcha_start), "-i", audio_marcha,
+                "-loop", "1", "-i", fg_path,
+                "-filter_complex", f"{vf};{af}",
+                "-map", "[vout]", "-map", "[aout]",
+                "-t", f"{duracion:.2f}", "-r", str(fps),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k",
+                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4,
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
+        )
+        return out_mp4
+
+    full_bleed = _recortar_foco_vertical(src, int(W * 1.25), int(H * 1.25), caja)
+    arr = np.array(full_bleed, dtype=np.float32)
+    ys = np.arange(arr.shape[0], dtype=np.float32)[:, None]
+    dark = np.clip(
+        np.maximum(
+            np.clip((480.0 - ys) / 480.0, 0.0, 1.0) ** 1.3 * 0.88,
+            np.clip((ys - (arr.shape[0] - 580.0)) / 580.0, 0.0, 1.0) ** 1.2 * 0.90,
+        ),
+        0.0,
+        0.93,
+    )[:, :, None]
+    bg_path = os.path.join(tmp_dir, "foto_bg_hires.jpg")
+    Image.fromarray(
+        np.clip(arr * (1.0 - dark) + np.array([16.0, 9.0, 9.0], dtype=np.float32) * dark, 0, 255).astype(np.uint8)
+    ).save(bg_path, quality=94)
+
+    ov_path = os.path.join(tmp_dir, "foto_overlay.png")
+    overlay.save(ov_path)
+    zp = f"z='1.0+0.07*(on/{frames_total})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*(0.45+0.03*cos(on/100))'"
+    vf = f"[0:v]scale=1620:2880,zoompan={zp}:d={frames_total}:s=1080x1920:fps={fps}[zoomed];[zoomed][1:v]overlay=0:0,format=yuv420p[vout]"
+    subprocess.run(
+        [
+            _bin("ffmpeg"), "-y", "-loop", "1", "-i", bg_path, "-i", ov_path, "-ss", str(marcha_start), "-i", audio_marcha,
+            "-filter_complex", f"{vf};{af}", "-map", "[vout]", "-map", "[aout]",
+            "-t", f"{duracion:.2f}", "-r", str(fps),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k",
+            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4,
+        ],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
+    )
+    return out_mp4
+
+
 def main() -> None:
     print("==================================================")
-    print("  CURADOR DE HISTORIAS DUAL v4.4 (ENCUADRE MUSEO)")
+    print("  CURADOR DE HISTORIAS DUAL v4.5 (ENCUADRE MUSEO)")
     print("==================================================")
     ahora_check = datetime.now(TZ_ES)
     autorizado, motivo_aut = comprobar_autorizacion_especialistas_ig(ahora_check)
