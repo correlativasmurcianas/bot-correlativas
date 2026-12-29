@@ -1,4 +1,4 @@
-"""Suite offline integral del ecosistema @lascorrelativasmurcianas (v2 — Fases 1-8).
+"""Suite offline integral del ecosistema @lascorrelativasmurcianas (v2.1 — Fases 1-8).
 
 Valida sin llamadas reales de red ni gasto de tokens IA:
 - Contratos base, paleta real 15 cofradías, SSRF/DNS, redacción total y Meta v27.0.
@@ -10,7 +10,7 @@ Valida sin llamadas reales de red ni gasto de tokens IA:
 - Re-adaptación -14 LUFS + alimiter, Monetización (CSV anti-formula) y Landing RGPD/PWA.
 - Plano de control omnicanal: `uso_por_plataforma` (cero bloqueos cruzados),
   `videoteca_tombstones`, `paso_key`, `ModoAutonomia` fail-closed, Observadores de estilo,
-  bloqueo de reordenación (`bloqueado=1`) y `ecosistema_preparador.py` v2.0.
+  bloqueo de reordenación (`bloqueado=1`) y `ecosistema_preparador.py` v2.1.
 - Rigor documental de Libros 1 y 2 (`BIBLIOGRAFIA_SECUNDARIA_CITADA`, Cronólogo
   Reconciliador Salzillo, Lagunas Semana Santa y Reconciliador La Verdad/El Tiempo/Línea).
 
@@ -162,6 +162,20 @@ SAMPLE_WFS_GML = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+def _int_seguro(valor: object, defecto: int = 0) -> int:
+    try:
+        return int(str(valor if valor is not None else defecto).strip())
+    except ValueError:
+        return defecto
+
+
+def _float_seguro(valor: object, defecto: float = 0.0) -> float:
+    try:
+        return float(str(valor if valor is not None else defecto).replace(",", ".").strip())
+    except ValueError:
+        return defecto
+
+
 class FakeCatastroHttp:
     def __init__(self) -> None:
         self.calls: int = 0
@@ -173,8 +187,6 @@ class FakeCatastroHttp:
 
 
 class FakeOmniHttp:
-    """Simula Meta Graph v27, RTVE, Archive.org, Wikimedia, YouTube, TikTok y Threads."""
-
     def __init__(self) -> None:
         self.posts_enviados: list[tuple[str, dict[str, object]]] = []
         self.hace_72h = (datetime.now(timezone.utc) - timedelta(hours=72)).replace(microsecond=0).isoformat()
@@ -583,7 +595,7 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 cola = obtener_cola_cronologica(conn, solo_descargables=True)
                 self.assertEqual(len(cola), 1)
                 self.assertEqual(cola[0]["anio"], 1932)
-                self.assertGreater(int(cola[0]["score_suceso"]), 0)
+                self.assertGreater(_int_seguro(cola[0]["score_suceso"]), 0)
             finally:
                 conn.close()
 
@@ -675,22 +687,22 @@ class TestEcosistemaCompleto(unittest.TestCase):
             base = Path(tmp)
             db = base / "eco.db"
             aud_fb = ejecutar_auditoria_facebook(db, base / "out", "1001", "tok_fb", transport=http)
-            self.assertEqual(aud_fb["page_media_view_28d"], 15000)
-            self.assertEqual(aud_fb["nuevos_leads_archivo"], 1)
+            self.assertEqual(_int_seguro(aud_fb["page_media_view_28d"]), 15000)
+            self.assertEqual(_int_seguro(aud_fb["nuevos_leads_archivo"]), 1)
             self.assertIn("modo_autonomia", aud_fb)
             self.assertIn("confianza_piloto", aud_fb)
 
             aud_yt = ejecutar_auditoria_youtube(db, base / "out", "tok_yt", transport=http)
-            self.assertEqual(aud_yt["horas_visualizacion_90d"], 20.0)
+            self.assertEqual(_float_seguro(aud_yt["horas_visualizacion_90d"]), 20.0)
             self.assertIn("ypp_subs_1000_pct", aud_yt)
             self.assertIn("ypp_shorts_10m_pct_90d", aud_yt)
 
             aud_tk = ejecutar_auditoria_tiktok(db, base / "out", "tok_tk", post_transport=http)
-            self.assertEqual(aud_tk["videos_analizados"], 1)
+            self.assertEqual(_int_seguro(aud_tk["videos_analizados"]), 1)
             self.assertIn("modo_autonomia", aud_tk)
 
             aud_th = ejecutar_auditoria_threads(db, base / "out", "tok_th", get_transport=http)
-            self.assertEqual(aud_th["threads_analizados"], 1)
+            self.assertEqual(_int_seguro(aud_th["threads_analizados"]), 1)
 
             p_reels = piezas_desde_cola_reels(
                 [["R1", "REEL", "Coloraos", "La Verdad", "1954", "", "Resumen", "[]", "[]", "https://drive.google.com/file/d/abc1234567890123/view"]]
@@ -726,7 +738,7 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 doc = preparar_documental_largo_y_enviar_telegram(
                     conn, "Murcia Barroca", "Documental histórico.", caps, base / "yt", banda_sonora_mp3=Path("bgm.mp3")
                 )
-                self.assertEqual(doc["duracion_total_s"], 570.0)
+                self.assertEqual(_float_seguro(doc["duracion_total_s"]), 570.0)
                 cmd_ff = doc["comando_ffmpeg"]
                 if not isinstance(cmd_ff, list):
                     self.fail("comando_ffmpeg debe ser una lista.")
@@ -787,7 +799,7 @@ class TestEcosistemaCompleto(unittest.TestCase):
             res_rep = ejecutar_plan_omnicanal(
                 Path("m.mp4"), base / "rep", "pieza1", dry_run=True, manifiesto_path=base / "rep_m.json"
             )
-            self.assertEqual(res_rep["total_variantes"], 8)
+            self.assertEqual(_int_seguro(res_rep["total_variantes"]), 8)
 
     def test_06_monetizacion_funnel_y_landing_pages(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -832,8 +844,8 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 self.assertEqual(exportar_suscriptores_csv(conn, csv_p), 1)
                 self.assertIn("'=CMD(", csv_p.read_text(encoding="utf-8"))
                 kpi = calcular_metricas_funnel(conn)
-                self.assertEqual(kpi["ingresos_totales_eur"], 34.9)
-                self.assertEqual(kpi["ventas_preventa_fisica"], 1)
+                self.assertEqual(_float_seguro(kpi["ingresos_totales_eur"]), 34.9)
+                self.assertEqual(_int_seguro(kpi["ventas_preventa_fisica"]), 1)
             finally:
                 conn.close()
 
@@ -983,7 +995,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 registrar_tombstone_videoteca(conn, "clip_muerto", "clip", motivo="test_borrado")
                 marcar_uso_plataforma(conn, Plataforma.FACEBOOK, "clip_vivo", "PUBLICADO")
 
-                # Independencia estricta: usado en FB no bloquea TikTok ni YouTube Shorts
                 self.assertEqual(len(piezas_desde_videoteca_clips(conn, plataforma=Plataforma.FACEBOOK)), 0)
                 tk_clips = piezas_desde_videoteca_clips(conn, plataforma=Plataforma.TIKTOK)
                 self.assertEqual(len(tk_clips), 1)
@@ -992,7 +1003,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 self.assertEqual(len(yt_caps), 1)
                 self.assertEqual(yt_caps[0].paso_key, "santa_cena")
 
-                # Freno fail-closed en PILOTO_AUTOMATICO
                 establecer_modo_autonomia(
                     conn,
                     Plataforma.FACEBOOK,
@@ -1029,7 +1039,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 )
                 self.assertTrue(ok_pil_v)
 
-                # Observador de estilo por plataforma
                 registrar_senal_editor(
                     conn,
                     Plataforma.FACEBOOK,
@@ -1040,7 +1049,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 reglas_fb = obtener_reglas_estilo_editor(conn, Plataforma.FACEBOOK, cofradia_key="jesus")
                 self.assertIn("Abrir siempre con el año", reglas_fb)
 
-                # Bloqueo de compactación en pieza fijada (`bloqueado=1`)
                 ahora = datetime.now(timezone.utc)
                 lejos_utc = (ahora + timedelta(days=12)).replace(microsecond=0)
                 pieza_fija = PiezaBaseFuente(
@@ -1081,7 +1089,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 conn.commit()
                 self.assertEqual(compactar_y_reubicar_cola_fb(conn, ahora_utc=ahora, exigir_hash=False), 0)
 
-                # Preparador v2.0 offline: encola TikTok independiente en cola_editorial_plataforma
                 res_prep = ejecutar_preparacion(
                     conn,
                     plataformas=["tiktok"],
@@ -1091,18 +1098,17 @@ class TestEcosistemaCompleto(unittest.TestCase):
                     max_por_plataforma=1,
                     dry_run=False,
                 )
-                self.assertEqual(int(str(res_prep["total_encoladas"])), 1)
+                self.assertEqual(_int_seguro(res_prep["total_encoladas"]), 1)
                 en_cola_tk = conn.execute(
                     "SELECT COUNT(*) AS n FROM cola_editorial_plataforma WHERE plataforma = 'tiktok'"
                 ).fetchone()
                 self.assertIsNotNone(en_cola_tk)
                 if en_cola_tk is not None:
-                    self.assertEqual(int(en_cola_tk["n"]), 1)
+                    self.assertEqual(_int_seguro(en_cola_tk["n"]), 1)
             finally:
                 conn.close()
 
     def test_09_rigor_libros_salzillo_y_semana_santa(self) -> None:
-        # Libro 2: separación de BIBLIOGRAFIA_SECUNDARIA_CITADA y Cronólogo Reconciliador
         if importlib.util.find_spec("cv2") is not None and importlib.util.find_spec("google.genai") is not None:
             sla = importlib.import_module("salzillo_libro_agentes")
             refs = sla.filtrar_biblio_secundaria_para_rango(
@@ -1139,7 +1145,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
             self.assertTrue(bool(inf["anacronismos"]))
             self.assertTrue(bool(inf["alertas_biblio"]))
 
-        # Libro 1: buscador de lagunas por cofradía/década y reconciliador paralelo
         if importlib.util.find_spec("pymupdf") is not None and importlib.util.find_spec("bs4") is not None:
             la = importlib.import_module("libro_agentes")
             buscador = la.AgenteBuscadorLagunasSemanaSanta()
