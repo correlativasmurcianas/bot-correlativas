@@ -1079,7 +1079,7 @@ class TelegramAprobacionHub:
             raw_upds = body.get("result")
             if isinstance(raw_upds, list):
                 updates = [u for u in raw_upds if isinstance(u, dict)]
-        elif status == 409 or int(body.get("error_code") or 0) == 409:
+        elif status == 409 or int(str(body.get("error_code") or 0)) == 409:
             # Webhook activo en Telegram: consultar la cola de Code.gs o Cloudflare Worker
             if webapp_url:
                 st_w, upds_w = _consultar_cola_webhook_webapp(webapp_url, webapp_sec, ack_update_id=0)
