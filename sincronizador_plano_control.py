@@ -1,23 +1,21 @@
-"""Sincronizador bidireccional del plano de control omnicanal (SQLite <-> Sheets).
+"""Sincronizador bidireccional del plano de control omnicanal v2 (SQLite <-> Sheets).
 
-Convierte Google Sheets en el plano de control real compartido con la Suite Web para
-Facebook, YouTube (Shorts + Long 16:9) y TikTok (Instagram permanece intacto en su flujo):
+Novedades v2:
+- Corrige la pérdida de piezas nuevas creadas desde Google Sheets / Suite Web:
+  `_importar_cola_desde_sheets` inserta en `cola_editorial_plataforma` las filas
+  nuevas (`PENDIENTE_GUION`, etc.) en lugar de ignorarlas con `if row is None: continue`,
+  y registra `uso_por_plataforma`.
+- Promoción automática `_promover_aprobadas_a_programadas`: toda pieza aprobada en
+  `Cola_<RED>` (`APROBADO` / `LISTO_PILOTO`) entra a `programadas_plataforma` con el
+  mejor horario de `BanditHorariosPlataforma` (`PROGRAMADO` si el media ya es final
+  o `PENDIENTE_RENDER` si requiere renderizado Remotion MP4).
+- Nuevo flag `--solo-importar-sheets` para sincronizar cambios humanos y piezas
+  nuevas ANTES de ejecutar `ecosistema_preparador.py` en `ecosistema_diario.yml`.
+- Mantiene rotación de 15 cofradías respetando `bloqueado=1`, detección de cambios de
+  tendencias (`Tendencias_Cambios`), destilación de lecciones del editor y madurez
+  `MANUAL | SEMIAUTOMATICO | PILOTO_AUTOMATICO`.
 
-1. Asegura pestañas independientes (`Cola_FB`, `Programadas_FB`, `Cola_YT`, `Programadas_YT`,
-   `Cola_TikTok`, `Programadas_TikTok`, `Uso_Por_Plataforma`, `Memoria_Editorial_FB`,
-   `Memoria_Editorial_YT`, `Memoria_Editorial_TT`, `Config_Plataformas`, `Tendencias_Cambios`).
-2. Refleja ítems existentes de `telegram_aprobaciones` en `cola_editorial_plataforma` para
-   que todo sea visible y editable desde la Suite sin depender de Telegram.
-3. Lee cambios humanos desde Sheets -> SQLite y alimenta automáticamente los Observadores
-   de Estilo (`memoria_editorial_plataforma`) cuando se aprueba, rechaza, edita texto o
-   cambia modo/horario.
-4. Reordena las colas `Programadas_<RED>` según sus auditores independientes respetando
-   estrictamente piezas fijadas (`bloqueado=1`) y la rotación de las 15 cofradías.
-5. Detecta cambios diarios de tendencias (`tendencias_snapshots` + `Tendencias_Cambios`).
-6. Recalcula la madurez/confianza real por plataforma para el interruptor
-   `MANUAL | SEMIAUTOMATICO | PILOTO_AUTOMATICO`.
-
-Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests.
+Compatible con Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -78,6 +76,13 @@ _ORDEN_COFRADIAS: dict[str, int] = {
 _ESTADOS_BORRAR: frozenset[str] = frozenset({"BORRAR", "ELIMINAR", "ELIMINADO"})
 
 
+def _safe_float(valor: object, default: float = 0.0) -> float:
+    try:
+        return float(str(valor or default).replace(",", ".").strip())
+    except ValueError:
+        return default
+
+
 def _grupo_plataforma(plat_raw: str) -> str:
     p = plat_raw.strip().lower()
     if p.startswith("youtube"):
@@ -120,6 +125,14 @@ def _plataforma_enum_principal(grupo: str) -> Plataforma:
     return Plataforma.FACEBOOK
 
 
+def _plataforma_enum_exacto(plat_raw: str) -> Plataforma:
+    p = plat_raw.strip().lower()
+    for enum_p in Plataforma:
+        if enum_p.value == p:
+            return enum_p
+    return _plataforma_enum_principal(_grupo_plataforma(p) or "facebook")
+
+
 def _normalizar_modo_autonomia(raw: str) -> ModoAutonomia:
     val = str(raw or "").strip().upper()
     if val == ModoAutonomia.PILOTO_AUTOMATICO.value:
@@ -127,6 +140,15 @@ def _normalizar_modo_autonomia(raw: str) -> ModoAutonomia:
     if val == ModoAutonomia.SEMIAUTOMATICO.value:
         return ModoAutonomia.SEMIAUTOMATICO
     return ModoAutonomia.MANUAL
+
+
+def _grupo_desde_tab_cola(tab_cola: str) -> str:
+    low = tab_cola.lower()
+    if "yt" in low:
+        return "youtube_shorts"
+    if "tiktok" in low:
+        return "tiktok"
+    return "facebook"
 
 
 def reflejar_aprobaciones_en_cola_omnicanal(conn: sqlite3.Connection) -> int:
@@ -236,6 +258,7 @@ def _importar_cola_desde_sheets(
     cambios = 0
     claves_borrar: set[str] = set()
     ahora = utc_now_iso()
+    plat_fallback = _grupo_desde_tab_cola(tab_cola)
 
     for f in filas:
         pid = f.get("id_pieza", "").strip()
@@ -257,7 +280,13 @@ def _importar_cola_desde_sheets(
                     modo_video=str(prev["modo_video"]),
                     ref_id=pid,
                 )
-                marcar_uso_plataforma(conn, str(prev["plataforma"]), str(prev["origen_id"]), "DESCARTADO", ref_publicacion=pid)
+                marcar_uso_plataforma(
+                    conn,
+                    str(prev["plataforma"]),
+                    str(prev["origen_id"]),
+                    "DESCARTADO",
+                    ref_publicacion=pid,
+                )
             conn.execute("DELETE FROM cola_editorial_plataforma WHERE id_pieza = ?", (pid,))
             cambios += 1
             continue
@@ -266,7 +295,72 @@ def _importar_cola_desde_sheets(
             "SELECT * FROM cola_editorial_plataforma WHERE id_pieza = ?",
             (pid,),
         ).fetchone()
+
+        # Pieza nueva creada directamente desde Google Sheets / Suite Web -> insertar en SQLite
         if row is None:
+            plat_in = (f.get("plataforma", "") or plat_fallback).strip().lower()
+            modo_in = f.get("modo_video", "").strip() or (
+                "DocumentalYT16x9" if plat_in == "youtube_long" else plat_in.upper()
+            )
+            orig_pest = f.get("origen_pestana", "").strip()
+            orig_id = f.get("origen_id", "").strip() or pid
+            cof_in = clasificar_cofradia_key(f.get("cofradia_key", "") or f.get("titulo", "otros"))
+            paso_in = f.get("paso_key", "").strip() or "sin_especificar"
+            media_in = f.get("media_url", "").strip()
+            dfid_in = f.get("drive_file_id", "").strip() or extraer_drive_file_id(media_in)
+            lex_in = 1 if f.get("lexico_condicional", "").strip().upper() == "SI" else 0
+            est_in = est_sh or "PENDIENTE_GUION"
+
+            conn.execute(
+                """
+                INSERT INTO cola_editorial_plataforma (
+                    id_pieza, plataforma, modo_video, origen_pestana, origen_id,
+                    cofradia_key, paso_key, fecha_doc, fuente_documental, derechos_uso,
+                    titulo, hook, locucion, copy_completo, primer_comentario, url_utm,
+                    entidades_apoyo_json, media_url, drive_file_id, score_juez,
+                    dictamen_juez, lexico_condicional, dossier_fase1, estado,
+                    notas_editor, actualizado_en
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    plat_in,
+                    modo_in,
+                    orig_pest,
+                    orig_id,
+                    cof_in,
+                    paso_in,
+                    f.get("fecha_doc", "").strip(),
+                    f.get("fuente_documental", "").strip(),
+                    f.get("derechos_uso", "").strip() or "DOMINIO_PUBLICO_OK",
+                    f.get("titulo", "").strip(),
+                    f.get("hook", "").strip(),
+                    f.get("locucion", "").strip(),
+                    f.get("copy_completo", "").strip(),
+                    f.get("primer_comentario", "").strip(),
+                    f.get("url_utm", "").strip(),
+                    f.get("entidades_apoyo_json", "").strip() or "[]",
+                    media_in,
+                    dfid_in,
+                    _safe_float(f.get("score_juez"), 0.0),
+                    f.get("dictamen_juez", "").strip() or est_in,
+                    lex_in,
+                    f.get("dossier_fase1", "").strip(),
+                    est_in,
+                    f.get("notas_editor", "").strip(),
+                    ahora,
+                ),
+            )
+            marcar_uso_plataforma(
+                conn,
+                plat_in,
+                orig_id,
+                "EN_COLA",
+                origen_pestana=orig_pest,
+                ref_publicacion=pid,
+                notas=est_in,
+            )
+            cambios += 1
             continue
 
         plat = str(row["plataforma"])
@@ -450,6 +544,80 @@ def _importar_programadas_desde_sheets(
     return cambios
 
 
+def promover_aprobadas_a_programadas(conn: sqlite3.Connection) -> int:
+    """Promueve piezas `APROBADO` / `LISTO_PILOTO` desde `cola_editorial_plataforma` a `programadas_plataforma`."""
+    rows = conn.execute(
+        """
+        SELECT c.* FROM cola_editorial_plataforma c
+        WHERE c.estado IN ('APROBADO', 'LISTO_PILOTO')
+          AND NOT EXISTS (
+              SELECT 1 FROM programadas_plataforma p
+              WHERE p.id_pieza = c.id_pieza OR p.id_prog = ('PROG_' || c.id_pieza)
+          )
+        ORDER BY c.actualizado_en ASC
+        """
+    ).fetchall()
+    promovidas = 0
+    ahora_utc = datetime.now(timezone.utc)
+    ahora_iso = utc_now_iso()
+
+    for r in rows:
+        pid = str(r["id_pieza"])
+        plat_raw = str(r["plataforma"] or "facebook").strip().lower()
+        plat_enum = _plataforma_enum_exacto(plat_raw)
+        analista = BanditHorariosPlataforma(conn, plat_enum)
+        slot = analista.elegir_slot_optimo(ahora_utc=ahora_utc + timedelta(hours=promovidas * 12))
+        dt_es = datetime.fromisoformat(slot.slot_utc_iso.replace("Z", "+00:00")).astimezone(TZ_MADRID)
+
+        media_u = str(r["media_url"] or "").strip()
+        es_mp4 = media_u.lower().endswith((".mp4", ".mov", ".webm"))
+        requiere_video = plat_raw in ("youtube_shorts", "youtube_long", "tiktok") or "REEL" in str(r["modo_video"] or "").upper()
+        est_prog = "PROGRAMADO" if (not requiere_video or es_mp4) else "PENDIENTE_RENDER"
+
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO programadas_plataforma (
+                id_prog, id_pieza, plataforma, modo_video, cofradia_key, paso_key,
+                titulo, fecha_madrid, hora_madrid, slot_utc_iso, media_url,
+                copy_completo, primer_comentario, bloqueado, estado,
+                id_publicacion_red, url_publicada, resultado_auditoria,
+                reorden_prioridad, actualizado_en
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '', '', ?, 100, ?)
+            """,
+            (
+                f"PROG_{pid}",
+                pid,
+                plat_raw,
+                str(r["modo_video"] or ""),
+                str(r["cofradia_key"] or "otros"),
+                str(r["paso_key"] or "sin_especificar"),
+                str(r["titulo"] or ""),
+                dt_es.strftime("%Y-%m-%d"),
+                dt_es.strftime("%H:%M"),
+                slot.slot_utc_iso,
+                media_u,
+                str(r["copy_completo"] or ""),
+                str(r["primer_comentario"] or ""),
+                est_prog,
+                slot.motivo,
+                ahora_iso,
+            ),
+        )
+        marcar_uso_plataforma(
+            conn,
+            plat_raw,
+            str(r["origen_id"] or pid),
+            "PROGRAMADO",
+            origen_pestana=str(r["origen_pestana"] or ""),
+            ref_publicacion=f"PROG_{pid}",
+        )
+        promovidas += 1
+
+    if promovidas:
+        conn.commit()
+    return promovidas
+
+
 def reordenar_programadas_plataforma(
     conn: sqlite3.Connection,
     grupo: str,
@@ -467,7 +635,7 @@ def reordenar_programadas_plataforma(
     placeholders = ",".join("?" for _ in plats)
     sql = (
         f"SELECT * FROM programadas_plataforma WHERE plataforma IN ({placeholders}) "  # noqa: S608
-        "AND estado IN ('PROGRAMADO', 'REINTENTO_1', 'REINTENTO_2') ORDER BY slot_utc_iso ASC"
+        "AND estado IN ('PROGRAMADO', 'PENDIENTE_RENDER', 'REINTENTO_1', 'REINTENTO_2') ORDER BY slot_utc_iso ASC"
     )
     rows = conn.execute(sql, plats).fetchall()
     if not rows:
@@ -486,7 +654,7 @@ def reordenar_programadas_plataforma(
                 dt_r = dt_r.replace(tzinfo=timezone.utc)
         except ValueError:
             dt_r = ahora_utc + timedelta(days=2)
-        if bloq or dt_r <= umbral_fijo or str(r["estado"]).upper() != "PROGRAMADO":
+        if bloq or dt_r <= umbral_fijo or str(r["estado"]).upper() not in ("PROGRAMADO", "PENDIENTE_RENDER"):
             ocupados_ts.append(dt_r.timestamp())
         else:
             libres.append(r)
@@ -494,7 +662,6 @@ def reordenar_programadas_plataforma(
     if not libres:
         return 0
 
-    # Rotación por las 15 cofradías alternando modo de vídeo.
     buckets: dict[int, list[sqlite3.Row]] = {i: [] for i in range(16)}
     for r in libres:
         idx_c = _ORDEN_COFRADIAS.get(str(r["cofradia_key"] or "otros"), 15)
@@ -589,7 +756,6 @@ def registrar_snapshot_tendencias_y_detectar_cambios(
     conn: sqlite3.Connection,
     cliente: SheetsClienteSeguro | None = None,
 ) -> list[dict[str, object]]:
-    """Detecta cambios diarios de hooks/retención en cada plataforma independiente."""
     hoy = datetime.now(TZ_MADRID).strftime("%Y-%m-%d")
     reportes: list[dict[str, object]] = []
     filas_sheets: list[list[object]] = []
@@ -679,7 +845,6 @@ def registrar_snapshot_tendencias_y_detectar_cambios(
 
 
 def destilar_lecciones_pendientes(conn: sqlite3.Connection, *, max_items: int = 4) -> int:
-    """Destila reglas de estilo concretas por plataforma desde ediciones humanas."""
     rows = conn.execute(
         """
         SELECT * FROM memoria_editorial_plataforma
@@ -727,7 +892,6 @@ def recalcular_confianza_autonomia_plataforma(
     conn: sqlite3.Connection,
     cliente: SheetsClienteSeguro | None = None,
 ) -> list[dict[str, object]]:
-    """Actualiza métricas de madurez y lee el interruptor elegido por el editor en Sheets."""
     modo_sheet_map: dict[str, ModoAutonomia] = {}
     if cliente is not None:
         for row in cliente.leer_matriz_objetos(TABS_REALES["config_plataformas"], max_filas=30):
@@ -764,7 +928,6 @@ def recalcular_confianza_autonomia_plataforma(
         )
         ratio_ap = round((ap_dir / float(ap_tot)) if ap_tot > 0 else 0.0, 3)
 
-        # Confianza combinada (0..1): 50% volumen editor + 30% aprobación directa + 20% bandit real.
         c_ed = min(1.0, m_ed / 15.0)
         c_met = min(1.0, m_met / 25.0)
         conf_score = round((0.50 * c_ed) + (0.30 * ratio_ap) + (0.20 * c_met), 3)
@@ -785,12 +948,12 @@ def recalcular_confianza_autonomia_plataforma(
         )
         modos_json = json.dumps(
             (
-                ["FacebookMemoria", "HEMEROTECA_LUPA_VIVA", "PRENSA_MACRO_DOC", "DUELO_TITULARES"]
+                ["FacebookMemoria", "HEMEROTECA_LUPA_VIVA", "PRENSA_MACRO_DOC", "DUELO_TITULARES", "dossier_citas"]
                 if grupo == "facebook"
                 else (
-                    ["DocumentalYT16x9", "CRONOLOGIA_ACELERADA", "HEMEROTECA_LUPA_VIVA", "EXPEDIENTE_CENSURADO"]
+                    ["DocumentalYT16x9", "TikTokArchivoHook", "CRONOLOGIA_ACELERADA", "HEMEROTECA_LUPA_VIVA", "EXPEDIENTE_CENSURADO"]
                     if grupo == "youtube"
-                    else ["TikTokArchivoHook", "DUELO_TITULARES", "CURIOSIDADES_COFRADIA", "EXPEDIENTE_CENSURADO"]
+                    else ["TikTokArchivoHook", "DUELO_TITULARES", "CURIOSIDADES_COFRADIA", "EXPEDIENTE_CENSURADO", "cronologia_acelerada"]
                 )
             ),
             ensure_ascii=False,
@@ -911,10 +1074,11 @@ def _push_tablas_plataforma_sheets(conn: sqlite3.Connection, cliente: SheetsClie
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Sincronizador bidireccional del plano de control omnicanal (SQLite <-> Sheets)."
+        description="Sincronizador bidireccional del plano de control omnicanal v2 (SQLite <-> Sheets)."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--reordenar-colas", action="store_true")
+    parser.add_argument("--solo-importar-sheets", action="store_true")
     parser.add_argument("--destilar-max", type=int, default=4)
     parser.add_argument("--no-sheets", action="store_true")
     parser.add_argument("--salida-json", type=Path, default=Path("estado/plano_control_resumen.json"))
@@ -936,29 +1100,43 @@ def main() -> int:
                 cambios_in += _importar_cola_desde_sheets(conn, cli, tab_c)
                 cambios_in += _importar_programadas_desde_sheets(conn, cli, tab_p)
 
-        reordenadas: dict[str, int] = {}
-        if args.reordenar_colas:
-            for grupo, _, _, _ in _MAPA_TABS_PLATAFORMA:
-                reordenadas[grupo] = reordenar_programadas_plataforma(conn, grupo)
+        promovidas = promover_aprobadas_a_programadas(conn)
+        if args.solo_importar_sheets:
+            resumen.update(
+                {
+                    "ok": True,
+                    "solo_importar_sheets": True,
+                    "tabs_aseguradas": tabs_ok,
+                    "migradas_desde_tg": migradas_tg,
+                    "cambios_humanos_importados": cambios_in,
+                    "promovidas_a_programadas": promovidas,
+                }
+            )
+        else:
+            reordenadas: dict[str, int] = {}
+            if args.reordenar_colas:
+                for grupo, _, _, _ in _MAPA_TABS_PLATAFORMA:
+                    reordenadas[grupo] = reordenar_programadas_plataforma(conn, grupo)
 
-        destiladas = destilar_lecciones_pendientes(conn, max_items=max(0, int(args.destilar_max)))
-        tend_cambios = registrar_snapshot_tendencias_y_detectar_cambios(conn, cliente=cli)
-        autonomia = recalcular_confianza_autonomia_plataforma(conn, cliente=cli)
-        push_stats = _push_tablas_plataforma_sheets(conn, cli) if cli is not None else {}
+            destiladas = destilar_lecciones_pendientes(conn, max_items=max(0, int(args.destilar_max)))
+            tend_cambios = registrar_snapshot_tendencias_y_detectar_cambios(conn, cliente=cli)
+            autonomia = recalcular_confianza_autonomia_plataforma(conn, cliente=cli)
+            push_stats = _push_tablas_plataforma_sheets(conn, cli) if cli is not None else {}
 
-        resumen.update(
-            {
-                "ok": True,
-                "tabs_aseguradas": tabs_ok,
-                "migradas_desde_tg": migradas_tg,
-                "cambios_humanos_importados": cambios_in,
-                "colas_reordenadas": reordenadas,
-                "lecciones_destiladas": destiladas,
-                "tendencias_cambios": tend_cambios,
-                "autonomia": autonomia,
-                "push_sheets": push_stats,
-            }
-        )
+            resumen.update(
+                {
+                    "ok": True,
+                    "tabs_aseguradas": tabs_ok,
+                    "migradas_desde_tg": migradas_tg,
+                    "cambios_humanos_importados": cambios_in,
+                    "promovidas_a_programadas": promovidas,
+                    "colas_reordenadas": reordenadas,
+                    "lecciones_destiladas": destiladas,
+                    "tendencias_cambios": tend_cambios,
+                    "autonomia": autonomia,
+                    "push_sheets": push_stats,
+                }
+            )
     finally:
         conn.close()
 
