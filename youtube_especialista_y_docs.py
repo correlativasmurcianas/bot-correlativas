@@ -1,24 +1,20 @@
-"""Especialista unificado de YouTube (Shorts + Documentales 16:9 YPP + Visión + API v3).
+"""Especialista unificado de YouTube v2 (Shorts + Documentales 16:9 YPP + Plano Omnicanal).
 
-Absorbe por completo `youtube_publicador_api.py` (cero duplicación):
-- Auditor independiente de 5 agentes con VISIÓN REAL (Grid 3x3 16:9 + Collage Top/Peor)
-  y caché de miniaturas por URL para no duplicar descargas.
-- Ahorro del 97% de cuota YouTube Data API v3: usa `channels.list` + `playlistItems.list`
-  + `videos.list` (3 unidades vs 101+ de `search.list`), con respaldo a `search.list`.
-- Seguimiento YPP real: horas públicas 365d (objetivo 4.000 h), suscriptores totales
-  (objetivo 1.000) y views de Shorts 90d (objetivo 10 M), preservando las claves 90d previas.
-- OAuth auto-refresh real (evita expiración cada 60 min).
-- Radar de Tendencias propio (`YOUTUBE_SHORTS` y `YOUTUBE_LONG`).
-- Sincronización Google Sheets (`Metricas_YT`, `Auditoria_YT`, `Feedback_YT_Auto`,
-  `Historial_Auditoria_YT`) vía `SheetsClienteSeguro`.
-- Puente `videoteca_clips` -> documental 16:9 (8-15 min YPP) con normalización FFmpeg
-  (1080p30, fondo difuminado para clips verticales, audio 48kHz estéreo / `anullsrc`),
-  capítulos `00:00`, `.srt`, ducking `sidechaincompress`, `normalize=0`, `alimiter` y -14 LUFS.
-- Publicación oficial YouTube Data API v3 (resumable 8 MiB + miniatura + captions `.srt`
-  + comentario UTM + sanitización anti-400) SOLO tras `Aceptar` en Telegram con sello
-  SHA-256 (`exigir_hash=True`) y derechos monetizables verificados.
+Novedades v2:
+- Conectado al plano de control independiente de `ecosistema_contratos.py` v2:
+  * `videoteca_tombstones` + `paso_key` / `paso_nombre` + `uso_por_plataforma` en
+    `cargar_capitulos_desde_videoteca` (cero bloqueos cruzados con IG/FB/TikTok).
+  * Observadores de estilo (`obtener_reglas_estilo_editor`) inyectados en Shorts y Long 16:9.
+  * Registro directo en `cola_editorial_plataforma` (`Cola_YT`) y `uso_por_plataforma`.
+  * Publicación nativa tanto desde `programadas_plataforma` (Suite Web / Sheets, con
+    Telegram opcional) como desde `telegram_aprobaciones` (SHA-256), con freno fail-closed
+    `puede_autopublicar_fail_closed` cuando la pieza llega por `LISTO_PILOTO`.
+- Auditoría ampliada con los 3 umbrales YPP (4.000h/365d, 1.000 subs, 10M Shorts/90d),
+  cambios de tendencias detectados y confianza estadística del Bandit.
+- Mantiene ahorro del 97% de cuota (`channels/playlistItems/videos`), OAuth auto-refresh,
+  normalización 1080p30 con ducking `sidechaincompress` y -14 LUFS.
 
-Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
+Compatible con Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -59,12 +55,20 @@ from ecosistema_contratos import (
     Plataforma,
     UrllibJsonTransport,
     abrir_url_segura,
+    clasificar_cofradia_key,
+    clasificar_paso_murcia,
     construir_prompt_fuente_cerrada,
     crear_router_ia_comite,
     derechos_permite_video_monetizable,
     escribir_json_atomico,
+    esta_usado_en_plataforma,
+    extraer_drive_file_id,
     hash_estable,
     inicializar_db_ecosistema,
+    marcar_uso_plataforma,
+    obtener_modo_autonomia,
+    obtener_reglas_estilo_editor,
+    puede_autopublicar_fail_closed,
     redactar_secretos,
     utc_now_iso,
 )
@@ -121,6 +125,8 @@ class CapituloVideo:
     cofradia_o_tema: str
     fuente: str = ""
     derechos_video: str = "DOMINIO_PUBLICO_OK"
+    clip_id: str = ""
+    paso_key: str = "sin_especificar"
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +211,6 @@ def _limpiar_tags_youtube(tags_raw: object) -> list[str]:
         clave = limpio.lower()
         if clave in vistos:
             continue
-        # YouTube cuenta comillas alrededor de tags con espacios y comas separadoras.
         coste = len(limpio) + (2 if " " in limpio else 0) + (1 if salida else 0)
         if chars_acum + coste > MAX_TAGS_CHARS_YT:
             break
@@ -225,6 +230,21 @@ def _parsear_ts(ts: str) -> datetime:
         dt = datetime.fromisoformat(norm)
     except ValueError:
         return datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _parsear_iso_utc_opt(raw: str) -> datetime | None:
+    txt = str(raw or "").strip()
+    if not txt:
+        return None
+    if txt.endswith("Z"):
+        txt = f"{txt[:-1]}+00:00"
+    try:
+        dt = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
@@ -639,19 +659,25 @@ def _guardar_yt_en_sheets(
                 "AUDITORÍA YOUTUBE v2 (5 AGENTES + VISIÓN)",
                 auditoria.get("fecha_iso", ""),
                 "YPP 4000h (365d) / Subs",
-                f"{auditoria.get('ypp_horas_4000_pct_365d', auditoria.get('progreso_ypp_4000h_pct', 0))}% · Subs {auditoria.get('suscriptores_totales_canal', 0)}/{META_YPP_SUBS}",
+                f"{auditoria.get('ypp_horas_4000_pct_365d', auditoria.get('progreso_ypp_4000h_pct', 0))}% · Subs {auditoria.get('suscriptores_totales_canal', 0)}/{META_YPP_SUBS} ({auditoria.get('ypp_subs_1000_pct', 0)}%)",
             ],
             [
-                "Horas vistas 90d",
-                auditoria.get("horas_visualizacion_90d", 0),
-                "Horas 365d / Shorts 90d",
-                f"{auditoria.get('horas_visualizacion_365d', 0)}h · {auditoria.get('shorts_views_90d', 0)} views Shorts",
+                "Horas vistas 90d / 365d",
+                f"{auditoria.get('horas_visualizacion_90d', 0)}h / {auditoria.get('horas_visualizacion_365d', 0)}h",
+                "Shorts 90d vs 10M YPP",
+                f"{auditoria.get('shorts_views_90d', 0)} views ({auditoria.get('ypp_shorts_10m_pct_90d', 0)}%)",
             ],
             [
                 "Formato Líder",
                 auditoria.get("formato_lider", "-"),
                 "Notas Salud / Miniaturas",
                 f"{d1.get('nota_salud', '-')}/10 · Grid {d5.get('nota_escaparate', '-')}/10",
+            ],
+            [
+                "Cambios Tendencias (Shorts / Long)",
+                str(auditoria.get("cambio_tendencias_shorts", "")),
+                "Long 16:9",
+                str(auditoria.get("cambio_tendencias_long", "")),
             ],
             [
                 "Horarios Shorts (ES)",
@@ -733,7 +759,8 @@ def ejecutar_auditoria_youtube(
         cliente = YouTubeMetricsClient(oauth_access_token, transport=transport)
         ch_stats = cliente.obtener_stats_canal()
         uploads_id = str(ch_stats.get("uploads_playlist_id") or "")
-        subs_totales = int(ch_stats.get("subscriber_count") or 0) if isinstance(ch_stats.get("subscriber_count"), (int, float)) else 0
+        raw_subs_tot = ch_stats.get("subscriber_count")
+        subs_totales = int(raw_subs_tot) if isinstance(raw_subs_tot, (int, float)) else 0
 
         videos = cliente.listar_videos_canal(max_results=30, uploads_playlist_id=uploads_id)
         analytics = cliente.consultar_analytics_canal_90d(ahora_utc=ref)
@@ -782,9 +809,11 @@ def ejecutar_auditoria_youtube(
                     bandit_long.registrar_recompensa_slot(dt_pub, m.recompensa_normalizada_0_1())
 
         horas_vistas_90d = round(sum(m.watch_minutes for m in metricas) / 60.0, 2)
-        horas_vistas_365d = round(
-            float(ypp_365.get("watch_minutes_365d", 0.0)) / 60.0, 2
-        ) if ypp_365 else horas_vistas_90d
+        horas_vistas_365d = (
+            round(float(ypp_365.get("watch_minutes_365d", 0.0)) / 60.0, 2)
+            if ypp_365
+            else horas_vistas_90d
+        )
         shorts_views_90d = sum(m.views for m in metricas if m.es_short)
         subs_90d = sum(m.subscribers_gained for m in metricas)
         ranking_ucb = calcular_ucb_subformatos(por_fmt)
@@ -801,7 +830,6 @@ def ejecutar_auditoria_youtube(
             else obtener_tendencias_cache(conn, Plataforma.YOUTUBE_LONG)
         )
 
-        # Miniaturas reales con caché por URL para no repetir descargas.
         ordenados = sorted(metricas, key=lambda x: x.score_yt(), reverse=True)
         top_3 = ordenados[:3]
         peores_3 = ordenados[-3:] if len(ordenados) >= 6 else ordenados[-2:]
@@ -911,6 +939,9 @@ def ejecutar_auditoria_youtube(
         auditoria: dict[str, object] = {
             "fecha_iso": utc_now_iso(),
             "tiempo_s": round(time.time() - t0, 1),
+            "modo_autonomia": obtener_modo_autonomia(conn, "youtube").value,
+            "confianza_piloto_shorts": bandit_shorts.resumen_confianza_piloto(),
+            "confianza_piloto_long": bandit_long.resumen_confianza_piloto(),
             "horas_visualizacion_90d": horas_vistas_90d,
             "horas_visualizacion_365d": horas_vistas_365d,
             "progreso_ypp_4000h_pct": pct_ypp_90,
@@ -920,6 +951,8 @@ def ejecutar_auditoria_youtube(
             "ypp_subs_1000_pct": pct_ypp_subs,
             "shorts_views_90d": shorts_views_90d,
             "ypp_shorts_10m_pct_90d": pct_ypp_shorts,
+            "cambio_tendencias_shorts": str(tend_s.get("cambio_detectado") or ""),
+            "cambio_tendencias_long": str(tend_l.get("cambio_detectado") or ""),
             "formato_lider": formato_lider,
             "ranking_ucb_formatos": ranking_ucb,
             "mejores_horarios_shorts": resumen_horarios_plataforma(conn, Plataforma.YOUTUBE_SHORTS),
@@ -952,8 +985,9 @@ def preparar_short_youtube(
     *,
     tg_hub: TelegramAprobacionHub | None = None,
     llm_router: LLMRouterProtocol | None = None,
+    memoria_editorial_prompt: str = "",
 ) -> dict[str, object]:
-    """Valida <60s, derechos monetizables, aplica voz humana/tendencias y envía a Telegram."""
+    """Valida <60s, derechos, `uso_por_plataforma` y observador de estilo YT."""
     if not pieza.es_video or pieza.duracion_s <= 0 or pieza.duracion_s >= 60.0:
         return {
             "aprobada_por_auditor": False,
@@ -964,7 +998,32 @@ def preparar_short_youtube(
             "aprobada_por_auditor": False,
             "motivo_rechazo": f"Derechos no monetizables para YouTube Short: {pieza.derechos_uso}.",
         }
-    res = evaluar_y_enviar_a_telegram(conn, pieza, Plataforma.YOUTUBE_SHORTS, llm_router=llm_router)
+    if esta_usado_en_plataforma(conn, Plataforma.YOUTUBE_SHORTS, pieza.origen_id):
+        return {
+            "aprobada_por_auditor": False,
+            "motivo_rechazo": "Ya utilizada en youtube_shorts (sin bloqueo cruzado en otras redes).",
+        }
+    reglas = memoria_editorial_prompt or obtener_reglas_estilo_editor(
+        conn,
+        Plataforma.YOUTUBE_SHORTS,
+        cofradia_key=clasificar_cofradia_key(pieza.cofradia_o_tema),
+    )
+    res = evaluar_y_enviar_a_telegram(
+        conn,
+        pieza,
+        Plataforma.YOUTUBE_SHORTS,
+        llm_router=llm_router,
+        memoria_editorial_prompt=reglas,
+    )
+    if bool(res.get("encolada_telegram")):
+        marcar_uso_plataforma(
+            conn,
+            Plataforma.YOUTUBE_SHORTS,
+            pieza.origen_id,
+            "EN_COLA",
+            origen_pestana=pieza.origen_pestana,
+            ref_publicacion=str(res.get("aprobacion_id") or ""),
+        )
     if tg_hub is not None and bool(res.get("encolada_telegram")):
         tg_hub.enviar_pendientes_revision(max_envios=1)
     return res
@@ -975,19 +1034,24 @@ def cargar_capitulos_desde_videoteca(
     *,
     cofradia_key: str = "",
     limite: int = 80,
+    excluir_usados_yt_long: bool = True,
 ) -> list[CapituloVideo]:
-    """Recupera clips locales monetizables desde `videoteca_clips` excluyendo `PENDIENTE_PERMISO`."""
+    """Recupera clips locales monetizables excluyendo lápidas `videoteca_tombstones`."""
     cof_clean = cofradia_key.strip().lower()
     lim_ok = max(1, min(limite, 200))
     if cof_clean:
         rows = conn.execute(
             """
-            SELECT c.inicio_s, c.fin_s, c.cofradia_key, c.anio_verificado,
-                   c.paso_o_lugar, c.ruta_mp4, c.estado,
-                   v.fuente, v.derechos_video
+            SELECT c.clip_id, c.video_key, c.inicio_s, c.fin_s, c.cofradia_key,
+                   c.anio_verificado, c.paso_o_lugar, c.paso_key, c.paso_nombre,
+                   c.ruta_mp4, c.estado, v.fuente, v.derechos_video
             FROM videoteca_clips c
             JOIN videoteca_indice v ON v.video_key = c.video_key
-            WHERE c.estado IN ('PENDIENTE_REVISION', 'APROBADO', 'LISTO')
+            WHERE c.estado IN ('PENDIENTE_REVISION', 'APROBADO', 'VERIFICADO', 'LISTO')
+              AND NOT EXISTS (
+                  SELECT 1 FROM videoteca_tombstones t
+                  WHERE t.item_key = c.clip_id OR t.item_key = c.video_key
+              )
               AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%PENDIENTE_PERMISO%'
               AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%SOLO_ARCHIVO%'
               AND c.cofradia_key = ?
@@ -1001,12 +1065,16 @@ def cargar_capitulos_desde_videoteca(
     else:
         rows = conn.execute(
             """
-            SELECT c.inicio_s, c.fin_s, c.cofradia_key, c.anio_verificado,
-                   c.paso_o_lugar, c.ruta_mp4, c.estado,
-                   v.fuente, v.derechos_video
+            SELECT c.clip_id, c.video_key, c.inicio_s, c.fin_s, c.cofradia_key,
+                   c.anio_verificado, c.paso_o_lugar, c.paso_key, c.paso_nombre,
+                   c.ruta_mp4, c.estado, v.fuente, v.derechos_video
             FROM videoteca_clips c
             JOIN videoteca_indice v ON v.video_key = c.video_key
-            WHERE c.estado IN ('PENDIENTE_REVISION', 'APROBADO', 'LISTO')
+            WHERE c.estado IN ('PENDIENTE_REVISION', 'APROBADO', 'VERIFICADO', 'LISTO')
+              AND NOT EXISTS (
+                  SELECT 1 FROM videoteca_tombstones t
+                  WHERE t.item_key = c.clip_id OR t.item_key = c.video_key
+              )
               AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%PENDIENTE_PERMISO%'
               AND UPPER(COALESCE(v.derechos_video, '')) NOT LIKE '%SOLO_ARCHIVO%'
             ORDER BY CASE WHEN c.anio_verificado = '' THEN 1 ELSE 0 END ASC,
@@ -1019,6 +1087,9 @@ def cargar_capitulos_desde_videoteca(
 
     capitulos: list[CapituloVideo] = []
     for r in rows:
+        cid = str(r["clip_id"])
+        if excluir_usados_yt_long and esta_usado_en_plataforma(conn, Plataforma.YOUTUBE_LONG, cid):
+            continue
         derechos = str(r["derechos_video"] or "")
         if not derechos_permite_video_monetizable(derechos):
             continue
@@ -1029,8 +1100,14 @@ def cargar_capitulos_desde_videoteca(
         if dur < 10.0:
             continue
         anio = str(r["anio_verificado"] or "").strip()
-        paso = str(r["paso_o_lugar"] or r["cofradia_key"] or "Murcia").strip()
-        titulo = f"{paso} ({anio})" if anio else paso
+        paso_nom = str(r["paso_nombre"] or "").strip()
+        paso_lug = str(r["paso_o_lugar"] or r["cofradia_key"] or "Murcia").strip()
+        base_tit = (
+            f"{paso_nom} · {paso_lug}"
+            if (paso_nom and paso_nom.lower() != "sin especificar" and paso_nom.lower() not in paso_lug.lower())
+            else paso_lug
+        )
+        titulo = f"{base_tit} ({anio})" if anio else base_tit
         capitulos.append(
             CapituloVideo(
                 titulo=titulo[:75],
@@ -1039,6 +1116,8 @@ def cargar_capitulos_desde_videoteca(
                 cofradia_o_tema=str(r["cofradia_key"] or "otros"),
                 fuente=str(r["fuente"] or ""),
                 derechos_video=derechos,
+                clip_id=cid,
+                paso_key=str(r["paso_key"] or "sin_especificar"),
             )
         )
     return capitulos
@@ -1161,6 +1240,8 @@ def normalizar_capitulo_16_9(
         cofradia_o_tema=cap.cofradia_o_tema,
         fuente=cap.fuente,
         derechos_video=cap.derechos_video,
+        clip_id=cap.clip_id,
+        paso_key=cap.paso_key,
     )
 
 
@@ -1244,8 +1325,9 @@ def preparar_documental_largo_y_enviar_telegram(
     ejecutar_ffmpeg: bool = False,
     tg_hub: TelegramAprobacionHub | None = None,
     llm_router: LLMRouterProtocol | None = None,
+    memoria_editorial_prompt: str = "",
 ) -> dict[str, object]:
-    """Ensambla documental 8-15 min (normalizando clips), valida voz humana y envía a Telegram."""
+    """Ensambla documental 8-15 min, registra en `Cola_YT` / `uso_por_plataforma` y avisa (opcional)."""
     elegidos = seleccionar_capitulos_documental(candidatos)
     capitulos_ts = generar_capitulos_youtube(elegidos)
     dur_total = round(sum(c.duracion_s for c in elegidos), 2)
@@ -1280,6 +1362,7 @@ def preparar_documental_largo_y_enviar_telegram(
     sinopsis_limpia, _, _ = validar_voz_y_guion_humano(sinopsis, contexto="youtube_long")
     fuentes_txt = "\n".join(f"- {c.titulo}: {c.fuente}" for c in elegidos if c.fuente.strip())
     temas = ", ".join(sorted({c.cofradia_o_tema for c in elegidos if c.cofradia_o_tema.strip()}))
+    cof_principal = clasificar_cofradia_key(elegidos[0].cofradia_o_tema)
     cuerpo_base = "\n\n".join(
         b
         for b in (
@@ -1305,7 +1388,16 @@ def preparar_documental_largo_y_enviar_telegram(
         preview_url=str(salida_mp4),
         url_catalogo=enlace_catalogo,
     )
-    res_tg = evaluar_y_enviar_a_telegram(conn, pieza, Plataforma.YOUTUBE_LONG, llm_router=llm_router)
+    reglas = memoria_editorial_prompt or obtener_reglas_estilo_editor(
+        conn, Plataforma.YOUTUBE_LONG, cofradia_key=cof_principal
+    )
+    res_tg = evaluar_y_enviar_a_telegram(
+        conn,
+        pieza,
+        Plataforma.YOUTUBE_LONG,
+        llm_router=llm_router,
+        memoria_editorial_prompt=reglas,
+    )
     res_tg["duracion_total_s"] = dur_total
     res_tg["capitulos_timestamps"] = capitulos_ts
     res_tg["archivo_srt"] = str(srt_path)
@@ -1334,6 +1426,49 @@ def preparar_documental_largo_y_enviar_telegram(
                 "UPDATE telegram_aprobaciones SET payload_json = ? WHERE aprobacion_id = ?",
                 (json.dumps(pd, ensure_ascii=False), aid),
             )
+            paso_k, _ = clasificar_paso_murcia(pieza.titulo, cof_principal)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO cola_editorial_plataforma (
+                    id_pieza, plataforma, modo_video, origen_pestana, origen_id,
+                    cofradia_key, paso_key, fecha_doc, fuente_documental, derechos_uso,
+                    titulo, hook, locucion, copy_completo, primer_comentario, url_utm,
+                    entidades_apoyo_json, media_url, drive_file_id, score_juez,
+                    dictamen_juez, lexico_condicional, dossier_fase1, estado,
+                    notas_editor, actualizado_en
+                ) VALUES (?, 'youtube_long', 'DocumentalYT16x9', 'youtube_documentales', ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', ?, '[]', ?, ?, ?, ?, ?, ?, 'PENDIENTE_REVISION', '', ?)
+                """,
+                (
+                    aid,
+                    pieza.origen_id,
+                    cof_principal,
+                    paso_k,
+                    pieza.fecha_doc,
+                    pieza.fuente_documental,
+                    pieza.derechos_uso,
+                    str(pd.get("titulo") or pieza.titulo),
+                    str(pd.get("hook") or ""),
+                    str(pd.get("copy_completo") or ""),
+                    str(pd.get("url_utm") or ""),
+                    str(salida_mp4),
+                    extraer_drive_file_id(str(salida_mp4)),
+                    float(str(res_tg.get("score") or 0.0)),
+                    str(pd.get("dictamen_juez_estado") or ""),
+                    1 if bool(pd.get("lexico_condicional_activo", False)) else 0,
+                    str(pd.get("dossier_fase1") or ""),
+                    utc_now_iso(),
+                ),
+            )
+            for cap_el in elegidos:
+                if cap_el.clip_id:
+                    marcar_uso_plataforma(
+                        conn,
+                        Plataforma.YOUTUBE_LONG,
+                        cap_el.clip_id,
+                        "EN_COLA",
+                        origen_pestana="videoteca_clips",
+                        ref_publicacion=aid,
+                    )
             conn.commit()
 
     if tg_hub is not None and bool(res_tg.get("encolada_telegram")):
@@ -1342,7 +1477,7 @@ def preparar_documental_largo_y_enviar_telegram(
 
 
 # =============================================================================
-# 3. PUBLICADOR UNIFICADO YOUTUBE DATA API v3 (absorbe youtube_publicador_api.py)
+# 3. PUBLICADOR UNIFICADO YOUTUBE DATA API v3 (TELEGRAM OPCIONAL + SUITE WEB)
 # =============================================================================
 
 
@@ -1378,6 +1513,145 @@ def _construir_servicio_youtube_oauth() -> object | None:
         return None
 
 
+def _subir_video_youtube_v3(
+    yt_svc: object,
+    *,
+    video_path: str,
+    titulo: str,
+    desc: str,
+    tags: list[str],
+    privacy_def: str,
+    thumb_path: str,
+    srt_raw: str,
+    url_utm: str,
+) -> dict[str, object]:
+    http_mod = importlib.import_module("googleapiclient.http")
+    media_cls = getattr(http_mod, "MediaFileUpload", None)
+    if not callable(media_cls):
+        raise RuntimeError("MediaFileUpload no disponible.")
+    media = media_cls(video_path, mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
+    videos_fn = getattr(yt_svc, "videos", None)
+    if not callable(videos_fn):
+        raise RuntimeError("Cliente YouTube sin método videos().")
+    ins_fn = getattr(videos_fn(), "insert", None)
+    if not callable(ins_fn):
+        raise RuntimeError("Cliente YouTube videos() sin insert().")
+    req = ins_fn(
+        part="snippet,status",
+        body={
+            "snippet": {
+                "title": titulo,
+                "description": desc,
+                "tags": tags,
+                "categoryId": "27",
+                "defaultLanguage": "es",
+                "defaultAudioLanguage": "es",
+            },
+            "status": {"privacyStatus": privacy_def, "selfDeclaredMadeForKids": False},
+        },
+        media_body=media,
+    )
+    next_chunk_fn = getattr(req, "next_chunk", None)
+    if not callable(next_chunk_fn):
+        raise RuntimeError("Upload request sin next_chunk().")
+    resp_up: object = None
+    while resp_up is None:
+        _, resp_up = next_chunk_fn()
+
+    vid_id = str(resp_up.get("id") or "") if isinstance(resp_up, dict) else ""
+    if not vid_id:
+        return {"ok": False, "error": "YouTube API no devolvió videoId."}
+    url_yt = f"https://www.youtube.com/watch?v={vid_id}"
+
+    thumbnail_ok = False
+    if thumb_path:
+        try:
+            thumbs_fn = getattr(yt_svc, "thumbnails", None)
+            if callable(thumbs_fn):
+                t_set = getattr(thumbs_fn(), "set", None)
+                if callable(t_set):
+                    mime_t = "image/png" if thumb_path.lower().endswith(".png") else "image/jpeg"
+                    t_media = media_cls(thumb_path, mimetype=mime_t, resumable=False)
+                    t_req = t_set(videoId=vid_id, media_body=t_media)
+                    t_exec = getattr(t_req, "execute", None)
+                    if callable(t_exec):
+                        t_exec()
+                        thumbnail_ok = True
+        except Exception as exc_t:
+            print(f"   [YT Thumbnail] No subida en {vid_id}: {redactar_secretos(str(exc_t))[:120]}")
+
+    captions_ok = False
+    srt_ok = bool(
+        srt_raw
+        and ".." not in Path(srt_raw).parts
+        and Path(srt_raw).suffix.lower() == ".srt"
+        and Path(srt_raw).is_file()
+    )
+    if srt_ok:
+        try:
+            captions_fn = getattr(yt_svc, "captions", None)
+            if callable(captions_fn):
+                c_ins = getattr(captions_fn(), "insert", None)
+                if callable(c_ins):
+                    srt_media = media_cls(srt_raw, mimetype="application/x-subrip", resumable=False)
+                    c_req = c_ins(
+                        part="snippet",
+                        body={
+                            "snippet": {
+                                "videoId": vid_id,
+                                "language": "es",
+                                "name": "Español",
+                                "isDraft": False,
+                            }
+                        },
+                        media_body=srt_media,
+                    )
+                    c_exec = getattr(c_req, "execute", None)
+                    if callable(c_exec):
+                        c_exec()
+                        captions_ok = True
+        except Exception as exc_c:
+            print(f"   [YT Captions] No subidos en {vid_id}: {redactar_secretos(str(exc_c))[:120]}")
+
+    comment_ok = False
+    if url_utm:
+        try:
+            ct_fn = getattr(yt_svc, "commentThreads", None)
+            if callable(ct_fn):
+                ct_ins = getattr(ct_fn(), "insert", None)
+                if callable(ct_ins):
+                    ct_req = ct_ins(
+                        part="snippet",
+                        body={
+                            "snippet": {
+                                "videoId": vid_id,
+                                "topLevelComment": {
+                                    "snippet": {
+                                        "textOriginal": _sanitizar_texto_yt(
+                                            f"Expediente documental, archivo digital y mecenazgo: {url_utm}"
+                                        )
+                                    }
+                                },
+                            }
+                        },
+                    )
+                    ct_exec = getattr(ct_req, "execute", None)
+                    if callable(ct_exec):
+                        ct_exec()
+                        comment_ok = True
+        except Exception as exc_cm:
+            print(f"   [YT Comment] No publicado en {vid_id}: {redactar_secretos(str(exc_cm))[:120]}")
+
+    return {
+        "ok": True,
+        "video_id": vid_id,
+        "url": url_yt,
+        "thumbnail_ok": thumbnail_ok,
+        "captions_ok": captions_ok,
+        "comment_ok": comment_ok,
+    }
+
+
 def publicar_aprobadas_youtube(
     conn: sqlite3.Connection,
     *,
@@ -1386,17 +1660,16 @@ def publicar_aprobadas_youtube(
     ahora_utc: datetime | None = None,
     exigir_hash: bool = True,
 ) -> list[dict[str, object]]:
-    """Sube Shorts o Documentales Largos + miniatura + `.srt` + UTM SOLO tras `Aceptar`."""
+    """Sube Shorts o Documentales Largos desde `telegram_aprobaciones` y `programadas_plataforma`."""
+    ref_utc = (ahora_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
 
     pendientes = listar_aprobadas_en_ventana(
-        conn, Plataforma.YOUTUBE_SHORTS.value, ahora_utc=ahora_utc, exigir_hash=exigir_hash
+        conn, Plataforma.YOUTUBE_SHORTS.value, ahora_utc=ref_utc, exigir_hash=exigir_hash
     ) + listar_aprobadas_en_ventana(
-        conn, Plataforma.YOUTUBE_LONG.value, ahora_utc=ahora_utc, exigir_hash=exigir_hash
+        conn, Plataforma.YOUTUBE_LONG.value, ahora_utc=ref_utc, exigir_hash=exigir_hash
     )
-    if not pendientes:
-        return []
 
     privacy_def = os.environ.get("YOUTUBE_PRIVACY_DEFAULT", "private").strip().lower()
     if privacy_def not in ("private", "unlisted", "public"):
@@ -1406,9 +1679,13 @@ def publicar_aprobadas_youtube(
 
     yt_svc = None if dry_run else _construir_servicio_youtube_oauth()
     resultados: list[dict[str, object]] = []
+    procesadas_ids: set[str] = set()
 
     for item in pendientes:
         aid = str(item["aprobacion_id"])
+        procesadas_ids.add(aid)
+        plat_item = str(item.get("plataforma") or Plataforma.YOUTUBE_SHORTS.value)
+        origen_id = str(item.get("origen_id") or aid)
         derechos = str(item.get("derechos_uso") or "")
         if not derechos_permite_video_monetizable(derechos):
             resultados.append(
@@ -1427,7 +1704,6 @@ def publicar_aprobadas_youtube(
         video_path = _ruta_video_local_segura(str(pd.get("video_salida") or item.get("preview_url") or ""))
         thumb_path = _ruta_archivo_local_segura(str(pd.get("thumbnail_path") or ""), _EXT_IMG_VALIDAS)
         srt_raw = str(pd.get("archivo_srt") or "").strip()
-        srt_ok = bool(srt_raw and ".." not in Path(srt_raw).parts and Path(srt_raw).suffix.lower() == ".srt" and Path(srt_raw).is_file())
         tags = _limpiar_tags_youtube(pd.get("hashtags"))
 
         if dry_run:
@@ -1444,143 +1720,162 @@ def publicar_aprobadas_youtube(
             continue
 
         try:
-            http_mod = importlib.import_module("googleapiclient.http")
-            media_cls = getattr(http_mod, "MediaFileUpload", None)
-            if not callable(media_cls):
-                raise RuntimeError("MediaFileUpload no disponible.")
-            media = media_cls(video_path, mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
-            videos_fn = getattr(yt_svc, "videos", None)
-            if not callable(videos_fn):
-                raise RuntimeError("Cliente YouTube sin método videos().")
-            ins_fn = getattr(videos_fn(), "insert", None)
-            if not callable(ins_fn):
-                raise RuntimeError("Cliente YouTube videos() sin insert().")
-            req = ins_fn(
-                part="snippet,status",
-                body={
-                    "snippet": {
-                        "title": titulo,
-                        "description": desc,
-                        "tags": tags,
-                        "categoryId": "27",
-                        "defaultLanguage": "es",
-                        "defaultAudioLanguage": "es",
-                    },
-                    "status": {"privacyStatus": privacy_def, "selfDeclaredMadeForKids": False},
-                },
-                media_body=media,
+            up = _subir_video_youtube_v3(
+                yt_svc,
+                video_path=video_path,
+                titulo=titulo,
+                desc=desc,
+                tags=tags,
+                privacy_def=privacy_def,
+                thumb_path=thumb_path,
+                srt_raw=srt_raw,
+                url_utm=str(pd.get("url_utm") or ""),
             )
-            next_chunk_fn = getattr(req, "next_chunk", None)
-            if not callable(next_chunk_fn):
-                raise RuntimeError("Upload request sin next_chunk().")
-            resp_up: object = None
-            while resp_up is None:
-                _, resp_up = next_chunk_fn()
-
-            vid_id = str(resp_up.get("id") or "") if isinstance(resp_up, dict) else ""
-            if not vid_id:
-                resultados.append({"aprobacion_id": aid, "estado": "error", "error": "YouTube API no devolvió videoId."})
+            if not bool(up.get("ok")):
+                resultados.append({"aprobacion_id": aid, "estado": "error", "error": str(up.get("error") or "")})
                 continue
-            url_yt = f"https://www.youtube.com/watch?v={vid_id}"
-
-            # Miniatura personalizada (clave para CTR en documentales 16:9).
-            thumbnail_ok = False
-            if thumb_path:
-                try:
-                    thumbs_fn = getattr(yt_svc, "thumbnails", None)
-                    if callable(thumbs_fn):
-                        t_set = getattr(thumbs_fn(), "set", None)
-                        if callable(t_set):
-                            mime_t = "image/png" if thumb_path.lower().endswith(".png") else "image/jpeg"
-                            t_media = media_cls(thumb_path, mimetype=mime_t, resumable=False)
-                            t_req = t_set(videoId=vid_id, media_body=t_media)
-                            t_exec = getattr(t_req, "execute", None)
-                            if callable(t_exec):
-                                t_exec()
-                                thumbnail_ok = True
-                except Exception as exc_t:
-                    print(f"   [YT Thumbnail] No subida en {vid_id}: {redactar_secretos(str(exc_t))[:120]}")
-
-            # Subida automática de subtítulos .srt (si existen).
-            captions_ok = False
-            if srt_ok:
-                try:
-                    captions_fn = getattr(yt_svc, "captions", None)
-                    if callable(captions_fn):
-                        c_ins = getattr(captions_fn(), "insert", None)
-                        if callable(c_ins):
-                            srt_media = media_cls(srt_raw, mimetype="application/x-subrip", resumable=False)
-                            c_req = c_ins(
-                                part="snippet",
-                                body={
-                                    "snippet": {
-                                        "videoId": vid_id,
-                                        "language": "es",
-                                        "name": "Español",
-                                        "isDraft": False,
-                                    }
-                                },
-                                media_body=srt_media,
-                            )
-                            c_exec = getattr(c_req, "execute", None)
-                            if callable(c_exec):
-                                c_exec()
-                                captions_ok = True
-                except Exception as exc_c:
-                    print(f"   [YT Captions] No subidos en {vid_id}: {redactar_secretos(str(exc_c))[:120]}")
-
-            # Comentario inicial con enlace UTM.
-            comment_ok = False
-            url_utm = str(pd.get("url_utm") or "")
-            if url_utm:
-                try:
-                    ct_fn = getattr(yt_svc, "commentThreads", None)
-                    if callable(ct_fn):
-                        ct_ins = getattr(ct_fn(), "insert", None)
-                        if callable(ct_ins):
-                            ct_req = ct_ins(
-                                part="snippet",
-                                body={
-                                    "snippet": {
-                                        "videoId": vid_id,
-                                        "topLevelComment": {
-                                            "snippet": {
-                                                "textOriginal": _sanitizar_texto_yt(
-                                                    f"Expediente documental, archivo digital y mecenazgo: {url_utm}"
-                                                )
-                                            }
-                                        },
-                                    }
-                                },
-                            )
-                            ct_exec = getattr(ct_req, "execute", None)
-                            if callable(ct_exec):
-                                ct_exec()
-                                comment_ok = True
-                except Exception as exc_cm:
-                    print(f"   [YT Comment] No publicado en {vid_id}: {redactar_secretos(str(exc_cm))[:120]}")
-
+            url_yt = str(up.get("url") or "")
+            vid_id = str(up.get("video_id") or "")
+            ahora = utc_now_iso()
             marcar_publicada(conn, aid, url_publicada=url_yt)
+            conn.execute(
+                "UPDATE cola_editorial_plataforma SET estado = 'PUBLICADO', actualizado_en = ? WHERE id_pieza = ?",
+                (ahora, aid),
+            )
+            conn.execute(
+                """
+                UPDATE programadas_plataforma
+                SET estado = 'PUBLICADO', id_publicacion_red = ?, url_publicada = ?, actualizado_en = ?
+                WHERE id_pieza = ? OR id_prog = ?
+                """,
+                (vid_id, url_yt, ahora, aid, f"PROG_{aid}"),
+            )
+            marcar_uso_plataforma(
+                conn,
+                plat_item,
+                origen_id,
+                "PUBLICADO",
+                origen_pestana=str(pd.get("origen_pestana") or ""),
+                ref_publicacion=vid_id or aid,
+            )
+            conn.commit()
             resultados.append(
                 {
                     "aprobacion_id": aid,
                     "estado": "publicada",
                     "url": url_yt,
                     "privacy": privacy_def,
-                    "thumbnail_ok": thumbnail_ok,
-                    "captions_ok": captions_ok,
-                    "comment_ok": comment_ok,
+                    "thumbnail_ok": bool(up.get("thumbnail_ok")),
+                    "captions_ok": bool(up.get("captions_ok")),
+                    "comment_ok": bool(up.get("comment_ok")),
                 }
             )
         except Exception as exc:
             resultados.append({"aprobacion_id": aid, "estado": "error", "error": redactar_secretos(str(exc))[:240]})
+
+    # Publicación nativa desde Suite Web / Sheets (`programadas_plataforma`)
+    rows_prog = conn.execute(
+        """
+        SELECT p.*, c.origen_id AS cola_origen_id, c.origen_pestana AS cola_origen_pestana,
+               c.derechos_uso AS cola_derechos, c.dictamen_juez AS cola_dictamen,
+               c.url_utm AS cola_utm, c.estado AS cola_estado
+        FROM programadas_plataforma p
+        LEFT JOIN cola_editorial_plataforma c ON c.id_pieza = p.id_pieza
+        WHERE p.plataforma IN ('youtube_shorts', 'youtube_long')
+          AND p.estado IN ('PROGRAMADO', 'REINTENTO_1', 'REINTENTO_2')
+        ORDER BY p.slot_utc_iso ASC
+        """
+    ).fetchall()
+    for r in rows_prog:
+        id_prog = str(r["id_prog"])
+        id_pieza = str(r["id_pieza"] or id_prog)
+        if id_pieza in procesadas_ids or id_prog in procesadas_ids:
+            continue
+        dt_slot = _parsear_iso_utc_opt(str(r["slot_utc_iso"] or ""))
+        if dt_slot is None or dt_slot > ref_utc:
+            continue
+        derechos = str(r["cola_derechos"] or "")
+        if derechos and not derechos_permite_video_monetizable(derechos):
+            conn.execute(
+                "UPDATE programadas_plataforma SET estado = 'BLOQUEADO_DERECHOS', actualizado_en = ? WHERE id_prog = ?",
+                (utc_now_iso(), id_prog),
+            )
+            conn.commit()
+            resultados.append({"id_prog": id_prog, "estado": "bloqueado_derechos"})
+            continue
+        if str(r["cola_estado"] or "").upper() == "LISTO_PILOTO":
+            ok_pil, mot_pil = puede_autopublicar_fail_closed(
+                conn,
+                "youtube",
+                derechos_ok=derechos_permite_video_monetizable(derechos) if derechos else False,
+                juez_fuente_cerrada_ok=str(r["cola_dictamen"] or "").upper() == "VERIFICADO_OK",
+                qa_visual_ok=bool(_ruta_video_local_segura(str(r["media_url"] or ""))),
+                cuota_ok=True,
+            )
+            if not ok_pil:
+                resultados.append({"id_prog": id_prog, "estado": "freno_fail_closed", "motivo": mot_pil})
+                continue
+        if dry_run:
+            resultados.append({"id_prog": id_prog, "estado": "dry_run_listo", "privacy": privacy_def})
+            continue
+        video_p = _ruta_video_local_segura(str(r["media_url"] or ""))
+        if yt_svc is None or not video_p:
+            resultados.append({"id_prog": id_prog, "estado": "bloqueado", "motivo": "Falta OAuth YouTube o MP4 local."})
+            continue
+        try:
+            up = _subir_video_youtube_v3(
+                yt_svc,
+                video_path=video_p,
+                titulo=_limpiar_titulo_yt(str(r["titulo"] or ""), max_len=100),
+                desc=_sanitizar_texto_yt(str(r["copy_completo"] or ""))[:4900],
+                tags=["Murcia", "Semana Santa", "Archivo"],
+                privacy_def=privacy_def,
+                thumb_path="",
+                srt_raw="",
+                url_utm=str(r["cola_utm"] or ""),
+            )
+            ahora = utc_now_iso()
+            if bool(up.get("ok")):
+                url_yt = str(up.get("url") or "")
+                vid_id = str(up.get("video_id") or "")
+                conn.execute(
+                    """
+                    UPDATE programadas_plataforma
+                    SET estado = 'PUBLICADO', id_publicacion_red = ?, url_publicada = ?, actualizado_en = ?
+                    WHERE id_prog = ?
+                    """,
+                    (vid_id, url_yt, ahora, id_prog),
+                )
+                conn.execute(
+                    "UPDATE cola_editorial_plataforma SET estado = 'PUBLICADO', actualizado_en = ? WHERE id_pieza = ?",
+                    (ahora, id_pieza),
+                )
+                marcar_uso_plataforma(
+                    conn,
+                    str(r["plataforma"]),
+                    str(r["cola_origen_id"] or id_pieza),
+                    "PUBLICADO",
+                    origen_pestana=str(r["cola_origen_pestana"] or ""),
+                    ref_publicacion=vid_id or id_prog,
+                )
+                conn.commit()
+                resultados.append({"id_prog": id_prog, "estado": "publicada", "url": url_yt})
+            else:
+                conn.execute(
+                    "UPDATE programadas_plataforma SET estado = 'REINTENTO_1', resultado_auditoria = ?, actualizado_en = ? WHERE id_prog = ?",
+                    (str(up.get("error") or "")[:240], ahora, id_prog),
+                )
+                conn.commit()
+                resultados.append({"id_prog": id_prog, "estado": "error", "error": str(up.get("error") or "")})
+        except Exception as exc_p:
+            resultados.append({"id_prog": id_prog, "estado": "error", "error": redactar_secretos(str(exc_p))[:240]})
 
     return resultados
 
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Auditor con visión, compilador documental 16:9 YPP y publicador unificado YouTube."
+        description="Auditor con visión, compilador documental 16:9 YPP y publicador YouTube v2."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--modo", choices=("auditar", "ensamblar", "publicar"), default="publicar")
