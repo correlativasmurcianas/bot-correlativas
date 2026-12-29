@@ -28,7 +28,7 @@ import os
 import re
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 import cv2
 import numpy as np
@@ -227,7 +227,6 @@ def _descubrir_groq(es_vision: bool) -> list[str]:
 
 
 def _descubrir_nvidia(es_vision: bool = False) -> list[str]:
-    _ = es_vision
     out: list[str] = ["z-ai/glm-5.3-flash", "google/gemma-4-31b-it", "qwen/qwen4-35b-a3b"]
     if es_vision:
         return out
@@ -669,8 +668,8 @@ def ejecutar_kraken_con_lineas(img_bytes: bytes, modelo_path: str) -> tuple[str,
             try:
                 seg: object = seg_fn(im)
                 preds: object = rpred_fn(net, im, seg)
-                if hasattr(preds, "__iter__"):
-                    for rec in preds:  # type: ignore[union-attr]
+                if isinstance(preds, Iterable):
+                    for rec in preds:
                         pred = str(getattr(rec, "prediction", "") or "").strip()
                         if not pred:
                             continue
@@ -686,7 +685,11 @@ def ejecutar_kraken_con_lineas(img_bytes: bytes, modelo_path: str) -> tuple[str,
                             except Exception:
                                 bbox = None
                         confs_raw = getattr(rec, "confidences", None)
-                        confs = [float(c) for c in confs_raw if isinstance(c, (int, float))] if isinstance(confs_raw, list) else []
+                        confs = (
+                            [float(c) for c in confs_raw if isinstance(c, (int, float))]
+                            if isinstance(confs_raw, list)
+                            else []
+                        )
                         conf_med = float(sum(confs) / len(confs)) if confs else 1.0
                         lineas_info.append({"texto": pred, "bbox": bbox, "conf": round(conf_med, 3)})
             finally:
@@ -1165,7 +1168,10 @@ def detectar_zonas_ilegibles_y_truncado(texto: str, total_folios: int = 0) -> di
             if not blk or _RE_MARCA_FALLO_FOLIO.search(blk):
                 folios_faltantes.append(num)
     escribano_ilegible = bool(
-        re.search(r"escribano\s*(?:verificado|detectado|notario)?\s*:\s*\[?(?:ilegible|sin lectura|dudoso)", _limpiar(s))
+        re.search(
+            r"escribano\s*(?:verificado|detectado|notario)?\s*:\s*\[?(?:ilegible|sin lectura|dudoso)",
+            _limpiar(s),
+        )
     )
     return {
         "n_ilegibles": len(fragmentos),
@@ -1427,7 +1433,11 @@ def descifrar_folios_forense(
         for t in trampas_list:
             alertas_informe.append(f"{etq}: {t}")
         cob_raw = diag.get("cobertura")
-        cob = cob_raw if isinstance(cob_raw, dict) else {"ok": True, "ratio_lineas": 1.0, "cifras_faltantes": [], "lineas_baja_conf": 0}
+        cob = (
+            cob_raw
+            if isinstance(cob_raw, dict)
+            else {"ok": True, "ratio_lineas": 1.0, "cifras_faltantes": [], "lineas_baja_conf": 0}
+        )
         if not bool(cob.get("ok")):
             alertas_informe.append(
                 f"{etq}: Posible línea/cifra omitida (ratio={cob.get('ratio_lineas')}, "
@@ -1657,7 +1667,7 @@ def rescatar_ilegibles_y_folios_finales(
         p_a = (
             f"RESCATADOR FORENSE — LECTURA CIEGA A (Murcia s. XVIII | motivo={motivo}).\n"
             f"Signatura: {sig_doc} | Año: {anio_doc} | {etq}\n"
-            f"Recibes revelados LAB desangrado + Black-Hat tinta tenue + ampliaciones 2.5×.\n"
+            "Recibes revelados LAB desangrado + Black-Hat tinta tenue + ampliaciones 2.5×.\n"
             f"{GUIA_GRAFOLOGIA_XVIII}\n{glosario}\n"
             "INSTRUCCIÓN INQUEBRANTABLE: Transcribe ÍNTEGRAMENTE línea por línea mirando únicamente la tinta. "
             "Si un trazo está roto, manchado o realmente NO se distingue, ESCRIBE [ilegible]. "
