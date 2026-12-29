@@ -1,4 +1,4 @@
-"""Suite offline integral del ecosistema @lascorrelativasmurcianas (Fases 1-7).
+"""Suite offline integral del ecosistema @lascorrelativasmurcianas (v2 — Fases 1-8).
 
 Valida sin llamadas reales de red ni gasto de tokens IA:
 - Contratos base, paleta real 15 cofradías, SSRF/DNS, redacción total y Meta v27.0.
@@ -6,16 +6,24 @@ Valida sin llamadas reales de red ni gasto de tokens IA:
 - Catastro WFS/WMS cacheado (`salzillo_catastro_cache.py`).
 - Buscador y editor efímero de videoteca (`videoteca_*` con `score_suceso`).
 - Hub Telegram con integridad SHA-256 (`approved_sha256` + `exigir_hash=True`).
-- Agentes independientes por plataforma + Facebook v3 + YouTube v2 + TikTok/Threads.
+- Agentes independientes por plataforma + Facebook v4 + YouTube v2 + TikTok/Threads v2.
 - Re-adaptación -14 LUFS + alimiter, Monetización (CSV anti-formula) y Landing RGPD/PWA.
+- Plano de control omnicanal: `uso_por_plataforma` (cero bloqueos cruzados),
+  `videoteca_tombstones`, `paso_key`, `ModoAutonomia` fail-closed, Observadores de estilo,
+  bloqueo de reordenación (`bloqueado=1`) y `ecosistema_preparador.py` v2.0.
+- Rigor documental de Libros 1 y 2 (`BIBLIOGRAFIA_SECUNDARIA_CITADA`, Cronólogo
+  Reconciliador Salzillo, Lagunas Semana Santa y Reconciliador La Verdad/El Tiempo/Línea).
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -35,21 +43,35 @@ from ecosistema_contratos import (
     PALETA_COFRADIAS_MURCIA,
     TABS_REALES,
     ZONAS_SEGURAS,
+    ModoAutonomia,
     Plataforma,
     RespuestaHttp,
     calcular_hash_aprobacion,
+    clasificar_paso_murcia,
     construir_prompt_fuente_cerrada,
+    esta_usado_en_plataforma,
+    establecer_modo_autonomia,
     inicializar_db_ecosistema,
+    marcar_uso_plataforma,
+    obtener_modo_autonomia,
     obtener_paleta_cofradia,
+    obtener_reglas_estilo_editor,
+    puede_autopublicar_fail_closed,
     redactar_secretos,
+    registrar_senal_editor,
+    registrar_tombstone_videoteca,
     sanitizar_celda_sheets,
     url_publica_segura,
+    utc_now_iso,
     validar_peticion_meta_v27,
 )
+from ecosistema_preparador import ejecutar_preparacion
 from fb_publicador_aprobado import (
+    compactar_y_reubicar_cola_fb,
     piezas_desde_cola_reels,
     piezas_desde_libro_paginas,
     piezas_desde_salzillo_obras,
+    piezas_desde_videoteca_clips,
     preparar_propuestas_fb,
     publicar_aprobadas_facebook,
 )
@@ -114,6 +136,7 @@ from videoteca_fuentes_y_buscador import (
 )
 from youtube_especialista_y_docs import (
     CapituloVideo,
+    cargar_capitulos_desde_videoteca,
     ejecutar_auditoria_youtube,
     preparar_documental_largo_y_enviar_telegram,
     preparar_short_youtube,
@@ -346,8 +369,6 @@ class FakeOmniHttp:
 
 
 class FakeTelegramTransport:
-    """Simula envío de tarjeta y clic ACEPTAR del editor autorizado."""
-
     def __init__(self, chat_id: str, aprobacion_id_a_aprobar: str = "") -> None:
         self.chat_id = chat_id
         self.aid = aprobacion_id_a_aprobar
@@ -379,7 +400,6 @@ class FakeTelegramTransport:
                         },
                     },
                     {
-                        # Intento no autorizado de otro usuario/chat: debe ignorarse.
                         "update_id": 101,
                         "callback_query": {
                             "id": "cb_intruder",
@@ -394,8 +414,6 @@ class FakeTelegramTransport:
 
 
 class FakeIaComite:
-    """Simula ia_comite.analizar_documento_multimotor para test offline."""
-
     def __init__(self, dictamen: str = "APROBADO") -> None:
         self.dictamen = dictamen
 
@@ -414,12 +432,7 @@ class FakeIaComite:
         }
 
 
-def _sellar_todas_aprobadas_test(conn: object) -> None:
-    """Simula el sello SHA-256 oficial de Telegram sobre filas de prueba."""
-    import sqlite3
-
-    if not isinstance(conn, sqlite3.Connection):
-        raise TypeError("Se esperaba sqlite3.Connection.")
+def _sellar_todas_aprobadas_test(conn: sqlite3.Connection) -> None:
     rows = conn.execute("SELECT * FROM telegram_aprobaciones").fetchall()
     for r in rows:
         dec: object = json.loads(str(r["payload_json"] or "{}"))
@@ -446,15 +459,18 @@ class TestEcosistemaCompleto(unittest.TestCase):
         self.assertIn("videoteca_indice", TABS_REALES)
         self.assertIn("videoteca_clips", TABS_REALES)
         self.assertIn("videoteca_permisos", TABS_REALES)
+        self.assertIn("cola_fb", TABS_REALES)
+        self.assertIn("programadas_fb", TABS_REALES)
+        self.assertIn("uso_por_plataforma", TABS_REALES)
         for plat, z in ZONAS_SEGURAS.items():
             with self.subTest(plat=plat.value):
                 self.assertTrue(z.validar())
         pal = obtener_paleta_cofradia("Archicofradía de la Sangre (Coloraos)")
         self.assertEqual(pal.key, "sangre")
         self.assertEqual(pal.tunica_hex, "#B81D24")
-        # Anti falsos positivos heredado de bot_cazador_sucesos v3.
         self.assertEqual(obtener_paleta_cofradia("El escribano da fe del acto").key, "otros")
         self.assertEqual(obtener_paleta_cofradia("Junta de salud pública").key, "otros")
+        self.assertEqual(clasificar_paso_murcia("La Santa Cena de Salzillo", "jesus")[0], "santa_cena")
 
         self.assertFalse(url_publica_segura("http://127.0.0.1/admin"))
         self.assertFalse(url_publica_segura("http://[::ffff:127.0.0.1]/"))
@@ -567,7 +583,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 cola = obtener_cola_cronologica(conn, solo_descargables=True)
                 self.assertEqual(len(cola), 1)
                 self.assertEqual(cola[0]["anio"], 1932)
-                # Verifica que score_suceso se persiste realmente en SQLite.
                 self.assertGreater(int(cola[0]["score_suceso"]), 0)
             finally:
                 conn.close()
@@ -662,12 +677,17 @@ class TestEcosistemaCompleto(unittest.TestCase):
             aud_fb = ejecutar_auditoria_facebook(db, base / "out", "1001", "tok_fb", transport=http)
             self.assertEqual(aud_fb["page_media_view_28d"], 15000)
             self.assertEqual(aud_fb["nuevos_leads_archivo"], 1)
+            self.assertIn("modo_autonomia", aud_fb)
+            self.assertIn("confianza_piloto", aud_fb)
 
             aud_yt = ejecutar_auditoria_youtube(db, base / "out", "tok_yt", transport=http)
             self.assertEqual(aud_yt["horas_visualizacion_90d"], 20.0)
+            self.assertIn("ypp_subs_1000_pct", aud_yt)
+            self.assertIn("ypp_shorts_10m_pct_90d", aud_yt)
 
             aud_tk = ejecutar_auditoria_tiktok(db, base / "out", "tok_tk", post_transport=http)
             self.assertEqual(aud_tk["videos_analizados"], 1)
+            self.assertIn("modo_autonomia", aud_tk)
 
             aud_th = ejecutar_auditoria_threads(db, base / "out", "tok_th", get_transport=http)
             self.assertEqual(aud_th["threads_analizados"], 1)
@@ -689,6 +709,8 @@ class TestEcosistemaCompleto(unittest.TestCase):
             try:
                 prep_fb = preparar_propuestas_fb(conn, p_sal, max_propuestas=1)
                 self.assertEqual(len(prep_fb), 1)
+                self.assertTrue(esta_usado_en_plataforma(conn, Plataforma.FACEBOOK, p_sal[0].origen_id))
+                self.assertFalse(esta_usado_en_plataforma(conn, Plataforma.TIKTOK, p_sal[0].origen_id))
 
                 sh_bad = preparar_short_youtube(
                     conn,
@@ -719,7 +741,11 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 self.assertIsNotNone(doc_row)
                 if doc_row is not None:
                     self.assertTrue(str(doc_row["preview_url"]).endswith("doc_murcia_16_9.mp4"))
-                    self.assertIn("doc_murcia_16_9.mp4", str(doc_row["payload_json"]))
+                cola_yt = conn.execute(
+                    "SELECT 1 FROM cola_editorial_plataforma WHERE id_pieza = ? AND plataforma = 'youtube_long'",
+                    (str(doc["aprobacion_id"]),),
+                ).fetchone()
+                self.assertIsNotNone(cola_yt)
 
                 tk_hook = construir_hook_tiktok("Santa Cena", "Salzillo", "1763")
                 self.assertLessEqual(len(tk_hook), 52)
@@ -738,7 +764,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 self.assertEqual(hilo_th[0].imagen_url, "https://archivo.carm.es/f1.jpg")
                 self.assertTrue(preparar_hilo_threads_con_agentes(conn, p_sal[0])["aprobada_por_auditor"])
 
-                # Sellado criptográfico real para aprobar piezas antes de dry_run con exigir_hash=True.
                 _sellar_todas_aprobadas_test(conn)
                 futuro = datetime.now(timezone.utc) + timedelta(days=10)
                 self.assertGreaterEqual(len(publicar_aprobadas_facebook(conn, dry_run=True, ahora_utc=futuro)), 1)
@@ -834,7 +859,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
             self.assertIn('rel="noopener noreferrer"', html_gen)
 
     def test_07_seguridad_inter_agente_y_hash_criptografico(self) -> None:
-        # 1. Redacción completa de secretos.
         with patch.dict(os.environ, {"WEBAPP_SECRET": "mi_secreto_largo_123"}):
             muestra = (
                 "https://api.telegram.org/bot123456:ABCdefGHIjklMNOpqrSTUvwx/sendMessage "
@@ -848,7 +872,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
             self.assertNotIn("abcdef", limpio)
             self.assertNotIn("mi_secreto_largo_123", limpio)
 
-        # 2. Sanitización anti formula injection y prompt injection.
         self.assertEqual(sanitizar_celda_sheets("=IMPORTXML(...)"), "'=IMPORTXML(...)")
         self.assertEqual(sanitizar_celda_sheets("+SUM(1,2)"), "'+SUM(1,2)")
         prompt_seg = construir_prompt_fuente_cerrada(
@@ -859,19 +882,14 @@ class TestEcosistemaCompleto(unittest.TestCase):
         self.assertNotIn("<system>", prompt_seg)
         self.assertIn("Texto real", prompt_seg)
 
-        # 3. Helpers Drive/Sheets seguros.
         self.assertEqual(_columna_a1(0), "A")
         self.assertEqual(_columna_a1(26), "AA")
-        self.assertEqual(
-            _validar_url_drive_retorno("https://evil.example.com/payload", ""),
-            "",
-        )
+        self.assertEqual(_validar_url_drive_retorno("https://evil.example.com/payload", ""), "")
         self.assertEqual(
             _validar_url_drive_retorno("https://drive.google.com/file/d/abc1234567890123/view", ""),
             "https://drive.google.com/file/d/abc1234567890123/view",
         )
 
-        # 4. Fail-closed sin IA visual.
         ok_vis, nota_vis, _ = verificar_imagen_apoyo_con_vision(
             b"\xff\xd8\xff\xe0dummy",
             entidad_esperada="Iglesia de Jesús",
@@ -886,7 +904,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
             qa_mp4 = _auditar_mp4_fail_closed(b"dummy_mp4", "PRENSA_MACRO_DOC", "jesus", "Test")
             self.assertFalse(bool(qa_mp4["aprobado"]))
 
-        # 5. Bloqueo criptográfico si se manipula el payload tras ACEPTAR en Telegram.
         with tempfile.TemporaryDirectory() as tmp:
             conn = inicializar_db_ecosistema(Path(tmp) / "sec.db")
             try:
@@ -911,7 +928,6 @@ class TestEcosistemaCompleto(unittest.TestCase):
                 hub.enviar_pendientes_revision()
                 hub.sincronizar_respuestas_telegram()
 
-                # Atacante o proceso externo altera el título tras la aprobación:
                 conn.execute(
                     "UPDATE telegram_aprobaciones SET titulo = 'TITULO MANIPULADO' WHERE aprobacion_id = ?",
                     (aid,),
@@ -930,6 +946,242 @@ class TestEcosistemaCompleto(unittest.TestCase):
                     self.assertEqual(str(st_row["estado"]), "INTEGRIDAD_FALLIDA")
             finally:
                 conn.close()
+
+    def test_08_plano_omnicanal_tombstones_y_autonomia(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            conn = inicializar_db_ecosistema(base / "omni.db")
+            try:
+                fake_mp4 = base / "clip_ok.mp4"
+                fake_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42dummy")
+                ahora_iso = utc_now_iso()
+                conn.execute(
+                    """
+                    INSERT INTO videoteca_indice (
+                        video_key, fuente, id_externo, anio, fecha_doc, titulo,
+                        descripcion, cofradia_key, tipo_suceso, score_suceso,
+                        url_ficha, url_descarga_directa, licencia_raw, derechos_video,
+                        duracion_s, resolucion, es_murcia_capital, estado, actualizado_en
+                    ) VALUES ('vk_1', 'archive.org', 'ext_1', 1932, '1932', 'Murcia 1932',
+                              'Procesion', 'jesus', 'general', 10, 'https://archive.org/1',
+                              '', 'CC0', 'DOMINIO_PUBLICO_OK', 60, '1280x720', 1, 'INDEXADO', ?)
+                    """,
+                    (ahora_iso,),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO videoteca_clips (
+                        clip_id, video_key, inicio_s, fin_s, cofradia_key, anio_verificado,
+                        paso_o_lugar, hecho_verificado, calidad_score, dictamen_juez,
+                        ruta_mp4, estado, creado_en, paso_key, paso_nombre, drive_file_id
+                    ) VALUES
+                    ('clip_vivo', 'vk_1', 0.0, 20.0, 'jesus', '1932', 'Plaza de San Agustín', 'Salida de la Santa Cena', 9.0, 'APROBADO', ?, 'APROBADO', ?, 'santa_cena', 'La Santa Cena', ''),
+                    ('clip_muerto', 'vk_1', 20.0, 40.0, 'jesus', '1932', 'San Agustín', 'Clip borrado', 8.0, 'APROBADO', ?, 'APROBADO', ?, 'la_caida', 'La Caída', '')
+                    """,
+                    (str(fake_mp4), ahora_iso, str(fake_mp4), ahora_iso),
+                )
+                registrar_tombstone_videoteca(conn, "clip_muerto", "clip", motivo="test_borrado")
+                marcar_uso_plataforma(conn, Plataforma.FACEBOOK, "clip_vivo", "PUBLICADO")
+
+                # Independencia estricta: usado en FB no bloquea TikTok ni YouTube Shorts
+                self.assertEqual(len(piezas_desde_videoteca_clips(conn, plataforma=Plataforma.FACEBOOK)), 0)
+                tk_clips = piezas_desde_videoteca_clips(conn, plataforma=Plataforma.TIKTOK)
+                self.assertEqual(len(tk_clips), 1)
+                self.assertIn("La Santa Cena", tk_clips[0].titulo)
+                yt_caps = cargar_capitulos_desde_videoteca(conn, cofradia_key="jesus")
+                self.assertEqual(len(yt_caps), 1)
+                self.assertEqual(yt_caps[0].paso_key, "santa_cena")
+
+                # Freno fail-closed en PILOTO_AUTOMATICO
+                establecer_modo_autonomia(
+                    conn,
+                    Plataforma.FACEBOOK,
+                    ModoAutonomia.PILOTO_AUTOMATICO,
+                    vinculada=True,
+                    confianza_score=0.50,
+                    muestras_editor=3,
+                )
+                self.assertEqual(obtener_modo_autonomia(conn, Plataforma.FACEBOOK), ModoAutonomia.PILOTO_AUTOMATICO)
+                ok_pil, _ = puede_autopublicar_fail_closed(
+                    conn,
+                    Plataforma.FACEBOOK,
+                    derechos_ok=True,
+                    juez_fuente_cerrada_ok=True,
+                    qa_visual_ok=True,
+                    cuota_ok=True,
+                )
+                self.assertFalse(ok_pil)
+                establecer_modo_autonomia(
+                    conn,
+                    Plataforma.FACEBOOK,
+                    ModoAutonomia.PILOTO_AUTOMATICO,
+                    vinculada=True,
+                    confianza_score=0.85,
+                    muestras_editor=12,
+                )
+                ok_pil_v, _ = puede_autopublicar_fail_closed(
+                    conn,
+                    Plataforma.FACEBOOK,
+                    derechos_ok=True,
+                    juez_fuente_cerrada_ok=True,
+                    qa_visual_ok=True,
+                    cuota_ok=True,
+                )
+                self.assertTrue(ok_pil_v)
+
+                # Observador de estilo por plataforma
+                registrar_senal_editor(
+                    conn,
+                    Plataforma.FACEBOOK,
+                    "EDICION_GUION_COPY",
+                    cofradia_key="jesus",
+                    leccion_destilada="Abrir siempre con el año en primera línea.",
+                )
+                reglas_fb = obtener_reglas_estilo_editor(conn, Plataforma.FACEBOOK, cofradia_key="jesus")
+                self.assertIn("Abrir siempre con el año", reglas_fb)
+
+                # Bloqueo de compactación en pieza fijada (`bloqueado=1`)
+                ahora = datetime.now(timezone.utc)
+                lejos_utc = (ahora + timedelta(days=12)).replace(microsecond=0)
+                pieza_fija = PiezaBaseFuente(
+                    origen_id="FIJA_1",
+                    origen_pestana="Salzillo_Obras_Contratos",
+                    titulo="Obra fijada",
+                    cofradia_o_tema="jesus",
+                    fecha_doc="1763",
+                    fuente_documental="AGRM",
+                    texto_base="Contrato documentado de 1763 en Murcia.",
+                    derechos_uso="DOMINIO_PUBLICO_OK",
+                    es_video=False,
+                )
+                res_fija = evaluar_y_enviar_a_telegram(conn, pieza_fija, Plataforma.FACEBOOK, ahora_utc=lejos_utc)
+                aid_fija = str(res_fija["aprobacion_id"])
+                _sellar_todas_aprobadas_test(conn)
+                conn.execute(
+                    """
+                    UPDATE telegram_aprobaciones
+                    SET slot_propuesto_utc = ?, slot_propuesto_madrid = ?
+                    WHERE aprobacion_id = ?
+                    """,
+                    (lejos_utc.isoformat(), lejos_utc.strftime("%Y-%m-%d %H:%M"), aid_fija),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO programadas_plataforma (
+                        id_prog, id_pieza, plataforma, modo_video, cofradia_key, paso_key,
+                        titulo, fecha_madrid, hora_madrid, slot_utc_iso, media_url,
+                        copy_completo, primer_comentario, bloqueado, estado,
+                        id_publicacion_red, url_publicada, resultado_auditoria,
+                        reorden_prioridad, actualizado_en
+                    ) VALUES (?, ?, 'facebook', 'FICHA', 'jesus', 'sin_especificar', 'Obra fijada',
+                              ?, '20:15', ?, '', 'copy', '', 1, 'PROGRAMADO', '', '', '', 100, ?)
+                    """,
+                    (f"PROG_{aid_fija}", aid_fija, lejos_utc.strftime("%Y-%m-%d"), lejos_utc.isoformat(), ahora_iso),
+                )
+                conn.commit()
+                self.assertEqual(compactar_y_reubicar_cola_fb(conn, ahora_utc=ahora, exigir_hash=False), 0)
+
+                # Preparador v2.0 offline: encola TikTok independiente en cola_editorial_plataforma
+                res_prep = ejecutar_preparacion(
+                    conn,
+                    plataformas=["tiktok"],
+                    rows_libro_paginas=[],
+                    rows_salzillo_obras=[],
+                    rows_cola_reels=[],
+                    max_por_plataforma=1,
+                    dry_run=False,
+                )
+                self.assertEqual(int(str(res_prep["total_encoladas"])), 1)
+                en_cola_tk = conn.execute(
+                    "SELECT COUNT(*) AS n FROM cola_editorial_plataforma WHERE plataforma = 'tiktok'"
+                ).fetchone()
+                self.assertIsNotNone(en_cola_tk)
+                if en_cola_tk is not None:
+                    self.assertEqual(int(en_cola_tk["n"]), 1)
+            finally:
+                conn.close()
+
+    def test_09_rigor_libros_salzillo_y_semana_santa(self) -> None:
+        # Libro 2: separación de BIBLIOGRAFIA_SECUNDARIA_CITADA y Cronólogo Reconciliador
+        if importlib.util.find_spec("cv2") is not None and importlib.util.find_spec("google.genai") is not None:
+            sla = importlib.import_module("salzillo_libro_agentes")
+            refs = sla.filtrar_biblio_secundaria_para_rango(
+                [
+                    [
+                        "BNE:OA_W1", "1783", "BIBLIO_OA_W1", "OPENALEX",
+                        "Testamento de Francisco Salzillo en 1783",
+                        "Cita el legajo NOT,2887 no digitalizado.",
+                        "NOT,2887", "https://openalex.org/W1", "",
+                        "BIBLIOGRAFIA_SECUNDARIA_CITADA", "BIBLIOGRAFIA_SECUNDARIA_CITADA", "2026-12-29",
+                    ]
+                ],
+                (1776, 1835),
+            )
+            self.assertEqual(len(refs), 1)
+            self.assertEqual(refs[0]["ref"], "B1")
+            bloque_b = sla.construir_bloque_biblio_secundaria(refs)
+            self.assertIn("BIBLIOGRAFIA_SECUNDARIA_CITADA", bloque_b)
+
+            reconc = sla.AgenteCronologoReconciliador()
+            inf = reconc.auditar_y_reconciliar(
+                [
+                    {
+                        "cap_id": "p1_legado",
+                        "titulo": "V. Últimos años",
+                        "texto": "Nicolás Salzillo firmó en 1750 un contrato. Según transcripción literal del protocolo [B1].",
+                        "fuentes": [],
+                    }
+                ],
+                vinculo_seda_probado=False,
+                usar_ia=False,
+            )
+            self.assertEqual(inf["dictamen"], "CONTRADICCION")
+            self.assertTrue(bool(inf["anacronismos"]))
+            self.assertTrue(bool(inf["alertas_biblio"]))
+
+        # Libro 1: buscador de lagunas por cofradía/década y reconciliador paralelo
+        if importlib.util.find_spec("pymupdf") is not None and importlib.util.find_spec("bs4") is not None:
+            la = importlib.import_module("libro_agentes")
+            buscador = la.AgenteBuscadorLagunasSemanaSanta()
+            lags_l1 = buscador.detectar_lagunas_por_cofradia_decada(
+                [{"cofradia_key": "jesus", "anio": 1954, "estado_editorial": "APROBADA"}],
+                decadas_objetivo=(1940, 1950),
+                cofradia_filtro="jesus",
+            )
+            self.assertEqual(len(lags_l1), 2)
+            self.assertIn("prensahistorica.mcu.es", str(lags_l1[0]["url_bvph"]))
+            self.assertIn("api.openalex.org", str(lags_l1[0]["url_openalex"]))
+
+            reconc_l1 = la.AgenteReconciliadorFuentesParalelas()
+            grupos = reconc_l1.agrupar_noticias_paralelas(
+                [
+                    {
+                        "id_entrada": "LIB_LV_1",
+                        "cofradia_key": "sangre",
+                        "cofradia_nombre": "Archicofradía de la Sangre",
+                        "fecha_iso": "1954-04-14",
+                        "periodico": "La Verdad",
+                        "titulo_pagina": "Salida de los Coloraos",
+                        "texto_libro": "La procesión salió a las 19:00 con 350 estantes desde El Carmen.",
+                        "estado_editorial": "APROBADA",
+                    },
+                    {
+                        "id_entrada": "LIB_LN_1",
+                        "cofradia_key": "sangre",
+                        "cofradia_nombre": "Archicofradía de la Sangre",
+                        "fecha_iso": "1954-04-14",
+                        "periodico": "Línea",
+                        "titulo_pagina": "Salida de los Coloraos",
+                        "texto_libro": "La procesión salió a las 19:30 con 350 estantes desde El Carmen.",
+                        "estado_editorial": "APROBADA",
+                    },
+                ],
+                max_dias=2,
+            )
+            self.assertEqual(len(grupos), 1)
+            res_r = reconc_l1.reconciliar_grupo(grupos[0], usar_ia=False)
+            self.assertEqual(res_r["dictamen"], "DIVERGENCIA_REGISTRADA")
+            self.assertTrue(bool(res_r["discrepancias_deterministas"]))
 
 
 if __name__ == "__main__":
