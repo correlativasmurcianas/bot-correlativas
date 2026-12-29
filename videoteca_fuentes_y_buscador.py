@@ -44,7 +44,7 @@ from ecosistema_contratos import (
 from sheets_drive_seguro import SheetsClienteSeguro, eliminar_archivo_drive_seguro
 
 # =============================================================================
-# 1. REGLAS UNIFICADAS DE LOS 4 BOTS + ENDPOINTS VERIFICADOS
+# 1. REGLAS UNIFICADAS + ENDPOINTS VERIFICADOS
 # =============================================================================
 
 RTVE_NODO_PROGRAM_ID = "50991"
@@ -53,7 +53,16 @@ RTVE_PROGRAMAS_SEED: tuple[tuple[str, str], ...] = (
     ("76210", "Semana Santa en RTVE"),
     ("50991", "NO-DO"),
 )
-_RTVE_PROG_CACHE_KV = "rtve_program_ids_murcia_v4"
+_RTVE_PROG_CACHE_KV = "rtve_program_ids_murcia_v5"
+_RTVE_LETRAS_ARCHIVO: tuple[str, ...] = ("a", "d", "i", "l", "m", "n", "r", "s")
+_RTVE_NOMBRES_ARCHIVO_EXACTOS: tuple[str, ...] = (
+    "documentales blanco y negro",
+    "archivo historico",
+    "revista imagenes",
+    "los anos del no-do",
+    "no-do",
+    "semana santa en rtve",
+)
 
 _REGMURCIA_SEED_URLS: tuple[str, ...] = (
     "https://www.regmurcia.com/servlet/s.Sl?sit=c,371,m,1071&r=ReP-13634-DETALLE_REPORTAJESPADRE",
@@ -74,13 +83,24 @@ _WMC_CATEGORIAS: tuple[str, ...] = (
 )
 
 _YTDLP_QUERIES: tuple[tuple[str, str, str], ...] = (
+    ("yt_salzillo_1948", "restauraciones_1936", "Murcia y Salzillo 1948"),
     ("yt_nodo", "curiosidades_costumbres", "Semana Santa Murcia NO-DO"),
     ("yt_salzillo", "nuevos_pasos_bendiciones", "La mañana de Salzillo Murcia"),
     ("yt_coloraos", "revueltas_guardia", "Procesion Los Coloraos Murcia"),
     ("yt_archivo_60_80", "curiosidades_costumbres", "Semana Santa Murcia años 70 80 archivo"),
     ("yt_silencio", "emocion_enfermos", "Procesion del Silencio Refugio Murcia"),
     ("yt_museo_salzillo", "restauraciones_1936", "Museo Salzillo documental Murcia"),
+    ("yt_amparo", "curiosidades_costumbres", "Cristo del Amparo San Nicolas Murcia"),
+    ("yt_esperanza", "nuevos_pasos_bendiciones", "Cristo de la Esperanza San Pedro Murcia"),
+    ("yt_perdon", "curiosidades_costumbres", "Cofradia del Perdon San Antolin Murcia"),
+    ("yt_rescate", "curiosidades_costumbres", "Cristo del Rescate San Juan Murcia"),
+    ("yt_sepulcro", "curiosidades_costumbres", "Santo Sepulcro San Bartolome Murcia"),
+    ("yt_servitas", "curiosidades_costumbres", "Servitas Virgen de las Angustias Murcia"),
+    ("yt_yacente", "curiosidades_costumbres", "Cristo Yacente San Juan de Dios Murcia"),
+    ("yt_resucitado", "curiosidades_costumbres", "Jesucristo Resucitado Murcia archivo"),
+    ("yt_7tv", "curiosidades_costumbres", "Semana Santa Murcia 7TV archivo historico"),
 )
+_YTDLP_LOTES_POR_TURNO = 8
 
 OTROS_MUNICIPIOS_EXCLUIR: frozenset[str] = frozenset(
     {
@@ -1041,8 +1061,19 @@ class BuscadorVideotecas:
         return res
 
     # -------------------------------------------------------------------------
-    # MOTOR 3: YouTube vía yt-dlp (--flat-playlist + licencia CC solo en nuevos)
+    # MOTOR 3: YouTube vía yt-dlp (16 búsquedas rotativas + licencia CC en nuevos)
     # -------------------------------------------------------------------------
+    def _seleccionar_queries_ytdlp(self) -> list[tuple[str, str, str]]:
+        total = len(_YTDLP_QUERIES)
+        if total <= _YTDLP_LOTES_POR_TURNO:
+            return list(_YTDLP_QUERIES)
+        raw_cur = kv_get(self._conn, "yt_query_cursor", "0") if self._conn is not None else "0"
+        idx = int(raw_cur) % total if raw_cur.isdigit() else 0
+        if self._conn is not None:
+            kv_set(self._conn, "yt_query_cursor", str((idx + _YTDLP_LOTES_POR_TURNO) % total), namespace="videoteca")
+        rot = _YTDLP_QUERIES[idx:] + _YTDLP_QUERIES[:idx]
+        return list(rot[:_YTDLP_LOTES_POR_TURNO])
+
     def _buscar_youtube_ytdlp(self) -> list[HallazgoVideo]:
         ytdlp_bin = shutil.which("yt-dlp")
         if not ytdlp_bin:
@@ -1051,7 +1082,7 @@ class BuscadorVideotecas:
         salida: dict[str, HallazgoVideo] = {}
         brutos = 0
         licencias_verificadas = 0
-        for _, eje, q_yt in _YTDLP_QUERIES:
+        for _, eje, q_yt in self._seleccionar_queries_ytdlp():
             cmd = [
                 ytdlp_bin,
                 "--flat-playlist",
@@ -1107,7 +1138,7 @@ class BuscadorVideotecas:
                 dur_s = _extraer_duracion_s(ent.get("duration"))
                 if vkey in self._existing_keys:
                     self._sumar_diag("yt_lic_saltadas_cache", 1)
-                elif not lic_real and licencias_verificadas < 12:
+                elif not lic_real and licencias_verificadas < 16:
                     licencias_verificadas += 1
                     l2, d2, u2, dur2 = _verificar_licencia_youtube_ytdlp(ytdlp_bin, wurl)
                     if l2:
@@ -1127,8 +1158,8 @@ class BuscadorVideotecas:
                 if anio == 9999:
                     anio = _extraer_anio(udate, fallback=9999)
                 tipo_s, sc_s = _puntuar_suceso_video(tit, desc, eje)
-                if "no-do" in _limpiar(tit) or "1945" in tit or "cine domestico" in _limpiar(tit):
-                    sc_s = min(100, sc_s + 14)
+                if "no-do" in _limpiar(tit) or "1948" in tit or "1945" in tit or "cine domestico" in _limpiar(tit):
+                    sc_s = min(100, sc_s + 16)
 
                 hv = HallazgoVideo(
                     video_key=vkey,
@@ -1160,7 +1191,7 @@ class BuscadorVideotecas:
         return res
 
     # -------------------------------------------------------------------------
-    # MOTOR 4: RTVE Play API (fix cursor cuando falta `totalPages`)
+    # MOTOR 4: RTVE Play API (incluye Documentales B/N, Archivo Histórico, Revista Imágenes)
     # -------------------------------------------------------------------------
     def _parsear_item_rtve(
         self,
@@ -1242,10 +1273,10 @@ class BuscadorVideotecas:
                     self._registrar_diag_error(f"Cache RTVE inválida: {exc_j}")
 
         encontrados: dict[str, str] = {pid: nom for pid, nom in RTVE_PROGRAMAS_SEED}
-        for letra in ("n", "i", "m"):
+        for letra in _RTVE_LETRAS_ARCHIVO:
             body = self._get(
                 "https://www.rtve.es/api/programas.json",
-                {"startWithLetter": letra, "size": "60", "page": "1"},
+                {"startWithLetter": letra, "size": "100", "page": "1"},
             )
             if body is None:
                 continue
@@ -1261,12 +1292,16 @@ class BuscadorVideotecas:
                 nom_n = _limpiar(nom)
                 if not pid or not pid.isdigit():
                     continue
-                if "murcia" in nom_n and any(k in nom_n for k in ("noticia", "informativ", "tele", "archivo")):
+                es_murcia = "murcia" in nom_n and any(
+                    k in nom_n for k in ("noticia", "informativ", "tele", "archivo", "seman")
+                )
+                es_archivo_nac = any(exacto in nom_n for exacto in _RTVE_NOMBRES_ARCHIVO_EXACTOS)
+                if es_murcia or es_archivo_nac:
                     encontrados[pid] = nom
 
         lista = sorted(encontrados.items(), key=lambda x: x[0])
         self._rtve_program_ids = lista
-        print(f"   [Videoteca RTVE] Programas monitorizados: {lista}")
+        print(f"   [Videoteca RTVE] Programas monitorizados ({len(lista)}): {lista}")
         if self._conn is not None:
             kv_set(self._conn, _RTVE_PROG_CACHE_KV, json.dumps(lista, ensure_ascii=False), namespace="videoteca")
         return lista
@@ -1278,7 +1313,7 @@ class BuscadorVideotecas:
             hallados_prog: list[HallazgoVideo] = []
             if isinstance(self._transport, UrllibJsonTransport):
                 page_size = 60
-                for pid, pnom in self._descubrir_programas_rtve()[:5]:
+                for pid, pnom in self._descubrir_programas_rtve()[:9]:
                     kv_k = f"rtve_cursor_pag_{pid}"
                     raw_p = kv_get(self._conn, kv_k, "1") if self._conn is not None else "1"
                     pag_ini = int(raw_p) if raw_p.isdigit() and int(raw_p) >= 1 else 1
@@ -2267,7 +2302,7 @@ def main() -> int:
             catalogo_videorepo_json=args.catalogo_videorepo,
             catalogo_mediateca_json=args.catalogo_mediateca,
             catalogo_filmoteca_json=args.catalogo_filmoteca,
-            max_queries_por_eje=max(0, int(args.max_queries_eje)),
+            max_queries_por_eje=max(0, int(args.max_queries_por_eje)),
         )
         diagnostico = buscador.diagnostico
         cb_abiertos = cb_listar_abiertos(conn)
