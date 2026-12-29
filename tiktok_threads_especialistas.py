@@ -1,25 +1,18 @@
-"""Especialistas unificados para TikTok y Threads / X (Visión + Tendencias + API v2).
+"""Especialistas unificados para TikTok y Threads / X — v2 (Plano Omnicanal).
 
-Reemplaza y absorbe por completo `tiktok_publicador_api.py` (cero duplicación):
-- Auditor independiente TikTok con VISIÓN REAL (`cover_image_url`: Grid 3x3 3:4 +
-  Collage Top 3 vs Peores 3 con caché por URL) + Radar de Tendencias + bandit horarios
-  + bucket `LARGO_61S_MAS` alineado con TikTok Creator Rewards.
-- OAuth auto-refresh real de TikTok (evita expiración diaria cada 24 h) sin persistir
-  tokens en claro en SQLite.
-- Preparador TikTok (hook 0-1.5s + voz humana + bloqueo `PENDIENTE_PERMISO`) y
-  publicador API v2 con doble vía real:
-    * `FILE_UPLOAD` por chunks (`<= 10 MiB`, `*.tiktokapis.com`) para MP4 locales Remotion.
-    * `PULL_FROM_URL` para vídeos en HTTPS público verificado.
-  Con consulta opcional `creator_info/query/` y verificación `status/fetch/`, SOLO tras
-  `Aceptar` en Telegram (sello SHA-256 `exigir_hash=True`).
-- Auditor independiente Threads (replies/reposts/quotes + tendencias + bandit horarios).
-- Generador de hilos patrimoniales Threads (<=500) / X (<=280) con derechos estrictos.
-- Publicador encadenado Threads Graph API (`reply_to_id`) con reanudación segura
-  (`threads_progreso`) para no duplicar posts si falla a mitad del hilo, y validación
-  de derechos de imagen antes de adjuntar `image_url`.
-- Sincronización segura Google Sheets (`Metricas_*`, `Auditoria_*`, `Feedback_*_Auto`).
+Novedades v2:
+- Conectado al plano de control independiente de `ecosistema_contratos.py` v2:
+  * `uso_por_plataforma`: cero bloqueos cruzados con IG, FB o YouTube.
+  * Observadores de estilo (`obtener_reglas_estilo_editor`) inyectados en TikTok y Threads.
+  * Publicación nativa tanto desde `programadas_plataforma` (Suite Web / Sheets,
+    Telegram opcional) como desde `telegram_aprobaciones` (SHA-256), con freno
+    fail-closed `puede_autopublicar_fail_closed` cuando la pieza llega por `LISTO_PILOTO`.
+- Auditoría TikTok ampliada con `modo_autonomia`, `confianza_piloto` y `cambio_tendencias`.
+- Mantiene doble vía API v2 (`FILE_UPLOAD` por chunks <= 10 MiB y `PULL_FROM_URL`),
+  OAuth auto-refresh, Creator Rewards (>=61s), visión real (`cover_image_url`),
+  reanudación anti-duplicados de Threads y guardas SSRF/DNS.
 
-Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
+Compatible con Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -57,11 +50,18 @@ from ecosistema_contratos import (
     RespuestaHttp,
     UrllibJsonTransport,
     abrir_url_segura,
+    clasificar_cofradia_key,
     construir_prompt_fuente_cerrada,
     crear_router_ia_comite,
     derechos_permite_imagen,
+    derechos_permite_video_monetizable,
     escribir_json_atomico,
+    esta_usado_en_plataforma,
     inicializar_db_ecosistema,
+    marcar_uso_plataforma,
+    obtener_modo_autonomia,
+    obtener_reglas_estilo_editor,
+    puede_autopublicar_fail_closed,
     redactar_secretos,
     url_publica_segura,
     utc_now_iso,
@@ -183,7 +183,6 @@ def _subir_archivo_tiktok_por_chunks(upload_url: str, file_path: Path) -> tuple[
     mime_t = "video/quicktime" if file_path.suffix.lower() == ".mov" else (
         "video/webm" if file_path.suffix.lower() == ".webm" else "video/mp4"
     )
-    # TikTok exige que el último chunk no sea menor que chunk_size (si hay >1 chunk).
     chunk_size = total_size if total_size <= _TIKTOK_CHUNK_BYTES else _TIKTOK_CHUNK_BYTES
     offset = 0
     with file_path.open("rb") as fh:
@@ -415,6 +414,21 @@ def _parsear_ts(ts: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def _parsear_iso_utc_opt(raw: str) -> datetime | None:
+    txt = str(raw or "").strip()
+    if not txt:
+        return None
+    if txt.endswith("Z"):
+        txt = f"{txt[:-1]}+00:00"
+    try:
+        dt = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def _acortar_hook(texto: str, max_len: int = 52) -> str:
     limpio = re.sub(r"\s+", " ", texto).strip(" .,:;")
     if len(limpio) <= max_len:
@@ -466,7 +480,6 @@ def consultar_creator_info_tiktok(
     *,
     post_transport: PostJsonTransportProtocol | None = None,
 ) -> dict[str, object]:
-    """Consulta opciones reales de privacidad, comentarios y duración máxima de la cuenta."""
     tr = post_transport or UrllibPostJsonTransport()
     resp = tr.post_json(
         f"{TIKTOK_API_BASE}/post/publish/creator_info/query/",
@@ -485,7 +498,6 @@ def consultar_estado_publish_tiktok(
     *,
     post_transport: PostJsonTransportProtocol | None = None,
 ) -> dict[str, object]:
-    """Comprueba el estado de procesamiento/publicación de un `publish_id`."""
     tr = post_transport or UrllibPostJsonTransport()
     resp = tr.post_json(
         f"{TIKTOK_API_BASE}/post/publish/status/fetch/",
@@ -509,7 +521,7 @@ def ejecutar_auditoria_tiktok(
     escanear_tendencias: bool = False,
     sincronizar_sheets: bool = False,
 ) -> dict[str, object]:
-    """Auditor independiente TikTok con visión real (`cover_image_url`) y Creator Rewards."""
+    """Auditor independiente TikTok con visión real, Creator Rewards y madurez autonomía."""
     ref = ahora_utc or datetime.now(timezone.utc)
     corte = ref - timedelta(hours=48)
     tr = post_transport or UrllibPostJsonTransport()
@@ -561,7 +573,7 @@ def ejecutar_auditoria_tiktok(
                 elif dur <= 60:
                     bucket = "MEDIO_36_60S"
                 else:
-                    bucket = "LARGO_61S_MAS"  # Elegible para TikTok Creator Rewards.
+                    bucket = "LARGO_61S_MAS"
                 por_dur.setdefault(bucket, []).append(mt.score_tiktok())
                 bandit.registrar_recompensa_slot(dt_pub, mt.recompensa_normalizada_0_1())
 
@@ -574,8 +586,8 @@ def ejecutar_auditoria_tiktok(
         raw_vv_tk = tendencias.get("videos_vistos")
         vv_tk = raw_vv_tk[:2] if isinstance(raw_vv_tk, list) else []
         tend_txt = json.dumps(vv_tk, ensure_ascii=False)[:900]
+        cambio_tend = str(tendencias.get("cambio_detectado") or "")
 
-        # Portadas reales con caché por URL para no duplicar descargas.
         ordenados = sorted(metricas, key=lambda x: x.score_tiktok(), reverse=True)
         top_3 = ordenados[:3]
         peores_3 = ordenados[-3:] if len(ordenados) >= 6 else ordenados[-2:]
@@ -657,6 +669,9 @@ def ejecutar_auditoria_tiktok(
         auditoria: dict[str, object] = {
             "fecha_iso": utc_now_iso(),
             "plataforma": Plataforma.TIKTOK.value,
+            "modo_autonomia": obtener_modo_autonomia(conn, Plataforma.TIKTOK).value,
+            "confianza_piloto": bandit.resumen_confianza_piloto(),
+            "cambio_tendencias": cambio_tend,
             "videos_analizados": len(metricas),
             "videos_creator_rewards_60s": sum(1 for m in metricas if m.duracion_s >= 60),
             "grid_3x3_count": n_grid,
@@ -686,8 +701,9 @@ def ejecutar_auditoria_tiktok(
                         "Auditoria_TikTok",
                         ["Metrica / Seccion", "Valor", "Detalle"],
                         [
-                            ["AUDITORÍA TIKTOK (VISIÓN + TENDENCIAS)", auditoria["fecha_iso"], f"Vídeos: {len(metricas)} · >=60s: {auditoria['videos_creator_rewards_60s']}"],
+                            ["AUDITORÍA TIKTOK (VISIÓN + TENDENCIAS)", auditoria["fecha_iso"], f"Vídeos: {len(metricas)} · >=60s: {auditoria['videos_creator_rewards_60s']} · Modo: {auditoria['modo_autonomia']}"],
                             ["Horarios óptimos (ES)", json.dumps(horarios_tk, ensure_ascii=False), f"Grid {n_grid}/9"],
+                            ["Cambio Tendencias", cambio_tend, ""],
                             ["Diagnóstico Algoritmo", diagnostico, ""],
                             ["Diagnóstico Visual (VISIÓN)", diag_visual, ""],
                             ["Tendencias vistas", tend_txt[:500], ""],
@@ -710,7 +726,6 @@ def ejecutar_auditoria_tiktok(
 
 
 def construir_hook_tiktok(titulo: str, cofradia_o_tema: str, fecha_doc: str) -> str:
-    """Construye gancho visual agresivo <=52 caracteres para 0-1,5 s."""
     anio = _extraer_anio(fecha_doc) or _extraer_anio(titulo)
     if "salzillo" in f"{titulo} {cofradia_o_tema}".lower():
         return _acortar_hook(f"NO TE CONTARON ESTO DE SALZILLO ({anio or 'S. XVIII'})")
@@ -725,14 +740,31 @@ def preparar_tiktok_con_agentes(
     *,
     tg_hub: TelegramAprobacionHub | None = None,
     llm_router: LLMRouterProtocol | None = None,
+    memoria_editorial_prompt: str = "",
 ) -> dict[str, object]:
-    """Evalúa pieza con los agentes TikTok (bloqueando no autorizadas) y envía a Telegram."""
+    """Evalúa pieza con agentes TikTok (`uso_por_plataforma` + Observador de estilo)."""
     if not _derechos_permite_publicar_video(pieza.derechos_uso):
         return {
             "aprobada_por_auditor": False,
             "motivo_rechazo": f"Derechos no comerciales para TikTok: {pieza.derechos_uso}.",
         }
-    res = evaluar_y_enviar_a_telegram(conn, pieza, Plataforma.TIKTOK, llm_router=llm_router)
+    if esta_usado_en_plataforma(conn, Plataforma.TIKTOK, pieza.origen_id):
+        return {
+            "aprobada_por_auditor": False,
+            "motivo_rechazo": "Ya utilizada en TikTok (sin bloqueo cruzado en otras redes).",
+        }
+    reglas = memoria_editorial_prompt or obtener_reglas_estilo_editor(
+        conn,
+        Plataforma.TIKTOK,
+        cofradia_key=clasificar_cofradia_key(pieza.cofradia_o_tema),
+    )
+    res = evaluar_y_enviar_a_telegram(
+        conn,
+        pieza,
+        Plataforma.TIKTOK,
+        llm_router=llm_router,
+        memoria_editorial_prompt=reglas,
+    )
     if bool(res.get("encolada_telegram")):
         hook = construir_hook_tiktok(pieza.titulo, pieza.cofradia_o_tema, pieza.fecha_doc)
         aid = str(res["aprobacion_id"])
@@ -749,9 +781,96 @@ def preparar_tiktok_con_agentes(
                 (json.dumps(pd, ensure_ascii=False), aid),
             )
             conn.commit()
+        marcar_uso_plataforma(
+            conn,
+            Plataforma.TIKTOK,
+            pieza.origen_id,
+            "EN_COLA",
+            origen_pestana=pieza.origen_pestana,
+            ref_publicacion=aid,
+        )
     if tg_hub is not None and bool(res.get("encolada_telegram")):
         tg_hub.enviar_pendientes_revision(max_envios=1)
     return res
+
+
+def _subir_un_video_tiktok(
+    tr: PostJsonTransportProtocol,
+    tok: str,
+    *,
+    titulo_full: str,
+    local_path_str: str,
+    video_url: str,
+    priv_segura: str,
+    disable_duet: bool,
+    disable_comment: bool,
+    disable_stitch: bool,
+    comprobar_estado: bool,
+) -> dict[str, object]:
+    post_info: dict[str, object] = {
+        "title": titulo_full[:2200],
+        "privacy_level": priv_segura,
+        "disable_duet": disable_duet,
+        "disable_comment": disable_comment,
+        "disable_stitch": disable_stitch,
+        "video_cover_timestamp_ms": 150,
+    }
+    local_file: Path | None = None
+    source_info: dict[str, object]
+    if local_path_str:
+        local_file = Path(local_path_str)
+        total_bytes = local_file.stat().st_size
+        if total_bytes <= 0 or total_bytes > _TIKTOK_MAX_FILE_BYTES:
+            return {"ok": False, "error": f"Tamaño MP4 inválido ({total_bytes})."}
+        chunk_size = total_bytes if total_bytes <= _TIKTOK_CHUNK_BYTES else _TIKTOK_CHUNK_BYTES
+        total_chunks = max(1, total_bytes // chunk_size)
+        source_info = {
+            "source": "FILE_UPLOAD",
+            "video_size": total_bytes,
+            "chunk_size": chunk_size,
+            "total_chunk_count": total_chunks,
+        }
+    else:
+        if not video_url.startswith("https://") or not url_publica_segura(video_url, verificar_dns=True):
+            return {
+                "ok": False,
+                "blocked": True,
+                "error": "TikTok exige MP4 local (FILE_UPLOAD) o URL HTTPS pública verificada.",
+            }
+        source_info = {"source": "PULL_FROM_URL", "video_url": video_url}
+
+    resp = tr.post_json(
+        f"{TIKTOK_API_BASE}/post/publish/video/init/",
+        {"post_info": post_info, "source_info": source_info},
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    data_r = resp["body"].get("data")
+    err_r = resp["body"].get("error")
+    err_code = str(err_r.get("code") or "ok") if isinstance(err_r, dict) else "ok"
+    pub_id = str(data_r.get("publish_id") or "") if isinstance(data_r, dict) else ""
+    if resp["status"] != 200 or err_code != "ok" or not pub_id:
+        return {"ok": False, "error": redactar_secretos(str(resp["body"]))[:240]}
+
+    if local_file is not None:
+        upload_url = str(data_r.get("upload_url") or "").strip() if isinstance(data_r, dict) else ""
+        ok_up, det_up = _subir_archivo_tiktok_por_chunks(upload_url, local_file)
+        if not ok_up:
+            return {"ok": False, "error": f"FILE_UPLOAD falló: {det_up}"}
+
+    pub_status = "INIT_OK"
+    if comprobar_estado:
+        st_info = consultar_estado_publish_tiktok(tok, pub_id, post_transport=tr)
+        pub_status = str(st_info.get("status") or pub_status).upper()
+        if pub_status == "FAILED":
+            fail_reason = str(st_info.get("fail_reason") or "rechazado_por_tiktok")
+            return {"ok": False, "error": f"TikTok FAILED: {fail_reason}"}
+
+    return {
+        "ok": True,
+        "publish_id": pub_id,
+        "publish_status": pub_status,
+        "modo_subida": "FILE_UPLOAD" if local_file is not None else "PULL_FROM_URL",
+    }
 
 
 def publicar_aprobadas_tiktok(
@@ -766,16 +885,14 @@ def publicar_aprobadas_tiktok(
     exigir_hash: bool = True,
     verificar_creator_info: bool = False,
 ) -> list[dict[str, object]]:
-    """Publica en TikTok API v2 (FILE_UPLOAD local o PULL_FROM_URL) tras `Aceptar` (SHA-256)."""
+    """Publica en TikTok API v2 desde `telegram_aprobaciones` y `programadas_plataforma`."""
+    ref_utc = (ahora_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
 
     pendientes = listar_aprobadas_en_ventana(
-        conn, Plataforma.TIKTOK.value, ahora_utc=ahora_utc, exigir_hash=exigir_hash
+        conn, Plataforma.TIKTOK.value, ahora_utc=ref_utc, exigir_hash=exigir_hash
     )
-    if not pendientes:
-        return []
-
     tr = post_transport or UrllibPostJsonTransport()
     tok = tiktok_access_token.strip()
     priv_segura = (
@@ -800,9 +917,12 @@ def publicar_aprobadas_tiktok(
             disable_stitch = bool(cinfo.get("stitch_disabled", False))
 
     resultados: list[dict[str, object]] = []
+    procesadas_ids: set[str] = set()
 
     for item in pendientes:
         aid = str(item["aprobacion_id"])
+        procesadas_ids.add(aid)
+        origen_id = str(item.get("origen_id") or aid)
         derechos = str(item.get("derechos_uso") or "")
         if not _derechos_permite_publicar_video(derechos):
             resultados.append(
@@ -836,85 +956,158 @@ def publicar_aprobadas_tiktok(
             resultados.append({"aprobacion_id": aid, "estado": "error", "error": "Falta TIKTOK_ACCESS_TOKEN."})
             continue
 
-        post_info: dict[str, object] = {
-            "title": titulo_full,
-            "privacy_level": priv_segura,
-            "disable_duet": disable_duet,
-            "disable_comment": disable_comment,
-            "disable_stitch": disable_stitch,
-            "video_cover_timestamp_ms": 150,
-        }
-        source_info: dict[str, object]
-        local_file: Path | None = None
-        if local_path_str:
-            local_file = Path(local_path_str)
-            total_bytes = local_file.stat().st_size
-            if total_bytes <= 0 or total_bytes > _TIKTOK_MAX_FILE_BYTES:
-                resultados.append({"aprobacion_id": aid, "estado": "error", "error": f"Tamaño MP4 inválido ({total_bytes})."})
-                continue
-            chunk_size = total_bytes if total_bytes <= _TIKTOK_CHUNK_BYTES else _TIKTOK_CHUNK_BYTES
-            total_chunks = max(1, total_bytes // chunk_size)
-            source_info = {
-                "source": "FILE_UPLOAD",
-                "video_size": total_bytes,
-                "chunk_size": chunk_size,
-                "total_chunk_count": total_chunks,
-            }
-        else:
-            if not video_url.startswith("https://") or not url_publica_segura(video_url, verificar_dns=True):
-                resultados.append(
-                    {
-                        "aprobacion_id": aid,
-                        "estado": "bloqueado",
-                        "motivo": "TikTok exige archivo MP4 local (FILE_UPLOAD) o URL HTTPS pública en dominio verificado.",
-                    }
-                )
-                continue
-            source_info = {
-                "source": "PULL_FROM_URL",
-                "video_url": video_url,
-            }
-
-        resp = tr.post_json(
-            f"{TIKTOK_API_BASE}/post/publish/video/init/",
-            {"post_info": post_info, "source_info": source_info},
-            headers={"Authorization": f"Bearer {tok}"},
+        up = _subir_un_video_tiktok(
+            tr,
+            tok,
+            titulo_full=titulo_full,
+            local_path_str=local_path_str,
+            video_url=video_url,
+            priv_segura=priv_segura,
+            disable_duet=disable_duet,
+            disable_comment=disable_comment,
+            disable_stitch=disable_stitch,
+            comprobar_estado=(post_transport is None),
         )
-        data_r = resp["body"].get("data")
-        err_r = resp["body"].get("error")
-        err_code = str(err_r.get("code") or "ok") if isinstance(err_r, dict) else "ok"
-        pub_id = str(data_r.get("publish_id") or "") if isinstance(data_r, dict) else ""
-        if resp["status"] != 200 or err_code != "ok" or not pub_id:
-            resultados.append({"aprobacion_id": aid, "estado": "error", "error": redactar_secretos(str(resp["body"]))[:240]})
+        if not bool(up.get("ok")):
+            resultados.append(
+                {
+                    "aprobacion_id": aid,
+                    "estado": "bloqueado" if bool(up.get("blocked")) else "error",
+                    "error": str(up.get("error") or ""),
+                }
+            )
             continue
 
-        if local_file is not None:
-            upload_url = str(data_r.get("upload_url") or "").strip() if isinstance(data_r, dict) else ""
-            ok_up, det_up = _subir_archivo_tiktok_por_chunks(upload_url, local_file)
-            if not ok_up:
-                resultados.append({"aprobacion_id": aid, "estado": "error", "error": f"FILE_UPLOAD falló: {det_up}"})
-                continue
-
-        pub_status = "INIT_OK"
-        if post_transport is None:
-            st_info = consultar_estado_publish_tiktok(tok, pub_id, post_transport=tr)
-            pub_status = str(st_info.get("status") or pub_status).upper()
-            if pub_status == "FAILED":
-                fail_reason = str(st_info.get("fail_reason") or "rechazado_por_tiktok")
-                resultados.append({"aprobacion_id": aid, "estado": "error", "error": f"TikTok FAILED: {fail_reason}"})
-                continue
-
+        pub_id = str(up.get("publish_id") or "")
+        ahora = utc_now_iso()
         marcar_publicada(conn, aid, url_publicada=f"tiktok_publish_id:{pub_id}")
+        conn.execute(
+            "UPDATE cola_editorial_plataforma SET estado = 'PUBLICADO', actualizado_en = ? WHERE id_pieza = ?",
+            (ahora, aid),
+        )
+        conn.execute(
+            """
+            UPDATE programadas_plataforma
+            SET estado = 'PUBLICADO', id_publicacion_red = ?, url_publicada = ?, actualizado_en = ?
+            WHERE id_pieza = ? OR id_prog = ?
+            """,
+            (pub_id, f"tiktok_publish_id:{pub_id}", ahora, aid, f"PROG_{aid}"),
+        )
+        marcar_uso_plataforma(
+            conn,
+            Plataforma.TIKTOK,
+            origen_id,
+            "PUBLICADO",
+            origen_pestana=str(pd.get("origen_pestana") or ""),
+            ref_publicacion=pub_id,
+        )
+        conn.commit()
         resultados.append(
             {
                 "aprobacion_id": aid,
                 "estado": "publicada",
                 "publish_id": pub_id,
                 "privacy": priv_segura,
-                "modo_subida": "FILE_UPLOAD" if local_file is not None else "PULL_FROM_URL",
-                "publish_status": pub_status,
+                "modo_subida": str(up.get("modo_subida") or ""),
+                "publish_status": str(up.get("publish_status") or ""),
             }
         )
+
+    # Publicación nativa desde Suite Web / Sheets (`programadas_plataforma`)
+    rows_prog = conn.execute(
+        """
+        SELECT p.*, c.origen_id AS cola_origen_id, c.origen_pestana AS cola_origen_pestana,
+               c.derechos_uso AS cola_derechos, c.dictamen_juez AS cola_dictamen,
+               c.estado AS cola_estado
+        FROM programadas_plataforma p
+        LEFT JOIN cola_editorial_plataforma c ON c.id_pieza = p.id_pieza
+        WHERE p.plataforma = 'tiktok'
+          AND p.estado IN ('PROGRAMADO', 'REINTENTO_1', 'REINTENTO_2')
+        ORDER BY p.slot_utc_iso ASC
+        """
+    ).fetchall()
+    for r in rows_prog:
+        id_prog = str(r["id_prog"])
+        id_pieza = str(r["id_pieza"] or id_prog)
+        if id_pieza in procesadas_ids or id_prog in procesadas_ids:
+            continue
+        dt_slot = _parsear_iso_utc_opt(str(r["slot_utc_iso"] or ""))
+        if dt_slot is None or dt_slot > ref_utc:
+            continue
+        derechos = str(r["cola_derechos"] or "")
+        if derechos and not _derechos_permite_publicar_video(derechos):
+            conn.execute(
+                "UPDATE programadas_plataforma SET estado = 'BLOQUEADO_DERECHOS', actualizado_en = ? WHERE id_prog = ?",
+                (utc_now_iso(), id_prog),
+            )
+            conn.commit()
+            resultados.append({"id_prog": id_prog, "estado": "bloqueado_derechos"})
+            continue
+        if str(r["cola_estado"] or "").upper() == "LISTO_PILOTO":
+            ok_pil, mot_pil = puede_autopublicar_fail_closed(
+                conn,
+                Plataforma.TIKTOK,
+                derechos_ok=derechos_permite_video_monetizable(derechos) if derechos else False,
+                juez_fuente_cerrada_ok=str(r["cola_dictamen"] or "").upper() == "VERIFICADO_OK",
+                qa_visual_ok=bool(str(r["media_url"] or "")),
+                cuota_ok=True,
+            )
+            if not ok_pil:
+                resultados.append({"id_prog": id_prog, "estado": "freno_fail_closed", "motivo": mot_pil})
+                continue
+        if dry_run:
+            resultados.append({"id_prog": id_prog, "estado": "dry_run_listo", "privacy": priv_segura})
+            continue
+        if not tok:
+            resultados.append({"id_prog": id_prog, "estado": "error", "error": "Falta TIKTOK_ACCESS_TOKEN."})
+            continue
+        media_u = str(r["media_url"] or "")
+        local_p = _ruta_video_local_segura(media_u)
+        up = _subir_un_video_tiktok(
+            tr,
+            tok,
+            titulo_full=str(r["copy_completo"] or r["titulo"] or ""),
+            local_path_str=local_p,
+            video_url="" if local_p else media_u,
+            priv_segura=priv_segura,
+            disable_duet=disable_duet,
+            disable_comment=disable_comment,
+            disable_stitch=disable_stitch,
+            comprobar_estado=(post_transport is None),
+        )
+        ahora = utc_now_iso()
+        if bool(up.get("ok")):
+            pub_id = str(up.get("publish_id") or "")
+            conn.execute(
+                """
+                UPDATE programadas_plataforma
+                SET estado = 'PUBLICADO', id_publicacion_red = ?, url_publicada = ?, actualizado_en = ?
+                WHERE id_prog = ?
+                """,
+                (pub_id, f"tiktok_publish_id:{pub_id}", ahora, id_prog),
+            )
+            conn.execute(
+                "UPDATE cola_editorial_plataforma SET estado = 'PUBLICADO', actualizado_en = ? WHERE id_pieza = ?",
+                (ahora, id_pieza),
+            )
+            marcar_uso_plataforma(
+                conn,
+                Plataforma.TIKTOK,
+                str(r["cola_origen_id"] or id_pieza),
+                "PUBLICADO",
+                origen_pestana=str(r["cola_origen_pestana"] or ""),
+                ref_publicacion=pub_id,
+            )
+            conn.commit()
+            resultados.append({"id_prog": id_prog, "estado": "publicada", "publish_id": pub_id})
+        else:
+            conn.execute(
+                "UPDATE programadas_plataforma SET estado = 'REINTENTO_1', resultado_auditoria = ?, actualizado_en = ? WHERE id_prog = ?",
+                (str(up.get("error") or "")[:240], ahora, id_prog),
+            )
+            conn.commit()
+            resultados.append({"id_prog": id_prog, "estado": "error", "error": str(up.get("error") or "")})
+
     return resultados
 
 
@@ -952,7 +1145,6 @@ def construir_hilo_editorial(
     imagenes_hd: list[str] | None = None,
     enlace_catalogo: str = "",
 ) -> list[PostHilo]:
-    """Construye hilo patrimonial para Threads (<=500) o X (<=280) respetando derechos."""
     red_norm = red.strip().lower()
     if red_norm not in ("threads", "x"):
         raise ValueError(f"Red no soportada para hilos: {red}")
@@ -993,7 +1185,6 @@ def ejecutar_auditoria_threads(
     escanear_tendencias: bool = False,
     sincronizar_sheets: bool = False,
 ) -> dict[str, object]:
-    """Auditor independiente Threads: replies/reposts/quotes, tendencias y horarios propios."""
     ref = ahora_utc or datetime.now(timezone.utc)
     corte = ref - timedelta(hours=48)
     tr = get_transport or UrllibJsonTransport()
@@ -1106,9 +1297,26 @@ def preparar_hilo_threads_con_agentes(
     imagenes_hd: list[str] | None = None,
     tg_hub: TelegramAprobacionHub | None = None,
     llm_router: LLMRouterProtocol | None = None,
+    memoria_editorial_prompt: str = "",
 ) -> dict[str, object]:
-    """Genera hilo con los agentes Threads y lo envía al Telegram del editor."""
-    res = evaluar_y_enviar_a_telegram(conn, pieza, Plataforma.THREADS, llm_router=llm_router)
+    """Genera hilo con los agentes Threads (`uso_por_plataforma` + Observador de estilo)."""
+    if esta_usado_en_plataforma(conn, Plataforma.THREADS, pieza.origen_id):
+        return {
+            "aprobada_por_auditor": False,
+            "motivo_rechazo": "Ya utilizada en Threads (sin bloqueo cruzado).",
+        }
+    reglas = memoria_editorial_prompt or obtener_reglas_estilo_editor(
+        conn,
+        Plataforma.THREADS,
+        cofradia_key=clasificar_cofradia_key(pieza.cofradia_o_tema),
+    )
+    res = evaluar_y_enviar_a_telegram(
+        conn,
+        pieza,
+        Plataforma.THREADS,
+        llm_router=llm_router,
+        memoria_editorial_prompt=reglas,
+    )
     if bool(res.get("encolada_telegram")):
         aid = str(res["aprobacion_id"])
         row = conn.execute(
@@ -1133,6 +1341,14 @@ def preparar_hilo_threads_con_agentes(
                 (json.dumps(pd, ensure_ascii=False), aid),
             )
             conn.commit()
+        marcar_uso_plataforma(
+            conn,
+            Plataforma.THREADS,
+            pieza.origen_id,
+            "EN_COLA",
+            origen_pestana=pieza.origen_pestana,
+            ref_publicacion=aid,
+        )
     if tg_hub is not None and bool(res.get("encolada_telegram")):
         tg_hub.enviar_pendientes_revision(max_envios=1)
     return res
@@ -1147,7 +1363,6 @@ def _guardar_progreso_threads(
     ultimo_id: str,
     indice_publicado: int,
 ) -> None:
-    """Guarda progreso de hilo sin alterar campos de `extraer_copy_canonico` (preserva SHA-256)."""
     payload["threads_progreso"] = {
         "primer_id": primer_id,
         "ultimo_id": ultimo_id,
@@ -1172,7 +1387,6 @@ def publicar_aprobadas_threads(
     ahora_utc: datetime | None = None,
     exigir_hash: bool = True,
 ) -> list[dict[str, object]]:
-    """Publica hilos encadenados en Threads Graph API con reanudación anti-duplicados."""
     if tg_hub is not None:
         tg_hub.sincronizar_respuestas_telegram()
 
@@ -1189,6 +1403,7 @@ def publicar_aprobadas_threads(
 
     for item in pendientes:
         aid = str(item["aprobacion_id"])
+        origen_id = str(item.get("origen_id") or aid)
         derechos = str(item.get("derechos_uso") or "")
         permite_img = derechos_permite_imagen(derechos)
         payload = item.get("payload")
@@ -1211,6 +1426,14 @@ def publicar_aprobadas_threads(
 
         if start_idx >= len(posts) and primer_id:
             marcar_publicada(conn, aid, url_publicada=f"https://www.threads.net/post/{primer_id}")
+            marcar_uso_plataforma(
+                conn,
+                Plataforma.THREADS,
+                origen_id,
+                "PUBLICADO",
+                origen_pestana=str(pd.get("origen_pestana") or ""),
+                ref_publicacion=primer_id,
+            )
             resultados.append({"aprobacion_id": aid, "estado": "publicada", "thread_id": primer_id, "posts_publicados": len(posts)})
             continue
 
@@ -1272,6 +1495,14 @@ def publicar_aprobadas_threads(
             resultados.append(err_entry)
         else:
             marcar_publicada(conn, aid, url_publicada=f"https://www.threads.net/post/{primer_id}")
+            marcar_uso_plataforma(
+                conn,
+                Plataforma.THREADS,
+                origen_id,
+                "PUBLICADO",
+                origen_pestana=str(pd.get("origen_pestana") or ""),
+                ref_publicacion=primer_id,
+            )
             resultados.append({"aprobacion_id": aid, "estado": "publicada", "thread_id": primer_id, "posts_publicados": publicados_total})
 
     return resultados
@@ -1279,7 +1510,7 @@ def publicar_aprobadas_threads(
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Auditores con visión y publicadores unificados TikTok + Threads."
+        description="Auditores con visión y publicadores unificados TikTok + Threads v2."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--red", choices=("tiktok", "threads"), required=True)
