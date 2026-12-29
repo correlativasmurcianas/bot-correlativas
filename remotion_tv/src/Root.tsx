@@ -15,6 +15,26 @@ import {
   defaultFacebookMemoriaProps,
   defaultTikTokHookProps,
 } from './ModosPlataforma';
+import {
+  HistoriaIlustrada,
+  PROPS_DEMO_HISTORIA_ILUSTRADA,
+  calcularFramesHistoriaIlustrada,
+} from './HistoriaIlustrada';
+import {
+  ProcesionNocturna,
+  PROPS_DEMO_PROCESION_NOCTURNA,
+  calcularFramesProcesionNocturna,
+} from './ProcesionNocturna';
+import {
+  CronicaAtmosferica,
+  PROPS_DEMO_CRONICA_ATMOSFERICA,
+  calcularFramesCronicaAtmosferica,
+} from './CronicaAtmosferica';
+import {
+  DioramaPapel,
+  PROPS_DEMO_DIORAMA_PAPEL,
+  calcularFramesDioramaPapel,
+} from './DioramaPapel';
 
 const defaultDocProps: DocumentalTVProps = {
   durationInFrames: 900,
@@ -155,6 +175,54 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={defaultDocumentalYT16x9Props}
         calculateMetadata={({ props }) => ({
           durationInFrames: Math.max(150, Number(props.durationInFrames) || 1800),
+        })}
+      />
+      <Composition
+        id="HistoriaIlustrada"
+        component={HistoriaIlustrada}
+        durationInFrames={calcularFramesHistoriaIlustrada(PROPS_DEMO_HISTORIA_ILUSTRADA.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_HISTORIA_ILUSTRADA}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesHistoriaIlustrada(props.escenas, 30),
+        })}
+      />
+      <Composition
+        id="ProcesionNocturna"
+        component={ProcesionNocturna}
+        durationInFrames={calcularFramesProcesionNocturna(PROPS_DEMO_PROCESION_NOCTURNA.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_PROCESION_NOCTURNA}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesProcesionNocturna(props.escenas, 30),
+        })}
+      />
+      <Composition
+        id="CronicaAtmosferica"
+        component={CronicaAtmosferica}
+        durationInFrames={calcularFramesCronicaAtmosferica(PROPS_DEMO_CRONICA_ATMOSFERICA.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_CRONICA_ATMOSFERICA}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesCronicaAtmosferica(props.escenas, 30),
+        })}
+      />
+      <Composition
+        id="DioramaPapel"
+        component={DioramaPapel}
+        durationInFrames={calcularFramesDioramaPapel(PROPS_DEMO_DIORAMA_PAPEL.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_DIORAMA_PAPEL}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesDioramaPapel(props.escenas, 30),
         })}
       />
     </>
