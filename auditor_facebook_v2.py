@@ -1,19 +1,18 @@
-"""Auditor independiente de Facebook Page v3 (Meta Graph v27.0 + 5 Agentes con Visión).
+"""Auditor independiente de Facebook Page v4 (Meta Graph v27.0 + Plano Omnicanal).
 
-Replica y supera `auditor_ig.py` v5.2 para audiencia 35-65+ de Murcia:
-- Métricas reales v27.0 (Página, Posts y Reels: replays, watch time, retención inicial, clics, ciudades).
-- Ahorro del 50% de cuota por post (`post_media_view,post_clicks` en 1 llamada con fallback).
-- Fallback métrica a métrica en `video_insights` (evita perder todas las métricas de un Reel por un HTTP 400).
-- Precursores de alcance y retención (`precursores_alcance_retencion`) inyectados a los agentes IA.
-- Visión real: Collage Top 3 vs Peores 3 + Escaparate Grid 3x3 (3:4) con caché de miniaturas.
-- Radar de Tendencias real propio de Facebook (`radar_tendencias_y_visual_qa`).
-- Aprendizaje independiente de días/horas en `slot_bandit_plataforma` (Europe/Madrid).
-- Minería de comentarios y triggers `ARCHIVO` hacia `leads_archivo` (filtrando respuestas propias).
-- Sincronización segura Google Sheets (`Metricas_Posts_FB`, `Auditoria_FB`,
-  `Feedback_FB_Auto`, `Historial_Auditoria_FB`) vía `SheetsClienteSeguro`.
-- Blindado anti prompt-injection y cero `Any` (Astral ty 1.0).
+Novedades v4:
+- Conectado al plano de control independiente de `ecosistema_contratos.py` v2:
+  * Registra `modo_autonomia`, `confianza_piloto` (Bandit) y `cambio_tendencias`
+    en `fb_auditoria.json` y en la pestaña `Auditoria_FB`.
+  * Inyecta `obtener_reglas_estilo_editor(conn, Plataforma.FACEBOOK)` en el Agente 3
+    (Estratega Jefe) para alinear los consejos con el doble autoaprendizaje
+    (espectador + gusto real del editor).
+- Mantiene intactas las llamadas Meta Graph v27.0 (`post_media_view,post_clicks`,
+  fallback métrica a métrica en `video_insights`, `post_video_retention_graph`),
+  visión real (Collage Top 3 vs Peores 3 + Grid 3x3 3:4 con caché de miniaturas),
+  minería de leads `ARCHIVO`, sincronización Sheets y `redactar_secretos`.
 
-Compatible con Python 3.12+, ruff y tests_sistema.py.
+Compatible con Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -54,6 +53,8 @@ from ecosistema_contratos import (
     escribir_json_atomico,
     hash_estable,
     inicializar_db_ecosistema,
+    obtener_modo_autonomia,
+    obtener_reglas_estilo_editor,
     redactar_secretos,
     utc_now_iso,
     validar_peticion_meta_v27,
@@ -444,7 +445,6 @@ class FacebookV27Client:
         return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
 
     def obtener_metricas_post(self, post_id: str) -> tuple[int, int]:
-        """Obtiene `(views, clicks)` en 1 sola llamada (50% menos cuota) con fallback individual."""
         resp = self._get(f"{post_id}/insights", {"metric": "post_media_view,post_clicks"})
         if resp["status"] == 200:
             vals = self._extraer_ultima_serie(resp)
@@ -462,7 +462,6 @@ class FacebookV27Client:
         return vals.get("post_clicks", 0)
 
     def obtener_insights_reel(self, video_id: str) -> dict[str, int]:
-        """Lee métricas nativas de Reels con fallback métrica a métrica si falla el lote."""
         out: dict[str, int] = {m: 0 for m in _METRICAS_REEL_V27}
         if not video_id or not video_id.isdigit():
             return out
@@ -499,7 +498,6 @@ class FacebookV27Client:
         return out
 
     def obtener_retencion_inicial_reel(self, video_id: str) -> float:
-        """Lee el ratio retenido tras el arranque (`post_video_retention_graph`, bucket 1)."""
         if not video_id or not video_id.isdigit():
             return 0.0
         resp = self._get(
@@ -614,7 +612,6 @@ def _calcular_precursores_fb(
     page_stats: dict[str, int],
     leads_pendientes_total: int,
 ) -> dict[str, object]:
-    """Resume los precursores reales de alcance, retención y conversión en Facebook."""
     reels = [p for p in maduros if p.formato == "REEL_9_16"]
     shares_1k = [p.shares_por_1k() for p in maduros]
     comments_1k = [p.comments_por_1k() for p in maduros]
@@ -642,7 +639,6 @@ def minar_comentarios_facebook(
     *,
     page_id: str = "",
 ) -> dict[str, object]:
-    """Extrae preguntas reales del público 35-65+ y leads ARCHIVO (ignorando respuestas propias)."""
     ahora = utc_now_iso()
     nuevos_leads = 0
     preguntas: list[dict[str, object]] = []
@@ -798,10 +794,11 @@ def _guardar_en_sheets_seguro(
 
         cab_aud = ["Metrica / Seccion", "Valor", "Detalle", "Fecha / Extra"]
         filas_aud: list[list[object]] = [
-            ["AUDITORÍA INDEPENDIENTE FACEBOOK v3 (5 AGENTES + VISIÓN)", auditoria.get("fecha_iso", ""), "Graph v27.0", "35-65+ Murcia"],
+            ["AUDITORÍA INDEPENDIENTE FACEBOOK v4 (5 AGENTES + VISIÓN)", auditoria.get("fecha_iso", ""), f"Graph v27.0 · Modo: {auditoria.get('modo_autonomia', 'MANUAL')}", "35-65+ Murcia"],
             ["Page Follows", auditoria.get("page_follows", 0), "Altas/Bajas día", f"+{auditoria.get('page_daily_follows_unique', 0)} / -{auditoria.get('page_daily_unfollows_unique', 0)}"],
             ["Page Media Views 28d", auditoria.get("page_media_view_28d", 0), "Espectadores Únicos 28d", auditoria.get("page_total_media_view_unique_28d", 0)],
             ["Engagements 28d", auditoria.get("page_post_engagements_28d", 0), "Video Views día", auditoria.get("page_video_views_day", 0)],
+            ["Cambio Tendencias", str(auditoria.get("cambio_tendencias", "")), "Confianza Bandit", json.dumps(auditoria.get("confianza_piloto", {}), ensure_ascii=False)],
             ["Precursores Alcance y Retención", json.dumps(auditoria.get("precursores_alcance_retencion", {}), ensure_ascii=False), "Posts Auditados", f"{auditoria.get('posts_maduros', 0)} / {auditoria.get('posts_analizados', 0)}"],
             ["Ciudades Seguidores", ", ".join(str(x) for x in (auditoria.get("ciudades_seguidores") or [])) or "Sin datos (<100 likes o API)", "Leads ARCHIVO nuevos", auditoria.get("nuevos_leads_archivo", 0)],
             ["Formato Líder (UCB 80/20)", auditoria.get("formato_lider", "-"), "Notas Salud / Grid 3x3", f"{d1.get('nota_salud', '-')}/10 · Grid {d5.get('nota_escaparate', '-')}/10"],
@@ -872,7 +869,7 @@ def ejecutar_auditoria_facebook(
     escanear_tendencias: bool = False,
     sincronizar_sheets: bool = False,
 ) -> dict[str, object]:
-    """Ejecuta auditoría independiente de 5 agentes CON VISIÓN REAL y tendencias FB."""
+    """Ejecuta auditoría independiente de 5 agentes con visión, tendencias y observador editorial."""
     t0 = time.time()
     conn = inicializar_db_ecosistema(db_path)
     try:
@@ -917,6 +914,7 @@ def ejecutar_auditoria_facebook(
         leads_pend_fb = int(row_pend["n"]) if row_pend is not None else 0
         precursores = _calcular_precursores_fb(maduros or posts, page_stats, leads_pend_fb)
         mejores_horarios = resumen_horarios_plataforma(conn, Plataforma.FACEBOOK)
+        reglas_editor_fb = obtener_reglas_estilo_editor(conn, Plataforma.FACEBOOK, max_reglas=6)
 
         tendencias = (
             escanear_tendencias_plataforma(
@@ -931,6 +929,7 @@ def ejecutar_auditoria_facebook(
         raw_vv_fb = tendencias.get("videos_vistos")
         vv_fb = raw_vv_fb[:2] if isinstance(raw_vv_fb, list) else []
         tend_txt = json.dumps(vv_fb, ensure_ascii=False)[:900]
+        cambio_tend = str(tendencias.get("cambio_detectado") or "")
 
         ordenados = sorted(maduros or posts, key=lambda p: p.score_fb(), reverse=True)
         top_3 = ordenados[:3]
@@ -1042,15 +1041,19 @@ def ejecutar_auditoria_facebook(
                 "ajuste_portadas": "Incluir logo corporativo, año grande y escudo exacto.",
             }
 
+        bloques_r3: list[tuple[str, str, int]] = [
+            ("AGENTES_1_2_4_5", json.dumps({"ag1": r1, "ag2": r2, "ag4": r4, "ag5": r5}, ensure_ascii=False), 2600),
+            ("PRECURSORES", json.dumps(precursores, ensure_ascii=False), 600),
+            ("TENDENCIAS_REALES_VISTAS", tend_txt or "Sin escaneo reciente", 1000),
+        ]
+        if reglas_editor_fb:
+            bloques_r3.append(("PREFERENCIAS_EDITOR_FB", reglas_editor_fb, 900))
+
         r3 = _llamar_agente_json(
             router,
             "FB Agente 3 (Estratega Jefe + Tendencias)",
             "Eres el Estratega Jefe de Facebook @lascorrelativasmurcianas (35-65+ Murcia).",
-            [
-                ("AGENTES_1_2_4_5", json.dumps({"ag1": r1, "ag2": r2, "ag4": r4, "ag5": r5}, ensure_ascii=False), 2600),
-                ("PRECURSORES", json.dumps(precursores, ensure_ascii=False), 600),
-                ("TENDENCIAS_REALES_VISTAS", tend_txt or "Sin escaneo reciente", 1000),
-            ],
+            bloques_r3,
             'SOLO JSON: {"diagnostico_estrategico":"...","resumen_ejecutivo":"...","plan_semanal":"...","que_potenciar":"...","que_corregir":"...","idea_modo_fb_nuevo":"..."}',
             tarea="estrategia",
             max_tokens=900,
@@ -1071,6 +1074,9 @@ def ejecutar_auditoria_facebook(
         auditoria: dict[str, object] = {
             "fecha_iso": utc_now_iso(),
             "plataforma": Plataforma.FACEBOOK.value,
+            "modo_autonomia": obtener_modo_autonomia(conn, Plataforma.FACEBOOK).value,
+            "confianza_piloto": bandit_h.resumen_confianza_piloto(),
+            "cambio_tendencias": cambio_tend,
             "tiempo_s": round(time.time() - t0, 1),
             "page_media_view_28d": page_stats["page_media_view"],
             "page_total_media_view_unique_28d": page_stats["page_total_media_view_unique"],
@@ -1116,7 +1122,7 @@ def ejecutar_auditoria_facebook(
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Auditor independiente Facebook Page v3 (v27.0, 5 agentes con visión real)."
+        description="Auditor independiente Facebook Page v4 (v27.0, plano omnicanal + visión)."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--salida-dir", type=Path, default=Path("estado"))
@@ -1150,6 +1156,7 @@ def main() -> int:
                 {
                     "ok": True,
                     "page_id_resuelto": page_id,
+                    "modo_autonomia": res["modo_autonomia"],
                     "formato_lider": res["formato_lider"],
                     "posts_maduros": res["posts_maduros"],
                     "grid_3x3": res["grid_3x3_count"],
