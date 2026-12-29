@@ -1,15 +1,23 @@
-"""Eslabón preparador omnicanal — Conecta Sheets/Videoteca con Agentes y Telegram.
+"""Eslabón preparador omnicanal v2.0 — Plano Independiente + Videoteca + Autonomía.
 
-Flujo:
+Conecta Sheets/Videoteca con los especialistas de cada red, el plano de control
+(`cola_editorial_plataforma`, `uso_por_plataforma`, `config_autonomia_plataforma`)
+y Telegram como canal opcional de alertas:
+
 1. Lee `Libro_Paginas`, `Salzillo_Obras_Contratos` y `Cola_Reels` vía `SheetsClienteSeguro`
    (Facebook EXCLUYE `Cola_Reels` para evitar duplicar el espejo de `vigilante_publicador.yml`).
-2. Lee `videoteca_clips` pendientes desde `estado/ecosistema.db`.
-3. Filtra piezas ya registradas en `telegram_aprobaciones` (cero tokens repetidos).
-4. Pasa candidatas por los especialistas independientes de cada red (con tendencias reales).
-5. Adjunta `logo_url` corporativo y `escudo_url` EXACTO de la cofradía a cada propuesta.
-6. Envía tarjetas aprobadas a Telegram para tu `Aceptar / Modificar / Rechazar`.
+2. Lee `videoteca_clips` válidos por plataforma respetando `videoteca_tombstones` y
+   `uso_por_plataforma` (misma base documental, cero bloqueos cruzados).
+3. Inyecta las reglas de estilo aprendidas por plataforma (`obtener_reglas_estilo_editor`)
+   en los agentes compatibles.
+4. Persiste cada pieza aprobada por el auditor en `cola_editorial_plataforma` con `paso_key`,
+   `modo_video`, `dossier_fase1`, `lexico_condicional`, `score_juez` y `estado` gobernado
+   por `ModoAutonomia` (`MANUAL | SEMIAUTOMATICO | PILOTO_AUTOMATICO` con freno fail-closed).
+5. Adjunta `logo_url` corporativo y `escudo_url` EXACTO de la cofradía.
+6. Telegram queda degradado a canal opcional de alertas (no bloquea el flujo).
+7. Permite poblar `Cola_TikTok` antes de vincular OAuth (`--incluir-tiktok-pendiente`).
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff y tests_sistema.py.
+Compatible con Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -26,10 +34,20 @@ from agentes_especialistas_plataforma import (
 )
 from ecosistema_contratos import (
     TABS_REALES,
+    ModoAutonomia,
     Plataforma,
+    clasificar_cofradia_key,
+    clasificar_paso_murcia,
     crear_router_ia_comite,
+    derechos_permite_video_monetizable,
     escribir_json_atomico,
+    esta_usado_en_plataforma,
+    extraer_drive_file_id,
     inicializar_db_ecosistema,
+    marcar_uso_plataforma,
+    obtener_modo_autonomia,
+    obtener_reglas_estilo_editor,
+    puede_autopublicar_fail_closed,
     redactar_secretos,
     utc_now_iso,
 )
@@ -78,7 +96,11 @@ def _ya_en_telegram(conn: sqlite3.Connection, plataforma: str, origen_id: str) -
     return row is not None
 
 
-def _detectar_plataformas_activas(cli_plataformas: str) -> list[str]:
+def _detectar_plataformas_activas(
+    cli_plataformas: str,
+    *,
+    incluir_tiktok_pendiente: bool = False,
+) -> list[str]:
     if cli_plataformas.strip():
         pedidas = [p.strip().lower() for p in cli_plataformas.split(",") if p.strip()]
         return [p for p in pedidas if p in _PLATAFORMAS_SOPORTADAS]
@@ -97,27 +119,146 @@ def _detectar_plataformas_activas(cli_plataformas: str) -> list[str]:
         and os.environ.get("YOUTUBE_OAUTH_REFRESH_TOKEN", "").strip()
     ):
         activas.append("youtube_shorts")
-    if os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip():
+    if os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip() or incluir_tiktok_pendiente:
         activas.append("tiktok")
     if os.environ.get("THREADS_ACCESS_TOKEN", "").strip():
         activas.append("threads")
     return activas
 
 
-def _filtrar_nuevas(
+def _filtrar_nuevas_por_plataforma(
     conn: sqlite3.Connection,
     plataforma: str,
     piezas: list[PiezaBaseFuente],
 ) -> list[PiezaBaseFuente]:
+    """Filtra solo lo ya usado/encolado en ESA plataforma (cero bloqueos cruzados)."""
     vistos: set[str] = set()
     salida: list[PiezaBaseFuente] = []
     for p in piezas:
         if p.origen_id in vistos:
             continue
         vistos.add(p.origen_id)
-        if not _ya_en_telegram(conn, plataforma, p.origen_id):
-            salida.append(p)
+        if esta_usado_en_plataforma(conn, plataforma, p.origen_id):
+            continue
+        if _ya_en_telegram(conn, plataforma, p.origen_id):
+            continue
+        salida.append(p)
     return salida
+
+
+def _resolver_estado_inicial_cola(
+    conn: sqlite3.Connection,
+    plataforma: str,
+    pieza: PiezaBaseFuente,
+    payload: dict[str, object],
+) -> tuple[str, str]:
+    """Aplica el interruptor `MANUAL | SEMIAUTOMATICO | PILOTO_AUTOMATICO` (fail-closed)."""
+    grupo = "youtube" if plataforma.startswith("youtube") else plataforma
+    modo = obtener_modo_autonomia(conn, grupo)
+    if modo != ModoAutonomia.PILOTO_AUTOMATICO:
+        return "PENDIENTE_REVISION", f"modo={modo.value}"
+
+    derechos_ok = (
+        derechos_permite_video_monetizable(pieza.derechos_uso) if pieza.es_video else True
+    )
+    juez_ok = str(payload.get("dictamen_juez_estado") or "").upper() == "VERIFICADO_OK"
+    qa_vis_ok = bool(pieza.preview_url or pieza.imagen_url or payload.get("video_salida"))
+    ok_pil, mot_pil = puede_autopublicar_fail_closed(
+        conn,
+        grupo,
+        derechos_ok=derechos_ok,
+        juez_fuente_cerrada_ok=juez_ok,
+        qa_visual_ok=qa_vis_ok,
+        cuota_ok=True,
+    )
+    if ok_pil:
+        return "LISTO_PILOTO", "autopublicacion_autorizada_fail_closed_verde"
+    return "PENDIENTE_REVISION", mot_pil
+
+
+def _registrar_en_cola_omnicanal(
+    conn: sqlite3.Connection,
+    aprobacion_id: str,
+    plataforma: str,
+    pieza: PiezaBaseFuente,
+    res_evaluacion: dict[str, object],
+) -> str:
+    """Persiste la pieza aprobada por el auditor en `cola_editorial_plataforma` y `uso_por_plataforma`."""
+    raw_pay = res_evaluacion.get("payload")
+    pay = {str(k): v for k, v in raw_pay.items()} if isinstance(raw_pay, dict) else {}
+    if not pay:
+        row_tg = conn.execute(
+            "SELECT payload_json, score_auditor, preview_url FROM telegram_aprobaciones WHERE aprobacion_id = ?",
+            (aprobacion_id,),
+        ).fetchone()
+        if row_tg is not None:
+            try:
+                dec: object = json.loads(str(row_tg["payload_json"] or "{}"))
+                if isinstance(dec, dict):
+                    pay = {str(k): v for k, v in dec.items()}
+            except json.JSONDecodeError:
+                pay = {}
+
+    cof_k = clasificar_cofradia_key(pieza.cofradia_o_tema or pieza.titulo)
+    paso_k, _ = clasificar_paso_murcia(f"{pieza.titulo} {pieza.texto_base[:400]}", cof_k)
+    modo_v = str(pay.get("estilo_fb") or pay.get("modo_video") or plataforma.upper())
+    media_url = str(pieza.preview_url or pay.get("video_salida") or pay.get("imagen_url") or "")
+    estado_cola, nota_autonomia = _resolver_estado_inicial_cola(conn, plataforma, pieza, pay)
+    score_val = float(str(res_evaluacion.get("score") or 0.0))
+    ent_json = json.dumps(pay.get("entidades_apoyo") or [], ensure_ascii=False)
+    ahora = utc_now_iso()
+
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO cola_editorial_plataforma (
+            id_pieza, plataforma, modo_video, origen_pestana, origen_id,
+            cofradia_key, paso_key, fecha_doc, fuente_documental, derechos_uso,
+            titulo, hook, locucion, copy_completo, primer_comentario, url_utm,
+            entidades_apoyo_json, media_url, drive_file_id, score_juez,
+            dictamen_juez, lexico_condicional, dossier_fase1, estado,
+            notas_editor, actualizado_en
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            aprobacion_id,
+            plataforma,
+            modo_v,
+            pieza.origen_pestana,
+            pieza.origen_id,
+            cof_k,
+            paso_k,
+            pieza.fecha_doc,
+            pieza.fuente_documental,
+            pieza.derechos_uso,
+            str(pay.get("titulo") or pieza.titulo)[:220],
+            str(pay.get("hook") or "")[:240],
+            str(pay.get("locucion") or "")[:6000],
+            str(pay.get("copy_completo") or "")[:6000],
+            str(pay.get("primer_comentario_sugerido") or "")[:1000],
+            str(pay.get("url_utm") or "")[:500],
+            ent_json,
+            media_url,
+            extraer_drive_file_id(media_url),
+            score_val,
+            str(pay.get("dictamen_juez_estado") or ""),
+            1 if bool(pay.get("lexico_condicional_activo", False)) else 0,
+            str(pay.get("dossier_fase1") or "")[:4000],
+            estado_cola,
+            nota_autonomia[:300],
+            ahora,
+        ),
+    )
+    marcar_uso_plataforma(
+        conn,
+        plataforma,
+        pieza.origen_id,
+        "EN_COLA",
+        origen_pestana=pieza.origen_pestana,
+        ref_publicacion=aprobacion_id,
+        notas=estado_cola,
+    )
+    conn.commit()
+    return estado_cola
 
 
 def _adjuntar_marca_a_aprobacion(
@@ -136,7 +277,7 @@ def _adjuntar_marca_a_aprobacion(
         return
     try:
         dec: object = json.loads(str(row["payload_json"]))
-        pd = dec if isinstance(dec, dict) else {}
+        pd = {str(k): v for k, v in dec.items()} if isinstance(dec, dict) else {}
     except json.JSONDecodeError:
         return
     es_cofrade = bool(pd.get("es_contexto_semana_santa", True))
@@ -169,27 +310,46 @@ def ejecutar_preparacion(
     tg_hub: TelegramAprobacionHub | None = None,
     cliente_sheets: SheetsClienteSeguro | None = None,
 ) -> dict[str, object]:
-    """Evalúa candidatas nuevas por red, añade marca real y envía aprobadas a Telegram."""
+    """Evalúa candidatas independientes por red, aplica autonomía y sincroniza plano."""
     router = None if dry_run else crear_router_ia_comite()
     p_libro = piezas_desde_libro_paginas(rows_libro_paginas, url_catalogo)
     p_salzillo = piezas_desde_salzillo_obras(rows_salzillo_obras, url_catalogo)
-    p_clips = piezas_desde_videoteca_clips(conn, url_catalogo)
     p_reels = piezas_desde_cola_reels(rows_cola_reels, url_catalogo)
 
-    # Facebook EXCLUYE Cola_Reels porque vigilante_publicador.yml ya espeja los Reels de IG.
+    # Clips de Videoteca filtrados de forma independiente por plataforma (sin bloqueos cruzados).
     candidatas_por_red: dict[str, list[PiezaBaseFuente]] = {
-        "facebook": _filtrar_nuevas(conn, "facebook", p_clips + p_libro + p_salzillo),
-        "youtube_shorts": _filtrar_nuevas(
+        "facebook": _filtrar_nuevas_por_plataforma(
+            conn,
+            "facebook",
+            piezas_desde_videoteca_clips(conn, url_catalogo, plataforma=Plataforma.FACEBOOK)
+            + p_libro
+            + p_salzillo,
+        ),
+        "youtube_shorts": _filtrar_nuevas_por_plataforma(
             conn,
             "youtube_shorts",
-            [p for p in (p_clips + p_reels) if p.es_video and 0.0 < p.duracion_s < 60.0],
+            [
+                p
+                for p in (
+                    piezas_desde_videoteca_clips(conn, url_catalogo, plataforma=Plataforma.YOUTUBE_SHORTS)
+                    + p_reels
+                )
+                if p.es_video and 0.0 < p.duracion_s < 60.0
+            ],
         ),
-        "tiktok": _filtrar_nuevas(
+        "tiktok": _filtrar_nuevas_por_plataforma(
             conn,
             "tiktok",
-            [p for p in (p_clips + p_reels) if p.es_video],
+            [
+                p
+                for p in (
+                    piezas_desde_videoteca_clips(conn, url_catalogo, plataforma=Plataforma.TIKTOK)
+                    + p_reels
+                )
+                if p.es_video
+            ],
         ),
-        "threads": _filtrar_nuevas(conn, "threads", p_salzillo + p_libro),
+        "threads": _filtrar_nuevas_por_plataforma(conn, "threads", p_salzillo + p_libro),
     }
 
     resumen_redes: dict[str, dict[str, object]] = {}
@@ -198,7 +358,9 @@ def ejecutar_preparacion(
     for red in plataformas:
         cands = candidatas_por_red.get(red, [])
         if dry_run:
+            grupo = "youtube" if red.startswith("youtube") else red
             resumen_redes[red] = {
+                "modo_autonomia": obtener_modo_autonomia(conn, grupo).value,
                 "candidatas_nuevas": len(cands),
                 "seleccionadas_dry_run": [p.origen_id for p in cands[:max_por_plataforma]],
                 "encoladas": 0,
@@ -207,13 +369,22 @@ def ejecutar_preparacion(
             continue
 
         encoladas: list[str] = []
+        estados_cola: dict[str, int] = {}
         rechazadas: list[dict[str, object]] = []
         for pieza in cands:
             if len(encoladas) >= max_por_plataforma:
                 break
             if red == "facebook":
+                cof_k = clasificar_cofradia_key(pieza.cofradia_o_tema)
+                reglas_ed = obtener_reglas_estilo_editor(
+                    conn, Plataforma.FACEBOOK, cofradia_key=cof_k
+                )
                 res = evaluar_y_enviar_a_telegram(
-                    conn, pieza, Plataforma.FACEBOOK, llm_router=router
+                    conn,
+                    pieza,
+                    Plataforma.FACEBOOK,
+                    llm_router=router,
+                    memoria_editorial_prompt=reglas_ed,
                 )
             elif red == "youtube_shorts":
                 res = preparar_short_youtube(conn, pieza, llm_router=router)
@@ -223,10 +394,11 @@ def ejecutar_preparacion(
                 res = preparar_hilo_threads_con_agentes(conn, pieza, llm_router=router)
 
             if bool(res.get("aprobada_por_auditor")) and bool(res.get("encolada_telegram")):
-                aid = str(res.get("aprobacion_id") or "")
-                if aid:
-                    _adjuntar_marca_a_aprobacion(conn, aid, pieza, cliente_sheets=cliente_sheets)
-                encoladas.append(aid or pieza.origen_id)
+                aid = str(res.get("aprobacion_id") or "") or crear_aprobacion_id(red, pieza.origen_id)
+                _adjuntar_marca_a_aprobacion(conn, aid, pieza, cliente_sheets=cliente_sheets)
+                est_c = _registrar_en_cola_omnicanal(conn, aid, red, pieza, res)
+                estados_cola[est_c] = estados_cola.get(est_c, 0) + 1
+                encoladas.append(aid)
             else:
                 rechazadas.append(
                     {
@@ -239,6 +411,7 @@ def ejecutar_preparacion(
         resumen_redes[red] = {
             "candidatas_nuevas": len(cands),
             "encoladas": len(encoladas),
+            "estados_cola": estados_cola,
             "ids_encoladas": encoladas,
             "rechazadas": len(rechazadas),
             "detalle_rechazos": rechazadas[:5],
@@ -261,7 +434,7 @@ def ejecutar_preparacion(
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Prepara propuestas desde Sheets/Videoteca con marca real y las envía a Telegram."
+        description="Preparador omnicanal v2.0 (uso_por_plataforma + ModoAutonomia + Suite Web)."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--plataformas", type=str, default="")
@@ -270,6 +443,7 @@ def _construir_parser() -> argparse.ArgumentParser:
     parser.add_argument("--libro-paginas-json", type=Path, default=None)
     parser.add_argument("--salzillo-obras-json", type=Path, default=None)
     parser.add_argument("--cola-reels-json", type=Path, default=None)
+    parser.add_argument("--incluir-tiktok-pendiente", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--salida-json", type=Path, default=Path("estado/preparador_resultado.json"))
     return parser
@@ -277,7 +451,13 @@ def _construir_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = _construir_parser().parse_args()
-    plataformas = _detectar_plataformas_activas(str(args.plataformas))
+    incluir_tt = bool(args.incluir_tiktok_pendiente) or (
+        os.environ.get("TIKTOK_PREPARAR_SIN_OAUTH", "").strip().lower() in ("1", "true", "si")
+    )
+    plataformas = _detectar_plataformas_activas(
+        str(args.plataformas),
+        incluir_tiktok_pendiente=incluir_tt,
+    )
     if not plataformas:
         res_vacio: dict[str, object] = {
             "generado_en": utc_now_iso(),
