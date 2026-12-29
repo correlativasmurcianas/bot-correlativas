@@ -1,13 +1,16 @@
-"""Orquestador editorial del Libro 2 (Francisco Salzillo) — v3.5.
+"""Orquestador editorial del Libro 2 (Francisco Salzillo) — v3.6.
 
-Novedades v3.5:
-- Integración de `Salzillo_Bibliografia_Secundaria` (`BIBLIOGRAFIA_SECUNDARIA_CITADA`) con
-  marcas `[B#]` estrictamente separadas de las fuentes primarias `[S#]`.
+Novedades v3.6:
+- Conectado al completo con `salzillo_libro_typst.py` v2:
+  * Pasa `biblio_secundaria=apendice_bib` a `slt.compilar_obra_salzillo_pdf(...)` para
+    maquetar el Apéndice IV (`BIBLIOGRAFIA_SECUNDARIA_CITADA`) estrictamente separado
+    del Apéndice III de fuentes primarias.
+  * Incluye `biblio_secundaria` por capítulo (columna `K` de `Salzillo_Libro_Capitulos`)
+    para imprimir el bloque propio `[B#]` al pie de cada capítulo que la cite.
 - Integración del `AgenteCronologoReconciliador` (nueva pestaña `Salzillo_Libro_Reconciliacion`,
-  nuevo modo `reconciliar_capitulos` y gate en `compilar_final`).
+  modo `reconciliar_capitulos` y gate en `compilar_final`).
 - Exportación de `out_libro_salzillo/ANEXO_BIBLIOGRAFIA_SECUNDARIA_CITADA.md` y
-  `out_libro_salzillo/reconciliacion_salzillo.json` sin alterar las firmas no leídas de
-  `salzillo_libro_typst.py` ni `salzillo_libro_cartografia_svg.py`.
+  `out_libro_salzillo/reconciliacion_salzillo.json`.
 - Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
@@ -406,9 +409,9 @@ def _cargar_callejero(sheets_cli: SheetsClienteSeguro) -> list[dict[str, str]]:
     ]
 
 
-def _construir_fuentes_maestras(docs_rows: list[list[str]], cruces_rows: list[list[str]]) -> list[dict[str, str]]:
+def _construir_fuentes_maestras(docs_rows: list[list[str]], cruces_rows: list[list[str]]) -> list[dict[str, object]]:
     """Índice maestro SOLO de fuentes primarias (protocolos + hemeroteca), nunca bibliografía secundaria."""
-    out: list[dict[str, str]] = []
+    out: list[dict[str, object]] = []
     vistos: set[tuple[str, str]] = set()
     for r in docs_rows:
         if len(r) >= 13 and sla.ETQ_BIBLIO_SECUNDARIA in str(r[12]).upper():
@@ -558,7 +561,7 @@ def main() -> int:
     os.makedirs(OUT_DIR, exist_ok=True)
     perfil = "final" if MODO == "compilar_final" else "borrador"
     print("==========================================================")
-    print("  OBRA BIOGRÁFICA Y CATÁLOGO DOCUMENTAL — SALZILLO v3.5")
+    print("  OBRA BIOGRÁFICA Y CATÁLOGO DOCUMENTAL — SALZILLO v3.6")
     print(f"  Modo: {MODO} | Perfil: {perfil} | B&N: {SOLO_BN} | Papel: {TIPO_PAPEL}")
     print("==========================================================")
 
@@ -591,7 +594,7 @@ def main() -> int:
     dossier_seda = sla.construir_dossier_seda_y_economia(props_rows, obras_rows)
     ahora = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
 
-    # Exportar anexo separado de bibliografía secundaria citada en cada ejecución
+    # Exportar anexo separado de bibliografía secundaria citada (y pasarlo al PDF Typst v2)
     apendice_bib = sla.construir_apendice_bibliografia_secundaria(biblio_rows)
     anexo_bib_md = os.path.join(OUT_DIR, "ANEXO_BIBLIOGRAFIA_SECUNDARIA_CITADA.md")
     _exportar_anexo_biblio_secundaria_md(apendice_bib, anexo_bib_md)
@@ -933,20 +936,23 @@ def main() -> int:
         )
         return 0
 
-    caps_list_pdf = [
+    caps_list_pdf: list[dict[str, object]] = [
         {
             "cap_id": cid,
             "titulo": _desescapar(caps_p1_map[cid][2]),
             "texto": _desescapar(caps_p1_map[cid][3]),
             "citas": _json_lista(caps_p1_map[cid][4]),
             "fuentes": _json_lista(caps_p1_map[cid][5]),
+            "biblio_secundaria": (
+                _json_lista(caps_p1_map[cid][10]) if len(caps_p1_map[cid]) >= 11 else []
+            ),
         }
         for cid, _, _, _ in sla.CAPITULOS_PARTE_I
         if cid in caps_p1_map
         and len(caps_p1_map[cid]) >= 6
         and (perfil != "final" or str(caps_p1_map[cid][6]).upper() == "APROBADO")
     ]
-    obras_list_pdf = [
+    obras_list_pdf: list[dict[str, object]] = [
         {
             "anio": r[1],
             "fecha": _desescapar(r[2]),
@@ -967,6 +973,7 @@ def main() -> int:
         for r in cat_rows_prev
         if len(r) >= 18 and (perfil != "final" or str(r[15]).upper() == "APROBADO")
     ]
+    bio_rows_obj: list[list[object]] = [[c for c in r] for r in bio_rows]
 
     out_pdf = os.path.join(
         OUT_DIR, "OBRA_SALZILLO_FINAL.pdf" if perfil == "final" else "OBRA_SALZILLO_BORRADOR.pdf"
@@ -978,7 +985,7 @@ def main() -> int:
             caps_list_pdf,
             obras_list_pdf,
             dossier_seda,
-            bio_rows,
+            bio_rows_obj,
             svg_centro,
             ley_centro,
             obras_ext,
@@ -989,6 +996,7 @@ def main() -> int:
             solo_bn=SOLO_BN,
             perfil=perfil,
             url_mapa_web=URL_MAPA_WEB,
+            biblio_secundaria=apendice_bib,
         )
         pf = _inspeccionar_pdf_preflight(out_pdf)
         preflight["obra_pdf"] = {"qa": qa, "preflight_pdf": pf}
@@ -996,7 +1004,8 @@ def main() -> int:
             f"   ✓ PDF compilado: {pf.get('paginas', qa.get('paginas', 0))} págs | "
             f"std={qa.get('pdf_standard_usado', '-')} | "
             f"blancas={len(pf.get('paginas_blancas', []) if isinstance(pf.get('paginas_blancas'), list) else [])} | "
-            f"P1={qa.get('capitulos_p1', 0)} | P2={qa.get('obras_p2', 0)} | BibSec={len(apendice_bib)}"
+            f"P1={qa.get('capitulos_p1', 0)} | P2={qa.get('obras_p2', 0)} | "
+            f"BibSec={qa.get('biblio_secundaria_count', len(apendice_bib))}"
         )
         if not pf.get("ok"):
             errores_criticos.append(f"preflight_obra:{pf.get('error')}")
@@ -1045,7 +1054,7 @@ def main() -> int:
 
     _guardar_preflight(preflight)
     print(
-        f"[FIN OBRA SALZILLO v3.5] Tiempo total: {int(time.time() - t0)}s | "
+        f"[FIN OBRA SALZILLO v3.6] Tiempo total: {int(time.time() - t0)}s | "
         f"Pre-flight críticos: {len(errores_criticos)}"
     )
     return 1 if (errores_criticos and MODO == "compilar_final") else 0
