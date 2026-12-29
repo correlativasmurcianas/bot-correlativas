@@ -1,23 +1,19 @@
-"""Equipo independiente de especialistas por plataforma (con Visión + Tendencias).
+"""Equipo independiente de especialistas por plataforma (Fuente Cerrada + Visión + Tendencias).
 
-Replica y mejora el estándar de `auditor_ig.py` v5.2 (medianas bayesianas, UCB 80/20,
-anti_slop_es, léxico murciano, Grid 3x3 y Collage Top 3 vs Peores 3) de forma autónoma
-para Facebook, YouTube Shorts, YouTube Largo 16:9, TikTok y Threads.
-
-Optimizaciones de alcance, retención y seguidores:
-- Facebook (35-65+ Murcia): saca el enlace externo `url_utm` del cuerpo principal hacia
-  `primer_comentario_sugerido` (evita penalización de alcance en el feed), limita hashtags
-  a 4 y asegura pregunta abierta local para impulsar comentarios y compartidos.
-- TikTok: hook visual 0-1,5s, enfoque de serie para ganar seguidores y aviso no bloqueante
-  cuando un vídeo queda en 55-59,9s (a un paso de Creator Rewards >=60s).
-- YouTube Shorts / Long 16:9: SEO por entidades locales + puente hacia suscripción y YPP.
-- Threads: foco en replies/reposts con pregunta patrimonial abierta.
-
-Seguridad inter-agente:
-- Blindaje anti prompt-injection (`construir_prompt_fuente_cerrada`).
-- Descarga segura de miniaturas (SSRF/DNS + MIME image/* estricto + tope 8 MB).
-- Detección de colisiones incluyendo estados de 2 fases (GUION/VIDEO).
-- Toda pieza aprobada pasa obligatoriamente a `telegram_aprobacion_hub.py`.
+Estándar de rigor clonado de Instagram (`Code.gs` + `auditor_ig.py` v5.x) de forma
+autónoma para Facebook, YouTube Shorts, YouTube Largo 16:9, TikTok y Threads:
+- Motor editorial compartido (`motor_editorial_rigor`):
+  Paleógrafo [H1..Hn] -> Léxico murciano CONDICIONAL por familias -> Juez fail-closed.
+- Ahorro de cuota IA: reutiliza el veredicto verificado del Juez evitando llamadas dobles.
+- Medianas bayesianas, ranking UCB 80/20, Grid 3x3 y Collage Top 3 vs Peores 3 por red.
+- Alcance protegido por plataforma:
+  * Facebook (35-65+ Murcia): enlace UTM estrictamente en `primer_comentario_sugerido`
+    (bloquea aprobación si se cuela URL en cuerpo), máx 4 hashtags y pregunta abierta.
+  * TikTok: hook visual 0-1,5s, formato serie y aviso Creator Rewards (>=61s).
+  * YouTube Shorts / Long 16:9: SEO por entidades locales + puente hacia suscripción y YPP.
+  * Threads / X: foco en replies/reposts con pregunta patrimonial abierta.
+- Observadores y piloto automático: acepta `memoria_editorial_prompt` por red y expone
+  métricas estadísticas de confianza del Bandit para decidir `MANUAL | SEMIAUTOMATICO | PILOTO_AUTOMATICO`.
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -58,10 +54,14 @@ from ecosistema_contratos import (
     url_publica_segura,
     utc_now_iso,
 )
-from radar_tendencias_y_visual_qa import (
-    obtener_tendencias_cache,
-    validar_voz_y_guion_humano,
+from motor_editorial_rigor import (
+    depurar_vocabulario_murciano_condicional,
+    evaluar_reglas_deterministas,
+    hay_texto_duplicado,
+    limpiar_espacios_unicode,
+    redactar_copy_plataforma_fuente_cerrada,
 )
+from radar_tendencias_y_visual_qa import obtener_tendencias_cache
 from telegram_aprobacion_hub import (
     PropuestaAprobacion,
     crear_aprobacion_id,
@@ -168,8 +168,7 @@ class ResultadoAuditoriaPlataforma:
 
 
 def _limpiar_espacios_unicode(texto: str) -> str:
-    limpio = texto.replace("\u202f", " ").replace("\u00a0", " ")
-    return re.sub(r"[ \t]{2,}", " ", limpio).strip()
+    return limpiar_espacios_unicode(texto)
 
 
 def _es_contexto_cofrade(pieza: PiezaBaseFuente) -> bool:
@@ -204,15 +203,7 @@ def _resolver_paleta_segura(pieza: PiezaBaseFuente) -> tuple[PaletaCofradia, boo
 
 def _hay_texto_duplicado(texto: str) -> bool:
     """Detecta párrafos o frases largas repetidas (como CTA duplicada)."""
-    parrafos = [
-        re.sub(r"\s+", " ", p).strip().lower()
-        for p in texto.splitlines()
-        if len(p.strip()) >= 28
-    ]
-    if len(parrafos) != len(set(parrafos)):
-        return True
-    hits_cta = _REGEX_CTA_CLAVE.findall(texto)
-    return len(hits_cta) > 1
+    return hay_texto_duplicado(texto)
 
 
 def mediana_bayesiana(valores: list[float], mediana_global: float, c_peso: int = 3) -> float:
@@ -247,7 +238,7 @@ def calcular_ucb_subformatos(metricas_por_subformato: dict[str, list[float]]) ->
 
 
 class BanditHorariosPlataforma:
-    """Agente 1: Bandit independiente de días y horas por plataforma."""
+    """Agente Analista: Bandit independiente de días y horas por plataforma."""
 
     def __init__(
         self,
@@ -294,6 +285,32 @@ class BanditHorariosPlataforma:
                     (key, self._plataforma.value, weekday, hora, ahora),
                 )
         self._conn.commit()
+
+    def resumen_confianza_piloto(self) -> dict[str, object]:
+        """Mide cuánta evidencia real ha acumulado la plataforma antes de habilitar piloto automático."""
+        rows = self._conn.execute(
+            """
+            SELECT alpha, beta, pulls
+            FROM slot_bandit_plataforma
+            WHERE plataforma = ?
+            """,
+            (self._plataforma.value,),
+        ).fetchall()
+        total_pulls = sum(int(r["pulls"]) for r in rows)
+        tasas = [
+            float(r["alpha"]) / max(float(r["alpha"]) + float(r["beta"]), 1e-9)
+            for r in rows
+            if int(r["pulls"]) > 0
+        ]
+        mejor_tasa = round(max(tasas), 4) if tasas else 0.0
+        maduro = total_pulls >= 25 and len(tasas) >= 4 and mejor_tasa >= 0.55
+        return {
+            "plataforma": self._plataforma.value,
+            "muestras_totales": total_pulls,
+            "slots_observados": len(tasas),
+            "mejor_tasa_esperada": mejor_tasa,
+            "maduro_para_piloto": maduro,
+        }
 
     def registrar_recompensa_slot(self, fecha_pub_utc: datetime, recompensa_0_1: float) -> None:
         """Actualiza día+hora real de esa plataforma con métricas propias (acotado 0..1)."""
@@ -617,7 +634,7 @@ def especialista_marketing_plataforma(
     pieza: PiezaBaseFuente,
     plataforma: Plataforma,
 ) -> dict[str, object]:
-    """Agente 4: SEO por entidades, atribución UTM y ángulo de difusión sin falsas cofradías."""
+    """Agente Marketing/SEO: entidades, atribución UTM y ángulo específico de cada red."""
     paleta, es_cofrade = _resolver_paleta_segura(pieza)
     url_utm = _construir_url_utm(pieza.url_catalogo, plataforma, pieza.origen_id, paleta.key)
     tags_base = ["#Murcia", "#HistoriaDeMurcia", "#ArchivoMurciano"]
@@ -672,10 +689,10 @@ def _componer_copy_sin_duplicar_cta(
     *,
     incluir_url_en_cuerpo: bool = True,
 ) -> str:
-    hook_l = _limpiar_espacios_unicode(hook)
-    cuerpo_l = _limpiar_espacios_unicode(cuerpo)
-    pregunta_l = _limpiar_espacios_unicode(pregunta)
-    cta_l = _limpiar_espacios_unicode(cta)
+    hook_l = limpiar_espacios_unicode(hook)
+    cuerpo_l = limpiar_espacios_unicode(cuerpo)
+    pregunta_l = limpiar_espacios_unicode(pregunta)
+    cta_l = limpiar_espacios_unicode(cta)
 
     if hook_l and cuerpo_l.lower().startswith(hook_l.lower()):
         hook_l = ""
@@ -703,6 +720,9 @@ def _resumir_tendencias_para_prompt(tendencias_dict: dict[str, object]) -> str:
     if not isinstance(raw_v, list) or not raw_v:
         return ""
     lineas: list[str] = []
+    cambio_raw = str(tendencias_dict.get("cambio_detectado") or "").strip()
+    if cambio_raw:
+        lineas.append(f"CAMBIO_TENDENCIA: {cambio_raw[:160]}")
     for item in raw_v[:3]:
         if not isinstance(item, dict):
             continue
@@ -722,14 +742,15 @@ def estratega_adaptar_pieza(
     llm_router: LLMRouterProtocol | None = None,
     notas_editor: str = "",
     tendencias_resumen: str = "",
+    memoria_editorial_prompt: str = "",
 ) -> dict[str, object]:
-    """Agente 2: Reescribe creativamente con voz humana, tendencias reales y fuente cerrada."""
+    """Redacta la adaptación usando `motor_editorial_rigor` (Paleógrafo + Léxico condicional + Juez)."""
     router = llm_router if llm_router is not None else crear_router_ia_comite()
     cta = str(marketing_info.get("cta") or CTAS_POR_PLATAFORMA[plataforma])
     tags = marketing_info.get("hashtags")
     tags_str = " ".join(str(t) for t in tags) if isinstance(tags, list) else "#Murcia #ArchivoMurciano"
     url_utm = str(marketing_info.get("url_utm") or "")
-    # En Facebook, los enlaces externos en el texto principal penalizan el alcance orgánico.
+    # En Facebook, los enlaces externos en el feed penalizan el alcance orgánico.
     incluir_url = plataforma != Plataforma.FACEBOOK
     primer_comentario = (
         f"📂 Expediente completo, archivo gratuito y fuentes verificadas aquí: {url_utm}"
@@ -737,106 +758,74 @@ def estratega_adaptar_pieza(
         else ""
     )
 
-    guia_red: dict[Plataforma, str] = {
-        Plataforma.FACEBOOK: (
-            "Público 35-65+ de Murcia. Primera línea nostálgica o de memoria local (<=95 car.) en `hook`, "
-            "2-3 párrafos pausados y humanos en `copy_cuerpo` con el hecho documental exacto y pregunta abierta final "
-            "para generar comentarios/compartidos (ej. '¿Lo viviste o te lo contaron en casa?'). "
-            "NO pongas enlaces externos ni repitas `hook`/CTA dentro de `copy_cuerpo`."
-        ),
-        Plataforma.YOUTUBE_SHORTS: (
-            "Hook directo de búsqueda en título (<=90 car.) + descripción SEO breve y humana "
-            "invitando a suscribirse para ver los documentales largos del archivo."
-        ),
-        Plataforma.YOUTUBE_LONG: (
-            "Enfoque documental narrativo estructurado para compilación 16:9 con entidades locales claras "
-            "(cofradía, año, archivo) y llamada a suscribirse."
-        ),
-        Plataforma.TIKTOK: (
-            "Hook visual directo para 0-1,5s (<=50 car. en mayúsculas) + caption breve orientado a búsqueda "
-            "y formato de serie ('síguenos para la siguiente entrega del archivo')."
-        ),
-        Plataforma.THREADS: (
-            "Hilo documental ágil (<=460 car. por bloque) con pregunta patrimonial final para activar respuestas/reposts."
-        ),
-        Plataforma.X: (
-            "Hilo conciso (<=260 car. por bloque) basado estrictamente en el documento."
-        ),
-        Plataforma.INSTAGRAM: (
-            "Copy sobrio con gancho inicial y llamada a comentar ARCHIVO."
-        ),
-    }
-
     if router is not None:
-        bloques: list[tuple[str, str, int]] = [
-            (
-                "FUENTE_DOCUMENTAL",
-                json.dumps(
-                    {
-                        "titulo": pieza.titulo,
-                        "cofradia_o_tema": pieza.cofradia_o_tema,
-                        "fecha_doc": pieza.fecha_doc,
-                        "fuente": pieza.fuente_documental,
-                        "texto_base": pieza.texto_base[:2200],
-                    },
-                    ensure_ascii=False,
-                ),
-                2800,
-            ),
-        ]
-        if notas_editor.strip():
-            bloques.append(("NOTAS_EDITOR", notas_editor, 500))
-        if tendencias_resumen.strip():
-            bloques.append(("TENDENCIAS_REALES_PLATAFORMA", tendencias_resumen, 700))
-
-        prompt_sis = (
-            f"Eres el Estratega Especialista de {plataforma.value.upper()} en @lascorrelativasmurcianas.\n"
-            f"OBJETIVO: {guia_red[plataforma]}\n"
-            "VOZ: Natural, cercana y humana de Murcia (como narrador documental), léxico nazareno murciano "
-            "('estante', 'cabo de andas', 'capuz', 'enaguas', 'sená', 'cíngulo', 'trono'/'paso'). "
-            "REGLA INQUEBRANTABLE: CERO INVENCIÓN. Usa SOLO datos de FUENTE_DOCUMENTAL. "
-            "NO copies errores OCR ni incluyas la CTA dentro de `copy_cuerpo`."
+        res_ed = redactar_copy_plataforma_fuente_cerrada(
+            plataforma=plataforma,
+            titulo=pieza.titulo,
+            cofradia_o_tema=pieza.cofradia_o_tema,
+            fecha_doc=pieza.fecha_doc,
+            fuente_documental=pieza.fuente_documental,
+            texto_fuente=pieza.texto_base,
+            notas_editor=notas_editor,
+            tendencias_vistas=tendencias_resumen,
+            memoria_editorial_prompt=memoria_editorial_prompt,
+            nota_minima_juez=NOTA_MINIMA_AUDITOR_PLATAFORMA,
+            llm_router=router,
         )
-        prompt_usr = construir_prompt_fuente_cerrada(
-            "Redacta la adaptación siguiendo estrictamente las fuentes verificadas.",
-            bloques,
-            'SOLO JSON: {"titulo":"...","hook":"...","copy_cuerpo":"..."}',
-        )
-        try:
-            ia_res = router.generar_json(prompt_sis, prompt_usr, tarea="general", max_tokens=1000)
-            tit_ia = _limpiar_espacios_unicode(str(ia_res.get("titulo") or pieza.titulo))
-            hook_ia = _limpiar_espacios_unicode(str(ia_res.get("hook") or tit_ia[:90]))
-            cpo_ia_raw = _limpiar_espacios_unicode(str(ia_res.get("copy_cuerpo") or ""))
-            if cpo_ia_raw:
-                cpo_ia, _, _ = validar_voz_y_guion_humano(cpo_ia_raw, contexto=plataforma.value)
-                hook_clean, _, _ = validar_voz_y_guion_humano(hook_ia, contexto=plataforma.value)
-                preg_extra = (
-                    "¿Conocías este episodio de la historia de Murcia? Cuéntanos en comentarios."
-                    if (plataforma in (Plataforma.FACEBOOK, Plataforma.THREADS) and "?" not in cpo_ia and "¿" not in cpo_ia)
-                    else ""
-                )
-                copy_full = _componer_copy_sin_duplicar_cta(
-                    hook_clean,
-                    cpo_ia,
-                    preg_extra,
-                    cta,
-                    url_utm,
-                    tags_str,
-                    incluir_url_en_cuerpo=incluir_url,
-                )
-                return {
-                    "titulo": tit_ia[:140],
-                    "hook": hook_clean[:120],
-                    "copy_cuerpo": cpo_ia,
-                    "copy_completo": copy_full,
-                    "primer_comentario_sugerido": primer_comentario,
-                    "origen_redaccion": "ia_especialista",
-                }
-        except RuntimeError as exc_ia:
-            print(f"   [Estratega {plataforma.value}] Fallback determinista: {redactar_secretos(str(exc_ia))[:120]}")
+        if not res_ed.ok:
+            return {
+                "titulo": pieza.titulo[:140],
+                "hook": "",
+                "copy_cuerpo": "",
+                "copy_completo": "",
+                "primer_comentario_sugerido": primer_comentario,
+                "origen_redaccion": f"rechazado_{res_ed.dictamen_juez.estado.lower()}",
+                "dossier_fase1": res_ed.dossier_fase1,
+                "lexico_condicional_activo": res_ed.lexico_condicional_activo,
+                "dictamen_juez_estado": res_ed.dictamen_juez.estado,
+                "dictamen_juez_motivo": res_ed.motivo_rechazo,
+                "dictamen_juez_nota": res_ed.dictamen_juez.nota_1_10,
+                "rechazado_fail_closed": True,
+            }
 
-    resumen_limpio = re.sub(r"\s+", " ", pieza.texto_base).strip()[:680]
-    resumen_limpio, _, _ = validar_voz_y_guion_humano(resumen_limpio, contexto=plataforma.value)
+        preg_extra = (
+            "¿Conocías este episodio de la historia de Murcia? Cuéntanos en comentarios."
+            if (
+                plataforma in (Plataforma.FACEBOOK, Plataforma.THREADS)
+                and "?" not in res_ed.copy_cuerpo
+                and "¿" not in res_ed.copy_cuerpo
+            )
+            else ""
+        )
+        copy_full = _componer_copy_sin_duplicar_cta(
+            res_ed.hook,
+            res_ed.copy_cuerpo,
+            preg_extra,
+            cta,
+            url_utm,
+            tags_str,
+            incluir_url_en_cuerpo=incluir_url,
+        )
+        return {
+            "titulo": res_ed.titulo,
+            "hook": res_ed.hook,
+            "copy_cuerpo": res_ed.copy_cuerpo,
+            "copy_completo": copy_full,
+            "primer_comentario_sugerido": primer_comentario,
+            "origen_redaccion": "ia_fuente_cerrada_verificada",
+            "dossier_fase1": res_ed.dossier_fase1,
+            "lexico_condicional_activo": res_ed.lexico_condicional_activo,
+            "dictamen_juez_estado": res_ed.dictamen_juez.estado,
+            "dictamen_juez_motivo": res_ed.dictamen_juez.motivo,
+            "dictamen_juez_nota": res_ed.dictamen_juez.nota_1_10,
+            "rechazado_fail_closed": False,
+        }
+
+    # Modo offline sin IA (tests/entornos sin claves): resumen literal sin invención.
+    resumen_limpio = depurar_vocabulario_murciano_condicional(
+        re.sub(r"\s+", " ", pieza.texto_base).strip()[:680],
+        pieza.texto_base,
+    )
     if plataforma == Plataforma.TIKTOK:
         hook_fb = f"MURCIA {pieza.fecha_doc[:4] or 'ARCHIVO'}: {pieza.titulo[:34].upper()}"[:50]
     elif plataforma == Plataforma.FACEBOOK:
@@ -869,6 +858,11 @@ def estratega_adaptar_pieza(
         "copy_completo": copy_full,
         "primer_comentario_sugerido": primer_comentario,
         "origen_redaccion": "determinista_fuente_cerrada",
+        "dossier_fase1": "",
+        "lexico_condicional_activo": False,
+        "dictamen_juez_estado": "SIN_IA_OFFLINE",
+        "dictamen_juez_motivo": "Resumen literal sin invención (modo offline sin router IA).",
+        "rechazado_fail_closed": False,
     }
 
 
@@ -879,26 +873,41 @@ def auditar_pieza_plataforma(
     *,
     llm_router: LLMRouterProtocol | None = None,
 ) -> ResultadoAuditoriaPlataforma:
-    """Agente 3: Auditor fail-closed (derechos, duración, duplicados, voz humana y rigor)."""
+    """Auditor fail-closed: derechos, duración, reglas deterministas y Juez de Fuente Cerrada."""
+    if bool(adaptacion.get("rechazado_fail_closed", False)):
+        mot_rej = str(adaptacion.get("dictamen_juez_motivo") or "Rechazado por motor de fuente cerrada.")
+        return ResultadoAuditoriaPlataforma(
+            aprobado=False,
+            score_1_10=float(str(adaptacion.get("dictamen_juez_nota") or 0.0)),
+            motivo=mot_rej,
+            alertas=(mot_rej,),
+        )
+
     alertas: list[str] = []
+    bloqueo_duro = False
     score = 10.0
 
     if pieza.es_video and not derechos_permite_video_monetizable(pieza.derechos_uso):
         alertas.append(f"Derechos de vídeo insuficientes ({pieza.derechos_uso}).")
+        bloqueo_duro = True
         score -= 6.0
     if not pieza.es_video and pieza.imagen_url and not derechos_permite_imagen(pieza.derechos_uso):
         alertas.append(f"Imagen protegida sin permiso ({pieza.derechos_uso}).")
+        bloqueo_duro = True
         score -= 5.0
 
     if pieza.es_video and pieza.duracion_s > 0:
         if plataforma == Plataforma.YOUTUBE_SHORTS and pieza.duracion_s >= 60.0:
             alertas.append(f"Short excede 60s ({pieza.duracion_s:.1f}s).")
+            bloqueo_duro = True
             score -= 5.0
         elif plataforma == Plataforma.FACEBOOK and (pieza.duracion_s < 3.0 or pieza.duracion_s > 90.0):
             alertas.append(f"Reel FB fuera de rango 3-90s ({pieza.duracion_s:.1f}s).")
+            bloqueo_duro = True
             score -= 4.0
         elif plataforma == Plataforma.YOUTUBE_LONG and pieza.duracion_s < 480.0:
             alertas.append(f"Documental largo <8 min ({pieza.duracion_s:.1f}s).")
+            bloqueo_duro = True
             score -= 4.0
         elif plataforma == Plataforma.TIKTOK and 55.0 <= pieza.duracion_s < 60.0:
             # Aviso no bloqueante: 4-5s más habilitan TikTok Creator Rewards.
@@ -910,64 +919,84 @@ def auditar_pieza_plataforma(
     copy_full = str(adaptacion.get("copy_completo") or "")
     if len(copy_full.strip()) < 40:
         alertas.append("Copy demasiado corto (<40 car.).")
+        bloqueo_duro = True
         score -= 4.0
     if plataforma == Plataforma.TIKTOK and len(hook) > 55:
         alertas.append(f"Hook TikTok demasiado largo ({len(hook)} > 55 car.).")
         score -= 2.0
-    if plataforma == Plataforma.FACEBOOK and "https://" in copy_full.lower():
-        alertas.append("Aviso alcance FB: enlace externo en cuerpo; mover a primer_comentario_sugerido.")
 
-    if _hay_texto_duplicado(copy_full):
-        alertas.append("Párrafo o CTA duplicada en el copy.")
-        score -= 2.5
-    if _REGEX_OCR_SOSPECHOSO.search(copy_full):
-        alertas.append("Posible artefacto/error de transcripción OCR ('unidades', '[ilegible]', etc.).")
-        score -= 2.5
+    dossier_f1 = str(adaptacion.get("dossier_fase1") or "")
+    fuente_ref = f"{dossier_f1}\n\n{pieza.texto_base}".strip() if dossier_f1 else pieza.texto_base
+    alertas_det, _, _ = evaluar_reglas_deterministas(
+        copy_full,
+        fuente_ref,
+        fecha_doc=pieza.fecha_doc,
+        contexto=plataforma.value,
+        plataforma=plataforma,
+    )
+    if alertas_det:
+        alertas.extend(alertas_det)
+        bloqueo_duro = True
+        score -= min(6.0, 2.5 * len(alertas_det))
 
-    for pat in _PATRONES_SLOP_LOCAL:
-        if pat.search(copy_full):
-            alertas.append(f"Muletilla IA detectada: {pat.pattern}")
-            score -= 1.5
+    if bloqueo_duro:
+        score_fin = round(max(0.0, min(score, 6.0)), 2)
+        return ResultadoAuditoriaPlataforma(
+            aprobado=False,
+            score_1_10=score_fin,
+            motivo=" | ".join(alertas[:5]),
+            alertas=tuple(alertas),
+        )
 
-    _, score_voz, alertas_voz = validar_voz_y_guion_humano(copy_full, contexto=plataforma.value)
-    if score_voz < 60:
-        score -= 2.5
-        alertas.extend(alertas_voz)
-
-    if llm_router is None:
-        score = min(score, 8.5)
-    elif score >= 6.0:
+    ya_verificado_juez = str(adaptacion.get("dictamen_juez_estado") or "") == "VERIFICADO_OK"
+    if ya_verificado_juez:
+        raw_nj = adaptacion.get("dictamen_juez_nota")
+        if isinstance(raw_nj, (int, float)) and not isinstance(raw_nj, bool):
+            score = min(score, float(raw_nj))
+    elif llm_router is None:
+        score = min(score, 8.0)
+    else:
         try:
             prompt_aud_usr = construir_prompt_fuente_cerrada(
                 "Evalúa fidelidad documental, tono natural humano y pertinencia de hashtags.",
                 [
-                    ("FUENTE_REAL", pieza.texto_base, 1400),
-                    ("COPY_GENERADO", copy_full, 1400),
+                    ("FUENTE_REAL", fuente_ref, 3000),
+                    ("COPY_GENERADO", copy_full, 1800),
                 ],
                 'SOLO JSON: {"aprobado":true,"nota_1_10":8.0,"motivo":"..."}',
             )
             vered = llm_router.generar_json(
                 (
                     f"Auditor editorial estricto de {plataforma.value} en FUENTE CERRADA. "
-                    "Penaliza cualquier invención, dato raro de OCR, frase repetida, tono robótico "
-                    "o hashtag ajeno al documento."
+                    "Penaliza cualquier invención, prenda/portador ausente en la fuente, dato raro de OCR, "
+                    "frase repetida, tono robótico o hashtag ajeno al documento."
                 ),
                 prompt_aud_usr,
                 tarea="auditar",
-                max_tokens=450,
+                max_tokens=500,
             )
-            if not bool(vered.get("aprobado", True)):
-                alertas.append(str(vered.get("motivo") or "Auditor IA rechazó el borrador."))
-                score = min(score, 5.5)
             raw_n = vered.get("nota_1_10")
-            if isinstance(raw_n, (int, float)) and not isinstance(raw_n, bool):
-                score = min(score, float(raw_n))
-        except RuntimeError:
-            score = min(score, 8.0)
+            nota_ia = float(raw_n) if isinstance(raw_n, (int, float)) and not isinstance(raw_n, bool) else 0.0
+            if not bool(vered.get("aprobado", False)) or nota_ia < NOTA_MINIMA_AUDITOR_PLATAFORMA:
+                alertas.append(str(vered.get("motivo") or f"Auditor IA rechazó el borrador ({nota_ia}/10)."))
+                score = min(score, nota_ia if nota_ia > 0 else 5.0)
+                bloqueo_duro = True
+            else:
+                score = min(score, nota_ia)
+        except RuntimeError as exc_aud:
+            alertas.append(
+                f"FAIL-CLOSED: Juez IA sin respuesta ({redactar_secretos(str(exc_aud))[:100]})."
+            )
+            return ResultadoAuditoriaPlataforma(
+                aprobado=False,
+                score_1_10=0.0,
+                motivo=" | ".join(alertas),
+                alertas=tuple(alertas),
+            )
 
     score_fin = round(max(0.0, min(score, 10.0)), 2)
-    aprobado = score_fin >= NOTA_MINIMA_AUDITOR_PLATAFORMA and not any("Derechos" in a for a in alertas)
-    motivo = "OK" if aprobado else (" | ".join(alertas) or "Nota inferior al umbral 7.0")
+    aprobado = (not bloqueo_duro) and score_fin >= NOTA_MINIMA_AUDITOR_PLATAFORMA
+    motivo = "OK" if aprobado else (" | ".join(alertas[:5]) or f"Nota inferior al umbral {NOTA_MINIMA_AUDITOR_PLATAFORMA}")
     return ResultadoAuditoriaPlataforma(
         aprobado=aprobado,
         score_1_10=score_fin,
@@ -984,8 +1013,9 @@ def evaluar_y_enviar_a_telegram(
     llm_router: LLMRouterProtocol | None = None,
     ahora_utc: datetime | None = None,
     notas_editor: str = "",
+    memoria_editorial_prompt: str = "",
 ) -> dict[str, object]:
-    """Ejecuta los 4 especialistas independientes (con tendencias reales) y registra en Telegram."""
+    """Ejecuta los especialistas independientes (Fuente Cerrada + Tendencias) y encola."""
     analista = BanditHorariosPlataforma(conn, plataforma)
     slot = analista.elegir_slot_optimo(ahora_utc=ahora_utc)
     marketing = especialista_marketing_plataforma(pieza, plataforma)
@@ -997,6 +1027,7 @@ def evaluar_y_enviar_a_telegram(
         llm_router=llm_router,
         notas_editor=notas_editor,
         tendencias_resumen=tendencias_resumen,
+        memoria_editorial_prompt=memoria_editorial_prompt,
     )
     auditoria = auditar_pieza_plataforma(pieza, adaptacion, plataforma, llm_router=llm_router)
 
@@ -1026,6 +1057,11 @@ def evaluar_y_enviar_a_telegram(
         "copy_cuerpo": adaptacion["copy_cuerpo"],
         "copy_completo": adaptacion["copy_completo"],
         "primer_comentario_sugerido": adaptacion.get("primer_comentario_sugerido", ""),
+        "origen_redaccion": adaptacion.get("origen_redaccion", ""),
+        "dossier_fase1": adaptacion.get("dossier_fase1", ""),
+        "lexico_condicional_activo": bool(adaptacion.get("lexico_condicional_activo", False)),
+        "dictamen_juez_estado": adaptacion.get("dictamen_juez_estado", ""),
+        "dictamen_juez_motivo": adaptacion.get("dictamen_juez_motivo", ""),
         "motivo_horario": slot.motivo,
         "slot_key": slot.slot_key,
         **marketing,
