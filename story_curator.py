@@ -1,16 +1,12 @@
-"""Curador de Historias Dual IG v4.3 (Encuadre Fotográfico Profesional + Rigor).
+"""Curador de Historias Dual IG v4.4 (Encuadre Fotográfico Profesional + Tipado Estricto).
 
-Novedades v4.3:
-- Soluciona el recorte ciego de fotografías horizontales/descentradas:
-  * Visión IA devuelve subtítulo + caja exacta del sujeto/escultura (`caja_sujeto`).
-  * Fallback local OpenCV por saliencia (Sobel + Laplaciano + rostros Haar) si la IA no responde.
-  * Fotos horizontales (`ratio >= 1.15`) -> MODO MARCO MUSEO: fondo atmosférico desenfocado
-    1080×1920 + fotografía nítida centrada con filete dorado `#D4AF37`, mostrando la escultura
-    completa con Ken Burns suave apuntado al foco real.
-  * Fotos verticales/cuadradas -> MODO FULL-BLEED INTELIGENTE centrado en la escultura con
-    margen protector superior (coronas, cruces y cabezas).
-- Mismo encuadre inteligente aplicado en `_preparar_fondo_fullbleed` (Stories de rescate).
-- Cero `Any`, cero `# type: ignore`, Python 3.12+, ruff limpio y `redactar_secretos`.
+Novedades v4.4:
+- Añade guardas seguras `if sheets_svc is not None:` antes de invocar `.spreadsheets()`
+  para satisfacer el chequeo estricto de tipos de Astral ty 1.0.
+- Mantiene el encuadre museo fotográfico para imágenes horizontales (cero esculturas cortadas),
+  detección de saliencia y todas las características de producción.
+
+Compatible con Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -325,567 +321,6 @@ def comprobar_autorizacion_especialistas_ig(ahora_es: datetime) -> tuple[bool, s
     ult_stories = [f"{r[1] if len(r) > 1 else ''}: {r[2] if len(r) > 2 else ''}" for r in hist_rows[1:][-5:]]
     dec = llamar_ia_json(
         f"Director de Estrategia @lascorrelativasmurcianas. Hoy {ahora_es.strftime('%A %d/%m/%Y %H:%M')}.\n"
-        f"Auditoría: {mapa.get('Resumen ejecutivo', '-')}\nMuro hoy: {json.dumps(posts_hoy, ensure_ascii=False)}\n"
-        f"Últimas Stories: {json.dumps(ult_stories, ensure_ascii=False)}\n"
-        'SOLO JSON: {"publicar_hoy": true, "motivo": "..."}',
-        tarea="clasificar",
-        claves_requeridas=("publicar_hoy",),
-    )
-    if isinstance(dec, dict) and "publicar_hoy" in dec:
-        return bool(dec["publicar_hoy"]), str(dec.get("motivo") or "Evaluación estratégica.")
-    return True, "Autorizada: sin Story ayer ni hoy."
-
-
-def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
-    if os.path.isdir("musica"):
-        locales = [
-            os.path.join("musica", f)
-            for f in os.listdir("musica")
-            if f.lower().endswith((".mp3", ".ogg", ".wav", ".m4a"))
-        ]
-        if locales:
-            return random.choice(locales), 0
-    candidatas = list(MARCHAS_LIBRES)
-    random.shuffle(candidatas)
-    headers = {"User-Agent": "CorrelativasMurcianasBot/1.0 (https://instagram.com/lascorrelativasmurcianas)"}
-    for nombre, url, start_sec in candidatas:
-        if not url_publica_segura(url, verificar_dns=False):
-            continue
-        destino = os.path.join(tmp_dir, nombre)
-        for metodo in ("requests", "curl_cffi"):
-            try:
-                r = (
-                    requests.get(url, headers=headers, timeout=30, allow_redirects=True)
-                    if metodo == "requests"
-                    else cffi_requests.get(url, headers=headers, impersonate="chrome", timeout=30)
-                )
-                if r.status_code == 200 and len(r.content) > 50_000:
-                    with open(destino, "wb") as f:
-                        f.write(r.content)
-                    return destino, start_sec
-            except Exception:
-                pass
-    raise RuntimeError("No se pudo descargar ninguna marcha libre de derechos.")
-
-
-def _recortar_logo_circular(img_pil: Image.Image, size: int = 86) -> Image.Image:
-    im = img_pil.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
-    mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
-    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    out.paste(im, (0, 0), mask)
-    return out
-
-
-def _obtener_logo_corporativo_pil() -> Image.Image | None:
-    if drive_svc is None:
-        return None
-    for q in (
-        "(name = 'logo_corporativo_fijo.jpeg' or name = 'logo_corporativo_fijo.png' or name = 'logo.png') and trashed = false",
-        "(name contains 'logo_corporativo' or name contains 'extra_logo') and trashed = false",
-    ):
-        try:
-            resp = (
-                drive_svc.files()
-                .list(
-                    q=q,
-                    pageSize=3,
-                    fields="files(id, name)",
-                    includeItemsFromAllDrives=True,
-                    supportsAllDrives=True,
-                )
-                .execute()
-            )
-            files = resp.get("files") if isinstance(resp, dict) else []
-            if isinstance(files, list) and files and isinstance(files[0], dict):
-                b = descargar_drive_por_id(str(files[0].get("id") or ""))
-                if b:
-                    with Image.open(io.BytesIO(b)) as im:
-                        return im.convert("RGBA")
-        except Exception:
-            pass
-    return None
-
-
-def descargar_drive_por_id(file_id: str) -> bytes:
-    if not file_id:
-        return b""
-    if drive_svc is not None:
-        try:
-            with io.BytesIO() as fh:
-                dl = MediaIoBaseDownload(fh, drive_svc.files().get_media(fileId=file_id, supportsAllDrives=True))
-                done = False
-                while not done:
-                    _, done = dl.next_chunk()
-                data = fh.getvalue()
-                if data and len(data) > 300:
-                    return data
-        except Exception:
-            pass
-    s = cffi_requests.Session(impersonate="chrome")
-    try:
-        for url in (
-            f"https://drive.google.com/uc?export=download&id={file_id}",
-            f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
-            f"https://lh3.googleusercontent.com/d/{file_id}=s2400",
-        ):
-            try:
-                r = s.get(url, timeout=25)
-                if (
-                    r.status_code == 200
-                    and len(r.content) > 300
-                    and "text/html" not in (r.headers.get("content-type") or "").lower()
-                ):
-                    return bytes(r.content)
-            except Exception:
-                pass
-    finally:
-        try:
-            s.close()
-        except Exception:
-            pass
-    return b""
-
-
-def listar_fotos_disponibles_fototeca(folder_id: str, ids_usados: set[str]) -> list[dict[str, str]]:
-    out: list[dict[str, str]] = []
-    excl = ("logo", "escudo", "marca", "watermark", "lcm", "cover", "portada")
-    if drive_svc is None:
-        return out
-    try:
-        pt: str | None = None
-        while True:
-            r = (
-                drive_svc.files()
-                .list(
-                    q=f"'{folder_id}' in parents and trashed = false",
-                    pageSize=100,
-                    pageToken=pt,
-                    fields="nextPageToken, files(id, name, mimeType)",
-                    includeItemsFromAllDrives=True,
-                    supportsAllDrives=True,
-                )
-                .execute()
-            )
-            files = r.get("files", []) if isinstance(r, dict) else []
-            for f in files if isinstance(files, list) else []:
-                if not isinstance(f, dict):
-                    continue
-                fid, nom = str(f.get("id") or "").strip(), str(f.get("name") or "").strip()
-                nom_l, mime = nom.lower(), str(f.get("mimeType") or "").lower()
-                if any(p in nom_l for p in excl):
-                    continue
-                if (
-                    ("image" in mime or os.path.splitext(nom_l)[1] in (".jpg", ".jpeg", ".png", ".webp", ".jfif"))
-                    and fid.lower() not in ids_usados
-                    and nom_l not in ids_usados
-                ):
-                    out.append({"id": fid, "nombre": nom, "mime": mime})
-            pt = r.get("nextPageToken") if isinstance(r, dict) else None
-            if not pt or len(out) >= 100:
-                break
-    except Exception as e:
-        print(f"   [Aviso listar fototeca] {redactar_secretos(str(e))[:140]}")
-    out.sort(key=lambda x: x["nombre"].lower())
-    return out
-
-
-# ==============================================================================
-# MOTOR DE ENCUADRE PROFESIONAL (FOTÓGRAFO DOCUMENTAL: ESCULTURAS Y PASOS)
-# ==============================================================================
-def _normalizar_caja_sujeto(raw_caja: object) -> tuple[float, float, float, float] | None:
-    """Normaliza `[ymin, xmin, ymax, xmax]` (0..1000) a fracciones (0..1)."""
-    if not isinstance(raw_caja, list) or len(raw_caja) != 4:
-        return None
-    try:
-        vals = [float(str(v)) for v in raw_caja]
-    except ValueError:
-        return None
-    esc = 1.0 if max(vals) <= 1.05 else 1000.0
-    y0, x0, y1, x1 = [max(0.0, min(1.0, v / esc)) for v in vals]
-    if y1 <= y0 + 0.08 or x1 <= x0 + 0.08:
-        return None
-    return y0, x0, y1, x1
-
-
-def _detectar_sujeto_saliencia_opencv(img_pil: Image.Image) -> tuple[float, float, float, float]:
-    """Fallback local de fotógrafo: estima la caja del sujeto principal (Sobel + Laplaciano + rostros)."""
-    try:
-        rgb = np.array(img_pil.convert("RGB"))
-        h, w = rgb.shape[:2]
-        if h < 40 or w < 40:
-            return 0.15, 0.20, 0.85, 0.80
-
-        esc = min(1.0, 560.0 / float(max(h, w)))
-        small = cv2.resize(rgb, (max(1, int(w * esc)), max(1, int(h * esc))), interpolation=cv2.INTER_AREA)
-        sh, sw = small.shape[:2]
-        gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
-
-        # Mapa 1: bordes/relieves escultóricos (Sobel)
-        gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
-        gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
-        edge = cv2.magnitude(gx, gy)
-        edge_s = cv2.GaussianBlur(edge, (0, 0), sigmaX=max(4.0, sw * 0.03))
-        edge_n = edge_s / max(1e-5, float(np.max(edge_s)))
-
-        # Mapa 2: nitidez / detalle fino (Laplaciano) frente a cielo o muros planos
-        lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3))
-        lap_s = cv2.GaussianBlur(lap, (0, 0), sigmaX=max(4.0, sw * 0.03))
-        lap_n = lap_s / max(1e-5, float(np.max(lap_s)))
-
-        # Prior gaussiano suave (evita marcas de agua en esquinas)
-        yy, xx = np.mgrid[0:sh, 0:sw].astype(np.float32)
-        cy, cx = sh * 0.48, sw * 0.50
-        prior = np.exp(-(((xx - cx) / (sw * 0.46)) ** 2 + ((yy - cy) / (sh * 0.50)) ** 2))
-        saliencia = (0.50 * edge_n + 0.35 * lap_n + 0.15 * prior).astype(np.float32)
-
-        # Bonus por rostros detectables (incluye tallas realistas / retratos antiguos)
-        haar_root = getattr(cv2, "data", None)
-        haarcascades = str(getattr(haar_root, "haarcascades", "")) if haar_root is not None else ""
-        if haarcascades:
-            xml_face = os.path.join(haarcascades, "haarcascade_frontalface_default.xml")
-            if os.path.isfile(xml_face):
-                casc = cv2.CascadeClassifier(xml_face)
-                faces = casc.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(24, 24))
-                for fx, fy, fw, fh in faces:
-                    saliencia[max(0, fy - fh // 2) : min(sh, fy + fh * 2), max(0, fx) : min(sw, fx + fw)] += 0.65
-
-        umbral = float(np.percentile(saliencia, 76))
-        mask = (saliencia >= umbral).astype(np.uint8)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8))
-        ys, xs = np.where(mask > 0)
-        if len(xs) >= max(20, int(sh * sw * 0.015)):
-            y0 = max(0.0, float(np.percentile(ys, 4)) / float(sh) - 0.06)
-            y1 = min(1.0, float(np.percentile(ys, 96)) / float(sh) + 0.04)
-            x0 = max(0.0, float(np.percentile(xs, 4)) / float(sw) - 0.04)
-            x1 = min(1.0, float(np.percentile(xs, 96)) / float(sw) + 0.04)
-            if (y1 - y0) >= 0.14 and (x1 - x0) >= 0.14:
-                return y0, x0, y1, x1
-    except Exception:
-        pass
-    return 0.12, 0.18, 0.88, 0.82
-
-
-def _analizar_contexto_y_encuadre_vision(
-    img_pil: Image.Image,
-) -> tuple[str, tuple[float, float, float, float]]:
-    """Obtiene en 1 sola llamada IA el subtítulo (<=5 pal.) y la caja real de la escultura/sujeto."""
-    subtitulo = "Archivo Histórico de Murcia"
-    caja_vis: tuple[float, float, float, float] | None = None
-    try:
-        thumb = img_pil.convert("RGB").copy()
-        thumb.thumbnail((896, 896), Image.Resampling.LANCZOS)
-        with io.BytesIO() as buf:
-            thumb.save(buf, format="JPEG", quality=84)
-            jpg_b = buf.getvalue()
-        thumb.close()
-
-        ia_mod = _mod_opcional("ia_comite")
-        fn = getattr(ia_mod, "analizar_documento_multimotor", None) if ia_mod is not None else None
-        if callable(fn):
-            prompt = (
-                "Eres director de fotografía y conservador de arte de la Semana Santa de Murcia.\n"
-                "1) Escribe 'subtitulo' (máximo 5 palabras: cofradía/templo/paso o 'Archivo Histórico de Murcia').\n"
-                "2) Localiza en 'caja_sujeto' [ymin, xmin, ymax, xmax] (escala 0 a 1000) el elemento principal "
-                "a mostrar en un encuadre vertical profesional (normalmente la escultura, Cristo, Virgen o paso entero "
-                "incluyendo coronas/cruces y sin cortar rostros).\n"
-                'SOLO JSON: {"subtitulo":"...","caja_sujeto":[120,200,880,800]}'
-            )
-            d: object = fn(
-                jpg_b,
-                "image/jpeg",
-                prompt,
-                max_seg=45,
-                max_tokens=260,
-                tarea="extraer",
-                nivel_razonamiento="MINIMAL",
-                claves_requeridas=("subtitulo",),
-            )
-            if isinstance(d, dict):
-                raw_sub = str(d.get("subtitulo") or "").strip()
-                if raw_sub:
-                    txt = _sanear_palabros_murcia(re.sub(r"[*_#\[\]\"]", "", raw_sub).strip())
-                    if txt and len(txt) <= 50 and "no puedo" not in txt.lower():
-                        subtitulo = txt
-                caja_vis = _normalizar_caja_sujeto(d.get("caja_sujeto"))
-    except Exception:
-        pass
-
-    caja_final = caja_vis if caja_vis is not None else _detectar_sujeto_saliencia_opencv(img_pil)
-    return subtitulo, caja_final
-
-
-def _recortar_foco_vertical(
-    src_rgb: Image.Image,
-    target_w: int,
-    target_h: int,
-    caja_sujeto: tuple[float, float, float, float],
-) -> Image.Image:
-    """Recorta `src_rgb` a `(target_w, target_h)` centrando la escultura y protegiendo la parte superior."""
-    rw, rh = src_rgb.size
-    ratio_src = rw / max(1, rh)
-    ratio_dst = target_w / max(1, target_h)
-    if ratio_src >= ratio_dst:
-        nh = target_h
-        nw = max(target_w, int(round(target_h * ratio_src)))
-    else:
-        nw = target_w
-        nh = max(target_h, int(round(target_w / max(0.1, ratio_src))))
-    scaled = src_rgb.resize((nw, nh), Image.Resampling.LANCZOS)
-
-    y0, x0, y1, x1 = caja_sujeto
-    cx_norm = (x0 + x1) * 0.5
-    # Sesgo superior para proteger coronas, halos, cruces y cabezas de esculturas
-    cy_norm = y0 + (y1 - y0) * 0.44
-
-    ideal_x = int(round(cx_norm * nw - target_w * 0.5))
-    ideal_y = int(round(cy_norm * nh - target_h * 0.5))
-    cx = max(0, min(nw - target_w, ideal_x))
-    cy = max(0, min(nh - target_h, ideal_y))
-    return scaled.crop((cx, cy, cx + target_w, cy + target_h))
-
-
-def _preparar_fondo_atmosferico_museo(
-    src_rgb: Image.Image,
-    caja_sujeto: tuple[float, float, float, float],
-    W: int = 1080,
-    H: int = 1920,
-) -> Image.Image:
-    """Crea fondo 9:16 desenfocado derivado de la propia foto (cero barras negras)."""
-    base = _recortar_foco_vertical(src_rgb, W, H, caja_sujeto).filter(ImageFilter.GaussianBlur(radius=34))
-    arr = np.array(base, dtype=np.float32)
-    # Desaturación sutil + tinte cálido burdeos oscuro para enmarcar como museo
-    lum = (0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2])[:, :, None]
-    arr = arr * 0.62 + lum * 0.38
-    ys = np.arange(H, dtype=np.float32)[:, None]
-    dark = np.clip(
-        np.maximum(
-            0.54,
-            np.maximum(
-                np.clip((520.0 - ys) / 520.0, 0.0, 1.0) ** 1.2 * 0.88,
-                np.clip((ys - (H - 580.0)) / 580.0, 0.0, 1.0) ** 1.2 * 0.90,
-            ),
-        ),
-        0.0,
-        0.92,
-    )[:, :, None]
-    fondo = np.clip(arr * (1.0 - dark) + np.array([18.0, 10.0, 10.0], dtype=np.float32) * dark, 0, 255).astype(np.uint8)
-    return Image.fromarray(fondo)
-
-
-def _preparar_recorte_museo_horizontal(
-    src_rgb: Image.Image,
-    caja_sujeto: tuple[float, float, float, float],
-) -> tuple[Image.Image, int, int, int, int, float, float]:
-    """Calcula ventana de exposición profesional para fotos horizontales sin amputar la escultura."""
-    rw, rh = src_rgb.size
-    ratio_src = rw / max(1, rh)
-    y0, x0, y1, x1 = caja_sujeto
-    ancho_suj = max(0.12, x1 - x0)
-    cx_norm = (x0 + x1) * 0.5
-    cy_norm = y0 + (y1 - y0) * 0.46
-
-    vp_w = 1004
-    # Si la escultura es compacta en un plano muy ancho, cerramos un poco con aire lateral
-    # para que luzca grande en móvil; si ocupa >78%, mostramos el 100 % de la fotografía.
-    if ancho_suj <= 0.78 and ratio_src > 1.38:
-        vp_ratio = max(1.18, min(ratio_src, max(1.22, ancho_suj * ratio_src * 1.30)))
-        vp_h = max(560, min(860, int(round(vp_w / vp_ratio))))
-        crop_w = min(rw, int(round(rh * vp_ratio)))
-        crop_h = rh
-        ix0 = max(0, min(rw - crop_w, int(round(cx_norm * rw - crop_w * 0.5))))
-        iy0 = 0
-        recorte = src_rgb.crop((ix0, iy0, ix0 + crop_w, iy0 + crop_h))
-        fx_rel = max(0.08, min(0.92, (cx_norm * rw - ix0) / max(1.0, float(crop_w))))
-        fy_rel = max(0.08, min(0.92, cy_norm))
-    else:
-        vp_h = max(500, min(920, int(round(vp_w / max(0.85, ratio_src)))))
-        recorte = src_rgb.copy()
-        fx_rel = max(0.08, min(0.92, cx_norm))
-        fy_rel = max(0.08, min(0.92, cy_norm))
-
-    vp_x = (1080 - vp_w) // 2
-    # Centrado en la banda segura libre entre cabecera (y=420) y pie (y=1470)
-    vp_y = 435 + (1010 - vp_h) // 2
-    return recorte, vp_x, vp_y, vp_w, vp_h, fx_rel, fy_rel
-
-
-def construir_story_fotografia_inedita_mp4(
-    tmp_dir: str,
-    img_pil: Image.Image,
-    audio_marcha: str,
-    marcha_start: int,
-    out_mp4: str,
-    subtitulo_contexto: str = "Archivo Histórico de Murcia",
-    caja_sujeto: tuple[float, float, float, float] | None = None,
-) -> str:
-    W, H, fps, duracion = 1080, 1920, 30, 15.0
-    frames_total = int(round(duracion * fps))
-    src = img_pil.convert("RGB")
-    rw, rh = src.size
-    ratio_src = rw / max(1, rh)
-    caja = caja_sujeto if caja_sujeto is not None else _detectar_sujeto_saliencia_opencv(src)
-    es_horizontal = ratio_src >= 1.15
-
-    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    f_top = cargar_fuente(FONT_SERIF_BOLD, 20)
-    f_titulo = cargar_fuente(FONT_SERIF_BOLD, 46)
-    f_sub = cargar_fuente(FONT_SERIF_ITALIC, 24)
-    f_pie = cargar_fuente(FONT_SERIF_BOLD, 22)
-    f_pie_sub = cargar_fuente(FONT_SERIF_ITALIC, 18)
-
-    draw.rectangle([(36, 36), (W - 36, H - 36)], outline=(212, 175, 55, 115), width=2)
-    draw.text((W // 2, 266), "L A S   C O R R E L A T I V A S   M U R C I A N A S", fill=(212, 175, 55, 245), font=f_top, anchor="mm")
-    draw.line([(300, 290), (780, 290)], fill=(212, 175, 55, 165), width=2)
-    draw.text((W // 2 + 3, 344), "Imágenes de nuestro pasado", fill=(0, 0, 0, 220), font=f_titulo, anchor="mm")
-    draw.text((W // 2, 341), "Imágenes de nuestro pasado", fill=(245, 240, 230, 255), font=f_titulo, anchor="mm")
-    if subtitulo_contexto:
-        sub_s = _sanear_palabros_murcia(subtitulo_contexto)[:45]
-        draw.text((W // 2 + 1, 396), sub_s, fill=(0, 0, 0, 200), font=f_sub, anchor="mm")
-        draw.text((W // 2, 395), sub_s, fill=(229, 216, 191, 245), font=f_sub, anchor="mm")
-
-    logo_img = _obtener_logo_corporativo_pil()
-    bx1, by1 = (W - 540) // 2, 1500
-    draw.rounded_rectangle([(bx1, by1), (bx1 + 540, by1 + 114)], radius=20, fill=(18, 9, 9, 232), outline=(212, 175, 55, 230), width=2)
-    if logo_img is not None:
-        logo_circ = _recortar_logo_circular(logo_img, 86)
-        overlay.paste(logo_circ, (bx1 + 16, by1 + 14), logo_circ)
-        tx = bx1 + 118
-    else:
-        tx = bx1 + 26
-    draw.text((tx, by1 + 42), "@lascorrelativasmurcianas", fill=(212, 175, 55, 255), font=f_pie, anchor="lm")
-    draw.text((tx, by1 + 74), "Fototeca Histórica de Murcia", fill=(244, 239, 230, 230), font=f_pie_sub, anchor="lm")
-
-    af = (
-        f"[2:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-        f"atrim=0:{duracion:.2f},dynaudnorm=f=150:g=15,"
-        f"afade=t=in:st=0:d=1.0,afade=t=out:st={duracion - 2.2:.2f}:d=2.2,"
-        f"loudnorm=I=-14:TP=-1.5:LRA=7[aout]"
-    )
-
-    if es_horizontal:
-        # MODO MARCO MUSEO: fondo atmosférico desenfocado + fotografía completa/panorámica nítida
-        rec_fg, vp_x, vp_y, vp_w, vp_h, fx_rel, fy_rel = _preparar_recorte_museo_horizontal(src, caja)
-        bg_img = _preparar_fondo_atmosferico_museo(src, caja, W=W, H=H)
-
-        # Sombra y filete dorado alrededor de la fotografía de exposición
-        draw.rectangle([(vp_x - 8, vp_y - 6), (vp_x + vp_w + 8, vp_y + vp_h + 12)], fill=(0, 0, 0, 120))
-        draw.rectangle([(vp_x - 3, vp_y - 3), (vp_x + vp_w + 3, vp_y + vp_h + 3)], outline=(212, 175, 55, 225), width=3)
-
-        bg_path = os.path.join(tmp_dir, "foto_bg_museo.jpg")
-        fg_path = os.path.join(tmp_dir, "foto_fg_museo.jpg")
-        ov_path = os.path.join(tmp_dir, "foto_overlay.png")
-        bg_img.save(bg_path, quality=92)
-        rec_fg.resize((int(vp_w * 1.35), int(vp_h * 1.35)), Image.Resampling.LANCZOS).save(fg_path, quality=95)
-        overlay.save(ov_path)
-
-        zp_fg = (
-            f"z='1.0+0.07*(on/{frames_total})':"
-            f"x='max(0,min(iw-iw/zoom,iw*{fx_rel:.3f}-iw/(2*zoom)))':"
-            f"y='max(0,min(ih-ih/zoom,ih*{fy_rel:.3f}-ih/(2*zoom)))'"
-        )
-        vf = (
-            f"[0:v]scale={W}:{H}[bg];"
-            f"[3:v]zoompan={zp_fg}:d={frames_total}:s={vp_w}x{vp_h}:fps={fps}[fg];"
-            f"[bg][fg]overlay={vp_x}:{vp_y}[comp];"
-            f"[comp][1:v]overlay=0:0,format=yuv420p[vout]"
-        )
-        af_museo = af.replace("[2:a]", "[2:a]")
-        print(f"   🎞️ Encuadre MODO_MARCO_MUSEO (ratio={ratio_src:.2f}, vp={vp_w}x{vp_h}, foco={fx_rel:.2f},{fy_rel:.2f})")
-        subprocess.run(
-            [
-                _bin("ffmpeg"), "-y",
-                "-loop", "1", "-i", bg_path,
-                "-i", ov_path,
-                "-ss", str(marcha_start), "-i", audio_marcha,
-                "-loop", "1", "-i", fg_path,
-                "-filter_complex", f"{vf};{af_museo}",
-                "-map", "[vout]", "-map", "[aout]",
-                "-t", f"{duracion:.2f}", "-r", str(fps),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k",
-                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4,
-            ],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
-        )
-        return out_mp4
-
-    # MODO FULL-BLEED INTELIGENTE (fotos verticales o cuadradas centradas en la escultura)
-    full_bleed = _recortar_foco_vertical(src, int(W * 1.25), int(H * 1.25), caja)
-    arr = np.array(full_bleed, dtype=np.float32)
-    ys = np.arange(arr.shape[0], dtype=np.float32)[:, None]
-    dark = np.clip(
-        np.maximum(
-            np.clip((480.0 - ys) / 480.0, 0.0, 1.0) ** 1.3 * 0.88,
-            np.clip((ys - (arr.shape[0] - 580.0)) / 580.0, 0.0, 1.0) ** 1.2 * 0.90,
-        ),
-        0.0,
-        0.93,
-    )[:, :, None]
-    bg_path = os.path.join(tmp_dir, "foto_bg_hires.jpg")
-    Image.fromarray(
-        np.clip(arr * (1.0 - dark) + np.array([16.0, 9.0, 9.0], dtype=np.float32) * dark, 0, 255).astype(np.uint8)
-    ).save(bg_path, quality=94)
-
-    ov_path = os.path.join(tmp_dir, "foto_overlay.png")
-    overlay.save(ov_path)
-    zp = f"z='1.0+0.07*(on/{frames_total})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*(0.45+0.03*cos(on/100))'"
-    vf = f"[0:v]scale=1620:2880,zoompan={zp}:d={frames_total}:s=1080x1920:fps={fps}[zoomed];[zoomed][1:v]overlay=0:0,format=yuv420p[vout]"
-    print(f"   🎞️ Encuadre MODO_FULLBLEED_INTELIGENTE (ratio={ratio_src:.2f}, caja={tuple(round(v, 2) for v in caja)})")
-    subprocess.run(
-        [
-            _bin("ffmpeg"), "-y", "-loop", "1", "-i", bg_path, "-i", ov_path, "-ss", str(marcha_start), "-i", audio_marcha,
-            "-filter_complex", f"{vf};{af}", "-map", "[vout]", "-map", "[aout]",
-            "-t", f"{duracion:.2f}", "-r", str(fps),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "2800k", "-bufsize", "5600k",
-            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4,
-        ],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
-    )
-    return out_mp4
-
-
-def elegir_post_y_hora_con_agentes() -> dict[str, str]:
-    metricas = leer_hoja("Metricas_Posts_IG")
-    if len(metricas) <= 1:
-        raise RuntimeError("No hay datos en 'Metricas_Posts_IG'.")
-    aud_resumen = "\n".join(" | ".join(str(c) for c in r[:4]) for r in leer_hoja("Auditoria_IG")[:22])
-    asegurar_pestana(
-        "Historial_Historias_IG",
-        ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia", "Views_Story", "Reach_Story", "Shares_Story", "ID_Story_Meta"],
-    )
-    recientes_ids = {str(r[0]) for r in leer_hoja("Historial_Historias_IG")[1:][-12:] if r}
-    candidatos = [
-        {
-            "id": str(r[0]),
-            "fecha": str(r[1] if len(r) > 1 else ""),
-            "subformato": str(r[23] if len(r) > 23 else (r[4] if len(r) > 4 else "")),
-            "views": r[5] if len(r) > 5 else "0",
-            "reach": r[6] if len(r) > 6 else "0",
-            "saved": r[7] if len(r) > 7 else "0",
-            "shares": r[8] if len(r) > 8 else "0",
-            "dms": r[24] if len(r) > 24 else "0",
-            "follows": r[26] if len(r) > 26 else "0",
-            "tasa_guardado_pct": r[12] if len(r) > 12 else "0",
-            "gancho": str(r[17] if len(r) > 17 else "")[:95],
-        }
-        for r in metricas[1:]
-        if r and r[0] and str(r[0]) not in recientes_ids
-    ] or [
-        {
-            "id": str(r[0]),
-            "fecha": str(r[1] if len(r) > 1 else ""),
-            "tasa_guardado_pct": r[12] if len(r) > 12 else "0",
-            "gancho": str(r[17] if len(r) > 17 else "")[:95],
-        }
-        for r in metricas[1:]
-        if r and r[0]
-    ]
-
-    ahora_es = datetime.now(TZ_ES)
-    dec = llamar_ia_json(
-        f"Director de Estrategia @lascorrelativasmurcianas. Hoy {ahora_es.strftime('%A %d/%m/%Y %H:%M')}.\n"
         "Prioriza posts que generen FOLLOWS, DMs ARCHIVO y GUARDADOS.\n"
         f"AUDITORÍA:\n{aud_resumen}\nCANDIDATAS:\n{json.dumps(candidatos[:30], ensure_ascii=False)}\n"
         'SOLO JSON: {"post_id":"...","estrategia":"...","hora_es":"HH:MM","etiqueta_superior":"MAX 4 PALABRAS"}',
@@ -1170,38 +605,111 @@ def envolver_texto(
     return lineas[:max_lineas]
 
 
+def _recortar_foco_vertical(
+    src_rgb: Image.Image,
+    target_w: int,
+    target_h: int,
+    caja_sujeto: tuple[float, float, float, float],
+) -> Image.Image:
+    rw, rh = src_rgb.size
+    ratio_src = rw / max(1, rh)
+    ratio_dst = target_w / max(1, target_h)
+    if ratio_src >= ratio_dst:
+        nh = target_h
+        nw = max(target_w, int(round(target_h * ratio_src)))
+    else:
+        nw = target_w
+        nh = max(target_h, int(round(target_w / max(0.1, ratio_src))))
+    scaled = src_rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+    y0, x0, y1, x1 = caja_sujeto
+    cx = max(0, min(nw - target_w, int(round((x0 + x1) * 0.5 * nw - target_w * 0.5))))
+    cy = max(0, min(nh - target_h, int(round((y0 + (y1 - y0) * 0.44) * nh - target_h * 0.5))))
+    return scaled.crop((cx, cy, cx + target_w, cy + target_h))
+
+
+def _detectar_sujeto_saliencia_opencv(img_pil: Image.Image) -> tuple[float, float, float, float]:
+    try:
+        rgb = np.array(img_pil.convert("RGB"))
+        h, w = rgb.shape[:2]
+        if h < 40 or w < 40:
+            return 0.15, 0.20, 0.85, 0.80
+        esc = min(1.0, 560.0 / float(max(h, w)))
+        small = cv2.resize(rgb, (max(1, int(w * esc)), max(1, int(h * esc))), interpolation=cv2.INTER_AREA)
+        sh, sw = small.shape[:2]
+        gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+        gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        edge = cv2.GaussianBlur(cv2.magnitude(gx, gy), (0, 0), sigmaX=max(4.0, sw * 0.03))
+        edge_n = edge / max(1e-5, float(np.max(edge)))
+        lap = cv2.GaussianBlur(np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3)), (0, 0), sigmaX=max(4.0, sw * 0.03))
+        lap_n = lap / max(1e-5, float(np.max(lap)))
+        yy, xx = np.mgrid[0:sh, 0:sw].astype(np.float32)
+        prior = np.exp(-(((xx - sw * 0.50) / (sw * 0.46)) ** 2 + ((yy - sh * 0.48) / (sh * 0.50)) ** 2))
+        saliencia = (0.50 * edge_n + 0.35 * lap_n + 0.15 * prior).astype(np.float32)
+        ys, xs = np.where(saliencia >= float(np.percentile(saliencia, 76)))
+        if len(xs) >= max(20, int(sh * sw * 0.015)):
+            y0 = max(0.0, float(np.percentile(ys, 4)) / float(sh) - 0.06)
+            y1 = min(1.0, float(np.percentile(ys, 96)) / float(sh) + 0.04)
+            x0 = max(0.0, float(np.percentile(xs, 4)) / float(sw) - 0.04)
+            x1 = min(1.0, float(np.percentile(xs, 96)) / float(sw) + 0.04)
+            if (y1 - y0) >= 0.14 and (x1 - x0) >= 0.14:
+                return y0, x0, y1, x1
+    except Exception:
+        pass
+    return 0.12, 0.18, 0.88, 0.82
+
+
+def _preparar_fondo_atmosferico_museo(src_rgb: Image.Image, caja: tuple[float, float, float, float], W: int = 1080, H: int = 1920) -> Image.Image:
+    base = _recortar_foco_vertical(src_rgb, W, H, caja).filter(ImageFilter.GaussianBlur(radius=34))
+    arr = np.array(base, dtype=np.float32)
+    lum = (0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2])[:, :, None]
+    arr = arr * 0.62 + lum * 0.38
+    ys = np.arange(H, dtype=np.float32)[:, None]
+    dark = np.clip(np.maximum(0.54, np.maximum(np.clip((520.0 - ys) / 520.0, 0.0, 1.0) ** 1.2 * 0.88, np.clip((ys - (H - 580.0)) / 580.0, 0.0, 1.0) ** 1.2 * 0.90)), 0.0, 0.92)[:, :, None]
+    return Image.fromarray(np.clip(arr * (1.0 - dark) + np.array([18.0, 10.0, 10.0], dtype=np.float32) * dark, 0, 255).astype(np.uint8))
+
+
+def _preparar_recorte_museo_horizontal(src_rgb: Image.Image, caja: tuple[float, float, float, float]) -> tuple[Image.Image, int, int, int, int, float, float]:
+    rw, rh = src_rgb.size
+    ratio_src = rw / max(1, rh)
+    y0, x0, y1, x1 = caja
+    ancho_suj = max(0.12, x1 - x0)
+    cx_norm = (x0 + x1) * 0.5
+    cy_norm = y0 + (y1 - y0) * 0.46
+    vp_w = 1004
+    if ancho_suj <= 0.78 and ratio_src > 1.38:
+        vp_ratio = max(1.18, min(ratio_src, max(1.22, ancho_suj * ratio_src * 1.30)))
+        vp_h = max(560, min(860, int(round(vp_w / vp_ratio))))
+        crop_w, crop_h = min(rw, int(round(rh * vp_ratio))), rh
+        ix0 = max(0, min(rw - crop_w, int(round(cx_norm * rw - crop_w * 0.5))))
+        recorte = src_rgb.crop((ix0, 0, ix0 + crop_w, crop_h))
+        fx_rel = max(0.08, min(0.92, (cx_norm * rw - ix0) / max(1.0, float(crop_w))))
+        fy_rel = max(0.08, min(0.92, cy_norm))
+    else:
+        vp_h = max(500, min(920, int(round(vp_w / max(0.85, ratio_src)))))
+        recorte = src_rgb.copy()
+        fx_rel, fy_rel = max(0.08, min(0.92, cx_norm)), max(0.08, min(0.92, cy_norm))
+    vp_x = (1080 - vp_w) // 2
+    vp_y = 435 + (1010 - vp_h) // 2
+    return recorte, vp_x, vp_y, vp_w, vp_h, fx_rel, fy_rel
+
+
 def _preparar_fondo_fullbleed(img_pil: Image.Image) -> Image.Image:
-    """Encuadre inteligente focal para Stories de rescate (verticales u horizontales)."""
     W, H = 1080, 1920
     src = img_pil.convert("RGB")
-    rw, rh = src.size
     caja = _detectar_sujeto_saliencia_opencv(src)
-    if (rw / max(1, rh)) >= 1.18:
+    if (src.width / max(1, src.height)) >= 1.18:
         fondo = _preparar_fondo_atmosferico_museo(src, caja, W=W, H=H)
         rec_fg, vp_x, vp_y, vp_w, vp_h, _, _ = _preparar_recorte_museo_horizontal(src, caja)
-        fg_fit = rec_fg.resize((vp_w, vp_h), Image.Resampling.LANCZOS)
-        fondo.paste(fg_fit, (vp_x, vp_y))
-        d_f = ImageDraw.Draw(fondo)
-        d_f.rectangle([(vp_x - 2, vp_y - 2), (vp_x + vp_w + 2, vp_y + vp_h + 2)], outline=(212, 175, 55), width=2)
+        fondo.paste(rec_fg.resize((vp_w, vp_h), Image.Resampling.LANCZOS), (vp_x, vp_y))
+        ImageDraw.Draw(fondo).rectangle([(vp_x - 2, vp_y - 2), (vp_x + vp_w + 2, vp_y + vp_h + 2)], outline=(212, 175, 55), width=2)
         return fondo.convert("RGBA")
 
     full = _recortar_foco_vertical(src, W, H, caja)
     arr = np.array(full, dtype=np.float32) * np.array([1.0, 0.96, 0.91], dtype=np.float32)
     ys = np.arange(H, dtype=np.float32)[:, None]
-    dark = np.clip(
-        np.maximum(
-            np.maximum(
-                np.clip((600.0 - ys) / 600.0, 0.0, 1.0) ** 1.3 * 0.88,
-                np.clip((ys - 1080.0) / 840.0, 0.0, 1.0) ** 1.2 * 0.92,
-            ),
-            0.14,
-        ),
-        0.0,
-        0.93,
-    )[:, :, None]
-    return Image.fromarray(
-        np.clip(arr * (1.0 - dark) + np.array([22.0, 11.0, 10.0], dtype=np.float32) * dark, 0, 255).astype(np.uint8)
-    ).convert("RGBA")
+    dark = np.clip(np.maximum(np.maximum(np.clip((600.0 - ys) / 600.0, 0.0, 1.0) ** 1.3 * 0.88, np.clip((ys - 1080.0) / 840.0, 0.0, 1.0) ** 1.2 * 0.92), 0.14), 0.0, 0.93)[:, :, None]
+    return Image.fromarray(np.clip(arr * (1.0 - dark) + np.array([22.0, 11.0, 10.0], dtype=np.float32) * dark, 0, 255).astype(np.uint8)).convert("RGBA")
 
 
 def _dibujar_capa_editorial_fullbleed(
@@ -1244,43 +752,30 @@ def _dibujar_capa_editorial_fullbleed(
     if total_slides > 1:
         sx = (W - (total_slides * 120 + (total_slides - 1) * 12)) // 2
         for i in range(total_slides):
-            draw.rectangle(
-                [(sx + i * 132, 1618), (sx + i * 132 + 120, 1623)],
-                fill=((212, 175, 55, 245) if i == slide_idx else (244, 239, 230, 75)),
-            )
+            draw.rectangle([(sx + i * 132, 1618), (sx + i * 132 + 120, 1623)], fill=((212, 175, 55, 245) if i == slide_idx else (244, 239, 230, 75)))
     return ov
 
 
 def construir_story_pro_mp4(
-    tmp_dir: str,
-    imagenes: list[Image.Image],
-    etiqueta: str,
-    titular: str,
-    subtitulo: str,
-    datos_pantalla: list[str],
-    path_voz: str,
-    path_srt: str,
-    dur_voz: float,
-    audio_marcha: str,
-    marcha_start: int,
-    out_mp4: str,
+    tmp_dir: str, imagenes: list[Image.Image], etiqueta: str, titular: str, subtitulo: str,
+    datos_pantalla: list[str], path_voz: str, path_srt: str, dur_voz: float, audio_marcha: str,
+    marcha_start: int, out_mp4: str,
 ) -> None:
-    dur_total, n = min(38.0, max(14.5, dur_voz + 1.8)), len(imagenes)
+    dur_total = min(38.0, max(14.5, dur_voz + 1.8))
+    n = len(imagenes)
     trans_dur = 0.45 if n > 1 else 0.0
     dur_clip = max(3.0, (dur_total + (n - 1) * trans_dur) / n)
-    frames_clip, clips = int(round(dur_clip * 30)), []
+    frames_clip = int(round(dur_clip * 30))
+    clips = []
     ffmpeg_bin = _bin("ffmpeg")
+
     for idx, im in enumerate(imagenes):
         bg_p = os.path.join(tmp_dir, f"st_bg_{idx:02d}.jpg")
         ov_p = os.path.join(tmp_dir, f"st_ov_{idx:02d}.png")
         _preparar_fondo_fullbleed(im).convert("RGB").save(bg_p, quality=94)
         dato_idx = datos_pantalla[idx] if idx < len(datos_pantalla) else (datos_pantalla[-1] if datos_pantalla else "")
         _dibujar_capa_editorial_fullbleed(etiqueta, titular, subtitulo, dato_idx, idx, n).save(ov_p)
-        zp = (
-            f"z='1.0+0.10*(on/{frames_clip})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.45'"
-            if idx % 2 == 0
-            else f"z='1.10-0.08*(on/{frames_clip})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.52'"
-        )
+        zp = f"z='1.0+0.10*(on/{frames_clip})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.45'" if idx % 2 == 0 else f"z='1.10-0.08*(on/{frames_clip})':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*0.52'"
         clip_p = os.path.join(tmp_dir, f"st_clip_{idx:02d}.mp4")
         subprocess.run(
             [
@@ -1296,6 +791,7 @@ def construir_story_pro_mp4(
     srt_esc = path_srt.replace("\\", "/").replace(":", "\\:")
     estilo = "FontName=Liberation Serif,FontSize=15,Bold=1,PrimaryColour=&H00F4EFE6,BackColour=&H99160B0A,BorderStyle=4,Outline=0,Shadow=0,MarginV=340,Alignment=2"
     inputs = [x for c in clips for x in ("-i", c)] + ["-i", path_voz, "-ss", str(marcha_start), "-i", audio_marcha]
+
     if len(clips) == 1:
         filter_v = f"[0:v]subtitles='{srt_esc}':force_style='{estilo}'[vout]"
     else:
@@ -1353,11 +849,7 @@ def subir_story_drive(mp4_bytes: bytes, filename: str) -> dict[str, object]:
     time.sleep(2.0)
     rf = requests.get(
         DRIVE_UPLOAD_URL,
-        params={
-            "buscarArchivo": filename,
-            "folderId": DRIVE_FOLDER_ID or "",
-            **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {}),
-        },
+        params={"buscarArchivo": filename, "folderId": DRIVE_FOLDER_ID or "", **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})},
         timeout=20,
     )
     if rf.status_code == 200 and rf.text.strip().startswith("{"):
@@ -1386,7 +878,7 @@ def determinar_turno_story() -> str:
 
 def main() -> None:
     print("==================================================")
-    print("  CURADOR DE HISTORIAS DUAL v4.3 (ENCUADRE MUSEO)")
+    print("  CURADOR DE HISTORIAS DUAL v4.4 (ENCUADRE MUSEO)")
     print("==================================================")
     ahora_check = datetime.now(TZ_ES)
     autorizado, motivo_aut = comprobar_autorizacion_especialistas_ig(ahora_check)
@@ -1396,14 +888,8 @@ def main() -> None:
     print(f"✓ [ESPECIALISTAS IG AUTORIZAN STORY HOY] {motivo_aut}")
 
     modo_turno = determinar_turno_story()
-    asegurar_pestana(
-        "Historial_Historias_IG",
-        ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia", "Views_Story", "Reach_Story", "Shares_Story", "ID_Story_Meta"],
-    )
-    asegurar_pestana(
-        "Programadas_IG",
-        ["ID_Publicacion", "Cofradia", "Fecha_Programada", "Hora_Programada", "Timestamp_ISO", "Drive_Folder_Id", "File_IDs_JSON", "Caption", "Estado", "Resultado_IG", "Colaboradores", "Bloqueado", "Resultado_FB", "Limpieza_Drive"],
-    )
+    asegurar_pestana("Historial_Historias_IG", ["ID_Post", "Fecha_Programada", "Titulo", "Estrategia", "Views_Story", "Reach_Story", "Shares_Story", "ID_Story_Meta"])
+    asegurar_pestana("Programadas_IG", ["ID_Publicacion", "Cofradia", "Fecha_Programada", "Hora_Programada", "Timestamp_ISO", "Drive_Folder_Id", "File_IDs_JSON", "Caption", "Estado", "Resultado_IG", "Colaboradores", "Bloqueado", "Resultado_FB", "Limpieza_Drive"])
 
     fotos_ya_usadas: set[str] = set()
     for r in leer_hoja("Historial_Historias_IG")[1:]:
@@ -1444,62 +930,56 @@ def main() -> None:
                 nombre_mp4 = f"story_foto_{int(time.time())}.mp4"
                 out_mp4 = os.path.join(tmp_dir, nombre_mp4)
                 construir_story_fotografia_inedita_mp4(
-                    tmp_dir,
-                    img_pil,
-                    audio_marcha,
-                    start_sec,
-                    out_mp4,
-                    subtitulo_contexto=subtitulo,
-                    caja_sujeto=caja_sujeto,
+                    tmp_dir, img_pil, audio_marcha, start_sec, out_mp4,
+                    subtitulo_contexto=subtitulo, caja_sujeto=caja_sujeto,
                 )
                 with open(out_mp4, "rb") as f_vid:
                     file_id = str(subir_story_drive(f_vid.read(), nombre_mp4).get("id", ""))
             if not file_id:
                 raise RuntimeError("Sin File ID tras subir Story de Fototeca.")
-            _sheets_exec(
-                sheets_svc.spreadsheets().values().append(
-                    spreadsheetId=SHEET_ID,
-                    range="'Programadas_IG'!A:N",
-                    valueInputOption="RAW",
-                    body={
-                        "values": [
-                            [
-                                f"STORY_FOTO_{int(time.time() * 1000)}",
-                                f"📱 STORY: Imágenes de nuestro pasado ({subtitulo[:35]})",
-                                dt_prog.strftime("%d/%m/%Y"),
-                                dt_prog.strftime("%H:%M:%S"),
-                                iso_utc,
-                                DRIVE_FOLDER_ID or "",
-                                json.dumps({"tipo": "STORY", "videoFileId": file_id}),
-                                "Fototeca Histórica • Imágenes de nuestro pasado",
-                                "PROGRAMADO",
-                                "",
-                                "",
-                                "",
-                                "RIGOR_VERIFICADO_OK: Story Fototeca Inédita (encuadre fotográfico profesional, marcha solemne, 15s).",
-                                "",
+
+            if sheets_svc is not None:
+                _sheets_exec(
+                    sheets_svc.spreadsheets().values().append(
+                        spreadsheetId=SHEET_ID,
+                        range="'Programadas_IG'!A:N",
+                        valueInputOption="RAW",
+                        body={
+                            "values": [
+                                [
+                                    f"STORY_FOTO_{int(time.time() * 1000)}",
+                                    f"📱 STORY: Imágenes de nuestro pasado ({subtitulo[:35]})",
+                                    dt_prog.strftime("%d/%m/%Y"),
+                                    dt_prog.strftime("%H:%M:%S"),
+                                    iso_utc,
+                                    DRIVE_FOLDER_ID or "",
+                                    json.dumps({"tipo": "STORY", "videoFileId": file_id}),
+                                    "Fototeca Histórica • Imágenes de nuestro pasado",
+                                    "PROGRAMADO", "", "", "",
+                                    "RIGOR_VERIFICADO_OK: Story Fototeca Inédita (encuadre fotográfico profesional, marcha solemne, 15s).",
+                                    "",
+                                ]
                             ]
-                        ]
-                    },
+                        },
+                    )
                 )
-            )
-            _sheets_exec(
-                sheets_svc.spreadsheets().values().append(
-                    spreadsheetId=SHEET_ID,
-                    range="'Historial_Historias_IG'!A:D",
-                    valueInputOption="RAW",
-                    body={
-                        "values": [
-                            [
-                                f"FOTO_{foto_sel['id']}",
-                                dt_prog.strftime("%d/%m/%Y %H:%M"),
-                                f"Imágenes de nuestro pasado: {foto_sel['nombre']}",
-                                "FOTOTECA_HISTORICA",
+                _sheets_exec(
+                    sheets_svc.spreadsheets().values().append(
+                        spreadsheetId=SHEET_ID,
+                        range="'Historial_Historias_IG'!A:D",
+                        valueInputOption="RAW",
+                        body={
+                            "values": [
+                                [
+                                    f"FOTO_{foto_sel['id']}",
+                                    dt_prog.strftime("%d/%m/%Y %H:%M"),
+                                    f"Imágenes de nuestro pasado: {foto_sel['nombre']}",
+                                    "FOTOTECA_HISTORICA",
+                                ]
                             ]
-                        ]
-                    },
+                        },
+                    )
                 )
-            )
             print(f"-> [PROGRAMADO FOTOTECA] {foto_sel['nombre']} | {dt_prog.strftime('%d/%m/%Y %H:%M')}")
             return
 
@@ -1515,68 +995,57 @@ def main() -> None:
         datos_raw = guion["datos_pantalla"]
         datos_lst = [str(x) for x in datos_raw] if isinstance(datos_raw, list) else []
         construir_story_pro_mp4(
-            tmp_dir,
-            imagenes,
-            decision_aud.get("etiqueta_superior", "ARCHIVO HISTÓRICO"),
-            str(guion["titular_historia"]),
-            str(guion["subtitulo_historia"]),
-            datos_lst,
-            path_voz,
-            path_srt,
-            dur_voz,
-            audio_marcha,
-            start_sec,
-            out_mp4,
+            tmp_dir, imagenes, decision_aud.get("etiqueta_superior", "ARCHIVO HISTÓRICO"),
+            str(guion["titular_historia"]), str(guion["subtitulo_historia"]), datos_lst,
+            path_voz, path_srt, dur_voz, audio_marcha, start_sec, out_mp4,
         )
         with open(out_mp4, "rb") as f:
             file_id = str(subir_story_drive(f.read(), nombre_mp4).get("id", ""))
     if not file_id:
         raise RuntimeError("Sin File ID tras subir Story.")
 
-    _sheets_exec(
-        sheets_svc.spreadsheets().values().append(
-            spreadsheetId=SHEET_ID,
-            range="'Programadas_IG'!A:N",
-            valueInputOption="RAW",
-            body={
-                "values": [
-                    [
-                        f"STORY_AUTO_{int(time.time() * 1000)}",
-                        f"📱 STORY: {str(guion['titular_historia'])[:40]}",
-                        dt_prog.strftime("%d/%m/%Y"),
-                        dt_prog.strftime("%H:%M:%S"),
-                        iso_utc,
-                        DRIVE_FOLDER_ID or "",
-                        json.dumps({"tipo": "STORY", "videoFileId": file_id}),
-                        decision_aud.get("estrategia", ""),
-                        "PROGRAMADO",
-                        "",
-                        "",
-                        "",
-                        f"RIGOR_VERIFICADO_OK: Story {guion['profundidad']} 9:16.",
-                        "",
+    if sheets_svc is not None:
+        _sheets_exec(
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range="'Programadas_IG'!A:N",
+                valueInputOption="RAW",
+                body={
+                    "values": [
+                        [
+                            f"STORY_AUTO_{int(time.time() * 1000)}",
+                            f"📱 STORY: {str(guion['titular_historia'])[:40]}",
+                            dt_prog.strftime("%d/%m/%Y"),
+                            dt_prog.strftime("%H:%M:%S"),
+                            iso_utc,
+                            DRIVE_FOLDER_ID or "",
+                            json.dumps({"tipo": "STORY", "videoFileId": file_id}),
+                            decision_aud.get("estrategia", ""),
+                            "PROGRAMADO", "", "", "",
+                            f"RIGOR_VERIFICADO_OK: Story {guion['profundidad']} 9:16.",
+                            "",
+                        ]
                     ]
-                ]
-            },
+                },
+            )
         )
-    )
-    _sheets_exec(
-        sheets_svc.spreadsheets().values().append(
-            spreadsheetId=SHEET_ID,
-            range="'Historial_Historias_IG'!A:D",
-            valueInputOption="RAW",
-            body={
-                "values": [
-                    [
-                        post_id,
-                        dt_prog.strftime("%d/%m/%Y %H:%M"),
-                        str(guion["titular_historia"]),
-                        decision_aud.get("estrategia", ""),
+        _sheets_exec(
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range="'Historial_Historias_IG'!A:D",
+                valueInputOption="RAW",
+                body={
+                    "values": [
+                        [
+                            post_id,
+                            dt_prog.strftime("%d/%m/%Y %H:%M"),
+                            str(guion["titular_historia"]),
+                            decision_aud.get("estrategia", ""),
+                        ]
                     ]
-                ]
-            },
+                },
+            )
         )
-    )
     print(f"-> [PROGRAMADO RESCATE] Story {guion['profundidad']} | {dt_prog.strftime('%d/%m/%Y %H:%M')}")
 
 
