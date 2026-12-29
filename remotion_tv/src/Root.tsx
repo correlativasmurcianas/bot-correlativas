@@ -39,6 +39,24 @@ import {
   PROPS_DEMO_DIORAMA_PAPEL,
   calcularFramesDioramaPapel,
 } from './DioramaPapel';
+import {
+  EscenaLeyenda,
+  LeyendaAnimada,
+  PROPS_DEMO_LEYENDA_ANIMADA,
+  calcularFramesLeyendaAnimada,
+} from './LeyendaAnimada';
+import {
+  CuadernoAcuarela,
+  EscenaAcuarela,
+  PROPS_DEMO_CUADERNO_ACUARELA,
+  calcularFramesCuadernoAcuarela,
+} from './CuadernoAcuarela';
+import {
+  EscenaGeometrica,
+  PROPS_DEMO_SELLOS_GEOMETRICOS,
+  SellosGeometricos,
+  calcularFramesSellosGeometricos,
+} from './SellosGeometricos';
 
 const defaultDocProps: DocumentalTVProps = {
   durationInFrames: 900,
@@ -245,6 +263,57 @@ export const RemotionRoot: React.FC = () => {
             Array.isArray(props.escenas)
               ? (props.escenas as EscenaPapel[])
               : PROPS_DEMO_DIORAMA_PAPEL.escenas,
+            30,
+          ),
+        })}
+      />
+      <Composition
+        id="LeyendaAnimada"
+        component={LeyendaAnimada as unknown as React.ComponentType<Record<string, unknown>>}
+        durationInFrames={calcularFramesLeyendaAnimada(PROPS_DEMO_LEYENDA_ANIMADA.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_LEYENDA_ANIMADA as unknown as Record<string, unknown>}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesLeyendaAnimada(
+            Array.isArray(props.escenas)
+              ? (props.escenas as EscenaLeyenda[])
+              : PROPS_DEMO_LEYENDA_ANIMADA.escenas,
+            30,
+          ),
+        })}
+      />
+      <Composition
+        id="CuadernoAcuarela"
+        component={CuadernoAcuarela as unknown as React.ComponentType<Record<string, unknown>>}
+        durationInFrames={calcularFramesCuadernoAcuarela(PROPS_DEMO_CUADERNO_ACUARELA.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_CUADERNO_ACUARELA as unknown as Record<string, unknown>}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesCuadernoAcuarela(
+            Array.isArray(props.escenas)
+              ? (props.escenas as EscenaAcuarela[])
+              : PROPS_DEMO_CUADERNO_ACUARELA.escenas,
+            30,
+          ),
+        })}
+      />
+      <Composition
+        id="SellosGeometricos"
+        component={SellosGeometricos as unknown as React.ComponentType<Record<string, unknown>>}
+        durationInFrames={calcularFramesSellosGeometricos(PROPS_DEMO_SELLOS_GEOMETRICOS.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_SELLOS_GEOMETRICOS as unknown as Record<string, unknown>}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesSellosGeometricos(
+            Array.isArray(props.escenas)
+              ? (props.escenas as EscenaGeometrica[])
+              : PROPS_DEMO_SELLOS_GEOMETRICOS.escenas,
             30,
           ),
         })}
