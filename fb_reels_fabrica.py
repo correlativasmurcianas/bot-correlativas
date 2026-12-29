@@ -1,16 +1,12 @@
-"""Fábrica omnicanal de vídeo broadcast v2 (Fuente Cerrada + Visión + Voz IG + Suite Web).
+"""Fábrica omnicanal de vídeo broadcast v2.1 (Fuente Cerrada + Visión + Departamento + Suite Web).
 
-Novedades v2:
+Novedades v2.1:
+- Conectado a `AUTO_DEPARTAMENTO` y los 7 modos Remotion de `departamento_audiovisual`
+  (`HistoriaIlustrada`, `ProcesionNocturna`, `CronicaAtmosferica`, `DioramaPapel`,
+  `LeyendaAnimada`, `CuadernoAcuarela`, `SellosGeometricos`).
 - Mantiene al 100% la fábrica de Reels de Facebook (`preparar_guiones_facebook` y
-  `renderizar_guiones_aprobados`).
-- Añade `renderizar_pendientes_suite_omnicanal(...)` y `--modo renderizar_suite_omnicanal`
-  (ejecutado también dentro de `ciclo_completo`):
-  * Toma piezas aprobadas en la Suite Web (`programadas_plataforma` en `PENDIENTE_RENDER`)
-    para Facebook, YouTube Shorts, YouTube Long 16:9 y TikTok.
-  * Renderiza el MP4 real con `herramientas_lab.renderizar_con_remotion_plataforma` /
-    `modos_lab` + voz humana IG + imágenes de apoyo verificadas por visión + logo/escudo.
-  * Audita el MP4 resultante de forma FAIL-CLOSED con `auditor_creativo.reauditar_video_demo_lab`.
-  * Sube copia a Drive y promueve la fila de `PENDIENTE_RENDER` -> `PROGRAMADO`.
+  `renderizar_guiones_aprobados`) y `renderizar_pendientes_suite_omnicanal(...)`.
+- Audita todo MP4 resultante de forma FAIL-CLOSED con `auditor_creativo.reauditar_video_demo_lab`.
 - Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
@@ -101,6 +97,25 @@ _ALIAS_ESTILOS_FB: dict[str, str] = {
     "FB_MISTERIO_DEBATE": "DUELO_TITULARES",
     "FB_MEMORIA_NATIVA": "FacebookMemoria",
     "FACEBOOKMEMORIA": "FacebookMemoria",
+}
+
+_MODOS_DEPARTAMENTO_CANON: dict[str, str] = {
+    "AUTO_DEPARTAMENTO": "AUTO_DEPARTAMENTO",
+    "DEPARTAMENTO_AUDIOVISUAL": "AUTO_DEPARTAMENTO",
+    "HISTORIAILUSTRADA": "HistoriaIlustrada",
+    "HISTORIA_ILUSTRADA": "HistoriaIlustrada",
+    "PROCESIONNOCTURNA": "ProcesionNocturna",
+    "PROCESION_NOCTURNA": "ProcesionNocturna",
+    "CRONICAATMOSFERICA": "CronicaAtmosferica",
+    "CRONICA_ATMOSFERICA": "CronicaAtmosferica",
+    "DIORAMAPAPEL": "DioramaPapel",
+    "DIORAMA_PAPEL": "DioramaPapel",
+    "LEYENDAANIMADA": "LeyendaAnimada",
+    "LEYENDA_ANIMADA": "LeyendaAnimada",
+    "CUADERNOACUARELA": "CuadernoAcuarela",
+    "CUADERNO_ACUARELA": "CuadernoAcuarela",
+    "SELLOSGEOMETRICOS": "SellosGeometricos",
+    "SELLOS_GEOMETRICOS": "SellosGeometricos",
 }
 
 MAX_BYTES_IMAGEN = 20_000_000
@@ -673,6 +688,9 @@ def _auditar_mp4_fail_closed(
 
 def _resolver_modo_lab_real(estilo_raw: str, modos_lab_mod: object) -> str:
     crudo = estilo_raw.strip()
+    dep_canon = _MODOS_DEPARTAMENTO_CANON.get(crudo.upper())
+    if dep_canon is not None:
+        return dep_canon
     mapeado = _ALIAS_ESTILOS_FB.get(crudo.upper(), crudo)
     if mapeado in ("FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9"):
         return mapeado
@@ -806,6 +824,57 @@ def renderizar_reel_facebook(
     import modos_lab
     import reels_maker as rm
 
+    estilo_default = (
+        "DocumentalYT16x9"
+        if plat_dest == Plataforma.YOUTUBE_LONG
+        else ("TikTokArchivoHook" if plat_dest in (Plataforma.YOUTUBE_SHORTS, Plataforma.TIKTOK) else "FacebookMemoria")
+    )
+    modo_elegido = _resolver_modo_lab_real(str(payload.get("estilo_fb") or payload.get("modo_video") or estilo_default), modos_lab)
+    es_modo_depto = modo_elegido in _MODOS_DEPARTAMENTO_CANON.values()
+
+    if es_modo_depto:
+        salida_mp4.parent.mkdir(parents=True, exist_ok=True)
+        texto_fuente_dep = "\n\n".join(
+            p for p in (dossier_f1, locucion, str(payload.get("copy_completo") or "")) if p
+        )
+        with tempfile.TemporaryDirectory(prefix="omni_dep_") as tmp_dep:
+            laminas_obj: list[object] = [dict(x) for x in laminas_txt]
+            hl.renderizar_con_remotion_plataforma(
+                plataforma=plat_dest,
+                modo_o_estilo=modo_elegido,
+                tmp_dir=tmp_dep,
+                orig_img=None,
+                lamina_imgs=[],
+                logo_img=None,
+                escudo_img=None,
+                cofradia=cofradia,
+                periodico=periodico,
+                fecha_doc=fecha_doc,
+                laminas_texto=laminas_obj,
+                path_mp3="",
+                path_srt="",
+                dur_audio=0.0,
+                audio_marcha="",
+                marcha_start=0,
+                out_mp4=str(salida_mp4),
+                hook_titulo=hook_txt,
+                cta_texto=CTAS_POR_PLATAFORMA.get(plat_dest, CTAS_POR_PLATAFORMA[Plataforma.FACEBOOK]),
+                texto_fuente=texto_fuente_dep,
+            )
+        if not salida_mp4.is_file() or salida_mp4.stat().st_size < 30_000:
+            return False, f"El render con {modo_elegido} no produjo un MP4 válido.", {}
+        audit_vis = _auditar_mp4_fail_closed(
+            salida_mp4.read_bytes(),
+            modo_elegido,
+            cofradia,
+            titulo,
+            plataforma_nombre=plat_dest.value.upper(),
+        )
+        if not bool(audit_vis.get("aprobado", False)):
+            salida_mp4.unlink(missing_ok=True)
+            return False, f"QA visual rechazó el MP4: {str(audit_vis.get('diagnostico_duro') or '')[:260]}", audit_vis
+        return True, "OK", audit_vis
+
     logo_id = str(payload.get("logo_url") or "").strip()
     escudo_id = str(payload.get("escudo_url") or "").strip()
     if not logo_id or (es_cofrade and not escudo_id):
@@ -897,12 +966,6 @@ def renderizar_reel_facebook(
                 if m_c is not None:
                     citas_resaltar.append(m_c.group(1))
 
-            estilo_default = (
-                "DocumentalYT16x9"
-                if plat_dest == Plataforma.YOUTUBE_LONG
-                else ("TikTokArchivoHook" if plat_dest in (Plataforma.YOUTUBE_SHORTS, Plataforma.TIKTOK) else "FacebookMemoria")
-            )
-            modo_elegido = _resolver_modo_lab_real(str(payload.get("estilo_fb") or payload.get("modo_video") or estilo_default), modos_lab)
             salida_mp4.parent.mkdir(parents=True, exist_ok=True)
             rm_ctx = rm._ctx_cine_completo() if hasattr(rm, "_ctx_cine_completo") else {}
 
@@ -913,6 +976,7 @@ def renderizar_reel_facebook(
                 lam_typed = [x for x in lam_imgs if isinstance(x, PilImage.Image)]
                 logo_typed = logo_img if isinstance(logo_img, PilImage.Image) else None
                 esc_typed = escudo_img if isinstance(escudo_img, PilImage.Image) else None
+                laminas_obj_legacy: list[object] = [dict(x) for x in laminas_txt]
                 hl.renderizar_con_remotion_plataforma(
                     plataforma=plat_dest,
                     modo_o_estilo=modo_elegido,
@@ -924,7 +988,7 @@ def renderizar_reel_facebook(
                     cofradia=cofradia,
                     periodico=periodico,
                     fecha_doc=fecha_doc,
-                    laminas_texto=[dict(x) for x in laminas_txt],
+                    laminas_texto=laminas_obj_legacy,
                     path_mp3=str(p_mp3),
                     path_srt=str(p_srt),
                     dur_audio=dur,
@@ -1389,7 +1453,7 @@ def renderizar_guiones_aprobados(
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Fábrica omnicanal de vídeo broadcast v2 (FB + Suite Web YT/TikTok)."
+        description="Fábrica omnicanal de vídeo broadcast v2.1 (FB + Suite Web YT/TikTok)."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument(
@@ -1420,15 +1484,15 @@ def main() -> int:
     try:
         if args.modo in ("preparar_guiones", "ciclo_completo"):
             cli_sh = SheetsClienteSeguro.desde_entorno()
-            rows_lib = (
+            rows_lib: list[list[object]] = (
                 _cargar_matriz_json(args.libro_paginas_json)
                 if args.libro_paginas_json is not None
-                else (cli_sh.leer_rango(TABS_REALES["libro_paginas"], "A2:W") if cli_sh is not None else [])
+                else ([list(r) for r in cli_sh.leer_rango(TABS_REALES["libro_paginas"], "A2:W")] if cli_sh is not None else [])
             )
-            rows_sal = (
+            rows_sal: list[list[object]] = (
                 _cargar_matriz_json(args.salzillo_obras_json)
                 if args.salzillo_obras_json is not None
-                else (cli_sh.leer_rango(TABS_REALES["salzillo_obras"], "A2:L") if cli_sh is not None else [])
+                else ([list(r) for r in cli_sh.leer_rango(TABS_REALES["salzillo_obras"], "A2:L")] if cli_sh is not None else [])
             )
             piezas = (
                 piezas_desde_videoteca_clips(conn, url_cat)
