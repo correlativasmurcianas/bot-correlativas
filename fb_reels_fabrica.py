@@ -1,21 +1,20 @@
-"""Fábrica de Reels de calidad broadcast para Facebook (2 fases + Visión + Voz IG).
+"""Fábrica de Reels de calidad broadcast para Facebook (Fuente Cerrada + Visión + Voz IG).
 
 Características clave:
+- Rigor documental de Instagram (`motor_editorial_rigor`):
+  1. Fase 1 Paleógrafo (hechos numerados [H1..Hn], citas « », sin firma de articulista).
+  2. Fase 2 Redactor con `LEXICO_MURCIANO_POSITIVO` ESTRICTAMENTE CONDICIONAL por familias.
+  3. Juez Verificador de Fuente Cerrada FAIL-CLOSED (nunca genera/publica alucinaciones).
 - Cross-platform: soporta tanto la composición nativa `FacebookMemoria` (TransitionSeries,
   Lupa OCR, Mapa animado de Murcia, `<OffthreadVideo>`) como los modos editoriales de
-  `modos_lab` (`EXPEDIENTE_CENSURADO`, `DUELO_TITULARES`, `CRONOLOGIA_ACELERADA`, etc.)
-  adaptados automáticamente para audiencia 35-65+ de Murcia.
+  `modos_lab` adaptados a audiencia 35-65+ de Murcia.
 - Alcance orgánico protegido: enlace UTM en `primer_comentario_sugerido` (nunca en el
   cuerpo del post), 4 hashtags precisos y pregunta abierta local asegurada.
 - Logo corporativo y escudo EXACTO de la cofradía cargados desde `Cola_Reels` / Drive.
-- Imágenes de apoyo verificadas por VISIÓN REAL fail-closed (cero fotos equivocadas);
-  omite descargar URLs `.mp4` como imágenes PIL y filtra extensiones reales de vídeo.
-- Misma voz humana de Instagram (`reels_maker.generar_audio_y_srt`: Gemini TTS 'Charon'
-  -> Edge 'AlvaroNeural' -> Piper + faster-whisper + marchas -14 LUFS ducking).
+- Imágenes de apoyo verificadas por VISIÓN REAL fail-closed (cero fotos equivocadas).
+- Misma voz humana de Instagram (`reels_maker.generar_audio_y_srt`).
 - QA visual ESTRICTAMENTE fail-closed (`auditor_creativo.reauditar_video_demo_lab`).
-- Transparencia total en Telegram: avisa al arrancar el render, si falla el render/QA
-  visual (motivo exacto) o si `sendVideo` falla (entregando el enlace de Drive).
-- Subida Drive doble vía y envío a Telegram con reintento compacto si supera 32/45 MB.
+- Telegram estrictamente OPCIONAL (solo avisos/alertas).
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
 """
@@ -47,9 +46,6 @@ from agentes_especialistas_plataforma import (
     PiezaBaseFuente,
     _componer_copy_sin_duplicar_cta,
     _hay_texto_duplicado,
-    _limpiar_espacios_unicode,
-    _PATRONES_SLOP_LOCAL,
-    _REGEX_OCR_SOSPECHOSO,
     _resolver_paleta_segura,
 )
 from ecosistema_contratos import (
@@ -57,7 +53,6 @@ from ecosistema_contratos import (
     Plataforma,
     TABS_REALES,
     abrir_url_segura,
-    construir_prompt_fuente_cerrada,
     crear_router_ia_comite,
     derechos_permite_imagen,
     derechos_permite_video_monetizable,
@@ -73,11 +68,14 @@ from fb_publicador_aprobado import (
     piezas_desde_salzillo_obras,
     piezas_desde_videoteca_clips,
 )
+from motor_editorial_rigor import (
+    evaluar_reglas_deterministas,
+    redactar_guion_reel_fuente_cerrada,
+)
 from radar_tendencias_y_visual_qa import (
     buscar_imagenes_apoyo_verificadas,
     cargar_activos_marca_corporativos,
     obtener_tendencias_cache,
-    validar_voz_y_guion_humano,
 )
 from sheets_drive_seguro import (
     MAX_BYTES_APPS_SCRIPT_BIN,
@@ -126,7 +124,7 @@ _ENV_CLAVES_VISION: tuple[str, ...] = (
 
 @dataclass(frozen=True, slots=True)
 class GuionReelFB:
-    """Guion estructurado conectado a los modos reales de Remotion / Lab."""
+    """Guion estructurado en fuente cerrada conectado a los modos reales de Remotion / Lab."""
 
     estilo_fb: str
     titulo: str
@@ -144,6 +142,10 @@ class GuionReelFB:
     entidades_apoyo: tuple[tuple[str, str], ...] = ()
     primer_comentario_sugerido: str = ""
     url_utm: str = ""
+    dossier_fase1: str = ""
+    lexico_condicional_activo: bool = False
+    dictamen_juez_estado: str = ""
+    dictamen_juez_motivo: str = ""
 
 
 def _llamar_metodo(obj: object, nombre: str, *args: object, **kwargs: object) -> object:
@@ -224,7 +226,13 @@ def _leer_feedback_fb_auto(cliente: SheetsClienteSeguro | None) -> str:
         mapa = {rows[0][i]: (rows[1][i] if i < len(rows[1]) else "") for i in range(len(rows[0]))}
         partes = [
             f"{k}: {mapa[k]}"
-            for k in ("Formato_Lider", "Ganchos_Recomendados_JSON", "Que_Potenciar", "Que_Corregir", "Tendencias_Resumen")
+            for k in (
+                "Formato_Lider",
+                "Ganchos_Recomendados_JSON",
+                "Que_Potenciar",
+                "Que_Corregir",
+                "Tendencias_Resumen",
+            )
             if mapa.get(k)
         ]
         return "\n".join(partes)[:900]
@@ -313,6 +321,25 @@ def _construir_hashtags_fb(pieza: PiezaBaseFuente) -> tuple[tuple[str, ...], boo
     return tuple(tags[:4]), es_cofrade
 
 
+def _partir_laminas_por_frases(titulo: str, locucion: str, fuente: str, fecha_doc: str) -> list[dict[str, object]]:
+    frases = [f.strip() for f in re.split(r"(?<=[.!?])\s+", locucion.strip()) if f.strip()]
+    if not frases:
+        return [{"numero": 1, "titulo": titulo[:80], "cuerpo": locucion[:220]}]
+    mitad = max(1, len(frases) // 2)
+    b1 = " ".join(frases[:mitad])[:320]
+    b2 = " ".join(frases[mitad:])[:320]
+    laminas: list[dict[str, object]] = [{"numero": 1, "titulo": titulo[:80], "cuerpo": b1}]
+    if b2:
+        laminas.append(
+            {
+                "numero": 2,
+                "titulo": f"{fuente} ({fecha_doc})"[:80],
+                "cuerpo": b2,
+            }
+        )
+    return laminas
+
+
 def redactar_y_auditar_guion_fb(
     pieza: PiezaBaseFuente,
     estilo_fb: str,
@@ -322,13 +349,16 @@ def redactar_y_auditar_guion_fb(
     url_catalogo: str = "",
     feedback_fb_txt: str = "",
     tendencias_fb_txt: str = "",
+    memoria_editorial_prompt: str = "",
     usar_ia: bool = True,
 ) -> tuple[GuionReelFB | None, str]:
-    """Redacta guion humano real (enlace en primer comentario para proteger alcance FB)."""
+    """Redacta guion en fuente cerrada (Paleógrafo -> Léxico condicional -> Juez fail-closed)."""
     if pieza.es_video and not derechos_permite_video_monetizable(pieza.derechos_uso):
         return None, f"Derechos de vídeo insuficientes ({pieza.derechos_uso})."
-    if _REGEX_OCR_SOSPECHOSO.search(f"{pieza.titulo} {pieza.texto_base}"):
-        return None, "Error OCR en origen de datos; descartado para evitar baja calidad."
+
+    router = crear_router_ia_comite() if usar_ia else None
+    if router is None:
+        return None, "FAIL-CLOSED: IA de guion/verificación no disponible (se evita plantilla robótica)."
 
     paleta, es_cofrade = _resolver_paleta_segura(pieza)
     hashtags, _ = _construir_hashtags_fb(pieza)
@@ -340,139 +370,61 @@ def redactar_y_auditar_guion_fb(
         else ""
     )
 
-    router = crear_router_ia_comite() if usar_ia else None
-    if router is None:
-        return None, "FAIL-CLOSED: IA de guion no disponible (se evita plantilla robótica)."
-
-    bloques: list[tuple[str, str, int]] = [
-        (
-            "FUENTE_HISTORICA",
-            json.dumps(
-                {
-                    "titulo": pieza.titulo,
-                    "cofradia_o_tema": pieza.cofradia_o_tema,
-                    "fecha_doc": pieza.fecha_doc,
-                    "fuente": pieza.fuente_documental,
-                    "texto_fuente": pieza.texto_base[:2200],
-                },
-                ensure_ascii=False,
-            ),
-            2900,
-        ),
-    ]
-    if notas_editor.strip():
-        bloques.append(("NOTAS_EDITOR", notas_editor, 500))
-    if feedback_fb_txt.strip():
-        bloques.append(("FEEDBACK_FB_REAL", feedback_fb_txt, 800))
-    if tendencias_fb_txt.strip():
-        bloques.append(("TENDENCIAS_FB_VISTAS", tendencias_fb_txt, 800))
-
-    prompt_sis = (
-        "Eres el Guionista Documentalista de 'Las Correlativas Murcianas' para FACEBOOK (35-65+ Murcia).\n"
-        "Escribe como un narrador humano cálido, sobrio y apasionante (igual que nuestros Reels de Instagram), "
-        "JAMÁS como un acta fría ni como un texto generado por IA.\n"
-        "REGLAS INQUEBRANTABLES:\n"
-        "1. `hook` (0-3s): Revelación concreta o pregunta de memoria murciana (<95 car.).\n"
-        "2. `locucion`: 75-105 palabras fluidas, 100% FIELES a FUENTE_HISTORICA (cero invención).\n"
-        "3. Léxico nazareno murciano: 'estante', 'cabo de andas', 'capuz', 'enaguas', 'sená', 'cíngulo', 'trono'/'paso'.\n"
-        "4. `laminas_txt`: 2-3 bloques {'numero':1,'titulo':'...','cuerpo':'...'}.\n"
-        "5. `entidades_apoyo`: hasta 3 elementos concretos de Murcia mencionados literalmente en el texto "
-        "[{'entidad':'...','query':'... Murcia'}] para buscar fotos históricas verificables.\n"
-        "6. `copy_cuerpo`: 2 párrafos cercanos que inviten a recordar y comentar (SIN enlaces externos, SIN repetir hook ni CTA ARCHIVO)."
+    res_ed = redactar_guion_reel_fuente_cerrada(
+        plataforma=Plataforma.FACEBOOK,
+        titulo=pieza.titulo,
+        cofradia_o_tema=pieza.cofradia_o_tema,
+        fecha_doc=pieza.fecha_doc,
+        fuente_documental=pieza.fuente_documental,
+        texto_fuente=pieza.texto_base,
+        palabras_min=75,
+        palabras_max=108,
+        notas_editor=notas_editor,
+        feedback_plataforma=feedback_fb_txt,
+        tendencias_vistas=tendencias_fb_txt,
+        memoria_editorial_prompt=memoria_editorial_prompt,
+        nota_minima_juez=NOTA_MINIMA_GUION_FB,
+        llm_router=router,
     )
-    prompt_usr = construir_prompt_fuente_cerrada(
-        "Redacta el guion documental y la lista exacta de entidades visuales verificables.",
-        bloques,
-        (
-            'SOLO JSON: {"titulo":"...","hook":"...","locucion":"...",'
-            '"laminas_txt":[{"numero":1,"titulo":"...","cuerpo":"..."}],'
-            '"entidades_apoyo":[{"entidad":"...","query":"... Murcia"}],'
-            '"copy_cuerpo":"..."}'
-        ),
-    )
+    if not res_ed.ok:
+        return None, f"[{res_ed.dictamen_juez.estado}] {res_ed.motivo_rechazo}"
 
-    try:
-        ia_res = router.generar_json(
-            prompt_sis,
-            prompt_usr,
-            tarea="general",
-            max_tokens=2200,
-            claves_requeridas=("titulo", "hook", "locucion", "copy_cuerpo"),
+    laminas_out = (
+        list(res_ed.laminas_txt)
+        if res_ed.laminas_txt
+        else _partir_laminas_por_frases(
+            res_ed.titulo,
+            res_ed.locucion,
+            pieza.fuente_documental,
+            pieza.fecha_doc,
         )
-    except RuntimeError as exc:
-        return None, f"IA sin respuesta para guion FB: {redactar_secretos(str(exc))[:120]}"
-
-    titulo_out = _limpiar_espacios_unicode(str(ia_res.get("titulo") or pieza.titulo))[:120]
-    hook_raw = _limpiar_espacios_unicode(str(ia_res.get("hook") or ""))[:110]
-    loc_raw = _limpiar_espacios_unicode(str(ia_res.get("locucion") or ""))
-    copy_raw = _limpiar_espacios_unicode(str(ia_res.get("copy_cuerpo") or ""))
-
-    loc_out, score_loc, alertas_loc = validar_voz_y_guion_humano(loc_raw, contexto="reel")
-    hook_out, _, _ = validar_voz_y_guion_humano(hook_raw, contexto="facebook")
-    copy_cuerpo_out, score_copy, alertas_copy = validar_voz_y_guion_humano(copy_raw, contexto="facebook")
-
-    raw_lam = ia_res.get("laminas_txt")
-    laminas_out = [x for x in raw_lam if isinstance(x, dict)][:3] if isinstance(raw_lam, list) else []
-    if not laminas_out:
-        laminas_out = [
-            {"numero": 1, "titulo": titulo_out[:80], "cuerpo": loc_out[:180]},
-            {"numero": 2, "titulo": f"{pieza.fuente_documental} ({pieza.fecha_doc})", "cuerpo": loc_out[180:360] or loc_out[:160]},
-        ]
-
-    entidades_lista: list[tuple[str, str]] = []
-    raw_ent = ia_res.get("entidades_apoyo")
-    if isinstance(raw_ent, list):
-        for it in raw_ent[:3]:
-            if isinstance(it, dict):
-                ent_n = str(it.get("entidad") or "").strip()
-                q_n = str(it.get("query") or "").strip()
-                if ent_n:
-                    entidades_lista.append((ent_n[:80], (q_n or f"{ent_n} Murcia")[:100]))
+    )
 
     preg_extra = (
         "¿Lo viviste o te lo contaron en casa? Cuéntanos en comentarios."
-        if ("?" not in copy_cuerpo_out and "¿" not in copy_cuerpo_out)
+        if ("?" not in res_ed.copy_cuerpo and "¿" not in res_ed.copy_cuerpo)
         else ""
     )
     copy_full = _componer_copy_sin_duplicar_cta(
-        hook_out,
-        copy_cuerpo_out,
+        res_ed.hook,
+        res_ed.copy_cuerpo,
         preg_extra,
         cta,
         url_utm,
         " ".join(hashtags),
         incluir_url_en_cuerpo=False,
     )
-
-    score = 9.2
-    alertas: list[str] = list(alertas_loc) + list(alertas_copy)
-    n_pal = len(loc_out.split())
-    if n_pal < 40 or n_pal > 135:
-        alertas.append(f"Duración de locución no óptima ({n_pal} palabras).")
-        score -= 2.0
-    if score_loc < 65 or score_copy < 65:
-        score -= 2.0
+    if "http://" in copy_full.lower() or "https://" in copy_full.lower():
+        return None, "Enlace externo detectado en cuerpo de Facebook tras composición final."
     if _hay_texto_duplicado(copy_full):
-        alertas.append("Párrafo o CTA duplicada.")
-        score -= 3.0
-    if _REGEX_OCR_SOSPECHOSO.search(f"{loc_out} {copy_full}"):
-        alertas.append("Artefactos OCR detectados.")
-        score -= 4.0
-    for pat in _PATRONES_SLOP_LOCAL:
-        if pat.search(f"{loc_out} {copy_full}"):
-            alertas.append(f"Muletilla detectada: {pat.pattern}")
-            score -= 1.5
-
-    score_fin = round(max(0.0, min(score, 10.0)), 2)
-    if score_fin < NOTA_MINIMA_GUION_FB:
-        return None, " | ".join(alertas) or f"Guion bajo umbral ({score_fin}/10)."
+        return None, "Párrafo o CTA duplicada en el copy final de Facebook."
 
     return (
         GuionReelFB(
             estilo_fb=estilo_fb,
-            titulo=titulo_out,
-            hook=hook_out,
-            locucion=loc_out,
+            titulo=res_ed.titulo,
+            hook=res_ed.hook,
+            locucion=res_ed.locucion,
             laminas_txt=laminas_out,
             copy_completo=copy_full,
             color_tunica_hex=paleta.tunica_hex,
@@ -480,11 +432,15 @@ def redactar_y_auditar_guion_fb(
             color_fondo_hex=paleta.fondo_oscuro_hex,
             hashtags=hashtags,
             es_semana_santa=es_cofrade,
-            score_guion=score_fin,
+            score_guion=res_ed.dictamen_juez.nota_1_10,
             motivo_estilo=motivo_estilo,
-            entidades_apoyo=tuple(entidades_lista),
+            entidades_apoyo=res_ed.entidades_apoyo,
             primer_comentario_sugerido=primer_comentario,
             url_utm=url_utm,
+            dossier_fase1=res_ed.dossier_fase1,
+            lexico_condicional_activo=res_ed.lexico_condicional_activo,
+            dictamen_juez_estado=res_ed.dictamen_juez.estado,
+            dictamen_juez_motivo=res_ed.dictamen_juez.motivo,
         ),
         "OK",
     )
@@ -493,9 +449,15 @@ def redactar_y_auditar_guion_fb(
 def _cargar_fuente_serif(tam: int, bold: bool = False) -> object:
     pil_font = importlib.import_module("PIL.ImageFont")
     rutas = (
-        ("/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf")
+        (
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+        )
         if bold
-        else ("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf")
+        else (
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+        )
     )
     tt_fn = getattr(pil_font, "truetype", None)
     if callable(tt_fn):
@@ -540,7 +502,15 @@ def _renderizar_facsimil_tipografico(
     f_tit = _cargar_fuente_serif(58, bold=True)
     f_sub = _cargar_fuente_serif(32, bold=False)
 
-    _llamar_metodo(d, "text", (ancho // 2, 130), "ARCHIVO HISTÓRICO DE MURCIA", font=f_cab, fill=tunica, anchor="mm")
+    _llamar_metodo(
+        d,
+        "text",
+        (ancho // 2, 130),
+        "ARCHIVO HISTÓRICO DE MURCIA",
+        font=f_cab,
+        fill=tunica,
+        anchor="mm",
+    )
     _llamar_metodo(d, "line", [(120, 175), (ancho - 120, 175)], fill=acento, width=3)
 
     y_cur = 310
@@ -549,8 +519,24 @@ def _renderizar_facsimil_tipografico(
         y_cur += 78
 
     _llamar_metodo(d, "line", [(220, y_cur + 40), (ancho - 220, y_cur + 40)], fill=acento, width=2)
-    _llamar_metodo(d, "text", (ancho // 2, y_cur + 115), fecha or "Archivo documental", font=f_sub, fill=tunica, anchor="mm")
-    _llamar_metodo(d, "text", (ancho // 2, y_cur + 175), fuente[:56], font=f_sub, fill=(80, 66, 52), anchor="mm")
+    _llamar_metodo(
+        d,
+        "text",
+        (ancho // 2, y_cur + 115),
+        fecha or "Archivo documental",
+        font=f_sub,
+        fill=tunica,
+        anchor="mm",
+    )
+    _llamar_metodo(
+        d,
+        "text",
+        (ancho // 2, y_cur + 175),
+        fuente[:56],
+        font=f_sub,
+        fill=(80, 66, 52),
+        anchor="mm",
+    )
     return doc
 
 
@@ -572,7 +558,7 @@ def _descargar_pil_seguro(url_o_id: str) -> object | None:
         return None
     req = urllib.request.Request(  # noqa: S310
         url_directa,
-        headers={"User-Agent": "LasCorrelativasMurcianas-FBReels/3.2"},
+        headers={"User-Agent": "LasCorrelativasMurcianas-FBReels/3.3"},
         method="GET",
     )
     try:
@@ -647,10 +633,17 @@ def _auditar_mp4_fail_closed(
                 "diagnostico_duro": "FAIL-CLOSED: reauditar_video_demo_lab no devolvió dict válido.",
             }
         out: dict[str, object] = {str(k): v for k, v in res.items()}
-        try:
-            nota = float(str(out.get("nota_1_10") or 0))
-        except (ValueError, TypeError):
-            nota = 0.0
+        raw_nota = out.get("nota_1_10")
+        nota = (
+            float(raw_nota)
+            if isinstance(raw_nota, (int, float)) and not isinstance(raw_nota, bool)
+            else 0.0
+        )
+        if nota == 0.0 and isinstance(raw_nota, str):
+            try:
+                nota = float(raw_nota.strip())
+            except ValueError:
+                nota = 0.0
         pendiente = bool(out.get("pendiente_vision", False))
         aprobado = bool(out.get("aprobado", False)) and (not pendiente) and nota >= NOTA_MINIMA_VIDEO_FB
         out["aprobado"] = aprobado
@@ -758,7 +751,7 @@ def renderizar_reel_facebook(
     payload: dict[str, object],
     salida_mp4: Path,
 ) -> tuple[bool, str, dict[str, object]]:
-    """Renderiza Reel FB con voz humana IG, logo/escudo reales, fotos verificadas y QA fail-closed."""
+    """Renderiza Reel FB con pre-chequeo de rigor, voz humana IG, logo/escudo y QA fail-closed."""
     titulo = str(payload.get("titulo") or "Archivo de Murcia")
     cofradia = str(payload.get("cofradia_o_tema") or "Semana Santa de Murcia")
     periodico = str(payload.get("fuente_documental") or "Hemeroteca de Murcia")
@@ -766,11 +759,24 @@ def renderizar_reel_facebook(
     locucion = str(payload.get("locucion") or "")
     hook_txt = str(payload.get("hook") or titulo[:52])
     es_cofrade = bool(payload.get("es_contexto_semana_santa", True))
+    dossier_f1 = str(payload.get("dossier_fase1") or "").strip()
     raw_lam = payload.get("laminas_txt")
     laminas_txt = [x for x in raw_lam if isinstance(x, dict)] if isinstance(raw_lam, list) else []
 
     if not locucion.strip() or len(locucion.split()) < 25:
         return False, "Locución vacía o demasiado corta para Reel FB.", {}
+
+    # Pre-render fail-closed: si hay dossier Fase 1, impide renderizar guiones editados con alucinaciones.
+    if dossier_f1:
+        alertas_pre, _, _ = evaluar_reglas_deterministas(
+            f"{titulo}\n{hook_txt}\n{locucion}",
+            dossier_f1,
+            fecha_doc=fecha_doc,
+            contexto="reel",
+            plataforma=Plataforma.FACEBOOK,
+        )
+        if alertas_pre:
+            return False, f"Pre-render bloqueado por rigor documental: {' | '.join(alertas_pre[:4])}", {}
 
     import herramientas_lab as hl
     import modos_lab
@@ -864,7 +870,7 @@ def renderizar_reel_facebook(
             citas_resaltar: list[str] = []
             for lt in laminas_txt:
                 m_c = re.search(r"[«\"]([^»\"]{12,125})[»\"]", str(lt.get("cuerpo") or ""))
-                if m_c:
+                if m_c is not None:
                     citas_resaltar.append(m_c.group(1))
 
             modo_elegido = _resolver_modo_lab_real(str(payload.get("estilo_fb") or "FacebookMemoria"), modos_lab)
@@ -945,7 +951,11 @@ def renderizar_reel_facebook(
     )
     if not bool(audit_vis.get("aprobado", False)):
         salida_mp4.unlink(missing_ok=True)
-        return False, f"QA visual rechazó el MP4: {str(audit_vis.get('diagnostico_duro') or '')[:260]}", audit_vis
+        return (
+            False,
+            f"QA visual rechazó el MP4: {str(audit_vis.get('diagnostico_duro') or '')[:260]}",
+            audit_vis,
+        )
     return True, "OK", audit_vis
 
 
@@ -955,6 +965,7 @@ def preparar_guiones_facebook(
     *,
     max_guiones: int = 2,
     url_catalogo: str = "",
+    memoria_editorial_prompt: str = "",
     dry_run: bool = False,
     tg_hub: TelegramAprobacionHub | None = None,
 ) -> dict[str, object]:
@@ -991,9 +1002,10 @@ def preparar_guiones_facebook(
             url_catalogo=url_catalogo,
             feedback_fb_txt=feedback_fb,
             tendencias_fb_txt=tendencias_fb,
+            memoria_editorial_prompt=memoria_editorial_prompt,
         )
         if guion is None:
-            descartadas.append({"origen_id": pieza.origen_id, "motivo": motivo[:180]})
+            descartadas.append({"origen_id": pieza.origen_id, "motivo": motivo[:220]})
             continue
 
         logo_id, escudo_id = cargar_activos_marca_corporativos(
@@ -1031,6 +1043,10 @@ def preparar_guiones_facebook(
             "color_fondo_hex": guion.color_fondo_hex,
             "hashtags": list(guion.hashtags),
             "es_contexto_semana_santa": guion.es_semana_santa,
+            "dossier_fase1": guion.dossier_fase1,
+            "lexico_condicional_activo": guion.lexico_condicional_activo,
+            "dictamen_juez_estado": guion.dictamen_juez_estado,
+            "dictamen_juez_motivo": guion.dictamen_juez_motivo,
             "motivo_horario": slot.motivo,
             "slot_key": slot.slot_key,
         }
@@ -1128,7 +1144,7 @@ def renderizar_guiones_aprobados(
         if drive_url:
             print(f"   [FB Reel Drive] {aid} subido vía {metodo_dr}.")
         else:
-            print(f"   ⚠️ [FB Reel Drive] {aid} sin URL de Drive ({metodo_dr}); quedará solo local en este ciclo.")
+            print(f"   ⚠️ [FB Reel Drive] {aid} sin URL de Drive ({metodo_dr}); quedará solo local.")
 
         payload["fase"] = "VIDEO"
         payload["video_salida"] = str(mp4_path)
@@ -1159,7 +1175,7 @@ def renderizar_guiones_aprobados(
                 f"<b>Auditoría visual:</b> ✅ {nota_v}/10 · {dict_v}\n"
                 f"<b>Programado (ES):</b> {slot_esc}\n\n"
                 f"<b>{tit_esc}</b>\n\n"
-                "Elige <b>⚡ Adelantar y publicar hoy</b> o <b>📅 Mantener horario óptimo</b> para sellar y publicar."
+                "Revisa y aprueba desde la Suite Web (o aquí como respaldo)."
             )
             enviado_ok = tg_hub.enviar_video_revision(
                 aprobacion_id=aid,
@@ -1196,10 +1212,14 @@ def renderizar_guiones_aprobados(
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Fábrica de Reels de Facebook (Visión + Voz IG + Logo/Escudo + QA fail-closed)."
+        description="Fábrica de Reels de Facebook (Fuente Cerrada + Visión + Voz IG + QA fail-closed)."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
-    parser.add_argument("--modo", choices=("preparar_guiones", "renderizar_pendientes", "ciclo_completo"), default="ciclo_completo")
+    parser.add_argument(
+        "--modo",
+        choices=("preparar_guiones", "renderizar_pendientes", "ciclo_completo"),
+        default="ciclo_completo",
+    )
     parser.add_argument("--max-guiones", type=int, default=2)
     parser.add_argument("--max-renders", type=int, default=1)
     parser.add_argument("--libro-paginas-json", type=Path, default=None)
