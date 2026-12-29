@@ -791,6 +791,8 @@ def _guardar_en_sheets_seguro(
         d3 = ag3 if isinstance(ag3, dict) else {}
         d4 = ag4 if isinstance(ag4, dict) else {}
         d5 = ag5 if isinstance(ag5, dict) else {}
+        ciudades_raw = auditoria.get("ciudades_seguidores")
+        ciudades_lst = ciudades_raw if isinstance(ciudades_raw, list) else []
 
         cab_aud = ["Metrica / Seccion", "Valor", "Detalle", "Fecha / Extra"]
         filas_aud: list[list[object]] = [
@@ -800,7 +802,7 @@ def _guardar_en_sheets_seguro(
             ["Engagements 28d", auditoria.get("page_post_engagements_28d", 0), "Video Views día", auditoria.get("page_video_views_day", 0)],
             ["Cambio Tendencias", str(auditoria.get("cambio_tendencias", "")), "Confianza Bandit", json.dumps(auditoria.get("confianza_piloto", {}), ensure_ascii=False)],
             ["Precursores Alcance y Retención", json.dumps(auditoria.get("precursores_alcance_retencion", {}), ensure_ascii=False), "Posts Auditados", f"{auditoria.get('posts_maduros', 0)} / {auditoria.get('posts_analizados', 0)}"],
-            ["Ciudades Seguidores", ", ".join(str(x) for x in (auditoria.get("ciudades_seguidores") or [])) or "Sin datos (<100 likes o API)", "Leads ARCHIVO nuevos", auditoria.get("nuevos_leads_archivo", 0)],
+            ["Ciudades Seguidores", ", ".join(str(x) for x in ciudades_lst) or "Sin datos (<100 likes o API)", "Leads ARCHIVO nuevos", auditoria.get("nuevos_leads_archivo", 0)],
             ["Formato Líder (UCB 80/20)", auditoria.get("formato_lider", "-"), "Notas Salud / Grid 3x3", f"{d1.get('nota_salud', '-')}/10 · Grid {d5.get('nota_escaparate', '-')}/10"],
             ["Mejores Horarios FB (ES)", json.dumps(auditoria.get("mejores_horarios_fb", []), ensure_ascii=False), "Nota Escaparate", d5.get("nota_escaparate", "-")],
             ["AGENTE 1 — Cuello botella", d1.get("cuello_botella", ""), "Plan formatos", d1.get("analisis_formatos", "")],
