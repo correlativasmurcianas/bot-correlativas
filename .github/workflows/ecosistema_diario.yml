@@ -94,6 +94,9 @@ jobs:
       WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
       VIDEOTECA_DRIVE_FOLDER_ID: ${{ vars.VIDEOTECA_DRIVE_FOLDER_ID || 'VIDEOTECA_CLIPS_MURCIA' }}
       FB_REELS_DRIVE_FOLDER_ID: ${{ vars.FB_REELS_DRIVE_FOLDER_ID || 'FACEBOOK_REELS_PROPIOS' }}
+      YT_VIDEOS_DRIVE_FOLDER_ID: ${{ vars.YT_VIDEOS_DRIVE_FOLDER_ID || 'YOUTUBE_VIDEOS_PROPIOS' }}
+      TIKTOK_VIDEOS_DRIVE_FOLDER_ID: ${{ vars.TIKTOK_VIDEOS_DRIVE_FOLDER_ID || 'TIKTOK_VIDEOS_PROPIOS' }}
+      TIKTOK_PREPARAR_SIN_OAUTH: ${{ vars.TIKTOK_PREPARAR_SIN_OAUTH || '1' }}
       MAX_CANDIDATOS_VIDEO: ${{ vars.MAX_CANDIDATOS_VIDEO || '120' }}
       VIDEOTECA_BATCH_VISION: ${{ vars.VIDEOTECA_BATCH_VISION || '4' }}
       VIDEOTECA_MODO_ARCHIVO: ${{ vars.VIDEOTECA_MODO_ARCHIVO || '1' }}
@@ -182,7 +185,7 @@ jobs:
           unset GEMINI_API_KEY GROQ_API_KEY CEREBRAS_API_KEY ZAI_API_KEY SAMBANOVA_API_KEY NVIDIA_API_KEY COHERE_API_KEY CF_API_TOKEN OPENROUTER_API_KEY MISTRAL_API_KEY
           unset DRIVE_UPLOAD_URL WEBAPP_SECRET GCP_SA_KEY SHEET_ID META_ACCESS_TOKEN FB_PAGE_TOKEN TIKTOK_CLIENT_KEY TIKTOK_CLIENT_SECRET TIKTOK_REFRESH_TOKEN TIKTOK_ACCESS_TOKEN THREADS_ACCESS_TOKEN YOUTUBE_CLIENT_SECRET YOUTUBE_OAUTH_ACCESS_TOKEN YOUTUBE_OAUTH_REFRESH_TOKEN ARCHIVO_FORM_ENDPOINT KOFI_PAGE_URL
 
-          NUEVOS_PY="ecosistema_contratos.py motor_editorial_rigor.py sincronizador_plano_control.py sheets_drive_seguro.py notificador.py radar_tendencias_y_visual_qa.py ecosistema_preparador.py fb_reels_fabrica.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py facebook_mirror.py repurpose_omnicanal.py youtube_especialista_y_docs.py tiktok_threads_especialistas.py monetizacion_funnel.py landing_y_pwa_pages.py landing_generador_static.py"
+          NUEVOS_PY="ecosistema_contratos.py motor_editorial_rigor.py sincronizador_plano_control.py sheets_drive_seguro.py notificador.py radar_tendencias_y_visual_qa.py ecosistema_preparador.py fb_reels_fabrica.py herramientas_lab.py salzillo_buscador_lagunas.py salzillo_grafologia.py salzillo_bot.py salzillo_libro_agentes.py salzillo_libro_bot.py salzillo_libro_typst.py libro_agentes.py libro_bot.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py facebook_mirror.py repurpose_omnicanal.py youtube_especialista_y_docs.py tiktok_threads_especialistas.py monetizacion_funnel.py landing_y_pwa_pages.py landing_generador_static.py"
           PRESENTES=""
           for f in $NUEVOS_PY tests_ecosistema_completo.py; do
             if [ -f "$f" ]; then PRESENTES="$PRESENTES $f"; fi
@@ -210,14 +213,22 @@ jobs:
             python -m unittest -v tests_ecosistema_completo.py
           fi
 
+      - name: Importar plano humano Sheets -> SQLite (antes de preparar guiones)
+        timeout-minutes: 5
+        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_plano_control' || env.MODO_EXEC == 'solo_telegram_y_publicar'
+        run: |
+          if [ -z "$DRY_RUN_FLAG" ] && [ -n "$SHEET_ID" ] && [ -n "$GCP_SA_KEY" ]; then
+            python sincronizador_plano_control.py --db estado/ecosistema.db --solo-importar-sheets
+          fi
+
       - name: Sincronizar alertas/acciones Telegram (opcional)
         timeout-minutes: 5
         if: env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != '' && (env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar')
         run: |
           python telegram_aprobacion_hub.py --db estado/ecosistema.db --max-envios 5 || echo "::warning::Telegram opcional con error; se continúa."
 
-      - name: Auditores Independientes con Visión y Tendencias (FB / YT / TikTok / Threads)
-        timeout-minutes: 10
+      - name: Auditores Independientes con Visión + Radar Diario de Tendencias (todas las redes)
+        timeout-minutes: 12
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_auditorias'
         run: |
           SYNC_FLAG=""
@@ -234,12 +245,38 @@ jobs:
           if [ -n "$THREADS_ACCESS_TOKEN" ]; then
             python tiktok_threads_especialistas.py --db estado/ecosistema.db --red threads --modo auditar $SYNC_FLAG
           fi
+          if [ -z "$DRY_RUN_FLAG" ]; then
+            python - <<'PY'
+          from pathlib import Path
+          from ecosistema_contratos import Plataforma, inicializar_db_ecosistema
+          from radar_tendencias_y_visual_qa import escanear_tendencias_plataforma
+
+          conn = inicializar_db_ecosistema(Path("estado/ecosistema.db"))
+          try:
+              for plat in (
+                  Plataforma.FACEBOOK,
+                  Plataforma.YOUTUBE_SHORTS,
+                  Plataforma.YOUTUBE_LONG,
+                  Plataforma.TIKTOK,
+              ):
+                  try:
+                      escanear_tendencias_plataforma(
+                          conn,
+                          plat,
+                          max_videos_vistos=1,
+                          sincronizar_sheets=True,
+                      )
+                  except Exception as exc:
+                      print(f"Radar {plat.value}: {exc}")
+          finally:
+              conn.close()
+          PY
+          fi
 
       - name: Videoteca Histórica v12/v2 (Buscador 0-tokens + Lotes 2×2 + Cofradía/Paso + Borrados)
         timeout-minutes: 18
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_videoteca'
         run: |
-          # Opcionales gratuitos en CPU (fallback automático a FFmpeg + RTVE .vtt si no instalan)
           python -c "import scenedetect" 2>/dev/null || pip install --no-cache-dir -q "scenedetect[opencv-headless]" || true
           if [ "${VIDEOTECA_USAR_WHISPER}" = "1" ]; then
             python -c "import faster_whisper" 2>/dev/null || pip install --no-cache-dir -q faster-whisper || true
@@ -257,32 +294,23 @@ jobs:
             python videoteca_editor_identificador.py --db estado/ecosistema.db --limit-videos 2 $SUBIR_FLAG
           fi
 
-      - name: Fábrica Reels Facebook (Fuente Cerrada + Remotion MP4 + QA Visual fail-closed)
-        timeout-minutes: 15
+      - name: Consejo de Agentes (PENDIENTE_GUION Suite + Nuevas Propuestas FB / YT / TikTok / Threads)
+        timeout-minutes: 12
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
         run: |
-          if [ -n "${META_ACCESS_TOKEN}${FB_PAGE_TOKEN}" ]; then
-            python fb_reels_fabrica.py --db estado/ecosistema.db --modo ciclo_completo --max-guiones 2 --max-renders 2 $DRY_RUN_FLAG
-          fi
+          python ecosistema_preparador.py --db estado/ecosistema.db --incluir-tiktok-pendiente --max-por-plataforma 2 $DRY_RUN_FLAG
 
-      - name: Preparar propuestas otras redes conectadas (YT / TikTok / Threads)
+      - name: Fábrica Vídeo Broadcast & QA Visual Fail-Closed (FB Reels + Suite YT/TikTok)
+        timeout-minutes: 16
+        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
+        run: |
+          python fb_reels_fabrica.py --db estado/ecosistema.db --modo ciclo_completo --max-guiones 2 --max-renders 3 $DRY_RUN_FLAG
+
+      - name: Publicar piezas Programadas y Aprobadas (SHA-256 + Suite Web)
         timeout-minutes: 10
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
         run: |
-          REDES_EXTRA=""
-          if [ -n "$YOUTUBE_CLIENT_ID" ] && [ -n "$YOUTUBE_CLIENT_SECRET" ] && [ -n "$YOUTUBE_OAUTH_REFRESH_TOKEN" ]; then REDES_EXTRA="${REDES_EXTRA},youtube_shorts"; fi
-          if [ -n "$TIKTOK_ACCESS_TOKEN" ] || { [ -n "$TIKTOK_CLIENT_KEY" ] && [ -n "$TIKTOK_CLIENT_SECRET" ] && [ -n "$TIKTOK_REFRESH_TOKEN" ]; }; then REDES_EXTRA="${REDES_EXTRA},tiktok"; fi
-          if [ -n "$THREADS_ACCESS_TOKEN" ]; then REDES_EXTRA="${REDES_EXTRA},threads"; fi
-          REDES_EXTRA="${REDES_EXTRA#,}"
-          if [ -n "$REDES_EXTRA" ]; then
-            python ecosistema_preparador.py --db estado/ecosistema.db --plataformas "$REDES_EXTRA" --max-por-plataforma 2 $DRY_RUN_FLAG
-          fi
-
-      - name: Publicar piezas Aprobadas (SHA-256 verificado)
-        timeout-minutes: 10
-        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
-        run: |
-          if [ -n "${META_ACCESS_TOKEN}${FB_PAGE_TOKEN}" ]; then
+          if [ -n "${META_ACCESS_TOKEN}${FB_PAGE_TOKEN}" ] || [ -n "$DRY_RUN_FLAG" ]; then
             python fb_publicador_aprobado.py --db estado/ecosistema.db --modo publicar $DRY_RUN_FLAG
           fi
           if { [ -n "$YOUTUBE_CLIENT_ID" ] && [ -n "$YOUTUBE_CLIENT_SECRET" ] && [ -n "$YOUTUBE_OAUTH_REFRESH_TOKEN" ]; } || [ -n "$DRY_RUN_FLAG" ]; then
@@ -295,7 +323,7 @@ jobs:
             python tiktok_threads_especialistas.py --db estado/ecosistema.db --red threads --modo publicar $DRY_RUN_FLAG
           fi
 
-      - name: Plano de Control Bidireccional (Sheets <-> SQLite + Observadores + Reorden Colas + Cambios Tendencia)
+      - name: Plano de Control Bidireccional Final (SQLite <-> Sheets + Observadores + Reorden + Tendencias)
         timeout-minutes: 6
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_plano_control' || env.MODO_EXEC == 'solo_auditorias' || env.MODO_EXEC == 'solo_telegram_y_publicar' || env.MODO_EXEC == 'solo_videoteca'
         run: |
@@ -364,6 +392,8 @@ jobs:
           vid = leer("videoteca_indice.json")
           clips = leer("videoteca_clips.json")
           plano = leer("plano_control_resumen.json")
+          prep = leer("preparador_resultado.json")
+          fab = leer("fb_reels_resultado.json")
           diag = vid.get("diagnostico_fuentes", {}) if isinstance(vid.get("diagnostico_fuentes"), dict) else {}
           cbs = vid.get("circuit_breakers_abiertos", []) if isinstance(vid.get("circuit_breakers_abiertos"), list) else []
 
@@ -382,9 +412,18 @@ jobs:
                   "diagnostico_fuentes": diag,
                   "circuit_breakers_abiertos": cbs,
               },
+              "preparador": {
+                  "pendientes_suite": prep.get("pendientes_suite", {}),
+                  "total_encoladas": prep.get("total_encoladas", 0),
+              },
+              "fabrica_renders": {
+                  "fb": len((fab.get("renders") or {}).get("renderizados", [])) if isinstance(fab.get("renders"), dict) else 0,
+                  "suite_omnicanal": len((fab.get("renders_suite_omnicanal") or {}).get("renderizados", [])) if isinstance(fab.get("renders_suite_omnicanal"), dict) else 0,
+              },
               "plano_control": {
                   "migradas_desde_tg": plano.get("migradas_desde_tg", 0),
                   "cambios_humanos": plano.get("cambios_humanos_importados", 0),
+                  "promovidas_programadas": plano.get("promovidas_a_programadas", 0),
                   "colas_reordenadas": plano.get("colas_reordenadas", {}),
                   "lecciones_destiladas": plano.get("lecciones_destiladas", 0),
                   "autonomia": plano.get("autonomia", []),
@@ -399,21 +438,24 @@ jobs:
           if summary_path:
               v = resumen["videoteca"]
               pc = resumen["plano_control"]
+              pr = resumen["preparador"]
+              ps = pr.get("pendientes_suite", {}) if isinstance(pr.get("pendientes_suite"), dict) else {}
+              fr = resumen["fabrica_renders"]
               md = (
                   "## Resumen Ecosistema Omnicanal (sin PII)\n\n"
                   f"- **Modo:** `{resumen['modo']}` (dry_run=`{resumen['dry_run']}`)\n"
+                  f"- **Consejo Agentes Suite (`PENDIENTE_GUION`):** procesadas=`{ps.get('procesadas', 0)}` · "
+                  f"listas_revision=`{ps.get('listas_revision', 0)}` · rechazadas_rigor=`{ps.get('rechazadas_rigor', 0)}` · "
+                  f"nuevas_encoladas=`{pr.get('total_encoladas', 0)}`\n"
+                  f"- **Fábrica Vídeo & QA Visual:** renders_FB=`{fr['fb']}` · renders_Suite_Omnicanal=`{fr['suite_omnicanal']}`\n"
                   f"- **Videoteca índice:** {v['encontrados']} encontrados · **{v['nuevos']} nuevos** · "
                   f"{v['aptos_descarga_auto']} descarga libre · {v['titulares_licencia']} licencias · "
                   f"Sheets=`{v['sheets_indice_ok']}`\n"
-                  f"- **Fuentes:** RTVE=`{diag.get('rtve_hits', 0)}` · CinePD=`{diag.get('cine_patrimonio_hits', 0)}` · "
-                  f"RegMurcia=`{diag.get('regmurcia_hits', 0)}` · YTDLP=`{diag.get('youtube_ytdlp_hits', 0)}` · "
-                  f"IA=`{diag.get('ia_hits', 0)}` · WMC=`{diag.get('wmc_hits', 0)}` · "
-                  f"Tombstones=`{diag.get('omitidos_tombstone', 0)}` · CB=`{len(cbs)}`\n"
                   f"- **Videoteca clips:** {v['videos_procesados']} vídeos · **{v['clips_aprobados']} clips** · "
                   f"Sheets=`{v['sheets_clips_ok']}`\n"
                   f"- **Plano de Control:** migradasTG=`{pc['migradas_desde_tg']}` · "
-                  f"cambiosHumanos=`{pc['cambios_humanos']}` · reordenadas=`{pc['colas_reordenadas']}` · "
-                  f"lecciones=`{pc['lecciones_destiladas']}`\n"
+                  f"cambiosHumanos=`{pc['cambios_humanos']}` · promovidas=`{pc['promovidas_programadas']}` · "
+                  f"reordenadas=`{pc['colas_reordenadas']}` · lecciones=`{pc['lecciones_destiladas']}`\n"
               )
               if isinstance(pc["autonomia"], list) and pc["autonomia"]:
                   md += "- **Autonomía:** " + " · ".join(
