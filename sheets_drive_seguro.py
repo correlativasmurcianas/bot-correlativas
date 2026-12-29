@@ -3,15 +3,17 @@
 Características clave:
 - Google Sheets v4:
   * Siempre `valueInputOption="RAW"` + `sanitizar_celda_sheets()` (anti formula injection).
-  * Auto-creación idempotente de pestañas con fila 1 congelada (ej. Videoteca_*).
+  * Auto-creación idempotente de pestañas con fila 1 congelada + `asegurar_esquema_omnicanal()`.
   * Upsert por columna clave (evita duplicados entre ejecuciones concurrentes).
+  * Borrado real de filas (`eliminar_filas_por_clave` con `deleteDimension` de abajo arriba).
+  * Lectura bidireccional (`leer_matriz_objetos`).
   * Reintentos con backoff exponencial + jitter en 429/500/502/503/504.
-- Google Drive (doble respaldo real):
-  * Vía 1: Resumable Upload API v3 (múltiplos exactos de 256 KiB + supportsAllDrives=true)
-    para archivos >32 MB cuando hay OAuth refresh token o Unidad Compartida.
-  * Vía 2: Apps Script Web App (`DRIVE_UPLOAD_URL`) con tope seguro de 32 MB binarios
-    (Base64 ~43 MB < límite 50 MB), allowlist estricta de redirección
-    `script.google.com` -> `script.googleusercontent.com` y validación SSRF/DNS.
+- Google Drive (doble respaldo real para subir y borrar):
+  * Vía 1: Drive API v3 resumable (múltiplos exactos de 256 KiB + supportsAllDrives=true)
+    para archivos >32 MB y papelera real (`trashed=True`).
+  * Vía 2: Apps Script Web App (`DRIVE_UPLOAD_URL`) con tope seguro de 32 MB binarios,
+    `accion="eliminar_archivo"`, allowlist estricta `script.google.com` ->
+    `script.googleusercontent.com` y validación SSRF/DNS.
 """
 
 from __future__ import annotations
@@ -33,6 +35,13 @@ from pathlib import Path
 from typing import IO
 
 from ecosistema_contratos import (
+    CABECERAS_COLA_OMNICANAL,
+    CABECERAS_CONFIG_PLATAFORMAS,
+    CABECERAS_MEMORIA_PLATAFORMA,
+    CABECERAS_PROGRAMADAS_OMNICANAL,
+    CABECERAS_USO_PLATAFORMA,
+    TABS_REALES,
+    extraer_drive_file_id,
     redactar_secretos,
     sanitizar_celda_sheets,
     url_publica_segura,
@@ -165,6 +174,7 @@ class SheetsClienteSeguro:
         self._svc = sheets_svc
         self._sheet_id = sheet_id
         self._tabs_cache: set[str] | None = None
+        self._tab_ids_cache: dict[str, int] | None = None
 
     @classmethod
     def desde_entorno(cls, *, sheet_id_override: str = "") -> SheetsClienteSeguro | None:
@@ -193,26 +203,47 @@ class SheetsClienteSeguro:
             raise RuntimeError("Servicio Google Sheets no expone values().")
         return fn()
 
-    def listar_pestanas(self, *, forzar: bool = False) -> set[str]:
-        if self._tabs_cache is not None and not forzar:
-            return set(self._tabs_cache)
+    def _refrescar_meta_pestanas(self) -> None:
         ss = self._spreadsheets()
         get_fn = getattr(ss, "get", None)
         if not callable(get_fn):
-            return set()
-        req = get_fn(spreadsheetId=self._sheet_id, fields="sheets.properties.title")
+            self._tabs_cache = set()
+            self._tab_ids_cache = {}
+            return
+        req = get_fn(
+            spreadsheetId=self._sheet_id,
+            fields="sheets.properties(sheetId,title)",
+        )
         meta = _exec_api_dict(req)
         tabs: set[str] = set()
+        ids_map: dict[str, int] = {}
         sheets_raw = meta.get("sheets")
         if isinstance(sheets_raw, list):
             for sh in sheets_raw:
                 if not isinstance(sh, dict):
                     continue
                 props = sh.get("properties")
-                if isinstance(props, dict) and props.get("title"):
-                    tabs.add(str(props["title"]))
+                if not isinstance(props, dict) or not props.get("title"):
+                    continue
+                title = str(props["title"])
+                tabs.add(title)
+                raw_sid = props.get("sheetId")
+                if isinstance(raw_sid, int) and not isinstance(raw_sid, bool):
+                    ids_map[title] = raw_sid
         self._tabs_cache = tabs
-        return set(tabs)
+        self._tab_ids_cache = ids_map
+
+    def listar_pestanas(self, *, forzar: bool = False) -> set[str]:
+        if self._tabs_cache is None or forzar:
+            self._refrescar_meta_pestanas()
+        return set(self._tabs_cache or set())
+
+    def obtener_sheet_id_pestana(self, nombre: str, *, forzar: bool = False) -> int | None:
+        if self._tab_ids_cache is None or forzar or nombre not in self._tab_ids_cache:
+            self._refrescar_meta_pestanas()
+        if self._tab_ids_cache is None:
+            return None
+        return self._tab_ids_cache.get(nombre)
 
     def asegurar_pestana(self, nombre: str, cabeceras: list[str]) -> bool:
         """Crea la pestaña si no existe, congela fila 1 y asegura cabeceras."""
@@ -241,10 +272,21 @@ class SheetsClienteSeguro:
                     }
                 ]
             }
-            _exec_api_dict(batch_fn(spreadsheetId=self._sheet_id, body=cuerpo))
+            resp = _exec_api_dict(batch_fn(spreadsheetId=self._sheet_id, body=cuerpo))
             if self._tabs_cache is None:
                 self._tabs_cache = set()
             self._tabs_cache.add(nombre)
+            if self._tab_ids_cache is None:
+                self._tab_ids_cache = {}
+            replies = resp.get("replies")
+            if isinstance(replies, list) and replies and isinstance(replies[0], dict):
+                add_sh = replies[0].get("addSheet")
+                if isinstance(add_sh, dict):
+                    pr = add_sh.get("properties")
+                    if isinstance(pr, dict):
+                        sid = pr.get("sheetId")
+                        if isinstance(sid, int) and not isinstance(sid, bool):
+                            self._tab_ids_cache[nombre] = sid
             creada = True
 
         fila_1 = self.leer_rango(nombre, f"A1:{_columna_a1(len(cabeceras) - 1)}1")
@@ -278,6 +320,25 @@ class SheetsClienteSeguro:
             range=f"{_escape_sheet_title(nombre)}!{rango_a1}",
         )
         return _extraer_filas_str(_exec_api_dict(req))
+
+    def leer_matriz_objetos(self, nombre: str, *, max_filas: int = 2000) -> list[dict[str, str]]:
+        """Lee una pestaña como lista de dicts usando la fila 1 como cabecera."""
+        if nombre not in self.listar_pestanas():
+            return []
+        rows = self.leer_rango(nombre, f"A1:AZ{max(2, max_filas + 1)}")
+        if len(rows) < 2:
+            return []
+        hdrs = [h.strip() for h in rows[0]]
+        salida: list[dict[str, str]] = []
+        for raw_row in rows[1:]:
+            if not any(c.strip() for c in raw_row):
+                continue
+            item: dict[str, str] = {}
+            for idx, col_name in enumerate(hdrs):
+                key = col_name or f"col_{idx}"
+                item[key] = raw_row[idx].strip() if idx < len(raw_row) else ""
+            salida.append(item)
+        return salida
 
     def append_filas_seguras(
         self,
@@ -328,11 +389,7 @@ class SheetsClienteSeguro:
         max_lote: int = 200,
         preservar_estado_cols: tuple[int, ...] = (),
     ) -> dict[str, int]:
-        """Inserta o actualiza filas según `col_clave` sin duplicados ni formula injection.
-
-        Si una fila ya existe y `preservar_estado_cols` indica columnas editadas por
-        humanos (ej. estado='APROBADA' o notas), conserva el valor actual si no está vacío.
-        """
+        """Inserta o actualiza filas según `col_clave` sin duplicados ni formula injection."""
         stats = {"insertadas": 0, "actualizadas": 0, "sin_cambio": 0}
         if not filas:
             self.asegurar_pestana(nombre, cabeceras)
@@ -414,6 +471,80 @@ class SheetsClienteSeguro:
                         )
                     )
         return stats
+
+    def eliminar_filas_por_clave(
+        self,
+        nombre: str,
+        claves: set[str],
+        *,
+        col_clave: int = 0,
+    ) -> int:
+        """Elimina físicamente filas cuyo valor en `col_clave` esté en `claves` (de abajo arriba)."""
+        objetivos = {str(k).strip() for k in claves if str(k).strip()}
+        if not objetivos or nombre not in self.listar_pestanas():
+            return 0
+        sheet_gid = self.obtener_sheet_id_pestana(nombre)
+        if sheet_gid is None:
+            return 0
+        col_letra = _columna_a1(col_clave)
+        rows = self.leer_rango(nombre, f"{col_letra}2:{col_letra}10000")
+        indices_borrar: list[int] = []
+        for idx0, row in enumerate(rows, start=1):  # start=1 -> fila 2 en índice base 0.
+            val = row[0].strip() if row else ""
+            if val in objetivos:
+                indices_borrar.append(idx0)
+        if not indices_borrar:
+            return 0
+
+        # Orden descendente obligatorio para que los índices no se desplacen al borrar.
+        indices_borrar.sort(reverse=True)
+        ss = self._spreadsheets()
+        batch_fn = getattr(ss, "batchUpdate", None)
+        if not callable(batch_fn):
+            return 0
+
+        borradas = 0
+        paso = 100
+        for i in range(0, len(indices_borrar), paso):
+            lote = indices_borrar[i : i + paso]
+            requests = [
+                {
+                    "deleteDimension": {
+                        "range": {
+                            "sheetId": sheet_gid,
+                            "dimension": "ROWS",
+                            "startIndex": r_idx,
+                            "endIndex": r_idx + 1,
+                        }
+                    }
+                }
+                for r_idx in lote
+            ]
+            _exec_api_dict(batch_fn(spreadsheetId=self._sheet_id, body={"requests": requests}))
+            borradas += len(lote)
+        return borradas
+
+
+def asegurar_esquema_omnicanal(cliente: SheetsClienteSeguro) -> list[str]:
+    """Crea/asegura todas las pestañas independientes del plano de control omnicanal."""
+    definiciones: tuple[tuple[str, list[str]], ...] = (
+        (TABS_REALES["cola_fb"], CABECERAS_COLA_OMNICANAL),
+        (TABS_REALES["programadas_fb"], CABECERAS_PROGRAMADAS_OMNICANAL),
+        (TABS_REALES["cola_yt"], CABECERAS_COLA_OMNICANAL),
+        (TABS_REALES["programadas_yt"], CABECERAS_PROGRAMADAS_OMNICANAL),
+        (TABS_REALES["cola_tiktok"], CABECERAS_COLA_OMNICANAL),
+        (TABS_REALES["programadas_tiktok"], CABECERAS_PROGRAMADAS_OMNICANAL),
+        (TABS_REALES["uso_por_plataforma"], CABECERAS_USO_PLATAFORMA),
+        (TABS_REALES["memoria_fb"], CABECERAS_MEMORIA_PLATAFORMA),
+        (TABS_REALES["memoria_yt"], CABECERAS_MEMORIA_PLATAFORMA),
+        (TABS_REALES["memoria_tiktok"], CABECERAS_MEMORIA_PLATAFORMA),
+        (TABS_REALES["config_plataformas"], CABECERAS_CONFIG_PLATAFORMAS),
+    )
+    listas_ok: list[str] = []
+    for tab_nombre, cabeceras in definiciones:
+        if cliente.asegurar_pestana(tab_nombre, cabeceras):
+            listas_ok.append(tab_nombre)
+    return listas_ok
 
 
 class _AppsScriptRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -540,8 +671,30 @@ def _subir_drive_resumable_api_v3(
     return ""
 
 
+def _trashear_drive_api_v3(file_id: str, creds: object) -> bool:
+    drive_svc = _construir_servicio_google("drive", "v3", creds)
+    if drive_svc is None:
+        return False
+    files_fn = getattr(drive_svc, "files", None)
+    if not callable(files_fn):
+        return False
+    files_res = files_fn()
+    upd_fn = getattr(files_res, "update", None)
+    if not callable(upd_fn):
+        return False
+    _exec_api_dict(
+        upd_fn(
+            fileId=file_id,
+            body={"trashed": True},
+            fields="id,trashed",
+            supportsAllDrives=True,
+        )
+    )
+    return True
+
+
 def _crear_creds_oauth_drive() -> object | None:
-    """Credenciales OAuth opcionales (si se configuran) para subir a Mi Unidad >32 MB."""
+    """Credenciales OAuth opcionales (si se configuran) para Mi Unidad >32 MB."""
     refresh = (
         os.environ.get("DRIVE_OAUTH_REFRESH_TOKEN", "").strip()
         or os.environ.get("GOOGLE_OAUTH_REFRESH_TOKEN", "").strip()
@@ -575,6 +728,43 @@ def _crear_creds_oauth_drive() -> object | None:
         return None
 
 
+def _post_apps_script_json(
+    drive_upload_url: str,
+    payload: dict[str, str],
+    *,
+    timeout_s: float = 150.0,
+) -> dict[str, object] | None:
+    parsed = urllib.parse.urlsplit(drive_upload_url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() != "https" or host not in _HOSTS_APPS_SCRIPT_ORIG:
+        print("   [Drive WebApp] DRIVE_UPLOAD_URL bloqueada (debe ser HTTPS en script.google.com).")
+        return None
+    if not url_publica_segura(drive_upload_url, verificar_dns=True):
+        print("   [Drive WebApp] DRIVE_UPLOAD_URL bloqueada por política SSRF/DNS.")
+        return None
+    req = urllib.request.Request(  # noqa: S310
+        drive_upload_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(_AppsScriptRedirectHandler())
+    try:
+        with opener.open(req, timeout=timeout_s) as resp:
+            status_code = int(getattr(resp, "status", 0))
+            if status_code >= 400:
+                print(f"   [Drive WebApp] HTTP {status_code}.")
+                return None
+            raw = resp.read(_MAX_RESP_JSON_BYTES).decode("utf-8", errors="replace")
+            if not raw.strip().startswith("{"):
+                return None
+            decoded: object = json.loads(raw)
+            return {str(k): v for k, v in decoded.items()} if isinstance(decoded, dict) else None
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"   [Drive WebApp] Error: {redactar_secretos(str(exc))[:140]}")
+        return None
+
+
 def _subir_apps_script_webapp(
     ruta_archivo: Path,
     nombre_archivo: str,
@@ -584,16 +774,7 @@ def _subir_apps_script_webapp(
     drive_upload_url: str,
     webapp_secret: str,
 ) -> str:
-    """Subida segura a tu Apps Script Web App (`DRIVE_UPLOAD_URL`, tope 32 MB binario)."""
-    parsed = urllib.parse.urlsplit(drive_upload_url)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme.lower() != "https" or host not in _HOSTS_APPS_SCRIPT_ORIG:
-        print("   [Drive WebApp] DRIVE_UPLOAD_URL bloqueada (debe ser HTTPS en script.google.com).")
-        return ""
-    if not url_publica_segura(drive_upload_url, verificar_dns=True):
-        print("   [Drive WebApp] DRIVE_UPLOAD_URL bloqueada por política SSRF/DNS.")
-        return ""
-
+    """Subida segura a Apps Script Web App (`DRIVE_UPLOAD_URL`, tope 32 MB binario)."""
     tam = ruta_archivo.stat().st_size
     if tam <= 0 or tam > MAX_BYTES_APPS_SCRIPT_BIN:
         print(
@@ -601,7 +782,6 @@ def _subir_apps_script_webapp(
             f"({MAX_BYTES_APPS_SCRIPT_BIN} bytes)."
         )
         return ""
-
     payload: dict[str, str] = {
         "folderId": folder_id or "VIDEOTECA_CLIPS_MURCIA",
         "fileName": re.sub(r"[^a-zA-Z0-9._-]", "_", nombre_archivo)[:120] or "clip.mp4",
@@ -610,33 +790,13 @@ def _subir_apps_script_webapp(
     }
     if webapp_secret:
         payload["secret"] = webapp_secret
-
-    req = urllib.request.Request(  # noqa: S310
-        drive_upload_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
-        method="POST",
-    )
-    opener = urllib.request.build_opener(_AppsScriptRedirectHandler())
-    try:
-        with opener.open(req, timeout=150.0) as resp:
-            status_code = int(getattr(resp, "status", 0))
-            if status_code >= 400:
-                print(f"   [Drive WebApp] HTTP {status_code}.")
-                return ""
-            raw = resp.read(_MAX_RESP_JSON_BYTES).decode("utf-8", errors="replace")
-            if not raw.strip().startswith("{"):
-                return ""
-            decoded: object = json.loads(raw)
-            if not isinstance(decoded, dict):
-                return ""
-            return _validar_url_drive_retorno(
-                str(decoded.get("url") or ""),
-                str(decoded.get("id") or ""),
-            )
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
-        print(f"   [Drive WebApp] Error: {redactar_secretos(str(exc))[:140]}")
+    decoded = _post_apps_script_json(drive_upload_url, payload, timeout_s=150.0)
+    if decoded is None:
         return ""
+    return _validar_url_drive_retorno(
+        str(decoded.get("url") or ""),
+        str(decoded.get("id") or ""),
+    )
 
 
 def subir_archivo_drive_seguro(
@@ -648,16 +808,12 @@ def subir_archivo_drive_seguro(
     drive_upload_url: str = "",
     webapp_secret: str = "",
 ) -> tuple[str, str]:
-    """Sube un archivo a Google Drive con doble vía (Resumable v3 -> WebApp <=32 MB).
-
-    Devuelve `(url_drive_validada, metodo_usado)` o `("", "")` si falla.
-    """
+    """Sube un archivo a Google Drive con doble vía (Resumable v3 -> WebApp <=32 MB)."""
     if not ruta_archivo.is_file():
         return "", ""
     mime_ok = mime_type.strip() if _MIME_SEGURO_RE.match(mime_type.strip()) else "application/octet-stream"
     fid_limpio = obtener_drive_folder_id_limpio(folder_id)
 
-    # Vía 1A: OAuth personal (Mi Unidad, sin límite de 32 MB ni problema de cuota SA).
     creds_oauth = _crear_creds_oauth_drive()
     if creds_oauth is not None:
         try:
@@ -673,7 +829,6 @@ def subir_archivo_drive_seguro(
         except Exception as exc:
             print(f"   [Drive OAuth v3] Falló, probando respaldo: {redactar_secretos(str(exc))[:120]}")
 
-    # Vía 1B: Service Account SOLO si se declara explícitamente Unidad Compartida.
     if os.environ.get("DRIVE_SHARED_DRIVE", "").strip().lower() in ("1", "true", "si", "yes"):
         creds_sa = _crear_creds_sa(["https://www.googleapis.com/auth/drive.file"])
         if creds_sa is not None:
@@ -690,7 +845,6 @@ def subir_archivo_drive_seguro(
             except Exception as exc:
                 print(f"   [Drive SA Shared v3] Falló, probando respaldo: {redactar_secretos(str(exc))[:120]}")
 
-    # Vía 2: Apps Script Web App existente (`DRIVE_UPLOAD_URL`, tope seguro 32 MB binario).
     url_webapp = (drive_upload_url or os.environ.get("DRIVE_UPLOAD_URL", "")).strip()
     sec_webapp = webapp_secret if webapp_secret else os.environ.get("WEBAPP_SECRET", "").strip()
     if url_webapp:
@@ -706,6 +860,47 @@ def subir_archivo_drive_seguro(
             return url_ok, "apps_script_webapp"
 
     return "", ""
+
+
+def eliminar_archivo_drive_seguro(
+    file_id_o_url: str,
+    *,
+    drive_upload_url: str = "",
+    webapp_secret: str = "",
+) -> tuple[bool, str]:
+    """Envía a la papelera un archivo de Drive (OAuth v3 -> SA Shared -> Apps Script WebApp)."""
+    fid = extraer_drive_file_id(file_id_o_url)
+    if not fid or not _DRIVE_ID_RE.match(fid):
+        return False, "id_drive_invalido"
+
+    creds_oauth = _crear_creds_oauth_drive()
+    if creds_oauth is not None:
+        try:
+            if _trashear_drive_api_v3(fid, creds_oauth):
+                return True, "drive_v3_trash_oauth"
+        except Exception as exc:
+            print(f"   [Drive Trash OAuth] Fallback: {redactar_secretos(str(exc))[:120]}")
+
+    if os.environ.get("DRIVE_SHARED_DRIVE", "").strip().lower() in ("1", "true", "si", "yes"):
+        creds_sa = _crear_creds_sa(["https://www.googleapis.com/auth/drive.file"])
+        if creds_sa is not None:
+            try:
+                if _trashear_drive_api_v3(fid, creds_sa):
+                    return True, "drive_v3_trash_sa_shared"
+            except Exception as exc:
+                print(f"   [Drive Trash SA] Fallback: {redactar_secretos(str(exc))[:120]}")
+
+    url_webapp = (drive_upload_url or os.environ.get("DRIVE_UPLOAD_URL", "")).strip()
+    sec_webapp = webapp_secret if webapp_secret else os.environ.get("WEBAPP_SECRET", "").strip()
+    if url_webapp:
+        payload: dict[str, str] = {"accion": "eliminar_archivo", "fileId": fid}
+        if sec_webapp:
+            payload["secret"] = sec_webapp
+        resp = _post_apps_script_json(url_webapp, payload, timeout_s=30.0)
+        if isinstance(resp, dict) and bool(resp.get("ok", False)):
+            return True, "apps_script_trash"
+
+    return False, "sin_via_borrado"
 
 
 def leer_bytes_archivo_buffer(datos: bytes) -> io.BytesIO:
