@@ -32,6 +32,7 @@ from pathlib import Path
 from agentes_especialistas_plataforma import (
     BanditHorariosPlataforma,
     PiezaBaseFuente,
+    _hay_claves_ia_en_entorno,
     _resumir_tendencias_para_prompt,
     auditar_pieza_plataforma,
     especialista_marketing_plataforma,
@@ -377,7 +378,7 @@ def procesar_pendientes_guion_desde_suite(
     if not rows:
         return {"procesadas": 0, "listas_revision": 0, "rechazadas_rigor": 0, "detalle": []}
 
-    router = None if dry_run else crear_router_ia_comite()
+    router = None if (dry_run or not _hay_claves_ia_en_entorno()) else crear_router_ia_comite()
     ahora = utc_now_iso()
     listas = 0
     rechazadas = 0
@@ -663,7 +664,7 @@ def ejecutar_preparacion(
         else {"procesadas": 0, "listas_revision": 0, "rechazadas_rigor": 0, "detalle": []}
     )
 
-    router = None if dry_run else crear_router_ia_comite()
+    router = None if (dry_run or not _hay_claves_ia_en_entorno()) else crear_router_ia_comite()
     p_libro = piezas_desde_libro_paginas(rows_libro_paginas, url_catalogo)
     p_salzillo = piezas_desde_salzillo_obras(rows_salzillo_obras, url_catalogo)
     p_reels = piezas_desde_cola_reels(rows_cola_reels, url_catalogo)
