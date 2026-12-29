@@ -863,13 +863,19 @@ def identificar_y_juzgar_lote_clips(
 
     sheet_dir = tmp_dir or Path(tempfile.gettempdir())
     hoja_jpg = sheet_dir / f"batch_{hash_estable(str(lote[0].inicio_s), 8)}.jpg"
-    if not construir_hoja_contacto_lote(lote, hoja_jpg):
-        return {}
+    hoja_bytes = b""
+    if construir_hoja_contacto_lote(lote, hoja_jpg):
+        try:
+            hoja_bytes = hoja_jpg.read_bytes()
+        finally:
+            hoja_jpg.unlink(missing_ok=True)
+    elif len(lote) == 1:
+        ruta_unica = lote[0].ruta_collage or lote[0].ruta_frame_clave
+        if ruta_unica and Path(ruta_unica).is_file():
+            hoja_bytes = Path(ruta_unica).read_bytes()
 
-    try:
-        hoja_bytes = hoja_jpg.read_bytes()
-    finally:
-        hoja_jpg.unlink(missing_ok=True)
+    if not hoja_bytes:
+        return {}
 
     titulo = str(registro_video.get("titulo") or "")
     desc = str(registro_video.get("descripcion") or "")
@@ -919,6 +925,7 @@ def identificar_y_juzgar_lote_clips(
         ),
     )
 
+    claves_ag1: tuple[str, ...] = ("clips",) if len(lote) > 1 else ()
     try:
         res1 = adapter.analizar_imagen_json(
             hoja_bytes,
@@ -928,13 +935,15 @@ def identificar_y_juzgar_lote_clips(
             max_tokens=1100,
             tarea="auditar",
             nivel_razonamiento="LOW",
-            claves_requeridas=("clips",),
+            claves_requeridas=claves_ag1,
         )
     except Exception:
         return {}
     if res1 is None:
         return {}
-    raw_clips = res1.get("clips")
+    raw_clips: object = res1.get("clips")
+    if not isinstance(raw_clips, list) and len(lote) == 1 and "es_util" in res1:
+        raw_clips = [{**res1, "num": 1}]
     if not isinstance(raw_clips, list):
         return {}
 
@@ -988,6 +997,7 @@ def identificar_y_juzgar_lote_clips(
         ],
         'SOLO JSON: {"veredictos":[{"num":1,"dictamen":"APROBADO|RECHAZADO","hecho_corregido":"","paso_o_lugar":""}]}',
     )
+    claves_juez: tuple[str, ...] = ("veredictos",) if len(lote) > 1 else ()
     try:
         res2 = adapter.analizar_imagen_json(
             hoja_bytes,
@@ -997,42 +1007,44 @@ def identificar_y_juzgar_lote_clips(
             max_tokens=800,
             tarea="auditar",
             nivel_razonamiento="LOW",
-            claves_requeridas=("veredictos",),
+            claves_requeridas=claves_juez,
         )
     except Exception:
         res2 = None
 
-    if res2 is not None and isinstance(res2.get("veredictos"), list):
-        aprobados_final: dict[int, dict[str, object]] = {}
-        ver_list = res2.get("veredictos")
-        ver_map: dict[int, dict[str, object]] = {}
-        if isinstance(ver_list, list):
-            for v in ver_list:
+    if res2 is not None:
+        ver_list_raw: object = res2.get("veredictos")
+        if not isinstance(ver_list_raw, list) and len(lote) == 1 and "dictamen" in res2:
+            ver_list_raw = [{**res2, "num": 1}]
+        if isinstance(ver_list_raw, list):
+            aprobados_final: dict[int, dict[str, object]] = {}
+            ver_map: dict[int, dict[str, object]] = {}
+            for v in ver_list_raw:
                 if isinstance(v, dict):
                     rn = v.get("num")
                     if isinstance(rn, (int, float)) and not isinstance(rn, bool):
                         ver_map[int(rn)] = v
-        for idx0, prop in preaprobados.items():
-            num = idx0 + 1
-            vr = ver_map.get(num)
-            if vr is None:
+            for idx0, prop in preaprobados.items():
+                num = idx0 + 1
+                vr = ver_map.get(num)
+                if vr is None:
+                    aprobados_final[idx0] = prop
+                    continue
+                dict_str = str(vr.get("dictamen") or "RECHAZADO").strip().upper()
+                if dict_str != "APROBADO":
+                    continue
+                hc = str(vr.get("hecho_corregido") or "").strip()
+                pc = str(vr.get("paso_o_lugar") or "").strip()
+                if hc:
+                    prop["hecho_verificado"] = hc[:420]
+                if pc:
+                    prop["paso_o_lugar"] = pc[:140]
+                    pk, pn = clasificar_paso_murcia(f"{pc} {prop['hecho_verificado']}", str(prop["cofradia_key"]))
+                    prop["paso_key"] = pk
+                    prop["paso_nombre"] = pn
+                prop["dictamen_juez"] = "APROBADO"
                 aprobados_final[idx0] = prop
-                continue
-            dict_str = str(vr.get("dictamen") or "RECHAZADO").strip().upper()
-            if dict_str != "APROBADO":
-                continue
-            hc = str(vr.get("hecho_corregido") or "").strip()
-            pc = str(vr.get("paso_o_lugar") or "").strip()
-            if hc:
-                prop["hecho_verificado"] = hc[:420]
-            if pc:
-                prop["paso_o_lugar"] = pc[:140]
-                pk, pn = clasificar_paso_murcia(f"{pc} {prop['hecho_verificado']}", str(prop["cofradia_key"]))
-                prop["paso_key"] = pk
-                prop["paso_nombre"] = pn
-            prop["dictamen_juez"] = "APROBADO"
-            aprobados_final[idx0] = prop
-        return aprobados_final
+            return aprobados_final
 
     return preaprobados
 
