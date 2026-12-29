@@ -961,11 +961,9 @@ def url_publica_segura(url: str, *, verificar_dns: bool = False) -> bool:
             return False
         for info in infos:
             sockaddr = info[4]
-            if not sockaddr:
-                return False
             try:
                 resolved_ip = ipaddress.ip_address(str(sockaddr[0]))
-            except ValueError:
+            except (ValueError, IndexError):
                 return False
             if not _ip_es_publica(resolved_ip):
                 return False
