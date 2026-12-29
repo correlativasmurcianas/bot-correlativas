@@ -1,13 +1,16 @@
-"""Compilador editorial Typst 17×24 cm (Libro 2 — Francisco Salzillo).
+"""Compilador editorial Typst 17×24 cm — v2 (Libro 2 — Francisco Salzillo).
 
+Novedades v2:
+- Integración nativa y ESTRICTAMENTE SEPARADA de `BIBLIOGRAFIA_SECUNDARIA_CITADA`:
+  * Bloque propio `[B#]` al pie de cada capítulo que la cite (jamás mezclado con `[S#]`).
+  * Apéndice IV dedicado en el PDF para referencias académicas sobre fondos no digitalizados,
+    con advertencia editorial expresa de que NO constituyen transcripción primaria.
+  * Validación SSRF (`url_publica_segura`) sobre los enlaces bibliográficos incluidos.
 - Salida atómica reproducible PDF/A-2a + PDF/UA-1 (con fallback escalonado a a-2b y estándar).
 - Cubierta desplegada con EAN-13 vectorial real (reutiliza `libro_cubierta`), protección de
   lomo < 8 mm, sangrado 3 mm con marcas de corte/plegado y PDF/A-2b.
-- Handle `@lascorrelativasmurcianas` inyectado vía JSON (`#DATA.handle`) para evitar que Typst
-  lo interprete como referencia de etiqueta (`label does not exist`).
-- Normalización defensiva de estructuras JSON, limpieza garantizada de temporales y pre-flight
-  PyMuPDF (páginas en blanco + SHA-256) con validación SSRF en QRs.
-- Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore). Cero tokens IA.
+- Handle `@lascorrelativasmurcianas` inyectado vía JSON (`#DATA.creditos.handle`).
+- Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore). Cero tokens IA.
 """
 
 from __future__ import annotations
@@ -143,6 +146,48 @@ def _normalizar_fuentes_cap(raw: object) -> list[dict[str, str]]:
                 "anio": str(item.get("anio") or "s/f").strip(),
                 "sig": str(item.get("sig") or "-").strip(),
                 "tipo": str(item.get("tipo") or "Protocolo").strip(),
+            }
+        )
+    return salida
+
+
+def _normalizar_biblio_cap(raw: object) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    salida: list[dict[str, str]] = []
+    for idx, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            continue
+        url_raw = str(item.get("url") or "").strip()
+        url_ok = url_raw if (url_raw.startswith("https://") and url_publica_segura(url_raw, verificar_dns=False)) else ""
+        salida.append(
+            {
+                "ref": str(item.get("ref") or f"B{idx}").strip(),
+                "anio": str(item.get("anio") or "s/f").strip(),
+                "fuente": str(item.get("fuente_academica") or item.get("fuente") or "ACADEMICO").strip(),
+                "titulo": _pulir_es(str(item.get("titulo") or ""))[:260],
+                "signaturas_citadas": str(item.get("signaturas_citadas") or "").strip()[:180],
+                "url": url_ok,
+            }
+        )
+    return salida
+
+
+def _normalizar_biblio_secundaria(raw: list[dict[str, str]] | None) -> list[dict[str, str]]:
+    salida: list[dict[str, str]] = []
+    for idx, item in enumerate((raw or [])[:250], start=1):
+        url_raw = str(item.get("url") or "").strip()
+        url_ok = url_raw if (url_raw.startswith("https://") and url_publica_segura(url_raw, verificar_dns=False)) else ""
+        salida.append(
+            {
+                "num": str(idx),
+                "ref": f"B{idx}",
+                "anio": str(item.get("anio") or "s/f").strip(),
+                "fuente": str(item.get("fuente") or item.get("fuente_academica") or "ACADEMICO").strip(),
+                "titulo": _pulir_es(str(item.get("titulo") or ""))[:300],
+                "resumen": _pulir_es(str(item.get("resumen") or ""))[:420],
+                "signaturas_citadas": str(item.get("signaturas_citadas") or "").strip()[:220],
+                "url": url_ok,
             }
         )
     return salida
@@ -343,9 +388,22 @@ def _preambulo_typst(titulo: str, solo_bn: bool, perfil: str) -> str:
     block(breakable: false, width: 100%, inset: (top: 4pt), stroke: (top: 0.4pt + C_RULE))[
       #set text(size: 6.7pt, fill: C_MUTED)
       #set par(justify: false, leading: 0.42em)
-      *Fuentes de este capítulo:* \\
+      *Fuentes primarias de este capítulo:* \\
       #for f in c.fuentes [
         [#f.ref] #f.anio · *#f.sig* (#f.tipo) \\
+      ]
+    ]
+  }}
+  if c.biblio_secundaria.len() > 0 {{
+    v(4pt)
+    block(breakable: false, width: 100%, inset: (x: 6pt, y: 4pt), fill: C_BOX, stroke: (left: 1.6pt + C_ORO))[
+      #set text(size: 6.4pt, fill: C_MUTED)
+      #set par(justify: false, leading: 0.4em)
+      *Bibliografía secundaria citada (no primaria):* \\
+      #for b in c.biblio_secundaria [
+        [#b.ref] #b.anio · #b.titulo (#b.fuente)
+        #if b.signaturas_citadas != "" [ — _Legajos citados:_ #b.signaturas_citadas]
+        \\
       ]
     ]
   }}
@@ -474,6 +532,7 @@ def compilar_obra_salzillo_pdf(
     solo_bn: bool = True,
     perfil: str = "borrador",
     url_mapa_web: str = "",
+    biblio_secundaria: list[dict[str, str]] | None = None,
 ) -> dict[str, object]:
     if _mod_opcional("typst") is None:
         raise RuntimeError("typst no está instalado en este entorno.")
@@ -507,6 +566,7 @@ def compilar_obra_salzillo_pdf(
                     "parrafos": pars,
                     "citas": [str(q).strip("«» ") for q in cits_lst[:4] if str(q).strip()],
                     "fuentes": _normalizar_fuentes_cap(c.get("fuentes")),
+                    "biblio_secundaria": _normalizar_biblio_cap(c.get("biblio_secundaria")),
                 }
             )
 
@@ -555,6 +615,8 @@ def compilar_obra_salzillo_pdf(
             if len(r) >= 7 and str(r[1]).strip()
         ]
 
+        bib_sec_json = _normalizar_biblio_secundaria(biblio_secundaria)
+
         payload: dict[str, object] = {
             "titulo": titulo_obra,
             "titulo_corto": "Francisco Salzillo · Biografía y Catálogo Documental",
@@ -577,6 +639,7 @@ def compilar_obra_salzillo_pdf(
             "leyenda_huerta": _normalizar_leyenda(leyenda_huerta),
             "obras_ext": _normalizar_obras_ext(obras_exteriores),
             "fuentes_maestras": _normalizar_fuentes_maestras(fuentes_maestras),
+            "biblio_secundaria": bib_sec_json,
             "qr_mapa": qr_mapa,
             "url_mapa_web": url_mapa_web if qr_mapa else "",
         }
@@ -625,7 +688,7 @@ def compilar_obra_salzillo_pdf(
   #if DATA.creditos.isbn != "" [*ISBN:* #DATA.creditos.isbn · ] *Depósito Legal:* #DATA.creditos.dl \\
   #if DATA.creditos.imprenta != "" [*Impresión:* #DATA.creditos.imprenta \\ ]
   #v(3pt)
-  *Nota de rigor y derechos (art. 32 TRLPI):* Obra redactada en régimen de fuente cerrada a partir de protocolos notariales del Archivo General de la Región de Murcia (AGRM), Digitum UM y fondos hemerográficos verificados. Las reproducciones y citas gráficas corresponden a documentación histórica de dominio público o con autorización de uso (Procedimiento 371 CARM cuando proceda). Ninguna laguna documental ha sido rellenada con suposiciones.
+  *Nota de rigor y derechos (art. 32 TRLPI):* Obra redactada en régimen de fuente cerrada a partir de protocolos notariales del Archivo General de la Región de Murcia (AGRM), Digitum UM y fondos hemerográficos verificados. Las referencias académicas sobre fondos no digitalizados se agrupan aparte bajo la etiqueta *BIBLIOGRAFIA_SECUNDARIA_CITADA* (Apéndice IV), sin mezclarse jamás con transcripciones primarias. Ninguna laguna documental ha sido rellenada con suposiciones.
 ]
 #pagebreak()
 
@@ -654,7 +717,7 @@ def compilar_obra_salzillo_pdf(
 #v(8pt)
 #text(size: 8.5pt, weight: "bold", fill: C_ORO)[APÉNDICES Y CARTOGRAFÍA]
 #v(2pt)
-#text(size: 8.0pt, fill: C_MUTED)[• Nota preliminar de monedas y medidas del s. XVIII \\ • Apéndice I: Índice onomástico y prosopográfico \\ • Apéndice II: Cartografía histórica vectorial de Murcia y su Huerta \\ • Apéndice III: Registro maestro de fuentes y signaturas]
+#text(size: 8.0pt, fill: C_MUTED)[• Nota preliminar de monedas y medidas del s. XVIII \\ • Apéndice I: Índice onomástico y prosopográfico \\ • Apéndice II: Cartografía histórica vectorial de Murcia y su Huerta \\ • Apéndice III: Registro maestro de fuentes primarias y signaturas#if DATA.biblio_secundaria.len() > 0 [ \\ • Apéndice IV: Bibliografía secundaria citada (fondos no digitalizados)]]
 #pagebreak()
 
 // Índice Completo del Catálogo de Obras
@@ -820,12 +883,12 @@ def compilar_obra_salzillo_pdf(
   )
 ]
 
-// APÉNDICE III: FUENTES Y SIGNATURAS
+// APÉNDICE III: FUENTES PRIMARIAS Y SIGNATURAS
 #pagebreak()
-#ST_SEC.update("Apéndice III · Fuentes")
-#text(size: 7.4pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[APÉNDICE III]
+#ST_SEC.update("Apéndice III · Fuentes primarias")
+#text(size: 7.4pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[APÉNDICE III · ARCHIVOS PRIMARIOS]
 #v(2pt)
-#par(justify: false)[#text(size: 14pt, weight: "bold", fill: C_ACCENT)[Registro Maestro de Fuentes y Signaturas]]
+#par(justify: false)[#text(size: 14pt, weight: "bold", fill: C_ACCENT)[Registro Maestro de Fuentes Primarias y Signaturas]]
 #v(3pt)
 #line(length: 22mm, stroke: 1.2pt + C_ACCENT)
 #v(5pt)
@@ -833,6 +896,32 @@ def compilar_obra_salzillo_pdf(
 #set par(justify: false, leading: 0.42em, spacing: 0.24em)
 #for f in DATA.fuentes_maestras [
   • [#f.anio] *#f.sig* — #f.desc \\
+]
+
+// APÉNDICE IV: BIBLIOGRAFÍA SECUNDARIA CITADA (SEPARADA DE FUENTES PRIMARIAS)
+#if DATA.biblio_secundaria.len() > 0 [
+  #pagebreak()
+  #ST_SEC.update("Apéndice IV · Bibliografía secundaria")
+  #text(size: 7.4pt, weight: "bold", fill: C_ORO, tracking: 1.1pt)[APÉNDICE IV · BIBLIOGRAFIA_SECUNDARIA_CITADA]
+  #v(2pt)
+  #par(justify: false)[#text(size: 14pt, weight: "bold", fill: C_ACCENT)[Bibliografía Secundaria Citada (Fondos no Digitalizados)]]
+  #v(3pt)
+  #line(length: 22mm, stroke: 1.2pt + C_ACCENT)
+  #v(4pt)
+  #block(width: 100%, fill: C_BOX, inset: 6pt, stroke: (left: 2pt + C_ORO))[
+    #set text(size: 7.3pt, style: "italic", fill: C_MUTED)
+    *Advertencia metodológica:* Las siguientes referencias académicas se consignan por separado para contextualizar lagunas procedentes de archivos no digitalizados o sin facsímil primario disponible. *No constituyen transcripción primaria ni se mezclan con el Apéndice III.*
+  ]
+  #v(5pt)
+  #set text(size: 6.9pt, fill: C_INK)
+  #set par(justify: false, leading: 0.44em, spacing: 0.34em)
+  #for b in DATA.biblio_secundaria [
+    #block(breakable: false, below: 3.5pt)[
+      *[#b.ref]* [#b.anio] (#b.fuente) — #if b.url != "" [#link(b.url)[#b.titulo]] else [#b.titulo]
+      #if b.signaturas_citadas != "" [ · _Legajos citados:_ #text(fill: C_MUTED)[#b.signaturas_citadas]]
+      #if b.resumen != "" [ #linebreak() #text(size: 6.4pt, fill: C_MUTED)[#b.resumen] ]
+    ]
+  ]
 ]
 """
 
@@ -879,6 +968,7 @@ def compilar_obra_salzillo_pdf(
         "preflight_ok": bool(n_pags > 0 and not blancas),
         "capitulos_p1": len(p1_json),
         "obras_p2": len(p2_json),
+        "biblio_secundaria_count": len(bib_sec_json),
         "pdf_standard_usado": estandar,
         "sha256_pdf": _sha256_archivo(Path(out_pdf_path)),
     }
