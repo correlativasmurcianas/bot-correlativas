@@ -1,27 +1,3 @@
-"""Buscador multi-videoteca y sucesos Semana Santa de Murcia (v10).
-
-Combina 6 motores reales verificados (0 tokens IA) + filtro estricto unificado:
-1. `cine.patrimonio.digital` (WP REST API `/wp-json/wp/v2/posts`): paginación real
-   (`page=1..3`, `per_page=50`) de *La Mañana de Salzillo*, cine doméstico y documentales.
-2. `regmurcia.com` (crawl HTML SSRF-seguro, sin duplicar `#anchor`): recorre hasta 12
-   páginas reales de vídeos de Semana Santa y Francisco Salzillo en Fundación Integra.
-3. `yt-dlp`: 6 búsquedas archivísticas (`ytsearch15 --flat-playlist`) + verificación real
-   de licencia Creative Commons (`CC_BY_OK`) SOLO sobre hallazgos nuevos (ahorra cuota/tiempo).
-4. RTVE Play API oficial: IDs `32434` (Noticias Murcia), `76210` (Semana Santa en RTVE)
-   y `50991` (NO-DO) con cursor persistente de 8 páginas/turno (fix bucle si falta `totalPages`).
-5. Wikimedia Commons: búsqueda + categorías raíz + subcategorías nivel 1 (acotadas) y
-   continuación `gcmcontinue`.
-6. Internet Archive: Lucene `OR` amplio + `/services/search/v1/scrape` + `Metadata API` MP4
-   saltando ítems ya indexados completos en SQLite.
-
-Flujo de cierre con `videoteca_editor_identificador.py`:
-- Sincroniza `AUTORIZADO` / `PRIORIZAR` / `IGNORAR` / `REPROCESAR` desde Google Sheets al arranque.
-- `obtener_cola_cronologica()` exige URL HTTPS tanto en `solo_descargables=True` (solo libres)
-  como en `solo_descargables=False` (modo archivo privado, etiquetando clips como `PENDIENTE_PERMISO`).
-
-Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -54,16 +30,18 @@ from ecosistema_contratos import (
     cb_registrar_fallo,
     cb_registrar_ok,
     clasificar_cofradia_key,
+    es_tombstone_videoteca,
     escribir_json_atomico,
     hash_estable,
     inicializar_db_ecosistema,
     kv_get,
     kv_set,
     redactar_secretos,
+    registrar_tombstone_videoteca,
     url_publica_segura,
     utc_now_iso,
 )
-from sheets_drive_seguro import SheetsClienteSeguro
+from sheets_drive_seguro import SheetsClienteSeguro, eliminar_archivo_drive_seguro
 
 # =============================================================================
 # 1. REGLAS UNIFICADAS DE LOS 4 BOTS + ENDPOINTS VERIFICADOS
@@ -284,6 +262,7 @@ CABECERAS_VIDEOTECA_PERMISOS: list[str] = [
 _ESTADOS_HUMANOS_INDICE: frozenset[str] = frozenset(
     {"PRIORIZAR", "IGNORAR", "OMITIDO_DERECHOS", "AUTORIZADO", "REPROCESAR"}
 )
+_ESTADOS_BORRADO_INDICE: frozenset[str] = frozenset({"BORRAR", "ELIMINAR", "ELIMINADO"})
 
 _MAX_TAMANO_SEGURO_BYTES = 1_800_000_000  # 1,8 GB máx. en runner gratuito.
 _DOMAIN_COOLDOWN_S = 600.0
@@ -705,6 +684,7 @@ class BuscadorVideotecas:
         self._conn = db_conn
         self._existing_keys: set[str] = set()
         self._existing_with_dl: set[str] = set()
+        self._tombstones: set[str] = set()
         if self._conn is not None:
             self._cargar_claves_existentes()
         self._rtve_program_ids: list[tuple[str, str]] | None = None
@@ -724,6 +704,7 @@ class BuscadorVideotecas:
             "youtube_cc_ok": 0,
             "yt_lic_saltadas_cache": 0,
             "ia_meta_saltadas_cache": 0,
+            "omitidos_tombstone": 0,
             "descartados_ruido": 0,
             "descartados_municipio": 0,
             "errores": [],
@@ -743,6 +724,13 @@ class BuscadorVideotecas:
                 self._existing_keys.add(vk)
                 if str(r["url_descarga_directa"] or "").startswith("https://"):
                     self._existing_with_dl.add(vk)
+            t_rows = self._conn.execute(
+                "SELECT item_key FROM videoteca_tombstones"
+            ).fetchall()
+            for tr in t_rows:
+                tk = str(tr["item_key"] or "")
+                if tk:
+                    self._tombstones.add(tk)
         except sqlite3.Error as exc_db:
             print(f"   [Videoteca Cache SQLite] {redactar_secretos(str(exc_db))[:120]}")
 
@@ -883,6 +871,12 @@ class BuscadorVideotecas:
                     if not isinstance(post, dict):
                         continue
                     pid = _extraer_str(post.get("id"))
+                    if not pid:
+                        continue
+                    vkey = hash_estable(f"CINEPD::{pid}", 20)
+                    if vkey in self._tombstones:
+                        self._sumar_diag("omitidos_tombstone", 1)
+                        continue
                     link = _extraer_url_segura(post.get("link"))
                     tit_obj = post.get("title")
                     tit_raw = _limpiar_html_texto(tit_obj.get("rendered") if isinstance(tit_obj, dict) else tit_obj)
@@ -893,7 +887,7 @@ class BuscadorVideotecas:
                     cnt_txt = _limpiar_html_texto(cnt_html)
                     desc = exc_txt if len(exc_txt) >= 60 else cnt_txt[:580]
 
-                    if not pid or not tit_raw:
+                    if not tit_raw:
                         continue
                     if not self._aceptar_ambito_y_tema(
                         tit_raw, desc, extra_geo="Murcia", etiqueta_fuente="CINEPD"
@@ -915,7 +909,7 @@ class BuscadorVideotecas:
 
                     ext_id = f"{pid}:{yt_id}" if yt_id else pid
                     hv = HallazgoVideo(
-                        video_key=hash_estable(f"CINEPD::{pid}", 20),
+                        video_key=vkey,
                         fuente="mediateca_regmurcia",
                         id_externo=ext_id,
                         anio=anio_hist,
@@ -962,6 +956,10 @@ class BuscadorVideotecas:
             mid = m.group(1)
             if mid in vistos_ids:
                 continue
+            vkey = hash_estable(f"REGMURCIA::{mid}", 20)
+            if vkey in self._tombstones:
+                self._sumar_diag("omitidos_tombstone", 1)
+                continue
             bloque_raw = m.group(2) or ""
             dur_raw = m.group(3) or ""
             txt_limpio = _limpiar_html_texto(bloque_raw)
@@ -977,10 +975,13 @@ class BuscadorVideotecas:
             vistos_ids.add(mid)
             anio = _extraer_anio(f"{tit} {desc}")
             tipo_suc, sc_suc = _puntuar_suceso_video(tit, desc, eje_origen)
-            derechos = ld.clasificar_derechos_video("mediateca_regmurcia", "Fundación Integra - Región de Murcia Digital")
+            derechos = ld.clasificar_derechos_video(
+                "mediateca_regmurcia",
+                "Fundación Integra - Región de Murcia Digital",
+            )
             salida.append(
                 HallazgoVideo(
-                    video_key=hash_estable(f"REGMURCIA::{mid}", 20),
+                    video_key=vkey,
                     fuente="mediateca_regmurcia",
                     id_externo=mid,
                     anio=anio,
@@ -1092,12 +1093,15 @@ class BuscadorVideotecas:
                 )
                 if not yid or not tit or not wurl:
                     continue
+                vkey = hash_estable(f"YT::{yid}", 20)
+                if vkey in self._tombstones:
+                    self._sumar_diag("omitidos_tombstone", 1)
+                    continue
                 if not self._aceptar_ambito_y_tema(
                     tit, desc, extra_geo=uploader, etiqueta_fuente="YTDLP"
                 ):
                     continue
 
-                vkey = hash_estable(f"YT::{yid}", 20)
                 lic_real = _extraer_str(ent.get("license"))
                 udate = _extraer_str(ent.get("upload_date"))
                 dur_s = _extraer_duracion_s(ent.get("duration"))
@@ -1165,13 +1169,19 @@ class BuscadorVideotecas:
         prog_fallback: str = "",
     ) -> HallazgoVideo | None:
         vid = _extraer_str(item.get("id"))
+        if not vid:
+            return None
+        vkey = hash_estable(f"RTVE::{vid}", 20)
+        if vkey in self._tombstones:
+            self._sumar_diag("omitidos_tombstone", 1)
+            return None
         titulo = _extraer_str(item.get("longTitle")) or _extraer_str(item.get("title"))
         desc = _extraer_str(item.get("shortDescription")) or _extraer_str(item.get("description"))
         prog_obj = item.get("programInfo")
         prog_title = (
             _extraer_str(prog_obj.get("title")) if isinstance(prog_obj, dict) else prog_fallback
         )
-        if not vid or not self._aceptar_ambito_y_tema(
+        if not self._aceptar_ambito_y_tema(
             titulo, desc, extra_geo=prog_title, etiqueta_fuente=f"RTVE-{prog_fallback[:8]}"
         ):
             return None
@@ -1192,7 +1202,7 @@ class BuscadorVideotecas:
         tipo_suc, sc_suc = _puntuar_suceso_video(titulo, desc, eje_origen)
         derechos = ld.clasificar_derechos_video(fuente_tag, "RTVE / Filmoteca Española")
         return HallazgoVideo(
-            video_key=hash_estable(f"RTVE::{vid}", 20),
+            video_key=vkey,
             fuente=fuente_tag,
             id_externo=vid,
             anio=anio,
@@ -1333,11 +1343,16 @@ class BuscadorVideotecas:
         self, doc: dict[str, object], eje_origen: str, resolver_mp4: bool = True
     ) -> HallazgoVideo | None:
         ident = _extraer_str(doc.get("identifier"))
-        titulo = _extraer_str(doc.get("title"), ident)
-        desc = _extraer_str(doc.get("description"))
-        if not ident or not self._aceptar_ambito_y_tema(titulo, desc, etiqueta_fuente="IA"):
+        if not ident:
             return None
         vkey = hash_estable(f"IA::{ident}", 20)
+        if vkey in self._tombstones:
+            self._sumar_diag("omitidos_tombstone", 1)
+            return None
+        titulo = _extraer_str(doc.get("title"), ident)
+        desc = _extraer_str(doc.get("description"))
+        if not self._aceptar_ambito_y_tema(titulo, desc, etiqueta_fuente="IA"):
+            return None
         fecha_raw = _extraer_str(doc.get("date")) or _extraer_str(doc.get("year"))
         anio = _extraer_int(doc.get("year"), default=_extraer_anio(f"{fecha_raw} {titulo}"))
         lic = _extraer_str(doc.get("licenseurl"))
@@ -1455,6 +1470,10 @@ class BuscadorVideotecas:
             if not isinstance(pv, dict):
                 continue
             titulo_raw = _extraer_str(pv.get("title")).replace("File:", "")
+            vkey = hash_estable(f"WMC::{titulo_raw}", 20)
+            if vkey in self._tombstones:
+                self._sumar_diag("omitidos_tombstone", 1)
+                continue
             info_l = pv.get("imageinfo")
             if not isinstance(info_l, list) or not info_l or not isinstance(info_l[0], dict):
                 continue
@@ -1488,7 +1507,7 @@ class BuscadorVideotecas:
             tipo_suc, sc_suc = _puntuar_suceso_video(titulo_raw, desc_full, eje_origen)
             salida.append(
                 HallazgoVideo(
-                    video_key=hash_estable(f"WMC::{titulo_raw}", 20),
+                    video_key=vkey,
                     fuente="wikimedia_commons",
                     id_externo=titulo_raw[:120],
                     anio=anio,
@@ -1640,9 +1659,15 @@ class BuscadorVideotecas:
             if not isinstance(item, dict):
                 continue
             eid = _extraer_str(item.get("id"))
+            if not eid:
+                continue
+            vkey = hash_estable(f"EUR::{eid}", 20)
+            if vkey in self._tombstones:
+                self._sumar_diag("omitidos_tombstone", 1)
+                continue
             titulo = _extraer_str(item.get("title"), eid)
             desc = _extraer_str(item.get("dcDescription"))
-            if not eid or not self._aceptar_ambito_y_tema(titulo, desc, etiqueta_fuente="EUR"):
+            if not self._aceptar_ambito_y_tema(titulo, desc, etiqueta_fuente="EUR"):
                 continue
             fecha_raw = _extraer_str(item.get("year"))
             anio = _extraer_anio(f"{fecha_raw} {titulo}")
@@ -1657,7 +1682,7 @@ class BuscadorVideotecas:
             tipo_suc, sc_suc = _puntuar_suceso_video(titulo, desc, eje_origen)
             salida.append(
                 HallazgoVideo(
-                    video_key=hash_estable(f"EUR::{eid}", 20),
+                    video_key=vkey,
                     fuente="europeana",
                     id_externo=eid,
                     anio=anio,
@@ -1699,6 +1724,10 @@ class BuscadorVideotecas:
             if not isinstance(item, dict):
                 continue
             ext_id = _extraer_str(item.get("id"), f"item_{idx}")
+            vkey = hash_estable(f"{fuente_nombre}::{ext_id}", 20)
+            if vkey in self._tombstones:
+                self._sumar_diag("omitidos_tombstone", 1)
+                continue
             titulo = _extraer_str(item.get("titulo"))
             desc = _extraer_str(item.get("descripcion"))
             if not titulo or not self._aceptar_ambito_y_tema(titulo, desc, etiqueta_fuente="JSON"):
@@ -1711,7 +1740,7 @@ class BuscadorVideotecas:
             u_dl = _extraer_url_segura(item.get("url_descarga_directa"))
             salida.append(
                 HallazgoVideo(
-                    video_key=hash_estable(f"{fuente_nombre}::{ext_id}", 20),
+                    video_key=vkey,
                     fuente=fuente_nombre,
                     id_externo=ext_id,
                     anio=anio,
@@ -1856,6 +1885,8 @@ def persistir_hallazgos_sqlite(conn: sqlite3.Connection, hallazgos: list[Hallazg
     ahora = utc_now_iso()
     nuevos = 0
     for h in hallazgos:
+        if es_tombstone_videoteca(conn, h.video_key):
+            continue
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO videoteca_indice (
@@ -1966,6 +1997,61 @@ def obtener_cola_cronologica(
     return [{k: row[k] for k in row.keys()} for row in rows]
 
 
+def eliminar_video_cascada(
+    conn: sqlite3.Connection,
+    video_key: str,
+    *,
+    cliente_sheets: SheetsClienteSeguro | None = None,
+    motivo: str = "borrado_editor",
+) -> dict[str, int]:
+    """Borra definitivamente un vídeo y sus clips en SQLite, Drive y Sheets + deja lápida."""
+    vk = str(video_key or "").strip()
+    stats = {"clips_borrados_db": 0, "clips_drive_trash": 0, "filas_sheets_borradas": 0}
+    if not vk:
+        return stats
+
+    clips_rows = conn.execute(
+        "SELECT clip_id, ruta_mp4, drive_file_id FROM videoteca_clips WHERE video_key = ?",
+        (vk,),
+    ).fetchall()
+    clip_ids_borrar: set[str] = set()
+    for cr in clips_rows:
+        cid = str(cr["clip_id"] or "").strip()
+        if cid:
+            clip_ids_borrar.add(cid)
+            registrar_tombstone_videoteca(conn, cid, "clip", motivo=motivo)
+        ruta_raw = str(cr["ruta_mp4"] or "").strip()
+        drive_id = str(cr["drive_file_id"] or "").strip() or ruta_raw
+        if drive_id and ("drive.google.com" in drive_id or re.fullmatch(r"[A-Za-z0-9_-]{15,120}", drive_id)):
+            ok_tr, _ = eliminar_archivo_drive_seguro(drive_id)
+            if ok_tr:
+                stats["clips_drive_trash"] += 1
+        elif ruta_raw and "://" not in ruta_raw:
+            p_loc = Path(ruta_raw)
+            if p_loc.is_file() and ".." not in p_loc.parts:
+                p_loc.unlink(missing_ok=True)
+
+    cur_c = conn.execute("DELETE FROM videoteca_clips WHERE video_key = ?", (vk,))
+    stats["clips_borrados_db"] = max(0, cur_c.rowcount)
+    conn.execute("DELETE FROM videoteca_indice WHERE video_key = ?", (vk,))
+    registrar_tombstone_videoteca(conn, vk, "video", motivo=motivo)
+    conn.commit()
+
+    if cliente_sheets is not None:
+        stats["filas_sheets_borradas"] += cliente_sheets.eliminar_filas_por_clave(
+            TABS_REALES["videoteca_indice"],
+            {vk},
+            col_clave=0,
+        )
+        if clip_ids_borrar:
+            stats["filas_sheets_borradas"] += cliente_sheets.eliminar_filas_por_clave(
+                TABS_REALES["videoteca_clips"],
+                clip_ids_borrar,
+                col_clave=0,
+            )
+    return stats
+
+
 def _importar_cambios_humanos_sheets(conn: sqlite3.Connection, cliente: SheetsClienteSeguro) -> int:
     tab_idx = TABS_REALES["videoteca_indice"]
     if tab_idx not in cliente.listar_pestanas():
@@ -1975,12 +2061,19 @@ def _importar_cambios_humanos_sheets(conn: sqlite3.Connection, cliente: SheetsCl
     ahora = utc_now_iso()
     col_key = IDX_VIDEOTECA_INDICE["video_key"]
     col_est = IDX_VIDEOTECA_INDICE["estado"]
+    claves_borrar: list[str] = []
+
     for row in rows:
         if len(row) <= max(col_key, col_est):
             continue
         vk = row[col_key].strip()
         est = row[col_est].strip().upper()
-        if not vk or est not in _ESTADOS_HUMANOS_INDICE:
+        if not vk:
+            continue
+        if est in _ESTADOS_BORRADO_INDICE:
+            claves_borrar.append(vk)
+            continue
+        if est not in _ESTADOS_HUMANOS_INDICE:
             continue
         est_db = "INDEXADO" if est == "REPROCESAR" else est
         if est_db == "AUTORIZADO":
@@ -2001,6 +2094,15 @@ def _importar_cambios_humanos_sheets(conn: sqlite3.Connection, cliente: SheetsCl
             aplicados += 1
     if aplicados:
         conn.commit()
+
+    for vk_del in claves_borrar:
+        eliminar_video_cascada(
+            conn,
+            vk_del,
+            cliente_sheets=cliente,
+            motivo="borrado_desde_sheets_suite",
+        )
+        aplicados += 1
     return aplicados
 
 
@@ -2023,6 +2125,7 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
         all_rows = conn.execute(
             """
             SELECT * FROM videoteca_indice
+            WHERE video_key NOT IN (SELECT item_key FROM videoteca_tombstones WHERE tipo = 'video')
             ORDER BY anio ASC, es_murcia_capital DESC, score_suceso DESC, titulo ASC
             LIMIT 2500
             """
@@ -2033,7 +2136,11 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
             der = str(r["derechos_video"] or "")
             u_dl = str(r["url_descarga_directa"] or "")
             u_fi = str(r["url_ficha"] or "")
-            apto = "SI" if (ld.permite_monetizacion_video(der) and (u_dl.startswith("https://") or u_fi.startswith("https://"))) else "NO"
+            apto = (
+                "SI"
+                if (ld.permite_monetizacion_video(der) and (u_dl.startswith("https://") or u_fi.startswith("https://")))
+                else "NO"
+            )
             filas_indice.append(
                 [
                     r["video_key"],
