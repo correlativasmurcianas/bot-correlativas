@@ -1,6 +1,7 @@
-"""Motor visual compartido v2.2 (Remotion + OpenCV + ONNX + EBU R128).
+"""Motor visual compartido v2.3 (Remotion + Departamento Audiovisual + OpenCV + ONNX + EBU R128).
 
-- `CATALOGO_MODOS_VIDEO_UI` y `describir_modo_video(...)` con ficha explicativa por modo.
+- `CATALOGO_MODOS_VIDEO_UI` y `describir_modo_video(...)` con ficha explicativa por modo,
+  incluyendo `AUTO_DEPARTAMENTO` y los 7 modos dedicados de `departamento_audiovisual`.
 - Encuadre inteligente `_calcular_foco_saliencia_25d` en `renderizar_clip_foto_25d`.
 - SFX sincronizados con `ModosPlataforma.tsx` v2 (`FacebookMemoria`, `TikTokArchivoHook`, `DocumentalYT16x9`).
 - Limpio para ruff (`F401,B,S`, cero B009/B010) y Astral ty 1.0 (cero Any / cero # type: ignore).
@@ -8,6 +9,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import importlib
 import importlib.util
 import io
@@ -66,6 +68,17 @@ _PADDLE_OCR_ENGINE: object | None = None
 
 _EXT_CLIP_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
 
+MODOS_DEPARTAMENTO_AUDIOVISUAL: tuple[str, ...] = (
+    "AUTO_DEPARTAMENTO",
+    "HistoriaIlustrada",
+    "ProcesionNocturna",
+    "CronicaAtmosferica",
+    "DioramaPapel",
+    "LeyendaAnimada",
+    "CuadernoAcuarela",
+    "SellosGeometricos",
+)
+
 
 @runtime_checkable
 class _DnnSuperResProto(Protocol):
@@ -75,6 +88,14 @@ class _DnnSuperResProto(Protocol):
 
 
 CATALOGO_MODOS_VIDEO_UI: tuple[dict[str, object], ...] = (
+    {"id": "AUTO_DEPARTAMENTO", "nombre": "Departamento Audiovisual IA (Auto-Selector)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–45 s", "objetivo": "El consejo de 7 agentes elige el mejor modo visual, vestimenta oficial y locución.", "que_muestra": "Selección automática entre los 7 estilos Remotion + fotos reales verificadas + palabras sincronizadas."},
+    {"id": "HistoriaIlustrada", "nombre": "Historia Ilustrada (Estampas / Cofradías)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "25–42 s", "objetivo": "Anécdotas históricas, objetos y curiosidades con paleta oficial de las 15 cofradías.", "que_muestra": "Caja/objeto 2D, prensa recreada, polaroids reales en abanico, galería museo, procesión murciana y karaoke dorado."},
+    {"id": "ProcesionNocturna", "nombre": "Procesión Nocturna y Silencio", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–50 s", "objetivo": "Retención emocional nocturna con rigor nazareno murciano.", "que_muestra": "Foto real nocturna, velas, puerta dorada abriéndose, nazarenos murcianos (capuz/enaguas/esparteñas), tambor y trono al hombro."},
+    {"id": "CronicaAtmosferica", "nombre": "Crónica Atmosférica Oscura", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Crónicas de noche, lluvia, sanatorios/edificios y enigmas históricos.", "que_muestra": "Lluvia, linterna móvil, escalera cenital, pinar, carro antiguo, magnetófono con ondas vivas y cartel crema superior."},
+    {"id": "DioramaPapel", "nombre": "Diorama en Papel y Cartón", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Protocolos notariales, rutas geográficas y lanzamientos de dossier/libro.", "que_muestra": "Capas de cartón con sombras, decreto con sello de lacre rojo, mapa con flecha curva animada y portada de dossier."},
+    {"id": "LeyendaAnimada", "nombre": "Relato Animado con Marionetas 2D", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "35–60 s", "objetivo": "Storytelling narrativo dinámico y guardados.", "que_muestra": "Marionetas articuladas de cofrades/personajes, callouts con líneas, años tachados, mapas de hitos y cortinilla diagonal."},
+    {"id": "CuadernoAcuarela", "nombre": "Cuaderno Tinta y Acuarela (s. XVIII–XIX)", "plataformas": ["instagram", "facebook", "youtube_shorts"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Autoridad histórica con grabados antiguos y fuentes paralelas.", "que_muestra": "Papel crema con viñetas en tinta/acuarela (multiply), flechas manuscritas, campana animada y boceto comparativo."},
+    {"id": "SellosGeometricos", "nombre": "Sellos Geométricos (Mito vs. Verdad)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Desmontar mitos locales y explicar divergencias documentales.", "que_muestra": "Sellos de lacre partiéndose, cifra gigante en pergamino, pantalla partida, sello MITO/VERDAD y tachado rojo."},
     {"id": "DocumentalYT16x9", "nombre": "Documental TV 16:9 (YPP)", "plataformas": ["youtube_long"], "aspecto": "16:9 (1920×1080)", "duracion_objetivo": "8–15 min (mid-roll YPP) o cápsula 1–3 min", "objetivo": "Retención larga, horas YPP y suscripciones.", "que_muestra": "Barra de capítulos, año odómetro, documento en marco museo, lupa OCR, clips, mapa de Murcia y fuentes."},
     {"id": "TikTokArchivoHook", "nombre": "Short / TikTok Gancho Rápido", "plataformas": ["youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "25–58 s (YT Shorts) o 61–90 s (TikTok Creator Rewards)", "objetivo": "Retención 0–1,5 s, repeticiones y compartidos.", "que_muestra": "Hook de impacto con flash obturador, contador 01/04, lupa OCR, karaoke palabra a palabra y CTA final."},
     {"id": "FacebookMemoria", "nombre": "Memoria de Murcia (FB 35–65+)", "plataformas": ["facebook"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–75 s", "objetivo": "Compartidos, comentarios y leads ARCHIVO.", "que_muestra": "Partículas doradas, sello del año, documento completo sin recortes, lupa OCR, subtítulos grandes y debate."},
@@ -179,9 +200,10 @@ def obtener_capacidades_reales_lab() -> dict[str, object]:
     )
     tiene_dav2 = bool(_ruta_modelo_cache("depth_anything_v2_small.onnx") or _ruta_modelo_cache("dav2_small_fp16.onnx"))
     return {
-        "motor_video": "Remotion v4 + FFmpeg EBU R128 2-Pass + Sidechain + SFX procedurales",
+        "motor_video": "Remotion v4 + Departamento Audiovisual + FFmpeg EBU R128 2-Pass + Sidechain + SFX",
         "estilos_remotion_reales": _leer_estilos_remotion_reales(),
         "composiciones_plataforma": ["FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9", "LabEditorial"],
+        "composiciones_departamento": list(MODOS_DEPARTAMENTO_AUDIOVISUAL),
         "catalogo_modos_ui": list(CATALOGO_MODOS_VIDEO_UI),
         "ocr": {"tesseract": bool(pytesseract is not None and shutil.which("tesseract")), "paddleocr": _tiene_modulo("paddleocr")},
         "alineacion_palabras": {"whisperx": _tiene_modulo("whisperx"), "faster_whisper": _tiene_modulo("faster_whisper"), "fallback_silabico_srt": True},
@@ -870,7 +892,7 @@ def extraer_palabras_sincronizadas(
                     res_tr: object = tr_fn(path_mp3, language="es", word_timestamps=True, vad_filter=True)
                     segments: object = res_tr[0] if isinstance(res_tr, tuple) and res_tr else ()
                     out_w: list[dict[str, object]] = []
-                    if hasattr(segments, "__iter__"):
+                    if isinstance(segments, Iterable):
                         for seg in segments:
                             if (time.time() - t0) > timeout_s:
                                 break
@@ -1051,6 +1073,38 @@ def _extraer_hook_y_mito(cofradia: str, titular: str, laminas_texto: list[object
     return hook[:44], mito[:120]
 
 
+def renderizar_con_departamento_audiovisual(
+    *,
+    modo_departamento: str,
+    titulo: str,
+    texto_fuente: str,
+    cofradia: str,
+    fecha_doc: str,
+    fuente_doc: str,
+    out_mp4: str,
+    remotion_dir: str = "remotion_tv",
+) -> str:
+    """Enruta cualquiera de los 7 modos nuevos o `AUTO_DEPARTAMENTO` a `departamento_audiovisual.py`."""
+    if importlib.util.find_spec("departamento_audiovisual") is None:
+        raise RuntimeError("departamento_audiovisual.py no está disponible en el repositorio.")
+    depto = importlib.import_module("departamento_audiovisual")
+    fn_prod = getattr(depto, "producir_pieza_audiovisual", None)
+    if not callable(fn_prod):
+        raise RuntimeError("departamento_audiovisual no expone producir_pieza_audiovisual().")
+    modo_eff = "auto" if modo_departamento.strip().upper() == "AUTO_DEPARTAMENTO" else modo_departamento.strip()
+    fn_prod(
+        titulo=titulo,
+        texto_fuente=texto_fuente or titulo,
+        cofradia=cofradia,
+        fecha_doc=fecha_doc,
+        fuente_doc=fuente_doc,
+        modo=modo_eff,
+        remotion_dir=Path(remotion_dir),
+        salida_mp4=Path(out_mp4),
+    )
+    return out_mp4
+
+
 def renderizar_con_remotion_lab(
     tmp_dir: str,
     estilo: str,
@@ -1130,8 +1184,9 @@ def renderizar_con_remotion_lab(
             orig_src = "job_lab/orig.jpg"
 
             citas_auto = list(citas_resaltar or [])
-            for lt in laminas_texto:
-                m = re.search(r"[«\"]([^»\"]{12,120})[»\"]", str((lt if isinstance(lt, dict) else {}).get("cuerpo") or ""))
+            for lt_item in laminas_texto:
+                lt_d = lt_item if isinstance(lt_item, dict) else {}
+                m = re.search(r"[«\"]([^»\"]{12,120})[»\"]", str(lt_d.get("cuerpo") or ""))
                 if m is not None:
                     citas_auto.append(m.group(1))
             cajas_ocr = localizar_cajas_palabras_ocr(doc_rgb, citas_auto)
@@ -1173,7 +1228,8 @@ def renderizar_con_remotion_lab(
             if max(im_s.size) > 1800:
                 im_s.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
             im_s.save(os.path.join(job_dir, fn), quality=90)
-            lt = laminas_texto[idx] if (idx < len(laminas_texto) and isinstance(laminas_texto[idx], dict)) else {}
+            lt_raw = laminas_texto[idx] if idx < len(laminas_texto) else {}
+            lt = lt_raw if isinstance(lt_raw, dict) else {}
             mc = re.search(r"[«\"]([^»\"]{12,135})[»\"]", str(lt.get("cuerpo") or ""))
             escenas.append({"imgSrc": f"job_lab/{fn}", "titulo": str(lt.get("titulo") or cofradia).strip()[:76], "cita": f"«{mc.group(1)}»" if mc is not None else ""})
 
@@ -1290,12 +1346,34 @@ def renderizar_con_remotion_plataforma(
     capitulo_label: str = "",
     cta_texto: str = "",
     timeout_render_s: int = 300,
+    texto_fuente: str = "",
 ) -> str:
-    """Adaptador universal cross-plataforma: permite usar cualquier modo en cualquier red."""
+    """Adaptador universal cross-plataforma: permite usar cualquier modo (incluidos los 7 nuevos) en cualquier red."""
     plat_enum = plataforma if isinstance(plataforma, Plataforma) else Plataforma(plataforma.strip().lower())
     modo_norm = modo_o_estilo.strip()
-    estilos_lab = set(_leer_estilos_remotion_reales())
 
+    for m_dep in MODOS_DEPARTAMENTO_AUDIOVISUAL:
+        if modo_norm.lower() == m_dep.lower():
+            tit_lam = ""
+            if laminas_texto and isinstance(laminas_texto[0], dict):
+                tit_lam = str(laminas_texto[0].get("titulo") or "")
+            cuerpos = [
+                str(x.get("cuerpo") or "").strip()
+                for x in laminas_texto
+                if isinstance(x, dict) and str(x.get("cuerpo") or "").strip()
+            ]
+            texto_doc = texto_fuente.strip() or "\n\n".join(cuerpos) or hook_titulo or cofradia
+            return renderizar_con_departamento_audiovisual(
+                modo_departamento=m_dep,
+                titulo=hook_titulo or tit_lam or cofradia,
+                texto_fuente=texto_doc,
+                cofradia=cofradia,
+                fecha_doc=fecha_doc,
+                fuente_doc=periodico,
+                out_mp4=out_mp4,
+            )
+
+    estilos_lab = set(_leer_estilos_remotion_reales())
     if plat_enum == Plataforma.YOUTUBE_LONG:
         comp_id, estilo_eff = "DocumentalYT16x9", "prensa_macro"
     elif modo_norm.lower() in estilos_lab:
