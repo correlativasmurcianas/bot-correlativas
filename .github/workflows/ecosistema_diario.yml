@@ -16,6 +16,7 @@ on:
         type: choice
         options:
           - completo
+          - solo_plano_control
           - solo_telegram_y_publicar
           - solo_videoteca
           - solo_auditorias
@@ -56,7 +57,6 @@ jobs:
           docker pull "$IMAGE" 2>&1 | tee /tmp/docker_pull.log
           echo "=== docker images ==="
           docker images "ghcr.io/correlativasmurcianas/correlativas-base" --digests
-          echo "=== versión / digest ==="
           DIGEST=$(docker image inspect --format='{{join .RepoDigests ", "}}' "$IMAGE" || true)
           CREATED=$(docker image inspect --format='{{.Created}}' "$IMAGE" || true)
           echo "Imagen: $IMAGE"
@@ -93,6 +93,11 @@ jobs:
       DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
       WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
       VIDEOTECA_DRIVE_FOLDER_ID: ${{ vars.VIDEOTECA_DRIVE_FOLDER_ID || 'VIDEOTECA_CLIPS_MURCIA' }}
+      FB_REELS_DRIVE_FOLDER_ID: ${{ vars.FB_REELS_DRIVE_FOLDER_ID || 'FACEBOOK_REELS_PROPIOS' }}
+      MAX_CANDIDATOS_VIDEO: ${{ vars.MAX_CANDIDATOS_VIDEO || '120' }}
+      VIDEOTECA_BATCH_VISION: ${{ vars.VIDEOTECA_BATCH_VISION || '4' }}
+      VIDEOTECA_MODO_ARCHIVO: ${{ vars.VIDEOTECA_MODO_ARCHIVO || '1' }}
+      VIDEOTECA_USAR_WHISPER: ${{ vars.VIDEOTECA_USAR_WHISPER || '1' }}
       DRIVE_SHARED_DRIVE: ${{ vars.DRIVE_SHARED_DRIVE || '' }}
       DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
       DRIVE_OAUTH_CLIENT_ID: ${{ secrets.DRIVE_OAUTH_CLIENT_ID }}
@@ -177,7 +182,7 @@ jobs:
           unset GEMINI_API_KEY GROQ_API_KEY CEREBRAS_API_KEY ZAI_API_KEY SAMBANOVA_API_KEY NVIDIA_API_KEY COHERE_API_KEY CF_API_TOKEN OPENROUTER_API_KEY MISTRAL_API_KEY
           unset DRIVE_UPLOAD_URL WEBAPP_SECRET GCP_SA_KEY SHEET_ID META_ACCESS_TOKEN FB_PAGE_TOKEN TIKTOK_CLIENT_KEY TIKTOK_CLIENT_SECRET TIKTOK_REFRESH_TOKEN TIKTOK_ACCESS_TOKEN THREADS_ACCESS_TOKEN YOUTUBE_CLIENT_SECRET YOUTUBE_OAUTH_ACCESS_TOKEN YOUTUBE_OAUTH_REFRESH_TOKEN ARCHIVO_FORM_ENDPOINT KOFI_PAGE_URL
 
-          NUEVOS_PY="ecosistema_contratos.py sheets_drive_seguro.py notificador.py radar_tendencias_y_visual_qa.py ecosistema_preparador.py fb_reels_fabrica.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py facebook_mirror.py repurpose_omnicanal.py youtube_especialista_y_docs.py tiktok_threads_especialistas.py monetizacion_funnel.py landing_y_pwa_pages.py landing_generador_static.py"
+          NUEVOS_PY="ecosistema_contratos.py motor_editorial_rigor.py sincronizador_plano_control.py sheets_drive_seguro.py notificador.py radar_tendencias_y_visual_qa.py ecosistema_preparador.py fb_reels_fabrica.py salzillo_buscador_lagunas.py libro_derechos.py libro_maquetador_typst.py salzillo_catastro_cache.py videoteca_fuentes_y_buscador.py videoteca_editor_identificador.py telegram_aprobacion_hub.py agentes_especialistas_plataforma.py auditor_facebook_v2.py fb_publicador_aprobado.py facebook_mirror.py repurpose_omnicanal.py youtube_especialista_y_docs.py tiktok_threads_especialistas.py monetizacion_funnel.py landing_y_pwa_pages.py landing_generador_static.py"
           PRESENTES=""
           for f in $NUEVOS_PY tests_ecosistema_completo.py; do
             if [ -f "$f" ]; then PRESENTES="$PRESENTES $f"; fi
@@ -185,6 +190,7 @@ jobs:
           if [ -n "$PRESENTES" ]; then
             if command -v ruff >/dev/null 2>&1; then
               ruff check $PRESENTES --select E9,F63,F7,F82,F823
+              ruff check $PRESENTES --select F401,B,S --ignore S110,S112,S311,S603
             else
               echo "::warning::ruff no está instalado en el contenedor."
             fi
@@ -204,11 +210,11 @@ jobs:
             python -m unittest -v tests_ecosistema_completo.py
           fi
 
-      - name: Sincronizar aprobaciones Telegram (aislado de solo_videoteca)
+      - name: Sincronizar alertas/acciones Telegram (opcional)
         timeout-minutes: 5
         if: env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != '' && (env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar')
         run: |
-          python telegram_aprobacion_hub.py --db estado/ecosistema.db --max-envios 5
+          python telegram_aprobacion_hub.py --db estado/ecosistema.db --max-envios 5 || echo "::warning::Telegram opcional con error; se continúa."
 
       - name: Auditores Independientes con Visión y Tendencias (FB / YT / TikTok / Threads)
         timeout-minutes: 10
@@ -229,10 +235,15 @@ jobs:
             python tiktok_threads_especialistas.py --db estado/ecosistema.db --red threads --modo auditar $SYNC_FLAG
           fi
 
-      - name: Videoteca Histórica (Buscador 0-tokens + Sheets + Corte efímero /tmp + Telegram)
-        timeout-minutes: 15
+      - name: Videoteca Histórica v12/v2 (Buscador 0-tokens + Lotes 2×2 + Cofradía/Paso + Borrados)
+        timeout-minutes: 18
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_videoteca'
         run: |
+          # Opcionales gratuitos en CPU (fallback automático a FFmpeg + RTVE .vtt si no instalan)
+          python -c "import scenedetect" 2>/dev/null || pip install --no-cache-dir -q "scenedetect[opencv-headless]" || true
+          if [ "${VIDEOTECA_USAR_WHISPER}" = "1" ]; then
+            python -c "import faster_whisper" 2>/dev/null || pip install --no-cache-dir -q faster-whisper || true
+          fi
           BUSCAR_FLAGS=""
           if [ "$MODO_EXEC" != "solo_videoteca" ]; then
             BUSCAR_FLAGS="--rotar-ejes --max-queries-eje 2"
@@ -246,7 +257,7 @@ jobs:
             python videoteca_editor_identificador.py --db estado/ecosistema.db --limit-videos 2 $SUBIR_FLAG
           fi
 
-      - name: Fábrica Reels Facebook 2-Fases (Guion -> Render Remotion MP4 -> sendVideo Telegram)
+      - name: Fábrica Reels Facebook (Fuente Cerrada + Remotion MP4 + QA Visual fail-closed)
         timeout-minutes: 15
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
         run: |
@@ -267,7 +278,7 @@ jobs:
             python ecosistema_preparador.py --db estado/ecosistema.db --plataformas "$REDES_EXTRA" --max-por-plataforma 2 $DRY_RUN_FLAG
           fi
 
-      - name: Publicar SOLO piezas Aceptadas en Telegram (SHA-256 verificado)
+      - name: Publicar piezas Aprobadas (SHA-256 verificado)
         timeout-minutes: 10
         if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_telegram_y_publicar'
         run: |
@@ -283,6 +294,14 @@ jobs:
           if [ -n "$THREADS_ACCESS_TOKEN" ] || [ -n "$DRY_RUN_FLAG" ]; then
             python tiktok_threads_especialistas.py --db estado/ecosistema.db --red threads --modo publicar $DRY_RUN_FLAG
           fi
+
+      - name: Plano de Control Bidireccional (Sheets <-> SQLite + Observadores + Reorden Colas + Cambios Tendencia)
+        timeout-minutes: 6
+        if: env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_plano_control' || env.MODO_EXEC == 'solo_auditorias' || env.MODO_EXEC == 'solo_telegram_y_publicar' || env.MODO_EXEC == 'solo_videoteca'
+        run: |
+          NO_SH=""
+          if [ -n "$DRY_RUN_FLAG" ]; then NO_SH="--no-sheets"; fi
+          python sincronizador_plano_control.py --db estado/ecosistema.db --reordenar-colas --destilar-max 4 $NO_SH
 
       - name: Embudo Monetización ARCHIVO y Landing Estática
         timeout-minutes: 5
@@ -311,12 +330,11 @@ jobs:
           path: estado/ecosistema.db
           key: ecosistema-db-${{ github.run_id }}
 
-      - name: Notificar fallo a Telegram (si el job falla)
+      - name: Notificar fallo a Telegram (opcional)
         timeout-minutes: 2
         if: failure() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
         run: |
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          MSG="⚠️ <b>Fallo en Ecosistema Omnicanal</b> (${MODO_EXEC})%0A🔗 ${RUN_URL}"
           curl --silent --max-time 10 --max-redirs 0 -X POST \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             -d "chat_id=${TELEGRAM_CHAT_ID}" \
@@ -345,7 +363,7 @@ jobs:
 
           vid = leer("videoteca_indice.json")
           clips = leer("videoteca_clips.json")
-          tg = leer("telegram_aprobaciones.json")
+          plano = leer("plano_control_resumen.json")
           diag = vid.get("diagnostico_fuentes", {}) if isinstance(vid.get("diagnostico_fuentes"), dict) else {}
           cbs = vid.get("circuit_breakers_abiertos", []) if isinstance(vid.get("circuit_breakers_abiertos"), list) else []
 
@@ -364,9 +382,12 @@ jobs:
                   "diagnostico_fuentes": diag,
                   "circuit_breakers_abiertos": cbs,
               },
-              "telegram": {
-                  "respuestas": tg.get("respuestas_procesadas", {}),
-                  "nuevas_enviadas_count": len(tg.get("nuevas_enviadas", [])) if isinstance(tg.get("nuevas_enviadas"), list) else 0,
+              "plano_control": {
+                  "migradas_desde_tg": plano.get("migradas_desde_tg", 0),
+                  "cambios_humanos": plano.get("cambios_humanos_importados", 0),
+                  "colas_reordenadas": plano.get("colas_reordenadas", {}),
+                  "lecciones_destiladas": plano.get("lecciones_destiladas", 0),
+                  "autonomia": plano.get("autonomia", []),
               },
           }
           (out_dir / "resumen_ecosistema.json").write_text(
@@ -377,20 +398,28 @@ jobs:
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
           if summary_path:
               v = resumen["videoteca"]
-              t = resumen["telegram"]
+              pc = resumen["plano_control"]
               md = (
-                  "## Resumen Ecosistema (sin PII)\n\n"
+                  "## Resumen Ecosistema Omnicanal (sin PII)\n\n"
                   f"- **Modo:** `{resumen['modo']}` (dry_run=`{resumen['dry_run']}`)\n"
                   f"- **Videoteca índice:** {v['encontrados']} encontrados · **{v['nuevos']} nuevos** · "
-                  f"{v['aptos_descarga_auto']} descarga libre · {v['titulares_licencia']} titulares licencia · "
+                  f"{v['aptos_descarga_auto']} descarga libre · {v['titulares_licencia']} licencias · "
                   f"Sheets=`{v['sheets_indice_ok']}`\n"
-                  f"- **Videoteca fuentes:** RTVE=`{diag.get('rtve_hits', 0)}` · IA=`{diag.get('ia_hits', 0)}` · "
-                  f"Wikimedia=`{diag.get('wmc_hits', 0)}` · Europeana=`{diag.get('europeana_hits', 0)}` · "
-                  f"CB abiertos=`{len(cbs)}`\n"
-                  f"- **Videoteca clips:** {v['videos_procesados']} vídeos procesados · **{v['clips_aprobados']} clips aprobados** · "
+                  f"- **Fuentes:** RTVE=`{diag.get('rtve_hits', 0)}` · CinePD=`{diag.get('cine_patrimonio_hits', 0)}` · "
+                  f"RegMurcia=`{diag.get('regmurcia_hits', 0)}` · YTDLP=`{diag.get('youtube_ytdlp_hits', 0)}` · "
+                  f"IA=`{diag.get('ia_hits', 0)}` · WMC=`{diag.get('wmc_hits', 0)}` · "
+                  f"Tombstones=`{diag.get('omitidos_tombstone', 0)}` · CB=`{len(cbs)}`\n"
+                  f"- **Videoteca clips:** {v['videos_procesados']} vídeos · **{v['clips_aprobados']} clips** · "
                   f"Sheets=`{v['sheets_clips_ok']}`\n"
-                  f"- **Telegram:** {t['nuevas_enviadas_count']} nuevas enviadas · respuestas=`{t['respuestas']}`\n"
+                  f"- **Plano de Control:** migradasTG=`{pc['migradas_desde_tg']}` · "
+                  f"cambiosHumanos=`{pc['cambios_humanos']}` · reordenadas=`{pc['colas_reordenadas']}` · "
+                  f"lecciones=`{pc['lecciones_destiladas']}`\n"
               )
+              if isinstance(pc["autonomia"], list) and pc["autonomia"]:
+                  md += "- **Autonomía:** " + " · ".join(
+                      f"`{a.get('plataforma')}`={a.get('modo_autonomia')} ({round(float(a.get('confianza_score', 0))*100)}%)"
+                      for a in pc["autonomia"] if isinstance(a, dict)
+                  ) + "\n"
               errs = diag.get("errores", [])
               if isinstance(errs, list) and errs:
                   md += "\n### Errores Videoteca detectados\n" + "\n".join(f"- `{e}`" for e in errs[:8]) + "\n"
