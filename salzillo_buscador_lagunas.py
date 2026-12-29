@@ -1,57 +1,35 @@
-"""Archivo 1/5 — Buscador multi-archivo de lagunas y cruce hemerográfico (Salzillo).
+"""Buscador multi-archivo de lagunas, bibliografía académica y cruce hemerográfico (Salzillo v2).
 
-Reemplazo completo y retrocompatible con `salzillo_bot.py` y `salzillo_libro_builder.py`.
-Cero tokens IA. Protegido contra SSRF, OOM, WAF/timeouts (circuit breaker por dominio),
-consultas duplicadas y crashes de PyMuPDF (`tobytes`).
+Combina archivos primarios españoles + bibliografía académica abierta (0 tokens IA):
+- AGRM / Archivo General de la Región de Murcia (CARM)
+- Proyecto Carmesí, Archivo Municipal de Murcia (Pandora4), PARES, Hispana SRU,
+  BVPB, BVPH, BNE SPARQL/BDH, CER.es y Digitum UM
+- OpenAlex API + Crossref API + Europeana (opcional) para cubrir documentos NO
+  digitalizados citados en estudios académicos, etiquetados estrictamente como
+  `BIBLIOGRAFIA_SECUNDARIA_CITADA` (jamás mezclados con facsímiles primarios).
+- Detección automática de `[ilegible]` y folios truncados en `Salzillo_Documentos`,
+  `Salzillo_Propiedades` y `Salzillo_Obras_Contratos` para rescate forense.
 
-Compatible con Python 3.12+, Astral ty 1.0, ruff (F401,B,S) y tests_sistema.py.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib
+import importlib.util
 import ipaddress
+import os
 import re
 import time
 import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime
-from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-pymupdf: Any = None
-try:
-    import pymupdf as _pymupdf
-
-    pymupdf = _pymupdf
-except Exception:
-    pass
-
-rf_fuzz: Any = None
-try:
-    from rapidfuzz import fuzz as _rf_fuzz
-
-    rf_fuzz = _rf_fuzz
-except Exception:
-    pass
-
-DDGS: Any = None
-try:
-    from ddgs import DDGS as _DDGS
-
-    DDGS = _DDGS
-except Exception:
-    pass
-
-trafilatura: Any = None
-try:
-    import trafilatura as _trafilatura
-
-    trafilatura = _trafilatura
-except Exception:
-    pass
+from ecosistema_contratos import redactar_secretos, url_publica_segura
 
 TAB_LAGUNAS = "Salzillo_Lagunas"
 TAB_HEM_CRUCE = "Salzillo_Hemeroteca_Cruce"
@@ -66,6 +44,10 @@ _REGEX_XML_PELIGROSO = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _CARM_FORM_TTL_S = 1800.0
 _DOMAIN_COOLDOWN_S = 600.0
 _MAX_FALLOS_DOMINIO = 2
+_UA_ACADEMICA = (
+    "LasCorrelativasSalzillo/2.0 "
+    "(+https://github.com/correlativasmurcianas/bot-correlativas)"
+)
 
 DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
     "regmurcia.com",
@@ -85,6 +67,8 @@ DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
     "cervantesvirtual.com",
     "redalyc.org",
     "scielo.es",
+    "openalex.org",
+    "doi.org",
 )
 
 HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
@@ -138,7 +122,7 @@ HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
         "Aprendices, oficiales, Roque López y cartas de aprendizaje del obrador",
         [
             '("Roque Lopez" OR aprendiz OR aprendizaje OR oficial) AND (salzillo OR zarzillo OR escultor)',
-            "(salzillo OR zarzillo) AND (jesús OR agustin OR riquelme OR belen OR agonia OR librilla OR orihuela)",
+            "(salzillo OR zarzillo) AND (jesus OR agustin OR riquelme OR belen OR agonia OR librilla OR orihuela)",
         ],
     ),
     (
@@ -254,8 +238,17 @@ _QUERIES_EJECUTADAS: set[str] = set()
 _CIRCUIT_STATS: dict[str, int] = {"http_ok": 0, "http_skip_cb": 0, "dedup_query": 0, "ssrf_block": 0}
 
 
+def _mod_opcional(nombre: str) -> object | None:
+    if importlib.util.find_spec(nombre) is None:
+        return None
+    try:
+        return importlib.import_module(nombre)
+    except Exception:
+        return None
+
+
 def reset_estado_red_ram() -> None:
-    """Limpia circuit breakers y cachés en RAM (útil entre tests o turnos)."""
+    """Limpia circuit breakers y cachés en RAM."""
     global _CARM_FORM_CACHE, _CARM_FORM_TS
     _CARM_FORM_CACHE = None
     _CARM_FORM_TS = 0.0
@@ -267,7 +260,6 @@ def reset_estado_red_ram() -> None:
 
 
 def obtener_resumen_circuitos() -> dict[str, object]:
-    """Telemetría compacta de red y ahorro de llamadas."""
     ahora = time.time()
     en_cb = sorted(d for d, exp in _DOMAIN_COOLDOWN.items() if ahora < exp)
     return {
@@ -307,7 +299,6 @@ def _dominio_de_url(url: str) -> str:
 
 
 def _url_externa_segura(url: str) -> bool:
-    """Protección SSRF: solo permite HTTP/HTTPS hacia hosts públicos."""
     try:
         parsed = urlparse(str(url or "").strip())
     except ValueError:
@@ -324,7 +315,7 @@ def _url_externa_segura(url: str) -> bool:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return True
+        return url_publica_segura(url, verificar_dns=False)
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return not (
@@ -353,7 +344,6 @@ def _registrar_fallo_dominio(url: str, status_code: int = 0) -> None:
     dom = _dominio_de_url(url)
     if not dom:
         return
-    # WAF / bloqueo duro: pausa inmediata del dominio en este turno.
     if status_code in (401, 403):
         _DOMAIN_COOLDOWN[dom] = time.time() + _DOMAIN_COOLDOWN_S
         return
@@ -371,27 +361,30 @@ def _registrar_ok_dominio(url: str) -> None:
 
 
 def _http_get_seguro(
-    s: Any,
+    s: object,
     url: str,
     *,
     params: dict[str, str] | None = None,
     headers: dict[str, str] | None = None,
     timeout: tuple[float, float] | float = (8.0, 18.0),
     max_reintentos: int = 2,
-) -> Any | None:
-    """GET resiliente con guardia SSRF, circuit breaker y backoff solo en 429/502/503/504."""
+) -> object | None:
     if not _url_externa_segura(url):
         _CIRCUIT_STATS["ssrf_block"] += 1
         return None
     if _http_en_cooldown(url):
         return None
+    get_fn = getattr(s, "get", None)
+    if not callable(get_fn):
+        return None
 
     for intento in range(max_reintentos):
         try:
-            r = s.get(url, params=params, headers=headers, timeout=timeout)
-            status = int(getattr(r, "status_code", 0) or 0)
+            r: object = get_fn(url, params=params, headers=headers, timeout=timeout)
+            status = _safe_int(getattr(r, "status_code", 0), 0)
+            hdrs = getattr(r, "headers", None)
             if status == 200:
-                cl_raw = str((getattr(r, "headers", None) or {}).get("content-length") or "").strip()
+                cl_raw = str(hdrs.get("content-length") or "").strip() if isinstance(hdrs, dict) or hasattr(hdrs, "get") else ""
                 if cl_raw.isdigit() and int(cl_raw) > MAX_DOWNLOAD_BYTES:
                     return None
                 _registrar_ok_dominio(url)
@@ -402,7 +395,7 @@ def _http_get_seguro(
             if status in (404, 410):
                 return None
             if status in (429, 502, 503, 504) and intento + 1 < max_reintentos:
-                retry_hdr = str((getattr(r, "headers", None) or {}).get("Retry-After") or "").strip()
+                retry_hdr = str(hdrs.get("Retry-After") or "").strip() if hasattr(hdrs, "get") else ""
                 espera = float(retry_hdr) if retry_hdr.isdigit() else 2.0 * (intento + 1)
                 time.sleep(min(espera, 10.0))
                 continue
@@ -418,21 +411,24 @@ def _http_get_seguro(
 
 
 def _http_post_seguro(
-    s: Any,
+    s: object,
     url: str,
     *,
     data: dict[str, str] | None = None,
     headers: dict[str, str] | None = None,
     timeout: tuple[float, float] | float = (10.0, 22.0),
-) -> Any | None:
+) -> object | None:
     if not _url_externa_segura(url):
         _CIRCUIT_STATS["ssrf_block"] += 1
         return None
     if _http_en_cooldown(url):
         return None
+    post_fn = getattr(s, "post", None)
+    if not callable(post_fn):
+        return None
     try:
-        r = s.post(url, data=data, headers=headers, timeout=timeout)
-        status = int(getattr(r, "status_code", 0) or 0)
+        r: object = post_fn(url, data=data, headers=headers, timeout=timeout)
+        status = _safe_int(getattr(r, "status_code", 0), 0)
         if status == 200:
             _registrar_ok_dominio(url)
             return r
@@ -450,8 +446,7 @@ def _url_carm_busqueda(query: str, solo_imagenes: bool = False) -> str:
     )
 
 
-def _descubrir_campos_carm(s: Any) -> dict[str, str]:
-    """Descubre dinámicamente campos del buscador CARM con TTL de 30 min."""
+def _descubrir_campos_carm(s: object) -> dict[str, str]:
     global _CARM_FORM_CACHE, _CARM_FORM_TS
     if _CARM_FORM_CACHE is not None and (time.time() - _CARM_FORM_TS) < _CARM_FORM_TTL_S:
         return dict(_CARM_FORM_CACHE)
@@ -511,7 +506,7 @@ def _extraer_anio_flexible(txt: str, default: int = 1780) -> int:
 
 
 def _enviar_formulario_html(
-    s: Any,
+    s: object,
     url_form: str,
     termino: str,
     campos_preferidos: tuple[str, ...] = (),
@@ -525,7 +520,7 @@ def _enviar_formulario_html(
 
     base_r0 = str(getattr(r0, "url", url_form))
     soup = BeautifulSoup(txt0, "html.parser")
-    form_elegido: Any = None
+    form_elegido = None
     for fm in soup.find_all("form"):
         if any(
             str(i.get("type") or "text").lower() in ("text", "search")
@@ -586,14 +581,29 @@ def _enviar_formulario_html(
     return str(getattr(r1, "text", "") or ""), str(getattr(r1, "url", action))
 
 
-def asegurar_pestanas_lagunas(sheets_svc: Any, sheet_id: str, sheets_exec_fn: Any) -> dict[str, int]:
+def asegurar_pestanas_lagunas(sheets_svc: object, sheet_id: str, sheets_exec_fn: object) -> dict[str, int]:
     """Crea (si faltan) Salzillo_Lagunas y Salzillo_Hemeroteca_Cruce."""
-    meta = sheets_exec_fn(sheets_svc.spreadsheets().get(spreadsheetId=sheet_id))
-    ids: dict[str, int] = {
-        str(s["properties"]["title"]): int(s["properties"]["sheetId"])
-        for s in (meta.get("sheets", []) if isinstance(meta, dict) else [])
-        if isinstance(s, dict) and isinstance(s.get("properties"), dict)
-    }
+    if not callable(sheets_exec_fn):
+        return {}
+    sp_fn = getattr(sheets_svc, "spreadsheets", None)
+    if not callable(sp_fn):
+        return {}
+    sp = sp_fn()
+    get_fn = getattr(sp, "get", None)
+    batch_fn = getattr(sp, "batchUpdate", None)
+    vals_fn = getattr(sp, "values", None)
+    if not (callable(get_fn) and callable(batch_fn) and callable(vals_fn)):
+        return {}
+
+    meta_raw: object = sheets_exec_fn(get_fn(spreadsheetId=sheet_id))
+    meta_sheets = meta_raw.get("sheets", []) if isinstance(meta_raw, dict) else []
+    ids: dict[str, int] = {}
+    if isinstance(meta_sheets, list):
+        for sh in meta_sheets:
+            if isinstance(sh, dict) and isinstance(sh.get("properties"), dict):
+                pr = sh["properties"]
+                ids[str(pr.get("title") or "")] = _safe_int(pr.get("sheetId"), 0)
+
     esquemas: dict[str, list[str]] = {
         TAB_LAGUNAS: [
             "ID_Laguna", "Eje_Biografico", "Anio_Inicio", "Anio_Fin", "Prioridad",
@@ -607,33 +617,41 @@ def asegurar_pestanas_lagunas(sheets_svc: Any, sheet_id: str, sheets_exec_fn: An
             "Cita_Literal", "URL_Drive", "Estado_Validacion",
         ],
     }
+    vals_obj = vals_fn()
+    upd_fn = getattr(vals_obj, "update", None)
     for nom, cols in esquemas.items():
         if nom not in ids:
-            resp = sheets_exec_fn(
-                sheets_svc.spreadsheets().batchUpdate(
+            resp: object = sheets_exec_fn(
+                batch_fn(
                     spreadsheetId=sheet_id,
                     body={"requests": [{"addSheet": {"properties": {"title": nom}}}]},
                 )
             )
-            ids[nom] = int(resp["replies"][0]["addSheet"]["properties"]["sheetId"])
-            sheets_exec_fn(
-                sheets_svc.spreadsheets().values().update(
-                    spreadsheetId=sheet_id,
-                    range=f"'{nom}'!A1",
-                    valueInputOption="RAW",
-                    body={"values": [cols]},
+            if isinstance(resp, dict) and isinstance(resp.get("replies"), list) and resp["replies"]:
+                r0 = resp["replies"][0]
+                if isinstance(r0, dict) and isinstance(r0.get("addSheet"), dict):
+                    pr2 = r0["addSheet"].get("properties")
+                    if isinstance(pr2, dict):
+                        ids[nom] = _safe_int(pr2.get("sheetId"), 0)
+            if callable(upd_fn):
+                sheets_exec_fn(
+                    upd_fn(
+                        spreadsheetId=sheet_id,
+                        range=f"'{nom}'!A1",
+                        valueInputOption="RAW",
+                        body={"values": [cols]},
+                    )
                 )
-            )
     return ids
 
 
 def _extraer_protocolos_vecinos(
-    docs_rows: list[list[Any]],
-    props_rows: list[list[Any]],
-    obras_rows: list[list[Any]],
+    docs_rows: list[list[object]],
+    props_rows: list[list[object]],
+    obras_rows: list[list[object]],
 ) -> list[tuple[int, str]]:
     cajas: dict[int, int] = {}
-    tuplas: list[tuple[list[Any], int, int]] = []
+    tuplas: list[tuple[list[object], int, int]] = []
     tuplas.extend((x, 1, 3) for x in (docs_rows or []))
     tuplas.extend((x, 0, 2) for x in (props_rows or []))
     tuplas.extend((x, 0, 2) for x in (obras_rows or []))
@@ -660,9 +678,9 @@ def _extraer_protocolos_vecinos(
 
 
 def _extraer_red_actores_desde_corpus(
-    docs_rows: list[list[Any]],
-    props_rows: list[list[Any]],
-    obras_rows: list[list[Any]],
+    docs_rows: list[list[object]],
+    props_rows: list[list[object]],
+    obras_rows: list[list[object]],
 ) -> list[tuple[str, str]]:
     conteo: dict[str, int] = {}
 
@@ -710,20 +728,38 @@ def _extraer_red_actores_desde_corpus(
 
 
 def analizar_lagunas_cronologicas(
-    docs_rows: list[list[Any]],
-    props_rows: list[list[Any]],
-    obras_rows: list[list[Any]],
-    indice_rows: list[list[Any]],
-) -> list[dict[str, Any]]:
-    """Detecta huecos temporales (incluido cierre hasta 1785) evitando duplicar pendientes."""
+    docs_rows: list[list[object]],
+    props_rows: list[list[object]],
+    obras_rows: list[list[object]],
+    indice_rows: list[list[object]],
+) -> list[dict[str, object]]:
+    """Detecta huecos temporales, documentos con `[ilegible]`/truncados y fuentes académicas."""
     por_anio: dict[int, int] = {}
+    rescate_ilegibles: list[tuple[int, str, str, str]] = []
     for r in docs_rows or []:
-        if len(r) >= 2:
-            y = _safe_int(r[1], 0)
-            if ANIO_MIN <= y <= ANIO_MAX:
-                por_anio[y] = por_anio.get(y, 0) + 1
+        if len(r) < 9:
+            continue
+        y = _safe_int(r[1], 0)
+        if ANIO_MIN <= y <= ANIO_MAX:
+            por_anio[y] = por_anio.get(y, 0) + 1
+        sig = str(r[3] or "").strip()
+        escr = str(r[4] or "").strip()
+        txt_d = str(r[8] or "")
+        grado = str(r[12] if len(r) > 12 else "").upper()
+        n_ileg = len(re.findall(r"\[(?:ilegible|dudoso|\?)[^\]]*\]", txt_d, re.I))
+        truncado = "folios transcritos" in txt_d.lower() or "PARCIAL" in grado or "DUDOSA" in grado
+        if n_ileg >= 2 or truncado or "ilegible" in _limpiar(escr):
+            rescate_ilegibles.append((y, sig, f"ilegibles={n_ileg}, escribano='{escr}', grado={grado}", str(r[0] or "")))
 
-    # Contabiliza años que ya tienen registros pendientes en Salzillo_Indice para priorizar mejor.
+    for ro in obras_rows or []:
+        if len(ro) >= 8:
+            y_o = _safe_int(ro[0], 0)
+            sig_o = str(ro[2] or "").strip()
+            ob_txt = str(ro[4] or "")
+            imp_txt = str(ro[7] or "")
+            if "ilegible" in _limpiar(f"{ob_txt} {imp_txt}") and sig_o:
+                rescate_ilegibles.append((y_o, sig_o, f"Obra/importe ilegible en {sig_o}", sig_o))
+
     pend_por_anio: dict[int, int] = {}
     for ri in indice_rows or []:
         if len(ri) >= 8 and str(ri[7]).strip().upper() in ("PENDIENTE", "ERROR_IA_REINTENTAR"):
@@ -732,7 +768,7 @@ def analizar_lagunas_cronologicas(
                 pend_por_anio[yi] = pend_por_anio.get(yi, 0) + 1
 
     hoy = datetime.now().strftime("%Y-%m-%d %H:%M")
-    lagunas: list[dict[str, Any]] = []
+    lagunas: list[dict[str, object]] = []
     ids_vistos: set[str] = set()
 
     def _add(
@@ -767,6 +803,25 @@ def analizar_lagunas_cronologicas(
             }
         )
 
+    # Prioridad máxima: documentos propios con [ilegible] o lectura parcial + bibliografía externa por año.
+    vistos_rescate: set[str] = set()
+    for yr, sigr, motr, _ in rescate_ilegibles[:16]:
+        if sigr in vistos_rescate:
+            continue
+        vistos_rescate.add(sigr)
+        sig_q = re.sub(r",?\s*fol\.?.*$", "", sigr, flags=re.I).strip()
+        _add(
+            "RESCATE_ILEGIBLE",
+            yr or ANIO_MIN,
+            yr or ANIO_MAX,
+            "ALTA",
+            f"Rescate paleográfico / bibliográfico requerido en [{yr}] {sigr}: {motr}.",
+            f'Francisco Salzillo "{sig_q}"' if sig_q else f"Francisco Salzillo {yr}",
+            "OPENALEX_ACADEMICO",
+            f"https://api.openalex.org/works?search={quote(f'Francisco Salzillo {yr or 1750}')}",
+            estado="RESCATE_PENDIENTE",
+        )
+
     hueco_ini: int | None = None
     for y in range(1698, 1786):
         if y not in por_anio:
@@ -789,7 +844,6 @@ def analizar_lagunas_cronologicas(
                     _url_carm_busqueda(q, solo_imagenes=False),
                 )
             hueco_ini = None
-    # Cierre del hueco final si alcanza 1785.
     if hueco_ini is not None and (1785 - hueco_ini + 1) >= 2:
         en_cola = sum(pend_por_anio.get(yy, 0) for yy in range(hueco_ini, 1786))
         extra = f" ({en_cola} ya en cola)" if en_cola > 0 else ""
@@ -820,6 +874,21 @@ def analizar_lagunas_cronologicas(
                     _url_carm_busqueda(q, solo_imagenes=False),
                 )
 
+    # Motores bibliográficos académicos para recuperar datos de legajos no digitalizados en CARM
+    for q_oa, mot_oa in (
+        ("Francisco Salzillo protocolo notarial Murcia", "OpenAlex: estudios con protocolos notariales no digitalizados."),
+        ("Nicolas Salzillo Capua Murcia testamento 1727", "OpenAlex: orígenes italianos y testamento de Nicolás."),
+        ("Francisco Salzillo testamento 1783 Capuchinas Roque Lopez", "OpenAlex: testamento 1783, Capuchinas y obrador."),
+        ("Francisco Salzillo escultura vestir policromia seda", "OpenAlex: técnica material, enlienzado y seda."),
+    ):
+        _add("ACADEMICO_OPENALEX", ANIO_MIN, 2026, "ALTA", mot_oa, q_oa, "OPENALEX_ACADEMICO", f"https://api.openalex.org/works?search={quote(q_oa)}")
+
+    for q_cr, mot_cr in (
+        ("Francisco Salzillo Murcia escultura", "Crossref: monografías y artículos académicos sobre Salzillo."),
+        ("Roque Lopez discipulo Salzillo Murcia", "Crossref: obrador y discípulos de Salzillo."),
+    ):
+        _add("ACADEMICO_CROSSREF", ANIO_MIN, 2026, "MEDIA", mot_cr, q_cr, "CROSSREF_ACADEMICO", f"https://api.crossref.org/works?query={quote(q_cr)}")
+
     _add("CARMESI_AUTOMATICO", ANIO_MIN, 1900, "ALTA", "Partidas bautismo/defunción y documentos Murcia en Proyecto Carmesí.", "Salzillo", "CARMESI", "https://www.regmurcia.com/servlet/s.Sl?METHOD=FRMSENCILLA2&sit=c,373,m,139,serv,Carmesi")
     _add("AMM_ARCHIVO", ANIO_MIN, 1945, "ALTA", "Actas capitulares, padrones y fondos en Archivo Municipal de Murcia.", "Salzillo", "AMM_ARCHIVO", "https://www.archivodemurcia.es/p_pandora4/results.vm?o=&w=Salzillo&f=&l=25&t=%2Bcreation&s=0&c=1&lang=es&view=archivo")
     _add("AMM_HEMEROTECA", 1800, 1945, "ALTA", "Prensa histórica municipal de Murcia sobre obras y restauraciones.", "Salzillo", "AMM_HEMEROTECA", "https://www.archivodemurcia.es/p_pandora4/results.vm?o=&w=Salzillo&f=&l=25&t=%2Bcreation&s=0&c=1&lang=es&view=hemeroteca")
@@ -830,6 +899,7 @@ def analizar_lagunas_cronologicas(
     _add("BVPH_PRENSA", 1777, 1945, "ALTA", "Prensa histórica española (BVPH) sobre enlienzados, accidentes y 1936.", "Salzillo Murcia", "BVPH", "https://prensahistorica.mcu.es/es/consulta/busqueda.do")
     _add("BNE_SPARQL_BDH", 1750, 1945, "ALTA", "BNE Datos Abiertos SPARQL + Biblioteca Digital Hispánica.", "Salzillo", "BNE", "https://bdh.bne.es/bnesearch/Search.do")
     _add("CERES_MUSEOS", ANIO_MIN, 1935, "ALTA", "CER.es Museos de España: fichas materiales, medidas y fotos antiguas.", "Salzillo", "CERES", "https://ceres.mcu.es/pages/Main")
+    _add("EUROPEANA_PATRIMONIO", ANIO_MIN, 1945, "MEDIA", "Europeana: piezas y bibliografía patrimonial sobre Salzillo.", "Salzillo", "EUROPEANA", "https://api.europeana.eu/record/v2/search.json")
 
     for q_um, mot_um in (
         ("Salzillo testamento inventario protocolo", "Transcripciones de testamento/inventarios en UM."),
@@ -855,8 +925,261 @@ def analizar_lagunas_cronologicas(
     return lagunas
 
 
+def _reconstruir_abstract_openalex(inv_idx: object) -> str:
+    if not isinstance(inv_idx, dict):
+        return ""
+    pos_map: dict[int, str] = {}
+    for palabra, pos_list in inv_idx.items():
+        if not isinstance(pos_list, list):
+            continue
+        for pos in pos_list:
+            if isinstance(pos, int) and 0 <= pos < 600:
+                pos_map[pos] = str(palabra)
+    if not pos_map:
+        return ""
+    return " ".join(pos_map[p] for p in sorted(pos_map.keys()))
+
+
+def _extraer_signaturas_de_texto(texto: str) -> set[str]:
+    sigs: set[str] = set()
+    for m in re.finditer(r"\b(NOT|HACIENDA|CAJ|LEG)[,\s]+(\d{3,5})\b", texto, re.I):
+        sigs.add(f"{m.group(1).upper()},{m.group(2)}")
+    for m2 in re.finditer(r"\bAHPM\s*(?:leg\.?|prot\.?|caja)?\s*(\d{3,5})\b", texto, re.I):
+        sigs.add(f"NOT,{m2.group(1)}")
+    return sigs
+
+
+def _buscar_openalex_academico(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+    sigs_detectadas: set[str],
+) -> list[dict[str, object]]:
+    """Consulta OpenAlex API (gratuita, sin clave) para hallar estudios y legajos citados."""
+    dedup_k = f"OA|{query}"
+    if dedup_k in _QUERIES_EJECUTADAS:
+        _CIRCUIT_STATS["dedup_query"] += 1
+        return []
+    _QUERIES_EJECUTADAS.add(dedup_k)
+
+    r = _http_get_seguro(
+        s,
+        "https://api.openalex.org/works",
+        params={
+            "search": query,
+            "per-page": "10",
+            "select": "id,doi,title,publication_year,authorships,primary_location,open_access,abstract_inverted_index",
+        },
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception:
+        return []
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for wk in results:
+        if not isinstance(wk, dict):
+            continue
+        tit = str(wk.get("title") or "").strip()
+        if not tit or not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia", "roque lopez")):
+            continue
+        oa_id = str(wk.get("id") or "").split("/")[-1]
+        doi = str(wk.get("doi") or "").strip()
+        pub_y = _safe_int(wk.get("publication_year"), 0)
+
+        oa_obj = wk.get("open_access")
+        oa_url = str(oa_obj.get("oa_url") or "") if isinstance(oa_obj, dict) else ""
+        prim_loc = wk.get("primary_location")
+        landing_u = str(prim_loc.get("landing_page_url") or "") if isinstance(prim_loc, dict) else ""
+        url_fuente = oa_url or doi or landing_u or f"https://openalex.org/{oa_id}"
+        if not _url_externa_segura(url_fuente):
+            continue
+
+        autores_raw = wk.get("authorships")
+        autores: list[str] = []
+        if isinstance(autores_raw, list):
+            for au in autores_raw[:3]:
+                if isinstance(au, dict) and isinstance(au.get("author"), dict):
+                    dn = str(au["author"].get("display_name") or "").strip()
+                    if dn:
+                        autores.append(dn)
+        autor_str = ", ".join(autores) or "Autor académico"
+
+        abst = _reconstruir_abstract_openalex(wk.get("abstract_inverted_index"))
+        sigs_detectadas.update(_extraer_signaturas_de_texto(f"{tit} {abst}"))
+
+        clave = f"BNE:OA_{oa_id or _md5_corto(url_fuente, 8)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        anio_hist = min(ANIO_MAX_EXT, _extraer_anio_flexible(f"{tit} {abst}", 1780))
+        cita_acad = f"[BIBLIOGRAFIA_SECUNDARIA_CITADA: {autor_str} ({pub_y or 's/f'})]"
+        res_abs = f"{cita_acad} {tit}. {abst[:240]}".strip()
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": anio_hist,
+                "signatura": f"BIBLIO_OA_{oa_id[:10]}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": res_abs[:420],
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out
+
+
+def _buscar_crossref_academico(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+    sigs_detectadas: set[str],
+) -> list[dict[str, object]]:
+    """Consulta Crossref API para localizar monografías y artículos citados."""
+    dedup_k = f"CR|{query}"
+    if dedup_k in _QUERIES_EJECUTADAS:
+        _CIRCUIT_STATS["dedup_query"] += 1
+        return []
+    _QUERIES_EJECUTADAS.add(dedup_k)
+
+    r = _http_get_seguro(
+        s,
+        "https://api.crossref.org/works",
+        params={"query": query, "rows": "8", "select": "DOI,title,author,published,URL,abstract"},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception:
+        return []
+    msg = data.get("message") if isinstance(data, dict) else None
+    items = msg.get("items") if isinstance(msg, dict) else None
+    if not isinstance(items, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        t_raw = it.get("title")
+        tit = str(t_raw[0] if isinstance(t_raw, list) and t_raw else (t_raw or "")).strip()
+        if not tit or not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "roque lopez")):
+            continue
+        doi = str(it.get("DOI") or "").strip()
+        url_f = str(it.get("URL") or (f"https://doi.org/{doi}" if doi else "")).strip()
+        if not url_f or not _url_externa_segura(url_f):
+            continue
+        abst = re.sub(r"<[^>]+>", " ", str(it.get("abstract") or "")).strip()
+        sigs_detectadas.update(_extraer_signaturas_de_texto(f"{tit} {abst}"))
+
+        auth_raw = it.get("author")
+        autores: list[str] = []
+        if isinstance(auth_raw, list):
+            for au in auth_raw[:2]:
+                if isinstance(au, dict):
+                    nom = f"{au.get('given', '')} {au.get('family', '')}".strip()
+                    if nom:
+                        autores.append(nom)
+        pub_obj = it.get("published")
+        pub_y = 0
+        if isinstance(pub_obj, dict) and isinstance(pub_obj.get("date-parts"), list) and pub_obj["date-parts"]:
+            dp0 = pub_obj["date-parts"][0]
+            if isinstance(dp0, list) and dp0:
+                pub_y = _safe_int(dp0[0], 0)
+
+        h_id = _md5_corto(doi or url_f, 8)
+        clave = f"BNE:CR_{h_id}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        cita = f"[BIBLIOGRAFIA_SECUNDARIA_CITADA: {', '.join(autores) or 'Autor académico'} ({pub_y or 's/f'})]"
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(f"{tit} {abst}", 1780)),
+                "signatura": f"BIBLIO_CR_{h_id}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"{cita} {tit}. {abst[:200]}".strip()[:420],
+                "url_fuente": url_f,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out
+
+
+def _buscar_europeana_salzillo(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    eur_key = os.environ.get("EUROPEANA_API_KEY", "").strip()
+    if not eur_key:
+        return []
+    r = _http_get_seguro(
+        s,
+        "https://api.europeana.eu/record/v2/search.json",
+        params={"wskey": eur_key, "query": query, "rows": "12", "profile": "standard"},
+        timeout=(8.0, 15.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception:
+        return []
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        eid = str(it.get("id") or "").strip()
+        tit_raw = it.get("title")
+        tit = str(tit_raw[0] if isinstance(tit_raw, list) and tit_raw else (tit_raw or "")).strip()
+        if not eid or not tit or "salzillo" not in _limpiar(tit):
+            continue
+        guid = str(it.get("guid") or f"https://www.europeana.eu/item{eid}").strip()
+        if not _url_externa_segura(guid):
+            continue
+        h_id = _md5_corto(eid, 8)
+        clave = f"BNE:EUR_{h_id}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(f"{it.get('year', '')} {tit}", 1770)),
+                "signatura": f"EUROPEANA_{h_id}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[EUROPEANA] {tit[:360]}",
+                "url_fuente": guid,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out
+
+
 def _buscar_carm_paginado(
-    s: Any,
+    s: object,
     query: str,
     eje: str,
     anio_ini: int,
@@ -866,14 +1189,14 @@ def _buscar_carm_paginado(
     max_paginas: int = 5,
     es_sonda_ref_id: bool = False,
     solo_imagenes: bool = True,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     dedup_k = f"CARM|{query}|{anio_ini}|{anio_fin}|{int(solo_imagenes)}"
     if dedup_k in _QUERIES_EJECUTADAS:
         _CIRCUIT_STATS["dedup_query"] += 1
         return []
     _QUERIES_EJECUTADAS.add(dedup_k)
 
-    encontrados: list[dict[str, Any]] = []
+    encontrados: list[dict[str, object]] = []
     busc = _descubrir_campos_carm(s)
     for pag in range(1, max_paginas + 1):
         params: dict[str, str] = {
@@ -942,11 +1265,11 @@ def _buscar_carm_paginado(
     return encontrados
 
 
-def _buscar_carmesi(s: Any, query: str, url_form: str, claves_ya: set[str]) -> list[dict[str, Any]]:
+def _buscar_carmesi(s: object, query: str, url_form: str, claves_ya: set[str]) -> list[dict[str, object]]:
     html_res, base_u = _enviar_formulario_html(s, url_form, query)
     if not html_res:
         return []
-    out: list[dict[str, Any]] = []
+    out: list[dict[str, object]] = []
     for a in BeautifulSoup(html_res, "html.parser").find_all("a", href=True):
         href, txt = str(a["href"]).strip(), re.sub(r"\s+", " ", a.get_text(" ", strip=True))
         if len(txt) < 10 or "METHOD=" not in href or not any(k in _limpiar(txt) for k in ("salz", "salc", "zarz", "alcaraz", "taib", "taiv")):
@@ -973,14 +1296,14 @@ def _buscar_carmesi(s: Any, query: str, url_form: str, claves_ya: set[str]) -> l
     return out
 
 
-def _buscar_amm_pandora4(s: Any, url_res: str, eje: str, claves_ya: set[str]) -> list[dict[str, Any]]:
+def _buscar_amm_pandora4(s: object, url_res: str, eje: str, claves_ya: set[str]) -> list[dict[str, object]]:
     r = _http_get_seguro(s, url_res, timeout=(8.0, 16.0), max_reintentos=1)
     if r is None:
         return []
     txt_r = str(getattr(r, "text", "") or "")
     if len(txt_r) < 400:
         return []
-    out: list[dict[str, Any]] = []
+    out: list[dict[str, object]] = []
     for a in BeautifulSoup(txt_r, "html.parser").find_all("a", href=True):
         href, txt = str(a["href"]).strip(), re.sub(r"\s+", " ", a.get_text(" ", strip=True))
         if ("viewer.vm" not in href and "results.vm?q=" not in href) or len(txt) < 6:
@@ -1008,11 +1331,11 @@ def _buscar_amm_pandora4(s: Any, url_res: str, eje: str, claves_ya: set[str]) ->
     return out
 
 
-def _buscar_pares(s: Any, query: str, url_form: str, claves_ya: set[str]) -> list[dict[str, Any]]:
+def _buscar_pares(s: object, query: str, url_form: str, claves_ya: set[str]) -> list[dict[str, object]]:
     html_res, base_u = _enviar_formulario_html(s, url_form, query, campos_preferidos=("texto", "busqueda", "all"))
     if not html_res:
         return []
-    out: list[dict[str, Any]] = []
+    out: list[dict[str, object]] = []
     for a in BeautifulSoup(html_res, "html.parser").find_all("a", href=True):
         href = str(a["href"]).strip()
         if "/catalogo/show/" not in href:
@@ -1044,7 +1367,7 @@ def _buscar_pares(s: Any, query: str, url_form: str, claves_ya: set[str]) -> lis
     return out
 
 
-def _buscar_hispana_sru(s: Any, query: str, claves_ya: set[str]) -> list[dict[str, Any]]:
+def _buscar_hispana_sru(s: object, query: str, claves_ya: set[str]) -> list[dict[str, object]]:
     r = _http_get_seguro(
         s,
         "https://hispana.mcu.es/i18n/sru/sru.cmd",
@@ -1062,12 +1385,11 @@ def _buscar_hispana_sru(s: Any, query: str, claves_ya: set[str]) -> list[dict[st
     ):
         return []
     try:
-        # DTD/ENTITY bloqueados arriba y tamaño acotado a _MAX_XML_BYTES.
         root = ET.fromstring(txt_xml)  # noqa: S314
     except ET.ParseError:
         return []
 
-    out: list[dict[str, Any]] = []
+    out: list[dict[str, object]] = []
     for rec in root.iter():
         if not rec.tag.lower().endswith("recorddata"):
             continue
@@ -1103,11 +1425,11 @@ def _buscar_hispana_sru(s: Any, query: str, claves_ya: set[str]) -> list[dict[st
     return out
 
 
-def _buscar_digibib(s: Any, url_form: str, prefijo: str, query: str, claves_ya: set[str]) -> list[dict[str, Any]]:
+def _buscar_digibib(s: object, url_form: str, prefijo: str, query: str, claves_ya: set[str]) -> list[dict[str, object]]:
     html_res, base_u = _enviar_formulario_html(s, url_form, query, campos_preferidos=("campo", "texto", "general", "busq"))
     if not html_res:
         return []
-    out: list[dict[str, Any]] = []
+    out: list[dict[str, object]] = []
     for a in BeautifulSoup(html_res, "html.parser").find_all("a", href=True):
         href = str(a["href"]).strip()
         if "registro.do" not in href and "grupo.do" not in href:
@@ -1137,8 +1459,8 @@ def _buscar_digibib(s: Any, url_form: str, prefijo: str, query: str, claves_ya: 
     return out
 
 
-def _buscar_bne_sparql_y_bdh(s: Any, claves_ya: set[str]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
+def _buscar_bne_sparql_y_bdh(s: object, claves_ya: set[str]) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
     sparql = """
     PREFIX dcterms: <http://purl.org/dc/terms/>
     PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
@@ -1158,16 +1480,21 @@ def _buscar_bne_sparql_y_bdh(s: Any, claves_ya: set[str]) -> list[dict[str, Any]
     )
     if r is not None and str(getattr(r, "text", "") or "").strip().startswith("{"):
         try:
-            data = r.json()
-            bindings = ((data.get("results") or {}).get("bindings") or []) if isinstance(data, dict) else []
+            json_fn = getattr(r, "json", None)
+            data: object = json_fn() if callable(json_fn) else {}
+            res_obj = data.get("results") if isinstance(data, dict) else None
+            bindings = res_obj.get("bindings") if isinstance(res_obj, dict) else []
         except Exception:
             bindings = []
         for b in bindings if isinstance(bindings, list) else []:
             if not isinstance(b, dict):
                 continue
-            uri = str((b.get("s") or {}).get("value") or "")
-            lbl = str((b.get("label") or {}).get("value") or "")
-            fec = str((b.get("date") or {}).get("value") or "")
+            s_obj = b.get("s")
+            l_obj = b.get("label")
+            d_obj = b.get("date")
+            uri = str(s_obj.get("value") or "") if isinstance(s_obj, dict) else ""
+            lbl = str(l_obj.get("value") or "") if isinstance(l_obj, dict) else ""
+            fec = str(d_obj.get("value") or "") if isinstance(d_obj, dict) else ""
             if not uri or not lbl:
                 continue
             bid = uri.rstrip("/").split("/")[-1]
@@ -1218,11 +1545,11 @@ def _buscar_bne_sparql_y_bdh(s: Any, claves_ya: set[str]) -> list[dict[str, Any]
     return out
 
 
-def _buscar_ceres_museos(s: Any, query: str, url_form: str, claves_ya: set[str]) -> list[dict[str, Any]]:
+def _buscar_ceres_museos(s: object, query: str, url_form: str, claves_ya: set[str]) -> list[dict[str, object]]:
     html_res, base_u = _enviar_formulario_html(s, url_form, query, campos_preferidos=("texto", "autor", "busq"))
     if not html_res:
         return []
-    out: list[dict[str, Any]] = []
+    out: list[dict[str, object]] = []
     for a in BeautifulSoup(html_res, "html.parser").find_all("a", href=True):
         href = str(a["href"]).strip()
         if not any(k in href for k in ("Result", "Viewer", "Ficha", "Object")):
@@ -1254,15 +1581,19 @@ def _buscar_ceres_museos(s: Any, query: str, url_form: str, claves_ya: set[str])
 
 
 def _investigar_web_abierta_y_extraer_signaturas(
-    s: Any, query_web: str, max_hits: int = 6
+    s: object, query_web: str, max_hits: int = 6
 ) -> tuple[list[str], list[str]]:
-    if DDGS is None:
+    ddgs_mod = _mod_opcional("ddgs")
+    ddgs_cls = getattr(ddgs_mod, "DDGS", None) if ddgs_mod is not None else None
+    if not callable(ddgs_cls):
         return [], []
     sigs_halladas: set[str] = set()
     urls_fiables: list[str] = []
     try:
-        with DDGS() as ddgs:
-            resultados = list(ddgs.text(query_web, max_results=max_hits))
+        inst = ddgs_cls()
+        text_fn = getattr(inst, "text", None)
+        resultados_obj: object = text_fn(query_web, max_results=max_hits) if callable(text_fn) else []
+        resultados = list(resultados_obj) if isinstance(resultados_obj, list) else []
     except Exception:
         return [], []
 
@@ -1273,14 +1604,13 @@ def _investigar_web_abierta_y_extraer_signaturas(
         snippet = f"{res.get('title', '')} {res.get('body', '')}"
         if not url or not _url_externa_segura(url):
             continue
-        for m in re.finditer(r"\b(NOT|HACIENDA|CAJ|LEG)[,\s]+(\d{3,5})\b", snippet, re.I):
-            sigs_halladas.add(f"{m.group(1).upper()},{m.group(2)}")
-        for m2 in re.finditer(r"\bAHPM\s*(?:leg\.?|prot\.?|caja)?\s*(\d{3,5})\b", snippet, re.I):
-            sigs_halladas.add(f"NOT,{m2.group(1)}")
+        sigs_halladas.update(_extraer_signaturas_de_texto(snippet))
         if any(dom in url.lower() for dom in DOMINIOS_ABIERTOS_FIABLES) and url not in urls_fiables:
             urls_fiables.append(url)
 
-    if trafilatura is not None:
+    traf_mod = _mod_opcional("trafilatura")
+    ext_fn = getattr(traf_mod, "extract", None) if traf_mod is not None else None
+    if callable(ext_fn):
         for u in urls_fiables[:2]:
             r = _http_get_seguro(s, u, timeout=(6.0, 12.0), max_reintentos=1)
             if r is None:
@@ -1288,11 +1618,8 @@ def _investigar_web_abierta_y_extraer_signaturas(
             html_u = str(getattr(r, "text", "") or "")
             if len(html_u) < 400:
                 continue
-            txt = str(trafilatura.extract(html_u, include_comments=False, include_tables=False) or "")
-            for m in re.finditer(r"\b(NOT|HACIENDA|CAJ|LEG)[,\s]+(\d{3,5})\b", txt, re.I):
-                sigs_halladas.add(f"{m.group(1).upper()},{m.group(2)}")
-            for m2 in re.finditer(r"\bAHPM\s*(?:leg\.?|prot\.?|caja)?\s*(\d{3,5})\b", txt, re.I):
-                sigs_halladas.add(f"NOT,{m2.group(1)}")
+            txt = str(ext_fn(html_u, include_comments=False, include_tables=False) or "")
+            sigs_halladas.update(_extraer_signaturas_de_texto(txt))
     return sorted(sigs_halladas)[:12], urls_fiables[:3]
 
 
@@ -1305,17 +1632,18 @@ def _detectar_filetype_imagen(raw: bytes) -> str:
 
 
 def _unir_imagenes_pdf_seguro(imgs_bin: list[bytes]) -> bytes:
-    """Une imágenes (JPEG/PNG/WebP) en PDF usando `pd.tobytes(deflate=True)`."""
-    if pymupdf is None or not imgs_bin:
+    pymupdf_mod = _mod_opcional("pymupdf")
+    open_fn = getattr(pymupdf_mod, "open", None) if pymupdf_mod is not None else None
+    if not callable(open_fn) or not imgs_bin:
         return b""
-    pd = pymupdf.open()
+    pd = open_fn()
     try:
         for img_b in imgs_bin:
             if not img_b or len(img_b) < 200:
                 continue
             ft = _detectar_filetype_imagen(img_b)
             try:
-                img_d = pymupdf.open(stream=img_b, filetype=ft)
+                img_d = open_fn(stream=img_b, filetype=ft)
                 try:
                     rect = img_d[0].rect
                     pg = pd.new_page(width=rect.width, height=rect.height)
@@ -1332,7 +1660,7 @@ def _unir_imagenes_pdf_seguro(imgs_bin: list[bytes]) -> bytes:
 
 
 def descargar_documento_externo(
-    s: Any, doc: dict[str, Any], max_paginas: int = 16
+    s: object, doc: dict[str, object], max_paginas: int = 16
 ) -> tuple[bytes | None, str, str, list[bytes], str]:
     """Descarga y normaliza documento externo con validación SSRF, tamaño y formato."""
     clave = str(doc.get("clave_doc") or "")
@@ -1347,13 +1675,17 @@ def descargar_documento_externo(
     content = bytes(getattr(r, "content", b"") or b"")
     if not content or len(content) > MAX_DOWNLOAD_BYTES:
         return None, "", "", [], ""
-    ct = str((getattr(r, "headers", None) or {}).get("content-type") or "").lower()
+    hdrs = getattr(r, "headers", None)
+    ct = str(hdrs.get("content-type") or "").lower() if hasattr(hdrs, "get") else ""
+
+    pymupdf_mod = _mod_opcional("pymupdf")
+    open_pdf = getattr(pymupdf_mod, "open", None) if pymupdf_mod is not None else None
 
     if "pdf" in ct or content.startswith(b"%PDF-"):
         imgs: list[bytes] = []
         txt_pdf = ""
-        if pymupdf is not None:
-            pd = pymupdf.open(stream=content, filetype="pdf")
+        if callable(open_pdf):
+            pd = open_pdf(stream=content, filetype="pdf")
             try:
                 imgs = [
                     bytes(pd[i].get_pixmap(dpi=190, alpha=False).tobytes("jpeg"))
@@ -1408,8 +1740,8 @@ def descargar_documento_externo(
             continue
         imgs_p: list[bytes] = []
         txt_p = ""
-        if pymupdf is not None:
-            pd = pymupdf.open(stream=pb, filetype="pdf")
+        if callable(open_pdf):
+            pd = open_pdf(stream=pb, filetype="pdf")
             try:
                 imgs_p = [
                     bytes(pd[i].get_pixmap(dpi=190, alpha=False).tobytes("jpeg"))
@@ -1431,7 +1763,8 @@ def descargar_documento_externo(
         if ri is None:
             continue
         ib = bytes(getattr(ri, "content", b"") or b"")
-        ct_i = str((getattr(ri, "headers", None) or {}).get("content-type") or "").lower()
+        h_i = getattr(ri, "headers", None)
+        ct_i = str(h_i.get("content-type") or "").lower() if hasattr(h_i, "get") else ""
         if len(ib) > 2000 and "html" not in ct_i and not ib[:64].lstrip().lower().startswith((b"<!doctype", b"<html")):
             imgs_bin.append(ib)
     if imgs_bin:
@@ -1443,32 +1776,31 @@ def descargar_documento_externo(
         if pdf_b:
             return pdf_b, "pdf", "application/pdf", imgs_bin, ""
 
-    txt_pag = (
-        str(trafilatura.extract(html_txt) or "")
-        if trafilatura is not None
-        else soup.get_text("\n", strip=True)
-    ).strip()
+    traf_mod = _mod_opcional("trafilatura")
+    ext_fn = getattr(traf_mod, "extract", None) if traf_mod is not None else None
+    txt_pag = (str(ext_fn(html_txt) or "") if callable(ext_fn) else soup.get_text("\n", strip=True)).strip()
     txt_norm = _limpiar(txt_pag)
     if any(k in txt_norm for k in ("salzillo", "salcillo", "zarzillo", "sarcillo")) and len(txt_pag) >= 280:
+        etq_origen = str(doc.get("grafia") or "EXTERNO")
         return (
             txt_pag.encode("utf-8"),
             "txt",
             "text/plain",
             [],
-            f"=== REGISTRO EXTERNO ({clave}) | {url} ===\n{txt_pag[:24000]}",
+            f"=== REGISTRO EXTERNO [{etq_origen}] ({clave}) | {url} ===\n{txt_pag[:24000]}",
         )
     return None, "", "", [], ""
 
 
 def ejecutar_busquedas_lagunas_abiertas(
-    s: Any,
-    lagunas: list[dict[str, Any]],
+    s: object,
+    lagunas: list[dict[str, object]],
     claves_indice_ya: set[str],
     inicio: float,
-    max_seg_busqueda: int = 320,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Ejecuta búsquedas de lagunas respetando presupuesto de tiempo y circuit breakers."""
-    nuevos_indice: list[dict[str, Any]] = []
+    max_seg_busqueda: int = 340,
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """Ejecuta búsquedas de lagunas primarias + bibliografía académica abierta."""
+    nuevos_indice: list[dict[str, object]] = []
     sigs_web_a_sondear: set[str] = set()
 
     for lag in lagunas:
@@ -1483,8 +1815,8 @@ def ejecutar_busquedas_lagunas_abiertas(
                 s,
                 str(lag["query"]),
                 str(lag["eje"]),
-                int(lag["anio_ini"]),
-                int(lag["anio_fin"]),
+                _safe_int(lag["anio_ini"], ANIO_MIN),
+                _safe_int(lag["anio_fin"], ANIO_MAX),
                 claves_indice_ya,
                 str(lag["url_consulta"]),
                 max_paginas=1 if es_sonda else 5,
@@ -1500,8 +1832,8 @@ def ejecutar_busquedas_lagunas_abiertas(
                     s,
                     str(lag["query"]),
                     str(lag["eje"]),
-                    int(lag["anio_ini"]),
-                    int(lag["anio_fin"]),
+                    _safe_int(lag["anio_ini"], ANIO_MIN),
+                    _safe_int(lag["anio_fin"], ANIO_MAX),
                     set(claves_indice_ya),
                     str(lag["url_consulta"]),
                     max_paginas=2,
@@ -1518,8 +1850,26 @@ def ejecutar_busquedas_lagunas_abiertas(
             else:
                 lag["estado"] = "REVISADO_SIN_NUEVOS"
 
+        elif fuente == "OPENALEX_ACADEMICO":
+            hall = _buscar_openalex_academico(s, str(lag["query"]), claves_indice_ya, sigs_web_a_sondear)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_OPENALEX" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "CROSSREF_ACADEMICO":
+            hall = _buscar_crossref_academico(s, str(lag["query"]), claves_indice_ya, sigs_web_a_sondear)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_CROSSREF" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "EUROPEANA":
+            hall = _buscar_europeana_salzillo(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_EUROPEANA" if hall else "REVISADO_SIN_NUEVOS"
+
         elif fuente == "CARMESI":
-            hall = _buscar_carmesi(s, str(lag["query"]), str(lag["url_consulta"]), claves_indice_ya)
+            hall = _buscar_carmesi(s, str(lag["query"]), str(lag["url_consulta"]), claves_ya=claves_indice_ya)
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_CARMESI" if hall else "REVISADO_SIN_NUEVOS"
@@ -1569,21 +1919,26 @@ def ejecutar_busquedas_lagunas_abiertas(
                 timeout=(8.0, 12.0),
                 max_reintentos=1,
             )
-            if ru is not None and "json" in str((getattr(ru, "headers", None) or {}).get("content-type") or "").lower():
+            h_um = getattr(ru, "headers", None) if ru is not None else None
+            ct_um = str(h_um.get("content-type") or "").lower() if hasattr(h_um, "get") else ""
+            if ru is not None and "json" in ct_um:
                 encontrados = 0
                 try:
-                    data_um = ru.json()
-                    objs = (
-                        ((data_um.get("_embedded") or {}).get("searchResult") or {})
-                        .get("_embedded", {})
-                        .get("objects", [])
-                    )
+                    jfn = getattr(ru, "json", None)
+                    data_um: object = jfn() if callable(jfn) else {}
+                    emb = data_um.get("_embedded") if isinstance(data_um, dict) else None
+                    sr = emb.get("searchResult") if isinstance(emb, dict) else None
+                    emb2 = sr.get("_embedded") if isinstance(sr, dict) else None
+                    objs = emb2.get("objects", []) if isinstance(emb2, dict) else []
                 except Exception:
                     objs = []
                 for obj in objs if isinstance(objs, list) else []:
                     if not isinstance(obj, dict):
                         continue
-                    it = (obj.get("_embedded") or {}).get("indexableObject") or {}
+                    emb_o = obj.get("_embedded")
+                    it = emb_o.get("indexableObject") if isinstance(emb_o, dict) else None
+                    if not isinstance(it, dict):
+                        continue
                     uuid, nom = it.get("uuid"), str(it.get("name") or "").strip()
                     if uuid and nom and "salzillo" in _limpiar(nom):
                         clave = f"UM:{uuid}"
@@ -1615,7 +1970,7 @@ def ejecutar_busquedas_lagunas_abiertas(
             lag["estado"] = (
                 "SIGNATURAS_EXTRAIDAS"
                 if sigs_w
-                else ("ENLACES_WEB_HALLADOS" if urls_w else ("REVISADO_SIN_SIGNATURAS" if DDGS is not None else "SIN_DDGS"))
+                else ("ENLACES_WEB_HALLADOS" if urls_w else "REVISADO_SIN_SIGNATURAS")
             )
             if sigs_w:
                 lag["motivo"] = (str(lag["motivo"]) + f" | Signaturas detectadas: {', '.join(sigs_w[:8])}")[:450]
@@ -1640,27 +1995,41 @@ def ejecutar_busquedas_lagunas_abiertas(
             )
             if hall_w:
                 nuevos_indice.extend(hall_w)
-                print(f"   ✓ [Web→CARM] {sig_w} devolvió {len(hall_w)} documento(s) digitalizado(s).")
+                print(f"   ✓ [Académico/Web→CARM] {sig_w} devolvió {len(hall_w)} documento(s) digitalizado(s).")
 
-    print(f"   [Red Lagunas] {obtener_resumen_circuitos()}")
+    print(f"   [Red Lagunas] {redactar_secretos(str(obtener_resumen_circuitos()))}")
     return lagunas, nuevos_indice
 
 
 def cruce_solo_lectura_hemeroteca_y_libro(
-    sheets_svc: Any,
+    sheets_svc: object,
     sheet_id: str,
-    sheets_exec_fn: Any,
-    obras_rows: list[list[Any]],
-) -> list[list[Any]]:
+    sheets_exec_fn: object,
+    obras_rows: list[list[object]],
+) -> list[list[object]]:
     """Cruce amplio (0 tokens IA) de Hemeroteca, Libro_Paginas y Libro_Fotos con obras de Salzillo."""
+    if not callable(sheets_exec_fn):
+        return []
+    sp_fn = getattr(sheets_svc, "spreadsheets", None)
+    if not callable(sp_fn):
+        return []
+    vals_fn = getattr(sp_fn(), "values", None)
+    if not callable(vals_fn):
+        return []
+    get_fn = getattr(vals_fn(), "get", None)
+    if not callable(get_fn):
+        return []
 
-    def _leer(rango: str) -> list[list[Any]]:
+    def _leer(rango: str) -> list[list[object]]:
         try:
-            resp = sheets_exec_fn(sheets_svc.spreadsheets().values().get(spreadsheetId=sheet_id, range=rango))
+            resp: object = sheets_exec_fn(get_fn(spreadsheetId=sheet_id, range=rango))
             vals = resp.get("values", []) if isinstance(resp, dict) else []
-            return [x for x in vals if isinstance(x, list)]
+            return [x for x in vals if isinstance(x, list)] if isinstance(vals, list) else []
         except Exception:
             return []
+
+    rf_mod = _mod_opcional("rapidfuzz.fuzz")
+    pr_fn = getattr(rf_mod, "partial_ratio", None) if rf_mod is not None else None
 
     obras_ref: list[tuple[str, str, str]] = [
         (str(r[0]), str(r[4] or "").strip(), _limpiar(str(r[4] or "")))
@@ -1673,7 +2042,7 @@ def cruce_solo_lectura_hemeroteca_y_libro(
         for anio_o, nom_o, norm_o in obras_ref:
             if len(norm_o) < 6:
                 continue
-            sc = int(rf_fuzz.partial_ratio(norm_o[:60], txt_norm)) if rf_fuzz is not None else (82 if norm_o[:18] in txt_norm else 0)
+            sc = _safe_int(pr_fn(norm_o[:60], txt_norm), 0) if callable(pr_fn) else (82 if norm_o[:18] in txt_norm else 0)
             if sc > mejor_sc:
                 mejor_sc, mejor_nom = sc, f"[{anio_o}] {nom_o[:70]}"
         if mejor_sc >= 72:
@@ -1699,7 +2068,7 @@ def cruce_solo_lectura_hemeroteca_y_libro(
             x in txt_norm for x in ("jesus", "moraos", "servitas", "angustias", "enlienz", "restaur", "1936", "accidente", "rotura", "ala", "palmera")
         )
 
-    salidas: list[list[Any]] = []
+    salidas: list[list[object]] = []
     vistos: set[str] = set()
 
     for idx, r in enumerate(_leer("'Libro_Paginas'!A2:W"), start=2):
