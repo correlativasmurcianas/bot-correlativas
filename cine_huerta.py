@@ -411,6 +411,11 @@ def _renderizar_cine_base_con_humo(out_mp4: str, room_pil: Image.Image, wan_mp4:
 
     cmd = ["ffmpeg", "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{RW}x{RH}", "-r", str(fps), "-i", "-", "-vf", f"scale={W}:{H}:flags=bilinear", "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p", "-crf", "22", "-an", out_mp4]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    stdin = proc.stdin
+    if stdin is None:
+        proc.kill()
+        proc.wait()
+        return False
     sm_col = np.array([235.0, 226.0, 212.0], dtype=np.float32)
     stroke_col = np.array([245.0, 236.0, 220.0], dtype=np.float32)
 
@@ -462,14 +467,14 @@ def _renderizar_cine_base_con_humo(out_mp4: str, room_pil: Image.Image, wan_mp4:
 
             front_sm = np.clip(sm_f * 0.34, 0.0, 0.34)[:, :, None]
             bg = bg * (1.0 - front_sm) + sm_col * front_sm
-            proc.stdin.write(np.clip(bg, 0, 255).astype(np.uint8).tobytes())
+            stdin.write(np.clip(bg, 0, 255).astype(np.uint8).tobytes())
 
-        proc.stdin.close()
+        stdin.close()
         proc.wait()
         return os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 50_000
     finally:
-        if proc.stdin and not proc.stdin.closed:
-            proc.stdin.close()
+        if not stdin.closed:
+            stdin.close()
 
 
 def puntuar_foto_documental_ia(ctx: dict, pil_img: Image.Image, entidad_exacta: str, tipo_sujeto: str, cofradia: str, caption_fuente: str = "") -> int:
