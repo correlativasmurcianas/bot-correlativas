@@ -1,22 +1,17 @@
-"""Fábrica de Reels de calidad broadcast para Facebook (Fuente Cerrada + Visión + Voz IG).
+"""Fábrica omnicanal de vídeo broadcast v2 (Fuente Cerrada + Visión + Voz IG + Suite Web).
 
-Características clave:
-- Rigor documental de Instagram (`motor_editorial_rigor`):
-  1. Fase 1 Paleógrafo (hechos numerados [H1..Hn], citas « », sin firma de articulista).
-  2. Fase 2 Redactor con `LEXICO_MURCIANO_POSITIVO` ESTRICTAMENTE CONDICIONAL por familias.
-  3. Juez Verificador de Fuente Cerrada FAIL-CLOSED (nunca genera/publica alucinaciones).
-- Cross-platform: soporta tanto la composición nativa `FacebookMemoria` (TransitionSeries,
-  Lupa OCR, Mapa animado de Murcia, `<OffthreadVideo>`) como los modos editoriales de
-  `modos_lab` adaptados a audiencia 35-65+ de Murcia.
-- Alcance orgánico protegido: enlace UTM en `primer_comentario_sugerido` (nunca en el
-  cuerpo del post), 4 hashtags precisos y pregunta abierta local asegurada.
-- Logo corporativo y escudo EXACTO de la cofradía cargados desde `Cola_Reels` / Drive.
-- Imágenes de apoyo verificadas por VISIÓN REAL fail-closed (cero fotos equivocadas).
-- Misma voz humana de Instagram (`reels_maker.generar_audio_y_srt`).
-- QA visual ESTRICTAMENTE fail-closed (`auditor_creativo.reauditar_video_demo_lab`).
-- Telegram estrictamente OPCIONAL (solo avisos/alertas).
-
-Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruff y tests_sistema.py.
+Novedades v2:
+- Mantiene al 100% la fábrica de Reels de Facebook (`preparar_guiones_facebook` y
+  `renderizar_guiones_aprobados`).
+- Añade `renderizar_pendientes_suite_omnicanal(...)` y `--modo renderizar_suite_omnicanal`
+  (ejecutado también dentro de `ciclo_completo`):
+  * Toma piezas aprobadas en la Suite Web (`programadas_plataforma` en `PENDIENTE_RENDER`)
+    para Facebook, YouTube Shorts, YouTube Long 16:9 y TikTok.
+  * Renderiza el MP4 real con `herramientas_lab.renderizar_con_remotion_plataforma` /
+    `modos_lab` + voz humana IG + imágenes de apoyo verificadas por visión + logo/escudo.
+  * Audita el MP4 resultante de forma FAIL-CLOSED con `auditor_creativo.reauditar_video_demo_lab`.
+  * Sube copia a Drive y promueve la fila de `PENDIENTE_RENDER` -> `PROGRAMADO`.
+- Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -57,6 +52,7 @@ from ecosistema_contratos import (
     derechos_permite_imagen,
     derechos_permite_video_monetizable,
     escribir_json_atomico,
+    extraer_drive_file_id,
     inicializar_db_ecosistema,
     redactar_secretos,
     url_publica_segura,
@@ -181,6 +177,20 @@ def _es_url_o_ruta_video(raw: str) -> bool:
     except ValueError:
         path_txt = txt
     return Path(path_txt).suffix.lower() in _EXTS_VIDEO
+
+
+def _plataforma_desde_str(raw: str) -> Plataforma:
+    norm = str(raw or "facebook").strip().lower()
+    for p in Plataforma:
+        if p.value == norm:
+            return p
+    if "youtube_long" in norm:
+        return Plataforma.YOUTUBE_LONG
+    if "youtube" in norm:
+        return Plataforma.YOUTUBE_SHORTS
+    if "tiktok" in norm:
+        return Plataforma.TIKTOK
+    return Plataforma.FACEBOOK
 
 
 def _construir_url_utm_fb(base_url: str, origen_id: str, cofradia_key: str) -> str:
@@ -590,6 +600,7 @@ def _auditar_mp4_fail_closed(
     estilo_fb: str,
     tema: str,
     titulo: str,
+    plataforma_nombre: str = "FACEBOOK",
 ) -> dict[str, object]:
     """QA VISUAL ESTRICTAMENTE FAIL-CLOSED: nunca aprueba sin visión real + nota >= 7."""
     if importlib.util.find_spec("auditor_creativo") is None:
@@ -621,7 +632,7 @@ def _auditar_mp4_fail_closed(
             tema,
             titulo,
             (
-                "Reel nativo de FACEBOOK (35-65+ Murcia). Verifica: apertura nítida frame 0, "
+                f"Vídeo nativo de {plataforma_nombre} (Murcia). Verifica: apertura nítida frame 0, "
                 "logo corporativo y escudo visibles, documento original/fotos coherentes (cero errores), "
                 "subtítulos legibles en móvil, voz humana y audio EBU R128 -14 LUFS."
             ),
@@ -687,7 +698,6 @@ def _cerrar_imgs_seguro(imgs: list[object]) -> None:
 
 
 def _recomprimir_mp4_para_drive(src_mp4: Path, dst_mp4: Path) -> bool:
-    """Reduce bitrate para que el MP4 quepa bajo el límite binario de Apps Script (<32 MB)."""
     ffmpeg_bin = shutil.which("ffmpeg")
     if ffmpeg_bin is None or not src_mp4.is_file():
         return False
@@ -714,10 +724,20 @@ def _recomprimir_mp4_para_drive(src_mp4: Path, dst_mp4: Path) -> bool:
     return proc.returncode == 0 and dst_mp4.is_file() and dst_mp4.stat().st_size > 20_000
 
 
-def _subir_reel_drive_con_respaldo(mp4_path: Path, nombre_drive: str) -> tuple[str, str]:
+def _subir_reel_drive_con_respaldo(
+    mp4_path: Path,
+    nombre_drive: str,
+    *,
+    plataforma: Plataforma = Plataforma.FACEBOOK,
+) -> tuple[str, str]:
     drive_url_env = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
     webapp_sec = os.environ.get("WEBAPP_SECRET", "").strip()
-    folder = os.environ.get("FB_REELS_DRIVE_FOLDER_ID", "FACEBOOK_REELS_PROPIOS").strip() or "FACEBOOK_REELS_PROPIOS"
+    if plataforma in (Plataforma.YOUTUBE_SHORTS, Plataforma.YOUTUBE_LONG):
+        folder = os.environ.get("YT_VIDEOS_DRIVE_FOLDER_ID", "YOUTUBE_VIDEOS_PROPIOS").strip() or "YOUTUBE_VIDEOS_PROPIOS"
+    elif plataforma == Plataforma.TIKTOK:
+        folder = os.environ.get("TIKTOK_VIDEOS_DRIVE_FOLDER_ID", "TIKTOK_VIDEOS_PROPIOS").strip() or "TIKTOK_VIDEOS_PROPIOS"
+    else:
+        folder = os.environ.get("FB_REELS_DRIVE_FOLDER_ID", "FACEBOOK_REELS_PROPIOS").strip() or "FACEBOOK_REELS_PROPIOS"
 
     drive_url, metodo_dr = subir_archivo_drive_seguro(
         mp4_path,
@@ -750,8 +770,11 @@ def _subir_reel_drive_con_respaldo(mp4_path: Path, nombre_drive: str) -> tuple[s
 def renderizar_reel_facebook(
     payload: dict[str, object],
     salida_mp4: Path,
+    *,
+    plataforma: Plataforma | None = None,
 ) -> tuple[bool, str, dict[str, object]]:
-    """Renderiza Reel FB con pre-chequeo de rigor, voz humana IG, logo/escudo y QA fail-closed."""
+    """Renderiza vídeo con pre-chequeo de rigor, voz humana IG, logo/escudo y QA fail-closed."""
+    plat_dest = plataforma if plataforma is not None else _plataforma_desde_str(str(payload.get("plataforma") or "facebook"))
     titulo = str(payload.get("titulo") or "Archivo de Murcia")
     cofradia = str(payload.get("cofradia_o_tema") or "Semana Santa de Murcia")
     periodico = str(payload.get("fuente_documental") or "Hemeroteca de Murcia")
@@ -762,18 +785,19 @@ def renderizar_reel_facebook(
     dossier_f1 = str(payload.get("dossier_fase1") or "").strip()
     raw_lam = payload.get("laminas_txt")
     laminas_txt = [x for x in raw_lam if isinstance(x, dict)] if isinstance(raw_lam, list) else []
+    if not laminas_txt and locucion.strip():
+        laminas_txt = _partir_laminas_por_frases(titulo, locucion, periodico, fecha_doc)
 
-    if not locucion.strip() or len(locucion.split()) < 25:
-        return False, "Locución vacía o demasiado corta para Reel FB.", {}
+    if not locucion.strip() or len(locucion.split()) < 20:
+        return False, "Locución vacía o demasiado corta para renderizar vídeo.", {}
 
-    # Pre-render fail-closed: si hay dossier Fase 1, impide renderizar guiones editados con alucinaciones.
     if dossier_f1:
         alertas_pre, _, _ = evaluar_reglas_deterministas(
             f"{titulo}\n{hook_txt}\n{locucion}",
             dossier_f1,
             fecha_doc=fecha_doc,
             contexto="reel",
-            plataforma=Plataforma.FACEBOOK,
+            plataforma=plat_dest,
         )
         if alertas_pre:
             return False, f"Pre-render bloqueado por rigor documental: {' | '.join(alertas_pre[:4])}", {}
@@ -795,7 +819,7 @@ def renderizar_reel_facebook(
     lam_imgs: list[object] = []
 
     try:
-        with tempfile.TemporaryDirectory(prefix="fb_remotion_") as tmp_str:
+        with tempfile.TemporaryDirectory(prefix="omni_remotion_") as tmp_str:
             tmp_d = Path(tmp_str)
             p_mp3 = tmp_d / "voz.mp3"
             p_srt = tmp_d / "subs.srt"
@@ -873,11 +897,16 @@ def renderizar_reel_facebook(
                 if m_c is not None:
                     citas_resaltar.append(m_c.group(1))
 
-            modo_elegido = _resolver_modo_lab_real(str(payload.get("estilo_fb") or "FacebookMemoria"), modos_lab)
+            estilo_default = (
+                "DocumentalYT16x9"
+                if plat_dest == Plataforma.YOUTUBE_LONG
+                else ("TikTokArchivoHook" if plat_dest in (Plataforma.YOUTUBE_SHORTS, Plataforma.TIKTOK) else "FacebookMemoria")
+            )
+            modo_elegido = _resolver_modo_lab_real(str(payload.get("estilo_fb") or payload.get("modo_video") or estilo_default), modos_lab)
             salida_mp4.parent.mkdir(parents=True, exist_ok=True)
             rm_ctx = rm._ctx_cine_completo() if hasattr(rm, "_ctx_cine_completo") else {}
 
-            if modo_elegido in ("FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9"):
+            if plat_dest != Plataforma.FACEBOOK or modo_elegido in ("FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9"):
                 from PIL import Image as PilImage
 
                 orig_typed = orig_img if isinstance(orig_img, PilImage.Image) else None
@@ -885,7 +914,7 @@ def renderizar_reel_facebook(
                 logo_typed = logo_img if isinstance(logo_img, PilImage.Image) else None
                 esc_typed = escudo_img if isinstance(escudo_img, PilImage.Image) else None
                 hl.renderizar_con_remotion_plataforma(
-                    plataforma=Plataforma.FACEBOOK,
+                    plataforma=plat_dest,
                     modo_o_estilo=modo_elegido,
                     tmp_dir=str(tmp_d),
                     orig_img=orig_typed,
@@ -905,7 +934,7 @@ def renderizar_reel_facebook(
                     citas_resaltar=citas_resaltar,
                     video_clips=clips_locales or None,
                     hook_titulo=hook_txt,
-                    cta_texto=CTAS_POR_PLATAFORMA[Plataforma.FACEBOOK],
+                    cta_texto=CTAS_POR_PLATAFORMA.get(plat_dest, CTAS_POR_PLATAFORMA[Plataforma.FACEBOOK]),
                 )
             else:
                 modos_lab.ejecutar_modo_lab(
@@ -948,6 +977,7 @@ def renderizar_reel_facebook(
         modo_elegido,
         cofradia,
         titulo,
+        plataforma_nombre=plat_dest.value.upper(),
     )
     if not bool(audit_vis.get("aprobado", False)):
         salida_mp4.unlink(missing_ok=True)
@@ -957,6 +987,151 @@ def renderizar_reel_facebook(
             audit_vis,
         )
     return True, "OK", audit_vis
+
+
+def renderizar_pendientes_suite_omnicanal(
+    conn: sqlite3.Connection,
+    *,
+    max_renders: int = 3,
+    salida_dir: Path = Path("estado/suite_renders"),
+    dry_run: bool = False,
+    tg_hub: TelegramAprobacionHub | None = None,
+) -> dict[str, object]:
+    """Renderiza piezas `PENDIENTE_RENDER` de `programadas_plataforma` (FB, YT Shorts/Long, TikTok)."""
+    rows = conn.execute(
+        """
+        SELECT p.*, c.hook AS cola_hook, c.locucion AS cola_locucion,
+               c.fuente_documental AS cola_fuente, c.fecha_doc AS cola_fecha,
+               c.derechos_uso AS cola_derechos, c.dossier_fase1 AS cola_dossier,
+               c.entidades_apoyo_json AS cola_ents, c.cofradia_key AS cola_cof,
+               c.origen_id AS cola_origen_id, c.origen_pestana AS cola_origen_pestana
+        FROM programadas_plataforma p
+        LEFT JOIN cola_editorial_plataforma c ON c.id_pieza = p.id_pieza
+        WHERE p.estado = 'PENDIENTE_RENDER'
+        ORDER BY p.slot_utc_iso ASC
+        LIMIT ?
+        """,
+        (max(1, max_renders),),
+    ).fetchall()
+
+    renderizados: list[dict[str, object]] = []
+    fallidos: list[dict[str, object]] = []
+
+    for r in rows:
+        id_prog = str(r["id_prog"])
+        id_pieza = str(r["id_pieza"] or id_prog)
+        plat_raw = str(r["plataforma"] or "facebook").strip().lower()
+        plat_enum = _plataforma_desde_str(plat_raw)
+        titulo = str(r["titulo"] or "Archivo de Murcia")
+        locucion = str(r["cola_locucion"] or r["copy_completo"] or "").strip()
+        derechos = str(r["cola_derechos"] or "DOMINIO_PUBLICO_OK")
+
+        if not derechos_permite_video_monetizable(derechos):
+            err_lic = f"Bloqueado por derechos no monetizables: {derechos}"
+            conn.execute(
+                "UPDATE programadas_plataforma SET estado = 'BLOQUEADO_DERECHOS', resultado_auditoria = ?, actualizado_en = ? WHERE id_prog = ?",
+                (err_lic[:260], utc_now_iso(), id_prog),
+            )
+            conn.commit()
+            fallidos.append({"id_prog": id_prog, "plataforma": plat_raw, "error": err_lic})
+            continue
+
+        if dry_run:
+            renderizados.append({"id_prog": id_prog, "plataforma": plat_raw, "estado": "dry_run_pendiente"})
+            continue
+
+        try:
+            ents_dec: object = json.loads(str(r["cola_ents"] or "[]"))
+            ents_list = ents_dec if isinstance(ents_dec, list) else []
+        except json.JSONDecodeError:
+            ents_list = []
+
+        media_prev = str(r["media_url"] or "").strip()
+        cof_key = str(r["cofradia_key"] or r["cola_cof"] or "otros")
+        payload: dict[str, object] = {
+            "plataforma": plat_raw,
+            "modo_video": str(r["modo_video"] or ""),
+            "estilo_fb": str(r["modo_video"] or ""),
+            "titulo": titulo,
+            "hook": str(r["cola_hook"] or titulo[:52]),
+            "locucion": locucion,
+            "cofradia_o_tema": cof_key,
+            "fuente_documental": str(r["cola_fuente"] or "Archivo de Murcia"),
+            "fecha_doc": str(r["cola_fecha"] or "Archivo"),
+            "dossier_fase1": str(r["cola_dossier"] or ""),
+            "entidades_apoyo": ents_list,
+            "preview_url": media_prev,
+            "imagen_url": "" if _es_url_o_ruta_video(media_prev) else media_prev,
+            "es_contexto_semana_santa": cof_key != "otros",
+        }
+
+        mp4_path = salida_dir / f"{id_pieza}.mp4"
+        try:
+            ok, msg, audit_vis = renderizar_reel_facebook(payload, mp4_path, plataforma=plat_enum)
+        except Exception as exc_r:
+            ok = False
+            msg = f"Excepción en render omnicanal: {redactar_secretos(str(exc_r))[:240]}"
+            audit_vis = {}
+
+        ahora = utc_now_iso()
+        if not ok:
+            conn.execute(
+                "UPDATE programadas_plataforma SET estado = 'RECHAZADO_QA_VISUAL', resultado_auditoria = ?, actualizado_en = ? WHERE id_prog = ?",
+                (msg[:300], ahora, id_prog),
+            )
+            conn.execute(
+                "UPDATE cola_editorial_plataforma SET estado = 'RECHAZADO_QA_VISUAL', notas_editor = ?, actualizado_en = ? WHERE id_pieza = ?",
+                (msg[:400], ahora, id_pieza),
+            )
+            conn.commit()
+            fallidos.append({"id_prog": id_prog, "plataforma": plat_raw, "error": msg[:260]})
+            _avisar_tg_fb(
+                tg_hub,
+                f"⚠️ <b>Render / QA rechazó [{html.escape(plat_raw.upper())}]</b> · <code>{html.escape(id_prog)}</code>\n"
+                f"{html.escape(msg[:300])}",
+            )
+            continue
+
+        drive_url, metodo_dr = _subir_reel_drive_con_respaldo(
+            mp4_path,
+            f"{plat_raw.upper()}_{id_pieza}.mp4",
+            plataforma=plat_enum,
+        )
+        # YouTube y TikTok suben el MP4 local desde el runner; Facebook usa Drive URL (o local)
+        media_programada = (
+            str(mp4_path)
+            if plat_enum in (Plataforma.YOUTUBE_SHORTS, Plataforma.YOUTUBE_LONG, Plataforma.TIKTOK)
+            else (drive_url or str(mp4_path))
+        )
+        res_aud_txt = (
+            f"QA_VISION_OK {audit_vis.get('nota_1_10', '-')}/10 · Drive({metodo_dr}): "
+            f"{str(audit_vis.get('diagnostico_duro') or '')[:160]}"
+        )
+        conn.execute(
+            """
+            UPDATE programadas_plataforma
+            SET media_url = ?, estado = 'PROGRAMADO', resultado_auditoria = ?, actualizado_en = ?
+            WHERE id_prog = ?
+            """,
+            (media_programada, res_aud_txt[:300], ahora, id_prog),
+        )
+        if drive_url:
+            conn.execute(
+                "UPDATE cola_editorial_plataforma SET media_url = ?, drive_file_id = ?, actualizado_en = ? WHERE id_pieza = ?",
+                (drive_url, extraer_drive_file_id(drive_url), ahora, id_pieza),
+            )
+        conn.commit()
+        renderizados.append(
+            {
+                "id_prog": id_prog,
+                "id_pieza": id_pieza,
+                "plataforma": plat_raw,
+                "mp4_local": str(mp4_path),
+                "drive_url": drive_url,
+            }
+        )
+
+    return {"renderizados": renderizados, "fallidos": fallidos}
 
 
 def preparar_guiones_facebook(
@@ -1114,7 +1289,7 @@ def renderizar_guiones_aprobados(
 
         mp4_path = salida_dir / f"{aid}.mp4"
         try:
-            ok, msg, audit_vis = renderizar_reel_facebook(payload, mp4_path)
+            ok, msg, audit_vis = renderizar_reel_facebook(payload, mp4_path, plataforma=Plataforma.FACEBOOK)
         except Exception as exc_ren:
             ok = False
             msg = f"Excepción en render: {redactar_secretos(str(exc_ren))[:260]}"
@@ -1140,7 +1315,9 @@ def renderizar_guiones_aprobados(
             )
             continue
 
-        drive_url, metodo_dr = _subir_reel_drive_con_respaldo(mp4_path, f"FB_REEL_{aid}.mp4")
+        drive_url, metodo_dr = _subir_reel_drive_con_respaldo(
+            mp4_path, f"FB_REEL_{aid}.mp4", plataforma=Plataforma.FACEBOOK
+        )
         if drive_url:
             print(f"   [FB Reel Drive] {aid} subido vía {metodo_dr}.")
         else:
@@ -1212,16 +1389,16 @@ def renderizar_guiones_aprobados(
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Fábrica de Reels de Facebook (Fuente Cerrada + Visión + Voz IG + QA fail-closed)."
+        description="Fábrica omnicanal de vídeo broadcast v2 (FB + Suite Web YT/TikTok)."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument(
         "--modo",
-        choices=("preparar_guiones", "renderizar_pendientes", "ciclo_completo"),
+        choices=("preparar_guiones", "renderizar_pendientes", "renderizar_suite_omnicanal", "ciclo_completo"),
         default="ciclo_completo",
     )
     parser.add_argument("--max-guiones", type=int, default=2)
-    parser.add_argument("--max-renders", type=int, default=1)
+    parser.add_argument("--max-renders", type=int, default=2)
     parser.add_argument("--libro-paginas-json", type=Path, default=None)
     parser.add_argument("--salzillo-obras-json", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true")
@@ -1239,6 +1416,7 @@ def main() -> int:
 
     res_guiones: dict[str, object] = {}
     res_renders: dict[str, object] = {}
+    res_suite: dict[str, object] = {}
     try:
         if args.modo in ("preparar_guiones", "ciclo_completo"):
             cli_sh = SheetsClienteSeguro.desde_entorno()
@@ -1272,6 +1450,14 @@ def main() -> int:
                 max_renders=max(1, int(args.max_renders)),
                 tg_hub=hub,
             )
+
+        if args.modo in ("renderizar_suite_omnicanal", "ciclo_completo"):
+            res_suite = renderizar_pendientes_suite_omnicanal(
+                conn,
+                max_renders=max(1, int(args.max_renders)),
+                dry_run=bool(args.dry_run),
+                tg_hub=hub,
+            )
     finally:
         conn.close()
 
@@ -1281,10 +1467,12 @@ def main() -> int:
         "dry_run": bool(args.dry_run),
         "guiones": res_guiones,
         "renders": res_renders,
+        "renders_suite_omnicanal": res_suite,
     }
     escribir_json_atomico(Path(args.salida_json), resumen)
     raw_g = res_guiones.get("guiones_preparados")
     raw_r = res_renders.get("renderizados")
+    raw_rs = res_suite.get("renderizados")
     raw_f = res_renders.get("fallidos")
     print(
         redactar_secretos(
@@ -1293,7 +1481,8 @@ def main() -> int:
                     "ok": True,
                     "modo": args.modo,
                     "guiones": len(raw_g) if isinstance(raw_g, list) else 0,
-                    "renders": len(raw_r) if isinstance(raw_r, list) else 0,
+                    "renders_fb": len(raw_r) if isinstance(raw_r, list) else 0,
+                    "renders_suite": len(raw_rs) if isinstance(raw_rs, list) else 0,
                     "rechazados_qa": len(raw_f) if isinstance(raw_f, list) else 0,
                 },
                 ensure_ascii=False,
