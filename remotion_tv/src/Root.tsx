@@ -16,22 +16,26 @@ import {
   defaultTikTokHookProps,
 } from './ModosPlataforma';
 import {
+  EscenaIlustrada,
   HistoriaIlustrada,
   PROPS_DEMO_HISTORIA_ILUSTRADA,
   calcularFramesHistoriaIlustrada,
 } from './HistoriaIlustrada';
 import {
+  EscenaNocturna,
   ProcesionNocturna,
   PROPS_DEMO_PROCESION_NOCTURNA,
   calcularFramesProcesionNocturna,
 } from './ProcesionNocturna';
 import {
   CronicaAtmosferica,
+  EscenaAtmosferica,
   PROPS_DEMO_CRONICA_ATMOSFERICA,
   calcularFramesCronicaAtmosferica,
 } from './CronicaAtmosferica';
 import {
   DioramaPapel,
+  EscenaPapel,
   PROPS_DEMO_DIORAMA_PAPEL,
   calcularFramesDioramaPapel,
 } from './DioramaPapel';
@@ -179,50 +183,70 @@ export const RemotionRoot: React.FC = () => {
       />
       <Composition
         id="HistoriaIlustrada"
-        component={HistoriaIlustrada}
+        component={HistoriaIlustrada as unknown as React.ComponentType<Record<string, unknown>>}
         durationInFrames={calcularFramesHistoriaIlustrada(PROPS_DEMO_HISTORIA_ILUSTRADA.escenas, 30)}
         fps={30}
         width={1080}
         height={1920}
-        defaultProps={PROPS_DEMO_HISTORIA_ILUSTRADA}
+        defaultProps={PROPS_DEMO_HISTORIA_ILUSTRADA as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
-          durationInFrames: calcularFramesHistoriaIlustrada(props.escenas, 30),
+          durationInFrames: calcularFramesHistoriaIlustrada(
+            Array.isArray(props.escenas)
+              ? (props.escenas as EscenaIlustrada[])
+              : PROPS_DEMO_HISTORIA_ILUSTRADA.escenas,
+            30,
+          ),
         })}
       />
       <Composition
         id="ProcesionNocturna"
-        component={ProcesionNocturna}
+        component={ProcesionNocturna as unknown as React.ComponentType<Record<string, unknown>>}
         durationInFrames={calcularFramesProcesionNocturna(PROPS_DEMO_PROCESION_NOCTURNA.escenas, 30)}
         fps={30}
         width={1080}
         height={1920}
-        defaultProps={PROPS_DEMO_PROCESION_NOCTURNA}
+        defaultProps={PROPS_DEMO_PROCESION_NOCTURNA as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
-          durationInFrames: calcularFramesProcesionNocturna(props.escenas, 30),
+          durationInFrames: calcularFramesProcesionNocturna(
+            Array.isArray(props.escenas)
+              ? (props.escenas as EscenaNocturna[])
+              : PROPS_DEMO_PROCESION_NOCTURNA.escenas,
+            30,
+          ),
         })}
       />
       <Composition
         id="CronicaAtmosferica"
-        component={CronicaAtmosferica}
+        component={CronicaAtmosferica as unknown as React.ComponentType<Record<string, unknown>>}
         durationInFrames={calcularFramesCronicaAtmosferica(PROPS_DEMO_CRONICA_ATMOSFERICA.escenas, 30)}
         fps={30}
         width={1080}
         height={1920}
-        defaultProps={PROPS_DEMO_CRONICA_ATMOSFERICA}
+        defaultProps={PROPS_DEMO_CRONICA_ATMOSFERICA as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
-          durationInFrames: calcularFramesCronicaAtmosferica(props.escenas, 30),
+          durationInFrames: calcularFramesCronicaAtmosferica(
+            Array.isArray(props.escenas)
+              ? (props.escenas as EscenaAtmosferica[])
+              : PROPS_DEMO_CRONICA_ATMOSFERICA.escenas,
+            30,
+          ),
         })}
       />
       <Composition
         id="DioramaPapel"
-        component={DioramaPapel}
+        component={DioramaPapel as unknown as React.ComponentType<Record<string, unknown>>}
         durationInFrames={calcularFramesDioramaPapel(PROPS_DEMO_DIORAMA_PAPEL.escenas, 30)}
         fps={30}
         width={1080}
         height={1920}
-        defaultProps={PROPS_DEMO_DIORAMA_PAPEL}
+        defaultProps={PROPS_DEMO_DIORAMA_PAPEL as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
-          durationInFrames: calcularFramesDioramaPapel(props.escenas, 30),
+          durationInFrames: calcularFramesDioramaPapel(
+            Array.isArray(props.escenas)
+              ? (props.escenas as EscenaPapel[])
+              : PROPS_DEMO_DIORAMA_PAPEL.escenas,
+            30,
+          ),
         })}
       />
     </>
