@@ -57,6 +57,19 @@ jobs:
       - name: 5. Ejecutar Tests de Reglas de Negocio
         run: python tests_sistema.py
 
+      - name: Configurar uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: 6. Verificación de tipos con ty (informativo)
+        continue-on-error: true
+        run: |
+          PY_BIN="$(command -v python || command -v python3)"
+          if command -v ty >/dev/null 2>&1; then
+            ty check . --python "$PY_BIN"
+          else
+            uvx ty check . --python "$PY_BIN"
+          fi
+
   seguridad_y_tipos:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -71,10 +84,3 @@ jobs:
         with:
           path: ./
           extra_args: --only-verified
-
-      - name: Configurar uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Verificación de tipos con ty (informativo)
-        continue-on-error: true
-        run: uvx ty check .
