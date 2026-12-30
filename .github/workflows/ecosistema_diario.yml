@@ -87,6 +87,7 @@ jobs:
     env:
       MODO_EXEC: ${{ github.event.inputs.modo || (github.event_name == 'repository_dispatch' && 'solo_telegram_y_publicar') || 'completo' }}
       DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+      REMOTION_GL_BACKEND: "swangle"
       GITHUB_REPOSITORY: ${{ github.repository }}
       GH_PAT: ${{ secrets.GH_PAT }}
       SHEET_ID: ${{ secrets.SHEET_ID }}
