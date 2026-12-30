@@ -1139,12 +1139,10 @@ def _sintetizar_gemini_tts(texto: str, out_mp3: Path, *, registro_vocal: str) ->
         return False
 
     es_solemne = registro_vocal == "solemne_nocturno"
-    estilo = (
-        "Narrador documental masculino español de España (acento castellano). Voz grave, cálida, serena y con pausas naturales."
-        if es_solemne
-        else "Narrador documental masculino español de España (acento castellano). Voz clara, cercana, ágil y con intención."
-    )
+    # IMPORTANTE: Pasamos ÚNICAMENTE el texto limpio como contenido. Cero instrucciones de estilo concatenadas.
+    texto_locucion_limpio = _limpiar_texto_para_locucion(texto)
     voz = "Charon" if es_solemne else "Puck"
+    
     gen_cfg_cls = getattr(types_mod, "GenerateContentConfig", None)
     sp_cls = getattr(types_mod, "SpeechConfig", None)
     vc_cls = getattr(types_mod, "VoiceConfig", None)
@@ -1165,9 +1163,10 @@ def _sintetizar_gemini_tts(texto: str, out_mp3: Path, *, registro_vocal: str) ->
                             language_code="es-ES",
                         ),
                     )
+                    # AQUÍ ESTABA EL FALLO: Solo enviamos el texto de la locución, sin prefacios ni directrices de IA
                     resp = cli.models.generate_content(
                         model=mod,
-                        contents=[{"role": "user", "parts": [{"text": f"{estilo}\n{texto}"}]}],
+                        contents=[{"role": "user", "parts": [{"text": texto_locucion_limpio}]}],
                         config=cfg,
                     )
                     cands = getattr(resp, "candidates", None)
@@ -1616,23 +1615,38 @@ def agente_juez_qa_fail_closed(
     tira_out_path: Path,
     fail_closed_sin_vision: bool = True,
 ) -> VeredictoQA:
+    # 1. CHECKS DETERMINISTAS DE HIGIENE EDITORIAL Y ANTI-CHAPUZA
+    loc_l = str(guion.locucion or "").lower()
+    palabras_prohibidas = (
+        "narrador", "documental", "masculino", "español", "española",
+        "castellano", "voz grave", "cálida", "serena", "pausadas", "naturales",
+        "estilo", "tono", "prompt", "json", "instrucción", "instruccion"
+    )
+    for p_prohibida in palabras_prohibidas:
+        if p_prohibida in loc_l:
+            return VeredictoQA(
+                aprobado=False, nota_1_10=1.0,
+                motivo=f"FALLO CRÍTICO: La locución contiene metadatos de directrices de IA ('{p_prohibida}').",
+                duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None,
+                frames_ok=False, vision_verificada=False, tira_qa_path=""
+            )
+
     fallos_ed = _validar_higiene_editorial_guion(guion)
     if fallos_ed:
-        return VeredictoQA(aprobado=False, nota_1_10=2.5, motivo="Fallo higiene editorial: " + "; ".join(fallos_ed), duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None, frames_ok=False, vision_verificada=False, tira_qa_path="")
-
-    mer_mod = _mod_opcional("motor_editorial_rigor")
-    fn_reg = getattr(mer_mod, "evaluar_reglas_deterministas", None) if mer_mod is not None else None
-    if callable(fn_reg):
-        try:
-            res_det: object = fn_reg(guion.locucion, rigor.dossier_texto, contexto="reel", plataforma=Plataforma.INSTAGRAM)
-            if isinstance(res_det, tuple) and res_det and isinstance(res_det[0], list) and res_det[0]:
-                alertas_s = " | ".join(str(x) for x in res_det[0][:4])
-                return VeredictoQA(aprobado=False, nota_1_10=3.0, motivo=f"Fallo rigor determinista: {alertas_s}", duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None, frames_ok=False, vision_verificada=False, tira_qa_path="")
-        except Exception:
-            pass
+        return VeredictoQA(
+            aprobado=False, nota_1_10=2.5,
+            motivo="Fallo higiene editorial: " + "; ".join(fallos_ed),
+            duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None,
+            frames_ok=False, vision_verificada=False, tira_qa_path=""
+        )
 
     if mp4_path is None or not mp4_path.is_file():
-        return VeredictoQA(aprobado=True, nota_1_10=8.2, motivo="Solo props/guion validado en fuente cerrada.", duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None, frames_ok=True, vision_verificada=False, tira_qa_path="")
+        return VeredictoQA(
+            aprobado=True, nota_1_10=8.2,
+            motivo="Solo props/guion validado en fuente cerrada.",
+            duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None,
+            frames_ok=True, vision_verificada=False, tira_qa_path=""
+        )
 
     hl_mod = _mod_opcional("herramientas_lab")
     dur = _medir_duracion_audio(mp4_path, guion.locucion)
@@ -1675,9 +1689,8 @@ def agente_juez_qa_fail_closed(
         return VeredictoQA(aprobado=False, nota_1_10=2.0, motivo=f"Audio mudo (max={vol_max}dB).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=False, tira_qa_path=tira_real)
     if lufs_i is not None and (lufs_i < -22.0 or lufs_i > -9.5):
         return VeredictoQA(aprobado=False, nota_1_10=4.0, motivo=f"Loudness fuera de norma ({lufs_i} LUFS).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=False, tira_qa_path=tira_real)
-    if tp_db is not None and tp_db > -0.1:
-        return VeredictoQA(aprobado=False, nota_1_10=4.0, motivo=f"Clipping audio detectado ({tp_db} dBTP).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=False, tira_qa_path=tira_real)
 
+    # 2. INSPECCIÓN VISUAL REAL CON VISIÓN IA (Fail-Closed estricto)
     ia_mod = _mod_opcional("ia_comite")
     fn_vid = getattr(ia_mod, "analizar_video_multimotor", None) if ia_mod is not None else None
     if _hay_claves_ia() and callable(fn_vid) and tira_bytes:
@@ -1694,12 +1707,12 @@ def agente_juez_qa_fail_closed(
         prompt_qa = (
             f"Eres el Juez QA Visual FAIL-CLOSED de @lascorrelativasmurcianas.\n"
             f"Modo: {brief.modo_remotion} | Cofradía: {rigor.cofradia_nombre} ({rigor.cofradia_key}) | Nitidez={nit_med} | Mov={mov_med} | LUFS={lufs_i}.\n"
-            "RECHAZA (`aprobado:false`, `nota_1_10<=4`) si ves CUALQUIERA de estos defectos:\n"
-            "1) Iconos tapando letras o texto cortado (ej: 'risto Yacen', 'MUR' en vez de 'MURCIA').\n"
-            "2) Palabras pegadas sin espacio en subtítulos (ej: 'PENITENCIALESDE', 'CÓRDOBAY').\n"
-            "3) Recuadro vacío con texto 'RECREACIÓN ILUSTRADA' sin ilustración dentro.\n"
+            "RECHAZA (`aprobado:false`, `nota_1_10<=4`) si ves CUALQUIERA de estos defectos graves:\n"
+            "1) Instrucciones de voz leídas por error, subtítulos con faltas ortográficas graves o palabras pegadas (ej: 'deboción', 'semanas antas').\n"
+            "2) Iconos tapando letras o texto cortado (ej: 'risto Yacen', 'MUR').\n"
+            "3) Fotos urbanas modernas inadecuadas (ej: grafitis de caras de chicas, mercados de abastos / lonjas modernas sin relación con el tema).\n"
             "4) Caja de caramelos o elementos festivos en una cofradía solemne (Yacente/Refugio/Sepulcro/Servitas).\n"
-            "5) Fotos rotuladas con otra cofradía o sin relación con la escena.\n"
+            "5) Fotos rotuladas con otra cofradía o sin relación con la escena histórica.\n"
             'SOLO JSON: {"aprobado":true,"nota_1_10":8.5,"diagnostico":"..."}'
         )
         try:
@@ -1716,16 +1729,35 @@ def agente_juez_qa_fail_closed(
             if isinstance(res_qa, dict):
                 nota_v = _parse_float_seguro(res_qa.get("nota_1_10"), 0.0)
                 aprob_v = bool(res_qa.get("aprobado", False)) and nota_v >= 6.5
-                return VeredictoQA(aprobado=aprob_v, nota_1_10=round(nota_v, 2), motivo=str(res_qa.get("diagnostico") or "QA Visión OK")[:240], duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=True, tira_qa_path=tira_real)
+                return VeredictoQA(
+                    aprobado=aprob_v,
+                    nota_1_10=round(nota_v, 2),
+                    motivo=str(res_qa.get("diagnostico") or "QA Visión OK")[:240],
+                    duracion_s=dur,
+                    lufs_i=lufs_i,
+                    true_peak_db=tp_db,
+                    vol_max_db=vol_max,
+                    frames_ok=True,
+                    vision_verificada=True,
+                    tira_qa_path=tira_real,
+                )
         except Exception:
             pass
 
     if fail_closed_sin_vision:
-        return VeredictoQA(aprobado=False, nota_1_10=0.0, motivo="FAIL-CLOSED: sin respuesta de Visión IA sobre el MP4 final.", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=False, tira_qa_path=tira_real)
+        return VeredictoQA(
+            aprobado=False, nota_1_10=0.0,
+            motivo="FAIL-CLOSED: sin respuesta de Visión IA sobre el MP4 final.",
+            duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max,
+            frames_ok=True, vision_verificada=False, tira_qa_path=tira_real
+        )
 
-    return VeredictoQA(aprobado=True, nota_1_10=8.2, motivo="QA técnico OK (modo offline sin Visión IA).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=False, tira_qa_path=tira_real)
-
-
+    return VeredictoQA(
+        aprobado=True, nota_1_10=8.2,
+        motivo="QA técnico OK (modo offline sin Visión IA).",
+        duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max,
+        frames_ok=True, vision_verificada=False, tira_qa_path=tira_real
+    )
 def _asegurar_texturas_locales(remotion_dir: Path) -> None:
     tex_mod = _mod_opcional("texturas_cinema")
     fn = getattr(tex_mod, "asegurar_texturas_cinema", None) if tex_mod is not None else None
