@@ -152,6 +152,7 @@ jobs:
       STRIPE_LINK_LIBRO2_FISICO: ${{ secrets.STRIPE_LINK_LIBRO2_FISICO }}
       STRIPE_LINK_LIBRO2_PDF: ${{ secrets.STRIPE_LINK_LIBRO2_PDF }}
       KOFI_PAGE_URL: ${{ secrets.KOFI_PAGE_URL }}
+      YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
 
     steps:
       - name: Clonar repositorio
