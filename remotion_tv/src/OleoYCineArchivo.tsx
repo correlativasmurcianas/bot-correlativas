@@ -7,17 +7,22 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { TransitionSeries, linearTiming } from '@remotion/transitions';
+import { TransitionSeries, linearTiming, springTiming } from '@remotion/transitions';
 import { fade } from '@remotion/transitions/fade';
+import { slide } from '@remotion/transitions/slide';
 import {
+  CINEMA_SLIDE_BLUR,
+  CinemaAnnotate,
   CinemaAtmosphere,
   CinemaKaraokeSafe,
   CinemaLightLeakFlash,
   CinemaPhotoStage,
   CinemaProgressRail,
-  autoFitFontSize,
+  FONT_SANS,
+  FONT_SERIF,
   calcularDuracionesTransicion,
   resolveCinemaSrc,
+  useFitTextSafe,
 } from './CinemaKit';
 
 export interface PalabraOleo {
@@ -103,13 +108,13 @@ const FondoPinturaRespaldo: React.FC<{
 }> = ({ dorado, tunicaHex, esAltar }) => (
   <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
     <defs>
-      <radialGradient id="respaldoOleoV2" cx="50%" cy="38%" r="68%">
+      <radialGradient id="respaldoOleoV3" cx="50%" cy="38%" r="68%">
         <stop offset="0%" stopColor={esAltar ? '#6A3820' : '#8A5D38'} />
         <stop offset="55%" stopColor="#3B2418" />
         <stop offset="100%" stopColor="#140C08" />
       </radialGradient>
     </defs>
-    <rect width="1080" height="1920" fill="url(#respaldoOleoV2)" />
+    <rect width="1080" height="1920" fill="url(#respaldoOleoV3)" />
     <path d="M160,1700 L160,640 Q540,210 920,640 L920,1700" fill="none" stroke={dorado} strokeWidth="5" strokeOpacity="0.28" />
     {esAltar && (
       <g>
@@ -124,7 +129,7 @@ const FondoPinturaRespaldo: React.FC<{
 const VelasAltarOverlay: React.FC<{ frame: number }> = ({ frame }) => (
   <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
     <defs>
-      <radialGradient id="haloVelaOleo" cx="50%" cy="50%" r="50%">
+      <radialGradient id="haloVelaOleoV3" cx="50%" cy="50%" r="50%">
         <stop offset="0%" stopColor="#FFD270" stopOpacity="0.58" />
         <stop offset="100%" stopColor="#FF9E2C" stopOpacity="0" />
       </radialGradient>
@@ -134,7 +139,7 @@ const VelasAltarOverlay: React.FC<{ frame: number }> = ({ frame }) => (
       const topY = 1220 + (i % 2) * 44;
       return (
         <g key={i}>
-          <circle cx={vx} cy={topY - 16} r={96 * fl} fill="url(#haloVelaOleo)" />
+          <circle cx={vx} cy={topY - 16} r={96 * fl} fill="url(#haloVelaOleoV3)" />
           <rect x={vx - 12} y={topY} width="24" height="220" rx="6" fill="#EFE4CB" />
           <ellipse cx={vx} cy={topY - 16} rx={10 * fl} ry={22 * fl} fill="#FFE07D" />
           <ellipse cx={vx} cy={topY - 11} rx={4.5} ry={11} fill="#FFFFFF" />
@@ -144,13 +149,109 @@ const VelasAltarOverlay: React.FC<{ frame: number }> = ({ frame }) => (
   </svg>
 );
 
-const EscenaOleoRenderer: React.FC<{
+const PortadaEpicaBlock: React.FC<{
   escena: EscenaOleo;
   props: OleoYCineArchivoProps;
 }> = ({ escena, props }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const ent = spring({ frame, fps, config: { damping: 16, stiffness: 112 } });
+  const tit = escena.tituloGrande || '';
+  const fsTit = useFitTextSafe({
+    text: tit,
+    withinWidth: 880,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 82,
+    minFontSize: 40,
+    maxLines: 2,
+  });
+
+  return (
+    <div style={{ position: 'absolute', top: 255, left: 72, right: 72, textAlign: 'center', opacity: ent, transform: `translateY(${(1 - ent) * -18}px) scale(${0.94 + 0.06 * ent})` }}>
+      {escena.etiquetaKicker && (
+        <div style={{ color: props.cremaHex, fontSize: 28, fontWeight: 700, letterSpacing: '0.24em', fontFamily: FONT_SERIF, textShadow: '0 4px 16px rgba(0,0,0,0.8)' }}>
+          {escena.etiquetaKicker}
+        </div>
+      )}
+      {tit && (
+        <div style={{ color: props.doradoHex, fontSize: fsTit, fontWeight: 900, fontFamily: FONT_SERIF, marginTop: 12, lineHeight: 1.12, textShadow: '0 10px 30px rgba(0,0,0,0.85)' }}>
+          <CinemaAnnotate type="underline" color={props.doradoHex} strokeWidth={5} startFrame={10} durFrames={18}>
+            {tit}
+          </CinemaAnnotate>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const CierreArchivoBlock: React.FC<{
+  escena: EscenaOleo;
+  props: OleoYCineArchivoProps;
+}> = ({ escena, props }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const ent = spring({ frame, fps, config: { damping: 16, stiffness: 112 } });
+  const ctaWord = escena.palabraCta || 'ARCHIVO';
+  const fsCta = useFitTextSafe({
+    text: ctaWord,
+    withinWidth: 640,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 68,
+    minFontSize: 32,
+    letterSpacing: '4px',
+  });
+
+  return (
+    <div style={{ position: 'absolute', top: 440, left: 84, right: 84, display: 'flex', flexDirection: 'column', alignItems: 'center', opacity: ent, transform: `scale(${0.92 + 0.08 * ent})` }}>
+      <div style={{ backgroundColor: 'rgba(235, 220, 186, 0.95)', border: `4px solid ${props.doradoHex}`, borderRadius: 12, padding: '28px 54px', textAlign: 'center', boxShadow: '0 24px 52px rgba(0,0,0,0.72)' }}>
+        <div style={{ color: '#3A281A', fontSize: 22, fontWeight: 800, letterSpacing: '0.16em', fontFamily: FONT_SANS }}>
+          {escena.etiquetaKicker || 'ESCRIBE EN LOS COMENTARIOS'}
+        </div>
+        <div style={{ color: '#1E140E', fontSize: fsCta, fontWeight: 900, fontFamily: FONT_SERIF, marginTop: 14, letterSpacing: 4, display: 'inline-block', padding: '4px 18px' }}>
+          <CinemaAnnotate type="box" color="#6E1D1A" strokeWidth={5} startFrame={10} durFrames={20}>
+            {ctaWord}
+          </CinemaAnnotate>
+        </div>
+      </div>
+      {props.logoSrc && (
+        <Img src={resolveCinemaSrc(props.logoSrc)} style={{ width: 108, height: 108, objectFit: 'contain', borderRadius: 999, marginTop: 26, border: `3px solid ${props.doradoHex}` }} />
+      )}
+      <div style={{ marginTop: 14, color: props.doradoHex, fontSize: 24, fontWeight: 800, letterSpacing: 2, fontFamily: FONT_SERIF, textShadow: '0 4px 12px rgba(0,0,0,0.9)' }}>
+        {props.marcaNombre}
+      </div>
+    </div>
+  );
+};
+
+const CintaSuperiorBlock: React.FC<{ cinta: string; doradoHex: string }> = ({
+  cinta,
+  doradoHex,
+}) => {
+  const fs = useFitTextSafe({
+    text: cinta,
+    withinWidth: 780,
+    fontFamily: FONT_SERIF,
+    fontWeight: '800',
+    maxFontSize: 21,
+    minFontSize: 15,
+    letterSpacing: '0.16em',
+  });
+  return (
+    <div style={{ position: 'absolute', top: 158, left: 68, right: 68, display: 'flex', justifyContent: 'center', pointerEvents: 'none', zIndex: 48 }}>
+      <div style={{ backgroundColor: 'rgba(235, 222, 195, 0.92)', border: `2px solid ${doradoHex}`, padding: '8px 30px', borderRadius: 6, color: '#2A1D13', fontSize: fs, fontWeight: 800, letterSpacing: '0.16em', fontFamily: FONT_SERIF }}>
+        {cinta}
+      </div>
+    </div>
+  );
+};
+
+const EscenaOleoRenderer: React.FC<{
+  escena: EscenaOleo;
+  props: OleoYCineArchivoProps;
+}> = ({ escena, props }) => {
+  const frame = useCurrentFrame();
   const dir = escena.paneoDir || 'zoom';
 
   return (
@@ -161,72 +262,13 @@ const EscenaOleoRenderer: React.FC<{
         <FondoPinturaRespaldo dorado={props.doradoHex} tunicaHex={props.tunicaHex} esAltar={escena.tipo === 'altar_icono'} />
       )}
 
-      <AbsoluteFill
-        style={{
-          background:
-            'linear-gradient(180deg, rgba(16,10,6,0.72) 0%, rgba(16,10,6,0.10) 32%, rgba(16,10,6,0.18) 64%, rgba(16,10,6,0.90) 100%)',
-        }}
-      />
+      <AbsoluteFill style={{ background: 'linear-gradient(180deg, rgba(16,10,6,0.72) 0%, rgba(16,10,6,0.10) 32%, rgba(16,10,6,0.18) 64%, rgba(16,10,6,0.90) 100%)' }} />
 
       {escena.mostrarVelas && <VelasAltarOverlay frame={frame} />}
+      {escena.tipo === 'portada_epica' && <PortadaEpicaBlock escena={escena} props={props} />}
+      {escena.tipo === 'cierre_archivo' && <CierreArchivoBlock escena={escena} props={props} />}
 
-      {escena.tipo === 'portada_epica' && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 255,
-            left: 72,
-            right: 72,
-            textAlign: 'center',
-            opacity: ent,
-            transform: `translateY(${(1 - ent) * -18}px) scale(${0.94 + 0.06 * ent})`,
-          }}
-        >
-          {escena.etiquetaKicker && (
-            <div style={{ color: props.cremaHex, fontSize: 30, fontWeight: 700, letterSpacing: '0.24em', fontFamily: 'Georgia, serif', textShadow: '0 4px 16px rgba(0,0,0,0.8)' }}>
-              {escena.etiquetaKicker}
-            </div>
-          )}
-          {escena.tituloGrande && (
-            <div style={{ color: props.doradoHex, fontSize: autoFitFontSize(escena.tituloGrande, 82, 900, 0.58, 42), fontWeight: 900, fontFamily: 'Georgia, serif', marginTop: 12, textShadow: '0 10px 30px rgba(0,0,0,0.85)' }}>
-              {escena.tituloGrande}
-            </div>
-          )}
-        </div>
-      )}
-
-      {escena.tipo === 'cierre_archivo' && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 440,
-            left: 84,
-            right: 84,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            opacity: ent,
-            transform: `scale(${0.92 + 0.08 * ent})`,
-          }}
-        >
-          <div style={{ backgroundColor: 'rgba(235, 220, 186, 0.94)', border: `4px solid ${props.doradoHex}`, borderRadius: 12, padding: '28px 54px', textAlign: 'center', boxShadow: '0 24px 52px rgba(0,0,0,0.72)' }}>
-            <div style={{ color: '#3A281A', fontSize: 22, fontWeight: 800, letterSpacing: '0.16em', fontFamily: 'Georgia, serif' }}>
-              {escena.etiquetaKicker || 'ESCRIBE EN LOS COMENTARIOS'}
-            </div>
-            <div style={{ color: '#1E140E', fontSize: autoFitFontSize(escena.palabraCta || 'ARCHIVO', 68, 660, 0.62, 34), fontWeight: 900, fontFamily: 'Georgia, serif', marginTop: 8, letterSpacing: 4 }}>
-              {escena.palabraCta || 'ARCHIVO'}
-            </div>
-          </div>
-          {props.logoSrc && (
-            <Img src={resolveCinemaSrc(props.logoSrc)} style={{ width: 108, height: 108, objectFit: 'contain', borderRadius: 999, marginTop: 26, border: `3px solid ${props.doradoHex}` }} />
-          )}
-          <div style={{ marginTop: 14, color: props.doradoHex, fontSize: 24, fontWeight: 800, letterSpacing: 2, fontFamily: 'Georgia, serif', textShadow: '0 4px 12px rgba(0,0,0,0.9)' }}>
-            {props.marcaNombre}
-          </div>
-        </div>
-      )}
-
-      <CinemaAtmosphere doradoHex={props.doradoHex} opacidadGrano={0.052} mostrarHaces={Boolean(escena.mostrarRayos)} />
+      <CinemaAtmosphere doradoHex={props.doradoHex} opacidadGrano={0.24} mostrarHaces={Boolean(escena.mostrarRayos)} />
     </AbsoluteFill>
   );
 };
@@ -248,8 +290,13 @@ export const OleoYCineArchivo: React.FC<OleoYCineArchivoProps> = (props) => {
             </TransitionSeries.Sequence>
             {idx < props.escenas.length - 1 && transFrames > 0 && (
               <TransitionSeries.Transition
-                presentation={fade()}
-                timing={linearTiming({ durationInFrames: transFrames })}
+                presentation={idx % 2 === 0 ? fade() : slide({ direction: 'from-right' })}
+                timing={
+                  idx % 2 === 0
+                    ? linearTiming({ durationInFrames: transFrames })
+                    : springTiming({ config: { damping: 24, stiffness: 165 }, durationInFrames: transFrames })
+                }
+                motionBlur={idx % 2 === 0 ? undefined : CINEMA_SLIDE_BLUR}
               />
             )}
           </React.Fragment>
@@ -257,11 +304,7 @@ export const OleoYCineArchivo: React.FC<OleoYCineArchivoProps> = (props) => {
       </TransitionSeries>
 
       {props.variante === 'oleo_clasico' && props.cintaSuperior && (
-        <div style={{ position: 'absolute', top: 158, left: 68, right: 68, display: 'flex', justifyContent: 'center', pointerEvents: 'none', zIndex: 48 }}>
-          <div style={{ backgroundColor: 'rgba(235, 222, 195, 0.90)', border: `2px solid ${props.doradoHex}`, padding: '8px 30px', borderRadius: 6, color: '#2A1D13', fontSize: autoFitFontSize(props.cintaSuperior, 21, 780, 0.62, 15), fontWeight: 800, letterSpacing: '0.16em', fontFamily: 'Georgia, serif' }}>
-            {props.cintaSuperior}
-          </div>
-        </div>
+        <CintaSuperiorBlock cinta={props.cintaSuperior} doradoHex={props.doradoHex} />
       )}
 
       <CinemaLightLeakFlash duracionesFrames={duracionesFrames} transFrames={transFrames} colorHex={props.doradoHex} />
