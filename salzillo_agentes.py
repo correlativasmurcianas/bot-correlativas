@@ -692,6 +692,56 @@ def emparejar_texto_offline(texto: str, callejero: list[dict]) -> tuple[dict | N
 # ==============================================================================
 # 3. TRIANGULACIÓN CARTOGRÁFICA DE PROPIEDADES
 # ==============================================================================
+def validar_datos_para_ia(prompt: object, imagenes: object | None = None) -> tuple[bool, str]:
+    if not isinstance(prompt, str) or len(prompt.strip()) < 10:
+        return False, "prompt inválido o demasiado corto"
+    if imagenes is not None and not isinstance(imagenes, (list, tuple)):
+        return False, "lista de imágenes inválida"
+    return True, ""
+
+
+def _llamar_ia_con_reintentos(
+    ia_json_fn: object,
+    prompt: str,
+    imagenes: list | None = None,
+    preferir_groq: bool = True,
+    max_intentos: int = 5,
+) -> tuple[dict | None, bool]:
+    if not callable(ia_json_fn):
+        print("   ❌ Función de IA no invocable; marcando ERROR_IA_FALLA.")
+        return None, True
+    imgs = list(imagenes) if isinstance(imagenes, (list, tuple)) else []
+    valido, motivo = validar_datos_para_ia(prompt, imgs)
+    if not valido:
+        print(f"   ⚠️ Validación previa de datos IA fallida: {redactar_secretos(motivo)}")
+        return None, True
+    for intento in range(1, max_intentos + 1):
+        try:
+            respuesta = ia_json_fn(prompt, imgs, preferir_groq=preferir_groq)
+            if isinstance(respuesta, dict) and respuesta:
+                return respuesta, False
+            print(
+                f"   ⚠️ Respuesta IA vacía o inválida "
+                f"(intento {intento}/{max_intentos}, groq={preferir_groq})."
+            )
+        except Exception as e:
+            print(
+                f"   ❌ Error en llamada IA "
+                f"(intento {intento}/{max_intentos}, groq={preferir_groq}): "
+                f"{type(e).__name__}: {redactar_secretos(str(e))[:240]}"
+            )
+        if intento == max_intentos:
+            print(
+                f"   ❌ Límite de {max_intentos} intentos IA alcanzado "
+                f"(groq={preferir_groq}); marcando ERROR_IA_FALLA."
+            )
+            return None, True
+        espera = min(2**intento, 32)
+        print(f"   ⚠️ Reintento IA {intento}/{max_intentos} en {espera}s...")
+        time.sleep(espera)
+    return None, True
+
+
 def geolocalizar_propiedad_con_agentes(
     prop: dict, callejero: list[dict], sb_ctx: dict
 ) -> tuple[str, str, str, str, str, str]:
@@ -790,9 +840,17 @@ def geolocalizar_propiedad_con_agentes(
             ],
             'SOLO JSON: {"consulta_mapa": "...", "nivel": "CALLE_CON_REFERENCIA|ZONA_PARROQUIA_PARTIDO|IMP_UBICAR", "explicacion": "..."}',
         )
-        d_c1 = ia_json_fn(p_cart1, [], preferir_groq=True)
+        d_c1, ia_fallo_groq = _llamar_ia_con_reintentos(
+            ia_json_fn, p_cart1, [], preferir_groq=True, max_intentos=5
+        )
+        ia_fallo_fatal = False
         if not d_c1 or not isinstance(d_c1, dict):
-            d_c1 = ia_json_fn(p_cart1, [], preferir_groq=False)
+            d_c1, ia_fallo_alt = _llamar_ia_con_reintentos(
+                ia_json_fn, p_cart1, [], preferir_groq=False, max_intentos=5
+            )
+            ia_fallo_fatal = ia_fallo_groq and ia_fallo_alt
+        if ia_fallo_fatal and not anclas:
+            return "", "", "", "ERROR_IA_FALLA", "", "Error persistente API IA tras 5 intentos"
         if isinstance(d_c1, dict) and d_c1.get("consulta_mapa") and d_c1.get("nivel") != "IMP_UBICAR":
             q_m = str(d_c1["consulta_mapa"]).strip()
             if len(q_m) >= 5 and _limpiar(q_m) not in (
