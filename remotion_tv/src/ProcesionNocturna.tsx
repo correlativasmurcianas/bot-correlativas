@@ -13,14 +13,19 @@ import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
 import {
   CINEMA_EASE,
+  CINEMA_SLIDE_BLUR,
+  CinemaAnnotate,
   CinemaAtmosphere,
   CinemaKaraokeSafe,
   CinemaLightLeakFlash,
   CinemaPhotoStage,
   CinemaProgressRail,
-  autoFitFontSize,
+  FONT_ITALIC,
+  FONT_SANS,
+  FONT_SERIF,
   calcularDuracionesTransicion,
   resolveCinemaSrc,
+  useFitTextSafe,
 } from './CinemaKit';
 
 export interface PalabraNocturna {
@@ -121,7 +126,7 @@ const VelasLateralesSVG: React.FC<{ frame: number }> = ({ frame }) => {
   return (
     <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
       <defs>
-        <radialGradient id="haloVelaNoc" cx="50%" cy="50%" r="50%">
+        <radialGradient id="haloVelaNocV3" cx="50%" cy="50%" r="50%">
           <stop offset="0%" stopColor="#FFD270" stopOpacity="0.62" />
           <stop offset="100%" stopColor="#FF9F2E" stopOpacity="0" />
         </radialGradient>
@@ -131,7 +136,7 @@ const VelasLateralesSVG: React.FC<{ frame: number }> = ({ frame }) => {
         const topY = v.y - v.h;
         return (
           <g key={i}>
-            <circle cx={v.x} cy={topY - 18} r={118 * fl} fill="url(#haloVelaNoc)" />
+            <circle cx={v.x} cy={topY - 18} r={118 * fl} fill="url(#haloVelaNocV3)" />
             <rect x={v.x - 11} y={topY} width="22" height={v.h + 190} rx="5" fill="#E8DEC6" opacity="0.92" />
             <rect x={v.x - 11} y={topY} width="7" height={v.h + 190} rx="3" fill="#FFFDF6" opacity="0.52" />
             <ellipse cx={v.x} cy={topY - 18} rx={11 * fl} ry={26 * fl} fill="#FFD36B" />
@@ -144,15 +149,8 @@ const VelasLateralesSVG: React.FC<{ frame: number }> = ({ frame }) => {
 };
 
 const NazarenoMurciaNocturnoSVG: React.FC<{
-  x: number;
-  y: number;
-  scale: number;
-  tunicaHex: string;
-  acentoHex: string;
-  frame: number;
-  fase: number;
-  ritmoHz: number;
-  conCirio?: boolean;
+  x: number; y: number; scale: number; tunicaHex: string; acentoHex: string;
+  frame: number; fase: number; ritmoHz: number; conCirio?: boolean;
 }> = ({ x, y, scale, tunicaHex, acentoHex, frame, fase, ritmoHz, conCirio = true }) => {
   const t = (frame / 30) * Math.PI * 2 * ritmoHz + fase;
   const bob = Math.sin(t) * 4.5;
@@ -186,48 +184,41 @@ const PlacaInsignia: React.FC<{
   bg: string;
   dorado: string;
   top?: number;
-}> = ({ texto, subtexto, bg, dorado, top = 1170 }) => {
+  destacarCita?: boolean;
+}> = ({ texto, subtexto, bg, dorado, top = 1165, destacarCita = false }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  if (!texto) return null;
   const pop = spring({ frame, fps, config: { damping: 16, stiffness: 130 } });
+  const fsMain = useFitTextSafe({
+    text: texto || '',
+    withinWidth: 780,
+    fontFamily: destacarCita ? FONT_ITALIC : FONT_SERIF,
+    fontWeight: destacarCita ? '700' : '900',
+    maxFontSize: 42,
+    minFontSize: 22,
+    maxLines: 2,
+  });
+  const fsSub = useFitTextSafe({
+    text: subtexto || '',
+    withinWidth: 760,
+    fontFamily: FONT_SANS,
+    fontWeight: '700',
+    maxFontSize: 25,
+    minFontSize: 16,
+  });
+
+  if (!texto) return null;
+
   return (
-    <div
-      style={{
-        position: 'absolute',
-        top,
-        left: 72,
-        right: 72,
-        display: 'flex',
-        justifyContent: 'center',
-        transform: `translateY(${(1 - pop) * 26}px) scale(${0.92 + 0.08 * pop})`,
-        opacity: pop,
-      }}
-    >
-      <div
-        style={{
-          backgroundColor: `${bg}EE`,
-          border: `3.5px solid ${dorado}`,
-          borderRadius: 16,
-          padding: '20px 44px',
-          textAlign: 'center',
-          boxShadow: '0 22px 48px rgba(0,0,0,0.68)',
-          maxWidth: 880,
-        }}
-      >
-        <div
-          style={{
-            color: '#F6EEDF',
-            fontSize: autoFitFontSize(texto, 42, 780, 0.56, 24),
-            fontWeight: 900,
-            fontFamily: 'Georgia, serif',
-            lineHeight: 1.16,
-          }}
-        >
-          {texto}
+    <div style={{ position: 'absolute', top, left: 72, right: 72, display: 'flex', justifyContent: 'center', transform: `translateY(${(1 - pop) * 24}px) scale(${0.92 + 0.08 * pop})`, opacity: pop }}>
+      <div style={{ backgroundColor: `${bg}EE`, border: `3.5px solid ${dorado}`, borderRadius: 16, padding: '20px 44px', textAlign: 'center', boxShadow: '0 22px 48px rgba(0,0,0,0.68)', maxWidth: 880 }}>
+        <div style={{ color: '#F6EEDF', fontSize: fsMain, fontWeight: destacarCita ? 700 : 900, fontFamily: destacarCita ? FONT_ITALIC : FONT_SERIF, fontStyle: destacarCita ? 'italic' : 'normal', lineHeight: 1.18 }}>
+          <CinemaAnnotate type={destacarCita ? 'highlight' : 'underline'} color={destacarCita ? `${dorado}44` : dorado} strokeWidth={destacarCita ? 34 : 4} startFrame={8} durFrames={18}>
+            {texto}
+          </CinemaAnnotate>
         </div>
         {subtexto && (
-          <div style={{ color: dorado, fontSize: autoFitFontSize(subtexto, 26, 760, 0.56, 18), fontWeight: 700, marginTop: 8, fontFamily: 'system-ui, sans-serif' }}>
+          <div style={{ color: dorado, fontSize: fsSub, fontWeight: 700, marginTop: 10, fontFamily: FONT_SANS }}>
             {subtexto}
           </div>
         )}
@@ -247,18 +238,9 @@ const FondoFotoNocturna: React.FC<{
         <CinemaPhotoStage src={src} width="100%" height="100%" fit="cover" direccion={dir} borderRadius={0} sepia={0.14} />
       </AbsoluteFill>
     ) : (
-      <AbsoluteFill
-        style={{
-          background: 'radial-gradient(circle at 50% 38%, #2B201C 0%, #0A0706 78%)',
-        }}
-      />
+      <AbsoluteFill style={{ background: 'radial-gradient(circle at 50% 38%, #2B201C 0%, #0A0706 78%)' }} />
     )}
-    <AbsoluteFill
-      style={{
-        background:
-          'linear-gradient(180deg, rgba(6,4,4,0.84) 0%, rgba(6,4,4,0.20) 38%, rgba(6,4,4,0.34) 70%, rgba(6,4,4,0.92) 100%)',
-      }}
-    />
+    <AbsoluteFill style={{ background: 'linear-gradient(180deg, rgba(6,4,4,0.84) 0%, rgba(6,4,4,0.20) 38%, rgba(6,4,4,0.34) 70%, rgba(6,4,4,0.92) 100%)' }} />
   </AbsoluteFill>
 );
 
@@ -273,11 +255,7 @@ const EscenaNocturnaRenderer: React.FC<{
 
   return (
     <AbsoluteFill>
-      <FondoFotoNocturna
-        src={escena.imagenFondoSrc}
-        opacidad={escena.tipo === 'siluetas_epoca' ? 0.44 : 0.82}
-        dir={dir}
-      />
+      <FondoFotoNocturna src={escena.imagenFondoSrc} opacidad={escena.tipo === 'siluetas_epoca' ? 0.44 : 0.82} dir={dir} />
 
       {escena.tipo === 'hero_nocturno' && (
         <>
@@ -292,17 +270,13 @@ const EscenaNocturnaRenderer: React.FC<{
           <>
             <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
               <defs>
-                <linearGradient id="luzPuertaV2" x1="0" y1="0" x2="0" y2="1">
+                <linearGradient id="luzPuertaV3" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="#FFE79E" />
                   <stop offset="100%" stopColor="#C97F28" />
                 </linearGradient>
               </defs>
               <g transform="translate(360 660)">
-                <path
-                  d={`M ${180 - open * 170},640 L ${180 - open * 170},190 Q 180,0 ${180 + open * 170},190 L ${180 + open * 170},640 Z`}
-                  fill="url(#luzPuertaV2)"
-                  opacity={open * 0.85}
-                />
+                <path d={`M ${180 - open * 170},640 L ${180 - open * 170},190 Q 180,0 ${180 + open * 170},190 L ${180 + open * 170},640 Z`} fill="url(#luzPuertaV3)" opacity={open * 0.85} />
                 {open > 0.25 && (
                   <>
                     <NazarenoMurciaNocturnoSVG x={115} y={405} scale={0.78} tunicaHex={props.tunicaHex} acentoHex={props.acentoHex} frame={frame} fase={0} ritmoHz={ritmo} />
@@ -373,9 +347,11 @@ const EscenaNocturnaRenderer: React.FC<{
       {escena.tipo === 'siluetas_epoca' && (
         <>
           <div style={{ position: 'absolute', top: 470, left: 0, right: 0, display: 'flex', justifyContent: 'center' }}>
-            <div style={{ backgroundColor: `${props.colorInsignia}EE`, border: `4px solid ${props.doradoHex}`, borderRadius: 20, padding: '18px 68px', color: '#F8F1E3', fontSize: 102, fontWeight: 900, fontFamily: 'Georgia, serif', boxShadow: '0 22px 48px rgba(0,0,0,0.65)' }}>
-              {escena.anioGrande || '1942'}
-            </div>
+            <CinemaAnnotate type="circle" color={props.doradoHex} strokeWidth={5} startFrame={8} durFrames={20}>
+              <div style={{ backgroundColor: `${props.colorInsignia}EE`, border: `4px solid ${props.doradoHex}`, borderRadius: 20, padding: '18px 68px', color: '#F8F1E3', fontSize: 102, fontWeight: 900, fontFamily: FONT_SERIF, boxShadow: '0 22px 48px rgba(0,0,0,0.65)' }}>
+                {escena.anioGrande || '1942'}
+              </div>
+            </CinemaAnnotate>
           </div>
           <PlacaInsignia texto={escena.tituloInsignia} subtexto={escena.subtituloInsignia} bg={props.colorInsignia} dorado={props.doradoHex} top={740} />
           <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
@@ -414,7 +390,7 @@ const EscenaNocturnaRenderer: React.FC<{
       })()}
 
       {escena.tipo === 'cita_documental' && (
-        <PlacaInsignia texto={escena.citaTexto} subtexto={escena.citaRef} bg={props.colorInsignia} dorado={props.doradoHex} top={1020} />
+        <PlacaInsignia texto={escena.citaTexto} subtexto={escena.citaRef} bg={props.colorInsignia} dorado={props.doradoHex} top={980} destacarCita />
       )}
 
       {escena.tipo === 'cierre_sello' && (
@@ -426,8 +402,8 @@ const EscenaNocturnaRenderer: React.FC<{
                 <Img src={resolveCinemaSrc(props.logoSrc)} style={{ width: 230, height: 230, objectFit: 'contain', borderRadius: 999 }} />
               ) : (
                 <>
-                  <div style={{ color: props.doradoHex, fontSize: 34, fontWeight: 900, fontFamily: 'Georgia, serif' }}>{props.marcaNombre}</div>
-                  <div style={{ color: '#F5EBD6', fontSize: 22, fontWeight: 700, marginTop: 10, letterSpacing: 3 }}>{props.marcaSubtitulo}</div>
+                  <div style={{ color: props.doradoHex, fontSize: 34, fontWeight: 900, fontFamily: FONT_SERIF }}>{props.marcaNombre}</div>
+                  <div style={{ color: '#F5EBD6', fontSize: 22, fontWeight: 700, marginTop: 10, letterSpacing: 3, fontFamily: FONT_SANS }}>{props.marcaSubtitulo}</div>
                 </>
               )}
             </div>
@@ -435,7 +411,7 @@ const EscenaNocturnaRenderer: React.FC<{
         </>
       )}
 
-      <CinemaAtmosphere doradoHex={props.doradoHex} opacidadGrano={0.052} />
+      <CinemaAtmosphere doradoHex={props.doradoHex} opacidadGrano={0.24} />
     </AbsoluteFill>
   );
 };
@@ -463,6 +439,7 @@ export const ProcesionNocturna: React.FC<ProcesionNocturnaProps> = (props) => {
                     ? linearTiming({ durationInFrames: transFrames })
                     : springTiming({ config: { damping: 24, stiffness: 150 }, durationInFrames: transFrames })
                 }
+                motionBlur={idx % 3 === 0 ? undefined : CINEMA_SLIDE_BLUR}
               />
             )}
           </React.Fragment>
