@@ -1,6 +1,6 @@
-"""Departamento Audiovisual Multi-Agente v2.2 (@lascorrelativasmurcianas).
+"""Departamento Audiovisual Multi-Agente v2.3 (@lascorrelativasmurcianas).
 
-Productora completa de 7 agentes en bucle cerrado con visión real y QA estricto:
+Productora completa de 7 agentes en bucle cerrado con visión real, texturas físicas y audio broadcast:
 1) AgenteShowrunner -> BriefShowrunner (elige entre los 11 modos Remotion + variante).
 2) AgenteHistoriadorRigorMurciano -> RigorMurcianoSpec (dossier [H1..Hn], paleta oficial).
 3) AgenteDocumentalistaVisual -> InventarioVisualVerificado (Wikimedia + CARM + anti-cruce
@@ -9,9 +9,11 @@ Productora completa de 7 agentes en bucle cerrado con visión real y QA estricto
    cero siglas de archivo `AMM`/`AC`/`1592-1593` en locución, fuentes limpias).
 5) AgenteLocutorYSincronizador -> AudioSincronizado (Gemini TTS descubierto dinámicamente
    con v1beta/es-ES -> kokoro-onnx -> edge-tts con pitch+WordBoundary + marcha libre real).
-6) AgenteProductorRemotion -> Render 1080x1920@30fps + master FFmpeg EBU R128 (-14 LUFS).
+6) AgenteProductorRemotion -> Genera texturas físicas (`texturas_cinema.py`) + render 1080x1920@30fps
+   (`--gl=swangle` si `REMOTION_GL_BACKEND`) + mezcla SFX (`boom`, `whoosh` en cortes, golpe de sello)
+   + `sidechaincompress` + 2-Pass EBU R128 (-14 LUFS + alimiter).
 7) AgenteJuezQAFailClosed -> VeredictoQA (checks deterministas de títulos truncados/siglas
-   + proxy MP4 + tira 8 frames evaluados por Visión IA buscando solapes/pegados/placeholders).
+   + proxy MP4 + tira 8 frames evaluados por Visión IA).
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore) y ruff limpio.
 """
@@ -113,6 +115,9 @@ _COFRADIA_CONFLICTOS: dict[str, tuple[str, ...]] = {
     "servitas": ("colorao", "sangre", "salzillo", "moraos", "resucitado", "el carmen"),
     "resucitado": ("colorao", "yacente", "refugio", "silencio", "sepulcro", "moraos"),
 }
+_GL_BACKENDS_VALIDOS: frozenset[str] = frozenset(
+    {"swangle", "swiftshader", "angle", "angle-egl", "egl", "vulkan"}
+)
 
 
 def _mod_opcional(nombre: str) -> object | None:
@@ -156,7 +161,6 @@ def _parse_float_seguro(val: object, default: float = 0.0) -> float:
 
 
 def _recortar_palabras_limpio(texto: str, max_chars: int) -> str:
-    """Corta SIEMPRE en frontera de palabra y elimina preposiciones/artículos colgantes."""
     t = re.sub(r"\s+", " ", str(texto or "")).strip()
     if len(t) <= max_chars:
         palabras = t.split()
@@ -169,7 +173,6 @@ def _recortar_palabras_limpio(texto: str, max_chars: int) -> str:
 
 
 def _limpiar_fuente_corta(fuente_doc: str, max_chars: int = 34) -> str:
-    """Extrae el nombre de archivo limpio (sin `(AMM), Actas...` ni cortes tipo `MUR`)."""
     base = re.split(r"[,;(·|]", str(fuente_doc or "Archivo de Murcia"))[0].strip()
     if not base:
         base = "Archivo de Murcia"
@@ -179,7 +182,6 @@ def _limpiar_fuente_corta(fuente_doc: str, max_chars: int = 34) -> str:
 
 
 def _limpiar_texto_para_locucion(texto: str) -> str:
-    """Expande abreviaturas y elimina siglas/códigos de archivo para lectura natural en TTS."""
     t = re.sub(r"[*_#`]+", "", str(texto or ""))
     t = re.sub(r"\(\s*(?:AMM|CARM|AGRM|AHN|BNE|AC|BPRM|Leg\.?[^)]*)\s*\)", "", t, flags=re.I)
     t = _SIGLAS_ARCHIVO_RE.sub("", t)
@@ -209,8 +211,7 @@ def _hay_conflicto_cofradia_asset(texto_asset: str, cofradia_key: str, dossier_t
     for lug in _LUGARES_FORANEOS_IMG:
         if re.search(rf"\b{re.escape(lug)}\b", t) and lug not in dos:
             return True
-    conflictos = _COFRADIA_CONFLICTOS.get(cofradia_key, ())
-    for c in conflictos:
+    for c in _COFRADIA_CONFLICTOS.get(cofradia_key, ()):
         if c in t and c not in dos:
             return True
     if "lonja" in t and "lonja" not in dos:
@@ -298,11 +299,6 @@ def _llamar_vision_json(
     except Exception as exc:
         print(f"   [Depto Visión] {redactar_secretos(str(exc))[:120]}")
     return None
-
-
-# =============================================================================
-# CONTRATOS TIPADOS DE COMUNICACIÓN ENTRE LOS 7 AGENTES
-# =============================================================================
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,11 +393,6 @@ class VeredictoQA:
     frames_ok: bool
     vision_verificada: bool
     tira_qa_path: str
-
-
-# =============================================================================
-# AGENTE 1: SHOWRUNNER
-# =============================================================================
 
 
 def agente_showrunner(
@@ -504,11 +495,6 @@ def agente_showrunner(
         requiere_ilustracion=req_il,
         motivo_eleccion=f"Regla determinista por temática/cofradía ({cof_k}).",
     )
-
-
-# =============================================================================
-# AGENTE 2: HISTORIADOR Y RIGOR NAZARENO MURCIANO
-# =============================================================================
 
 
 def agente_historiador_rigor_murciano(
@@ -615,11 +601,6 @@ def agente_historiador_rigor_murciano(
     )
 
 
-# =============================================================================
-# AGENTE 3: DOCUMENTALISTA VISUAL (ANTI-CRUCE DE COFRADÍA + VISIÓN ESTRICTA)
-# =============================================================================
-
-
 def _juzgar_y_describir_imagen_vision(
     jpg_bytes: bytes,
     entidad: str,
@@ -629,7 +610,6 @@ def _juzgar_y_describir_imagen_vision(
     *,
     es_ilustracion: bool = False,
 ) -> tuple[int, str]:
-    """Ve la imagen real y devuelve `(nota 0..10, descripcion)`. Si Visión falla devuelve 0."""
     if not _hay_claves_ia():
         return 5, f"Imagen de archivo ({entidad})"
     prompt = (
@@ -640,7 +620,7 @@ def _juzgar_y_describir_imagen_vision(
             if es_ilustracion
             else (
                 "Es una foto candidata: puntúa 1-4 si es de OTRA ciudad (Sevilla/Málaga/Granada/Cartagena/Lorca), "
-                "de OTRA cofradía distinta, sin relación con la escena (ej. una plaza/mercado cualquiera), borrosa o con marca de agua; "
+                "de OTRA cofradía distinta, sin relación con la escena, borrosa o con marca de agua; "
                 "7-10 SOLO si es nítida y coherente con Murcia y esa cofradía/iglesia."
             )
         )
@@ -755,11 +735,7 @@ def _buscar_wikimedia_foto(
     except Exception:
         return None
 
-    best_score = 0
-    best_bytes = b""
-    best_cred = ""
-    best_desc = ""
-    best_ori = "vertical"
+    best_score, best_bytes, best_cred, best_desc, best_ori = 0, b"", "", "", "vertical"
     umbral_ok = 7 if _hay_claves_ia() else 5
 
     for p_obj in pages.values():
@@ -774,9 +750,7 @@ def _buscar_wikimedia_foto(
         ii = ii_list[0]
         if str(ii.get("mime") or "").lower() not in ("image/jpeg", "image/png", "image/webp"):
             continue
-        w_px = _parse_int_seguro(ii.get("width"), 0)
-        h_px = _parse_int_seguro(ii.get("height"), 0)
-        if w_px < 480 or h_px < 360:
+        if _parse_int_seguro(ii.get("width"), 0) < 480 or _parse_int_seguro(ii.get("height"), 0) < 360:
             continue
         url = str(ii.get("thumburl") or ii.get("url") or "").strip()
         if not url or not url_publica_segura(url, verificar_dns=False):
@@ -962,11 +936,6 @@ def agente_documentalista_visual(
     )
 
 
-# =============================================================================
-# AGENTE 4: DIRECTOR DE FOTOGRAFÍA, GUION Y MONTAJE
-# =============================================================================
-
-
 def agente_director_fotografia_y_montaje(
     brief: BriefShowrunner,
     rigor: RigorMurcianoSpec,
@@ -1051,7 +1020,6 @@ def agente_director_fotografia_y_montaje(
             notas_montaje=_saneo_corto(res.get("notas_montaje") or brief.motivo_eleccion, 240),
         )
 
-    # Fallback determinista limpio (sin códigos de archivo leídos en voz ni cortes a mitad de frase)
     limpio = _limpiar_texto_para_locucion(texto_fuente or titulo)
     frases = [f.strip() for f in _SENT_RE.split(limpio) if len(f.strip()) > 12]
     unicas: list[str] = []
@@ -1087,11 +1055,6 @@ def agente_director_fotografia_y_montaje(
         mapa_fotos_escenas=tuple(range(n_fotos)),
         notas_montaje=f"Fallback determinista limpio ({brief.modo_remotion}).",
     )
-
-
-# =============================================================================
-# AGENTE 5: LOCUTOR MULTI-MOTOR + TIMESTAMPS + MÚSICA REAL
-# =============================================================================
 
 
 def _medir_duracion_audio(path_audio: Path, texto: str) -> float:
@@ -1325,7 +1288,6 @@ def _descargar_marcha_wikimedia(job_dir: Path) -> str:
 
 
 def _sintetizar_cama_solemne_wav(out_wav: Path, dur_s: float, *, es_silencio: bool, ritmo_hz: float) -> bool:
-    """Acorde grave suave con envolvente orgánica (evita el pitido electrónico plano)."""
     del ritmo_hz
     np_mod = _mod_opcional("numpy")
     if np_mod is None:
@@ -1406,11 +1368,6 @@ def agente_locutor_y_sincronizador(
         palabras=tuple(pals),
         motor_voz=motor_voz,
     )
-
-
-# =============================================================================
-# AGENTE 6: PRODUCTOR REMOTION (11 MODOS TIPADOS + RENDER + EBU R128)
-# =============================================================================
 
 
 def _escalar_escenas(escenas: list[dict[str, object]], dur_obj: float) -> list[dict[str, object]]:
@@ -1592,11 +1549,6 @@ def _construir_props_para_modo(
     return {"tituloTimeline": rigor.cofradia_nombre, "timelineAnios": [anio_n - 20, anio_n, anio_n + 20], "anioActivo": anio_n, "colorAcento": rigor.tunica_hex, "tunicaHex": rigor.tunica_hex, "acentoCofradiaHex": dorado, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_de, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
 
-# =============================================================================
-# AGENTE 7: JUEZ QA FAIL-CLOSED (DETERMINISTA + VISIÓN REAL DEL MP4)
-# =============================================================================
-
-
 def _validar_higiene_editorial_guion(guion: GuionYMontajePlan) -> list[str]:
     fallos: list[str] = []
     if _SIGLAS_ARCHIVO_RE.search(guion.locucion):
@@ -1774,9 +1726,102 @@ def agente_juez_qa_fail_closed(
     return VeredictoQA(aprobado=True, nota_1_10=8.2, motivo="QA técnico OK (modo offline sin Visión IA).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=False, tira_qa_path=tira_real)
 
 
-# =============================================================================
-# ORQUESTADOR PRINCIPAL DE LA PRODUCTORA (11 MODOS)
-# =============================================================================
+def _asegurar_texturas_locales(remotion_dir: Path) -> None:
+    tex_mod = _mod_opcional("texturas_cinema")
+    fn = getattr(tex_mod, "asegurar_texturas_cinema", None) if tex_mod is not None else None
+    if callable(fn):
+        try:
+            fn(remotion_dir / "public" / "tex")
+        except Exception as exc:
+            print(f"   [Depto Texturas] Aviso: {redactar_secretos(str(exc))[:110]}")
+
+
+def _marcas_corte_desde_props(props: dict[str, object]) -> list[float]:
+    esc_raw = props.get("escenas")
+    if not isinstance(esc_raw, list):
+        return []
+    marcas: list[float] = []
+    acc = 0.0
+    for item in esc_raw[:-1]:
+        if isinstance(item, dict):
+            acc += max(1.5, float(str(item.get("duracionSeg") or 3.5)))
+            marcas.append(round(acc, 2))
+    return marcas
+
+
+def _masterizar_audio_broadcast(
+    *,
+    raw_mp4: Path,
+    remotion_dir: Path,
+    audio: AudioSincronizado,
+    props: dict[str, object],
+    salida_mp4: Path,
+    td_path: Path,
+) -> None:
+    """Aplica SFX en cortes + sidechain ducking + 2-Pass EBU R128 vía `herramientas_lab`."""
+    salida_mp4.parent.mkdir(parents=True, exist_ok=True)
+    hl_mod = _mod_opcional("herramientas_lab")
+    voz_abs = remotion_dir / "public" / audio.voz_rel
+    musica_abs = (remotion_dir / "public" / audio.musica_rel) if audio.musica_rel else None
+    dur_vid = _medir_duracion_audio(raw_mp4, "")
+    dur_total = max(dur_vid, audio.duracion_voz_s + 1.1)
+
+    fn_sfx = getattr(hl_mod, "generar_sfx_cinematograficos_wav", None) if hl_mod is not None else None
+    fn_p1 = getattr(hl_mod, "_medir_pass1_mix_audio", None) if hl_mod is not None else None
+    fn_filt = getattr(hl_mod, "construir_filtro_audio_sidechain_broadcast", None) if hl_mod is not None else None
+
+    if callable(fn_sfx) and callable(fn_p1) and callable(fn_filt) and voz_abs.is_file():
+        marcas_corte = _marcas_corte_desde_props(props)
+        sfx_wav = td_path / "sfx_studio.wav"
+        marcas_sello = [round(max(1.2, dur_total - 3.0), 2)]
+        fn_sfx(str(sfx_wav), dur_total=dur_total, marcas_whoosh=marcas_corte, golpe_inicio=True, marcas_sello=marcas_sello)
+
+        inputs_all: list[str] = ["-i", str(raw_mp4), "-i", str(voz_abs)]
+        inputs_p1: list[str] = ["-i", str(voz_abs)]
+        idx_m_all: int | None = None
+        idx_m_p1: int | None = None
+        if musica_abs is not None and musica_abs.is_file():
+            idx_m_all = inputs_all.count("-i")
+            idx_m_p1 = inputs_p1.count("-i")
+            inputs_all.extend(["-i", str(musica_abs)])
+            inputs_p1.extend(["-i", str(musica_abs)])
+
+        idx_sfx_all: int | None = None
+        idx_sfx_p1: int | None = None
+        if sfx_wav.is_file() and sfx_wav.stat().st_size > 2048:
+            idx_sfx_all = inputs_all.count("-i")
+            idx_sfx_p1 = inputs_p1.count("-i")
+            inputs_all.extend(["-i", str(sfx_wav)])
+            inputs_p1.extend(["-i", str(sfx_wav)])
+
+        af_p1 = str(fn_filt(0, idx_m_p1, idx_sfx_p1, dur_total, loudnorm_params=None))
+        med = fn_p1(inputs_p1, af_p1, dur_total, timeout_s=45)
+        af_final = str(fn_filt(1, idx_m_all, idx_sfx_all, dur_total, loudnorm_params=med))
+        subprocess.run(
+            [
+                _bin("ffmpeg"), "-y", *inputs_all,
+                "-filter_complex", af_final,
+                "-map", "0:v", "-map", "[aout]",
+                "-t", f"{dur_total:.2f}", "-r", "30",
+                "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-b:a", "160k",
+                "-movflags", "+faststart",
+                str(salida_mp4),
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return
+
+    subprocess.run(
+        [
+            _bin("ffmpeg"), "-y", "-i", str(raw_mp4),
+            "-c:v", "copy",
+            "-af", "loudnorm=I=-14:TP=-1.5:LRA=8,alimiter=limit=0.891",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k",
+            "-movflags", "+faststart",
+            str(salida_mp4),
+        ],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
 
 
 def producir_pieza_audiovisual(
@@ -1794,6 +1839,7 @@ def producir_pieza_audiovisual(
     skip_fotos: bool = False,
     qa_offline: bool = False,
 ) -> dict[str, object]:
+    _asegurar_texturas_locales(remotion_dir)
     brief = agente_showrunner(titulo, texto_fuente, cofradia, fuente_doc, modo_forzado=modo)
     rigor = agente_historiador_rigor_murciano(brief, titulo, texto_fuente, cofradia, fecha_doc, fuente_doc)
 
@@ -1813,23 +1859,26 @@ def producir_pieza_audiovisual(
     mp4_final: Path | None = None
     if not solo_props:
         with tempfile.TemporaryDirectory() as td:
-            raw_mp4 = Path(td) / "studio_raw.mp4"
-            subprocess.run(
-                [_bin("npx"), "remotion", "render", "src/index.ts", brief.modo_remotion, str(raw_mp4), "--props=./props_estudio.json"],
-                cwd=str(remotion_dir),
-                check=True,
-            )
-            salida_mp4.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(
-                [
-                    _bin("ffmpeg"), "-y", "-i", str(raw_mp4),
-                    "-c:v", "copy",
-                    "-af", "loudnorm=I=-14:TP=-1.5:LRA=8,alimiter=limit=0.891",
-                    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k",
-                    "-movflags", "+faststart",
-                    str(salida_mp4),
-                ],
-                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            td_path = Path(td)
+            raw_mp4 = td_path / "studio_raw.mp4"
+            conc = max(1, min(4, max(1, os.cpu_count() or 2)))
+            rem_cmd = [
+                _bin("npx"), "remotion", "render", "src/index.ts", brief.modo_remotion,
+                str(raw_mp4), "--props=./props_estudio.json",
+                f"--concurrency={conc}", "--offthreadvideo-cache-size-in-bytes=536870912",
+                "--codec=h264", "--crf=20",
+            ]
+            gl_raw = os.environ.get("REMOTION_GL_BACKEND", "").strip().lower()
+            if gl_raw in _GL_BACKENDS_VALIDOS:
+                rem_cmd.append(f"--gl={gl_raw}")
+            subprocess.run(rem_cmd, cwd=str(remotion_dir), check=True)
+            _masterizar_audio_broadcast(
+                raw_mp4=raw_mp4,
+                remotion_dir=remotion_dir,
+                audio=audio,
+                props=props,
+                salida_mp4=salida_mp4,
+                td_path=td_path,
             )
             mp4_final = salida_mp4
 
@@ -1861,7 +1910,7 @@ def producir_pieza_audiovisual(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Departamento Audiovisual Multi-Agente v2.2 (11 modos Remotion).")
+    parser = argparse.ArgumentParser(description="Departamento Audiovisual Multi-Agente v2.3 (11 modos Remotion).")
     parser.add_argument("--titulo", required=True)
     parser.add_argument("--texto", required=True)
     parser.add_argument("--cofradia", default="otros")
