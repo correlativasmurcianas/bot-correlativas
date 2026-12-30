@@ -1,7 +1,8 @@
 FROM python:3.11-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    REMOTION_GL_BACKEND=swangle
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -59,8 +60,9 @@ RUN mkdir -p /opt/models_cache /opt/models_cache/fastembed \
     && (curl -fsSL --connect-timeout 10 --retry 2 -o /opt/models_cache/real_esrgan_x2.onnx "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/main/real_esrgan_x2.onnx" || rm -f /opt/models_cache/real_esrgan_x2.onnx) \
     && (python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2', cache_dir='/opt/models_cache/fastembed')" || echo "[AVISO] fastembed model cache omitido")
 
-# Remotion + Chrome Headless Shell precompilados en /opt/remotion_tv
+# Remotion + @remotion/effects + @remotion/motion-blur + Chrome Headless Shell precompilados
 COPY remotion_tv/package.json /opt/remotion_tv/package.json
 RUN cd /opt/remotion_tv \
     && npm install --no-audit --no-fund \
-    && npx remotion browser ensure
+    && npx remotion browser ensure \
+    && (npx remotion gpu --gl=swangle || echo "[AVISO] Comprobación GPU swangle omitida en build")
