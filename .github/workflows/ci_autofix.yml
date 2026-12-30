@@ -1,0 +1,92 @@
+name: CI Auto-Fix (ty + ruff)
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_files:
+        description: "Máximo de archivos a reparar en esta tanda"
+        required: false
+        default: "8"
+  # Si quieres disparo automático cuando falle tu CI en `main`, descomenta
+  # y sustituye "CI" por el `name:` exacto de tu workflow de validación:
+  # workflow_run:
+  #   workflows: ["CI"]
+  #   types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ci-autofix-ty-ruff
+  cancel-in-progress: false
+
+jobs:
+  autofix:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.workflow_run.conclusion == 'failure' &&
+        github.event.workflow_run.head_branch == 'main'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar ruff y ty
+        run: python -m pip install --upgrade pip ruff ty
+
+      - name: Ejecutar auto-fixer fail-closed (Gemini)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          MAX_F="${{ inputs.max_files || '8' }}"
+          python scripts/ci_autofix_ty_ruff.py --max-files "$MAX_F" --max-attempts 2
+
+      - name: Publicar informe en Summary
+        if: always()
+        run: |
+          if [ -f .autofix_report.md ]; then
+            cat .autofix_report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Abrir o actualizar Pull Request (solo si hubo mejoras verificadas)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ACCEPTED=$(python -c 'import json; d=json.load(open(".autofix_report.json")); print(d.get("accepted_count", 0))')
+          if [ "$ACCEPTED" -eq 0 ]; then
+            echo "Sin parches aceptados; no se crea PR."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          BRANCH="autofix/ci-ty-ruff"
+          git checkout -B "$BRANCH"
+          git add -A
+          git reset -- .autofix_report.json .autofix_report.md 2>/dev/null || true
+          git commit -m "fix(ci): auto-reparar diagnósticos ruff/ty verificados [skip autofix]"
+          git push --force-with-lease origin "$BRANCH"
+
+          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --body-file .autofix_report.md
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "Auto-fix CI: reparar diagnósticos ruff + ty" \
+              --body-file .autofix_report.md
+          fi
