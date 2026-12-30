@@ -2,8 +2,6 @@ import React, { useMemo } from 'react';
 import {
   AbsoluteFill,
   Audio,
-  Easing,
-  Img,
   interpolate,
   spring,
   useCurrentFrame,
@@ -14,18 +12,20 @@ import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
 import {
   CINEMA_EASE,
+  CINEMA_SLIDE_BLUR,
+  CinemaAnnotate,
   CinemaAtmosphere,
   CinemaKaraokeSafe,
+  CinemaLightLeakFlash,
   CinemaPhotoStage,
+  CinemaProgressRail,
+  FONT_SANS,
+  FONT_SERIF,
   PlacaArchivoMuseografica,
-  autoFitFontSize,
   calcularDuracionesTransicion,
   resolveCinemaSrc,
+  useFitTextSafe,
 } from './CinemaKit';
-
-// =============================================================================
-// TIPOS ESTRICTOS (100% retrocompatible con Root.tsx)
-// =============================================================================
 
 export interface PalabraTiempo {
   texto: string;
@@ -141,52 +141,11 @@ export const PROPS_DEMO_HISTORIA_ILUSTRADA: HistoriaIlustradaProps = {
     esSilencio: false,
   },
   escenas: [
-    {
-      id: 'hook',
-      tipo: 'hook_objeto',
-      duracionSeg: 4.5,
-      tituloLinea1: 'UNA CAJA',
-      tituloLinea2: 'DE SALZILLOS',
-      etiquetaCaja: 'SALZILLO',
-      subEtiquetaCaja: 'CARAMELOS',
-    },
-    {
-      id: 'lugar',
-      tipo: 'lugar_epoca',
-      duracionSeg: 3.5,
-      anioTexto: '1912',
-      lugarTexto: 'MURCIA',
-    },
-    {
-      id: 'prensa',
-      tipo: 'prensa_recorte',
-      duracionSeg: 3.5,
-      etiquetaPildora: 'UN RECORTE DEL PASADO',
-      cabeceraDiario: 'EL TIEMPO',
-      fechaDiario: 'MURCIA · 3 DE ABRIL DE 1912',
-      titularDiario: 'LOS CARAMELOS DE SALZILLO',
-    },
-    {
-      id: 'procesion',
-      tipo: 'procesion_murcia',
-      duracionSeg: 5.0,
-      usarFondoSecundario: true,
-      anioTexto: '1912',
-      lugarTexto: 'Iglesia de Jesús · Murcia',
-      mostrarTrono: true,
-      ritmoPasoHz: 0.65,
-    },
-    {
-      id: 'cierre',
-      tipo: 'cierre_cta',
-      duracionSeg: 4.0,
-      usarFondoSecundario: true,
-      tituloLinea1: '¿TÚ LA HABRÍAS',
-      tituloLinea2: 'GUARDADO?',
-      etiquetaCaja: 'SALZILLO',
-      subEtiquetaCaja: 'CARAMELOS',
-      fuentes: ['Fuente: El Tiempo · 3/4/1912'],
-    },
+    { id: 'hook', tipo: 'hook_objeto', duracionSeg: 4.5, tituloLinea1: 'UNA CAJA', tituloLinea2: 'DE SALZILLOS', etiquetaCaja: 'SALZILLO', subEtiquetaCaja: 'CARAMELOS' },
+    { id: 'lugar', tipo: 'lugar_epoca', duracionSeg: 3.5, anioTexto: '1912', lugarTexto: 'MURCIA' },
+    { id: 'prensa', tipo: 'prensa_recorte', duracionSeg: 3.5, etiquetaPildora: 'UN RECORTE DEL PASADO', cabeceraDiario: 'EL TIEMPO', fechaDiario: 'MURCIA · 3 DE ABRIL DE 1912', titularDiario: 'LOS CARAMELOS DE SALZILLO' },
+    { id: 'procesion', tipo: 'procesion_murcia', duracionSeg: 5.0, usarFondoSecundario: true, anioTexto: '1912', lugarTexto: 'Iglesia de Jesús · Murcia', mostrarTrono: true, ritmoPasoHz: 0.65 },
+    { id: 'cierre', tipo: 'cierre_cta', duracionSeg: 4.0, usarFondoSecundario: true, tituloLinea1: '¿TÚ LA HABRÍAS', tituloLinea2: 'GUARDADO?', etiquetaCaja: 'SALZILLO', subEtiquetaCaja: 'CARAMELOS', fuentes: ['Fuente: El Tiempo · 3/4/1912'] },
   ],
   palabras: [
     { texto: '¿Sabías', inicioSeg: 0.1, finSeg: 0.55 },
@@ -222,10 +181,6 @@ const esContextoCaramelo = (
   return combo.includes('caramel') || combo.includes('dulce') || combo.includes('confite');
 };
 
-// =============================================================================
-// FONDO + MARCO DE MARCA
-// =============================================================================
-
 const FondoRadial: React.FC<{
   paleta: PaletaTema;
   secundario?: boolean;
@@ -245,20 +200,10 @@ const FondoRadial: React.FC<{
       }}
     >
       {mostrarAnillos && (
-        <svg
-          width="1080"
-          height="1920"
-          viewBox="0 0 1080 1920"
-          style={{ position: 'absolute', inset: 0 }}
-        >
+        <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
           <g transform={`translate(540 840) rotate(${rot})`} opacity={0.04}>
             {Array.from({ length: 12 }).map((_, i) => (
-              <polygon
-                key={i}
-                points="0,0 -44,-950 44,-950"
-                fill={paleta.crema}
-                transform={`rotate(${i * 30})`}
-              />
+              <polygon key={i} points="0,0 -44,-950 44,-950" fill={paleta.crema} transform={`rotate(${i * 30})`} />
             ))}
           </g>
           <circle cx="540" cy="840" r="355" fill="none" stroke={paleta.crema} strokeWidth="2" strokeOpacity="0.11" />
@@ -266,31 +211,15 @@ const FondoRadial: React.FC<{
         </svg>
       )}
       {mostrarLluvia && (
-        <svg
-          width="1080"
-          height="1920"
-          viewBox="0 0 1080 1920"
-          style={{ position: 'absolute', inset: 0, opacity: 0.24 }}
-        >
+        <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0, opacity: 0.24 }}>
           {Array.from({ length: 38 }).map((_, i) => {
             const x = ((i * 97) % 1160) - 40;
             const y = ((frame * (36 + (i % 5) * 9) + i * 131) % 2100) - 180;
-            return (
-              <line
-                key={i}
-                x1={x}
-                y1={y}
-                x2={x - 14}
-                y2={y + 72}
-                stroke={paleta.crema}
-                strokeWidth="1.8"
-                strokeLinecap="round"
-              />
-            );
+            return <line key={i} x1={x} y1={y} x2={x - 14} y2={y + 72} stroke={paleta.crema} strokeWidth="1.8" strokeLinecap="round" />;
           })}
         </svg>
       )}
-      <CinemaAtmosphere doradoHex={paleta.dorado} opacidadGrano={0.04} />
+      <CinemaAtmosphere doradoHex={paleta.dorado} opacidadGrano={0.22} />
     </AbsoluteFill>
   );
 };
@@ -298,72 +227,31 @@ const FondoRadial: React.FC<{
 const MarcoMarca: React.FC<{
   serieEtiqueta: string;
   numeroEpisodio: string;
-  marcaPie: string;
   paleta: PaletaTema;
-}> = ({ serieEtiqueta, numeroEpisodio, marcaPie, paleta }) => {
-  const frame = useCurrentFrame();
-  const { durationInFrames } = useVideoConfig();
-  const progreso = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [0, 1], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-
-  return (
-    <AbsoluteFill style={{ pointerEvents: 'none', zIndex: 50 }}>
-      <div style={{ position: 'absolute', top: 152, left: 68, display: 'flex', alignItems: 'center', gap: 16 }}>
-        <div
-          style={{
-            backgroundColor: `${paleta.pildoraOscura}E6`,
-            border: `2px solid ${paleta.dorado}99`,
-            color: paleta.crema,
-            padding: '8px 22px',
-            borderRadius: 999,
-            fontSize: 20,
-            fontWeight: 700,
-            letterSpacing: '0.14em',
-            fontFamily: 'system-ui, -apple-system, sans-serif',
-          }}
-        >
-          {serieEtiqueta}
-        </div>
-        <div style={{ color: paleta.dorado, fontSize: 22, fontWeight: 800, fontFamily: 'system-ui, -apple-system, sans-serif' }}>
-          {numeroEpisodio}
-        </div>
+}> = ({ serieEtiqueta, numeroEpisodio, paleta }) => (
+  <AbsoluteFill style={{ pointerEvents: 'none', zIndex: 50 }}>
+    <div style={{ position: 'absolute', top: 152, left: 68, display: 'flex', alignItems: 'center', gap: 16 }}>
+      <div
+        style={{
+          backgroundColor: `${paleta.pildoraOscura}E6`,
+          border: `2px solid ${paleta.dorado}99`,
+          color: paleta.crema,
+          padding: '8px 22px',
+          borderRadius: 999,
+          fontSize: 20,
+          fontWeight: 700,
+          letterSpacing: '0.14em',
+          fontFamily: FONT_SANS,
+        }}
+      >
+        {serieEtiqueta}
       </div>
-
-      {/* Barra de progreso y sello separados claramente de subtítulos y UI inferior */}
-      <div style={{ position: 'absolute', bottom: 208, left: 72, right: 72 }}>
-        <div
-          style={{
-            width: '100%',
-            height: 4,
-            borderRadius: 999,
-            backgroundColor: `${paleta.crema}26`,
-            overflow: 'hidden',
-          }}
-        >
-          <div style={{ width: `${progreso * 100}%`, height: '100%', backgroundColor: paleta.dorado }} />
-        </div>
-        <div
-          style={{
-            marginTop: 12,
-            color: `${paleta.crema}C8`,
-            fontSize: 18,
-            fontWeight: 700,
-            letterSpacing: '0.16em',
-            fontFamily: 'system-ui, -apple-system, sans-serif',
-          }}
-        >
-          {marcaPie}
-        </div>
+      <div style={{ color: paleta.dorado, fontSize: 22, fontWeight: 800, fontFamily: FONT_SANS }}>
+        {numeroEpisodio}
       </div>
-    </AbsoluteFill>
-  );
-};
-
-// =============================================================================
-// CAJA DE CARAMELOS CORREGIDA (SOLO cuando aplica; texto auto-ajustado, 0 solapes)
-// =============================================================================
+    </div>
+  </AbsoluteFill>
+);
 
 const CajaSalzilloSVG: React.FC<{
   paleta: PaletaTema;
@@ -372,26 +260,33 @@ const CajaSalzilloSVG: React.FC<{
   scale?: number;
 }> = ({ paleta, etiqueta = 'SALZILLO', subEtiqueta = 'CARAMELOS', scale = 1 }) => {
   const etq = (etiqueta || 'SALZILLO').toUpperCase();
-  const fsEtq = autoFitFontSize(etq, 42, 410, 0.65, 22);
   const sub = (subEtiqueta || 'CARAMELOS').toUpperCase();
-  const fsSub = autoFitFontSize(sub, 24, 380, 0.68, 16);
+  const fsEtq = useFitTextSafe({
+    text: etq,
+    withinWidth: 420,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 42,
+    minFontSize: 22,
+    letterSpacing: '2px',
+  });
+  const fsSub = useFitTextSafe({
+    text: sub,
+    withinWidth: 380,
+    fontFamily: FONT_SANS,
+    fontWeight: '800',
+    maxFontSize: 24,
+    minFontSize: 16,
+    letterSpacing: '4px',
+  });
 
   return (
-    <svg
-      width={720 * scale}
-      height={460 * scale}
-      viewBox="0 0 720 460"
-      style={{ overflow: 'visible', filter: 'drop-shadow(0 28px 36px rgba(0,0,0,0.48))' }}
-    >
+    <svg width={720 * scale} height={460 * scale} viewBox="0 0 720 460" style={{ overflow: 'visible', filter: 'drop-shadow(0 28px 36px rgba(0,0,0,0.48))' }}>
       <g transform="rotate(-1 360 190)">
         <rect x="100" y="28" width="520" height="185" rx="14" fill={paleta.tunicaHex} stroke={paleta.tintaOscura} strokeWidth="7" />
         <rect x="118" y="46" width="484" height="149" rx="8" fill={paleta.crema} stroke={paleta.dorado} strokeWidth="5" />
-        <text x="360" y="114" textAnchor="middle" fill={paleta.tintaOscura} fontSize={fsEtq} fontWeight="900" fontFamily="Georgia, serif" letterSpacing="2">
-          {etq}
-        </text>
-        <text x="360" y="156" textAnchor="middle" fill={paleta.tunicaHex} fontSize={fsSub} fontWeight="800" fontFamily="system-ui, sans-serif" letterSpacing="4">
-          {sub}
-        </text>
+        <text x="360" y="114" textAnchor="middle" fill={paleta.tintaOscura} fontSize={fsEtq} fontWeight="900" fontFamily={FONT_SERIF} letterSpacing="2">{etq}</text>
+        <text x="360" y="156" textAnchor="middle" fill={paleta.tunicaHex} fontSize={fsSub} fontWeight="800" fontFamily={FONT_SANS} letterSpacing="4">{sub}</text>
       </g>
       <polygon points="88,215 632,215 592,315 128,315" fill="#F3D8A8" stroke={paleta.tintaOscura} strokeWidth="7" strokeLinejoin="round" />
       {[
@@ -409,16 +304,10 @@ const CajaSalzilloSVG: React.FC<{
       ))}
       <polygon points="122,306 598,306 598,418 122,418" fill={paleta.tunicaHex} stroke={paleta.tintaOscura} strokeWidth="7" strokeLinejoin="round" />
       <rect x="144" y="324" width="432" height="76" rx="6" fill="none" stroke={paleta.dorado} strokeWidth="4" />
-      <text x="360" y="374" textAnchor="middle" fill={paleta.crema} fontSize={autoFitFontSize(sub, 34, 380, 0.72, 18)} fontWeight="800" fontFamily="Georgia, serif" letterSpacing="5">
-        {sub}
-      </text>
+      <text x="360" y="374" textAnchor="middle" fill={paleta.crema} fontSize={fsSub + 6} fontWeight="800" fontFamily={FONT_SERIF} letterSpacing="5">{sub}</text>
     </svg>
   );
 };
-
-// =============================================================================
-// TÍTULOS Y PÍLDORAS (auto-fit sin recortes)
-// =============================================================================
 
 const TituloDual: React.FC<{ linea1?: string; linea2?: string; paleta: PaletaTema; top?: number }> = ({
   linea1,
@@ -429,48 +318,38 @@ const TituloDual: React.FC<{ linea1?: string; linea2?: string; paleta: PaletaTem
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const pop = spring({ frame, fps, config: { damping: 16, stiffness: 130 } });
+  const fs1 = useFitTextSafe({
+    text: linea1 || '',
+    withinWidth: 910,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 60,
+    minFontSize: 30,
+    letterSpacing: '0.04em',
+  });
+  const fs2 = useFitTextSafe({
+    text: linea2 || '',
+    withinWidth: 900,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 52,
+    minFontSize: 26,
+    maxLines: 2,
+    letterSpacing: '0.03em',
+  });
 
   return (
-    <div
-      style={{
-        position: 'absolute',
-        top,
-        left: 72,
-        right: 72,
-        textAlign: 'center',
-        transform: `translateY(${(1 - pop) * -22}px)`,
-        opacity: pop,
-      }}
-    >
+    <div style={{ position: 'absolute', top, left: 72, right: 72, textAlign: 'center', transform: `translateY(${(1 - pop) * -22}px)`, opacity: pop }}>
       {linea1 && (
-        <div
-          style={{
-            color: paleta.dorado,
-            fontSize: autoFitFontSize(linea1, 60, 910, 0.58, 32),
-            fontWeight: 900,
-            fontFamily: 'Georgia, serif',
-            letterSpacing: '0.04em',
-            lineHeight: 1.12,
-            textShadow: '0 6px 20px rgba(0,0,0,0.48)',
-          }}
-        >
+        <div style={{ color: paleta.dorado, fontSize: fs1, fontWeight: 900, fontFamily: FONT_SERIF, letterSpacing: '0.04em', lineHeight: 1.12, textShadow: '0 6px 20px rgba(0,0,0,0.48)' }}>
           {linea1}
         </div>
       )}
       {linea2 && (
-        <div
-          style={{
-            color: paleta.crema,
-            fontSize: autoFitFontSize(linea2, 54, 900, 0.56, 28),
-            fontWeight: 900,
-            fontFamily: 'Georgia, serif',
-            letterSpacing: '0.03em',
-            marginTop: 8,
-            lineHeight: 1.16,
-            textShadow: '0 6px 20px rgba(0,0,0,0.48)',
-          }}
-        >
-          {linea2}
+        <div style={{ color: paleta.crema, fontSize: fs2, fontWeight: 900, fontFamily: FONT_SERIF, letterSpacing: '0.03em', marginTop: 8, lineHeight: 1.16, textShadow: '0 6px 20px rgba(0,0,0,0.48)' }}>
+          <CinemaAnnotate type="underline" color={paleta.dorado} strokeWidth={4} startFrame={8} durFrames={16}>
+            {linea2}
+          </CinemaAnnotate>
         </div>
       )}
     </div>
@@ -482,42 +361,134 @@ const PildoraContexto: React.FC<{ texto?: string; paleta: PaletaTema; top?: numb
   paleta,
   top = 250,
 }) => {
+  const fs = useFitTextSafe({
+    text: texto || '',
+    withinWidth: 820,
+    fontFamily: FONT_SANS,
+    fontWeight: '800',
+    maxFontSize: 27,
+    minFontSize: 18,
+    letterSpacing: '0.09em',
+  });
   if (!texto) return null;
   return (
     <div style={{ position: 'absolute', top, left: 68, right: 68, display: 'flex', justifyContent: 'center' }}>
-      <div
-        style={{
-          backgroundColor: `${paleta.pildoraOscura}F0`,
-          border: `2.5px solid ${paleta.dorado}`,
-          color: paleta.crema,
-          padding: '12px 34px',
-          borderRadius: 999,
-          fontSize: autoFitFontSize(texto, 28, 820, 0.60, 18),
-          fontWeight: 800,
-          letterSpacing: '0.09em',
-          fontFamily: 'system-ui, -apple-system, sans-serif',
-          boxShadow: '0 10px 26px rgba(0,0,0,0.42)',
-        }}
-      >
+      <div style={{ backgroundColor: `${paleta.pildoraOscura}F0`, border: `2.5px solid ${paleta.dorado}`, color: paleta.crema, padding: '12px 34px', borderRadius: 999, fontSize: fs, fontWeight: 800, letterSpacing: '0.09em', fontFamily: FONT_SANS, boxShadow: '0 10px 26px rgba(0,0,0,0.42)' }}>
         {texto}
       </div>
     </div>
   );
 };
 
-// =============================================================================
-// SILUETA PROCESIONAL EDITORIAL MULTICAPA (adiós clipart rígido)
-// =============================================================================
+const PrensaRecorteEscena: React.FC<{ escena: EscenaIlustrada; paleta: PaletaTema }> = ({
+  escena,
+  paleta,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const ent = spring({ frame, fps, config: { damping: 16, stiffness: 118 } });
+  const cab = escena.cabeceraDiario || 'ARCHIVO DE MURCIA';
+  const tit = escena.titularDiario || 'CRÓNICA RECUPERADA';
+  const fsCab = useFitTextSafe({
+    text: cab,
+    withinWidth: 660,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 48,
+    minFontSize: 22,
+    letterSpacing: '2px',
+  });
+  const fsTit = useFitTextSafe({
+    text: tit,
+    withinWidth: 650,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 40,
+    minFontSize: 24,
+    maxLines: 2,
+  });
+  const imgPrensa = resolveCinemaSrc(escena.imagenFacsimilSrc || escena.imagenIlustradaSrc);
+
+  return (
+    <>
+      <PildoraContexto texto={escena.etiquetaPildora || 'UN RECORTE DEL PASADO'} paleta={paleta} top={250} />
+      <div style={{ position: 'absolute', top: 410, left: 88, right: 88, display: 'flex', justifyContent: 'center', transform: `translateY(${(1 - ent) * 60}px) rotate(${-1.8 + Math.sin(frame / 36) * 0.7}deg) scale(${0.92 + 0.08 * ent})` }}>
+        <div style={{ width: 780, backgroundColor: paleta.crema, border: `5px solid ${paleta.tintaOscura}`, borderRadius: 10, padding: '44px 48px', boxShadow: '-18px 22px 0 rgba(16,8,5,0.28), 0 28px 54px rgba(0,0,0,0.54)', color: paleta.tintaOscura, textAlign: 'center', position: 'relative', overflow: 'hidden' }}>
+          <div style={{ fontSize: fsCab, fontWeight: 900, fontFamily: FONT_SERIF, letterSpacing: 2, lineHeight: 1.12 }}>{cab}</div>
+          <div style={{ borderTop: `3px solid ${paleta.tintaOscura}`, borderBottom: `3px solid ${paleta.tintaOscura}`, margin: '18px 0 24px', padding: '8px 0', fontSize: 21, fontWeight: 700, letterSpacing: 2.5, fontFamily: FONT_SANS }}>
+            {escena.fechaDiario || 'MURCIA · ARCHIVO HISTÓRICO'}
+          </div>
+          <div style={{ fontSize: fsTit, fontWeight: 900, fontFamily: FONT_SERIF, lineHeight: 1.24 }}>
+            <CinemaAnnotate type="highlight" color="rgba(232, 188, 90, 0.42)" strokeWidth={34} startFrame={10} durFrames={20}>
+              {tit}
+            </CinemaAnnotate>
+          </div>
+          {imgPrensa && (
+            <div style={{ marginTop: 26, borderRadius: 6, overflow: 'hidden', border: `3px solid ${paleta.tintaOscura}` }}>
+              <CinemaPhotoStage src={imgPrensa} width="100%" height={300} fit="cover" direccion="der" borderRadius={0} />
+            </div>
+          )}
+          {imgPrensa && escena.etiquetaRigor && (
+            <div style={{ marginTop: 12, fontSize: 18, fontWeight: 700, color: '#5C4430', letterSpacing: 1.5, fontFamily: FONT_SANS }}>{escena.etiquetaRigor}</div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+};
+
+const GaleriaMuseoEscena: React.FC<{ escena: EscenaIlustrada; paleta: PaletaTema }> = ({
+  escena,
+  paleta,
+}) => {
+  const frame = useCurrentFrame();
+  const { durationInFrames } = useVideoConfig();
+  const lista = escena.fotos && escena.fotos.length > 0 ? escena.fotos : [];
+  const stepFrames = Math.max(1, Math.floor(durationInFrames / Math.max(1, lista.length)));
+  const idxAct = Math.min(Math.max(0, lista.length - 1), Math.floor(frame / stepFrames));
+  const foto = lista[idxAct];
+  const titSec = escena.tituloLinea1 || 'OBRAS DOCUMENTADAS';
+  const fsSec = useFitTextSafe({
+    text: titSec,
+    withinWidth: 860,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 38,
+    minFontSize: 22,
+    letterSpacing: '2px',
+  });
+  const fsFoto = useFitTextSafe({
+    text: foto ? foto.titulo : '',
+    withinWidth: 800,
+    fontFamily: FONT_SERIF,
+    fontWeight: '800',
+    maxFontSize: 30,
+    minFontSize: 18,
+  });
+
+  if (!foto) return null;
+
+  return (
+    <>
+      <div style={{ position: 'absolute', top: 248, left: 72, right: 72, textAlign: 'center' }}>
+        <div style={{ color: paleta.dorado, fontSize: fsSec, fontWeight: 900, fontFamily: FONT_SERIF, letterSpacing: 2 }}>{titSec}</div>
+        {escena.subtitulo && <div style={{ color: paleta.crema, fontSize: 23, marginTop: 8, fontFamily: FONT_SANS }}>{escena.subtitulo}</div>}
+      </div>
+      <div style={{ position: 'absolute', top: 390, left: 72, right: 72, backgroundColor: paleta.crema, padding: 18, borderRadius: 12, border: `4px solid ${paleta.dorado}`, boxShadow: '0 26px 56px rgba(0,0,0,0.58)' }}>
+        <CinemaPhotoStage src={foto.src} width="100%" height={650} fit="contain" direccion={idxAct % 2 === 0 ? 'zoom' : 'izq'} borderRadius={6} />
+        <div style={{ marginTop: 14, backgroundColor: paleta.pildoraOscura, color: paleta.crema, padding: '12px 24px', borderRadius: 999, textAlign: 'center', fontSize: fsFoto, fontWeight: 800, fontFamily: FONT_SERIF }}>
+          {foto.titulo}
+        </div>
+      </div>
+      <div style={{ position: 'absolute', top: 1175, left: 80, right: 80, textAlign: 'center', color: `${paleta.crema}CC`, fontSize: 20, fontFamily: FONT_SANS }}>
+        {foto.credito}
+      </div>
+    </>
+  );
+};
 
 const SiluetaEstanteEditorial: React.FC<{
-  x: number;
-  y: number;
-  scale: number;
-  tunicaLarga: boolean;
-  frame: number;
-  fase: number;
-  ritmoHz: number;
-  doradoHex: string;
+  x: number; y: number; scale: number; tunicaLarga: boolean; frame: number; fase: number; ritmoHz: number; doradoHex: string;
 }> = ({ x, y, scale, tunicaLarga, frame, fase, ritmoHz, doradoHex }) => {
   const t = (frame / 30) * Math.PI * 2 * ritmoHz + fase;
   const bob = Math.sin(t) * 4;
@@ -527,17 +498,7 @@ const SiluetaEstanteEditorial: React.FC<{
   return (
     <g transform={`translate(${x} ${y + bob}) rotate(${sway}) scale(${scale})`}>
       <ellipse cx="0" cy="196" rx="46" ry="10" fill="#000000" opacity="0.45" />
-      <path
-        d={
-          tunicaLarga
-            ? 'M0,-122 L-24,18 Q-44,68 -48,192 L48,192 Q44,68 24,18 Z'
-            : 'M0,-122 L-24,18 Q-42,60 -44,122 L44,122 Q42,60 24,18 Z'
-        }
-        fill="#120E0D"
-        stroke={doradoHex}
-        strokeWidth="2.2"
-        strokeOpacity="0.42"
-      />
+      <path d={tunicaLarga ? 'M0,-122 L-24,18 Q-44,68 -48,192 L48,192 Q44,68 24,18 Z' : 'M0,-122 L-24,18 Q-42,60 -44,122 L44,122 Q42,60 24,18 Z'} fill="#120E0D" stroke={doradoHex} strokeWidth="2.2" strokeOpacity="0.42" />
       {!tunicaLarga && (
         <>
           <polygon points="-38,120 38,120 44,158 -44,158" fill="#DCD4C4" opacity="0.88" />
@@ -552,101 +513,43 @@ const SiluetaEstanteEditorial: React.FC<{
   );
 };
 
-// =============================================================================
-// RENDERIZADOR DE ESCENAS
-// =============================================================================
-
 const EscenaRenderer: React.FC<{
   escena: EscenaIlustrada;
   paleta: PaletaTema;
   cofradiaKey: string;
 }> = ({ escena, paleta, cofradiaKey }) => {
   const frame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps } = useVideoConfig();
   const ent = spring({ frame, fps, config: { damping: 16, stiffness: 118 } });
   const driftY = Math.sin(frame / 18) * 5;
   const usaCaramelo = esContextoCaramelo(cofradiaKey, paleta, escena.subEtiquetaCaja, escena.etiquetaCaja);
-  const imgPrensa = resolveCinemaSrc(escena.imagenFacsimilSrc || escena.imagenIlustradaSrc);
 
   return (
     <AbsoluteFill>
-      <FondoRadial
-        paleta={paleta}
-        secundario={Boolean(escena.usarFondoSecundario)}
-        mostrarAnillos={escena.tipo !== 'procesion_murcia'}
-        mostrarLluvia={Boolean(escena.mostrarLluvia)}
-      />
+      <FondoRadial paleta={paleta} secundario={Boolean(escena.usarFondoSecundario)} mostrarAnillos={escena.tipo !== 'procesion_murcia'} mostrarLluvia={Boolean(escena.mostrarLluvia)} />
 
-      {/* 1) HOOK / CIERRE */}
       {(escena.tipo === 'hook_objeto' || escena.tipo === 'cierre_cta') && (
         <>
           <TituloDual linea1={escena.tituloLinea1} linea2={escena.tituloLinea2} paleta={paleta} top={258} />
-          <div
-            style={{
-              position: 'absolute',
-              top: 520,
-              left: 68,
-              right: 68,
-              display: 'flex',
-              justifyContent: 'center',
-              transform: `translateY(${(1 - ent) * 44 + driftY}px) scale(${0.92 + 0.08 * ent})`,
-            }}
-          >
+          <div style={{ position: 'absolute', top: 520, left: 68, right: 68, display: 'flex', justifyContent: 'center', transform: `translateY(${(1 - ent) * 44 + driftY}px) scale(${0.92 + 0.08 * ent})` }}>
             {escena.imagenIlustradaSrc ? (
-              <div
-                style={{
-                  borderRadius: 16,
-                  padding: 12,
-                  backgroundColor: `${paleta.pildoraOscura}DD`,
-                  border: `3px solid ${paleta.dorado}CC`,
-                  boxShadow: '0 28px 60px rgba(0,0,0,0.58)',
-                }}
-              >
+              <div style={{ borderRadius: 16, padding: 12, backgroundColor: `${paleta.pildoraOscura}DD`, border: `3px solid ${paleta.dorado}CC`, boxShadow: '0 28px 60px rgba(0,0,0,0.58)' }}>
                 <CinemaPhotoStage src={escena.imagenIlustradaSrc} width={660} height={600} />
               </div>
             ) : usaCaramelo ? (
-              <CajaSalzilloSVG
-                paleta={paleta}
-                etiqueta={escena.etiquetaCaja}
-                subEtiqueta={escena.subEtiquetaCaja}
-                scale={1.06}
-              />
+              <CajaSalzilloSVG paleta={paleta} etiqueta={escena.etiquetaCaja} subEtiqueta={escena.subEtiquetaCaja} scale={1.06} />
             ) : (
-              <PlacaArchivoMuseografica
-                titulo={escena.etiquetaCaja || 'SEMANA SANTA DE MURCIA'}
-                subtitulo={escena.subEtiquetaCaja || 'ARCHIVO HISTÓRICO'}
-                anio={escena.anioTexto}
-                tunicaHex={paleta.tunicaHex}
-                doradoHex={paleta.dorado}
-                cremaHex={paleta.crema}
-                fondoOscuroHex={paleta.pildoraOscura}
-                maxWidth={790}
-              />
+              <PlacaArchivoMuseografica titulo={escena.etiquetaCaja || 'SEMANA SANTA DE MURCIA'} subtitulo={escena.subEtiquetaCaja || 'ARCHIVO HISTÓRICO'} anio={escena.anioTexto} tunicaHex={paleta.tunicaHex} doradoHex={paleta.dorado} cremaHex={paleta.crema} fondoOscuroHex={paleta.pildoraOscura} maxWidth={790} />
             )}
           </div>
           {escena.fuentes && escena.fuentes.length > 0 && (
-            <div
-              style={{
-                position: 'absolute',
-                top: 1090,
-                left: 88,
-                right: 88,
-                textAlign: 'center',
-                color: `${paleta.crema}D8`,
-                fontSize: 22,
-                lineHeight: 1.45,
-                fontFamily: 'system-ui, -apple-system, sans-serif',
-              }}
-            >
-              {escena.fuentes.map((f, i) => (
-                <div key={i}>{f}</div>
-              ))}
+            <div style={{ position: 'absolute', top: 1090, left: 88, right: 88, textAlign: 'center', color: `${paleta.crema}D8`, fontSize: 21, lineHeight: 1.45, fontFamily: FONT_SANS }}>
+              {escena.fuentes.map((f, i) => <div key={i}>{f}</div>)}
             </div>
           )}
         </>
       )}
 
-      {/* 2) LUGAR Y ÉPOCA */}
       {escena.tipo === 'lugar_epoca' && (
         <>
           {escena.imagenFondoSrc ? (
@@ -655,162 +558,36 @@ const EscenaRenderer: React.FC<{
               <AbsoluteFill style={{ background: 'linear-gradient(180deg, rgba(12,8,6,0.58) 0%, rgba(12,8,6,0.22) 50%, rgba(12,8,6,0.82) 100%)' }} />
             </AbsoluteFill>
           ) : (
-            <AbsoluteFill
-              style={{
-                background: `radial-gradient(circle at 50% 45%, ${paleta.fondoPrimario} 0%, #140D0A 92%)`,
-              }}
-            />
+            <AbsoluteFill style={{ background: `radial-gradient(circle at 50% 45%, ${paleta.fondoPrimario} 0%, #140D0A 92%)` }} />
           )}
-          <div
-            style={{
-              position: 'absolute',
-              top: 430,
-              left: 0,
-              right: 0,
-              display: 'flex',
-              justifyContent: 'center',
-              transform: `scale(${0.82 + 0.18 * ent})`,
-              opacity: ent,
-            }}
-          >
-            <div
-              style={{
-                backgroundColor: `${paleta.pildoraOscura}F0`,
-                border: `4px solid ${paleta.dorado}`,
-                borderRadius: 20,
-                padding: '20px 68px',
-                color: paleta.crema,
-                fontSize: 94,
-                fontWeight: 900,
-                fontFamily: 'Georgia, serif',
-                boxShadow: '0 22px 46px rgba(0,0,0,0.58)',
-              }}
-            >
-              {escena.anioTexto || 'ARCHIVO'}
-            </div>
+          <div style={{ position: 'absolute', top: 430, left: 0, right: 0, display: 'flex', justifyContent: 'center', transform: `scale(${0.82 + 0.18 * ent})`, opacity: ent }}>
+            <CinemaAnnotate type="circle" color={paleta.dorado} strokeWidth={5} startFrame={8} durFrames={20}>
+              <div style={{ backgroundColor: `${paleta.pildoraOscura}F0`, border: `4px solid ${paleta.dorado}`, borderRadius: 20, padding: '20px 68px', color: paleta.crema, fontSize: 94, fontWeight: 900, fontFamily: FONT_SERIF, boxShadow: '0 22px 46px rgba(0,0,0,0.58)' }}>
+                {escena.anioTexto || 'ARCHIVO'}
+              </div>
+            </CinemaAnnotate>
           </div>
           {escena.lugarTexto && <PildoraContexto texto={escena.lugarTexto} paleta={paleta} top={985} />}
         </>
       )}
 
-      {/* 3) RECORTE DE PRENSA (CERO CAJA VACÍA `RECREACIÓN ILUSTRADA`) */}
-      {escena.tipo === 'prensa_recorte' && (
-        <>
-          <PildoraContexto texto={escena.etiquetaPildora || 'UN RECORTE DEL PASADO'} paleta={paleta} top={250} />
-          <div
-            style={{
-              position: 'absolute',
-              top: 420,
-              left: 88,
-              right: 88,
-              display: 'flex',
-              justifyContent: 'center',
-              transform: `translateY(${(1 - ent) * 60}px) rotate(${-1.8 + Math.sin(frame / 36) * 0.7}deg) scale(${0.92 + 0.08 * ent})`,
-            }}
-          >
-            <div
-              style={{
-                width: 780,
-                backgroundColor: paleta.crema,
-                border: `5px solid ${paleta.tintaOscura}`,
-                borderRadius: 10,
-                padding: '44px 48px',
-                boxShadow: '-18px 22px 0 rgba(16,8,5,0.28), 0 28px 54px rgba(0,0,0,0.54)',
-                color: paleta.tintaOscura,
-                textAlign: 'center',
-              }}
-            >
-              <div
-                style={{
-                  fontSize: autoFitFontSize(escena.cabeceraDiario || 'ARCHIVO DE MURCIA', 48, 660, 0.65, 24),
-                  fontWeight: 900,
-                  fontFamily: 'Georgia, serif',
-                  letterSpacing: 2,
-                  lineHeight: 1.12,
-                }}
-              >
-                {escena.cabeceraDiario || 'ARCHIVO DE MURCIA'}
-              </div>
-              <div
-                style={{
-                  borderTop: `3px solid ${paleta.tintaOscura}`,
-                  borderBottom: `3px solid ${paleta.tintaOscura}`,
-                  margin: '18px 0 24px',
-                  padding: '8px 0',
-                  fontSize: 22,
-                  fontWeight: 700,
-                  letterSpacing: 2.5,
-                  fontFamily: 'system-ui, sans-serif',
-                }}
-              >
-                {escena.fechaDiario || 'MURCIA · ARCHIVO HISTÓRICO'}
-              </div>
-              <div
-                style={{
-                  fontSize: autoFitFontSize(escena.titularDiario || 'CRÓNICA RECUPERADA', 40, 650, 0.56, 26),
-                  fontWeight: 900,
-                  fontFamily: 'Georgia, serif',
-                  lineHeight: 1.22,
-                }}
-              >
-                {escena.titularDiario || 'CRÓNICA RECUPERADA'}
-              </div>
-              {imgPrensa && (
-                <div
-                  style={{
-                    marginTop: 26,
-                    borderRadius: 6,
-                    overflow: 'hidden',
-                    border: `3px solid ${paleta.tintaOscura}`,
-                  }}
-                >
-                  <CinemaPhotoStage src={imgPrensa} width="100%" height={300} fit="cover" direccion="der" borderRadius={0} />
-                </div>
-              )}
-              {imgPrensa && escena.etiquetaRigor && (
-                <div style={{ marginTop: 12, fontSize: 18, fontWeight: 700, color: '#5C4430', letterSpacing: 1.5, fontFamily: 'system-ui, sans-serif' }}>
-                  {escena.etiquetaRigor}
-                </div>
-              )}
-            </div>
-          </div>
-        </>
-      )}
+      {escena.tipo === 'prensa_recorte' && <PrensaRecorteEscena escena={escena} paleta={paleta} />}
 
-      {/* 4) PERSONAJE ILUSTRADO */}
       {escena.tipo === 'personaje_ilustrado' && (
         <>
           <PildoraContexto texto={escena.etiquetaPildora} paleta={paleta} top={250} />
-          <div
-            style={{
-              position: 'absolute',
-              top: 410,
-              left: 88,
-              right: 88,
-              display: 'flex',
-              justifyContent: 'center',
-              transform: `translateY(${(1 - ent) * 48 + driftY * 0.6}px) scale(${0.9 + 0.1 * ent})`,
-            }}
-          >
+          <div style={{ position: 'absolute', top: 410, left: 88, right: 88, display: 'flex', justifyContent: 'center', transform: `translateY(${(1 - ent) * 48 + driftY * 0.6}px) scale(${0.9 + 0.1 * ent})` }}>
             {escena.imagenIlustradaSrc ? (
               <div style={{ padding: 14, borderRadius: 18, backgroundColor: paleta.crema, border: `4px solid ${paleta.dorado}`, boxShadow: '0 26px 56px rgba(0,0,0,0.55)' }}>
                 <CinemaPhotoStage src={escena.imagenIlustradaSrc} width={720} height={700} />
               </div>
             ) : (
-              <PlacaArchivoMuseografica
-                titulo={escena.etiquetaPildora || 'CRÓNICA MURCIANA'}
-                subtitulo={escena.etiquetaRigor || 'DOCUMENTACIÓN VERIFICADA'}
-                tunicaHex={paleta.tunicaHex}
-                doradoHex={paleta.dorado}
-                cremaHex={paleta.crema}
-                fondoOscuroHex={paleta.pildoraOscura}
-              />
+              <PlacaArchivoMuseografica titulo={escena.etiquetaPildora || 'CRÓNICA MURCIANA'} subtitulo={escena.etiquetaRigor || 'DOCUMENTACIÓN VERIFICADA'} tunicaHex={paleta.tunicaHex} doradoHex={paleta.dorado} cremaHex={paleta.crema} fondoOscuroHex={paleta.pildoraOscura} />
             )}
           </div>
         </>
       )}
 
-      {/* 5) POLAROID ABANICO (SIN CAJA DE CARAMELOS DETRÁS, CERO SOLAPES) */}
       {escena.tipo === 'polaroid_abanico' && (
         <>
           <TituloDual linea1={escena.tituloLinea1} linea2={escena.tituloLinea2} paleta={paleta} top={258} />
@@ -821,124 +598,31 @@ const EscenaRenderer: React.FC<{
             const ys = n === 1 ? [540] : n === 2 ? [560, 520] : [575, 505, 590];
             const rots = n === 1 ? [0] : n === 2 ? [-6, 6] : [-9, 1, 9];
             return (
-              <div
-                key={idx}
-                style={{
-                  position: 'absolute',
-                  left: xs[idx],
-                  top: ys[idx] + (1 - p) * 140,
-                  width: n === 1 ? 400 : 350,
-                  backgroundColor: '#FAF7F0',
-                  padding: '14px 14px 44px',
-                  borderRadius: 6,
-                  boxShadow: '0 26px 46px rgba(0,0,0,0.55)',
-                  transform: `rotate(${rots[idx]}deg) scale(${0.78 + 0.22 * p})`,
-                  opacity: p,
-                }}
-              >
-                <CinemaPhotoStage
-                  src={foto.src}
-                  width="100%"
-                  height={n === 1 ? 400 : 340}
-                  fit="cover"
-                  direccion={idx % 2 === 0 ? 'zoom' : 'der'}
-                  borderRadius={2}
-                />
-                <div
-                  style={{
-                    marginTop: 12,
-                    textAlign: 'center',
-                    color: '#2A2018',
-                    fontSize: 18,
-                    fontWeight: 700,
-                    fontFamily: 'Georgia, serif',
-                  }}
-                >
-                  {foto.titulo.slice(0, 28)}
-                </div>
+              <div key={idx} style={{ position: 'absolute', left: xs[idx], top: ys[idx] + (1 - p) * 140, width: n === 1 ? 400 : 350, backgroundColor: '#FAF7F0', padding: '14px 14px 44px', borderRadius: 6, boxShadow: '0 26px 46px rgba(0,0,0,0.55)', transform: `rotate(${rots[idx]}deg) scale(${0.78 + 0.22 * p})`, opacity: p }}>
+                <CinemaPhotoStage src={foto.src} width="100%" height={n === 1 ? 400 : 340} fit="cover" direccion={idx % 2 === 0 ? 'zoom' : 'der'} borderRadius={2} />
+                <div style={{ marginTop: 12, textAlign: 'center', color: '#2A2018', fontSize: 18, fontWeight: 700, fontFamily: FONT_SERIF }}>{foto.titulo.slice(0, 28)}</div>
               </div>
             );
           })}
           {escena.etiquetaRigor && (
-            <div style={{ position: 'absolute', top: 1090, left: 80, right: 80, textAlign: 'center', color: `${paleta.crema}DD`, fontSize: 23, fontWeight: 700, letterSpacing: '0.08em', fontFamily: 'system-ui, sans-serif' }}>
-              {escena.etiquetaRigor}
-            </div>
+            <div style={{ position: 'absolute', top: 1090, left: 80, right: 80, textAlign: 'center', color: `${paleta.crema}DD`, fontSize: 23, fontWeight: 700, letterSpacing: '0.08em', fontFamily: FONT_SANS }}>{escena.etiquetaRigor}</div>
           )}
         </>
       )}
 
-      {/* 6) GALERÍA DE MUSEO */}
-      {escena.tipo === 'galeria_museo' && (() => {
-        const lista = escena.fotos && escena.fotos.length > 0 ? escena.fotos : [];
-        const stepFrames = Math.max(1, Math.floor(durationInFrames / Math.max(1, lista.length)));
-        const idxAct = Math.min(Math.max(0, lista.length - 1), Math.floor(frame / stepFrames));
-        const foto = lista[idxAct];
-        if (!foto) return null;
-        return (
-          <>
-            <div style={{ position: 'absolute', top: 248, left: 72, right: 72, textAlign: 'center' }}>
-              <div style={{ color: paleta.dorado, fontSize: autoFitFontSize(escena.tituloLinea1 || 'OBRAS DOCUMENTADAS', 38, 860, 0.62, 24), fontWeight: 900, fontFamily: 'Georgia, serif', letterSpacing: 2 }}>
-                {escena.tituloLinea1 || 'OBRAS DOCUMENTADAS'}
-              </div>
-              {escena.subtitulo && (
-                <div style={{ color: paleta.crema, fontSize: 24, marginTop: 8, fontFamily: 'system-ui, sans-serif' }}>
-                  {escena.subtitulo}
-                </div>
-              )}
-            </div>
-            <div
-              style={{
-                position: 'absolute',
-                top: 390,
-                left: 72,
-                right: 72,
-                backgroundColor: paleta.crema,
-                padding: 18,
-                borderRadius: 12,
-                border: `4px solid ${paleta.dorado}`,
-                boxShadow: '0 26px 56px rgba(0,0,0,0.58)',
-              }}
-            >
-              <CinemaPhotoStage src={foto.src} width="100%" height={660} fit="contain" direccion={idxAct % 2 === 0 ? 'zoom' : 'izq'} borderRadius={6} />
-              <div
-                style={{
-                  marginTop: 14,
-                  backgroundColor: paleta.pildoraOscura,
-                  color: paleta.crema,
-                  padding: '12px 24px',
-                  borderRadius: 999,
-                  textAlign: 'center',
-                  fontSize: autoFitFontSize(foto.titulo, 30, 820, 0.56, 20),
-                  fontWeight: 800,
-                  fontFamily: 'Georgia, serif',
-                }}
-              >
-                {foto.titulo}
-              </div>
-            </div>
-            <div style={{ position: 'absolute', top: 1185, left: 80, right: 80, textAlign: 'center', color: `${paleta.crema}CC`, fontSize: 20, fontFamily: 'system-ui, sans-serif' }}>
-              {foto.credito}
-            </div>
-          </>
-        );
-      })()}
+      {escena.tipo === 'galeria_museo' && <GaleriaMuseoEscena escena={escena} paleta={paleta} />}
 
-      {/* 7) COMPARATIVA AYER / HOY */}
       {escena.tipo === 'comparativa_ayer_hoy' && (
         <>
           <div style={{ position: 'absolute', top: 320, left: 72, right: 72, display: 'flex', justifyContent: 'space-around' }}>
-            <span style={{ color: paleta.dorado, fontSize: 44, fontWeight: 900, fontFamily: 'Georgia, serif' }}>
-              {escena.etiquetaIzq || 'AYER'}
-            </span>
-            <span style={{ color: paleta.crema, fontSize: 44, fontWeight: 900, fontFamily: 'Georgia, serif' }}>
-              {escena.etiquetaDer || 'HOY'}
-            </span>
+            <span style={{ color: paleta.dorado, fontSize: 44, fontWeight: 900, fontFamily: FONT_SERIF }}>{escena.etiquetaIzq || 'AYER'}</span>
+            <span style={{ color: paleta.crema, fontSize: 44, fontWeight: 900, fontFamily: FONT_SERIF }}>{escena.etiquetaDer || 'HOY'}</span>
           </div>
           <div style={{ position: 'absolute', top: 470, left: 72, right: 72, display: 'flex', gap: 28, alignItems: 'stretch' }}>
-            <div style={{ flex: 1, padding: 28, borderRadius: 14, backgroundColor: `${paleta.pildoraOscura}EE`, border: `3px solid ${paleta.dorado}`, textAlign: 'center', color: paleta.crema, fontFamily: 'Georgia, serif', fontSize: 32, fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 360 }}>
+            <div style={{ flex: 1, padding: 28, borderRadius: 14, backgroundColor: `${paleta.pildoraOscura}EE`, border: `3px solid ${paleta.dorado}`, textAlign: 'center', color: paleta.crema, fontFamily: FONT_SERIF, fontSize: 32, fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 360 }}>
               {escena.etiquetaCaja || 'Crónica'}
             </div>
-            <div style={{ flex: 1, padding: 28, borderRadius: 14, backgroundColor: paleta.crema, border: `3px solid ${paleta.tintaOscura}`, textAlign: 'center', color: paleta.tintaOscura, fontFamily: 'Georgia, serif', fontSize: 32, fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 360 }}>
+            <div style={{ flex: 1, padding: 28, borderRadius: 14, backgroundColor: paleta.crema, border: `3px solid ${paleta.tintaOscura}`, textAlign: 'center', color: paleta.tintaOscura, fontFamily: FONT_SERIF, fontSize: 32, fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 360 }}>
               {escena.subEtiquetaCaja || 'Memoria viva'}
             </div>
           </div>
@@ -946,13 +630,8 @@ const EscenaRenderer: React.FC<{
         </>
       )}
 
-      {/* 8) PROCESIÓN MURCIANA ATMOSFÉRICA (contraluz, profundidad, sombras reales) */}
       {escena.tipo === 'procesion_murcia' && (() => {
-        const puertaOpen = interpolate(frame, [0, 36], [0.08, 1], {
-          extrapolateLeft: 'clamp',
-          extrapolateRight: 'clamp',
-          easing: CINEMA_EASE,
-        });
+        const puertaOpen = interpolate(frame, [0, 36], [0.08, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
         const ritmo = escena.ritmoPasoHz ?? (paleta.esSilencio ? 0.48 : 0.68);
         const tunicaLarga = Boolean(paleta.esSilencio || COFRADIAS_SOLEMNES.has(cofradiaKey.toLowerCase()));
         return (
@@ -965,12 +644,12 @@ const EscenaRenderer: React.FC<{
             )}
             <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
               <defs>
-                <radialGradient id="haloArco" cx="50%" cy="62%" r="55%">
+                <radialGradient id="haloArcoV3" cx="50%" cy="62%" r="55%">
                   <stop offset="0%" stopColor="#F5C453" stopOpacity={0.58 * puertaOpen} />
                   <stop offset="100%" stopColor="#F5C453" stopOpacity="0" />
                 </radialGradient>
               </defs>
-              <circle cx="540" cy="960" r={420 * puertaOpen} fill="url(#haloArco)" />
+              <circle cx="540" cy="960" r={420 * puertaOpen} fill="url(#haloArcoV3)" />
               <rect x="0" y="1210" width="1080" height="710" fill="#0B0807" opacity="0.78" />
               <SiluetaEstanteEditorial x={210} y={1020} scale={0.94} tunicaLarga={tunicaLarga} frame={frame} fase={0} ritmoHz={ritmo} doradoHex={paleta.dorado} />
               <SiluetaEstanteEditorial x={375} y={1045} scale={1.0} tunicaLarga={tunicaLarga} frame={frame} fase={0.8} ritmoHz={ritmo} doradoHex={paleta.dorado} />
@@ -979,11 +658,7 @@ const EscenaRenderer: React.FC<{
               <SiluetaEstanteEditorial x={870} y={1020} scale={0.94} tunicaLarga={tunicaLarga} frame={frame} fase={1.9} ritmoHz={ritmo} doradoHex={paleta.dorado} />
             </svg>
             {(escena.lugarTexto || escena.anioTexto) && (
-              <PildoraContexto
-                texto={[escena.anioTexto, escena.lugarTexto].filter(Boolean).join(' · ')}
-                paleta={paleta}
-                top={325}
-              />
+              <PildoraContexto texto={[escena.anioTexto, escena.lugarTexto].filter(Boolean).join(' · ')} paleta={paleta} top={325} />
             )}
           </>
         );
@@ -991,10 +666,6 @@ const EscenaRenderer: React.FC<{
     </AbsoluteFill>
   );
 };
-
-// =============================================================================
-// COMPOSICIÓN PRINCIPAL CON <TransitionSeries>
-// =============================================================================
 
 export const HistoriaIlustrada: React.FC<HistoriaIlustradaProps> = ({
   serieEtiqueta,
@@ -1031,25 +702,17 @@ export const HistoriaIlustrada: React.FC<HistoriaIlustradaProps> = ({
                     ? linearTiming({ durationInFrames: transFrames })
                     : springTiming({ config: { damping: 24, stiffness: 180 }, durationInFrames: transFrames })
                 }
+                motionBlur={idx % 2 === 0 ? undefined : CINEMA_SLIDE_BLUR}
               />
             )}
           </React.Fragment>
         ))}
       </TransitionSeries>
 
-      <MarcoMarca
-        serieEtiqueta={serieEtiqueta}
-        numeroEpisodio={numeroEpisodio}
-        marcaPie={marcaPie}
-        paleta={paleta}
-      />
-
-      <CinemaKaraokeSafe
-        palabras={palabras}
-        doradoHex={paleta.dorado}
-        cremaHex={paleta.crema}
-        estilo={estiloSubtitulo}
-      />
+      <CinemaLightLeakFlash duracionesFrames={duracionesFrames} transFrames={transFrames} colorHex={paleta.dorado} />
+      <MarcoMarca serieEtiqueta={serieEtiqueta} numeroEpisodio={numeroEpisodio} paleta={paleta} />
+      <CinemaKaraokeSafe palabras={palabras} doradoHex={paleta.dorado} cremaHex={paleta.crema} estilo={estiloSubtitulo} />
+      <CinemaProgressRail colorHex={paleta.dorado} bottomPx={208} marcaPie={marcaPie} cremaHex={paleta.crema} />
 
       {audioVozSrc && <Audio src={resolveCinemaSrc(audioVozSrc)} volume={1.0} />}
       {audioMusicaSrc && <Audio src={resolveCinemaSrc(audioMusicaSrc)} volume={volumenMusica} loop />}
