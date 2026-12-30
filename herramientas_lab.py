@@ -1,19 +1,21 @@
-"""Motor visual compartido v2.5 (Remotion + CinemaKit v2 + --gl=swangle + Depto 11 modos + OpenCV + ONNX + EBU R128).
+"""Motor visual compartido v2.6 (Remotion + CinemaKit v2 + --gl=swangle + Depto 11 modos + OpenCV + ONNX + EBU R128).
 
 - `MODOS_DEPARTAMENTO_AUDIOVISUAL`, `CATALOGO_MODOS_VIDEO_UI` y `describir_modo_video(...)`
-  sincronizados con `AUTO_DEPARTAMENTO` y los 11 modos de `departamento_audiovisual.py`.
-- `obtener_capacidades_reales_lab()` expone `cinema_kit_v2`, backend GL (`REMOTION_GL_BACKEND`)
+  sincronizados con `AUTO_DEPARTAMENTO` y los 11 modos de `departamento_audiovisual.py` v2.5.
+- `obtener_capacidades_reales_lab()` expone `cinema_kit_v2`, `nucleo_v25`, backend GL (`REMOTION_GL_BACKEND`)
   y detección real de `@remotion/effects`, `@remotion/motion-blur` y `@remotion/noise`.
-- `_resolver_flags_remotion()` activa `--gl=swangle` (WebGL2 por CPU) cuando se define
-  `REMOTION_GL_BACKEND=swangle` (o `swiftshader`/`angle`/`angle-egl`/`egl`/`vulkan`).
-- `inspeccionar_video_qa_completo(...)`: ffprobe + EBU R128 + muestreo OpenCV (8 frames,
-  nitidez, movimiento, hoja de contacto JPEG 2x4) + proxy MP4 para auditoría visual real.
+- `inspeccionar_video_qa_completo(...)`: ffprobe + EBU R128 + muestreo OpenCV (8 frames en 9:16 real
+  `1080x960`, 4x2 tiles `270x480` sin deformar) + proxy MP4 para auditoría visual real.
+- `extraer_palabras_sincronizadas(...)`: si `LAB_USE_WHISPER=1`, conserva SIEMPRE el texto real del SRT
+  alineando solo los timestamps de Whisper (cero erratas tipo 'Zarcillo'/'Gonia').
 - Limpio para ruff (`F401,B,S`) y Astral ty 1.0 (cero Any / cero # type: ignore).
+- No altera ningún modo legado de Instagram ni requiere editar los `.tsx`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from difflib import SequenceMatcher
 import importlib
 import importlib.util
 import io
@@ -99,11 +101,11 @@ class _DnnSuperResProto(Protocol):
 
 
 CATALOGO_MODOS_VIDEO_UI: tuple[dict[str, object], ...] = (
-    {"id": "AUTO_DEPARTAMENTO", "nombre": "Departamento Audiovisual IA (Auto-Selector)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–48 s", "objetivo": "El consejo de 7 agentes elige el mejor de los 11 modos, vestimenta oficial y locución.", "que_muestra": "Selección automática + CinemaKit v2 + fotos Wikimedia/CARM vistas por IA + QA visual."},
+    {"id": "AUTO_DEPARTAMENTO", "nombre": "Departamento Audiovisual IA (Auto-Selector)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–48 s", "objetivo": "El consejo de 7 agentes elige el mejor de los 11 modos, vestimenta oficial y locución.", "que_muestra": "Selección automática + CinemaKit v2 + fotos Wikimedia/CARM verificadas (>=8/10) + subtítulos literales."},
     {"id": "HistoriaIlustrada", "nombre": "Historia Ilustrada (Estampas / Cofradías)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "25–42 s", "objetivo": "Anécdotas históricas, objetos y curiosidades con paleta oficial de las 15 cofradías.", "que_muestra": "Placa barroca solemne o caja dulce según cofradía, prensa, polaroids sin solape, TransitionSeries y karaoke seguro."},
     {"id": "ProcesionNocturna", "nombre": "Procesión Nocturna y Silencio", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–50 s", "objetivo": "Retención emocional nocturna con rigor nazareno murciano.", "que_muestra": "Foto real nocturna Ken Burns, velas con halo orgánico, puerta dorada, tambor, TransitionSeries y luz dorada."},
     {"id": "CronicaAtmosferica", "nombre": "Crónica Atmosférica Oscura", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Crónicas de noche, lluvia, sanatorios/edificios y enigmas históricos.", "que_muestra": "Lluvia 2 capas, linterna móvil, escalera cenital, magnetófono con ondas vivas, TransitionSeries y cartel crema seguro."},
-    {"id": "DioramaPapel", "nombre": "Diorama en Papel y Cartón", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Protocolos notariales, rutas geográficas y lanzamientos de dossier/libro.", "que_muestra": "Capas de cartón con sombras, grano CPU rápido, decreto con sello lacre, mapa animado y TransitionSeries."},
+    {"id": "DioramaPapel", "nombre": "Diorama en Papel y Cartón", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Protocolos notariales, escrituras y lanzamientos de dossier/libro.", "que_muestra": "Capas de cartón con sombras, grano CPU rápido, decreto con sello lacre, foto verificada y TransitionSeries (sin mapa ficticio)."},
     {"id": "LeyendaAnimada", "nombre": "Relato Animado con Marionetas 2D", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "35–60 s", "objetivo": "Storytelling narrativo dinámico y guardados.", "que_muestra": "Marionetas articuladas con sombras, callouts, mapas de hitos, TransitionSeries y cartel crema anticolisión."},
     {"id": "CuadernoAcuarela", "nombre": "Cuaderno Tinta y Acuarela (s. XVIII–XIX)", "plataformas": ["instagram", "facebook", "youtube_shorts"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Autoridad histórica con grabados antiguos y fuentes paralelas.", "que_muestra": "Papel crema con viñetas tinta/acuarela, flechas manuscritas, campana animada, TransitionSeries y karaoke tinta."},
     {"id": "SellosGeometricos", "nombre": "Sellos Geométricos (Mito vs. Verdad)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Desmontar mitos locales y explicar divergencias documentales.", "que_muestra": "Sellos partiéndose, cifra en pergamino, duelo MITO/VERDAD, tachado rojo y TransitionSeries con light leak."},
@@ -171,6 +173,10 @@ def _norm_ocr(txt: str) -> str:
     ).lower().strip()
 
 
+def _norm_token(txt: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", _norm_ocr(txt))
+
+
 def _ruta_modelo_cache(nombre_archivo: str) -> str:
     for d in (_MODELS_DIR, tempfile.gettempdir()):
         p = os.path.join(d, nombre_archivo)
@@ -220,11 +226,18 @@ def obtener_capacidades_reales_lab() -> dict[str, object]:
     except OSError:
         pkg_txt = ""
     return {
-        "motor_video": "Remotion v4 + CinemaKit v2 + Departamento Audiovisual (11 modos) + FFmpeg EBU R128 2-Pass + Sidechain + SFX",
+        "motor_video": "Remotion v4 + CinemaKit v2 + Departamento Audiovisual v2.5 (11 modos) + FFmpeg EBU R128 2-Pass + Sidechain + SFX",
         "estilos_remotion_reales": _leer_estilos_remotion_reales(),
         "composiciones_plataforma": ["FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9", "LabEditorial", "CuriosidadesCofrades"],
         "composiciones_departamento": list(MODOS_DEPARTAMENTO_AUDIOVISUAL),
         "departamento_disponible": _tiene_modulo("departamento_audiovisual"),
+        "nucleo_v25": [
+            "Alineación Whisper -> texto literal del guion/SRT (cero 'Zarcillo'/'Gonia')",
+            "Anti-cruce de advocaciones/pasos + lectura literal de texto_visible + umbral 8/10",
+            "Presupuestos seguros de texto para evitar desbordes sin tocar .tsx",
+            "Eliminada escena mapa_ruta genérica ARCHIVO -> MURCIA en DioramaPapel",
+            "Hoja de contacto QA en 9:16 real (1080x960, 4x2 tiles 270x480)",
+        ],
         "cinema_kit_v2": {
             "archivo": "remotion_tv/src/CinemaKit.tsx",
             "primitivas": [
@@ -246,7 +259,7 @@ def obtener_capacidades_reales_lab() -> dict[str, object]:
         },
         "catalogo_modos_ui": list(CATALOGO_MODOS_VIDEO_UI),
         "ocr": {"tesseract": bool(pytesseract is not None and shutil.which("tesseract")), "paddleocr": _tiene_modulo("paddleocr")},
-        "alineacion_palabras": {"whisperx": _tiene_modulo("whisperx"), "faster_whisper": _tiene_modulo("faster_whisper"), "fallback_silabico_srt": True},
+        "alineacion_palabras": {"whisperx": _tiene_modulo("whisperx"), "faster_whisper": _tiene_modulo("faster_whisper"), "alineacion_sobre_guion": True, "fallback_silabico_srt": True},
         "deteccion_escenas": {"pyscenedetect": _tiene_modulo("scenedetect"), "fallback_hist_opencv": True},
         "recorte_fondo": {"rembg": _tiene_modulo("rembg")},
         "tts_local": {"kokoro_onnx": _tiene_modulo("kokoro_onnx")},
@@ -332,7 +345,7 @@ def generar_proxy_analisis_mp4(
 
 
 def inspeccionar_video_qa_completo(mp4_path: str, tmp_dir: str = "") -> dict[str, object]:
-    """Telemetría real de un MP4 (ffprobe + EBU R128 + OpenCV 8 frames + hoja de contacto JPEG)."""
+    """Telemetría real de un MP4 (ffprobe + EBU R128 + OpenCV 8 frames 9:16 real 1080x960)."""
     ruta = Path(mp4_path)
     if not ruta.is_file() or ruta.stat().st_size < 10_000:
         return {"ok": False, "error": "Archivo MP4 inexistente o demasiado pequeño."}
@@ -361,12 +374,12 @@ def inspeccionar_video_qa_completo(mp4_path: str, tmp_dir: str = "") -> dict[str
         alto = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
         n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         if n_frames >= 10:
-            tira = Image.new("RGB", (720, 1440), (16, 16, 16))
-            draw = ImageDraw.Draw(tira)
             nits: list[float] = []
             deltas: list[float] = []
             prev_g: np.ndarray | None = None
-            try:
+            # Hoja de contacto 9:16 REAL (4x2 tiles de 270x480) sin deformar
+            with Image.new("RGB", (1080, 960), (16, 16, 16)) as tira:
+                draw = ImageDraw.Draw(tira)
                 for idx in range(8):
                     pos = min(n_frames - 1, int(round((idx / 7.0) * (n_frames - 1))))
                     cap.set(cv2.CAP_PROP_POS_FRAMES, pos)
@@ -380,16 +393,18 @@ def inspeccionar_video_qa_completo(mp4_path: str, tmp_dir: str = "") -> dict[str
                     if prev_g is not None:
                         deltas.append(float(np.mean(np.abs(gray.astype(np.float32) - prev_g.astype(np.float32)))))
                     prev_g = gray
-                    x0, y0 = (idx % 2) * 360, (idx // 2) * 360
-                    with Image.fromarray(rgb).resize((360, 360), Image.Resampling.LANCZOS) as pf:
-                        tira.paste(pf, (x0, y0))
-                    draw.rectangle([x0, y0, x0 + 115, y0 + 24], fill=(0, 0, 0))
-                    draw.text((x0 + 6, y0 + 5), f"f={pos}", fill=(255, 214, 122))
+                    x0, y0 = (idx % 4) * 270, (idx // 4) * 480
+                    with Image.fromarray(rgb) as raw_f:
+                        pf = raw_f.resize((270, 480), Image.Resampling.LANCZOS)
+                        try:
+                            tira.paste(pf, (x0, y0))
+                        finally:
+                            pf.close()
+                    draw.rectangle([x0, y0, x0 + 96, y0 + 22], fill=(0, 0, 0))
+                    draw.text((x0 + 5, y0 + 4), f"f={pos}", fill=(255, 214, 122))
                 with io.BytesIO() as buf:
-                    tira.save(buf, format="JPEG", quality=82)
+                    tira.save(buf, format="JPEG", quality=88)
                     tira_bytes = buf.getvalue()
-            finally:
-                tira.close()
             nit_med = round(sum(nits) / max(1, len(nits)), 1)
             mov_med = round(sum(deltas) / max(1, len(deltas)), 2) if deltas else 0.0
     finally:
@@ -665,51 +680,57 @@ def _calcular_foco_saliencia_25d(rgb: np.ndarray) -> tuple[float, float]:
 
 
 def localizar_y_extraer_fotos_periodico(orig_pil: Image.Image, cofradia: str = "", titular: str = "") -> list[dict[str, object]]:
-    rgb = np.array(orig_pil.convert("RGB"))
-    h, w = rgb.shape[:2]
-    cands_cv = _candidatos_fotos_opencv(rgb)
-    if not cands_cv:
-        return []
-    cajas_norm: list[list[int]] = []
-    thumb = orig_pil.convert("RGB").copy()
-    thumb.thumbnail((1150, 1150), Image.Resampling.LANCZOS)
-    with io.BytesIO() as buf:
-        thumb.save(buf, format="JPEG", quality=80)
-        jpg_b = buf.getvalue()
-    thumb.close()
-
-    prompt_f = (
-        f"Página de periódico histórico. ¿Hay alguna FOTOGRAFÍA o GRABADO IMPRESO vinculado a '{cofradia}' / '{titular}'?\n"
-        'Ignora texto, anuncios y fotos ajenas. SOLO JSON: {"fotos": []} o {"fotos": [{"caja": [ymin, xmin, ymax, xmax]}]} (0-1000).'
-    )
-    d: object = None
+    rgb_full = orig_pil.convert("RGB")
     try:
-        d = ia_comite.analizar_documento_multimotor(
-            jpg_b, "image/jpeg", prompt_f, max_seg=38, max_tokens=500,
-            tarea="extraer", nivel_razonamiento="MINIMAL", claves_requeridas=("fotos",),
+        rgb = np.array(rgb_full)
+        h, w = rgb.shape[:2]
+        cands_cv = _candidatos_fotos_opencv(rgb)
+        if not cands_cv:
+            return []
+        cajas_norm: list[list[int]] = []
+        thumb = rgb_full.copy()
+        try:
+            thumb.thumbnail((1150, 1150), Image.Resampling.LANCZOS)
+            with io.BytesIO() as buf:
+                thumb.save(buf, format="JPEG", quality=80)
+                jpg_b = buf.getvalue()
+        finally:
+            thumb.close()
+
+        prompt_f = (
+            f"Página de periódico histórico. ¿Hay alguna FOTOGRAFÍA o GRABADO IMPRESO vinculado a '{cofradia}' / '{titular}'?\n"
+            'Ignora texto, anuncios y fotos ajenas. SOLO JSON: {"fotos": []} o {"fotos": [{"caja": [ymin, xmin, ymax, xmax]}]} (0-1000).'
         )
-    except Exception as exc:
-        print(f"   [Aviso extractor fotos periódico] {redactar_secretos(str(exc))[:110]}")
+        d: object = None
+        try:
+            d = ia_comite.analizar_documento_multimotor(
+                jpg_b, "image/jpeg", prompt_f, max_seg=38, max_tokens=500,
+                tarea="extraer", nivel_razonamiento="MINIMAL", claves_requeridas=("fotos",),
+            )
+        except Exception as exc:
+            print(f"   [Aviso extractor fotos periódico] {redactar_secretos(str(exc))[:110]}")
 
-    if isinstance(d, dict) and isinstance(d.get("fotos"), list):
-        for it in d["fotos"][:2]:
-            c = it.get("caja") if isinstance(it, dict) else None
-            if isinstance(c, list) and len(c) == 4:
-                try:
-                    y1, x1, y2, x2 = [max(0, min(1000, int(v))) for v in c]
-                    if y2 > y1 + 70 and x2 > x1 + 70:
-                        cajas_norm.append([y1, x1, y2, x2])
-                except Exception:
-                    pass
-    elif d is None:
-        cajas_norm = cands_cv[:1]
+        if isinstance(d, dict) and isinstance(d.get("fotos"), list):
+            for it in d["fotos"][:2]:
+                c = it.get("caja") if isinstance(it, dict) else None
+                if isinstance(c, list) and len(c) == 4:
+                    try:
+                        y1, x1, y2, x2 = [max(0, min(1000, int(v))) for v in c]
+                        if y2 > y1 + 70 and x2 > x1 + 70:
+                            cajas_norm.append([y1, x1, y2, x2])
+                    except Exception:
+                        pass
+        elif d is None:
+            cajas_norm = cands_cv[:1]
 
-    fotos_out: list[dict[str, object]] = []
-    for y1, x1, y2, x2 in cajas_norm:
-        py1, px1, py2, px2 = int((y1 / 1000.0) * h), int((x1 / 1000.0) * w), int((y2 / 1000.0) * h), int((x2 / 1000.0) * w)
-        if (px2 - px1) >= 85 and (py2 - py1) >= 85:
-            fotos_out.append({"pil": orig_pil.convert("RGB").crop((px1, py1, px2, py2)), "caja": {"ymin": y1, "xmin": x1, "ymax": y2, "xmax": x2}})
-    return fotos_out
+        fotos_out: list[dict[str, object]] = []
+        for y1, x1, y2, x2 in cajas_norm:
+            py1, px1, py2, px2 = int((y1 / 1000.0) * h), int((x1 / 1000.0) * w), int((y2 / 1000.0) * h), int((x2 / 1000.0) * w)
+            if (px2 - px1) >= 85 and (py2 - py1) >= 85:
+                fotos_out.append({"pil": rgb_full.crop((px1, py1, px2, py2)), "caja": {"ymin": y1, "xmin": x1, "ymax": y2, "xmax": x2}})
+        return fotos_out
+    finally:
+        rgb_full.close()
 
 
 def destramar_halftone_fft(img_pil: Image.Image) -> Image.Image:
@@ -1019,9 +1040,45 @@ def _interpolar_palabras_srt(bloques_srt: list[dict[str, object]]) -> list[dict[
     return palabras
 
 
+def _alinear_srt_con_whisper(
+    palabras_srt: list[dict[str, object]],
+    whisper_words: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    """Conserva SIEMPRE el texto exacto del SRT/guion tomando solo los timestamps de Whisper."""
+    if not palabras_srt or not whisper_words:
+        return palabras_srt
+    norm_r = [_norm_token(str(p.get("text") or "")) for p in palabras_srt]
+    norm_w = [_norm_token(str(w.get("text") or "")) for w in whisper_words]
+    tiempos: list[tuple[float, float] | None] = [None] * len(palabras_srt)
+
+    matcher = SequenceMatcher(None, norm_r, norm_w, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("equal", "replace") and i2 > i1 and j2 > j1:
+            t_ini = float(str(whisper_words[j1]["start"]))
+            t_fin = float(str(whisper_words[j2 - 1]["end"]))
+            seg_len = max(0.08 * (i2 - i1), t_fin - t_ini)
+            pesos = [max(2, len(norm_r[k]) or 2) for k in range(i1, i2)]
+            tot = float(sum(pesos)) or 1.0
+            cur = t_ini
+            for offset, peso in enumerate(pesos):
+                d_w = seg_len * (float(peso) / tot)
+                tiempos[i1 + offset] = (cur, cur + d_w)
+                cur += d_w
+
+    out: list[dict[str, object]] = []
+    for base_p, par in zip(palabras_srt, tiempos, strict=True):
+        if par is not None:
+            out.append({"start": round(max(0.0, par[0]), 3), "end": round(max(par[0] + 0.08, par[1]), 3), "text": str(base_p["text"])})
+        else:
+            out.append(base_p)
+    return out
+
+
 def extraer_palabras_sincronizadas(
     path_mp3: str, path_srt: str, bloques_srt: list[dict[str, object]] | None = None, timeout_s: int = 45
 ) -> list[dict[str, object]]:
+    b_srt = bloques_srt if bloques_srt is not None else leer_bloques_srt(path_srt)
+    base_srt = _interpolar_palabras_srt(b_srt)
     if os.environ.get("LAB_USE_WHISPER", "0").strip() == "1" and path_mp3 and os.path.exists(path_mp3) and _tiene_modulo("faster_whisper"):
         try:
             wm_cls = getattr(importlib.import_module("faster_whisper"), "WhisperModel", None)
@@ -1045,10 +1102,10 @@ def extraer_palabras_sincronizadas(
                                         ws = float(getattr(w, "start", 0.0))
                                         out_w.append({"start": round(ws, 3), "end": round(max(float(getattr(w, "end", ws + 0.08)), ws + 0.08), 3), "text": txt})
                     if len(out_w) >= 3:
-                        return out_w
+                        return _alinear_srt_con_whisper(base_srt, out_w) if base_srt else out_w
         except Exception:
             pass
-    return _interpolar_palabras_srt(bloques_srt if bloques_srt is not None else leer_bloques_srt(path_srt))
+    return base_srt
 
 
 def calcular_marcas_corte_inteligentes(bloques_srt: list[dict[str, object]], dur_total: float, min_cortes: int = 3, max_cortes: int = 7) -> list[float]:
@@ -1098,7 +1155,6 @@ def generar_sfx_cinematograficos_wav(
             np.ones(18, dtype=np.float32) / 18.0,
             mode="same",
         )
-        # np.maximum(0.0, ...) previene el NaN por redondeo negativo en float32
         env_whoosh = np.maximum(
             0.0, np.sin(np.linspace(0.0, math.pi, dur_w, dtype=np.float32))
         ) ** 1.7
@@ -1301,11 +1357,14 @@ def renderizar_con_departamento_audiovisual(
     ilus_n = len(inv_r["ilustraciones"]) if isinstance(inv_r, dict) and isinstance(inv_r.get("ilustraciones"), list) else 0
     voz_m = str((aud_r if isinstance(aud_r, dict) else {}).get("motor_voz") or "-")
     qa_d = qa_r if isinstance(qa_r, dict) else {}
+    aprob = bool(qa_d.get("aprobado", False))
     print(
         f"   [Depto Audiovisual] modo={modo_usado} | cof={cof_usada} | "
         f"fotos={fotos_n} ilus={ilus_n} | voz={voz_m} | "
-        f"QA={qa_d.get('aprobado')} ({qa_d.get('nota_1_10')}/10, vision={qa_d.get('vision_verificada')})"
+        f"QA={aprob} ({qa_d.get('nota_1_10')}/10, vision={qa_d.get('vision_verificada')})"
     )
+    if not aprob:
+        print(f"   [QA FAIL Depto] {redactar_secretos(str(qa_d.get('motivo') or ''))[:220]}")
     return dossier
 
 
