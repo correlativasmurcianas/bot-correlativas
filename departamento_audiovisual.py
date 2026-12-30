@@ -1,19 +1,17 @@
-"""Departamento Audiovisual Multi-Agente v2.1 (@lascorrelativasmurcianas).
+"""Departamento Audiovisual Multi-Agente v2.2 (@lascorrelativasmurcianas).
 
-Productora completa de 7 agentes en bucle cerrado con comunicación real y visión:
+Productora completa de 7 agentes en bucle cerrado con visión real y QA estricto:
 1) AgenteShowrunner -> BriefShowrunner (elige entre los 11 modos Remotion + variante).
-2) AgenteHistoriadorRigorMurciano -> RigorMurcianoSpec (dossier [H1..Hn], paleta oficial
-   de las 15 cofradías, túnica corta con enaguas/esparteñas vs túnica larga, ritmo real).
-3) AgenteDocumentalistaVisual -> InventarioVisualVerificado (Wikimedia + Archivo CARM +
-   Juez Visión con descripción real + Flux con 1 reintento guiado por feedback visual + `rembg`).
-4) AgenteDirectorFotografiaYMontaje -> GuionYMontajePlan (locución en fuente cerrada +
-   escaleta escena a escena asignando los `idx_foto` ya vistos y descritos).
-5) AgenteLocutorYSincronizador -> AudioSincronizado (Gemini TTS / kokoro-onnx / edge-tts +
-   timestamps por palabra `faster-whisper`/`WordBoundary` + cama/percusión procedural).
-6) AgenteProductorRemotion -> Render 1080x1920@30fps de cualquiera de los 11 modos +
-   masterización broadcast FFmpeg EBU R128 (-14 LUFS + alimiter).
-7) AgenteJuezQAFailClosed -> VeredictoQA (`herramientas_lab.inspeccionar_video_qa_completo`
-   o fallback OpenCV + proxy MP4 + tira 8 frames evaluados por Visión IA).
+2) AgenteHistoriadorRigorMurciano -> RigorMurcianoSpec (dossier [H1..Hn], paleta oficial).
+3) AgenteDocumentalistaVisual -> InventarioVisualVerificado (Wikimedia + CARM + anti-cruce
+   de cofradía/ciudad + Juez Visión estricto sin falsos aprobados 6/10 + Flux + `rembg`).
+4) AgenteDirectorFotografiaYMontaje -> GuionYMontajePlan (cero recortes a mitad de palabra,
+   cero siglas de archivo `AMM`/`AC`/`1592-1593` en locución, fuentes limpias).
+5) AgenteLocutorYSincronizador -> AudioSincronizado (Gemini TTS descubierto dinámicamente
+   con v1beta/es-ES -> kokoro-onnx -> edge-tts con pitch+WordBoundary + marcha libre real).
+6) AgenteProductorRemotion -> Render 1080x1920@30fps + master FFmpeg EBU R128 (-14 LUFS).
+7) AgenteJuezQAFailClosed -> VeredictoQA (checks deterministas de títulos truncados/siglas
+   + proxy MP4 + tira 8 frames evaluados por Visión IA buscando solapes/pegados/placeholders).
 
 Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore) y ruff limpio.
 """
@@ -73,16 +71,48 @@ MODOS_SOPORTADOS: tuple[str, ...] = (
 )
 
 COFRADIAS_TUNICA_LARGA: frozenset[str] = frozenset({"refugio", "sepulcro", "servitas"})
-COFRADIAS_SILENCIO: frozenset[str] = frozenset({"refugio", "sepulcro", "yacente"})
+COFRADIAS_SILENCIO: frozenset[str] = frozenset({"refugio", "sepulcro", "yacente", "servitas"})
 
 GEMINI_KEYS = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
 CF_ACCOUNT_ID = os.environ.get("CF_ACCOUNT_ID", "").strip()
 CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "").strip()
 VOZ_EDGE_DEFAULT = "es-ES-AlvaroNeural"
 
+MARCHAS_LIBRES_URLS: tuple[tuple[str, str], ...] = (
+    (
+        "marcha_funeral_brass.ogg",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Kevin_MacLeod_-_Funeral_March_for_Brass.ogg",
+    ),
+    (
+        "marcha_siegfried.ogg",
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Siegfrieds_funeral_march_and_finale.ogg",
+    ),
+)
+
 _HTML_RE = re.compile(r"<[^>]+>")
 _ANIO_RE = re.compile(r"\b(15\d{2}|16\d{2}|17\d{2}|18\d{2}|19\d{2}|20\d{2})\b")
 _SENT_RE = re.compile(r"(?<=[.!?])\s+")
+_SIGLAS_ARCHIVO_RE = re.compile(
+    r"\b(?:AMM|CARM|AGRM|AHN|BNE|BPRM|AC\s+\d{4}(?:[-–/]\d{2,4})?|Leg\.?\s*\d+|fol\.?\s*\d+[rv]?|exp\.?\s*\d+|sig\.?\s*\d+)\b",
+    re.I,
+)
+_PREPOSICIONES_COLGANTES: frozenset[str] = frozenset(
+    {"en", "de", "del", "la", "el", "los", "las", "y", "e", "o", "u", "a", "al", "con", "por", "para", "sin", "su", "sus", "un", "una"}
+)
+_LUGARES_FORANEOS_IMG: tuple[str, ...] = (
+    "sevilla", "malaga", "málaga", "granada", "cordoba", "córdoba", "cadiz", "cádiz",
+    "valladolid", "zamora", "palencia", "toledo", "cuenca", "cartagena", "lorca", "cieza",
+    "yecla", "jumilla", "orihuela", "alicante", "madrid", "barcelona", "lima", "mexico",
+)
+_COFRADIA_CONFLICTOS: dict[str, tuple[str, ...]] = {
+    "yacente": ("nuestro padre jesus", "nuestro padre jesús", "salzillo", "moraos", "colorao", "sangre", "bussy", "resucitado", "esperanza", "rescate", "perdon", "perdón", "amparo", "san antolin", "san antolín", "el carmen"),
+    "sangre": ("yacente", "refugio", "silencio", "sepulcro", "servitas", "salzillo", "moraos", "resucitado", "san juan de dios"),
+    "jesus": ("colorao", "sangre", "bussy", "yacente", "refugio", "silencio", "sepulcro", "servitas", "resucitado", "el carmen"),
+    "refugio": ("colorao", "sangre", "salzillo", "moraos", "resucitado", "el carmen", "yacente"),
+    "sepulcro": ("colorao", "sangre", "salzillo", "moraos", "resucitado", "el carmen"),
+    "servitas": ("colorao", "sangre", "salzillo", "moraos", "resucitado", "el carmen"),
+    "resucitado": ("colorao", "yacente", "refugio", "silencio", "sepulcro", "moraos"),
+}
 
 
 def _mod_opcional(nombre: str) -> object | None:
@@ -102,6 +132,92 @@ def _limpiar_html(txt: str) -> str:
     return re.sub(r"\s+", " ", _HTML_RE.sub("", txt or "")).strip()
 
 
+def _parse_int_seguro(val: object, default: int = 0) -> int:
+    if isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return int(round(val))
+    m = re.search(r"\d+", str(val or ""))
+    return int(m.group(0)) if m is not None else default
+
+
+def _parse_float_seguro(val: object, default: float = 0.0) -> float:
+    if isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return float(val)
+    m = re.search(r"\d+(?:[.,]\d+)?", str(val or ""))
+    if m is None:
+        return default
+    try:
+        return float(m.group(0).replace(",", "."))
+    except ValueError:
+        return default
+
+
+def _recortar_palabras_limpio(texto: str, max_chars: int) -> str:
+    """Corta SIEMPRE en frontera de palabra y elimina preposiciones/artículos colgantes."""
+    t = re.sub(r"\s+", " ", str(texto or "")).strip()
+    if len(t) <= max_chars:
+        palabras = t.split()
+    else:
+        sub = t[:max_chars].rsplit(" ", 1)[0] if " " in t[:max_chars] else t[:max_chars]
+        palabras = sub.split()
+    while len(palabras) > 1 and palabras[-1].strip(".,;:!?-–—\"'()").lower() in _PREPOSICIONES_COLGANTES:
+        palabras.pop()
+    return " ".join(palabras).strip(" ,;:–—-")
+
+
+def _limpiar_fuente_corta(fuente_doc: str, max_chars: int = 34) -> str:
+    """Extrae el nombre de archivo limpio (sin `(AMM), Actas...` ni cortes tipo `MUR`)."""
+    base = re.split(r"[,;(·|]", str(fuente_doc or "Archivo de Murcia"))[0].strip()
+    if not base:
+        base = "Archivo de Murcia"
+    if len(base) <= max_chars:
+        return base
+    return _recortar_palabras_limpio(base, max_chars) or base[:max_chars]
+
+
+def _limpiar_texto_para_locucion(texto: str) -> str:
+    """Expande abreviaturas y elimina siglas/códigos de archivo para lectura natural en TTS."""
+    t = re.sub(r"[*_#`]+", "", str(texto or ""))
+    t = re.sub(r"\(\s*(?:AMM|CARM|AGRM|AHN|BNE|AC|BPRM|Leg\.?[^)]*)\s*\)", "", t, flags=re.I)
+    t = _SIGLAS_ARCHIVO_RE.sub("", t)
+    reemplazos = (
+        (r"\bNtra\.?\s*Sra\.?\b", "Nuestra Señora"),
+        (r"\bN\.?\s*P\.?\s*J\.?\b", "Nuestro Padre Jesús"),
+        (r"\bSta\.?\s+", "Santa "),
+        (r"\bSto\.?\s+", "Santo "),
+        (r"\bS\.\s+(?=[A-ZÁÉÍÓÚÑ])", "San "),
+        (r"\bs\.?\s*XVI\b", "siglo dieciséis"),
+        (r"\bs\.?\s*XVII\b", "siglo diecisiete"),
+        (r"\bs\.?\s*XVIII\b", "siglo dieciocho"),
+        (r"\bs\.?\s*XIX\b", "siglo diecinueve"),
+        (r"\bs\.?\s*XX\b", "siglo veinte"),
+        (r"\bs\.?\s*XXI\b", "siglo veintiuno"),
+    )
+    for pat, rep in reemplazos:
+        t = re.sub(pat, rep, t)
+    t = re.sub(r"\s*,\s*,+", ", ", t)
+    t = re.sub(r"\s+([.,;:!?])", r"\1", t)
+    return re.sub(r"\s+", " ", t).strip(" ,;-")
+
+
+def _hay_conflicto_cofradia_asset(texto_asset: str, cofradia_key: str, dossier_texto: str) -> bool:
+    t = (texto_asset or "").lower()
+    dos = (dossier_texto or "").lower()
+    for lug in _LUGARES_FORANEOS_IMG:
+        if re.search(rf"\b{re.escape(lug)}\b", t) and lug not in dos:
+            return True
+    conflictos = _COFRADIA_CONFLICTOS.get(cofradia_key, ())
+    for c in conflictos:
+        if c in t and c not in dos:
+            return True
+    if "lonja" in t and "lonja" not in dos:
+        return True
+    return False
+
+
 def _mezclar_hex(hex_color: str, factor: float) -> str:
     h = hex_color.strip().lstrip("#")
     if len(h) != 6:
@@ -119,14 +235,8 @@ def _hay_claves_ia() -> bool:
     return any(
         bool(os.environ.get(k, "").strip())
         for k in (
-            "GEMINI_API_KEY",
-            "GROQ_API_KEY",
-            "ZAI_API_KEY",
-            "CEREBRAS_API_KEY",
-            "NVIDIA_API_KEY",
-            "SAMBANOVA_API_KEY",
-            "COHERE_API_KEY",
-            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY", "GROQ_API_KEY", "ZAI_API_KEY", "CEREBRAS_API_KEY",
+            "NVIDIA_API_KEY", "SAMBANOVA_API_KEY", "COHERE_API_KEY", "OPENROUTER_API_KEY",
         )
     )
 
@@ -290,7 +400,7 @@ class VeredictoQA:
 
 
 # =============================================================================
-# AGENTE 1: SHOWRUNNER (SELECCIÓN DE MODO ÓPTIMO ENTRE LOS 11)
+# AGENTE 1: SHOWRUNNER
 # =============================================================================
 
 
@@ -302,7 +412,6 @@ def agente_showrunner(
     *,
     modo_forzado: str = "auto",
 ) -> BriefShowrunner:
-    """Elige cuál de los 11 modos Remotion + variante encaja mejor con la pieza."""
     cof_k = clasificar_cofradia_key(cofradia_raw or f"{titulo} {texto_fuente[:300]}")
     es_sil = cof_k in COFRADIAS_SILENCIO
     cuerpo_l = f"{titulo} {texto_fuente} {fuente_doc}".lower()
@@ -332,25 +441,27 @@ def agente_showrunner(
         (
             "Eres el Showrunner Jefe de @lascorrelativasmurcianas.\n"
             "Elige el ÚNICO modo óptimo entre los 11 disponibles:\n"
-            "- HistoriaIlustrada: anécdotas curiosas, objetos, dulces/costumbres, prensa + fotos.\n"
-            "- ProcesionNocturna: salidas nocturnas, Silencio, tronos al hombro, puertas de templos.\n"
+            "- HistoriaIlustrada: SOLO anécdotas curiosas, dulces/costumbres, prensa + fotos (NO usar para temas de Silencio/Yacente/Soledad solemne).\n"
+            "- ProcesionNocturna: salidas nocturnas, Silencio, Yacente, Soledad, tronos al hombro.\n"
             "- CronicaAtmosferica: crónicas de noche, lluvia, sanatorios/edificios, testimonios sonoros.\n"
-            "- DioramaPapel: protocolos notariales, rutas geográficas, lanzamientos de libro/dossier.\n"
-            "- LeyendaAnimada: relatos secuenciales con personajes en calle/balcón y años interrumpidos.\n"
-            "- CuadernoAcuarela: siglos XVIII-XIX, grabados, costumbres de huerta, contraste de 2 fuentes.\n"
-            "- SellosGeometricos: desmontar mitos (MITO vs VERDAD), documentos censurados, divergencias.\n"
-            "- AzulejoMurciano: conmemoraciones, aniversarios, música/tradiciones populares por etapas.\n"
-            "- LibroPopUp: pasajes bíblicos de pasos, crónicas antiguas escritas en libro/protocolo.\n"
-            "- OleoYCineArchivo: biografías, pintura clásica, hechos solemnes de gran prestigio (variante oleo_clasico|novela_grafica).\n"
-            "- DioramaEstrategico: efemérides con cifras/multitudes, cortejos laterales con estantes/cabo de andas.\n"
+            "- DioramaPapel: protocolos notariales, rutas geográficas, documentos antiguos.\n"
+            "- LeyendaAnimada: relatos secuenciales con personajes en calle/balcón.\n"
+            "- CuadernoAcuarela: siglos XVI-XIX, grabados, costumbres, contraste de 2 fuentes.\n"
+            "- SellosGeometricos: desmontar mitos (MITO vs VERDAD), documentos censurados.\n"
+            "- AzulejoMurciano: conmemoraciones, aniversarios, música/tradiciones populares.\n"
+            "- LibroPopUp: pasajes bíblicos de pasos, crónicas antiguas escritas en actas.\n"
+            "- OleoYCineArchivo: biografías, pintura clásica, hechos solemnes de gran prestigio.\n"
+            "- DioramaEstrategico: efemérides con cifras/multitudes, cortejos laterales con estantes.\n"
         ),
         [("PIEZA", f"Título: {titulo}\nCofradía: {cofradia_raw}\nFuente: {fuente_doc}\nTexto: {texto_fuente}", 2400)],
-        'SOLO JSON: {"modo":"HistoriaIlustrada","variante":"editorial","registro_vocal":"curioso_agil","motivo":"..."}',
+        'SOLO JSON: {"modo":"ProcesionNocturna","variante":"nocturno","registro_vocal":"solemne_nocturno","motivo":"..."}',
     )
     res = _llamar_ia_json(prompt, tarea="clasificar", max_tokens=360, claves_requeridas=("modo",))
     if isinstance(res, dict):
         m_ia = str(res.get("modo") or "").strip()
         if m_ia in MODOS_SOPORTADOS:
+            if es_sil and m_ia == "HistoriaIlustrada":
+                m_ia = "ProcesionNocturna"
             var_def, reg_def, req_il = _variante_de(m_ia)
             return BriefShowrunner(
                 modo_remotion=m_ia,
@@ -367,7 +478,7 @@ def agente_showrunner(
         modo = "LibroPopUp"
     elif any(w in cuerpo_l for w in ("aniversario", "villancico", "himno", "música", "musica", "años después")):
         modo = "AzulejoMurciano"
-    elif es_sil or any(w in cuerpo_l for w in ("silencio", "medianoche", "madrugada", "jueves santo")):
+    elif es_sil or any(w in cuerpo_l for w in ("silencio", "soledad", "medianoche", "madrugada", "jueves santo", "viernes santo")):
         modo = "ProcesionNocturna"
     elif any(w in cuerpo_l for w in ("hospital", "sanatorio", "lluvia", "epidemia", "riada", "incendio")):
         modo = "CronicaAtmosferica"
@@ -375,9 +486,9 @@ def agente_showrunner(
         modo = "DioramaEstrategico"
     elif any(w in cuerpo_l for w in ("biografía", "biografia", "fundó", "canoniz", "escultor", "salzillo")):
         modo = "OleoYCineArchivo"
-    elif any(w in cuerpo_l for w in ("protocolo", "escribano", "not,", "agrm", "testamento", "cabildo")):
+    elif any(w in cuerpo_l for w in ("protocolo", "escribano", "not,", "agrm", "testamento", "cabildo", "acta")):
         modo = "DioramaPapel"
-    elif any(w in cuerpo_l for w in ("grabado", "17", "18", "costumbre", "huerta")):
+    elif any(w in cuerpo_l for w in ("grabado", "15", "16", "17", "18", "costumbre", "huerta")):
         modo = "CuadernoAcuarela"
     elif any(w in cuerpo_l for w in ("1913", "1936", "1938", "balc", "cortejo")):
         modo = "LeyendaAnimada"
@@ -408,7 +519,6 @@ def agente_historiador_rigor_murciano(
     fecha_doc: str,
     fuente_doc: str,
 ) -> RigorMurcianoSpec:
-    """Construye el dossier cerrado + vestimenta oficial murciana + entidades fotográficas."""
     del brief
     cuerpo = f"{cofradia_raw} {titulo} {texto_fuente[:700]}"
     cof_key = clasificar_cofradia_key(cuerpo)
@@ -460,9 +570,9 @@ def agente_historiador_rigor_murciano(
     objetos_ilust: list[str] = []
     res_ent = _llamar_ia_json(
         construir_prompt_fuente_cerrada(
-            "Extrae del texto SOLO entidades reales presentes (cero invención):\n"
-            "- `entidades_foto`: hasta 3 templos, pasos, esculturas o lugares reales para foto de archivo.\n"
-            "- `objetos_ilustrables`: hasta 2 objetos o escenas cotidianas NO sagradas en inglés para ilustrar (ej: 'antique candy box with caramel candies', '19th century printing press').",
+            "Extrae del texto SOLO entidades reales de MURCIA presentes (cero invención):\n"
+            "- `entidades_foto`: hasta 3 templos, pasos, esculturas o lugares reales de Murcia para foto de archivo.\n"
+            "- `objetos_ilustrables`: hasta 2 objetos o escenas históricas NO sagradas en inglés acorde al tono real (jamás caramelos en temas solemnes).",
             [("DOSSIER", dossier_txt, 2600)],
             'SOLO JSON: {"entidades_foto":["..."],"objetos_ilustrables":["..."]}',
         ),
@@ -475,11 +585,14 @@ def agente_historiador_rigor_murciano(
         if isinstance(ef_raw, list):
             for x in ef_raw[:3]:
                 sx = str(x).strip()
-                if sx and sx not in entidades:
+                if sx and sx not in entidades and not _hay_conflicto_cofradia_asset(sx, cof_key, dossier_txt):
                     entidades.append(sx)
         oi_raw = res_ent.get("objetos_ilustrables")
         if isinstance(oi_raw, list):
-            objetos_ilust = [str(x).strip()[:160] for x in oi_raw if str(x).strip()][:2]
+            for x in oi_raw[:2]:
+                sx = str(x).strip()[:160]
+                if sx and not (es_silencio and any(k in sx.lower() for k in ("candy", "caramel", "sweet", "confetti"))):
+                    objetos_ilust.append(sx)
 
     return RigorMurcianoSpec(
         cofradia_key=cof_key,
@@ -503,7 +616,7 @@ def agente_historiador_rigor_murciano(
 
 
 # =============================================================================
-# AGENTE 3: DOCUMENTALISTA VISUAL (WIKIMEDIA + CARM + FLUX RETRY + REMBG + VISIÓN)
+# AGENTE 3: DOCUMENTALISTA VISUAL (ANTI-CRUCE DE COFRADÍA + VISIÓN ESTRICTA)
 # =============================================================================
 
 
@@ -511,35 +624,41 @@ def _juzgar_y_describir_imagen_vision(
     jpg_bytes: bytes,
     entidad: str,
     cofradia: str,
+    cofradia_key: str,
+    dossier_texto: str,
     *,
     es_ilustracion: bool = False,
 ) -> tuple[int, str]:
-    """Ve la imagen real y devuelve `(nota 1..10, descripcion_visual_real)`."""
+    """Ve la imagen real y devuelve `(nota 0..10, descripcion)`. Si Visión falla devuelve 0."""
     if not _hay_claves_ia():
-        return 6, f"Imagen de archivo compatible con {entidad}"
+        return 5, f"Imagen de archivo ({entidad})"
     prompt = (
-        f"Eres el Comisario Visual de @lascorrelativasmurcianas (Murcia).\n"
-        f"Contexto: '{cofradia}' · Elemento buscado: '{entidad}'.\n"
+        f"Eres el Comisario Visual estricto de @lascorrelativasmurcianas (Murcia).\n"
+        f"Cofradía objetivo: '{cofradia}' ({cofradia_key}) · Elemento buscado: '{entidad}'.\n"
         + (
-            "Es una ilustración generada: puntúa 1-4 si contiene texto deformado, letras raras o elementos ajenos; 7-10 si está limpia y acorde al estilo."
+            "Es una ilustración generada: puntúa 1-4 si tiene texto deformado, letras raras o tono infantil/ajeno; 7-10 si está limpia y editorial."
             if es_ilustracion
-            else "Es una foto candidata: puntúa 1-4 si es de otra ciudad (Sevilla/Málaga/Granada/Cartagena/Lorca), borrosa o con marca de agua grande; 6-10 si es nítida y compatible con Murcia."
+            else (
+                "Es una foto candidata: puntúa 1-4 si es de OTRA ciudad (Sevilla/Málaga/Granada/Cartagena/Lorca), "
+                "de OTRA cofradía distinta, sin relación con la escena (ej. una plaza/mercado cualquiera), borrosa o con marca de agua; "
+                "7-10 SOLO si es nítida y coherente con Murcia y esa cofradía/iglesia."
+            )
         )
-        + '\nSOLO JSON: {"nota":8,"descripcion_visual":"1 frase precisa describiendo qué aparece exactamente en la imagen"}'
+        + '\nSOLO JSON: {"nota":8,"descripcion_visual":"1 frase precisa describiendo qué aparece exactamente"}'
     )
     res = _llamar_vision_json(jpg_bytes, prompt, claves_requeridas=("nota",))
     if isinstance(res, dict) and "nota" in res:
-        try:
-            nota = max(1, min(10, int(str(res["nota"]).strip())))
-            desc = str(res.get("descripcion_visual") or entidad).strip()[:160]
-            return nota, desc
-        except Exception:
-            pass
-    return 6, entidad
+        nota = max(1, min(10, _parse_int_seguro(res.get("nota"), default=0)))
+        desc = str(res.get("descripcion_visual") or entidad).strip()[:160]
+        if not es_ilustracion and _hay_conflicto_cofradia_asset(desc, cofradia_key, dossier_texto):
+            return 2, f"Conflicto de cofradía/lugar en imagen: {desc}"
+        return nota, desc
+    return 0, "vision_no_disponible"
 
 
-def _buscar_carm_fotos(entidad: str, out_dir: Path, filename: str, cofradia: str, idx: int) -> ActivoVisual | None:
-    """Busca digitalizaciones históricas reales en Archivo General CARM (`archivo.carm.es`)."""
+def _buscar_carm_fotos(
+    entidad: str, out_dir: Path, filename: str, rigor: RigorMurcianoSpec, idx: int
+) -> ActivoVisual | None:
     cffi_mod = _mod_opcional("curl_cffi.requests")
     sess_cls = getattr(cffi_mod, "Session", None) if cffi_mod is not None else None
     if not callable(sess_cls):
@@ -568,6 +687,7 @@ def _buscar_carm_fotos(entidad: str, out_dir: Path, filename: str, cofradia: str
             except Exception:
                 pass
 
+    umbral_ok = 7 if _hay_claves_ia() else 5
     for u in urls[:3]:
         try:
             ri = requests.get(u, headers={"User-Agent": DEFAULT_HTTP_USER_AGENT}, timeout=15)
@@ -580,15 +700,17 @@ def _buscar_carm_fotos(entidad: str, out_dir: Path, filename: str, cofradia: str
                 with io.BytesIO() as buf:
                     th.save(buf, format="JPEG", quality=82)
                     tb = buf.getvalue()
-            nota, desc_vis = _juzgar_y_describir_imagen_vision(tb, entidad, cofradia)
-            if nota >= 6:
+            nota, desc_vis = _juzgar_y_describir_imagen_vision(
+                tb, entidad, rigor.cofradia_nombre, rigor.cofradia_key, rigor.dossier_texto
+            )
+            if nota >= umbral_ok:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 with Image.open(io.BytesIO(ri.content)) as im_save:
                     im_save.convert("RGB").save(out_dir / filename, format="JPEG", quality=92)
                 return ActivoVisual(
                     idx=idx,
                     rel_src=f"job_studio/{filename}",
-                    titulo=entidad[:48],
+                    titulo=_recortar_palabras_limpio(entidad, 46),
                     credito="Archivo General de la Región de Murcia (CARM)",
                     origen="carm",
                     es_foto_real=True,
@@ -601,7 +723,9 @@ def _buscar_carm_fotos(entidad: str, out_dir: Path, filename: str, cofradia: str
     return None
 
 
-def _buscar_wikimedia_foto(entidad: str, cofradia: str, out_dir: Path, filename: str, idx: int) -> ActivoVisual | None:
+def _buscar_wikimedia_foto(
+    entidad: str, rigor: RigorMurcianoSpec, out_dir: Path, filename: str, idx: int
+) -> ActivoVisual | None:
     headers = {"User-Agent": DEFAULT_HTTP_USER_AGENT}
     query = f"{entidad} Murcia" if "murcia" not in entidad.lower() else entidad
     try:
@@ -612,7 +736,7 @@ def _buscar_wikimedia_foto(entidad: str, cofradia: str, out_dir: Path, filename:
                 "generator": "search",
                 "gsrsearch": f"{query} filetype:bitmap",
                 "gsrnamespace": "6",
-                "gsrlimit": "6",
+                "gsrlimit": "8",
                 "prop": "imageinfo",
                 "iiprop": "url|size|mime|extmetadata",
                 "iiurlwidth": "1200",
@@ -636,9 +760,13 @@ def _buscar_wikimedia_foto(entidad: str, cofradia: str, out_dir: Path, filename:
     best_cred = ""
     best_desc = ""
     best_ori = "vertical"
+    umbral_ok = 7 if _hay_claves_ia() else 5
 
     for p_obj in pages.values():
         if not isinstance(p_obj, dict):
+            continue
+        file_title = str(p_obj.get("title") or "")
+        if _hay_conflicto_cofradia_asset(file_title, rigor.cofradia_key, rigor.dossier_texto):
             continue
         ii_list = p_obj.get("imageinfo")
         if not isinstance(ii_list, list) or not ii_list or not isinstance(ii_list[0], dict):
@@ -646,9 +774,8 @@ def _buscar_wikimedia_foto(entidad: str, cofradia: str, out_dir: Path, filename:
         ii = ii_list[0]
         if str(ii.get("mime") or "").lower() not in ("image/jpeg", "image/png", "image/webp"):
             continue
-        w_raw, h_raw = str(ii.get("width") or 0), str(ii.get("height") or 0)
-        w_px = int(w_raw) if w_raw.isdigit() else 0
-        h_px = int(h_raw) if h_raw.isdigit() else 0
+        w_px = _parse_int_seguro(ii.get("width"), 0)
+        h_px = _parse_int_seguro(ii.get("height"), 0)
         if w_px < 480 or h_px < 360:
             continue
         url = str(ii.get("thumburl") or ii.get("url") or "").strip()
@@ -668,7 +795,9 @@ def _buscar_wikimedia_foto(entidad: str, cofradia: str, out_dir: Path, filename:
         except Exception:
             continue
 
-        nota, desc_vis = _juzgar_y_describir_imagen_vision(tb, entidad, cofradia)
+        nota, desc_vis = _juzgar_y_describir_imagen_vision(
+            tb, entidad, rigor.cofradia_nombre, rigor.cofradia_key, rigor.dossier_texto
+        )
         if nota > best_score:
             ext_m = ii.get("extmetadata")
             ext_d = ext_m if isinstance(ext_m, dict) else {}
@@ -679,7 +808,7 @@ def _buscar_wikimedia_foto(entidad: str, cofradia: str, out_dir: Path, filename:
         if nota >= 8:
             break
 
-    if best_score < 6 or not best_bytes:
+    if best_score < umbral_ok or not best_bytes:
         return None
     out_dir.mkdir(parents=True, exist_ok=True)
     with Image.open(io.BytesIO(best_bytes)) as raw_im:
@@ -687,7 +816,7 @@ def _buscar_wikimedia_foto(entidad: str, cofradia: str, out_dir: Path, filename:
     return ActivoVisual(
         idx=idx,
         rel_src=f"job_studio/{filename}",
-        titulo=entidad[:48],
+        titulo=_recortar_palabras_limpio(entidad, 46),
         credito=best_cred,
         origen="wikimedia",
         es_foto_real=True,
@@ -730,7 +859,6 @@ def _generar_ilustracion_flux_verificada(
     stem: str,
     idx: int,
 ) -> ActivoVisual | None:
-    """Genera ilustración con `flux-1-schnell` y hace 1 reintento guiado si Visión detecta defectos."""
     if not CF_ACCOUNT_ID or not CF_API_TOKEN or not prompt_en.strip():
         return None
     modo = brief.modo_remotion
@@ -747,7 +875,7 @@ def _generar_ilustracion_flux_verificada(
     elif modo in ("ProcesionNocturna", "CronicaAtmosferica", "DioramaEstrategico"):
         estilo = f"Atmospheric dark moody 2D editorial illustration, chiaroscuro candlelight, palette {rigor.fondo_oscuro_hex} and {rigor.acento_hex}, no text"
     else:
-        estilo = f"Flat 2D editorial vector illustration, dark brown outlines, palette {rigor.tunica_hex}, #F5E7C4 cream and #E8BC5A gold, plain solid background, no text"
+        estilo = f"Refined editorial museum illustration, warm shadows, palette {rigor.tunica_hex}, #F5E7C4 cream and #E8BC5A gold, clean background, no text"
 
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell"
     if not url_publica_segura(url, verificar_dns=False):
@@ -756,7 +884,7 @@ def _generar_ilustracion_flux_verificada(
     feedback_prev = ""
     for intento in range(2):
         extra_fix = f" Avoid: {feedback_prev}." if feedback_prev else ""
-        full_p = f"{estilo}. Subject: {prompt_en.strip()}.{extra_fix} Strictly NO letters, NO words, NO signs."[:1100]
+        full_p = f"{estilo}. Subject: {prompt_en.strip()}.{extra_fix} Strictly NO letters, NO words, NO signs, NO candy."[:1100]
         try:
             r = requests.post(
                 url,
@@ -772,19 +900,20 @@ def _generar_ilustracion_flux_verificada(
             if not b64:
                 return None
             raw_b = base64.b64decode(b64)
-            nota, desc_vis = _juzgar_y_describir_imagen_vision(raw_b, prompt_en, rigor.cofradia_nombre, es_ilustracion=True)
-            if nota >= 6 or (intento == 1 and nota >= 5):
+            nota, desc_vis = _juzgar_y_describir_imagen_vision(
+                raw_b, prompt_en, rigor.cofradia_nombre, rigor.cofradia_key, rigor.dossier_texto, es_ilustracion=True
+            )
+            if nota >= 6 or (not _hay_claves_ia() and nota >= 5):
                 out_dir.mkdir(parents=True, exist_ok=True)
                 recortar = modo in ("DioramaPapel", "HistoriaIlustrada", "LibroPopUp")
                 if recortar and _recortar_fondo_rembg(raw_b, out_dir / f"{stem}.png"):
                     return ActivoVisual(idx=idx, rel_src=f"job_studio/{stem}.png", titulo="Recreación ilustrada", credito="Recreación ilustrada", origen="flux_rembg", es_foto_real=False, orientacion="vertical", nota_vision=nota, descripcion_visual=desc_vis)
-
                 with Image.open(io.BytesIO(raw_b)) as im:
                     im.convert("RGB").resize((768, 768), Image.Resampling.LANCZOS).save(out_dir / f"{stem}.jpg", format="JPEG", quality=92)
                 return ActivoVisual(idx=idx, rel_src=f"job_studio/{stem}.jpg", titulo="Recreación ilustrada", credito="Recreación ilustrada", origen="flux", es_foto_real=False, orientacion="cuadrada", nota_vision=nota, descripcion_visual=desc_vis)
-
             feedback_prev = desc_vis[:90]
-            print(f"   [DocVisual] Reintentando ilustración tras feedback Visión ({nota}/10): {feedback_prev}")
+            if intento == 0:
+                print(f"   [DocVisual] Reintentando ilustración tras feedback Visión ({nota}/10): {feedback_prev}")
         except Exception:
             return None
     return None
@@ -801,9 +930,9 @@ def agente_documentalista_visual(
     if not skip_fotos:
         for ent in rigor.entidades_foto_real[:4]:
             idx_f = len(fotos)
-            act = _buscar_wikimedia_foto(ent, rigor.cofradia_nombre, out_dir, f"foto_{idx_f + 1}.jpg", idx_f)
+            act = _buscar_wikimedia_foto(ent, rigor, out_dir, f"foto_{idx_f + 1}.jpg", idx_f)
             if act is None:
-                act = _buscar_carm_fotos(ent, out_dir, f"foto_{idx_f + 1}.jpg", rigor.cofradia_nombre, idx_f)
+                act = _buscar_carm_fotos(ent, out_dir, f"foto_{idx_f + 1}.jpg", rigor, idx_f)
             if act is not None:
                 fotos.append(act)
             if len(fotos) >= 3:
@@ -813,27 +942,28 @@ def agente_documentalista_visual(
     if brief.requiere_ilustracion:
         cands_il = list(rigor.objetos_ilustrables[:2])
         if not cands_il and not fotos:
-            cands_il = [f"19th century Murcian street with historic church bell tower, {rigor.cofradia_nombre}"]
+            cands_il = [f"19th century Murcian historic church facade at dusk, solemn atmosphere, {rigor.cofradia_nombre}"]
         for idx_i, p_en in enumerate(cands_il):
             il = _generar_ilustracion_flux_verificada(p_en, brief, rigor, out_dir, f"ilus_{idx_i + 1}", idx_i)
             if il is not None:
                 ilus.append(il)
 
-    lineas_res: list[str] = []
-    for f in fotos:
-        lineas_res.append(f"FOTO[{f.idx}] ({f.orientacion}, nota={f.nota_vision}/10, {f.credito}): {f.descripcion_visual}")
-    for il in ilus:
-        lineas_res.append(f"ILUSTRACIÓN[{il.idx}] ({il.origen}, nota={il.nota_vision}/10): {il.descripcion_visual}")
-
+    lineas_res: list[str] = [
+        f"FOTO[{f.idx}] ({f.orientacion}, nota={f.nota_vision}/10, {f.credito}): {f.descripcion_visual}"
+        for f in fotos
+    ] + [
+        f"ILUSTRACIÓN[{il.idx}] ({il.origen}, nota={il.nota_vision}/10): {il.descripcion_visual}"
+        for il in ilus
+    ]
     return InventarioVisualVerificado(
         fotos_reales=tuple(fotos),
         ilustraciones=tuple(ilus),
-        resumen_para_director="\n".join(lineas_res) or "Sin fotos externas descargadas; usar recursos vectoriales puros de Murcia.",
+        resumen_para_director="\n".join(lineas_res) or "Sin fotos externas verificadas; usar composición tipográfica sobria de Murcia.",
     )
 
 
 # =============================================================================
-# AGENTE 4: DIRECTOR DE FOTOGRAFÍA, GUION Y MONTAJE (CONOCE EL INVENTARIO REAL)
+# AGENTE 4: DIRECTOR DE FOTOGRAFÍA, GUION Y MONTAJE
 # =============================================================================
 
 
@@ -846,22 +976,22 @@ def agente_director_fotografia_y_montaje(
     fecha_doc: str,
     fuente_doc: str,
 ) -> GuionYMontajePlan:
-    """Diseña locución y montaje asignando explícitamente cada foto verificada ya vista."""
     tono = (
-        "sereno, nocturno y respetuoso"
+        "sereno, solemne, documental y pausado"
         if brief.registro_vocal == "solemne_nocturno"
         else "ágil, divulgativo y cercano, como una anécdota histórica sorprendente"
     )
     prompt = construir_prompt_fuente_cerrada(
         (
             f"Eres Director de Fotografía y Guionista de @lascorrelativasmurcianas para `{brief.modo_remotion}` ({brief.variante_estilo}).\n"
-            f"COFRADÍA: {rigor.cofradia_nombre} · Sede: {rigor.sede_historica} · Túnica: {'larga' if rigor.tunica_larga else 'corta (enaguas/esparteñas)'} · Ritmo: {rigor.ritmo_paso_hz} Hz.\n"
+            f"COFRADÍA: {rigor.cofradia_nombre} · Sede: {rigor.sede_historica} · Túnica: {'larga' if rigor.tunica_larga else 'corta (enaguas/esparteñas)'}.\n"
             f"{('ALERTA LITÚRGICA: ' + rigor.alerta_liturgica) if rigor.alerta_liturgica else ''}\n"
-            "REGLAS DE RIGOR Y MONTAJE:\n"
-            "- Usa ÚNICAMENTE hechos del dossier. Respeta el léxico murciano (estante, cabo de andas, capuz, enaguas, sená, esparteñas, trono).\n"
-            "- Alinea la narración con las imágenes REALES ya vistas en INVENTARIO_VISUAL_VISTO (no describas detalles ausentes).\n"
-            f"- `locucion`: 55-82 palabras en español de España, tono {tono}, cerrando con pregunta abierta.\n"
-            "- `mapa_fotos_escenas`: lista de índices enteros de FOTOS del inventario (ej. [0,1,2]) en el orden que mejor ilustran tu narración.\n"
+            "REGLAS INNEGOCIABLES:\n"
+            "- PROHIBIDO leer siglas o códigos de archivo en `locucion` (`AMM`, `AC`, `CARM`, `AGRM`, `Leg.`, `fol.`, `1592-1593`). Van SOLO al pie visual.\n"
+            "- Empieza `locucion` con un GANCHO real y concreto de Murcia (prohibido 'Murcia, 1593.' plano y prohibido repetir frases).\n"
+            "- Todos los titulares (`hook_1`, `hook_2`, `cierre_1`, `cierre_2`) deben ser FRASES COMPLETAS (nunca acabar en 'en', 'de', 'la', 'el', 'del', 'y').\n"
+            "- Céntrate en MURCIA (no conviertas el vídeo en un resumen sobre Sevilla/Granada/Córdoba).\n"
+            f"- `locucion`: 55-82 palabras en español de España, tono {tono}, cerrando con una pregunta ligada al hecho real.\n"
         ),
         [
             ("DOSSIER_FUENTE_CERRADA", rigor.dossier_texto, 2800),
@@ -880,11 +1010,17 @@ def agente_director_fotografia_y_montaje(
     mer_mod = _mod_opcional("motor_editorial_rigor")
     fn_dep = getattr(mer_mod, "depurar_vocabulario_murciano_condicional", None) if mer_mod is not None else None
 
-    def _saneo(s: object, max_l: int) -> str:
+    def _saneo_corto(s: object, max_l: int) -> str:
         t = re.sub(r"\s+", " ", str(s or "")).strip()
         if callable(fn_dep):
             t = str(fn_dep(t, rigor.dossier_texto))
-        return t[:max_l]
+        return _recortar_palabras_limpio(t, max_l)
+
+    def _saneo_loc(s: object) -> str:
+        t = _limpiar_texto_para_locucion(str(s or ""))
+        if callable(fn_dep):
+            t = str(fn_dep(t, rigor.dossier_texto))
+        return t[:900]
 
     n_fotos = len(inventario.fotos_reales)
     if isinstance(res, dict) and len(str(res.get("locucion") or "").split()) >= 14:
@@ -897,64 +1033,71 @@ def agente_director_fotografia_y_montaje(
         sello_raw = str(res.get("sello_veredicto") or "").strip().upper()
         sello = sello_raw if sello_raw in ("MITO", "VERDAD") else ""
         return GuionYMontajePlan(
-            locucion=_saneo(res.get("locucion"), 900),
-            hook_1=_saneo(res.get("hook_1") or "HISTORIA DE MURCIA", 28),
-            hook_2=_saneo(res.get("hook_2") or titulo, 28),
-            anio=_saneo(res.get("anio") or rigor.anio_principal or "ARCHIVO", 16),
-            lugar=_saneo(res.get("lugar") or rigor.sede_historica or "Murcia", 36),
-            etiqueta_caja=_saneo(res.get("etiqueta_caja") or rigor.cofradia_nombre, 18),
-            sub_caja=_saneo(res.get("sub_caja") or "ARCHIVO", 16),
-            cifra_clave=_saneo(res.get("cifra_clave") or rigor.anio_principal or "1", 16),
-            texto_decreto=_saneo(res.get("texto_decreto") or texto_fuente, 240),
-            concepto_1=_saneo(res.get("concepto_1") or "documento real", 34),
-            concepto_2=_saneo(res.get("concepto_2") or "versión sin prueba", 34),
+            locucion=_saneo_loc(res.get("locucion")),
+            hook_1=_saneo_corto(res.get("hook_1") or "HISTORIA DE MURCIA", 28),
+            hook_2=_saneo_corto(res.get("hook_2") or titulo, 34),
+            anio=_saneo_corto(res.get("anio") or rigor.anio_principal or "ARCHIVO", 16),
+            lugar=_saneo_corto(res.get("lugar") or rigor.sede_historica or "Murcia", 36),
+            etiqueta_caja=_saneo_corto(res.get("etiqueta_caja") or rigor.cofradia_nombre, 20),
+            sub_caja=_saneo_corto(res.get("sub_caja") or "ARCHIVO HISTÓRICO", 18),
+            cifra_clave=_saneo_corto(res.get("cifra_clave") or rigor.anio_principal or "MURCIA", 16),
+            texto_decreto=_saneo_corto(res.get("texto_decreto") or _limpiar_texto_para_locucion(texto_fuente), 220),
+            concepto_1=_saneo_corto(res.get("concepto_1") or "documento original", 34),
+            concepto_2=_saneo_corto(res.get("concepto_2") or "versión popular", 34),
             sello_veredicto=sello,
-            cierre_1=_saneo(res.get("cierre_1") or "¿CONOCÍAS", 26),
-            cierre_2=_saneo(res.get("cierre_2") or "ESTA HISTORIA?", 26),
+            cierre_1=_saneo_corto(res.get("cierre_1") or "¿CONOCÍAS", 26),
+            cierre_2=_saneo_corto(res.get("cierre_2") or "ESTA HISTORIA?", 26),
             mapa_fotos_escenas=mf_ok if mf_ok else tuple(range(n_fotos)),
-            notas_montaje=_saneo(res.get("notas_montaje") or brief.motivo_eleccion, 240),
+            notas_montaje=_saneo_corto(res.get("notas_montaje") or brief.motivo_eleccion, 240),
         )
 
-    limpio = re.sub(r"\s+", " ", texto_fuente or titulo).strip()
-    frases = [f.strip() for f in _SENT_RE.split(limpio) if len(f.strip()) > 10]
-    cuerpo_loc = " ".join(frases[:2])[:320] if frases else limpio[:260]
+    # Fallback determinista limpio (sin códigos de archivo leídos en voz ni cortes a mitad de frase)
+    limpio = _limpiar_texto_para_locucion(texto_fuente or titulo)
+    frases = [f.strip() for f in _SENT_RE.split(limpio) if len(f.strip()) > 12]
+    unicas: list[str] = []
+    vistas_f: set[str] = set()
+    for fr in frases:
+        key_f = fr.lower()[:32]
+        if key_f not in vistas_f:
+            vistas_f.add(key_f)
+            unicas.append(fr)
+    cuerpo_loc = " ".join(unicas[:2])[:310] if unicas else limpio[:250]
+    fuente_hablada = _limpiar_fuente_corta(fuente_doc, 40)
+    anio_intro = f"en el año {rigor.anio_principal}" if rigor.anio_principal else "en su archivo histórico"
     loc_fb = (
-        f"Murcia{f', {rigor.anio_principal}' if rigor.anio_principal else ''}. {cuerpo_loc} "
-        f"Un testimonio conservado en {fuente_doc or 'el archivo histórico'}. "
-        "¿Conocías esta historia de nuestra tierra?"
+        f"Así quedó documentado en Murcia {anio_intro}. {cuerpo_loc} "
+        f"El documento se conserva en el {fuente_hablada}. "
+        "¿Conocías este episodio de nuestra Semana Santa?"
     )
     return GuionYMontajePlan(
-        locucion=_saneo(loc_fb, 900),
+        locucion=_saneo_loc(loc_fb),
         hook_1="MEMORIA DE MURCIA",
-        hook_2=_saneo(titulo, 26),
+        hook_2=_saneo_corto(_limpiar_texto_para_locucion(titulo), 34),
         anio=rigor.anio_principal or "ARCHIVO",
         lugar=rigor.sede_historica if rigor.sede_historica != "Murcia capital" else "Murcia",
-        etiqueta_caja=_saneo(rigor.cofradia_nombre, 18),
-        sub_caja="ARCHIVO",
+        etiqueta_caja=_saneo_corto(rigor.cofradia_nombre, 20),
+        sub_caja="DOCUMENTO",
         cifra_clave=rigor.anio_principal or "MURCIA",
-        texto_decreto=_saneo(cuerpo_loc, 220),
+        texto_decreto=_saneo_corto(cuerpo_loc, 200),
         concepto_1="crónica verificada",
         concepto_2="relato popular",
         sello_veredicto="",
         cierre_1="¿CONOCÍAS",
         cierre_2="ESTA HISTORIA?",
         mapa_fotos_escenas=tuple(range(n_fotos)),
-        notas_montaje=f"Fallback determinista ({brief.modo_remotion}).",
+        notas_montaje=f"Fallback determinista limpio ({brief.modo_remotion}).",
     )
 
 
 # =============================================================================
-# AGENTE 5: LOCUTOR MULTI-MOTOR + TIMESTAMPS + SONIDO PROCEDURAL
+# AGENTE 5: LOCUTOR MULTI-MOTOR + TIMESTAMPS + MÚSICA REAL
 # =============================================================================
 
 
 def _medir_duracion_audio(path_audio: Path, texto: str) -> float:
     try:
         r = subprocess.run(
-            [
-                _bin("ffprobe"), "-v", "error", "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1", str(path_audio),
-            ],
+            [_bin("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(path_audio)],
             check=True, capture_output=True, text=True, timeout=20,
         )
         dur = float(r.stdout.strip())
@@ -1008,6 +1151,21 @@ def _extraer_palabras_whisper(path_audio: Path) -> list[dict[str, object]]:
         return []
 
 
+def _descubrir_modelos_gemini_tts() -> list[str]:
+    ia_mod = _mod_opcional("ia_comite")
+    fn = getattr(ia_mod, "descubrir_modelos_gemini_tts", None) if ia_mod is not None else None
+    if callable(fn):
+        try:
+            raw: object = fn()
+            if isinstance(raw, (list, tuple)):
+                limpios = [str(m).strip() for m in raw if str(m).strip()]
+                if limpios:
+                    return limpios
+        except Exception:
+            pass
+    return ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]
+
+
 def _sintetizar_gemini_tts(texto: str, out_mp3: Path, *, registro_vocal: str) -> bool:
     if not GEMINI_KEYS:
         return False
@@ -1018,10 +1176,10 @@ def _sintetizar_gemini_tts(texto: str, out_mp3: Path, *, registro_vocal: str) ->
         return False
 
     es_solemne = registro_vocal == "solemne_nocturno"
-    instruccion = (
-        "Lee con voz masculina española serena, profunda y pausada: "
+    estilo = (
+        "Narrador documental masculino español de España (acento castellano). Voz grave, cálida, serena y con pausas naturales."
         if es_solemne
-        else "Lee con voz masculina española ágil, clara y curiosa, tono documental cercano: "
+        else "Narrador documental masculino español de España (acento castellano). Voz clara, cercana, ágil y con intención."
     )
     voz = "Charon" if es_solemne else "Puck"
     gen_cfg_cls = getattr(types_mod, "GenerateContentConfig", None)
@@ -1031,16 +1189,24 @@ def _sintetizar_gemini_tts(texto: str, out_mp3: Path, *, registro_vocal: str) ->
     if not (callable(gen_cfg_cls) and callable(sp_cls) and callable(vc_cls) and callable(pv_cls)):
         return False
 
+    modelos_tts = _descubrir_modelos_gemini_tts()
     with tempfile.TemporaryDirectory() as td:
         for key in GEMINI_KEYS:
-            for mod in ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"):
+            for mod in modelos_tts:
                 try:
-                    cli = client_cls(api_key=key)
+                    cli = client_cls(api_key=key, http_options={"api_version": "v1beta", "timeout": 60_000})
                     cfg = gen_cfg_cls(
                         response_modalities=["AUDIO"],
-                        speech_config=sp_cls(voice_config=vc_cls(prebuilt_voice_config=pv_cls(voice_name=voz))),
+                        speech_config=sp_cls(
+                            voice_config=vc_cls(prebuilt_voice_config=pv_cls(voice_name=voz)),
+                            language_code="es-ES",
+                        ),
                     )
-                    resp = cli.models.generate_content(model=mod, contents=f"{instruccion}{texto}", config=cfg)
+                    resp = cli.models.generate_content(
+                        model=mod,
+                        contents=[{"role": "user", "parts": [{"text": f"{estilo}\n{texto}"}]}],
+                        config=cfg,
+                    )
                     cands = getattr(resp, "candidates", None)
                     if not isinstance(cands, list) or not cands:
                         continue
@@ -1074,13 +1240,14 @@ def _sintetizar_gemini_tts(texto: str, out_mp3: Path, *, registro_vocal: str) ->
                     )
                     if out_mp3.is_file() and out_mp3.stat().st_size > 2000:
                         return True
-                except Exception:
+                except Exception as exc_tts:
+                    if "429" in str(exc_tts) or "RESOURCE_EXHAUSTED" in str(exc_tts):
+                        break
                     continue
     return False
 
 
 def _sintetizar_kokoro_onnx(texto: str, out_mp3: Path) -> bool:
-    """Fallback local offline CPU vía `kokoro-onnx` si el modelo existe en cache."""
     ko_mod = _mod_opcional("kokoro_onnx")
     ko_cls = getattr(ko_mod, "Kokoro", None) if ko_mod is not None else None
     model_p = Path(os.environ.get("KOKORO_ONNX_MODEL", "/opt/models_cache/kokoro-v1.0.int8.onnx"))
@@ -1096,7 +1263,7 @@ def _sintetizar_kokoro_onnx(texto: str, out_mp3: Path) -> bool:
         create_fn = getattr(kokoro, "create", None)
         if not callable(create_fn):
             return False
-        samples_sr: object = create_fn(texto, voice="em_alex", speed=1.02, lang="es")
+        samples_sr: object = create_fn(texto, voice="em_alex", speed=0.98, lang="es")
         if not isinstance(samples_sr, tuple) or len(samples_sr) < 2:
             return False
         samples, sr = samples_sr[0], int(samples_sr[1])
@@ -1119,8 +1286,9 @@ def _sintetizar_kokoro_onnx(texto: str, out_mp3: Path) -> bool:
 
 
 async def _sintetizar_edge_async(texto: str, out_mp3: Path, *, registro_vocal: str) -> list[dict[str, object]]:
-    rate = "-6%" if registro_vocal == "solemne_nocturno" else "+5%"
-    comm = edge_tts.Communicate(texto, VOZ_EDGE_DEFAULT, rate=rate)
+    rate = "-5%" if registro_vocal == "solemne_nocturno" else "+1%"
+    pitch = "-7Hz" if registro_vocal == "solemne_nocturno" else "-3Hz"
+    comm = edge_tts.Communicate(texto, VOZ_EDGE_DEFAULT, rate=rate, pitch=pitch, boundary="WordBoundary")
     pals: list[dict[str, object]] = []
     out_mp3.parent.mkdir(parents=True, exist_ok=True)
     with out_mp3.open("wb") as fh:
@@ -1141,27 +1309,46 @@ async def _sintetizar_edge_async(texto: str, out_mp3: Path, *, registro_vocal: s
     return pals
 
 
+def _descargar_marcha_wikimedia(job_dir: Path) -> str:
+    for nombre, url in MARCHAS_LIBRES_URLS:
+        if not url_publica_segura(url, verificar_dns=False):
+            continue
+        dest = job_dir / nombre
+        try:
+            r = requests.get(url, headers={"User-Agent": DEFAULT_HTTP_USER_AGENT}, timeout=25, allow_redirects=True)
+            if r.status_code == 200 and len(r.content) > 50_000:
+                dest.write_bytes(r.content)
+                return f"job_studio/{nombre}"
+        except Exception:
+            continue
+    return ""
+
+
 def _sintetizar_cama_solemne_wav(out_wav: Path, dur_s: float, *, es_silencio: bool, ritmo_hz: float) -> bool:
+    """Acorde grave suave con envolvente orgánica (evita el pitido electrónico plano)."""
+    del ritmo_hz
     np_mod = _mod_opcional("numpy")
     if np_mod is None:
         return False
     linspace_fn = getattr(np_mod, "linspace", None)
     sin_fn = getattr(np_mod, "sin", None)
-    exp_fn = getattr(np_mod, "exp", None)
     clip_fn = getattr(np_mod, "clip", None)
     col_stack_fn = getattr(np_mod, "column_stack", None)
-    if not (callable(linspace_fn) and callable(sin_fn) and callable(exp_fn) and callable(clip_fn) and callable(col_stack_fn)):
+    if not (callable(linspace_fn) and callable(sin_fn) and callable(clip_fn) and callable(col_stack_fn)):
         return False
     try:
         sr = 48000
         dur_ok = max(5.0, dur_s)
         t = linspace_fn(0.0, dur_ok, int(sr * dur_ok), dtype="float32")
-        f_base = 110.0 if es_silencio else 130.81
-        drone = sin_fn(2.0 * math.pi * f_base * t) * 0.07 + sin_fn(2.0 * math.pi * (f_base * 1.5) * t) * 0.04
-        periodo_pulso = 1.0 / max(0.35, ritmo_hz)
-        pulso_t = t % periodo_pulso
-        tambor_camp = sin_fn(2.0 * math.pi * (62.0 if es_silencio else f_base * 2.0) * t) * exp_fn(-pulso_t * 3.8) * 0.14
-        sig = clip_fn((drone + tambor_camp) * 32767.0, -32767, 32767).astype("int16")
+        f_base = 82.41 if es_silencio else 98.00
+        env = clip_fn(t / 1.2, 0.0, 1.0) * clip_fn((dur_ok - t) / 1.6, 0.0, 1.0)
+        respiracion = 0.80 + 0.20 * sin_fn(2.0 * math.pi * 0.14 * t)
+        pad = (
+            sin_fn(2.0 * math.pi * f_base * t) * 0.045
+            + sin_fn(2.0 * math.pi * (f_base * 1.498) * t) * 0.025
+            + sin_fn(2.0 * math.pi * (f_base * 2.0) * t) * 0.015
+        ) * env * respiracion
+        sig = clip_fn(pad * 32767.0, -32767, 32767).astype("int16")
         out_wav.parent.mkdir(parents=True, exist_ok=True)
         with wave.open(str(out_wav), "wb") as wf:
             wf.setnchannels(2)
@@ -1179,7 +1366,7 @@ def agente_locutor_y_sincronizador(
     guion: GuionYMontajePlan,
     job_dir: Path,
 ) -> AudioSincronizado:
-    texto = re.sub(r"\s+", " ", re.sub(r"[*_#`]+", "", guion.locucion)).strip()
+    texto = _limpiar_texto_para_locucion(guion.locucion)
     if not texto:
         raise RuntimeError("Locución vacía.")
     voz_mp3 = job_dir / "voz.mp3"
@@ -1205,6 +1392,8 @@ def agente_locutor_y_sincronizador(
             dest_m = job_dir / f"bgm{locales[0].suffix}"
             shutil.copy2(locales[0], dest_m)
             musica_rel = f"job_studio/{dest_m.name}"
+    if not musica_rel:
+        musica_rel = _descargar_marcha_wikimedia(job_dir)
     if not musica_rel and _sintetizar_cama_solemne_wav(
         job_dir / "cama.wav", dur + 1.5, es_silencio=rigor.es_silencio, ritmo_hz=rigor.ritmo_paso_hz
     ):
@@ -1239,6 +1428,14 @@ def _foto_por_posicion(inventario: InventarioVisualVerificado, mapa: tuple[int, 
     return fotos[pos % len(fotos)].rel_src
 
 
+def _texto_fuente_footer(fuente_doc: str, fecha_doc: str) -> str:
+    fd = re.sub(r"\s+", " ", str(fuente_doc or "Archivo de Murcia")).strip()
+    fec = str(fecha_doc or "").strip()
+    if fec and fec not in fd:
+        return f"Fuente: {fd} · {fec}"
+    return f"Fuente: {fd}"
+
+
 def _construir_props_para_modo(
     brief: BriefShowrunner,
     rigor: RigorMurcianoSpec,
@@ -1259,6 +1456,8 @@ def _construir_props_para_modo(
     dur_obj = audio.duracion_voz_s + 1.1
     base_prim = rigor.fondo_oscuro_hex if rigor.es_silencio else _mezclar_hex(rigor.tunica_hex, 0.72)
     dorado = rigor.acento_hex if rigor.acento_hex.upper() not in ("#1B191E", "#F2EFE9") else "#E8BC5A"
+    fuente_corta = _limpiar_fuente_corta(fuente_doc, 32).upper()
+    fuente_footer = _texto_fuente_footer(fuente_doc, fecha_doc)
 
     if modo == "HistoriaIlustrada":
         paleta_hi: dict[str, object] = (
@@ -1279,14 +1478,14 @@ def _construir_props_para_modo(
         escenas: list[dict[str, object]] = [
             {"id": "hook", "tipo": "hook_objeto", "duracionSeg": 4.2, "tituloLinea1": guion.hook_1, "tituloLinea2": guion.hook_2, "etiquetaCaja": guion.etiqueta_caja, "subEtiquetaCaja": guion.sub_caja, "imagenIlustradaSrc": il0},
             {"id": "lugar", "tipo": "lugar_epoca", "duracionSeg": 3.5, "anioTexto": guion.anio, "lugarTexto": guion.lugar, "imagenFondoSrc": f0},
-            {"id": "prensa", "tipo": "prensa_recorte", "duracionSeg": 3.6, "etiquetaPildora": "UN RECORTE DEL PASADO", "cabeceraDiario": fuente_doc[:24].upper(), "fechaDiario": fecha_doc or "MURCIA · ARCHIVO", "titularDiario": guion.hook_2, "etiquetaRigor": "RECREACIÓN ILUSTRADA"},
+            {"id": "prensa", "tipo": "prensa_recorte", "duracionSeg": 3.6, "etiquetaPildora": "UN RECORTE DEL PASADO", "cabeceraDiario": fuente_corta, "fechaDiario": fecha_doc or "MURCIA · ARCHIVO", "titularDiario": guion.hook_2, "imagenIlustradaSrc": il0, "etiquetaRigor": "RECREACIÓN ILUSTRADA" if il0 else ""},
         ]
         if fotos_dict:
             escenas.append({"id": "pol", "tipo": "polaroid_abanico", "duracionSeg": 4.0, "usarFondoSecundario": True, "tituloLinea1": "IMÁGENES", "tituloLinea2": "DOCUMENTADAS", "etiquetaCaja": guion.etiqueta_caja, "subEtiquetaCaja": guion.sub_caja, "fotos": fotos_dict, "etiquetaRigor": "Fotos reales verificadas"})
             escenas.append({"id": "gal", "tipo": "galeria_museo", "duracionSeg": max(4.2, 2.0 * len(fotos_dict)), "tituloLinea1": rigor.cofradia_nombre.upper(), "subtitulo": f"Sede: {rigor.sede_historica}", "fotos": fotos_dict})
         escenas.append({"id": "proc", "tipo": "procesion_murcia", "duracionSeg": 4.2, "usarFondoSecundario": True, "anioTexto": guion.anio, "lugarTexto": guion.lugar, "imagenFondoSrc": f0, "mostrarTrono": True, "ritmoPasoHz": rigor.ritmo_paso_hz, "mostrarLluvia": rigor.es_silencio})
-        escenas.append({"id": "cierre", "tipo": "cierre_cta", "duracionSeg": 3.8, "usarFondoSecundario": True, "tituloLinea1": guion.cierre_1, "tituloLinea2": guion.cierre_2, "etiquetaCaja": guion.etiqueta_caja, "subEtiquetaCaja": guion.sub_caja, "fuentes": [f"Fuente: {fuente_doc}" + (f" · {fecha_doc}" if fecha_doc else "")]})
-        return {"serieEtiqueta": "HISTORIAS COFRADES", "numeroEpisodio": "01", "marcaPie": "@LASCORRELATIVASMURCIANAS", "cofradiaKey": rigor.cofradia_key, "paleta": paleta_hi, "escenas": _escalar_escenas(escenas, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14, "estiloSubtitulo": brief.estilo_subtitulo}
+        escenas.append({"id": "cierre", "tipo": "cierre_cta", "duracionSeg": 3.8, "usarFondoSecundario": True, "tituloLinea1": guion.cierre_1, "tituloLinea2": guion.cierre_2, "etiquetaCaja": guion.etiqueta_caja, "subEtiquetaCaja": guion.sub_caja, "fuentes": [fuente_footer]})
+        return {"serieEtiqueta": "HISTORIAS COFRADES", "numeroEpisodio": "01", "marcaPie": "@LASCORRELATIVASMURCIANAS", "cofradiaKey": rigor.cofradia_key, "paleta": paleta_hi, "escenas": _escalar_escenas(escenas, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.12, "estiloSubtitulo": brief.estilo_subtitulo}
 
     if modo == "ProcesionNocturna":
         esc_pn: list[dict[str, object]] = [
@@ -1298,7 +1497,7 @@ def _construir_props_para_modo(
             {"id": "trono", "tipo": "trono_hombro", "duracionSeg": 4.5, "imagenFondoSrc": f0, "imagenPasoSrc": f2, "tituloInsignia": rigor.paso_nombre if rigor.paso_key != "sin_especificar" else "Estantes de Murcia", "ritmoPasoHz": rigor.ritmo_paso_hz},
             {"id": "cierre", "tipo": "cierre_sello", "duracionSeg": 4.2, "imagenFondoSrc": f0, "tituloInsignia": "@lascorrelativasmurcianas"},
         ]
-        return {"marcaNombre": "LAS CORRELATIVAS", "marcaSubtitulo": "MURCIANAS", "tunicaHex": rigor.tunica_hex, "acentoHex": rigor.acento_hex, "colorInsignia": "#6E1D1A", "doradoHex": dorado, "escenas": _escalar_escenas(esc_pn, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.16}
+        return {"marcaNombre": "LAS CORRELATIVAS", "marcaSubtitulo": "MURCIANAS", "tunicaHex": rigor.tunica_hex, "acentoHex": rigor.acento_hex, "colorInsignia": "#6E1D1A", "doradoHex": dorado, "escenas": _escalar_escenas(esc_pn, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
     if modo == "CronicaAtmosferica":
         esc_ca: list[dict[str, object]] = [
@@ -1309,17 +1508,17 @@ def _construir_props_para_modo(
             {"id": "mag", "tipo": "magnetofono_ondas", "duracionSeg": 4.2, "mostrarRec": True},
             {"id": "cie", "tipo": "cierre_medallon", "duracionSeg": 4.0, "mostrarLluvia": True},
         ]
-        return {"marcaNombre": "LAS CORRELATIVAS", "marcaSubtitulo": "MURCIANAS", "colorCartelCrema": "#E5D3AD", "colorPalabraActiva": "#8B1E1E", "doradoHex": dorado, "tunicaHex": rigor.tunica_hex, "acentoHex": rigor.acento_hex, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_ca, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
+        return {"marcaNombre": "LAS CORRELATIVAS", "marcaSubtitulo": "MURCIANAS", "colorCartelCrema": "#E5D3AD", "colorPalabraActiva": "#8B1E1E", "doradoHex": dorado, "tunicaHex": rigor.tunica_hex, "acentoHex": rigor.acento_hex, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_ca, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.13}
 
     if modo == "DioramaPapel":
         esc_dp: list[dict[str, object]] = [
             {"id": "port", "tipo": "portada_diorama", "duracionSeg": 4.8, "etiquetaSuper": rigor.cofradia_nombre.upper(), "tituloCartel": guion.hook_2, "imagenFondoSrc": f0, "imagenHeroSrc": il0},
-            {"id": "dec", "tipo": "decreto_lacrado", "duracionSeg": 5.0, "textoDecreto": guion.texto_decreto, "etiquetaRigor": f"Fuente: {fuente_doc}"},
-            {"id": "cap", "tipo": "escena_capas", "duracionSeg": 4.2, "etiquetaSuper": guion.anio, "tituloCartel": guion.lugar, "imagenFondoSrc": f1, "imagenHeroSrc": il1 or il0, "etiquetaRigor": "Recreación documental"},
+            {"id": "dec", "tipo": "decreto_lacrado", "duracionSeg": 5.0, "textoDecreto": guion.texto_decreto, "etiquetaRigor": fuente_footer},
+            {"id": "cap", "tipo": "escena_capas", "duracionSeg": 4.2, "etiquetaSuper": guion.anio, "tituloCartel": guion.lugar, "imagenFondoSrc": f1, "imagenHeroSrc": il1 or il0, "etiquetaRigor": "Recreación documental" if (il1 or il0) else ""},
             {"id": "mapa", "tipo": "mapa_ruta", "duracionSeg": 4.2, "etiquetaSuper": "ARCHIVO HISTÓRICO", "tituloCartel": guion.lugar, "origenMapa": {"x": 260, "y": 1100, "etiqueta": "ARCHIVO"}, "destinoMapa": {"x": 790, "y": 740, "etiqueta": "MURCIA"}},
-            {"id": "cie", "tipo": "cierre_libro", "duracionSeg": 4.2, "tituloLibro": rigor.cofradia_nombre, "subtituloLibro": fuente_doc, "ctaTexto": f"{guion.cierre_1} {guion.cierre_2}", "imagenPortadaCentroSrc": f0},
+            {"id": "cie", "tipo": "cierre_libro", "duracionSeg": 4.2, "tituloLibro": rigor.cofradia_nombre, "subtituloLibro": fuente_corta, "ctaTexto": f"{guion.cierre_1} {guion.cierre_2}", "imagenPortadaCentroSrc": f0},
         ]
-        return {"marcaNombre": "LAS CORRELATIVAS MURCIANAS", "tunicaHex": rigor.tunica_hex, "acentoHex": dorado, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_dp, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.16}
+        return {"marcaNombre": "LAS CORRELATIVAS MURCIANAS", "tunicaHex": rigor.tunica_hex, "acentoHex": dorado, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_dp, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
     if modo == "LeyendaAnimada":
         esc_la: list[dict[str, object]] = [
@@ -1327,50 +1526,50 @@ def _construir_props_para_modo(
             {"id": "hito", "tipo": "reloj_hito", "duracionSeg": 3.8, "valorCentral": guion.anio, "subValorCentral": guion.lugar},
             {"id": "acc", "tipo": "escena_accion", "duracionSeg": 4.5, "dibujarCirculoSuelo": True, "ritmoPasoHz": rigor.ritmo_paso_hz},
             {"id": "mapa", "tipo": "mapa_hitos", "duracionSeg": 4.0, "cifraMapa": guion.lugar.upper(), "etiquetaMapa": rigor.cofradia_nombre},
-            {"id": "cie", "tipo": "amanecer_cierre", "duracionSeg": 4.2, "esDia": True, "tituloPortada": f"{guion.cierre_1} {guion.cierre_2}", "subtituloPortada": f"Fuente: {fuente_doc}", "ritmoPasoHz": rigor.ritmo_paso_hz},
+            {"id": "cie", "tipo": "amanecer_cierre", "duracionSeg": 4.2, "esDia": True, "tituloPortada": f"{guion.cierre_1} {guion.cierre_2}", "subtituloPortada": fuente_footer, "ritmoPasoHz": rigor.ritmo_paso_hz},
         ]
-        return {"serieTitulo": "HISTORIAS DE MURCIA", "serieSubtitulo": f"Fuente: {fuente_doc}", "regionMapa": "MURCIA", "tunicaHex": rigor.tunica_hex, "acentoHex": dorado, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_la, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.16}
+        return {"serieTitulo": "HISTORIAS DE MURCIA", "serieSubtitulo": fuente_footer, "regionMapa": "MURCIA", "tunicaHex": rigor.tunica_hex, "acentoHex": dorado, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_la, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
     if modo == "CuadernoAcuarela":
         esc_cu: list[dict[str, object]] = [
-            {"id": "vig", "tipo": "vigneta_doble", "duracionSeg": 4.8, "imagenSupSrc": il0 or f0, "imagenInfSrc": f1, "etiquetaSup": guion.lugar, "etiquetaInf": fuente_doc, "mostrarFlechaCurva": True},
+            {"id": "vig", "tipo": "vigneta_doble", "duracionSeg": 4.8, "imagenSupSrc": il0 or f0, "imagenInfSrc": f1, "etiquetaSup": guion.lugar, "etiquetaInf": fuente_corta, "mostrarFlechaCurva": True},
             {"id": "tmp", "tipo": "escena_temporal", "duracionSeg": 4.5, "anioTinta": guion.anio, "imagenSupSrc": f0 or il0, "mostrarMapaRuta": True},
             {"id": "cal", "tipo": "lista_calendario", "duracionSeg": 4.2, "mostrarCampana": True, "itemsNumerados": [guion.anio or "1", "MURCIA", "ARCHIVO"]},
             {"id": "cmp", "tipo": "comparativa_boceto", "duracionSeg": 4.0, "imagenSupSrc": f0, "imagenInfSrc": il1 or il0, "etiquetaSup": guion.concepto_1, "etiquetaInf": guion.concepto_2},
             {"id": "cie", "tipo": "cierre_pregunta", "duracionSeg": 3.8, "preguntaCierre": f"{guion.cierre_1} {guion.cierre_2}"},
         ]
-        return {"colorPapel": "#F3ECD8", "colorTinta": "#241B14", "colorAcento": "#8B1E1E", "tunicaHex": rigor.tunica_hex, "escenas": _escalar_escenas(esc_cu, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
+        return {"colorPapel": "#F3ECD8", "colorTinta": "#241B14", "colorAcento": "#8B1E1E", "tunicaHex": rigor.tunica_hex, "escenas": _escalar_escenas(esc_cu, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.13}
 
     if modo == "SellosGeometricos":
         esc_sg: list[dict[str, object]] = [
             {"id": "sel", "tipo": "sellos_rotura", "duracionSeg": 4.2, "etiquetaContador": f"Archivo · {guion.anio}"},
-            {"id": "cif", "tipo": "pergamino_cifra", "duracionSeg": 4.0, "cifraGigante": guion.cifra_clave, "etiquetaRef": fuente_doc},
+            {"id": "cif", "tipo": "pergamino_cifra", "duracionSeg": 4.0, "cifraGigante": guion.cifra_clave, "etiquetaRef": fuente_corta},
             {"id": "fig", "tipo": "figura_geometrica", "duracionSeg": 4.5, "colorDisco": dorado, "tituloSuperior": guion.hook_2.upper(), "etiquetaRef": rigor.cofradia_nombre, "imagenSiluetaSrc": il0},
             {"id": "due", "tipo": "duelo_interpretaciones", "duracionSeg": 4.5, "tarjetas": [guion.concepto_1, guion.concepto_2], "selloVeredicto": guion.sello_veredicto},
             {"id": "tac", "tipo": "progresion_tachado", "duracionSeg": 4.0, "concepto1": guion.concepto_1, "concepto2": guion.concepto_2, "tacharConcepto2": True},
             {"id": "orb", "tipo": "orbe_anillos", "duracionSeg": 3.8, "colorDisco": "#C83E2B", "tituloSuperior": f"{guion.cierre_1} {guion.cierre_2}"},
         ]
-        return {"marcaNombre": "LAS CORRELATIVAS MURCIANAS", "doradoHex": dorado, "carmesiHex": "#B82924", "cremaHex": "#EFE2C6", "tunicaHex": rigor.tunica_hex, "escenas": _escalar_escenas(esc_sg, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.16}
+        return {"marcaNombre": "LAS CORRELATIVAS MURCIANAS", "doradoHex": dorado, "carmesiHex": "#B82924", "cremaHex": "#EFE2C6", "tunicaHex": rigor.tunica_hex, "escenas": _escalar_escenas(esc_sg, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
     if modo == "AzulejoMurciano":
         esc_az: list[dict[str, object]] = [
             {"id": "tv", "tipo": "tv_sonido", "duracionSeg": 4.4, "etiquetaSuperior": rigor.cofradia_nombre.upper(), "textoTarjetaInferior": guion.hook_2.upper(), "notasMusicales": True},
             {"id": "cal", "tipo": "calendario_hito", "duracionSeg": 4.0, "etiquetaSuperior": "MURCIA · ARCHIVO", "mesTexto": "ARCHIVO", "cifraTexto": guion.anio, "textoTarjetaInferior": f"{guion.lugar.upper()} · {guion.anio}"},
-            {"id": "sob", "tipo": "sobre_encargo", "duracionSeg": 3.8, "etiquetaSuperior": "FUENTE DOCUMENTAL", "tituloSobre": fuente_doc[:22].upper(), "textoTarjetaInferior": guion.concepto_1.upper()},
+            {"id": "sob", "tipo": "sobre_encargo", "duracionSeg": 3.8, "etiquetaSuperior": "FUENTE DOCUMENTAL", "tituloSobre": fuente_corta, "textoTarjetaInferior": guion.concepto_1.upper()},
             {"id": "cif", "tipo": "cifra_gigante", "duracionSeg": 4.0, "etiquetaSuperior": "MEMORIA VIVA", "mesTexto": "AÑO", "cifraTexto": guion.cifra_clave, "subCifraTexto": rigor.sede_historica, "textoTarjetaInferior": f"{guion.cierre_1} {guion.cierre_2}".upper()},
-            {"id": "trio", "tipo": "trio_emblemas", "duracionSeg": 4.0, "etiquetaSuperior": "@LASCORRELATIVASMURCIANAS", "nombresLista": ["MURCIA", rigor.cofradia_nombre[:14].upper(), "ARCHIVO"], "textoTarjetaInferior": f"FUENTE: {fuente_doc.upper()}"},
+            {"id": "trio", "tipo": "trio_emblemas", "duracionSeg": 4.0, "etiquetaSuperior": "@LASCORRELATIVASMURCIANAS", "nombresLista": ["MURCIA", _recortar_palabras_limpio(rigor.cofradia_nombre, 16).upper(), "ARCHIVO"], "textoTarjetaInferior": fuente_footer.upper()},
         ]
-        return {"tituloSerie": rigor.cofradia_nombre.upper(), "subtituloSerie": guion.anio, "colorAzulejoPrimario": rigor.tunica_hex if rigor.cofradia_key != "otros" else "#1B4B72", "colorAzulejoSecundario": "#276E50", "colorOcre": dorado, "colorTinta": "#1E2A3A", "escenas": _escalar_escenas(esc_az, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.16}
+        return {"tituloSerie": rigor.cofradia_nombre.upper(), "subtituloSerie": guion.anio, "colorAzulejoPrimario": rigor.tunica_hex if rigor.cofradia_key != "otros" else "#1B4B72", "colorAzulejoSecundario": "#276E50", "colorOcre": dorado, "colorTinta": "#1E2A3A", "escenas": _escalar_escenas(esc_az, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
     if modo == "LibroPopUp":
         esc_lp: list[dict[str, object]] = [
-            {"id": "cita", "tipo": "pagina_cita", "duracionSeg": 4.4, "tituloLibroPagina": fuente_doc.upper()[:28], "citaTexto": guion.texto_decreto[:110], "citaRef": f"{rigor.cofradia_nombre} · {guion.anio}"},
+            {"id": "cita", "tipo": "pagina_cita", "duracionSeg": 4.4, "tituloLibroPagina": fuente_corta, "citaTexto": _recortar_palabras_limpio(guion.texto_decreto, 110), "citaRef": f"{rigor.cofradia_nombre} · {guion.anio}"},
             {"id": "pop", "tipo": "escena_popup", "duracionSeg": 4.5, "imagenFondoPopUpSrc": f0, "imagenHeroSrc": il0, "esNoche": rigor.es_silencio},
             {"id": "mult", "tipo": "multitud_popup", "duracionSeg": 4.2, "numFiguras": 8, "imagenFondoPopUpSrc": f1},
             {"id": "cif", "tipo": "cifra_popup", "duracionSeg": 4.0, "cifraGigante": guion.cifra_clave[:4], "numIconos": 8},
             {"id": "cie", "tipo": "cierre_libro", "duracionSeg": 3.8, "tituloTapa": rigor.cofradia_nombre.upper()},
         ]
-        return {"tituloTapa": "ARCHIVO DE MURCIA", "tunicaHex": rigor.tunica_hex, "acentoHex": dorado, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_lp, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.16}
+        return {"tituloTapa": "ARCHIVO DE MURCIA", "tunicaHex": rigor.tunica_hex, "acentoHex": dorado, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_lp, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
     if modo == "OleoYCineArchivo":
         var_o = "novela_grafica" if brief.variante_estilo == "novela_grafica" else "oleo_clasico"
@@ -1380,7 +1579,7 @@ def _construir_props_para_modo(
             {"id": "alt", "tipo": "altar_icono", "duracionSeg": 4.5, "imagenSrc": f1 or il1 or f0, "mostrarVelas": True, "paneoDir": "izq"},
             {"id": "cie", "tipo": "cierre_archivo", "duracionSeg": 4.4, "imagenSrc": f2 or f0 or il0, "etiquetaKicker": "ESCRIBE EN LOS COMENTARIOS", "palabraCta": "ARCHIVO", "mostrarRayos": True, "paneoDir": "zoom"},
         ]
-        return {"variante": var_o, "cintaSuperior": f"ESTO SUCEDIÓ · {guion.lugar.upper()} {guion.anio}", "marcaNombre": "@lascorrelativasmurcianas", "doradoHex": dorado, "cremaHex": "#F4EAD2", "tunicaHex": rigor.tunica_hex, "escenas": _escalar_escenas(esc_ol, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.16}
+        return {"variante": var_o, "cintaSuperior": f"ESTO SUCEDIÓ · {guion.lugar.upper()} {guion.anio}", "marcaNombre": "@lascorrelativasmurcianas", "doradoHex": dorado, "cremaHex": "#F4EAD2", "tunicaHex": rigor.tunica_hex, "escenas": _escalar_escenas(esc_ol, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
     anio_n = int(guion.anio) if guion.anio.isdigit() else 1912
     esc_de: list[dict[str, object]] = [
@@ -1388,14 +1587,25 @@ def _construir_props_para_modo(
         {"id": "cort", "tipo": "cortejo_lateral", "duracionSeg": 4.8, "etiquetaPildora": rigor.cofradia_nombre.upper(), "mostrarCabo": True, "etiquetaCabo": "Cabo de andas", "etiquetaEstantes": "Estantes", "esNoche": True, "ritmoPasoHz": rigor.ritmo_paso_hz},
         {"id": "cita", "tipo": "cita_impacto", "duracionSeg": 3.8, "citaGigante": f"«{guion.hook_2.upper()}»", "esNoche": True},
         {"id": "hall", "tipo": "excavacion_hallazgo", "duracionSeg": 4.2, "imagenHallazgoSrc": f0 or il0, "esNoche": True},
-        {"id": "ama", "tipo": "amanecer_rayos", "duracionSeg": 4.2, "etiquetaPildora": rigor.cofradia_nombre.upper(), "subPildora": fuente_doc},
+        {"id": "ama", "tipo": "amanecer_rayos", "duracionSeg": 4.2, "etiquetaPildora": rigor.cofradia_nombre.upper(), "subPildora": fuente_corta},
     ]
-    return {"tituloTimeline": rigor.cofradia_nombre, "timelineAnios": [anio_n - 20, anio_n, anio_n + 20], "anioActivo": anio_n, "colorAcento": rigor.tunica_hex, "tunicaHex": rigor.tunica_hex, "acentoCofradiaHex": dorado, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_de, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.16}
+    return {"tituloTimeline": rigor.cofradia_nombre, "timelineAnios": [anio_n - 20, anio_n, anio_n + 20], "anioActivo": anio_n, "colorAcento": rigor.tunica_hex, "tunicaHex": rigor.tunica_hex, "acentoCofradiaHex": dorado, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_de, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
 
 # =============================================================================
-# AGENTE 7: JUEZ QA FAIL-CLOSED (HERRAMIENTAS_LAB + PROXY MP4 + VISIÓN IA)
+# AGENTE 7: JUEZ QA FAIL-CLOSED (DETERMINISTA + VISIÓN REAL DEL MP4)
 # =============================================================================
+
+
+def _validar_higiene_editorial_guion(guion: GuionYMontajePlan) -> list[str]:
+    fallos: list[str] = []
+    if _SIGLAS_ARCHIVO_RE.search(guion.locucion):
+        fallos.append("la locución lee siglas/códigos de archivo en voz alta (AMM/AC/CARM/Leg.)")
+    for nom, val in (("hook_2", guion.hook_2), ("etiqueta_caja", guion.etiqueta_caja)):
+        palabras = val.strip().split()
+        if palabras and palabras[-1].strip(".,;:!?\"'()").lower() in _PREPOSICIONES_COLGANTES:
+            fallos.append(f"{nom} truncado a mitad de frase ('{val}')")
+    return fallos
 
 
 def _generar_tira_y_metricas_opencv(mp4_path: Path, out_tira_jpg: Path) -> tuple[bool, float, float, str]:
@@ -1454,6 +1664,10 @@ def agente_juez_qa_fail_closed(
     tira_out_path: Path,
     fail_closed_sin_vision: bool = True,
 ) -> VeredictoQA:
+    fallos_ed = _validar_higiene_editorial_guion(guion)
+    if fallos_ed:
+        return VeredictoQA(aprobado=False, nota_1_10=2.5, motivo="Fallo higiene editorial: " + "; ".join(fallos_ed), duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None, frames_ok=False, vision_verificada=False, tira_qa_path="")
+
     mer_mod = _mod_opcional("motor_editorial_rigor")
     fn_reg = getattr(mer_mod, "evaluar_reglas_deterministas", None) if mer_mod is not None else None
     if callable(fn_reg):
@@ -1473,11 +1687,7 @@ def agente_juez_qa_fail_closed(
     lufs_i: float | None = None
     tp_db: float | None = None
     vol_max: float | None = None
-    ok_cv = True
-    nit_med = 50.0
-    mov_med = 1.0
-    tira_real = ""
-    tira_bytes = b""
+    ok_cv, nit_med, mov_med, tira_real, tira_bytes = True, 50.0, 1.0, "", b""
 
     fn_ins = getattr(hl_mod, "inspeccionar_video_qa_completo", None) if hl_mod is not None else None
     if callable(fn_ins):
@@ -1516,7 +1726,6 @@ def agente_juez_qa_fail_closed(
     if tp_db is not None and tp_db > -0.1:
         return VeredictoQA(aprobado=False, nota_1_10=4.0, motivo=f"Clipping audio detectado ({tp_db} dBTP).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=False, tira_qa_path=tira_real)
 
-    # Inspección Visual REAL del vídeo final (proxy MP4 + tira de 8 fotogramas)
     ia_mod = _mod_opcional("ia_comite")
     fn_vid = getattr(ia_mod, "analizar_video_multimotor", None) if ia_mod is not None else None
     if _hay_claves_ia() and callable(fn_vid) and tira_bytes:
@@ -1531,10 +1740,14 @@ def agente_juez_qa_fail_closed(
                 proxy_b = b""
 
         prompt_qa = (
-            f"Eres el Juez QA Visual de @lascorrelativasmurcianas.\n"
-            f"Modo: {brief.modo_remotion} | Cofradía: {rigor.cofradia_nombre} | Nitidez={nit_med} | Mov={mov_med} | LUFS={lufs_i}.\n"
-            "Inspecciona el vídeo y la tira de 8 fotogramas: comprueba contraste, legibilidad de subtítulos, "
-            "respeto a zonas seguras IG/TikTok, ausencia de artefactos y coherencia visual con Murcia.\n"
+            f"Eres el Juez QA Visual FAIL-CLOSED de @lascorrelativasmurcianas.\n"
+            f"Modo: {brief.modo_remotion} | Cofradía: {rigor.cofradia_nombre} ({rigor.cofradia_key}) | Nitidez={nit_med} | Mov={mov_med} | LUFS={lufs_i}.\n"
+            "RECHAZA (`aprobado:false`, `nota_1_10<=4`) si ves CUALQUIERA de estos defectos:\n"
+            "1) Iconos tapando letras o texto cortado (ej: 'risto Yacen', 'MUR' en vez de 'MURCIA').\n"
+            "2) Palabras pegadas sin espacio en subtítulos (ej: 'PENITENCIALESDE', 'CÓRDOBAY').\n"
+            "3) Recuadro vacío con texto 'RECREACIÓN ILUSTRADA' sin ilustración dentro.\n"
+            "4) Caja de caramelos o elementos festivos en una cofradía solemne (Yacente/Refugio/Sepulcro/Servitas).\n"
+            "5) Fotos rotuladas con otra cofradía o sin relación con la escena.\n"
             'SOLO JSON: {"aprobado":true,"nota_1_10":8.5,"diagnostico":"..."}'
         )
         try:
@@ -1549,20 +1762,9 @@ def agente_juez_qa_fail_closed(
                 claves_requeridas=("nota_1_10", "aprobado"),
             )
             if isinstance(res_qa, dict):
-                nota_v = float(str(res_qa.get("nota_1_10") or 0.0))
+                nota_v = _parse_float_seguro(res_qa.get("nota_1_10"), 0.0)
                 aprob_v = bool(res_qa.get("aprobado", False)) and nota_v >= 6.5
-                return VeredictoQA(
-                    aprobado=aprob_v,
-                    nota_1_10=round(nota_v, 2),
-                    motivo=str(res_qa.get("diagnostico") or "QA Visión OK")[:240],
-                    duracion_s=dur,
-                    lufs_i=lufs_i,
-                    true_peak_db=tp_db,
-                    vol_max_db=vol_max,
-                    frames_ok=True,
-                    vision_verificada=True,
-                    tira_qa_path=tira_real,
-                )
+                return VeredictoQA(aprobado=aprob_v, nota_1_10=round(nota_v, 2), motivo=str(res_qa.get("diagnostico") or "QA Visión OK")[:240], duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=True, tira_qa_path=tira_real)
         except Exception:
             pass
 
@@ -1631,13 +1833,12 @@ def producir_pieza_audiovisual(
             )
             mp4_final = salida_mp4
 
-    tira_qa = salida_mp4.with_suffix(".qa.jpg")
     qa = agente_juez_qa_fail_closed(
         brief,
         rigor,
         guion,
         mp4_final,
-        tira_out_path=tira_qa,
+        tira_out_path=salida_mp4.with_suffix(".qa.jpg"),
         fail_closed_sin_vision=(not qa_offline and _hay_claves_ia()),
     )
 
@@ -1660,7 +1861,7 @@ def producir_pieza_audiovisual(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Departamento Audiovisual Multi-Agente v2.1 (11 modos Remotion).")
+    parser = argparse.ArgumentParser(description="Departamento Audiovisual Multi-Agente v2.2 (11 modos Remotion).")
     parser.add_argument("--titulo", required=True)
     parser.add_argument("--texto", required=True)
     parser.add_argument("--cofradia", default="otros")
