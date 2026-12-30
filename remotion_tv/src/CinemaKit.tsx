@@ -3,6 +3,8 @@ import {
   AbsoluteFill,
   Easing,
   Img,
+  continueRender,
+  delayRender,
   interpolate,
   spring,
   staticFile,
@@ -41,6 +43,54 @@ export const FONT_ITALIC = cormorant.fontFamily;
 export const CINEMA_EASE = Easing.bezier(0.22, 1, 0.36, 1);
 export const CINEMA_SLIDE_BLUR = { shutterAngle: 180, samples: 8 } as const;
 
+let _texCheckPromise: Promise<boolean> | null = null;
+let _texDisponibles: boolean | null = null;
+
+const comprobarTexturasDisponibles = (): Promise<boolean> => {
+  if (_texDisponibles !== null) {
+    return Promise.resolve(_texDisponibles);
+  }
+  if (_texCheckPromise === null) {
+    _texCheckPromise = fetch(staticFile('tex/grain_0.png'), { method: 'HEAD' })
+      .then((res) => {
+        _texDisponibles = res.ok;
+        return res.ok;
+      })
+      .catch(() => {
+        _texDisponibles = false;
+        return false;
+      });
+  }
+  return _texCheckPromise;
+};
+
+const useTexturasDisponibles = (): boolean => {
+  const [disponibles, setDisponibles] = useState<boolean>(
+    _texDisponibles ?? false,
+  );
+
+  useEffect(() => {
+    if (_texDisponibles !== null) {
+      setDisponibles(_texDisponibles);
+      return;
+    }
+    const handle = delayRender('Comprobando texturas CinemaKit');
+    let activo = true;
+    comprobarTexturasDisponibles()
+      .then((ok) => {
+        if (activo) setDisponibles(ok);
+      })
+      .finally(() => {
+        continueRender(handle);
+      });
+    return () => {
+      activo = false;
+    };
+  }, []);
+
+  return disponibles;
+};
+
 export const resolveCinemaSrc = (src?: string): string => {
   if (!src) return '';
   const trimmed = src.trim();
@@ -66,10 +116,6 @@ export const autoFitFontSize = (
   return Math.max(minSize, Math.min(baseSize, Math.floor(est)));
 };
 
-/**
- * Medición real en navegador vía `@remotion/layout-utils` una vez cargada la fuente
- * de `@remotion/google-fonts`, con fallback síncrono seguro.
- */
 export const useFitTextSafe = (opts: {
   text: string;
   withinWidth: number;
@@ -109,12 +155,11 @@ export const useFitTextSafe = (opts: {
       return;
     }
     let activo = true;
-    const esperar = Promise.all([
+    Promise.all([
       playfair.waitUntilDone(),
       inter.waitUntilDone(),
       cormorant.waitUntilDone(),
-    ]);
-    esperar
+    ])
       .then(() => {
         if (!activo) return;
         try {
@@ -193,10 +238,6 @@ export const calcularDuracionesTransicion = (
   return { duracionesFrames: expandidas, transFrames };
 };
 
-/**
- * Texturas físicas reales (`paper_parchment.jpg`, `grain_0..3.png`, `vignette_cinema.png`)
- * combinadas con polvo dorado y barrido de proyector.
- */
 export const CinemaAtmosphere: React.FC<{
   doradoHex?: string;
   opacidadGrano?: number;
@@ -211,6 +252,7 @@ export const CinemaAtmosphere: React.FC<{
   claro = false,
 }) => {
   const frame = useCurrentFrame();
+  const hayTex = useTexturasDisponibles();
   const motas = useMemo(
     () =>
       Array.from({ length: 26 }, (_, i) => ({
@@ -229,7 +271,7 @@ export const CinemaAtmosphere: React.FC<{
 
   return (
     <AbsoluteFill style={{ pointerEvents: 'none', overflow: 'hidden' }}>
-      {claro && (
+      {claro && hayTex && (
         <Img
           src={staticFile('tex/paper_parchment.jpg')}
           style={{
@@ -283,45 +325,67 @@ export const CinemaAtmosphere: React.FC<{
         </svg>
       )}
 
-      {/* Grano 35 mm orgánico rotando entre 4 láminas reales */}
-      <Img
-        src={staticFile(`tex/grain_${grainIdx}.png`)}
-        style={{
-          position: 'absolute',
-          inset: 0,
-          width: '100%',
-          height: '100%',
-          objectFit: 'cover',
-          opacity: Math.min(0.45, Math.max(0.10, opacidadGrano * 2.2)),
-          mixBlendMode: 'overlay',
-        }}
-      />
+      {hayTex ? (
+        <Img
+          src={staticFile(`tex/grain_${grainIdx}.png`)}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            opacity: Math.min(0.45, Math.max(0.10, opacidadGrano * 2.2)),
+            mixBlendMode: 'overlay',
+          }}
+        />
+      ) : (
+        <div
+          style={{
+            position: 'absolute',
+            inset: -4,
+            opacity: 0.05,
+            backgroundImage: claro
+              ? 'repeating-linear-gradient(0deg, rgba(48,32,18,0.11) 0px, rgba(48,32,18,0.11) 1px, transparent 1px, transparent 4px)'
+              : 'repeating-linear-gradient(0deg, rgba(255,244,225,0.11) 0px, rgba(255,244,225,0.11) 1px, transparent 1px, transparent 4px)',
+            transform: `translate3d(${(frame % 3) - 1}px, ${((frame * 2) % 3) - 1}px, 0)`,
+          }}
+        />
+      )}
 
-      {/* Viñeta óptica real */}
-      <Img
-        src={staticFile('tex/vignette_cinema.png')}
-        style={{
-          position: 'absolute',
-          inset: 0,
-          width: '100%',
-          height: '100%',
-          objectFit: 'cover',
-          opacity: claro ? 0.34 : 0.88,
-        }}
-      />
+      {hayTex ? (
+        <Img
+          src={staticFile('tex/vignette_cinema.png')}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            opacity: claro ? 0.34 : 0.88,
+          }}
+        />
+      ) : (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: claro
+              ? 'radial-gradient(circle at 50% 44%, transparent 56%, rgba(44,28,16,0.28) 100%)'
+              : 'radial-gradient(circle at 50% 42%, transparent 42%, rgba(5,3,2,0.78) 100%)',
+          }}
+        />
+      )}
     </AbsoluteFill>
   );
 };
 
-/**
- * Light leak real (`tex/light_leak_warm.png`) sincronizado en los cortes de TransitionSeries.
- */
 export const CinemaLightLeakFlash: React.FC<{
   duracionesFrames: number[];
   transFrames: number;
   colorHex?: string;
 }> = ({ duracionesFrames, transFrames, colorHex = '#F5C453' }) => {
   const frame = useCurrentFrame();
+  const hayTex = useTexturasDisponibles();
   if (transFrames <= 0 || duracionesFrames.length <= 1) return null;
   let cursor = 0;
   let peak = 0;
@@ -342,29 +406,28 @@ export const CinemaLightLeakFlash: React.FC<{
         mixBlendMode: 'screen',
       }}
     >
-      <Img
-        src={staticFile('tex/light_leak_warm.png')}
-        style={{
-          width: '100%',
-          height: '100%',
-          objectFit: 'cover',
-          transform: `scale(${1.04 + peak * 0.12})`,
-        }}
-      />
+      {hayTex && (
+        <Img
+          src={staticFile('tex/light_leak_warm.png')}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            transform: `scale(${1.04 + peak * 0.12})`,
+          }}
+        />
+      )}
       <div
         style={{
           position: 'absolute',
           inset: 0,
-          background: `radial-gradient(circle at 68% 36%, ${colorHex}44 0%, transparent 65%)`,
+          background: `radial-gradient(circle at 68% 36%, ${colorHex}55 0%, transparent 68%)`,
         }}
       />
     </AbsoluteFill>
   );
 };
 
-/**
- * Anotaciones editoriales hechas a mano (`@remotion/rough-notation`) guiadas por frame.
- */
 export const CinemaAnnotate: React.FC<{
   type: 'highlight' | 'underline' | 'circle' | 'box' | 'strike';
   color?: string;
