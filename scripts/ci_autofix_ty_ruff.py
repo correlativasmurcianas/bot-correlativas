@@ -2,11 +2,12 @@
 
 Garantías anti-regresión:
 - Solo edita archivos `.py` existentes fuera de `.github/`, ocultos y de este propio script.
-- Solo acepta ediciones quirúrgicas exactas (`search` único) sin `# type: ignore`, `# noqa` ni `Any` nuevos.
+- Aplica primero arreglos deterministas seguros (`sys.stdout.reconfigure`, `Image.frombytes` tupla).
+- Después usa Gemini con ediciones quirúrgicas exactas (`search` único) sin `# type: ignore`, `# noqa` ni `Any` nuevos.
 - Tras cada archivo verifica: `ast.parse`, `py_compile`, `ruff` global y `ty --python` global.
 - Exige mejora estricta (`total` baja y ningún archivo empeora); si no, revierte al instante.
 - Al finalizar ejecuta `tests_sistema.py` (si pasaba al inicio); si se rompe, revierte todo el lote.
-- Exporta `autofix.patch` para que el job de publicación (sin permisos en el contenedor) abra el PR.
+- Exporta `autofix.patch` (sin punto inicial para compatibilidad con `actions/upload-artifact@v4`).
 """
 
 from __future__ import annotations
@@ -36,6 +37,10 @@ GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _SECRET_RE = re.compile(r"AIza[0-9A-Za-z_\-]{20,}")
 _TY_LINE_RE = re.compile(r"^(?:\./)?([^:\n]+\.py):(\d+):(\d+):\s*(error|warning)\[([^\]]+)\]\s*(.+)$")
+_RECONF_RE = re.compile(r'^([ \t]*)if\s+hasattr\(sys\.stdout,\s*"reconfigure"\)\s*:', re.MULTILINE)
+_FROMBYTES_LIST_RE = re.compile(
+    r'(Image\.frombytes\(\s*["\'][^"\']+["\']\s*,\s*)\[\s*([^\[\],]+?)\s*,\s*([^\[\],]+?)\s*\](\s*,)'
+)
 _MODEL_EXCLUIDOS: tuple[str, ...] = (
     "tts", "image", "imagen", "embedding", "live", "audio", "veo", "aqa",
     "robotics", "computer-use", "whisper", "transcribe", "lyria", "moderation",
@@ -47,8 +52,8 @@ _MARCADORES_PROHIBIDOS: tuple[str, ...] = (
 )
 _FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-3.8-flash",
+    "gemini-3.7-flash",
     "gemini-2.5-flash",
-    "gemini-2.5-pro",
 )
 _SYSTEM_PROMPT = """Eres un ingeniero senior especialista en Python 3.11+, Ruff y Astral ty.
 Tu misión es reparar los diagnósticos reportados en UN archivo Python usando cambios MÍNIMOS y SEGUROS.
@@ -107,6 +112,97 @@ class Snapshot:
         r = sum(1 for d in self.ruff_errors if d.path == rel_path)
         t = sum(1 for d in self.ty_errors if d.path == rel_path)
         return r, t
+
+
+class GeminiPool:
+    def __init__(self, api_keys: list[str], models: list[str]) -> None:
+        self.api_keys = api_keys
+        self.models = models
+        self._cooldowns: dict[tuple[int, str], float] = {}
+        self._last_good: tuple[int, str] | None = None
+
+    def _ordered_pairs(self) -> list[tuple[int, str]]:
+        now = time.time()
+        pairs: list[tuple[int, str]] = []
+        if self._last_good is not None and self._cooldowns.get(self._last_good, 0.0) <= now:
+            pairs.append(self._last_good)
+        for model in self.models:
+            for k_idx in range(len(self.api_keys)):
+                pair = (k_idx, model)
+                if pair == self._last_good:
+                    continue
+                if self._cooldowns.get(pair, 0.0) <= now:
+                    pairs.append(pair)
+        return pairs
+
+    def call_json(self, prompt: str) -> tuple[dict[str, object] | None, str]:
+        payload = {
+            "system_instruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.0,
+                "maxOutputTokens": 4096,
+                "responseMimeType": "application/json",
+            },
+        }
+        body = json.dumps(payload).encode("utf-8")
+        pairs = self._ordered_pairs()
+        if not pairs:
+            # Si todos entraron en cooldown, espera breve y reintenta el mejor par.
+            time.sleep(5.0)
+            pairs = [(0, self.models[0])] if self.models else []
+        last_err = "sin respuesta"
+
+        for k_idx, model in pairs:
+            key = self.api_keys[k_idx]
+            url = f"{GEMINI_BASE_URL}/models/{urllib.parse.quote(model, safe='')}:generateContent"
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    "x-goog-api-key": key,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=35) as resp:
+                    raw: object = json.loads(resp.read().decode("utf-8", errors="replace"))
+                cands = raw.get("candidates") if isinstance(raw, dict) else None
+                if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
+                    last_err = f"{model}: sin candidates"
+                    print(f"   [skip] {last_err}")
+                    continue
+                content = cands[0].get("content")
+                parts = content.get("parts") if isinstance(content, dict) else None
+                if not isinstance(parts, list) or not parts or not isinstance(parts[0], dict):
+                    last_err = f"{model}: sin parts"
+                    print(f"   [skip] {last_err}")
+                    continue
+                parsed = _extract_json_obj(str(parts[0].get("text") or ""))
+                if parsed is not None:
+                    self._last_good = (k_idx, model)
+                    return parsed, model
+                last_err = f"{model}: JSON inválido"
+                print(f"   [skip] {last_err}")
+            except urllib.error.HTTPError as exc:
+                err_body = _redact(exc.read().decode("utf-8", errors="replace")[:140]).replace("\n", " ")
+                last_err = f"{model}: HTTP {exc.code} {err_body}"
+                print(f"   [skip] {model}: HTTP {exc.code}")
+                if exc.code == 429:
+                    self._cooldowns[(k_idx, model)] = time.time() + 90.0
+                elif exc.code in (400, 403, 404):
+                    self._cooldowns[(k_idx, model)] = time.time() + 3600.0
+                else:
+                    self._cooldowns[(k_idx, model)] = time.time() + 30.0
+                continue
+            except Exception as exc:
+                last_err = f"{model}: {_redact(str(exc))[:110]}"
+                print(f"   [skip] {last_err}")
+                self._cooldowns[(k_idx, model)] = time.time() + 40.0
+                continue
+        return None, last_err
 
 
 def _bin(name: str) -> str:
@@ -254,6 +350,54 @@ def _check_syntax(file_path: Path, source: str) -> str | None:
     return None
 
 
+def _ensure_import_io(source: str) -> str:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname == "io" or (alias.name == "io" and alias.asname is None):
+                    return source
+    insert_after_line = 0
+    for idx, node in enumerate(tree.body):
+        es_doc = (
+            idx == 0
+            and isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        )
+        es_future = isinstance(node, ast.ImportFrom) and node.module == "__future__"
+        if es_doc or es_future:
+            insert_after_line = node.end_lineno or node.lineno
+            continue
+        break
+    lines = source.splitlines(keepends=True)
+    eol = "\r\n" if "\r\n" in source else "\n"
+    lines.insert(insert_after_line, f"import io{eol}")
+    return "".join(lines)
+
+
+def _aplicar_fixes_deterministas(source: str, diags: list[Diagnostic]) -> tuple[str, list[str]]:
+    updated = source
+    reglas: list[str] = []
+
+    if any(d.code == "not-callable" and "reconfigure" in d.message for d in diags):
+        nuevo, n = _RECONF_RE.subn(r"\1if isinstance(sys.stdout, io.TextIOWrapper):", updated)
+        if n > 0:
+            updated = _ensure_import_io(nuevo)
+            reglas.append(f"stdout_reconfigure({n})")
+
+    if any(d.code == "invalid-argument-type" and "frombytes" in d.message for d in diags):
+        nuevo, n = _FROMBYTES_LIST_RE.subn(r"\1(\2, \3)\4", updated)
+        if n > 0:
+            updated = nuevo
+            reglas.append(f"pil_frombytes_tuple({n})")
+
+    return updated, reglas
+
+
 def _score_model(name: str) -> float:
     low = name.lower()
     if not low.startswith("gemini-") or any(bad in low for bad in _MODEL_EXCLUIDOS):
@@ -330,61 +474,6 @@ def _extract_json_obj(text: str) -> dict[str, object] | None:
     if isinstance(parsed, dict):
         return {str(k): v for k, v in parsed.items()}
     return None
-
-
-def _call_gemini(prompt: str, api_keys: list[str], models: list[str]) -> tuple[dict[str, object] | None, str]:
-    payload = {
-        "system_instruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": 0.0,
-            "maxOutputTokens": 4096,
-            "responseMimeType": "application/json",
-        },
-    }
-    body = json.dumps(payload).encode("utf-8")
-    last_err = "sin respuesta"
-
-    for key in api_keys:
-        for model in models:
-            url = f"{GEMINI_BASE_URL}/models/{urllib.parse.quote(model, safe='')}:generateContent"
-            req = urllib.request.Request(
-                url,
-                data=body,
-                headers={
-                    "x-goog-api-key": key,
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                },
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=75) as resp:
-                    raw: object = json.loads(resp.read().decode("utf-8", errors="replace"))
-                cands = raw.get("candidates") if isinstance(raw, dict) else None
-                if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
-                    last_err = f"{model}: sin candidates"
-                    continue
-                content = cands[0].get("content")
-                parts = content.get("parts") if isinstance(content, dict) else None
-                if not isinstance(parts, list) or not parts or not isinstance(parts[0], dict):
-                    last_err = f"{model}: sin parts"
-                    continue
-                parsed = _extract_json_obj(str(parts[0].get("text") or ""))
-                if parsed is not None:
-                    return parsed, model
-                last_err = f"{model}: JSON inválido"
-            except urllib.error.HTTPError as exc:
-                err_body = _redact(exc.read().decode("utf-8", errors="replace")[:180])
-                last_err = f"{model}: HTTP {exc.code} {err_body}"
-                if exc.code == 429:
-                    time.sleep(2.0)
-                    break
-                continue
-            except Exception as exc:
-                last_err = f"{model}: {_redact(str(exc))[:140]}"
-                continue
-    return None, last_err
 
 
 def _build_file_context(source: str, diags: list[Diagnostic]) -> str:
@@ -521,17 +610,80 @@ def _write_report(
     report_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
 
 
+def _validar_y_aceptar_parche(
+    *,
+    repo_root: Path,
+    rel_file: str,
+    original: str,
+    patched: str,
+    current: Snapshot,
+    ty_cmd: list[str],
+    etiqueta: str,
+    accepted: list[dict[str, object]],
+    originals: dict[str, str],
+) -> tuple[bool, Snapshot, str]:
+    file_path = repo_root / rel_file
+    r_before, t_before = current.counts_for_file(rel_file)
+    file_path.write_text(patched, encoding="utf-8")
+    syn_err = _check_syntax(file_path, patched)
+    if syn_err is not None:
+        file_path.write_text(original, encoding="utf-8")
+        return False, current, syn_err
+
+    candidate = _take_snapshot(repo_root, ty_cmd)
+    r_after, t_after = candidate.counts_for_file(rel_file)
+    mejora_estricta = (
+        candidate.ruff_count <= current.ruff_count
+        and candidate.ty_count <= current.ty_count
+        and candidate.total < current.total
+        and r_after <= r_before
+        and t_after <= t_before
+    )
+    if mejora_estricta:
+        print(
+            f"   ✓ ACEPTADO ({etiqueta}): "
+            f"archivo ruff {r_before}->{r_after}, ty {t_before}->{t_after} | "
+            f"global {current.total}->{candidate.total}"
+        )
+        originals.setdefault(rel_file, original)
+        accepted.append(
+            {
+                "file": rel_file,
+                "model": etiqueta,
+                "ruff_before": r_before,
+                "ruff_after": r_after,
+                "ty_before": t_before,
+                "ty_after": t_after,
+            }
+        )
+        return True, candidate, ""
+
+    file_path.write_text(original, encoding="utf-8")
+    nuevos = [
+        f"[{d.tool}:{d.code}] {d.path}:{d.line}: {d.message}"
+        for d in (*candidate.ruff_errors, *candidate.ty_errors)
+        if d.path == rel_file
+    ][:15]
+    feedback = (
+        f"Sin mejora estricta (global {current.total}->{candidate.total}, "
+        f"ruff {current.ruff_count}->{candidate.ruff_count}, "
+        f"ty {current.ty_count}->{candidate.ty_count}). "
+        f"Errores: {' | '.join(nuevos)}"
+    )
+    return False, current, feedback
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Auto-fixer fail-closed ruff + ty + tests_sistema.py.")
     parser.add_argument("--repo-root", type=Path, default=Path("."))
     parser.add_argument("--python", dest="python_bin", default=sys.executable)
-    parser.add_argument("--max-files", type=int, default=8)
+    parser.add_argument("--max-files", type=int, default=12)
     parser.add_argument("--max-attempts", type=int, default=2)
-    parser.add_argument("--max-seconds", type=int, default=420)
+    parser.add_argument("--max-seconds", type=int, default=660)
     parser.add_argument("--run-tests", action="store_true")
-    parser.add_argument("--patch-out", type=Path, default=Path(".autofix.patch"))
-    parser.add_argument("--report-json", type=Path, default=Path(".autofix_report.json"))
-    parser.add_argument("--report-md", type=Path, default=Path(".autofix_report.md"))
+    parser.add_argument("--patch-out", type=Path, default=Path("autofix.patch"))
+    parser.add_argument("--report-json", type=Path, default=Path("autofix_report.json"))
+    parser.add_argument("--report-md", type=Path, default=Path("autofix_report.md"))
     args = parser.parse_args()
 
     inicio = time.time()
@@ -557,11 +709,49 @@ def main() -> int:
         tests_estado = f"baseline={'PASS' if baseline_tests_ok else 'FAIL'} ({base_msg[:120]})"
         print(f"Tests baseline -> {tests_estado}")
 
+    current = baseline
+    accepted: list[dict[str, object]] = []
+    skipped: list[dict[str, str]] = []
+    originals: dict[str, str] = {}
+
+    # 1. Pasada determinista ultrarrápida (0 tokens IA, misma validación estricta)
+    diags_base: dict[str, list[Diagnostic]] = {}
+    for d in (*current.ruff_errors, *current.ty_errors):
+        if _is_editable_py(repo_root, d.path):
+            diags_base.setdefault(d.path, []).append(d)
+
+    det_files_fixed = 0
+    for rel_file, f_diags in sorted(diags_base.items()):
+        fp = repo_root / rel_file
+        orig_txt = fp.read_text(encoding="utf-8")
+        patched_det, reglas = _aplicar_fixes_deterministas(orig_txt, f_diags)
+        if not reglas or patched_det == orig_txt:
+            continue
+        ok_det, current, msg_det = _validar_y_aceptar_parche(
+            repo_root=repo_root,
+            rel_file=rel_file,
+            original=orig_txt,
+            patched=patched_det,
+            current=current,
+            ty_cmd=ty_cmd,
+            etiqueta=f"determinista:{','.join(reglas)}",
+            accepted=accepted,
+            originals=originals,
+        )
+        if ok_det:
+            det_files_fixed += 1
+        else:
+            print(f"   ↩️ determinista revertido en {rel_file}: {msg_det[:120]}")
+    if det_files_fixed:
+        print(f"✓ Pasada determinista: {det_files_fixed} archivo(s) reparados sin gastar IA.")
+
+    # 2. Pasada especialista Gemini (con cooldown por modelo/clave y promoción del último bueno)
     models = _discover_models(api_keys[0])
     print(f"Modelos Gemini seleccionados: {', '.join(models)}")
+    pool = GeminiPool(api_keys, models)
 
     diags_by_file: dict[str, list[Diagnostic]] = {}
-    for d in (*baseline.ruff_errors, *baseline.ty_errors):
+    for d in (*current.ruff_errors, *current.ty_errors):
         if _is_editable_py(repo_root, d.path):
             diags_by_file.setdefault(d.path, []).append(d)
 
@@ -574,12 +764,10 @@ def main() -> int:
         ),
     )
 
-    current = baseline
-    accepted: list[dict[str, object]] = []
-    skipped: list[dict[str, str]] = []
-    originals: dict[str, str] = {}
-
-    for rel_file in ordered_files[: max(1, args.max_files)]:
+    ia_files_procesados = 0
+    for rel_file in ordered_files:
+        if ia_files_procesados >= max(1, args.max_files):
+            break
         if (time.time() - inicio) >= args.max_seconds:
             print("⏱️ Límite de tiempo alcanzado; deteniendo turno de forma segura.")
             break
@@ -590,12 +778,16 @@ def main() -> int:
         if not cur_diags:
             continue
 
+        ia_files_procesados += 1
         r_before, t_before = current.counts_for_file(rel_file)
         print(f"\n-> Reparando {rel_file} (ruff={r_before}, ty={t_before})")
         feedback = ""
         file_ok = False
 
         for attempt in range(1, max(1, args.max_attempts) + 1):
+            if (time.time() - inicio) >= args.max_seconds:
+                feedback = "Límite de tiempo del turno alcanzado"
+                break
             diag_lines = "\n".join(
                 f"- [{d.tool}:{d.code}] línea {d.line}:{d.col} ({d.severity}): {d.message}"
                 for d in cur_diags[:40]
@@ -611,10 +803,10 @@ def main() -> int:
                 'Devuelve SOLO JSON: {"edits": [{"search": "...", "replace": "..."}]}'
             )
 
-            resp, model_or_err = _call_gemini(prompt, api_keys, models)
+            resp, model_or_err = pool.call_json(prompt)
             if resp is None:
                 feedback = f"Fallo API Gemini: {model_or_err}"
-                print(f"   ⚠️ intento {attempt}: {feedback}")
+                print(f"   ⚠️ intento {attempt}: {feedback[:150]}")
                 continue
 
             patched, msg_edit = _apply_safe_edits(original, resp.get("edits"))
@@ -623,58 +815,21 @@ def main() -> int:
                 print(f"   ⚠️ intento {attempt}: {feedback}")
                 continue
 
-            file_path.write_text(patched, encoding="utf-8")
-            syn_err = _check_syntax(file_path, patched)
-            if syn_err is not None:
-                file_path.write_text(original, encoding="utf-8")
-                feedback = syn_err
-                print(f"   ↩️ intento {attempt} revertido ({syn_err})")
-                continue
-
-            candidate = _take_snapshot(repo_root, ty_cmd)
-            r_after, t_after = candidate.counts_for_file(rel_file)
-
-            mejora_estricta = (
-                candidate.ruff_count <= current.ruff_count
-                and candidate.ty_count <= current.ty_count
-                and candidate.total < current.total
-                and r_after <= r_before
-                and t_after <= t_before
+            ok_ia, current, feedback = _validar_y_aceptar_parche(
+                repo_root=repo_root,
+                rel_file=rel_file,
+                original=original,
+                patched=patched,
+                current=current,
+                ty_cmd=ty_cmd,
+                etiqueta=f"{model_or_err}, {msg_edit}",
+                accepted=accepted,
+                originals=originals,
             )
-            if mejora_estricta:
-                print(
-                    f"   ✓ ACEPTADO ({model_or_err}, {msg_edit}): "
-                    f"archivo ruff {r_before}->{r_after}, ty {t_before}->{t_after} | "
-                    f"global {current.total}->{candidate.total}"
-                )
-                originals[rel_file] = original
-                accepted.append(
-                    {
-                        "file": rel_file,
-                        "model": model_or_err,
-                        "ruff_before": r_before,
-                        "ruff_after": r_after,
-                        "ty_before": t_before,
-                        "ty_after": t_after,
-                    }
-                )
-                current = candidate
+            if ok_ia:
                 file_ok = True
                 break
-
-            file_path.write_text(original, encoding="utf-8")
-            nuevos = [
-                f"[{d.tool}:{d.code}] {d.path}:{d.line}: {d.message}"
-                for d in (*candidate.ruff_errors, *candidate.ty_errors)
-                if d.path == rel_file
-            ][:15]
-            feedback = (
-                f"Sin mejora estricta (global {current.total}->{candidate.total}, "
-                f"ruff {current.ruff_count}->{candidate.ruff_count}, "
-                f"ty {current.ty_count}->{candidate.ty_count}). "
-                f"Errores: {' | '.join(nuevos)}"
-            )
-            print(f"   ↩️ intento {attempt} revertido (no mejora estrictamente)")
+            print(f"   ↩️ intento {attempt} revertido ({feedback[:140]})")
 
         if not file_ok:
             skipped.append({"file": rel_file, "reason": feedback[:220]})
@@ -694,7 +849,7 @@ def main() -> int:
 
     patch_generado = False
     if accepted:
-        files_ok = [str(item["file"]) for item in accepted]
+        files_ok = sorted({str(item["file"]) for item in accepted})
         patch_generado = _write_patch(repo_root, files_ok, args.patch_out)
 
     _write_report(args.report_json, args.report_md, baseline, current, accepted, skipped, tests_estado)
