@@ -1809,32 +1809,44 @@ def obtener_cola_cronologica(
     yt_habilitado = bool(
         os.environ.get("YT_COOKIES_B64", "").strip() or os.environ.get("YT_DLP_PROXY", "").strip()
     )
-    order_yt = (
-        "0"
-        if yt_habilitado
-        else (
-            "CASE WHEN fuente = 'youtube_archivo' OR url_ficha LIKE '%youtube.com%' "
-            "OR url_ficha LIKE '%youtu.be%' THEN 1 ELSE 0 END"
-        )
-    )
-    filtro = (
-        "(estado = 'AUTORIZADO' OR (estado IN ('INDEXADO', 'PRIORIZAR') "
-        "AND derechos_video IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO')))"
-        if solo_descargables
-        else "estado IN ('INDEXADO', 'PRIORIZAR', 'AUTORIZADO')"
-    )
-    sql = f"""
-        SELECT * FROM videoteca_indice
-        WHERE {filtro}
-          AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
-        ORDER BY
-            CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
-            CASE WHEN url_descarga_directa LIKE 'https://%' AND url_descarga_directa NOT LIKE '%accion=imagen%' THEN 0 ELSE 1 END ASC,
-            {order_yt} ASC,
-            anio ASC, es_murcia_capital DESC, score_suceso DESC, video_key ASC
-        LIMIT ?
-    """
-    return [{k: row[k] for k in row.keys()} for row in conn.execute(sql, (lim_ok,)).fetchall()]
+    yt_penalizar = 0 if yt_habilitado else 1
+    if solo_descargables:
+        rows = conn.execute(
+            """
+            SELECT * FROM videoteca_indice
+            WHERE (
+                estado = 'AUTORIZADO'
+                OR (
+                    estado IN ('INDEXADO', 'PRIORIZAR')
+                    AND derechos_video IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO')
+                )
+            )
+              AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
+            ORDER BY
+                CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
+                CASE WHEN url_descarga_directa LIKE 'https://%' AND url_descarga_directa NOT LIKE '%accion=imagen%' THEN 0 ELSE 1 END ASC,
+                CASE WHEN ? = 1 AND (fuente = 'youtube_archivo' OR url_ficha LIKE '%youtube.com%' OR url_ficha LIKE '%youtu.be%') THEN 1 ELSE 0 END ASC,
+                anio ASC, es_murcia_capital DESC, score_suceso DESC, video_key ASC
+            LIMIT ?
+            """,
+            (yt_penalizar, lim_ok),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT * FROM videoteca_indice
+            WHERE estado IN ('INDEXADO', 'PRIORIZAR', 'AUTORIZADO')
+              AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
+            ORDER BY
+                CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
+                CASE WHEN url_descarga_directa LIKE 'https://%' AND url_descarga_directa NOT LIKE '%accion=imagen%' THEN 0 ELSE 1 END ASC,
+                CASE WHEN ? = 1 AND (fuente = 'youtube_archivo' OR url_ficha LIKE '%youtube.com%' OR url_ficha LIKE '%youtu.be%') THEN 1 ELSE 0 END ASC,
+                anio ASC, es_murcia_capital DESC, score_suceso DESC, video_key ASC
+            LIMIT ?
+            """,
+            (yt_penalizar, lim_ok),
+        ).fetchall()
+    return [{k: row[k] for k in row.keys()} for row in rows]
 
 
 def eliminar_video_cascada(
