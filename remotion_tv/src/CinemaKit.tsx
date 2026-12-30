@@ -456,7 +456,7 @@ export const CinemaAnnotate: React.FC<{
   );
   if (type === 'highlight') {
     return (
-      <Highlight progress={progress} color={color} strokeWidth={strokeWidth}>
+      <Highlight progress={progress} color={color}>
         {children}
       </Highlight>
     );
