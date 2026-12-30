@@ -8,16 +8,24 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { TransitionSeries, linearTiming } from '@remotion/transitions';
+import { TransitionSeries, linearTiming, springTiming } from '@remotion/transitions';
 import { fade } from '@remotion/transitions/fade';
+import { slide } from '@remotion/transitions/slide';
 import {
   CINEMA_EASE,
+  CINEMA_SLIDE_BLUR,
+  CinemaAnnotate,
   CinemaAtmosphere,
   CinemaKaraokeSafe,
+  CinemaLightLeakFlash,
+  CinemaPhotoStage,
   CinemaProgressRail,
-  autoFitFontSize,
+  FONT_ITALIC,
+  FONT_SANS,
+  FONT_SERIF,
   calcularDuracionesTransicion,
   resolveCinemaSrc,
+  useFitTextSafe,
 } from './CinemaKit';
 
 export interface PalabraAcuarela {
@@ -97,9 +105,7 @@ const FlechaManuscritaSVG: React.FC<{
   return (
     <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
       <path d={d} fill="none" stroke={color} strokeWidth="6" strokeLinecap="round" pathLength={100} strokeDasharray={100} strokeDashoffset={100 - prog * 100} />
-      {prog > 0.85 && (
-        <polyline points={`${x2 - 20},${y2 - 14} ${x2},${y2} ${x2 - 8},${y2 + 22}`} fill="none" stroke={color} strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
-      )}
+      {prog > 0.85 && <polyline points={`${x2 - 20},${y2 - 14} ${x2},${y2} ${x2 - 8},${y2 + 22}`} fill="none" stroke={color} strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />}
     </svg>
   );
 };
@@ -122,6 +128,128 @@ const BocetoTorreMurciaInkSVG: React.FC<{ tinta: string; acento: string; revealP
   </svg>
 );
 
+const VignetaDobleBlock: React.FC<{ escena: EscenaAcuarela; props: CuadernoAcuarelaProps }> = ({
+  escena,
+  props,
+}) => {
+  const frame = useCurrentFrame();
+  const reveal1 = interpolate(frame, [0, 20], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
+  const reveal2 = interpolate(frame, [14, 34], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
+  const arrowP = interpolate(frame, [10, 30], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
+  const fsSup = useFitTextSafe({ text: escena.etiquetaSup || '', withinWidth: 760, fontFamily: FONT_ITALIC, fontWeight: '700', maxFontSize: 34, minFontSize: 20 });
+  const fsInf = useFitTextSafe({ text: escena.etiquetaInf || '', withinWidth: 820, fontFamily: FONT_ITALIC, fontWeight: '700', maxFontSize: 34, minFontSize: 20 });
+
+  return (
+    <>
+      <div style={{ position: 'absolute', top: 205, left: 90, right: 90, display: 'flex', justifyContent: 'center', clipPath: `inset(0 ${Math.round((1 - reveal1) * 100)}% 0 0)` }}>
+        {escena.imagenSupSrc ? (
+          <div style={{ width: 620, height: 440, borderRadius: 12, overflow: 'hidden', border: `3px solid ${props.colorTinta}` }}>
+            <CinemaPhotoStage src={escena.imagenSupSrc} width="100%" height="100%" fit="contain" direccion="zoom" borderRadius={0} />
+          </div>
+        ) : (
+          <BocetoTorreMurciaInkSVG tinta={props.colorTinta} acento={props.tunicaHex} revealPct={reveal1} />
+        )}
+      </div>
+      {escena.etiquetaSup && (
+        <div style={{ position: 'absolute', top: 655, left: 100, right: 100, textAlign: 'right', color: props.colorTinta, fontSize: fsSup, fontStyle: 'italic', fontFamily: FONT_ITALIC, opacity: reveal1 }}>
+          <CinemaAnnotate type="underline" color={props.colorAcento} strokeWidth={3} startFrame={12} durFrames={18}>
+            {escena.etiquetaSup}
+          </CinemaAnnotate>
+        </div>
+      )}
+      <div style={{ position: 'absolute', top: 775, left: 90, right: 90, display: 'flex', justifyContent: 'center', clipPath: `inset(0 ${Math.round((1 - reveal2) * 100)}% 0 0)` }}>
+        {escena.imagenInfSrc ? (
+          <div style={{ width: 760, height: 420, borderRadius: 12, overflow: 'hidden', border: `3px solid ${props.colorTinta}` }}>
+            <CinemaPhotoStage src={escena.imagenInfSrc} width="100%" height="100%" fit="contain" direccion="der" borderRadius={0} />
+          </div>
+        ) : (
+          <svg width="720" height="380" viewBox="0 0 760 420">
+            <ellipse cx="380" cy="240" rx="280" ry="110" fill={props.tunicaHex} opacity="0.14" />
+            <rect x="90" y="90" width="580" height="260" rx="8" fill="none" stroke={props.colorTinta} strokeWidth="5" />
+            <line x1="140" y1="160" x2="620" y2="160" stroke={props.colorTinta} strokeWidth="4" />
+            <line x1="140" y1="220" x2="540" y2="220" stroke={props.colorTinta} strokeWidth="4" />
+            <line x1="140" y1="280" x2="460" y2="280" stroke={props.colorTinta} strokeWidth="4" />
+          </svg>
+        )}
+      </div>
+      {escena.etiquetaInf && (
+        <div style={{ position: 'absolute', top: 1215, left: 90, right: 90, textAlign: 'center', color: props.colorAcento, fontSize: fsInf, fontStyle: 'italic', fontFamily: FONT_ITALIC, opacity: reveal2 }}>
+          {escena.etiquetaInf}
+        </div>
+      )}
+      {escena.mostrarFlechaCurva && <FlechaManuscritaSVG x1={620} y1={540} x2={740} y2={640} color={props.colorTinta} prog={arrowP} />}
+    </>
+  );
+};
+
+const ComparativaBocetoBlock: React.FC<{ escena: EscenaAcuarela; props: CuadernoAcuarelaProps }> = ({
+  escena,
+  props,
+}) => {
+  const frame = useCurrentFrame();
+  const reveal1 = interpolate(frame, [0, 20], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
+  const reveal2 = interpolate(frame, [14, 34], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
+  const txtA = escena.etiquetaSup || 'Fuente A';
+  const txtB = escena.etiquetaInf || 'Fuente B';
+  const fsA = useFitTextSafe({ text: txtA, withinWidth: 420, fontFamily: FONT_ITALIC, fontWeight: '700', maxFontSize: 32, minFontSize: 18, maxLines: 2 });
+  const fsB = useFitTextSafe({ text: txtB, withinWidth: 420, fontFamily: FONT_ITALIC, fontWeight: '700', maxFontSize: 32, minFontSize: 18, maxLines: 2 });
+
+  return (
+    <div style={{ position: 'absolute', top: 410, left: 60, right: 60, display: 'flex', gap: 24 }}>
+      {[
+        { img: escena.imagenSupSrc, txt: txtA, fs: fsA, rev: reveal1 },
+        { img: escena.imagenInfSrc, txt: txtB, fs: fsB, rev: reveal2 },
+      ].map((col, idx) => (
+        <div key={idx} style={{ flex: 1, textAlign: 'center', opacity: col.rev }}>
+          <div style={{ height: 470, border: `4px solid ${props.colorTinta}`, borderRadius: 10, backgroundColor: '#FAF3E3', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 14, overflow: 'hidden' }}>
+            {col.img ? (
+              <Img src={resolveCinemaSrc(col.img)} style={{ width: '100%', height: '100%', objectFit: 'contain', mixBlendMode: 'multiply' }} />
+            ) : (
+              <BocetoTorreMurciaInkSVG tinta={props.colorTinta} acento={props.tunicaHex} revealPct={col.rev} />
+            )}
+          </div>
+          <div style={{ marginTop: 20, color: props.colorTinta, fontSize: col.fs, fontStyle: 'italic', fontFamily: FONT_ITALIC }}>{col.txt}</div>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const CierrePreguntaBlock: React.FC<{ escena: EscenaAcuarela; props: CuadernoAcuarelaProps }> = ({
+  escena,
+  props,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const ent = spring({ frame, fps, config: { damping: 15, stiffness: 118 } });
+  const preg = escena.preguntaCierre || '';
+  const fsPreg = useFitTextSafe({
+    text: preg,
+    withinWidth: 820,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 44,
+    minFontSize: 26,
+    maxLines: 3,
+  });
+
+  return (
+    <div style={{ position: 'absolute', top: 450, left: 90, right: 90, textAlign: 'center', transform: `scale(${0.88 + 0.12 * ent})` }}>
+      <CinemaAnnotate type="circle" color={props.colorAcento} strokeWidth={5} startFrame={8} durFrames={20}>
+        <svg width="280" height="230" viewBox="0 0 320 270" style={{ margin: '0 auto' }}>
+          <ellipse cx="160" cy="115" rx="132" ry="92" fill="#FAF3E3" stroke={props.colorTinta} strokeWidth="7" strokeDasharray="16 8" />
+          <text x="160" y="148" textAnchor="middle" fill={props.colorTinta} fontSize="112" fontWeight="900" fontFamily={FONT_SERIF}>?</text>
+        </svg>
+      </CinemaAnnotate>
+      {preg && (
+        <div style={{ marginTop: 32, color: props.colorTinta, fontSize: fsPreg, fontWeight: 900, fontFamily: FONT_SERIF, lineHeight: 1.24 }}>
+          {preg}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const EscenaAcuarelaRenderer: React.FC<{ escena: EscenaAcuarela; props: CuadernoAcuarelaProps }> = ({
   escena,
   props,
@@ -130,52 +258,19 @@ const EscenaAcuarelaRenderer: React.FC<{ escena: EscenaAcuarela; props: Cuaderno
   const { fps, durationInFrames } = useVideoConfig();
   const reveal1 = interpolate(frame, [0, 20], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
   const reveal2 = interpolate(frame, [14, 34], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
-  const arrowP = interpolate(frame, [10, 30], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
   const ent = spring({ frame, fps, config: { damping: 15, stiffness: 118 } });
 
   return (
     <AbsoluteFill style={{ backgroundColor: props.colorPapel, overflow: 'hidden' }}>
-      {escena.tipo === 'vigneta_doble' && (
-        <>
-          <div style={{ position: 'absolute', top: 205, left: 90, right: 90, display: 'flex', justifyContent: 'center', clipPath: `inset(0 ${Math.round((1 - reveal1) * 100)}% 0 0)` }}>
-            {escena.imagenSupSrc ? (
-              <Img src={resolveCinemaSrc(escena.imagenSupSrc)} style={{ width: 620, height: 450, objectFit: 'contain', mixBlendMode: 'multiply' }} />
-            ) : (
-              <BocetoTorreMurciaInkSVG tinta={props.colorTinta} acento={props.tunicaHex} revealPct={reveal1} />
-            )}
-          </div>
-          {escena.etiquetaSup && (
-            <div style={{ position: 'absolute', top: 645, left: 100, right: 100, textAlign: 'right', color: props.colorTinta, fontSize: autoFitFontSize(escena.etiquetaSup, 32, 760, 0.56, 20), fontStyle: 'italic', fontFamily: 'Georgia, serif', opacity: reveal1 }}>
-              {escena.etiquetaSup}
-            </div>
-          )}
-          <div style={{ position: 'absolute', top: 775, left: 90, right: 90, display: 'flex', justifyContent: 'center', clipPath: `inset(0 ${Math.round((1 - reveal2) * 100)}% 0 0)` }}>
-            {escena.imagenInfSrc ? (
-              <Img src={resolveCinemaSrc(escena.imagenInfSrc)} style={{ width: 760, height: 440, objectFit: 'contain', mixBlendMode: 'multiply' }} />
-            ) : (
-              <svg width="720" height="380" viewBox="0 0 760 420">
-                <ellipse cx="380" cy="240" rx="280" ry="110" fill={props.tunicaHex} opacity="0.14" />
-                <rect x="90" y="90" width="580" height="260" rx="8" fill="none" stroke={props.colorTinta} strokeWidth="5" />
-                <line x1="140" y1="160" x2="620" y2="160" stroke={props.colorTinta} strokeWidth="4" />
-                <line x1="140" y1="220" x2="540" y2="220" stroke={props.colorTinta} strokeWidth="4" />
-                <line x1="140" y1="280" x2="460" y2="280" stroke={props.colorTinta} strokeWidth="4" />
-              </svg>
-            )}
-          </div>
-          {escena.etiquetaInf && (
-            <div style={{ position: 'absolute', top: 1215, left: 90, right: 90, textAlign: 'center', color: props.colorAcento, fontSize: autoFitFontSize(escena.etiquetaInf, 32, 820, 0.56, 20), fontStyle: 'italic', fontFamily: 'Georgia, serif', opacity: reveal2 }}>
-              {escena.etiquetaInf}
-            </div>
-          )}
-          {escena.mostrarFlechaCurva && <FlechaManuscritaSVG x1={620} y1={540} x2={740} y2={640} color={props.colorTinta} prog={arrowP} />}
-        </>
-      )}
+      {escena.tipo === 'vigneta_doble' && <VignetaDobleBlock escena={escena} props={props} />}
 
       {escena.tipo === 'escena_temporal' && (
         <>
           {escena.anioTinta && (
-            <div style={{ position: 'absolute', top: 215, right: 88, color: props.colorTinta, fontSize: 78, fontWeight: 900, fontFamily: 'Georgia, serif', transform: `rotate(-3deg) scale(${0.88 + 0.12 * ent})` }}>
-              {escena.anioTinta}
+            <div style={{ position: 'absolute', top: 215, right: 88, color: props.colorTinta, fontSize: 78, fontWeight: 900, fontFamily: FONT_SERIF, transform: `rotate(-3deg) scale(${0.88 + 0.12 * ent})` }}>
+              <CinemaAnnotate type="circle" color={props.colorAcento} strokeWidth={5} startFrame={8} durFrames={20}>
+                {escena.anioTinta}
+              </CinemaAnnotate>
             </div>
           )}
           <div style={{ position: 'absolute', top: 330, left: 80, right: 80, display: 'flex', justifyContent: 'center' }}>
@@ -212,7 +307,7 @@ const EscenaAcuarelaRenderer: React.FC<{ escena: EscenaAcuarela; props: Cuaderno
             )}
             <div style={{ position: 'absolute', top: 730, left: 72, right: 72, display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 18 }}>
               {items.slice(0, visibles).map((it, idx) => (
-                <div key={idx} style={{ minWidth: 160, padding: '26px 24px', backgroundColor: '#FAF3E3', border: `4px solid ${props.colorTinta}`, borderRadius: 10, textAlign: 'center', fontSize: autoFitFontSize(it, 36, 160, 0.58, 22), fontWeight: 900, color: idx === visibles - 1 ? props.colorAcento : props.colorTinta, fontFamily: 'Georgia, serif', boxShadow: '4px 6px 0 rgba(36,27,20,0.18)' }}>
+                <div key={idx} style={{ minWidth: 160, padding: '24px 22px', backgroundColor: '#FAF3E3', border: `4px solid ${props.colorTinta}`, borderRadius: 10, textAlign: 'center', fontSize: 32, fontWeight: 900, color: idx === visibles - 1 ? props.colorAcento : props.colorTinta, fontFamily: FONT_SERIF, boxShadow: '4px 6px 0 rgba(36,27,20,0.18)' }}>
                   {it}
                 </div>
               ))}
@@ -221,41 +316,10 @@ const EscenaAcuarelaRenderer: React.FC<{ escena: EscenaAcuarela; props: Cuaderno
         );
       })()}
 
-      {escena.tipo === 'comparativa_boceto' && (
-        <div style={{ position: 'absolute', top: 410, left: 60, right: 60, display: 'flex', gap: 24 }}>
-          {[
-            { img: escena.imagenSupSrc, txt: escena.etiquetaSup || 'Fuente A', rev: reveal1 },
-            { img: escena.imagenInfSrc, txt: escena.etiquetaInf || 'Fuente B', rev: reveal2 },
-          ].map((col, idx) => (
-            <div key={idx} style={{ flex: 1, textAlign: 'center', opacity: col.rev }}>
-              <div style={{ height: 470, border: `4px solid ${props.colorTinta}`, borderRadius: 10, backgroundColor: '#FAF3E3', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-                {col.img ? (
-                  <Img src={resolveCinemaSrc(col.img)} style={{ width: '100%', height: '100%', objectFit: 'contain', mixBlendMode: 'multiply' }} />
-                ) : (
-                  <BocetoTorreMurciaInkSVG tinta={props.colorTinta} acento={props.tunicaHex} revealPct={col.rev} />
-                )}
-              </div>
-              <div style={{ marginTop: 20, color: props.colorTinta, fontSize: autoFitFontSize(col.txt, 30, 420, 0.56, 20), fontStyle: 'italic', fontFamily: 'Georgia, serif' }}>{col.txt}</div>
-            </div>
-          ))}
-        </div>
-      )}
+      {escena.tipo === 'comparativa_boceto' && <ComparativaBocetoBlock escena={escena} props={props} />}
+      {escena.tipo === 'cierre_pregunta' && <CierrePreguntaBlock escena={escena} props={props} />}
 
-      {escena.tipo === 'cierre_pregunta' && (
-        <div style={{ position: 'absolute', top: 450, left: 90, right: 90, textAlign: 'center', transform: `scale(${0.88 + 0.12 * ent})` }}>
-          <svg width="290" height="240" viewBox="0 0 320 270" style={{ margin: '0 auto' }}>
-            <ellipse cx="160" cy="115" rx="132" ry="92" fill="#FAF3E3" stroke={props.colorTinta} strokeWidth="7" strokeDasharray="16 8" />
-            <text x="160" y="148" textAnchor="middle" fill={props.colorTinta} fontSize="112" fontWeight="900" fontFamily="Georgia, serif">?</text>
-          </svg>
-          {escena.preguntaCierre && (
-            <div style={{ marginTop: 30, color: props.colorTinta, fontSize: autoFitFontSize(escena.preguntaCierre, 44, 820, 0.52, 28), fontWeight: 800, fontFamily: 'Georgia, serif', lineHeight: 1.24 }}>
-              {escena.preguntaCierre}
-            </div>
-          )}
-        </div>
-      )}
-
-      <CinemaAtmosphere claro opacidadGrano={0.055} />
+      <CinemaAtmosphere claro opacidadGrano={0.22} />
     </AbsoluteFill>
   );
 };
@@ -277,13 +341,19 @@ export const CuadernoAcuarela: React.FC<CuadernoAcuarelaProps> = (props) => {
             </TransitionSeries.Sequence>
             {idx < props.escenas.length - 1 && transFrames > 0 && (
               <TransitionSeries.Transition
-                presentation={fade()}
-                timing={linearTiming({ durationInFrames: transFrames })}
+                presentation={idx % 2 === 0 ? fade() : slide({ direction: 'from-right' })}
+                timing={
+                  idx % 2 === 0
+                    ? linearTiming({ durationInFrames: transFrames })
+                    : springTiming({ config: { damping: 24, stiffness: 170 }, durationInFrames: transFrames })
+                }
+                motionBlur={idx % 2 === 0 ? undefined : CINEMA_SLIDE_BLUR}
               />
             )}
           </React.Fragment>
         ))}
       </TransitionSeries>
+      <CinemaLightLeakFlash duracionesFrames={duracionesFrames} transFrames={transFrames} colorHex="#E8BC5A" />
       <CinemaKaraokeSafe palabras={props.palabras} doradoHex="#E8BC5A" cremaHex={props.colorTinta} colorActiva={props.colorAcento} estilo="tinta_papel" bottomPx={292} />
       <CinemaProgressRail colorHex={props.colorAcento} bottomPx={208} marcaPie="@LASCORRELATIVASMURCIANAS" cremaHex={props.colorTinta} />
       {props.audioVozSrc && <Audio src={resolveCinemaSrc(props.audioVozSrc)} volume={1.0} />}
