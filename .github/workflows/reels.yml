@@ -53,6 +53,7 @@ jobs:
       - name: Ejecutar Fábrica de Reels y Estudios
         env:
           PYTHONUNBUFFERED: "1"
+          REMOTION_GL_BACKEND: "swangle"
           SHEET_ID: ${{ secrets.SHEET_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           DRIVE_UPLOAD_URL: ${{ secrets.DRIVE_UPLOAD_URL }}
@@ -72,4 +73,5 @@ jobs:
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           WEBAPP_SECRET: ${{ secrets.WEBAPP_SECRET }}
+          YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
         run: python reels_maker.py
