@@ -13,14 +13,18 @@ import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
 import {
   CINEMA_EASE,
+  CINEMA_SLIDE_BLUR,
+  CinemaAnnotate,
   CinemaAtmosphere,
   CinemaKaraokeSafe,
   CinemaLightLeakFlash,
   CinemaPhotoStage,
   CinemaProgressRail,
-  autoFitFontSize,
+  FONT_ITALIC,
+  FONT_SERIF,
   calcularDuracionesTransicion,
   resolveCinemaSrc,
+  useFitTextSafe,
 } from './CinemaKit';
 
 export interface PalabraPopUp {
@@ -106,7 +110,7 @@ const MesaYVelasFondo: React.FC<{ frame: number }> = ({ frame }) => {
     <AbsoluteFill style={{ background: 'radial-gradient(circle at 50% 62%, #3F2217 0%, #1F100A 68%, #100704 100%)' }}>
       <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
         <defs>
-          <radialGradient id="velaPopHalo" cx="50%" cy="50%" r="50%">
+          <radialGradient id="velaPopHaloV3" cx="50%" cy="50%" r="50%">
             <stop offset="0%" stopColor="#FFCF66" stopOpacity="0.56" />
             <stop offset="100%" stopColor="#FF9E2C" stopOpacity="0" />
           </radialGradient>
@@ -115,7 +119,7 @@ const MesaYVelasFondo: React.FC<{ frame: number }> = ({ frame }) => {
           const fl = 0.86 + 0.16 * Math.sin(frame * 0.42 + v.p * 3) + 0.06 * Math.cos(frame * 0.72 + v.p);
           return (
             <g key={i}>
-              <circle cx={v.x + v.w / 2} cy={v.y - 24} r={145 * fl} fill="url(#velaPopHalo)" />
+              <circle cx={v.x + v.w / 2} cy={v.y - 24} r={145 * fl} fill="url(#velaPopHaloV3)" />
               <rect x={v.x} y={v.y} width={v.w} height={v.h} rx="10" fill="#EFE4CC" />
               <ellipse cx={v.x + v.w / 2} cy={v.y} rx={v.w / 2} ry="10" fill="#FAF4E6" />
               <ellipse cx={v.x + v.w / 2} cy={v.y - 26} rx={12 * fl} ry={28 * fl} fill="#FFD56B" />
@@ -150,55 +154,78 @@ const FiguraCartonCofradeSVG: React.FC<{
   </g>
 );
 
-const EscenaPopUpRenderer: React.FC<{ escena: EscenaPopUp; props: LibroPopUpProps }> = ({ escena, props }) => {
+const PaginaCitaBlock: React.FC<{ escena: EscenaPopUp; props: LibroPopUpProps }> = ({
+  escena,
+  props,
+}) => {
+  const frame = useCurrentFrame();
+  const zoom = 1.0 + Math.min(0.06, frame * 0.0007);
+  const tit = escena.tituloLibroPagina || 'ARCHIVO HISTÓRICO';
+  const cita = escena.citaTexto || 'Documento histórico original de Murcia';
+  const fsTit = useFitTextSafe({ text: tit, withinWidth: 690, fontFamily: FONT_SERIF, fontWeight: '800', maxFontSize: 28, minFontSize: 18, letterSpacing: '4px' });
+  const fsCita = useFitTextSafe({ text: cita, withinWidth: 660, fontFamily: FONT_ITALIC, fontWeight: '700', maxFontSize: 44, minFontSize: 26, maxLines: 3 });
+
+  return (
+    <AbsoluteFill>
+      <MesaYVelasFondo frame={frame} />
+      <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', paddingBottom: 120, transform: `scale(${zoom})` }}>
+        <div style={{ width: 860, minHeight: 680, backgroundColor: '#F3E7CC', border: '10px solid #5B2219', borderRadius: 18, padding: '58px 66px', boxShadow: '0 32px 68px rgba(0,0,0,0.72)', textAlign: 'center' }}>
+          <div style={{ color: '#6E4C2D', fontSize: fsTit, fontWeight: 800, letterSpacing: 4, fontFamily: FONT_SERIF }}>{tit}</div>
+          <div style={{ marginTop: 40, backgroundColor: '#F6E8CC', borderRadius: 10, padding: '28px 32px', color: '#22150C', fontSize: fsCita, fontWeight: 700, lineHeight: 1.28, fontFamily: FONT_ITALIC, fontStyle: 'italic', boxShadow: '0 10px 24px rgba(0,0,0,0.12)' }}>
+            <CinemaAnnotate type="highlight" color="rgba(240, 199, 94, 0.65)" startFrame={8} durFrames={20}>
+              {cita}
+            </CinemaAnnotate>
+          </div>
+          {escena.citaRef && (
+            <div style={{ marginTop: 28, color: '#4A3420', fontSize: 26, fontWeight: 700, fontFamily: FONT_SERIF }}>{escena.citaRef}</div>
+          )}
+        </div>
+      </div>
+      <CinemaAtmosphere doradoHex={props.acentoHex} opacidadGrano={0.22} />
+    </AbsoluteFill>
+  );
+};
+
+const CierreLibroPopUpBlock: React.FC<{ escena: EscenaPopUp; props: LibroPopUpProps }> = ({
+  escena,
+  props,
+}) => {
+  const frame = useCurrentFrame();
+  const closeAng = interpolate(frame, [0, 26], [-62, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
+  const tit = escena.tituloTapa || props.tituloTapa;
+  const fsTapa = useFitTextSafe({ text: tit, withinWidth: 540, fontFamily: FONT_SERIF, fontWeight: '900', maxFontSize: 54, minFontSize: 28, maxLines: 2, letterSpacing: '3px' });
+
+  return (
+    <AbsoluteFill>
+      <MesaYVelasFondo frame={frame} />
+      <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', paddingBottom: 120, perspective: 1400 }}>
+        <div style={{ width: 660, height: 800, backgroundColor: '#691D19', border: `7px solid ${props.acentoHex}`, borderRadius: '14px 28px 28px 14px', boxShadow: '0 36px 72px rgba(0,0,0,0.82)', transform: `rotateY(${closeAng}deg)`, transformOrigin: 'left center', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 48, textAlign: 'center' }}>
+          <div style={{ color: '#E8C268', fontSize: fsTapa, fontWeight: 900, fontFamily: FONT_SERIF, letterSpacing: 3, padding: '8px 18px' }}>
+            <CinemaAnnotate type="box" color={props.acentoHex} strokeWidth={4} startFrame={10} durFrames={18}>
+              {tit}
+            </CinemaAnnotate>
+          </div>
+          <div style={{ marginTop: 40, width: 14, height: 132, backgroundColor: '#E8C268', borderRadius: 4, position: 'relative' }}>
+            <div style={{ position: 'absolute', top: 36, left: -44, width: 102, height: 14, backgroundColor: '#E8C268', borderRadius: 4 }} />
+          </div>
+        </div>
+      </div>
+      <CinemaAtmosphere doradoHex={props.acentoHex} opacidadGrano={0.22} />
+    </AbsoluteFill>
+  );
+};
+
+const EscenaPopUpRenderer: React.FC<{ escena: EscenaPopUp; props: LibroPopUpProps }> = ({
+  escena,
+  props,
+}) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const popStage = spring({ frame, fps, config: { damping: 14, stiffness: 108 } });
   const popFront = spring({ frame: Math.max(0, frame - 8), fps, config: { damping: 13, stiffness: 118 } });
 
-  if (escena.tipo === 'pagina_cita') {
-    const zoom = 1.0 + Math.min(0.06, frame * 0.0007);
-    const cita = escena.citaTexto || 'Documento histórico original de Murcia';
-    return (
-      <AbsoluteFill>
-        <MesaYVelasFondo frame={frame} />
-        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', paddingBottom: 120, transform: `scale(${zoom})` }}>
-          <div style={{ width: 860, minHeight: 680, backgroundColor: '#F3E7CC', border: '10px solid #5B2219', borderRadius: 18, padding: '58px 66px', boxShadow: '0 32px 68px rgba(0,0,0,0.72)', textAlign: 'center' }}>
-            <div style={{ color: '#6E4C2D', fontSize: autoFitFontSize(escena.tituloLibroPagina || 'ARCHIVO HISTÓRICO', 28, 690, 0.68, 18), fontWeight: 800, letterSpacing: 4, fontFamily: 'Georgia, serif' }}>
-              {escena.tituloLibroPagina || 'ARCHIVO HISTÓRICO'}
-            </div>
-            <div style={{ marginTop: 40, backgroundColor: '#F0C75E', borderRadius: 10, padding: '28px 32px', color: '#22150C', fontSize: autoFitFontSize(cita, 44, 660, 0.34, 28), fontWeight: 900, lineHeight: 1.25, fontFamily: 'Georgia, serif', boxShadow: '0 10px 24px rgba(0,0,0,0.16)' }}>
-              {cita}
-            </div>
-            {escena.citaRef && (
-              <div style={{ marginTop: 28, color: '#4A3420', fontSize: 26, fontWeight: 700, fontFamily: 'Georgia, serif' }}>{escena.citaRef}</div>
-            )}
-          </div>
-        </div>
-        <CinemaAtmosphere doradoHex={props.acentoHex} opacidadGrano={0.05} />
-      </AbsoluteFill>
-    );
-  }
-
-  if (escena.tipo === 'cierre_libro') {
-    const closeAng = interpolate(frame, [0, 26], [-62, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
-    return (
-      <AbsoluteFill>
-        <MesaYVelasFondo frame={frame} />
-        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', paddingBottom: 120, perspective: 1400 }}>
-          <div style={{ width: 660, height: 800, backgroundColor: '#691D19', border: `7px solid ${props.acentoHex}`, borderRadius: '14px 28px 28px 14px', boxShadow: '0 36px 72px rgba(0,0,0,0.82)', transform: `rotateY(${closeAng}deg)`, transformOrigin: 'left center', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 48, textAlign: 'center' }}>
-            <div style={{ color: '#E8C268', fontSize: autoFitFontSize(escena.tituloTapa || props.tituloTapa, 54, 540, 0.60, 30), fontWeight: 900, fontFamily: 'Georgia, serif', letterSpacing: 3 }}>
-              {escena.tituloTapa || props.tituloTapa}
-            </div>
-            <div style={{ marginTop: 40, width: 14, height: 132, backgroundColor: '#E8C268', borderRadius: 4, position: 'relative' }}>
-              <div style={{ position: 'absolute', top: 36, left: -44, width: 102, height: 14, backgroundColor: '#E8C268', borderRadius: 4 }} />
-            </div>
-          </div>
-        </div>
-        <CinemaAtmosphere doradoHex={props.acentoHex} opacidadGrano={0.05} />
-      </AbsoluteFill>
-    );
-  }
+  if (escena.tipo === 'pagina_cita') return <PaginaCitaBlock escena={escena} props={props} />;
+  if (escena.tipo === 'cierre_libro') return <CierreLibroPopUpBlock escena={escena} props={props} />;
 
   const tiltStage = (1 - popStage) * 86;
   const tiltFront = (1 - popFront) * 88;
@@ -234,9 +261,11 @@ const EscenaPopUpRenderer: React.FC<{ escena: EscenaPopUp; props: LibroPopUpProp
             <Img src={resolveCinemaSrc(escena.imagenHeroSrc)} style={{ width: 600, height: 500, objectFit: 'contain', filter: 'drop-shadow(0 16px 24px rgba(0,0,0,0.45))' }} />
           ) : escena.tipo === 'cifra_popup' ? (
             <div style={{ textAlign: 'center', paddingBottom: 40 }}>
-              <div style={{ fontSize: 205, fontWeight: 900, fontFamily: 'Georgia, serif', color: '#E8A83E', WebkitTextStroke: '10px #FAF4E6', paintOrder: 'stroke fill', filter: 'drop-shadow(0 18px 26px rgba(0,0,0,0.55))', lineHeight: 0.95 }}>
-                {escena.cifraGigante || '40'}
-              </div>
+              <CinemaAnnotate type="circle" color={props.acentoHex} strokeWidth={6} startFrame={10} durFrames={20}>
+                <div style={{ fontSize: 195, fontWeight: 900, fontFamily: FONT_SERIF, color: '#E8A83E', WebkitTextStroke: '10px #FAF4E6', paintOrder: 'stroke fill', filter: 'drop-shadow(0 18px 26px rgba(0,0,0,0.55))', lineHeight: 0.95, padding: '0 28px' }}>
+                  {escena.cifraGigante || '40'}
+                </div>
+              </CinemaAnnotate>
             </div>
           ) : (
             <svg width="880" height="420" viewBox="0 0 880 420">
@@ -248,7 +277,7 @@ const EscenaPopUpRenderer: React.FC<{ escena: EscenaPopUp; props: LibroPopUpProp
         </div>
       </div>
 
-      <CinemaAtmosphere doradoHex={props.acentoHex} opacidadGrano={0.05} />
+      <CinemaAtmosphere doradoHex={props.acentoHex} opacidadGrano={0.22} />
     </AbsoluteFill>
   );
 };
@@ -276,6 +305,7 @@ export const LibroPopUp: React.FC<LibroPopUpProps> = (props) => {
                     ? linearTiming({ durationInFrames: transFrames })
                     : springTiming({ config: { damping: 24, stiffness: 155 }, durationInFrames: transFrames })
                 }
+                motionBlur={idx % 2 === 0 ? undefined : CINEMA_SLIDE_BLUR}
               />
             )}
           </React.Fragment>
