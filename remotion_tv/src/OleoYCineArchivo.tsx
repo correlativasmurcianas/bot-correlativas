@@ -1,15 +1,24 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AbsoluteFill,
   Audio,
   Img,
-  Sequence,
-  interpolate,
   spring,
-  staticFile,
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
+import { TransitionSeries, linearTiming } from '@remotion/transitions';
+import { fade } from '@remotion/transitions/fade';
+import {
+  CinemaAtmosphere,
+  CinemaKaraokeSafe,
+  CinemaLightLeakFlash,
+  CinemaPhotoStage,
+  CinemaProgressRail,
+  autoFitFontSize,
+  calcularDuracionesTransicion,
+  resolveCinemaSrc,
+} from './CinemaKit';
 
 export interface PalabraOleo {
   texto: string;
@@ -62,38 +71,10 @@ export const PROPS_DEMO_OLEO_CINE: OleoYCineArchivoProps = {
   cremaHex: '#F4EAD2',
   tunicaHex: '#4B2668',
   escenas: [
-    {
-      id: 'port',
-      tipo: 'portada_epica',
-      duracionSeg: 4.5,
-      etiquetaKicker: 'ESTO SUCEDIÓ',
-      tituloGrande: 'MARZO 1763',
-      mostrarRayos: true,
-      paneoDir: 'zoom',
-    },
-    {
-      id: 'cuadro1',
-      tipo: 'cuadro_historia',
-      duracionSeg: 4.8,
-      mostrarRayos: true,
-      paneoDir: 'der',
-    },
-    {
-      id: 'altar',
-      tipo: 'altar_icono',
-      duracionSeg: 4.5,
-      mostrarVelas: true,
-      paneoDir: 'izq',
-    },
-    {
-      id: 'cierre',
-      tipo: 'cierre_archivo',
-      duracionSeg: 4.5,
-      etiquetaKicker: 'ESCRIBE EN LOS COMENTARIOS',
-      palabraCta: 'ARCHIVO',
-      mostrarRayos: true,
-      paneoDir: 'zoom',
-    },
+    { id: 'port', tipo: 'portada_epica', duracionSeg: 4.5, etiquetaKicker: 'ESTO SUCEDIÓ', tituloGrande: 'MARZO 1763', mostrarRayos: true, paneoDir: 'zoom' },
+    { id: 'cuadro1', tipo: 'cuadro_historia', duracionSeg: 4.8, mostrarRayos: true, paneoDir: 'der' },
+    { id: 'altar', tipo: 'altar_icono', duracionSeg: 4.5, mostrarVelas: true, paneoDir: 'izq' },
+    { id: 'cierre', tipo: 'cierre_archivo', duracionSeg: 4.5, etiquetaKicker: 'ESCRIBE EN LOS COMENTARIOS', palabraCta: 'ARCHIVO', mostrarRayos: true, paneoDir: 'zoom' },
   ],
   palabras: [
     { texto: 'En', inicioSeg: 0.1, finSeg: 0.35 },
@@ -107,15 +88,6 @@ export const PROPS_DEMO_OLEO_CINE: OleoYCineArchivoProps = {
   ],
 };
 
-const resolveSrc = (src?: string): string => {
-  if (!src) return '';
-  const t = src.trim();
-  if (t.startsWith('http://') || t.startsWith('https://') || t.startsWith('data:')) {
-    return t;
-  }
-  return staticFile(t.replace(/^\/+/, ''));
-};
-
 export const calcularFramesOleoYCine = (
   escenas: EscenaOleo[],
   fps = 30,
@@ -124,33 +96,6 @@ export const calcularFramesOleoYCine = (
   return Math.max(fps * 4, Math.ceil(total * fps));
 };
 
-const MotasYRayosDorados: React.FC<{ frame: number; dorado: string; rayos: boolean }> = ({
-  frame,
-  dorado,
-  rayos,
-}) => (
-  <svg
-    width="1080"
-    height="1920"
-    viewBox="0 0 1080 1920"
-    style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
-  >
-    {rayos && (
-      <g opacity={0.14}>
-        <polygon points="180,0 440,0 920,1920 520,1920" fill={dorado} />
-        <polygon points="560,0 740,0 1080,1520 840,1920" fill={dorado} />
-      </g>
-    )}
-    {Array.from({ length: 24 }).map((_, i) => {
-      const x = ((i * 139 + frame * (0.4 + (i % 3) * 0.25)) % 1080);
-      const y = (1920 - ((i * 193 + frame * (0.6 + (i % 4) * 0.2)) % 1920));
-      const op = 0.25 + 0.45 * Math.abs(Math.sin(frame / 18 + i));
-      const r = 2.5 + (i % 3) * 1.8;
-      return <circle key={i} cx={x} cy={y} r={r} fill={dorado} opacity={op} />;
-    })}
-  </svg>
-);
-
 const FondoPinturaRespaldo: React.FC<{
   dorado: string;
   tunicaHex: string;
@@ -158,171 +103,73 @@ const FondoPinturaRespaldo: React.FC<{
 }> = ({ dorado, tunicaHex, esAltar }) => (
   <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
     <defs>
-      <radialGradient id="respaldoOleo" cx="50%" cy="38%" r="68%">
+      <radialGradient id="respaldoOleoV2" cx="50%" cy="38%" r="68%">
         <stop offset="0%" stopColor={esAltar ? '#6A3820' : '#8A5D38'} />
         <stop offset="55%" stopColor="#3B2418" />
-        <stop offset="100%" stopColor="#170E0A" />
+        <stop offset="100%" stopColor="#140C08" />
       </radialGradient>
     </defs>
-    <rect width="1080" height="1920" fill="url(#respaldoOleo)" />
-    {/* Arco arquitectónico clásico */}
-    <path
-      d="M160,1700 L160,640 Q540,210 920,640 L920,1700"
-      fill="none"
-      stroke={dorado}
-      strokeWidth="6"
-      strokeOpacity="0.32"
-    />
+    <rect width="1080" height="1920" fill="url(#respaldoOleoV2)" />
+    <path d="M160,1700 L160,640 Q540,210 920,640 L920,1700" fill="none" stroke={dorado} strokeWidth="5" strokeOpacity="0.28" />
     {esAltar && (
       <g>
-        <rect x="240" y="340" width="600" height="820" rx="18" fill="#1F120D" stroke={dorado} strokeWidth="10" />
-        <path d="M540,460 L450,760 L630,760 Z" fill={tunicaHex} opacity="0.85" />
-        <circle cx="540" cy="465" r="56" fill="none" stroke={dorado} strokeWidth="6" />
+        <rect x="240" y="340" width="600" height="820" rx="18" fill="#1F120D" stroke={dorado} strokeWidth="8" />
+        <path d="M540,460 L450,760 L630,760 Z" fill={tunicaHex} opacity="0.82" />
+        <circle cx="540" cy="465" r="56" fill="none" stroke={dorado} strokeWidth="5" />
       </g>
     )}
   </svg>
 );
 
-const VelasAltarOverlay: React.FC<{ frame: number }> = ({ frame }) => {
-  const xs = [180, 260, 820, 900];
-  return (
-    <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
-      {xs.map((vx, i) => {
-        const fl = 0.85 + 0.2 * Math.sin(frame * 0.45 + i * 1.9);
-        const topY = 1210 + (i % 2) * 45;
-        return (
-          <g key={i}>
-            <rect x={vx - 12} y={topY} width="24" height="220" rx="6" fill="#EFE4CB" />
-            <circle cx={vx} cy={topY - 18} r={52 * fl} fill="#FFC14E" opacity="0.28" />
-            <ellipse cx={vx} cy={topY - 16} rx={10 * fl} ry={22 * fl} fill="#FFE07D" />
-          </g>
-        );
-      })}
-    </svg>
-  );
-};
-
-const SubtitulosOleo: React.FC<{
-  palabras: PalabraOleo[];
-  variante: VarianteOleo;
-  dorado: string;
-  crema: string;
-}> = ({ palabras, variante, dorado, crema }) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const t = frame / fps;
-  if (!palabras.length) return null;
-
-  const CHUNK = 5;
-  let act = palabras.findIndex((p) => t >= p.inicioSeg && t <= p.finSeg);
-  if (act === -1) {
-    const prev = palabras.reduce((a, p, i) => (t >= p.inicioSeg ? i : a), -1);
-    if (prev === -1 || t - palabras[prev].finSeg > 1.2) return null;
-    act = prev;
-  }
-  const ini = Math.floor(act / CHUNK) * CHUNK;
-  const linea = palabras.slice(ini, ini + CHUNK);
-  const esNovela = variante === 'novela_grafica';
-
-  return (
-    <div
-      style={{
-        position: 'absolute',
-        bottom: esNovela ? 245 : 310,
-        left: 78,
-        right: 78,
-        display: 'flex',
-        flexWrap: 'wrap',
-        justifyContent: 'center',
-        gap: '8px 14px',
-        textAlign: 'center',
-        pointerEvents: 'none',
-      }}
-    >
-      {linea.map((p, i) => {
-        const isAct = ini + i === act;
-        return (
-          <span
-            key={`${ini}-${i}`}
-            style={{
-              fontSize: esNovela ? 52 : 50,
-              lineHeight: 1.15,
-              fontWeight: isAct ? 900 : 700,
-              fontFamily: esNovela ? 'system-ui, -apple-system, sans-serif' : 'Georgia, serif',
-              color: isAct ? dorado : crema,
-              WebkitTextStroke: esNovela ? '2.5px #110C08' : undefined,
-              textShadow: '0 4px 16px rgba(0,0,0,0.92), 0 0 28px rgba(0,0,0,0.75)',
-            }}
-          >
-            {p.texto}
-          </span>
-        );
-      })}
-    </div>
-  );
-};
+const VelasAltarOverlay: React.FC<{ frame: number }> = ({ frame }) => (
+  <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+    <defs>
+      <radialGradient id="haloVelaOleo" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stopColor="#FFD270" stopOpacity="0.58" />
+        <stop offset="100%" stopColor="#FF9E2C" stopOpacity="0" />
+      </radialGradient>
+    </defs>
+    {[175, 260, 820, 905].map((vx, i) => {
+      const fl = 0.86 + 0.18 * Math.sin(frame * 0.42 + i * 1.9);
+      const topY = 1220 + (i % 2) * 44;
+      return (
+        <g key={i}>
+          <circle cx={vx} cy={topY - 16} r={96 * fl} fill="url(#haloVelaOleo)" />
+          <rect x={vx - 12} y={topY} width="24" height="220" rx="6" fill="#EFE4CB" />
+          <ellipse cx={vx} cy={topY - 16} rx={10 * fl} ry={22 * fl} fill="#FFE07D" />
+          <ellipse cx={vx} cy={topY - 11} rx={4.5} ry={11} fill="#FFFFFF" />
+        </g>
+      );
+    })}
+  </svg>
+);
 
 const EscenaOleoRenderer: React.FC<{
   escena: EscenaOleo;
   props: OleoYCineArchivoProps;
 }> = ({ escena, props }) => {
   const frame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
-  const p = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [0, 1], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  const ent = spring({ frame, fps, config: { damping: 14, stiffness: 110 } });
-  const fade = interpolate(
-    frame,
-    [0, 10, Math.max(11, durationInFrames - 10), Math.max(12, durationInFrames)],
-    [0, 1, 1, 0],
-    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
-  );
-
-  const scaleKB = 1.02 + p * 0.07;
-  const tx = escena.paneoDir === 'der' ? -24 + p * 48 : (escena.paneoDir === 'izq' ? 24 - p * 48 : 0);
+  const { fps } = useVideoConfig();
+  const ent = spring({ frame, fps, config: { damping: 16, stiffness: 112 } });
+  const dir = escena.paneoDir || 'zoom';
 
   return (
-    <AbsoluteFill style={{ opacity: fade, backgroundColor: '#140C08', overflow: 'hidden' }}>
-      <div
-        style={{
-          position: 'absolute',
-          inset: 0,
-          transform: `scale(${scaleKB}) translateX(${tx}px)`,
-        }}
-      >
-        {escena.imagenSrc ? (
-          <Img
-            src={resolveSrc(escena.imagenSrc)}
-            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          />
-        ) : (
-          <FondoPinturaRespaldo
-            dorado={props.doradoHex}
-            tunicaHex={props.tunicaHex}
-            esAltar={escena.tipo === 'altar_icono'}
-          />
-        )}
-      </div>
+    <AbsoluteFill style={{ backgroundColor: '#140C08', overflow: 'hidden' }}>
+      {escena.imagenSrc ? (
+        <CinemaPhotoStage src={escena.imagenSrc} width="100%" height="100%" fit="cover" direccion={dir} borderRadius={0} sepia={props.variante === 'oleo_clasico' ? 0.16 : 0.04} />
+      ) : (
+        <FondoPinturaRespaldo dorado={props.doradoHex} tunicaHex={props.tunicaHex} esAltar={escena.tipo === 'altar_icono'} />
+      )}
 
-      {/* Viñeta oscura superior e inferior para legibilidad cinematográfica */}
       <AbsoluteFill
         style={{
           background:
-            'linear-gradient(180deg, rgba(16,10,6,0.68) 0%, rgba(16,10,6,0.08) 32%, rgba(16,10,6,0.16) 66%, rgba(16,10,6,0.88) 100%)',
+            'linear-gradient(180deg, rgba(16,10,6,0.72) 0%, rgba(16,10,6,0.10) 32%, rgba(16,10,6,0.18) 64%, rgba(16,10,6,0.90) 100%)',
         }}
-      />
-
-      <MotasYRayosDorados
-        frame={frame}
-        dorado={props.doradoHex}
-        rayos={Boolean(escena.mostrarRayos)}
       />
 
       {escena.mostrarVelas && <VelasAltarOverlay frame={frame} />}
 
-      {/* PORTADA ÉPICA (ESTO SUCEDIÓ / FECHA) */}
       {escena.tipo === 'portada_epica' && (
         <div
           style={{
@@ -332,125 +179,96 @@ const EscenaOleoRenderer: React.FC<{
             right: 72,
             textAlign: 'center',
             opacity: ent,
-            transform: `scale(${0.92 + 0.08 * ent})`,
+            transform: `translateY(${(1 - ent) * -18}px) scale(${0.94 + 0.06 * ent})`,
           }}
         >
           {escena.etiquetaKicker && (
-            <div style={{ color: props.cremaHex, fontSize: 32, fontWeight: 700, letterSpacing: '0.24em', fontFamily: 'Georgia, serif', textShadow: '0 4px 16px rgba(0,0,0,0.8)' }}>
+            <div style={{ color: props.cremaHex, fontSize: 30, fontWeight: 700, letterSpacing: '0.24em', fontFamily: 'Georgia, serif', textShadow: '0 4px 16px rgba(0,0,0,0.8)' }}>
               {escena.etiquetaKicker}
             </div>
           )}
           {escena.tituloGrande && (
-            <div style={{ color: props.doradoHex, fontSize: 88, fontWeight: 900, fontFamily: 'Georgia, serif', marginTop: 10, textShadow: '0 8px 26px rgba(0,0,0,0.85)' }}>
+            <div style={{ color: props.doradoHex, fontSize: autoFitFontSize(escena.tituloGrande, 82, 900, 0.58, 42), fontWeight: 900, fontFamily: 'Georgia, serif', marginTop: 12, textShadow: '0 10px 30px rgba(0,0,0,0.85)' }}>
               {escena.tituloGrande}
             </div>
           )}
         </div>
       )}
 
-      {/* CIERRE ARCHIVO / COMENTA PALABRA CLAVE */}
       {escena.tipo === 'cierre_archivo' && (
         <div
           style={{
             position: 'absolute',
-            top: 470,
-            left: 88,
-            right: 88,
+            top: 440,
+            left: 84,
+            right: 84,
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
             opacity: ent,
-            transform: `scale(${0.9 + 0.1 * ent})`,
+            transform: `scale(${0.92 + 0.08 * ent})`,
           }}
         >
-          <div
-            style={{
-              backgroundColor: 'rgba(235, 220, 186, 0.92)',
-              border: `4px solid ${props.doradoHex}`,
-              borderRadius: 10,
-              padding: '28px 54px',
-              textAlign: 'center',
-              boxShadow: '0 20px 44px rgba(0,0,0,0.65)',
-            }}
-          >
-            <div style={{ color: '#3A281A', fontSize: 24, fontWeight: 800, letterSpacing: '0.16em', fontFamily: 'Georgia, serif' }}>
+          <div style={{ backgroundColor: 'rgba(235, 220, 186, 0.94)', border: `4px solid ${props.doradoHex}`, borderRadius: 12, padding: '28px 54px', textAlign: 'center', boxShadow: '0 24px 52px rgba(0,0,0,0.72)' }}>
+            <div style={{ color: '#3A281A', fontSize: 22, fontWeight: 800, letterSpacing: '0.16em', fontFamily: 'Georgia, serif' }}>
               {escena.etiquetaKicker || 'ESCRIBE EN LOS COMENTARIOS'}
             </div>
-            <div style={{ color: '#1E140E', fontSize: 72, fontWeight: 900, fontFamily: 'Georgia, serif', marginTop: 8, letterSpacing: 4 }}>
+            <div style={{ color: '#1E140E', fontSize: autoFitFontSize(escena.palabraCta || 'ARCHIVO', 68, 660, 0.62, 34), fontWeight: 900, fontFamily: 'Georgia, serif', marginTop: 8, letterSpacing: 4 }}>
               {escena.palabraCta || 'ARCHIVO'}
             </div>
           </div>
           {props.logoSrc && (
-            <Img
-              src={resolveSrc(props.logoSrc)}
-              style={{ width: 112, height: 112, objectFit: 'contain', borderRadius: 999, marginTop: 28, border: `3px solid ${props.doradoHex}` }}
-            />
+            <Img src={resolveCinemaSrc(props.logoSrc)} style={{ width: 108, height: 108, objectFit: 'contain', borderRadius: 999, marginTop: 26, border: `3px solid ${props.doradoHex}` }} />
           )}
-          <div style={{ marginTop: 14, color: props.doradoHex, fontSize: 26, fontWeight: 800, letterSpacing: 2, fontFamily: 'Georgia, serif', textShadow: '0 4px 12px rgba(0,0,0,0.9)' }}>
+          <div style={{ marginTop: 14, color: props.doradoHex, fontSize: 24, fontWeight: 800, letterSpacing: 2, fontFamily: 'Georgia, serif', textShadow: '0 4px 12px rgba(0,0,0,0.9)' }}>
             {props.marcaNombre}
           </div>
         </div>
       )}
+
+      <CinemaAtmosphere doradoHex={props.doradoHex} opacidadGrano={0.052} mostrarHaces={Boolean(escena.mostrarRayos)} />
     </AbsoluteFill>
   );
 };
 
 export const OleoYCineArchivo: React.FC<OleoYCineArchivoProps> = (props) => {
   const { fps } = useVideoConfig();
-  let cursor = 0;
+  const { duracionesFrames, transFrames } = useMemo(
+    () => calcularDuracionesTransicion(props.escenas.map((e) => e.duracionSeg), fps, 16),
+    [props.escenas, fps],
+  );
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#140C08' }}>
-      {props.escenas.map((esc) => {
-        const from = cursor;
-        const dur = Math.max(Math.round(fps * 1.5), Math.round(esc.duracionSeg * fps));
-        cursor += dur;
-        return (
-          <Sequence key={esc.id} from={from} durationInFrames={dur}>
-            <EscenaOleoRenderer escena={esc} props={props} />
-          </Sequence>
-        );
-      })}
+      <TransitionSeries>
+        {props.escenas.map((esc, idx) => (
+          <React.Fragment key={esc.id}>
+            <TransitionSeries.Sequence durationInFrames={duracionesFrames[idx]}>
+              <EscenaOleoRenderer escena={esc} props={props} />
+            </TransitionSeries.Sequence>
+            {idx < props.escenas.length - 1 && transFrames > 0 && (
+              <TransitionSeries.Transition
+                presentation={fade()}
+                timing={linearTiming({ durationInFrames: transFrames })}
+              />
+            )}
+          </React.Fragment>
+        ))}
+      </TransitionSeries>
 
-      {/* Cinta archivística fija superior (variante oleo_clasico) */}
       {props.variante === 'oleo_clasico' && props.cintaSuperior && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 175,
-            left: 0,
-            right: 0,
-            display: 'flex',
-            justifyContent: 'center',
-            pointerEvents: 'none',
-          }}
-        >
-          <div
-            style={{
-              backgroundColor: 'rgba(235, 222, 195, 0.86)',
-              border: `2px solid ${props.doradoHex}`,
-              padding: '8px 34px',
-              borderRadius: 6,
-              color: '#2A1D13',
-              fontSize: 22,
-              fontWeight: 800,
-              letterSpacing: '0.18em',
-              fontFamily: 'Georgia, serif',
-            }}
-          >
+        <div style={{ position: 'absolute', top: 158, left: 68, right: 68, display: 'flex', justifyContent: 'center', pointerEvents: 'none', zIndex: 48 }}>
+          <div style={{ backgroundColor: 'rgba(235, 222, 195, 0.90)', border: `2px solid ${props.doradoHex}`, padding: '8px 30px', borderRadius: 6, color: '#2A1D13', fontSize: autoFitFontSize(props.cintaSuperior, 21, 780, 0.62, 15), fontWeight: 800, letterSpacing: '0.16em', fontFamily: 'Georgia, serif' }}>
             {props.cintaSuperior}
           </div>
         </div>
       )}
 
-      <SubtitulosOleo
-        palabras={props.palabras}
-        variante={props.variante}
-        dorado={props.doradoHex}
-        crema={props.cremaHex}
-      />
-      {props.audioVozSrc && <Audio src={resolveSrc(props.audioVozSrc)} volume={1.0} />}
-      {props.audioMusicaSrc && <Audio src={resolveSrc(props.audioMusicaSrc)} volume={props.volumenMusica ?? 0.16} loop />}
+      <CinemaLightLeakFlash duracionesFrames={duracionesFrames} transFrames={transFrames} colorHex={props.doradoHex} />
+      <CinemaKaraokeSafe palabras={props.palabras} doradoHex={props.doradoHex} cremaHex={props.cremaHex} bottomPx={298} />
+      <CinemaProgressRail colorHex={props.doradoHex} bottomPx={208} marcaPie={props.marcaNombre.toUpperCase()} cremaHex={props.cremaHex} />
+      {props.audioVozSrc && <Audio src={resolveCinemaSrc(props.audioVozSrc)} volume={1.0} />}
+      {props.audioMusicaSrc && <Audio src={resolveCinemaSrc(props.audioMusicaSrc)} volume={props.volumenMusica ?? 0.14} loop />}
     </AbsoluteFill>
   );
 };
