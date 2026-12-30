@@ -12,13 +12,18 @@ import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
 import {
   CINEMA_EASE,
+  CINEMA_SLIDE_BLUR,
+  CinemaAnnotate,
   CinemaAtmosphere,
   CinemaKaraokeSafe,
+  CinemaLightLeakFlash,
   CinemaPhotoStage,
   CinemaProgressRail,
-  autoFitFontSize,
+  FONT_SANS,
+  FONT_SERIF,
   calcularDuracionesTransicion,
   resolveCinemaSrc,
+  useFitTextSafe,
 } from './CinemaKit';
 
 export interface PalabraAzulejo {
@@ -105,7 +110,7 @@ const OrlaAzulejosSVG: React.FC<{ primario: string; secundario: string; ocre: st
   return (
     <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
       <defs>
-        <pattern id="azulejoMurciaV2" width={tileSz} height={tileSz} patternUnits="userSpaceOnUse">
+        <pattern id="azulejoMurciaV3" width={tileSz} height={tileSz} patternUnits="userSpaceOnUse">
           <rect width={tileSz} height={tileSz} fill="#F3EDE0" stroke="#9B907E" strokeWidth="2.5" />
           <circle cx={tileSz / 2} cy={tileSz / 2} r="46" fill="none" stroke={primario} strokeWidth="6" />
           <polygon points={`${tileSz / 2},12 ${tileSz - 12},${tileSz / 2} ${tileSz / 2},${tileSz - 12} 12,${tileSz / 2}`} fill="none" stroke={secundario} strokeWidth="4.5" />
@@ -116,14 +121,10 @@ const OrlaAzulejosSVG: React.FC<{ primario: string; secundario: string; ocre: st
           <circle cx={tileSz} cy={tileSz} r="18" fill={primario} />
         </pattern>
       </defs>
-      <rect width={1080} height={1920} fill="url(#azulejoMurciaV2)" />
+      <rect width={1080} height={1920} fill="url(#azulejoMurciaV3)" />
       <rect x="96" y="168" width="888" height="1450" rx="14" fill="#F6F1E7" stroke={primario} strokeWidth="8" />
-      {Array.from({ length: 5 }).map((_, c) => (
-        <line key={`cv-${c}`} x1={96 + (c + 1) * 148} y1="168" x2={96 + (c + 1) * 148} y2="1618" stroke="#D5CBB8" strokeWidth="2" />
-      ))}
-      {Array.from({ length: 9 }).map((_, r) => (
-        <line key={`ch-${r}`} x1="96" y1={168 + (r + 1) * 145} x2="984" y2={168 + (r + 1) * 145} stroke="#D5CBB8" strokeWidth="2" />
-      ))}
+      {Array.from({ length: 5 }).map((_, c) => <line key={`cv-${c}`} x1={96 + (c + 1) * 148} y1="168" x2={96 + (c + 1) * 148} y2="1618" stroke="#D5CBB8" strokeWidth="2" />)}
+      {Array.from({ length: 9 }).map((_, r) => <line key={`ch-${r}`} x1="96" y1={168 + (r + 1) * 145} x2="984" y2={168 + (r + 1) * 145} stroke="#D5CBB8" strokeWidth="2" />)}
     </svg>
   );
 };
@@ -144,29 +145,67 @@ const CortinaAzulejos3D: React.FC<{ frame: number; primario: string; ocre: strin
         const c = idx % cols;
         const r = Math.floor(idx / cols);
         const delay = c * 1.1 + r * 0.9;
-        const ang = interpolate(frame, [delay, delay + 8], [0, 90], {
-          extrapolateLeft: 'clamp',
-          extrapolateRight: 'clamp',
-          easing: CINEMA_EASE,
-        });
+        const ang = interpolate(frame, [delay, delay + 8], [0, 90], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
         if (ang >= 89) return null;
-        return (
-          <div
-            key={idx}
-            style={{
-              position: 'absolute',
-              left: c * wTile,
-              top: r * hTile,
-              width: wTile - 2,
-              height: hTile - 2,
-              backgroundColor: (c + r) % 2 === 0 ? '#E8DEC8' : primario,
-              border: `2px solid ${ocre}`,
-              transform: `rotateY(${ang}deg)`,
-              backfaceVisibility: 'hidden',
-            }}
-          />
-        );
+        return <div key={idx} style={{ position: 'absolute', left: c * wTile, top: r * hTile, width: wTile - 2, height: hTile - 2, backgroundColor: (c + r) % 2 === 0 ? '#E8DEC8' : primario, border: `2px solid ${ocre}`, transform: `rotateY(${ang}deg)`, backfaceVisibility: 'hidden' }} />;
       })}
+    </div>
+  );
+};
+
+const CartelaSuperiorBlock: React.FC<{ escena: EscenaAzulejo; props: AzulejoMurcianoProps }> = ({
+  escena,
+  props,
+}) => {
+  const fs = useFitTextSafe({ text: escena.etiquetaSuperior, withinWidth: 740, fontFamily: FONT_SERIF, fontWeight: '900', maxFontSize: 32, minFontSize: 18 });
+  return (
+    <div style={{ position: 'absolute', top: 202, left: 126, right: 126, display: 'flex', justifyContent: 'center' }}>
+      <div style={{ backgroundColor: '#FAF5EA', border: `4px solid ${props.colorOcre}`, borderRadius: 12, padding: '14px 36px', textAlign: 'center', boxShadow: '0 8px 18px rgba(0,0,0,0.16)', maxWidth: 820 }}>
+        <div style={{ color: props.colorTinta, fontSize: fs, fontWeight: 900, fontFamily: FONT_SERIF, letterSpacing: 1 }}>
+          <CinemaAnnotate type="underline" color={props.colorOcre} strokeWidth={3} startFrame={6} durFrames={16}>
+            {escena.etiquetaSuperior}
+          </CinemaAnnotate>
+        </div>
+        {props.subtituloSerie && escena.tipo === 'tv_sonido' && <div style={{ color: '#6E5A44', fontSize: 21, fontWeight: 700, marginTop: 6, fontFamily: FONT_SANS }}>{props.subtituloSerie}</div>}
+      </div>
+    </div>
+  );
+};
+
+const TarjetaInferiorBlock: React.FC<{ escena: EscenaAzulejo; props: AzulejoMurcianoProps }> = ({
+  escena,
+  props,
+}) => {
+  const fs = useFitTextSafe({ text: escena.textoTarjetaInferior, withinWidth: 740, fontFamily: FONT_SERIF, fontWeight: '900', maxFontSize: 32, minFontSize: 18, maxLines: 2 });
+  return (
+    <div style={{ position: 'absolute', bottom: 425, left: 128, right: 128, display: 'flex', justifyContent: 'center' }}>
+      <div style={{ width: '100%', backgroundColor: '#FFFDF7', border: `4px solid ${props.colorAzulejoPrimario}`, borderRadius: 12, padding: '18px 26px', textAlign: 'center', color: props.colorTinta, fontSize: fs, fontWeight: 900, fontFamily: FONT_SERIF, boxShadow: '0 12px 24px rgba(0,0,0,0.16)' }}>
+        {escena.textoTarjetaInferior}
+      </div>
+    </div>
+  );
+};
+
+const CalendarioCifraBlock: React.FC<{ escena: EscenaAzulejo; props: AzulejoMurcianoProps }> = ({
+  escena,
+  props,
+}) => {
+  const frame = useCurrentFrame();
+  const pulse = 1 + Math.sin(frame / 12) * 0.025;
+  const mes = escena.mesTexto || 'ARCHIVO';
+  const cifra = escena.cifraTexto || '1912';
+  const fsMes = useFitTextSafe({ text: mes, withinWidth: 500, fontFamily: FONT_SERIF, fontWeight: '900', maxFontSize: 42, minFontSize: 22, letterSpacing: '4px' });
+  const fsCifra = useFitTextSafe({ text: cifra, withinWidth: 500, fontFamily: FONT_SERIF, fontWeight: '900', maxFontSize: 130, minFontSize: 48 });
+
+  return (
+    <div style={{ width: 570, backgroundColor: '#FFFDF7', border: `7px solid ${props.colorTinta}`, borderRadius: 24, overflow: 'hidden', boxShadow: '0 22px 42px rgba(0,0,0,0.22)', textAlign: 'center', transform: `scale(${pulse})` }}>
+      <div style={{ backgroundColor: '#A82622', color: '#FFFFFF', padding: '20px 18px', fontSize: fsMes, fontWeight: 900, fontFamily: FONT_SERIF, letterSpacing: 4 }}>{mes}</div>
+      <div style={{ padding: '56px 22px' }}>
+        <CinemaAnnotate type="circle" color={props.colorOcre} strokeWidth={5} startFrame={8} durFrames={20}>
+          <div style={{ color: props.colorTinta, fontSize: fsCifra, fontWeight: 900, fontFamily: FONT_SERIF, lineHeight: 1, padding: '0 18px' }}>{cifra}</div>
+        </CinemaAnnotate>
+        {escena.subCifraTexto && <div style={{ marginTop: 22, backgroundColor: props.colorAzulejoPrimario, color: '#FFFFFF', display: 'inline-block', padding: '10px 26px', borderRadius: 10, fontSize: 22, fontWeight: 800, fontFamily: FONT_SANS }}>{escena.subCifraTexto}</div>}
+      </div>
     </div>
   );
 };
@@ -178,22 +217,11 @@ const EscenaAzulejoRenderer: React.FC<{ escena: EscenaAzulejo; props: AzulejoMur
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const ent = spring({ frame, fps, config: { damping: 15, stiffness: 122 } });
-  const pulse = 1 + Math.sin(frame / 12) * 0.025;
 
   return (
     <AbsoluteFill style={{ overflow: 'hidden' }}>
       <OrlaAzulejosSVG primario={props.colorAzulejoPrimario} secundario={props.colorAzulejoSecundario} ocre={props.colorOcre} />
-
-      <div style={{ position: 'absolute', top: 202, left: 126, right: 126, display: 'flex', justifyContent: 'center' }}>
-        <div style={{ backgroundColor: '#FAF5EA', border: `4px solid ${props.colorOcre}`, borderRadius: 12, padding: '14px 36px', textAlign: 'center', boxShadow: '0 8px 18px rgba(0,0,0,0.16)', maxWidth: 820 }}>
-          <div style={{ color: props.colorTinta, fontSize: autoFitFontSize(escena.etiquetaSuperior, 32, 740, 0.58, 20), fontWeight: 900, fontFamily: 'Georgia, serif', letterSpacing: 1 }}>
-            {escena.etiquetaSuperior}
-          </div>
-          {props.subtituloSerie && escena.tipo === 'tv_sonido' && (
-            <div style={{ color: '#6E5A44', fontSize: 21, fontWeight: 700, marginTop: 4 }}>{props.subtituloSerie}</div>
-          )}
-        </div>
-      </div>
+      <CartelaSuperiorBlock escena={escena} props={props} />
 
       <div style={{ position: 'absolute', top: 355, left: 128, right: 128, height: 780, display: 'flex', alignItems: 'center', justifyContent: 'center', transform: `scale(${0.92 + 0.08 * ent})` }}>
         {escena.tipo === 'tv_sonido' && (
@@ -213,31 +241,13 @@ const EscenaAzulejoRenderer: React.FC<{ escena: EscenaAzulejo; props: AzulejoMur
           </svg>
         )}
 
-        {(escena.tipo === 'calendario_hito' || escena.tipo === 'cifra_gigante') && (
-          <div style={{ width: 570, backgroundColor: '#FFFDF7', border: `7px solid ${props.colorTinta}`, borderRadius: 24, overflow: 'hidden', boxShadow: '0 22px 42px rgba(0,0,0,0.22)', textAlign: 'center', transform: `scale(${pulse})` }}>
-            <div style={{ backgroundColor: '#A82622', color: '#FFFFFF', padding: '20px 18px', fontSize: autoFitFontSize(escena.mesTexto || 'ARCHIVO', 42, 510, 0.65, 24), fontWeight: 900, fontFamily: 'Georgia, serif', letterSpacing: 4 }}>
-              {escena.mesTexto || 'ARCHIVO'}
-            </div>
-            <div style={{ padding: '56px 22px' }}>
-              <div style={{ color: props.colorTinta, fontSize: autoFitFontSize(escena.cifraTexto || '1912', 132, 500, 0.58, 56), fontWeight: 900, fontFamily: 'Georgia, serif', lineHeight: 1 }}>
-                {escena.cifraTexto || '1912'}
-              </div>
-              {escena.subCifraTexto && (
-                <div style={{ marginTop: 22, backgroundColor: props.colorAzulejoPrimario, color: '#FFFFFF', display: 'inline-block', padding: '10px 26px', borderRadius: 10, fontSize: autoFitFontSize(escena.subCifraTexto, 24, 460, 0.6, 16), fontWeight: 800 }}>
-                  {escena.subCifraTexto}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
+        {(escena.tipo === 'calendario_hito' || escena.tipo === 'cifra_gigante') && <CalendarioCifraBlock escena={escena} props={props} />}
 
         {escena.tipo === 'sobre_encargo' && (
           <svg width="640" height="500" viewBox="0 0 640 520">
             <rect x="60" y="160" width="520" height="310" rx="14" fill="#FAF4E6" stroke={props.colorAzulejoPrimario} strokeWidth="7" />
             <polygon points="85,160 320,30 555,160" fill="#EAE0CA" stroke={props.colorAzulejoPrimario} strokeWidth="7" />
-            <text x="320" y="255" textAnchor="middle" fill={props.colorOcre} fontSize={autoFitFontSize(escena.tituloSobre || 'DOCUMENTO', 38, 440, 0.62, 22)} fontWeight="900" fontFamily="Georgia, serif">
-              {escena.tituloSobre || 'DOCUMENTO'}
-            </text>
+            <text x="320" y="255" textAnchor="middle" fill={props.colorOcre} fontSize="34" fontWeight="900" fontFamily={FONT_SERIF}>{escena.tituloSobre || 'DOCUMENTO'}</text>
             <circle cx="320" cy="355" r="24" fill="#B22424" />
           </svg>
         )}
@@ -254,7 +264,7 @@ const EscenaAzulejoRenderer: React.FC<{ escena: EscenaAzulejo; props: AzulejoMur
                       <path d="M26,144 Q80,96 134,144 Z" fill={props.colorAzulejoPrimario} />
                     </svg>
                   </div>
-                  <div style={{ backgroundColor: '#FFFDF7', border: `4px solid ${props.colorAzulejoPrimario}`, borderRadius: 10, padding: '12px 22px', color: props.colorTinta, fontSize: autoFitFontSize(nms[idx], 26, 280, 0.58, 18), fontWeight: 900, fontFamily: 'Georgia, serif' }}>{nms[idx]}</div>
+                  <div style={{ backgroundColor: '#FFFDF7', border: `4px solid ${props.colorAzulejoPrimario}`, borderRadius: 10, padding: '12px 22px', color: props.colorTinta, fontSize: 24, fontWeight: 900, fontFamily: FONT_SERIF }}>{nms[idx]}</div>
                 </div>
               ))}
             </div>
@@ -279,9 +289,7 @@ const EscenaAzulejoRenderer: React.FC<{ escena: EscenaAzulejo; props: AzulejoMur
           return (
             <div style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24 }}>
               {nms.slice(0, 4).map((nom, idx) => (
-                <div key={idx} style={{ backgroundColor: '#FFFDF7', border: `5px solid ${props.colorAzulejoPrimario}`, borderRadius: 14, padding: '32px 18px', textAlign: 'center', color: props.colorTinta, fontSize: autoFitFontSize(nom, 30, 320, 0.58, 20), fontWeight: 900, fontFamily: 'Georgia, serif', boxShadow: '0 10px 20px rgba(0,0,0,0.12)' }}>
-                  {nom}
-                </div>
+                <div key={idx} style={{ backgroundColor: '#FFFDF7', border: `5px solid ${props.colorAzulejoPrimario}`, borderRadius: 14, padding: '32px 18px', textAlign: 'center', color: props.colorTinta, fontSize: 28, fontWeight: 900, fontFamily: FONT_SERIF, boxShadow: '0 10px 20px rgba(0,0,0,0.12)' }}>{nom}</div>
               ))}
             </div>
           );
@@ -293,7 +301,7 @@ const EscenaAzulejoRenderer: React.FC<{ escena: EscenaAzulejo; props: AzulejoMur
             <div style={{ display: 'flex', justifyContent: 'space-around', width: '100%', gap: 20 }}>
               {nms.slice(0, 3).map((nom, idx) => (
                 <div key={idx} style={{ flex: 1, backgroundColor: '#FAF4E6', border: `5px solid ${props.colorOcre}`, borderRadius: 18, padding: '60px 12px', textAlign: 'center', transform: `translateY(${Math.sin(frame / 11 + idx) * 8}px)` }}>
-                  <div style={{ color: props.colorAzulejoPrimario, fontSize: autoFitFontSize(nom, 28, 220, 0.62, 18), fontWeight: 900, fontFamily: 'Georgia, serif' }}>{nom}</div>
+                  <div style={{ color: props.colorAzulejoPrimario, fontSize: 24, fontWeight: 900, fontFamily: FONT_SERIF }}>{nom}</div>
                 </div>
               ))}
             </div>
@@ -301,14 +309,9 @@ const EscenaAzulejoRenderer: React.FC<{ escena: EscenaAzulejo; props: AzulejoMur
         })()}
       </div>
 
-      <div style={{ position: 'absolute', bottom: 425, left: 128, right: 128, display: 'flex', justifyContent: 'center' }}>
-        <div style={{ width: '100%', backgroundColor: '#FFFDF7', border: `4px solid ${props.colorAzulejoPrimario}`, borderRadius: 12, padding: '18px 26px', textAlign: 'center', color: props.colorTinta, fontSize: autoFitFontSize(escena.textoTarjetaInferior, 32, 740, 0.56, 20), fontWeight: 900, fontFamily: 'Georgia, serif', boxShadow: '0 12px 24px rgba(0,0,0,0.16)' }}>
-          {escena.textoTarjetaInferior}
-        </div>
-      </div>
-
+      <TarjetaInferiorBlock escena={escena} props={props} />
       <CortinaAzulejos3D frame={frame} primario={props.colorAzulejoPrimario} ocre={props.colorOcre} />
-      <CinemaAtmosphere claro opacidadGrano={0.04} />
+      <CinemaAtmosphere claro opacidadGrano={0.20} />
     </AbsoluteFill>
   );
 };
@@ -336,12 +339,14 @@ export const AzulejoMurciano: React.FC<AzulejoMurcianoProps> = (props) => {
                     ? linearTiming({ durationInFrames: transFrames })
                     : springTiming({ config: { damping: 24, stiffness: 170 }, durationInFrames: transFrames })
                 }
+                motionBlur={idx % 2 === 0 ? undefined : CINEMA_SLIDE_BLUR}
               />
             )}
           </React.Fragment>
         ))}
       </TransitionSeries>
 
+      <CinemaLightLeakFlash duracionesFrames={duracionesFrames} transFrames={transFrames} colorHex={props.colorOcre} />
       <CinemaKaraokeSafe palabras={props.palabras} doradoHex={props.colorOcre} cremaHex={props.colorTinta} colorActiva="#A82622" estilo="tinta_papel" bottomPx={292} />
       <CinemaProgressRail colorHex={props.colorAzulejoPrimario} bottomPx={208} marcaPie="@LASCORRELATIVASMURCIANAS" cremaHex={props.colorTinta} />
       {props.audioVozSrc && <Audio src={resolveCinemaSrc(props.audioVozSrc)} volume={1.0} />}
