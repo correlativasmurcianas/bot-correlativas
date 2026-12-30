@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import html as html_lib
+import importlib
+import importlib.util
 import io
 import json
 import os
@@ -34,12 +36,11 @@ import meta_api
 import notificador
 
 DDGS: Any = None
-try:
-    from ddgs import DDGS as _DDGS
-
-    DDGS = _DDGS
-except Exception:
-    pass
+if importlib.util.find_spec("ddgs") is not None:
+    try:
+        DDGS = getattr(importlib.import_module("ddgs"), "DDGS", None)
+    except Exception:
+        DDGS = None
 
 if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
@@ -53,7 +54,7 @@ WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 META_IG_ID = os.environ.get("META_IG_ID", "").strip()
 META_ACCESS_TOKEN = os.environ.get("META_ACCESS_TOKEN", "").strip()
 
-RUBRICA_VER = "v4.5"
+RUBRICA_VER = "v4.6"
 DEADLINE_JOB_S = 540
 TAB_CREATIVO = "Auditoria_Creativa_Reels"
 TAB_PROPUESTAS = "Propuestas_Mejora"
@@ -76,6 +77,13 @@ CAPACIDADES_CINEMA_KIT_V2: dict[str, Any] = {
         "CinemaProgressRail (barra progreso + marca segura)",
         "autoFitFontSize (evita cortes como 'MUR' o 'risto Yacen')",
         "TransitionSeries (fade + slide con springTiming/linearTiming compensando audio)",
+    ],
+    "garantias_nucleo_v25": [
+        "Alineación Whisper -> texto literal del guion (cero 'Zarcillo'/'Gonia')",
+        "Anti-cruce de advocaciones/pasos + lectura literal de texto_visible + umbral 8/10",
+        "Presupuestos seguros de texto para evitar desbordes sin tocar los .tsx",
+        "Eliminada escena mapa_ruta genérica ARCHIVO -> MURCIA en DioramaPapel",
+        "QA con hoja de contacto 9:16 real (1080x960, 4x2 tiles de 270x480)",
     ],
     "modos_remotion_v2": [
         "HistoriaIlustrada", "ProcesionNocturna", "CronicaAtmosferica",
@@ -304,14 +312,17 @@ def _flujo_optico_par(prev_bgr: np.ndarray, next_bgr: np.ndarray) -> tuple[float
 
 
 def _detectar_cortes_reales(mp4_path: str, dur_s: float) -> tuple[int, float]:
-    try:
-        from scenedetect import ContentDetector, detect
-
-        scenes = detect(mp4_path, ContentDetector(threshold=26.0))
-        cortes = max(0, len(scenes) - 1)
-        return cortes, round((cortes * 10.0) / max(1.0, dur_s), 2)
-    except Exception:
-        pass
+    if importlib.util.find_spec("scenedetect") is not None:
+        try:
+            sc_mod = importlib.import_module("scenedetect")
+            det_fn = getattr(sc_mod, "detect", None)
+            cd_cls = getattr(sc_mod, "ContentDetector", None)
+            if callable(det_fn) and callable(cd_cls):
+                scenes = det_fn(mp4_path, cd_cls(threshold=26.0))
+                cortes = max(0, len(scenes) - 1)
+                return cortes, round((cortes * 10.0) / max(1.0, dur_s), 2)
+        except Exception:
+            pass
 
     cap = cv2.VideoCapture(mp4_path)
     try:
@@ -470,20 +481,22 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict[str, Any]:
             pares_sim = [hl.similitud_dhash(dhashes[0], dhashes[i]) for i in (2, 4, 6) if i < len(dhashes)]
             sim_int = round(sum(pares_sim) / max(1, len(pares_sim)), 3)
 
-        tira = Image.new("RGB", (720, 1440), (18, 18, 18))
-        try:
+        # Hoja de contacto en 9:16 REAL (4x2 tiles de 270x480) sin deformar
+        with Image.new("RGB", (1080, 960), (18, 18, 18)) as tira:
             draw = ImageDraw.Draw(tira)
             for idx, (ts_v, fr_bgr) in enumerate(frames_tira[:8]):
-                x0, y0 = (idx % 2) * 360, (idx // 2) * 360
-                with Image.fromarray(cv2.cvtColor(fr_bgr, cv2.COLOR_BGR2RGB)).resize((360, 360), Image.Resampling.LANCZOS) as pil_f:
-                    tira.paste(pil_f, (x0, y0))
-                draw.rectangle([x0, y0, x0 + 165, y0 + 24], fill=(0, 0, 0))
-                draw.text((x0 + 6, y0 + 5), f"{modo[:9]} t={ts_v:.2f}s", fill=(255, 214, 122))
+                x0, y0 = (idx % 4) * 270, (idx // 4) * 480
+                with Image.fromarray(cv2.cvtColor(fr_bgr, cv2.COLOR_BGR2RGB)) as raw_f:
+                    pil_f = raw_f.resize((270, 480), Image.Resampling.LANCZOS)
+                    try:
+                        tira.paste(pil_f, (x0, y0))
+                    finally:
+                        pil_f.close()
+                draw.rectangle([x0, y0, x0 + 150, y0 + 22], fill=(0, 0, 0))
+                draw.text((x0 + 5, y0 + 4), f"{modo[:8]} {ts_v:.1f}s", fill=(255, 214, 122))
             with io.BytesIO() as buf:
-                tira.save(buf, format="JPEG", quality=82)
+                tira.save(buf, format="JPEG", quality=88)
                 tira_jpg = buf.getvalue()
-        finally:
-            tira.close()
 
         return {
             "ok": True, "duracion_s": dur, "resolucion": f"{w}x{h}",
@@ -561,9 +574,15 @@ def recopilar_muestras_por_modo() -> list[dict[str, str]]:
                 vid_id = ""
         if not vid_id:
             continue
+        ref_ed = " | ".join(
+            str(r[i] or "").strip()[:110]
+            for i in (3, 4, 5)
+            if i < len(r) and str(r[i] or "").strip()
+        )[:280]
         elegidos[modo] = {
             "id_reel": id_reel, "modo": modo, "cofradia": str(r[2] or ""),
             "vid_id": vid_id, "url": str(r[14] or ""),
+            "referencia_editorial": ref_ed,
         }
         if len(elegidos) >= 7:
             break
@@ -896,6 +915,7 @@ def auditar_video_comite_real(
     mp4_bytes = bytes(it.get("mp4_bytes") or b"")
     proxy = hl.generar_proxy_analisis_mp4(mp4_bytes) if mp4_bytes else b""
     modo_str = str(it.get("modo") or "")
+    ref_ed = str(it.get("referencia_editorial") or "")
     met_modo = metricas_ig.get(f"REEL_{modo_str}", metricas_ig.get(modo_str, {}))
     red_modo, red_sim = _detectar_redundancia_dhash(it, otras_inspecciones)
 
@@ -915,28 +935,32 @@ def auditar_video_comite_real(
     def _ag_montador() -> dict[str, Any] | None:
         p = (
             f"Agente 1 — MONTADOR SENIOR REELS ({modo_str} · {it.get('cofradia', '')}).\n"
+            f"Referencia esperada del documento: {ref_ed or '(sin referencia)'}\n"
             f"Telemetría real: {json.dumps(tele)}\n"
-            f"Motor disponible: {json.dumps(CAPACIDADES_CINEMA_KIT_V2['primitivas_disponibles'], ensure_ascii=False)}\n"
-            "PENALIZA FUERTE (nota<=4) si ves: 1) iconos tapando letras o texto cortado (ej: 'risto Yacen', 'MUR'); "
-            "2) palabras pegadas en subtítulos (ej: 'PENITENCIALESDE', 'CÓRDOBAY', 'CONSERVADOEN'); "
-            "3) caja vacía 'RECREACIÓN ILUSTRADA' sin dibujo; 4) caramelos en cofradías solemnes "
-            "(Yacente/Refugio/Sepulcro/Servitas); 5) foto ajena o de otra cofradía; "
-            "6) hook borroso, cortes/10s < 2.0 o estética plana sin grano/transiciones CinemaKit v2.\n"
-            'SOLO JSON: {"nota":6,"hallazgo":"...","accion":"..."}'
+            "INSTRUCCIÓN CRÍTICA: Lee LITERALMENTE cualquier rótulo impreso en grabados/fotos y los subtítulos karaoke en la hoja 9:16.\n"
+            "PENALIZA FUERTE (nota<=3) si ves CUALQUIERA de estos fallos:\n"
+            "1) Erratas en nombres o palabras en subtítulos (ej: 'Zarcillo', 'Gonia', 'sesión' por 'cesión', 'entrejo', 'PENITENCIALESDE').\n"
+            "2) Grabado o foto que nombra o muestra OTRA advocación, otro Cristo/Virgen u otra ciudad (ej: 'Cristo de la Columna' en vídeo del 'Cristo de la Agonía').\n"
+            "3) Titular cortado, saliéndose del pergamino/marco o frases fusionadas ('...en la', '¿Qué ocultaba').\n"
+            "4) Mapa abstracto tipo 'ARCHIVO -> MURCIA' sin mapa real.\n"
+            "5) Edificios en ruinas/corral/genéricos sin relación con la iglesia o paso pedido, o caramelos en cofradía solemne.\n"
+            "6) Iconos tapando letras, recuadro vacío 'RECREACIÓN ILUSTRADA', hook borroso o cortes/10s < 2.0.\n"
+            'SOLO JSON: {"nota":6,"texto_detectado_en_fotos":"...","hallazgo":"...","accion":"..."}'
         )
         return ia_comite.analizar_video_multimotor(
             p, mp4_bytes=proxy, tira_jpg=tira_bytes,
-            max_seg=80, max_tokens=650, tarea="auditar", nivel_razonamiento="LOW",
+            max_seg=80, max_tokens=720, tarea="auditar", nivel_razonamiento="LOW",
             claves_requeridas=("nota", "hallazgo"),
         )
 
     def _ag_divulgador() -> dict[str, Any] | None:
         p = (
             f"Agente 2 — DIVULGADOR HISTÓRICO & RETENCIÓN ({modo_str} · {it.get('cofradia', '')}).\n"
+            f"Referencia: {ref_ed or '(sin referencia)'}\n"
             f"Métricas IG del modo: {json.dumps(met_modo, ensure_ascii=False)}\n"
             f"Telemetría: dur={tele['dur_s']}s, cortes/10s={tele['cortes_10s']}, hook_delta={it.get('hook_3s_delta')}.\n"
-            "Penaliza si se leen siglas de archivo en voz (AMM/AC/1592-1593), si el titular se trunca en preposición "
-            "o si habla más de otras ciudades (Sevilla/Granada/Córdoba) que de Murcia.\n"
+            "Penaliza fuerte si: hay clickbait hueco ('misterioso convento', '¿te imaginas qué ordenaban?' sin resolver), "
+            "se leen siglas de archivo en voz (AMM/AC/NOT/1592-1593), el titular se trunca o se desvía a otras ciudades.\n"
             f"Sugiere mejor modo de {estilos_disp}.\n"
             'SOLO JSON: {"nota":6,"hallazgo":"...","estilo_sugerido":"ProcesionNocturna"}'
         )
@@ -950,7 +974,7 @@ def auditar_video_comite_real(
             f"Agente 3 — INGENIERO DE AUDIO BROADCAST ({modo_str}).\n"
             f"LUFS={tele['lufs_i']} (objetivo -16 a -12), TruePeak={tele['true_peak_db']}dBTP (≤ -0.5), "
             f"LRA={tele['lra_lu']}, vol_medio={it.get('vol_medio_db')}dB, silencio={tele['silencio_pct']}%.\n"
-            "Penaliza voz plana robótica, pitido electrónico de fondo o falta de pausas naturales.\n"
+            "Penaliza voz plana/robótica/acelerada sin gancho, pitidos de fondo o falta de pausas naturales.\n"
             'SOLO JSON: {"nota":7,"hallazgo":"..."}'
         )
         return ia_comite.analizar_texto_multimotor(
@@ -1005,7 +1029,10 @@ def auditar_video_comite_real(
             nota_k = _parse_nota_1_10(ag_res.get("nota"), 0)
             num += nota_k * w_p
             den += w_p
-            partes_diag.append(f"{etiquetas[k]}:{nota_k}/10 {str(ag_res.get('hallazgo') or '')[:165]}")
+            extra_txt = ""
+            if k == "montador" and ag_res.get("texto_detectado_en_fotos"):
+                extra_txt = f" [txt:{str(ag_res['texto_detectado_en_fotos'])[:60]}]"
+            partes_diag.append(f"{etiquetas[k]}:{nota_k}/10 {str(ag_res.get('hallazgo') or '')[:150]}{extra_txt}")
 
     nota_final = 0 if sin_vision_real else (int(round(num / den)) if den > 0 else 0)
     if nota_final > 0 and tele["apertura_borrosa"]:
@@ -1091,14 +1118,16 @@ def reauditar_video_demo_lab(
 
     proxy = hl.generar_proxy_analisis_mp4(mp4_bytes)
     prompt_demo = (
-        f"Inspector QA FAIL-CLOSED de '@lascorrelativasmurcianas'. Re-audita este MP4 DEMO:\n"
+        f"Inspector QA FAIL-CLOSED de '@lascorrelativasmurcianas'. Re-audita este MP4 DEMO (hoja 9:16 real):\n"
         f"- Modo: {modo} | Cofradía: {cofradia} | Propuesta: {titulo_propuesta}\n"
         f"- Objetivo: {que_hara[:1100]}\n"
         f"- Telemetría real: dur={met['duracion_s']}s | cortes/10s={met['cortes_por_10s']} | "
         f"mov={met['mov_global']} | nitidez_f0={met['nitidez_f0']} | LUFS={lufs_i} | "
         f"TP={tp_db}dBTP | silencio={met.get('silencio_pct')}% | safe_bottom_alert={met.get('alerta_safe_bottom')}.\n"
-        "RECHAZA (`cumple_objetivo:false`, `nota_1_10<=4`) si ves: iconos tapando letras, texto cortado, "
-        "palabras pegadas en karaoke, recuadro vacío 'RECREACIÓN ILUSTRADA', caramelos en cofradía solemne o foto ajena.\n"
+        "RECHAZA (`cumple_objetivo:false`, `nota_1_10<=3`) si ves: erratas en nombres históricos o subtítulos "
+        "('Zarcillo', 'Gonia', 'sesión'), grabado/foto de otra advocación o ciudad, edificio en ruinas/genérico, "
+        "titular desbordado/cortado o frases fusionadas, mapa inventado 'ARCHIVO -> MURCIA', iconos tapando letras, "
+        "palabras pegadas, recuadro vacío 'RECREACIÓN ILUSTRADA' o caramelos en cofradía solemne.\n"
         'SOLO JSON: {"nota_1_10":7,"cumple_objetivo":true,"diagnostico_duro":"..."}'
     )
     dg = ia_comite.analizar_video_multimotor(
@@ -1184,17 +1213,18 @@ def generar_propuestas_y_tendencias(
     prompt = f"""Director Creativo Jefe de '@lascorrelativasmurcianas' (documental histórico museográfico de Murcia, cero neones).
 Diagnóstico Comité 4 Agentes: {json.dumps(diagnosticos, ensure_ascii=False)}
 Bucle Feedback_IG_Auto: {json.dumps(fb_ig_auto, ensure_ascii=False)}
-Capacidades REALES verificadas (incluye CinemaKit v2 y los 12 modos ya actualizados): {construir_inventario_herramientas_reales()}
+Capacidades REALES verificadas (incluye CinemaKit v2 y núcleo v2.5): {construir_inventario_herramientas_reales()}
 Rechazos editor humano: {feedback_h or '(Ninguno)'}
 Métricas IG: {json.dumps(metricas_ig, ensure_ascii=False)[:1800]}
 Evidencia externa real: videos={json.dumps(videos_vistos, ensure_ascii=False)[:2200]} | ig={json.dumps(ig_reales, ensure_ascii=False)[:1000]} | web={json.dumps(web_items, ensure_ascii=False)[:900]}
 
-REGLAS ANTI-CLON:
-1) NO propongas volver a crear primitivas que ya existen en `cinema_kit_v2` (grano, light leaks, Ken Burns, karaoke anticolisión, TransitionSeries, placa museográfica).
-2) Para mejoras reales, apunta `archivos` a `remotion_tv/src/CinemaKit.tsx`, a alguno de los 12 modos `.tsx` o a `remotion_tv/src/LabEditorial.tsx`.
-3) No des por instalados paquetes opcionales de `upgrades_opcionales_futuros` hasta que estén en `package.json`.
-4) Si no hay evidencias externas reales, devuelve `"tendencias_adaptadas": []`.
-SOLO JSON: {{"tendencias_adaptadas":[{{"tendencia_viral":"...","tipo_evidencia":"VIDEO_VISTO|META_API_IG|ARTICULO_WEB","url_fuente":"https://...","como_adaptar_murcia":"...","que_descartar":"...","idea_modo_nuevo":"..."}}],"propuestas":[{{"tipo":"MEJORA_MODO|NUEVO_MODO","titulo":"...","que_falla":"...","causa_raiz":"...","que_hara":"...","riesgo":"BAJO|MEDIO","garantias":"...","archivos":["remotion_tv/src/CinemaKit.tsx"],"especificacion_tecnica":"..."}}]}}"""
+REGLAS ANTI-CLON Y RIGOR:
+1) NO propongas volver a crear primitivas que ya existen en `cinema_kit_v2` ni en `garantias_nucleo_v25`.
+2) Prioriza mejoras transversales en `departamento_audiovisual.py`, `auditor_reels.py` y `herramientas_lab.py` que mejoren todos los modos sin romper los modos legados de Instagram.
+3) Prohibido proponer mapas abstractos sin geografía real (`ARCHIVO -> MURCIA`) o clickbait hueco.
+4) No des por instalados paquetes opcionales de `upgrades_opcionales_futuros` hasta que estén en `package.json`.
+5) Si no hay evidencias externas reales, devuelve `"tendencias_adaptadas": []`.
+SOLO JSON: {{"tendencias_adaptadas":[{{"tendencia_viral":"...","tipo_evidencia":"VIDEO_VISTO|META_API_IG|ARTICULO_WEB","url_fuente":"https://...","como_adaptar_murcia":"...","que_descartar":"...","idea_modo_nuevo":"..."}}],"propuestas":[{{"tipo":"MEJORA_MODO|NUEVO_MODO","titulo":"...","que_falla":"...","causa_raiz":"...","que_hara":"...","riesgo":"BAJO|MEDIO","garantias":"...","archivos":["departamento_audiovisual.py"],"especificacion_tecnica":"..."}}]}}"""
 
     d = ia_comite.analizar_texto_multimotor(
         prompt, max_seg=90, max_tokens=2400, tarea="estrategia",
@@ -1227,7 +1257,7 @@ SOLO JSON: {{"tendencias_adaptadas":[{{"tendencia_viral":"...","tipo_evidencia":
 def main() -> int:
     t_inicio = time.time()
     print("==========================================================")
-    print(f"  AUDITOR CREATIVO DE REELS {RUBRICA_VER} (CINEMAKIT V2 + QA)")
+    print(f"  AUDITOR CREATIVO DE REELS {RUBRICA_VER} (9:16 REAL + RIGOR)")
     print("==========================================================")
     _asegurar_pestanas()
     fecha_str = datetime.now(TZ_ES).strftime("%d/%m/%Y %H:%M")
