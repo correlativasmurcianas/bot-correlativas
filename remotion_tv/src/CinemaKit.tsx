@@ -25,9 +25,6 @@ export const resolveCinemaSrc = (src?: string): string => {
   return staticFile(trimmed.replace(/^\/+/, ''));
 };
 
-/**
- * Calcula tamaño de fuente seguro para que NUNCA se desborde ni corte una palabra.
- */
 export const autoFitFontSize = (
   texto: string,
   baseSize: number,
@@ -40,21 +37,22 @@ export const autoFitFontSize = (
   return Math.max(minSize, Math.min(baseSize, Math.floor(est)));
 };
 
-/**
- * Reparte duraciones para <TransitionSeries> compensando exactamente el solape
- * de las transiciones, de modo que la duración total coincida con el audio.
- */
 export const calcularDuracionesTransicion = (
   duracionesSeg: number[],
   fps: number,
   transDeseadaFrames = 12,
 ): { duracionesFrames: number[]; transFrames: number } => {
-  const raw = duracionesSeg.map((s) => Math.max(Math.round(fps * 1.5), Math.round(s * fps)));
+  const raw = duracionesSeg.map((s) =>
+    Math.max(Math.round(fps * 1.5), Math.round(s * fps)),
+  );
   if (raw.length <= 1) {
     return { duracionesFrames: raw, transFrames: 0 };
   }
   const minDur = Math.min(...raw);
-  const transFrames = Math.max(4, Math.min(transDeseadaFrames, Math.floor(minDur / 4)));
+  const transFrames = Math.max(
+    4,
+    Math.min(transDeseadaFrames, Math.floor(minDur / 4)),
+  );
   const expandidas = raw.map((d, idx) =>
     idx < raw.length - 1 ? d + transFrames : d,
   );
@@ -62,8 +60,8 @@ export const calcularDuracionesTransicion = (
 };
 
 /**
- * Grano cinematográfico ultraligero (CSS puro, rápido en CPU) + viñeta óptica +
- * barrido sutil de luz de proyector.
+ * Grano cinematográfico rápido en CPU (cero <feTurbulence> pesado) + viñeta óptica
+ * + barrido de proyector + polvo dorado flotando en dos planos de profundidad.
  */
 export const CinemaAtmosphere: React.FC<{
   doradoHex?: string;
@@ -73,7 +71,7 @@ export const CinemaAtmosphere: React.FC<{
   claro?: boolean;
 }> = ({
   doradoHex = '#E8BC5A',
-  opacidadGrano = 0.045,
+  opacidadGrano = 0.048,
   mostrarHaces = true,
   mostrarMotas = true,
   claro = false,
@@ -81,17 +79,18 @@ export const CinemaAtmosphere: React.FC<{
   const frame = useCurrentFrame();
   const motas = useMemo(
     () =>
-      Array.from({ length: 22 }, (_, i) => ({
+      Array.from({ length: 28 }, (_, i) => ({
         x: (i * 53 + 17) % 100,
         y0: (i * 37 + 11) % 100,
-        r: 2 + (i % 4) * 1.2,
-        spd: 0.03 + (i % 5) * 0.014,
-        phase: i * 1.3,
+        r: i % 5 === 0 ? 4.4 : 1.8 + (i % 3) * 0.9,
+        spd: i % 5 === 0 ? 0.075 : 0.032 + (i % 4) * 0.012,
+        phase: i * 1.37,
+        blur: i % 5 === 0,
       })),
     [],
   );
 
-  const sweepX = -35 + ((frame * 0.16) % 170);
+  const sweepX = -45 + ((frame * 0.14) % 190);
 
   return (
     <AbsoluteFill style={{ pointerEvents: 'none', overflow: 'hidden' }}>
@@ -99,9 +98,10 @@ export const CinemaAtmosphere: React.FC<{
         <div
           style={{
             position: 'absolute',
-            inset: '-20%',
-            background: `linear-gradient(112deg, transparent 36%, ${doradoHex}14 50%, transparent 64%)`,
-            transform: `translateX(${sweepX * 0.45}%)`,
+            inset: '-25%',
+            background: `linear-gradient(114deg, transparent 34%, ${doradoHex}1A 50%, transparent 66%)`,
+            transform: `translateX(${sweepX * 0.42}%)`,
+            mixBlendMode: 'screen',
           }}
         />
       )}
@@ -114,9 +114,9 @@ export const CinemaAtmosphere: React.FC<{
           style={{ position: 'absolute', inset: 0 }}
         >
           {motas.map((m, i) => {
-            const y = ((m.y0 - frame * m.spd) % 100 + 100) % 100;
-            const x = m.x + Math.sin(frame * 0.02 + m.phase) * 1.8;
-            const op = 0.16 + 0.30 * Math.abs(Math.sin(frame * 0.035 + m.phase));
+            const y = (((m.y0 - frame * m.spd) % 100) + 100) % 100;
+            const x = m.x + Math.sin(frame * 0.02 + m.phase) * 2.1;
+            const op = (m.blur ? 0.16 : 0.24) + 0.28 * Math.abs(Math.sin(frame * 0.035 + m.phase));
             return (
               <circle
                 key={i}
@@ -131,17 +131,17 @@ export const CinemaAtmosphere: React.FC<{
         </svg>
       )}
 
-      {/* Grano sutil de película (sin feTurbulence pesado) */}
+      {/* Grano fino de celuloide animado */}
       <div
         style={{
           position: 'absolute',
-          inset: 0,
+          inset: -4,
           opacity: opacidadGrano,
           backgroundImage: claro
-            ? 'repeating-linear-gradient(0deg, rgba(48,32,18,0.10) 0px, rgba(48,32,18,0.10) 1px, transparent 1px, transparent 4px),' +
+            ? 'repeating-linear-gradient(0deg, rgba(48,32,18,0.11) 0px, rgba(48,32,18,0.11) 1px, transparent 1px, transparent 4px),' +
               'repeating-linear-gradient(90deg, rgba(90,64,40,0.06) 0px, rgba(90,64,40,0.06) 1px, transparent 1px, transparent 5px)'
-            : 'repeating-linear-gradient(0deg, rgba(255,244,225,0.10) 0px, rgba(255,244,225,0.10) 1px, transparent 1px, transparent 4px),' +
-              'repeating-linear-gradient(90deg, rgba(0,0,0,0.28) 0px, rgba(0,0,0,0.28) 1px, transparent 1px, transparent 5px)',
+            : 'repeating-linear-gradient(0deg, rgba(255,244,225,0.11) 0px, rgba(255,244,225,0.11) 1px, transparent 1px, transparent 4px),' +
+              'repeating-linear-gradient(90deg, rgba(0,0,0,0.32) 0px, rgba(0,0,0,0.32) 1px, transparent 1px, transparent 5px)',
           transform: `translate3d(${(frame % 3) - 1}px, ${((frame * 2) % 3) - 1}px, 0)`,
         }}
       />
@@ -152,8 +152,8 @@ export const CinemaAtmosphere: React.FC<{
           position: 'absolute',
           inset: 0,
           background: claro
-            ? 'radial-gradient(circle at 50% 44%, transparent 56%, rgba(44,28,16,0.26) 100%)'
-            : 'radial-gradient(circle at 50% 42%, transparent 46%, rgba(6,4,3,0.72) 100%)',
+            ? 'radial-gradient(circle at 50% 44%, transparent 56%, rgba(44,28,16,0.28) 100%)'
+            : 'radial-gradient(circle at 50% 42%, transparent 42%, rgba(5,3,2,0.78) 100%)',
         }}
       />
     </AbsoluteFill>
@@ -161,8 +161,131 @@ export const CinemaAtmosphere: React.FC<{
 };
 
 /**
- * Escenario fotográfico 2.5D con Ken Burns suave (ease-in-out) y fondo desenfocado
- * que elimina barras negras en fotos horizontales o cuadradas.
+ * Destello cálido tipo *film burn / light leak* sincronizado en cada corte de TransitionSeries.
+ */
+export const CinemaLightLeakFlash: React.FC<{
+  duracionesFrames: number[];
+  transFrames: number;
+  colorHex?: string;
+}> = ({ duracionesFrames, transFrames, colorHex = '#F5C453' }) => {
+  const frame = useCurrentFrame();
+  if (transFrames <= 0 || duracionesFrames.length <= 1) return null;
+  let cursor = 0;
+  let peak = 0;
+  for (let i = 0; i < duracionesFrames.length - 1; i++) {
+    cursor += duracionesFrames[i] - transFrames;
+    const dist = Math.abs(frame - cursor);
+    if (dist <= transFrames + 4) {
+      peak = Math.max(peak, Math.pow(1 - dist / (transFrames + 4), 1.6) * 0.34);
+    }
+  }
+  if (peak <= 0.01) return null;
+  return (
+    <AbsoluteFill
+      style={{
+        pointerEvents: 'none',
+        zIndex: 45,
+        background: `radial-gradient(circle at 68% 36%, ${colorHex} 0%, ${colorHex}55 34%, transparent 72%)`,
+        opacity: peak,
+        mixBlendMode: 'screen',
+      }}
+    />
+  );
+};
+
+/**
+ * Lluvia atmosférica en 2 planos de profundidad (lejano fino + cercano rápido).
+ */
+export const CinemaRainLayer: React.FC<{
+  intensidad?: number;
+  colorHex?: string;
+}> = ({ intensidad = 48, colorHex = '#DCE6ED' }) => {
+  const frame = useCurrentFrame();
+  return (
+    <svg
+      width="1080"
+      height="1920"
+      viewBox="0 0 1080 1920"
+      style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+    >
+      {Array.from({ length: intensidad }).map((_, i) => {
+        const esCerca = i % 3 === 0;
+        const x = ((i * 89) % 1200) - 60;
+        const spd = esCerca ? 58 + (i % 4) * 10 : 34 + (i % 5) * 6;
+        const y = ((frame * spd + i * 157) % 2180) - 200;
+        return (
+          <line
+            key={i}
+            x1={x}
+            y1={y}
+            x2={x - (esCerca ? 22 : 12)}
+            y2={y + (esCerca ? 112 : 64)}
+            stroke={colorHex}
+            strokeWidth={esCerca ? 2.6 : 1.3}
+            strokeOpacity={esCerca ? 0.34 : 0.16}
+            strokeLinecap="round"
+          />
+        );
+      })}
+    </svg>
+  );
+};
+
+/**
+ * Barra superior/inferior mínima de progreso con tono editorial.
+ */
+export const CinemaProgressRail: React.FC<{
+  colorHex: string;
+  bottomPx?: number;
+  topPx?: number;
+  marcaPie?: string;
+  cremaHex?: string;
+}> = ({ colorHex, bottomPx, topPx, marcaPie, cremaHex = '#F5E7C4' }) => {
+  const frame = useCurrentFrame();
+  const { durationInFrames } = useVideoConfig();
+  const prog = Math.min(100, (frame / Math.max(1, durationInFrames - 1)) * 100);
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        ...(topPx !== undefined ? { top: topPx } : { bottom: bottomPx ?? 206 }),
+        left: 72,
+        right: 72,
+        pointerEvents: 'none',
+        zIndex: 52,
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          height: 4,
+          borderRadius: 999,
+          backgroundColor: 'rgba(255,255,255,0.18)',
+          overflow: 'hidden',
+        }}
+      >
+        <div style={{ width: `${prog}%`, height: '100%', backgroundColor: colorHex }} />
+      </div>
+      {marcaPie && (
+        <div
+          style={{
+            marginTop: 10,
+            color: `${cremaHex}C4`,
+            fontSize: 17,
+            fontWeight: 700,
+            letterSpacing: '0.16em',
+            fontFamily: 'system-ui, -apple-system, sans-serif',
+          }}
+        >
+          {marcaPie}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Escenario fotográfico 2.5D con Ken Burns suave y fondo desenfocado sin barras negras.
  */
 export const CinemaPhotoStage: React.FC<{
   src: string;
@@ -171,6 +294,7 @@ export const CinemaPhotoStage: React.FC<{
   direccion?: 'zoom' | 'izq' | 'der';
   borderRadius?: number;
   fit?: 'contain' | 'cover';
+  sepia?: number;
 }> = ({
   src,
   width,
@@ -178,6 +302,7 @@ export const CinemaPhotoStage: React.FC<{
   direccion = 'zoom',
   borderRadius = 10,
   fit = 'contain',
+  sepia = 0.05,
 }) => {
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
@@ -186,8 +311,8 @@ export const CinemaPhotoStage: React.FC<{
     extrapolateRight: 'clamp',
     easing: Easing.inOut(Easing.sin),
   });
-  const scale = direccion === 'zoom' ? 1.0 + p * 0.08 : 1.06;
-  const tx = direccion === 'der' ? -18 + p * 36 : direccion === 'izq' ? 18 - p * 36 : 0;
+  const scale = direccion === 'zoom' ? 1.0 + p * 0.085 : 1.06;
+  const tx = direccion === 'der' ? -20 + p * 40 : direccion === 'izq' ? 20 - p * 40 : 0;
   const url = resolveCinemaSrc(src);
   if (!url) return null;
 
@@ -211,7 +336,7 @@ export const CinemaPhotoStage: React.FC<{
             width: '100%',
             height: '100%',
             objectFit: 'cover',
-            filter: 'blur(26px) brightness(0.38) saturate(0.7)',
+            filter: 'blur(28px) brightness(0.36) saturate(0.7)',
             transform: 'scale(1.18)',
           }}
         />
@@ -224,17 +349,13 @@ export const CinemaPhotoStage: React.FC<{
           height: '100%',
           objectFit: fit,
           transform: `translate3d(${tx}px, 0, 0) scale(${scale})`,
-          filter: 'contrast(1.06) saturate(1.03)',
+          filter: `contrast(1.07) saturate(1.04) sepia(${sepia})`,
         }}
       />
     </div>
   );
 };
 
-/**
- * Placa museográfica barroca (sustituye la caja de caramelos en cofradías solemnes
- * o cualquier historia no relacionada con dulces). CERO solapes, texto auto-ajustado.
- */
 export const PlacaArchivoMuseografica: React.FC<{
   titulo: string;
   subtitulo?: string;
@@ -270,12 +391,11 @@ export const PlacaArchivoMuseografica: React.FC<{
         textAlign: 'center',
       }}
     >
-      {/* Ornamentos de esquina (fuera del área de texto) */}
       {[
-        { top: 14, left: 14, br: '0' },
-        { top: 14, right: 14, br: '0' },
-        { bottom: 14, left: 14, br: '0' },
-        { bottom: 14, right: 14, br: '0' },
+        { top: 14, left: 14 },
+        { top: 14, right: 14 },
+        { bottom: 14, left: 14 },
+        { bottom: 14, right: 14 },
       ].map((pos, idx) => (
         <div
           key={idx}
@@ -292,7 +412,6 @@ export const PlacaArchivoMuseografica: React.FC<{
           }}
         />
       ))}
-
       {anio && (
         <div
           style={{
@@ -312,7 +431,6 @@ export const PlacaArchivoMuseografica: React.FC<{
           {anio}
         </div>
       )}
-
       <div
         style={{
           color: cremaHex,
@@ -327,7 +445,6 @@ export const PlacaArchivoMuseografica: React.FC<{
       >
         {titUpper}
       </div>
-
       <div
         style={{
           width: 140,
@@ -336,7 +453,6 @@ export const PlacaArchivoMuseografica: React.FC<{
           background: `linear-gradient(90deg, transparent, ${doradoHex}, transparent)`,
         }}
       />
-
       <div
         style={{
           color: doradoHex,
@@ -359,22 +475,32 @@ export interface PalabraKaraokeItem {
 }
 
 /**
- * Karaoke anticolisión: `paintOrder: stroke fill`, `gap` amplio y `paddingInline`
- * para que JAMÁS se peguen dos palabras (`PENITENCIALESDE`, `CÓRDOBAY`, etc.).
+ * Karaoke anticolisión universal (`paintOrder: stroke fill`, `columnGap: 20px`, `paddingInline: 8px`).
  */
 export const CinemaKaraokeSafe: React.FC<{
   palabras: PalabraKaraokeItem[];
   doradoHex: string;
   cremaHex: string;
-  estilo?: 'karaoke_inferior' | 'seleccion_superior';
-}> = ({ palabras, doradoHex, cremaHex, estilo = 'karaoke_inferior' }) => {
+  estilo?: 'karaoke_inferior' | 'seleccion_superior' | 'cartel_crema' | 'tinta_papel';
+  colorActiva?: string;
+  topPx?: number;
+  bottomPx?: number;
+}> = ({
+  palabras,
+  doradoHex,
+  cremaHex,
+  estilo = 'karaoke_inferior',
+  colorActiva,
+  topPx,
+  bottomPx,
+}) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const tActual = frame / fps;
 
   if (!palabras.length) return null;
 
-  const CHUNK_SIZE = 4;
+  const CHUNK_SIZE = estilo === 'cartel_crema' || estilo === 'tinta_papel' ? 5 : 4;
   let activeIdx = palabras.findIndex(
     (p) => tActual >= p.inicioSeg && tActual <= p.finSeg,
   );
@@ -389,13 +515,76 @@ export const CinemaKaraokeSafe: React.FC<{
 
   const chunkStart = Math.floor(activeIdx / CHUNK_SIZE) * CHUNK_SIZE;
   const bloque = palabras.slice(chunkStart, chunkStart + CHUNK_SIZE);
+  const totalChars = bloque.reduce((a, b) => a + b.texto.length, 0);
+  const fsBase = totalChars > 30 ? 38 : totalChars > 24 ? 42 : 46;
+
+  if (estilo === 'cartel_crema') {
+    return (
+      <div
+        style={{
+          position: 'absolute',
+          top: topPx ?? 188,
+          left: 68,
+          right: 68,
+          display: 'flex',
+          justifyContent: 'center',
+          pointerEvents: 'none',
+          zIndex: 44,
+        }}
+      >
+        <div
+          style={{
+            width: '100%',
+            minHeight: 152,
+            background: `linear-gradient(180deg, ${cremaHex} 0%, #CFB98E 100%)`,
+            border: '4px solid #2A1F14',
+            borderRadius: 8,
+            padding: '20px 30px',
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'center',
+            alignItems: 'center',
+            rowGap: 8,
+            columnGap: 18,
+            boxShadow: '0 18px 38px rgba(0,0,0,0.62)',
+          }}
+        >
+          {bloque.map((p, i) => {
+            const isAct = chunkStart + i === activeIdx;
+            return (
+              <span
+                key={`${chunkStart}-${i}`}
+                style={{
+                  display: 'inline-block',
+                  padding: '2px 6px',
+                  fontSize: fsBase,
+                  lineHeight: 1.12,
+                  fontWeight: 900,
+                  textTransform: 'uppercase',
+                  fontFamily: 'system-ui, -apple-system, sans-serif',
+                  color: isAct ? colorActiva || '#8B1E1E' : '#221B14',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {p.texto.trim()}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   const esSup = estilo === 'seleccion_superior';
+  const esTinta = estilo === 'tinta_papel';
 
   return (
     <div
       style={{
         position: 'absolute',
-        ...(esSup ? { top: 215 } : { bottom: 292 }),
+        ...(esSup
+          ? { top: topPx ?? 210 }
+          : { bottom: bottomPx ?? 292 }),
         left: 72,
         right: 72,
         display: 'flex',
@@ -406,7 +595,7 @@ export const CinemaKaraokeSafe: React.FC<{
         columnGap: 20,
         textAlign: 'center',
         pointerEvents: 'none',
-        zIndex: 40,
+        zIndex: 44,
       }}
     >
       {bloque.map((p, i) => {
@@ -418,27 +607,42 @@ export const CinemaKaraokeSafe: React.FC<{
               config: { damping: 14, stiffness: 220 },
             })
           : 0;
-        const fs = bloque.join('').length > 26 ? 42 : 46;
         return (
           <span
             key={`${chunkStart}-${i}`}
             style={{
               display: 'inline-block',
-              padding: esSup ? '4px 12px' : '2px 8px',
+              padding: esSup ? '4px 12px' : esTinta ? '2px 8px' : '2px 8px',
               borderRadius: 8,
-              fontSize: esSup ? 46 : fs,
+              fontSize: esSup ? fsBase : esTinta ? fsBase - 2 : fsBase,
               lineHeight: 1.18,
-              fontWeight: 900,
-              textTransform: esSup ? 'none' : 'uppercase',
+              fontWeight: esTinta && !isAct ? 700 : 900,
+              textTransform: esSup || esTinta ? 'none' : 'uppercase',
               letterSpacing: '0.02em',
-              fontFamily: 'system-ui, -apple-system, sans-serif',
-              color: esAct ? (esSup ? '#FFFFFF' : doradoHex) : esSup ? `${cremaHex}B8` : cremaHex,
-              backgroundColor: isAct && esSup ? '#1C5ED6CC' : 'transparent',
+              fontFamily: esTinta ? 'Georgia, serif' : 'system-ui, -apple-system, sans-serif',
+              color: esTinta
+                ? isAct
+                  ? colorActiva || '#8B1E1E'
+                  : '#241B14'
+                : isAct
+                  ? esSup
+                    ? '#FFFFFF'
+                    : colorActiva || doradoHex
+                  : esSup
+                    ? `${cremaHex}B8`
+                    : cremaHex,
+              backgroundColor: isAct
+                ? esSup
+                  ? '#1C5ED6CC'
+                  : esTinta
+                    ? `${doradoHex}55`
+                    : 'transparent'
+                : 'transparent',
               border: isAct && esSup ? '3px solid #9EC3FF' : 'none',
               transform: isAct ? `scale(${1 + 0.03 * pop})` : 'scale(1)',
-              WebkitTextStroke: esSup ? '0px transparent' : '4px #180E0A',
+              WebkitTextStroke: esSup || esTinta ? '0px transparent' : '4px #180E0A',
               paintOrder: 'stroke fill',
-              textShadow: '0 6px 18px rgba(0,0,0,0.72)',
+              textShadow: esTinta ? 'none' : '0 6px 18px rgba(0,0,0,0.78)',
               whiteSpace: 'nowrap',
             }}
           >
