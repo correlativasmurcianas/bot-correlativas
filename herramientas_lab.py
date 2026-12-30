@@ -1,10 +1,13 @@
-"""Motor visual compartido v2.3 (Remotion + Departamento Audiovisual + OpenCV + ONNX + EBU R128).
+"""Motor visual compartido v2.4 (Remotion + Departamento 11 modos + OpenCV + ONNX + EBU R128).
 
-- `CATALOGO_MODOS_VIDEO_UI` y `describir_modo_video(...)` con ficha explicativa por modo,
-  incluyendo `AUTO_DEPARTAMENTO` y los 7 modos dedicados de `departamento_audiovisual`.
-- Encuadre inteligente `_calcular_foco_saliencia_25d` en `renderizar_clip_foto_25d`.
-- SFX sincronizados con `ModosPlataforma.tsx` v2 (`FacebookMemoria`, `TikTokArchivoHook`, `DocumentalYT16x9`).
-- Limpio para ruff (`F401,B,S`, cero B009/B010) y Astral ty 1.0 (cero Any / cero # type: ignore).
+- `MODOS_DEPARTAMENTO_AUDIOVISUAL`, `CATALOGO_MODOS_VIDEO_UI` y `describir_modo_video(...)`
+  sincronizados con `AUTO_DEPARTAMENTO` y los 11 modos de `departamento_audiovisual.py`.
+- `renderizar_con_departamento_audiovisual(...)` captura y valida el dossier real de los
+  7 agentes (Showrunner, Historiador, Documentalista con Visión, Director, Locutor,
+  Productor y Juez QA) con fallback seguro a `LabEditorial` cuando hay audio/láminas previos.
+- `inspeccionar_video_qa_completo(...)`: ffprobe + EBU R128 + muestreo OpenCV (8 frames,
+  nitidez, movimiento, hoja de contacto JPEG 2x4) + proxy MP4 para auditoría visual real.
+- Limpio para ruff (`F401,B,S`) y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ from typing import Protocol, runtime_checkable
 import cv2
 import numpy as np
 import requests
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import estudio_vivo as ev
 import ia_comite
@@ -77,6 +80,10 @@ MODOS_DEPARTAMENTO_AUDIOVISUAL: tuple[str, ...] = (
     "LeyendaAnimada",
     "CuadernoAcuarela",
     "SellosGeometricos",
+    "AzulejoMurciano",
+    "LibroPopUp",
+    "OleoYCineArchivo",
+    "DioramaEstrategico",
 )
 
 
@@ -88,7 +95,7 @@ class _DnnSuperResProto(Protocol):
 
 
 CATALOGO_MODOS_VIDEO_UI: tuple[dict[str, object], ...] = (
-    {"id": "AUTO_DEPARTAMENTO", "nombre": "Departamento Audiovisual IA (Auto-Selector)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–45 s", "objetivo": "El consejo de 7 agentes elige el mejor modo visual, vestimenta oficial y locución.", "que_muestra": "Selección automática entre los 7 estilos Remotion + fotos reales verificadas + palabras sincronizadas."},
+    {"id": "AUTO_DEPARTAMENTO", "nombre": "Departamento Audiovisual IA (Auto-Selector)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–48 s", "objetivo": "El consejo de 7 agentes elige el mejor de los 11 modos, vestimenta oficial y locución.", "que_muestra": "Selección automática + fotos Wikimedia/CARM vistas por IA + timestamps por palabra + QA visual."},
     {"id": "HistoriaIlustrada", "nombre": "Historia Ilustrada (Estampas / Cofradías)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "25–42 s", "objetivo": "Anécdotas históricas, objetos y curiosidades con paleta oficial de las 15 cofradías.", "que_muestra": "Caja/objeto 2D, prensa recreada, polaroids reales en abanico, galería museo, procesión murciana y karaoke dorado."},
     {"id": "ProcesionNocturna", "nombre": "Procesión Nocturna y Silencio", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–50 s", "objetivo": "Retención emocional nocturna con rigor nazareno murciano.", "que_muestra": "Foto real nocturna, velas, puerta dorada abriéndose, nazarenos murcianos (capuz/enaguas/esparteñas), tambor y trono al hombro."},
     {"id": "CronicaAtmosferica", "nombre": "Crónica Atmosférica Oscura", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Crónicas de noche, lluvia, sanatorios/edificios y enigmas históricos.", "que_muestra": "Lluvia, linterna móvil, escalera cenital, pinar, carro antiguo, magnetófono con ondas vivas y cartel crema superior."},
@@ -96,6 +103,10 @@ CATALOGO_MODOS_VIDEO_UI: tuple[dict[str, object], ...] = (
     {"id": "LeyendaAnimada", "nombre": "Relato Animado con Marionetas 2D", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "35–60 s", "objetivo": "Storytelling narrativo dinámico y guardados.", "que_muestra": "Marionetas articuladas de cofrades/personajes, callouts con líneas, años tachados, mapas de hitos y cortinilla diagonal."},
     {"id": "CuadernoAcuarela", "nombre": "Cuaderno Tinta y Acuarela (s. XVIII–XIX)", "plataformas": ["instagram", "facebook", "youtube_shorts"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Autoridad histórica con grabados antiguos y fuentes paralelas.", "que_muestra": "Papel crema con viñetas en tinta/acuarela (multiply), flechas manuscritas, campana animada y boceto comparativo."},
     {"id": "SellosGeometricos", "nombre": "Sellos Geométricos (Mito vs. Verdad)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Desmontar mitos locales y explicar divergencias documentales.", "que_muestra": "Sellos de lacre partiéndose, cifra gigante en pergamino, pantalla partida, sello MITO/VERDAD y tachado rojo."},
+    {"id": "AzulejoMurciano", "nombre": "Azulejo Barroco Murciano (3D Flip)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Aniversarios, tradiciones populares y genealogías documentales.", "que_muestra": "Orla de cerámica murciana, cuadrícula de 30 azulejos girando en 3D, calendario, sobre, cifras y fichas."},
+    {"id": "LibroPopUp", "nombre": "Libro 3D Desplegable (Pop-Up)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–50 s", "objetivo": "Pasajes bíblicos de pasos, crónicas y protocolos notariales antiguos.", "que_muestra": "Mesa con velas, libro abierto con cita iluminada, diorama troquelado en 3D saliendo del lomo y cierre de tapa en cuero."},
+    {"id": "OleoYCineArchivo", "nombre": "Óleo Clásico / Novela Gráfica", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Máximo prestigio estético para biografías, Salzillo e imaginería.", "que_muestra": "Pinturas o línea clara europea, rayos de luz dorada, motas de polvo, velas de altar y tipografía serif clásica."},
+    {"id": "DioramaEstrategico", "nombre": "Diorama Táctico & Cortejo Lateral", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Efemérides con cifras/multitudes y cortejos laterales con rigor murciano.", "que_muestra": "Foco cenital, línea temporal, contadores animados, excavación, fractura poligonal y estantes/cabo de andas en calle."},
     {"id": "DocumentalYT16x9", "nombre": "Documental TV 16:9 (YPP)", "plataformas": ["youtube_long"], "aspecto": "16:9 (1920×1080)", "duracion_objetivo": "8–15 min (mid-roll YPP) o cápsula 1–3 min", "objetivo": "Retención larga, horas YPP y suscripciones.", "que_muestra": "Barra de capítulos, año odómetro, documento en marco museo, lupa OCR, clips, mapa de Murcia y fuentes."},
     {"id": "TikTokArchivoHook", "nombre": "Short / TikTok Gancho Rápido", "plataformas": ["youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "25–58 s (YT Shorts) o 61–90 s (TikTok Creator Rewards)", "objetivo": "Retención 0–1,5 s, repeticiones y compartidos.", "que_muestra": "Hook de impacto con flash obturador, contador 01/04, lupa OCR, karaoke palabra a palabra y CTA final."},
     {"id": "FacebookMemoria", "nombre": "Memoria de Murcia (FB 35–65+)", "plataformas": ["facebook"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–75 s", "objetivo": "Compartidos, comentarios y leads ARCHIVO.", "que_muestra": "Partículas doradas, sello del año, documento completo sin recortes, lupa OCR, subtítulos grandes y debate."},
@@ -200,14 +211,17 @@ def obtener_capacidades_reales_lab() -> dict[str, object]:
     )
     tiene_dav2 = bool(_ruta_modelo_cache("depth_anything_v2_small.onnx") or _ruta_modelo_cache("dav2_small_fp16.onnx"))
     return {
-        "motor_video": "Remotion v4 + Departamento Audiovisual + FFmpeg EBU R128 2-Pass + Sidechain + SFX",
+        "motor_video": "Remotion v4 + Departamento Audiovisual (11 modos) + FFmpeg EBU R128 2-Pass + Sidechain + SFX",
         "estilos_remotion_reales": _leer_estilos_remotion_reales(),
         "composiciones_plataforma": ["FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9", "LabEditorial"],
         "composiciones_departamento": list(MODOS_DEPARTAMENTO_AUDIOVISUAL),
+        "departamento_disponible": _tiene_modulo("departamento_audiovisual"),
         "catalogo_modos_ui": list(CATALOGO_MODOS_VIDEO_UI),
         "ocr": {"tesseract": bool(pytesseract is not None and shutil.which("tesseract")), "paddleocr": _tiene_modulo("paddleocr")},
         "alineacion_palabras": {"whisperx": _tiene_modulo("whisperx"), "faster_whisper": _tiene_modulo("faster_whisper"), "fallback_silabico_srt": True},
         "deteccion_escenas": {"pyscenedetect": _tiene_modulo("scenedetect"), "fallback_hist_opencv": True},
+        "recorte_fondo": {"rembg": _tiene_modulo("rembg")},
+        "tts_local": {"kokoro_onnx": _tiene_modulo("kokoro_onnx")},
         "vision_25d_onnx": {
             "onnxruntime": ort is not None,
             "real_esrgan_x2": bool(_ruta_modelo_cache("real_esrgan_x2.onnx")),
@@ -287,6 +301,93 @@ def generar_proxy_analisis_mp4(
                 except OSError:
                     pass
     return mp4_bytes
+
+
+def inspeccionar_video_qa_completo(mp4_path: str, tmp_dir: str = "") -> dict[str, object]:
+    """Telemetría real de un MP4 (ffprobe + EBU R128 + OpenCV 8 frames + hoja de contacto JPEG)."""
+    ruta = Path(mp4_path)
+    if not ruta.is_file() or ruta.stat().st_size < 10_000:
+        return {"ok": False, "error": "Archivo MP4 inexistente o demasiado pequeño."}
+
+    dur_s = _obtener_duracion_media(str(ruta), fallback=0.0)
+    ebu = medir_loudness_ebur128(str(ruta), timeout_s=30)
+    vol_max_db: float | None = None
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin is not None:
+        try:
+            pv = subprocess.run(
+                [ffmpeg_bin, "-i", str(ruta), "-af", "volumedetect", "-f", "null", "-"],
+                capture_output=True, text=True, timeout=25, check=False,
+            )
+            mx = re.search(r"max_volume:\s*([-\d.]+)\s*dB", pv.stderr or "")
+            if mx is not None:
+                vol_max_db = float(mx.group(1))
+        except Exception:
+            pass
+
+    ancho, alto, nit_med, mov_med, frames_leidos = 0, 0, 0.0, 0.0, 0
+    tira_bytes = b""
+    cap = cv2.VideoCapture(str(ruta))
+    try:
+        ancho = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        alto = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if n_frames >= 10:
+            tira = Image.new("RGB", (720, 1440), (16, 16, 16))
+            draw = ImageDraw.Draw(tira)
+            nits: list[float] = []
+            deltas: list[float] = []
+            prev_g: np.ndarray | None = None
+            try:
+                for idx in range(8):
+                    pos = min(n_frames - 1, int(round((idx / 7.0) * (n_frames - 1))))
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, pos)
+                    ok, fr = cap.read()
+                    if not ok or fr is None:
+                        continue
+                    frames_leidos += 1
+                    rgb = cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)
+                    gray = cv2.resize(cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY), (270, 480))
+                    nits.append(float(cv2.Laplacian(gray, cv2.CV_64F).var()))
+                    if prev_g is not None:
+                        deltas.append(float(np.mean(np.abs(gray.astype(np.float32) - prev_g.astype(np.float32)))))
+                    prev_g = gray
+                    x0, y0 = (idx % 2) * 360, (idx // 2) * 360
+                    with Image.fromarray(rgb).resize((360, 360), Image.Resampling.LANCZOS) as pf:
+                        tira.paste(pf, (x0, y0))
+                    draw.rectangle([x0, y0, x0 + 115, y0 + 24], fill=(0, 0, 0))
+                    draw.text((x0 + 6, y0 + 5), f"f={pos}", fill=(255, 214, 122))
+                with io.BytesIO() as buf:
+                    tira.save(buf, format="JPEG", quality=82)
+                    tira_bytes = buf.getvalue()
+            finally:
+                tira.close()
+            nit_med = round(sum(nits) / max(1, len(nits)), 1)
+            mov_med = round(sum(deltas) / max(1, len(deltas)), 2) if deltas else 0.0
+    finally:
+        cap.release()
+
+    tira_path = ""
+    if tmp_dir and tira_bytes:
+        tira_p = Path(tmp_dir) / "qa_tira_8frames.jpg"
+        tira_p.parent.mkdir(parents=True, exist_ok=True)
+        tira_p.write_bytes(tira_bytes)
+        tira_path = str(tira_p)
+
+    return {
+        "ok": frames_leidos >= 4 and ancho >= 200 and alto >= 200 and dur_s >= 4.0,
+        "duracion_s": round(dur_s, 2),
+        "resolucion": f"{ancho}x{alto}",
+        "nitidez_media": nit_med,
+        "movimiento_medio": mov_med,
+        "frames_muestreados": frames_leidos,
+        "loudness_i": ebu.get("input_i"),
+        "true_peak_db": ebu.get("input_tp"),
+        "lra_lu": ebu.get("input_lra"),
+        "vol_max_db": vol_max_db,
+        "tira_qa_path": tira_path,
+        "tira_qa_bytes": tira_bytes,
+    }
 
 
 def detector_zonas_texto_y_titular(img_rgb: np.ndarray) -> dict[str, object]:
@@ -544,16 +645,24 @@ def localizar_y_extraer_fotos_periodico(orig_pil: Image.Image, cofradia: str = "
     cajas_norm: list[list[int]] = []
     thumb = orig_pil.convert("RGB").copy()
     thumb.thumbnail((1150, 1150), Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    thumb.save(buf, format="JPEG", quality=80)
+    with io.BytesIO() as buf:
+        thumb.save(buf, format="JPEG", quality=80)
+        jpg_b = buf.getvalue()
+    thumb.close()
+
     prompt_f = (
         f"Página de periódico histórico. ¿Hay alguna FOTOGRAFÍA o GRABADO IMPRESO vinculado a '{cofradia}' / '{titular}'?\n"
         'Ignora texto, anuncios y fotos ajenas. SOLO JSON: {"fotos": []} o {"fotos": [{"caja": [ymin, xmin, ymax, xmax]}]} (0-1000).'
     )
-    d = ia_comite.analizar_documento_multimotor(
-        buf.getvalue(), "image/jpeg", prompt_f, max_seg=38, max_tokens=500,
-        tarea="extraer", nivel_razonamiento="MINIMAL", claves_requeridas=("fotos",),
-    )
+    d: object = None
+    try:
+        d = ia_comite.analizar_documento_multimotor(
+            jpg_b, "image/jpeg", prompt_f, max_seg=38, max_tokens=500,
+            tarea="extraer", nivel_razonamiento="MINIMAL", claves_requeridas=("fotos",),
+        )
+    except Exception as exc:
+        print(f"   [Aviso extractor fotos periódico] {redactar_secretos(str(exc))[:110]}")
+
     if isinstance(d, dict) and isinstance(d.get("fotos"), list):
         for it in d["fotos"][:2]:
             c = it.get("caja") if isinstance(it, dict) else None
@@ -813,6 +922,12 @@ def renderizar_clip_foto_25d(
         [_bin("ffmpeg"), "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_mp4],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
+    stdin = proc.stdin
+    if stdin is None:
+        proc.kill()
+        proc.wait()
+        raise RuntimeError("No se pudo abrir stdin de ffmpeg en renderizar_clip_foto_25d.")
+
     t_inicio = time.time()
     try:
         for f_idx in range(total_frames):
@@ -823,10 +938,8 @@ def renderizar_clip_foto_25d(
             bg_fr = _transformar_plano_rigido(bg_bokeh, 1.01 + 0.04 * prog, dx=-10.0 * (ease - 0.5), dy=4.0 * (ease - 0.5))
             fg_fr = _transformar_plano_rigido(crop_arr, 1.03 + 0.08 * prog, dx=16.0 * (ease - 0.5), dy=-6.0 * (ease - 0.5))
             a_fr = _transformar_plano_rigido(fg_alpha_3, 1.03 + 0.08 * prog, dx=16.0 * (ease - 0.5), dy=-6.0 * (ease - 0.5))[:, :, 0:1]
-            if proc.stdin is not None:
-                proc.stdin.write(np.clip(bg_fr.astype(np.float32) * (1.0 - a_fr) + fg_fr.astype(np.float32) * a_fr, 0, 255).astype(np.uint8).tobytes())
-        if proc.stdin is not None:
-            proc.stdin.close()
+            stdin.write(np.clip(bg_fr.astype(np.float32) * (1.0 - a_fr) + fg_fr.astype(np.float32) * a_fr, 0, 255).astype(np.uint8).tobytes())
+        stdin.close()
         proc.wait(timeout=max(10, timeout_s - int(time.time() - t_inicio)))
     except Exception:
         try:
@@ -835,9 +948,9 @@ def renderizar_clip_foto_25d(
             pass
         raise
     finally:
-        if proc.stdin is not None and not proc.stdin.closed:
+        if not stdin.closed:
             try:
-                proc.stdin.close()
+                stdin.close()
             except Exception:
                 pass
     return out_mp4
@@ -1083,16 +1196,17 @@ def renderizar_con_departamento_audiovisual(
     fuente_doc: str,
     out_mp4: str,
     remotion_dir: str = "remotion_tv",
-) -> str:
-    """Enruta cualquiera de los 7 modos nuevos o `AUTO_DEPARTAMENTO` a `departamento_audiovisual.py`."""
-    if importlib.util.find_spec("departamento_audiovisual") is None:
+    qa_offline: bool = False,
+) -> dict[str, object]:
+    """Ejecuta los 7 agentes reales de `departamento_audiovisual.py` y devuelve su dossier."""
+    if not _tiene_modulo("departamento_audiovisual"):
         raise RuntimeError("departamento_audiovisual.py no está disponible en el repositorio.")
     depto = importlib.import_module("departamento_audiovisual")
     fn_prod = getattr(depto, "producir_pieza_audiovisual", None)
     if not callable(fn_prod):
         raise RuntimeError("departamento_audiovisual no expone producir_pieza_audiovisual().")
     modo_eff = "auto" if modo_departamento.strip().upper() == "AUTO_DEPARTAMENTO" else modo_departamento.strip()
-    fn_prod(
+    dossier_raw: object = fn_prod(
         titulo=titulo,
         texto_fuente=texto_fuente or titulo,
         cofradia=cofradia,
@@ -1101,8 +1215,26 @@ def renderizar_con_departamento_audiovisual(
         modo=modo_eff,
         remotion_dir=Path(remotion_dir),
         salida_mp4=Path(out_mp4),
+        qa_offline=qa_offline,
     )
-    return out_mp4
+    dossier: dict[str, object] = {str(k): v for k, v in dossier_raw.items()} if isinstance(dossier_raw, dict) else {}
+    brief_r = dossier.get("brief_showrunner")
+    rigor_r = dossier.get("rigor_murciano")
+    inv_r = dossier.get("inventario_visual")
+    aud_r = dossier.get("audio")
+    qa_r = dossier.get("qa")
+    modo_usado = str((brief_r if isinstance(brief_r, dict) else {}).get("modo_remotion") or modo_eff)
+    cof_usada = str((rigor_r if isinstance(rigor_r, dict) else {}).get("cofradia_key") or "otros")
+    fotos_n = len(inv_r["fotos_reales"]) if isinstance(inv_r, dict) and isinstance(inv_r.get("fotos_reales"), list) else 0
+    ilus_n = len(inv_r["ilustraciones"]) if isinstance(inv_r, dict) and isinstance(inv_r.get("ilustraciones"), list) else 0
+    voz_m = str((aud_r if isinstance(aud_r, dict) else {}).get("motor_voz") or "-")
+    qa_d = qa_r if isinstance(qa_r, dict) else {}
+    print(
+        f"   [Depto Audiovisual] modo={modo_usado} | cof={cof_usada} | "
+        f"fotos={fotos_n} ilus={ilus_n} | voz={voz_m} | "
+        f"QA={qa_d.get('aprobado')} ({qa_d.get('nota_1_10')}/10, vision={qa_d.get('vision_verificada')})"
+    )
+    return dossier
 
 
 def renderizar_con_remotion_lab(
@@ -1347,8 +1479,9 @@ def renderizar_con_remotion_plataforma(
     cta_texto: str = "",
     timeout_render_s: int = 300,
     texto_fuente: str = "",
+    permitir_fallback_lab: bool = True,
 ) -> str:
-    """Adaptador universal cross-plataforma: permite usar cualquier modo (incluidos los 7 nuevos) en cualquier red."""
+    """Adaptador universal cross-plataforma: enruta los 11 modos + AUTO_DEPARTAMENTO con fallback seguro."""
     plat_enum = plataforma if isinstance(plataforma, Plataforma) else Plataforma(plataforma.strip().lower())
     modo_norm = modo_o_estilo.strip()
 
@@ -1363,15 +1496,23 @@ def renderizar_con_remotion_plataforma(
                 if isinstance(x, dict) and str(x.get("cuerpo") or "").strip()
             ]
             texto_doc = texto_fuente.strip() or "\n\n".join(cuerpos) or hook_titulo or cofradia
-            return renderizar_con_departamento_audiovisual(
-                modo_departamento=m_dep,
-                titulo=hook_titulo or tit_lam or cofradia,
-                texto_fuente=texto_doc,
-                cofradia=cofradia,
-                fecha_doc=fecha_doc,
-                fuente_doc=periodico,
-                out_mp4=out_mp4,
-            )
+            try:
+                renderizar_con_departamento_audiovisual(
+                    modo_departamento=m_dep,
+                    titulo=hook_titulo or tit_lam or cofradia,
+                    texto_fuente=texto_doc,
+                    cofradia=cofradia,
+                    fecha_doc=fecha_doc,
+                    fuente_doc=periodico,
+                    out_mp4=out_mp4,
+                )
+                if Path(out_mp4).is_file() and Path(out_mp4).stat().st_size >= 30_000:
+                    return out_mp4
+                raise RuntimeError(f"Departamento Audiovisual ({m_dep}) no generó un MP4 válido.")
+            except Exception as exc_dep:
+                print(f"   [Fallback Departamento -> Lab] {redactar_secretos(str(exc_dep))[:180]}")
+                if not (permitir_fallback_lab and path_mp3 and os.path.isfile(path_mp3)):
+                    raise
 
     estilos_lab = set(_leer_estilos_remotion_reales())
     if plat_enum == Plataforma.YOUTUBE_LONG:
