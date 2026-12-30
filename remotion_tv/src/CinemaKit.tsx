@@ -59,10 +59,6 @@ export const calcularDuracionesTransicion = (
   return { duracionesFrames: expandidas, transFrames };
 };
 
-/**
- * Grano cinematográfico rápido en CPU (cero <feTurbulence> pesado) + viñeta óptica
- * + barrido de proyector + polvo dorado flotando en dos planos de profundidad.
- */
 export const CinemaAtmosphere: React.FC<{
   doradoHex?: string;
   opacidadGrano?: number;
@@ -116,7 +112,9 @@ export const CinemaAtmosphere: React.FC<{
           {motas.map((m, i) => {
             const y = (((m.y0 - frame * m.spd) % 100) + 100) % 100;
             const x = m.x + Math.sin(frame * 0.02 + m.phase) * 2.1;
-            const op = (m.blur ? 0.16 : 0.24) + 0.28 * Math.abs(Math.sin(frame * 0.035 + m.phase));
+            const op =
+              (m.blur ? 0.16 : 0.24) +
+              0.28 * Math.abs(Math.sin(frame * 0.035 + m.phase));
             return (
               <circle
                 key={i}
@@ -131,7 +129,6 @@ export const CinemaAtmosphere: React.FC<{
         </svg>
       )}
 
-      {/* Grano fino de celuloide animado */}
       <div
         style={{
           position: 'absolute',
@@ -146,7 +143,6 @@ export const CinemaAtmosphere: React.FC<{
         }}
       />
 
-      {/* Viñeta óptica */}
       <div
         style={{
           position: 'absolute',
@@ -160,9 +156,6 @@ export const CinemaAtmosphere: React.FC<{
   );
 };
 
-/**
- * Destello cálido tipo *film burn / light leak* sincronizado en cada corte de TransitionSeries.
- */
 export const CinemaLightLeakFlash: React.FC<{
   duracionesFrames: number[];
   transFrames: number;
@@ -193,9 +186,6 @@ export const CinemaLightLeakFlash: React.FC<{
   );
 };
 
-/**
- * Lluvia atmosférica en 2 planos de profundidad (lejano fino + cercano rápido).
- */
 export const CinemaRainLayer: React.FC<{
   intensidad?: number;
   colorHex?: string;
@@ -231,9 +221,6 @@ export const CinemaRainLayer: React.FC<{
   );
 };
 
-/**
- * Barra superior/inferior mínima de progreso con tono editorial.
- */
 export const CinemaProgressRail: React.FC<{
   colorHex: string;
   bottomPx?: number;
@@ -284,9 +271,6 @@ export const CinemaProgressRail: React.FC<{
   );
 };
 
-/**
- * Escenario fotográfico 2.5D con Ken Burns suave y fondo desenfocado sin barras negras.
- */
 export const CinemaPhotoStage: React.FC<{
   src: string;
   width: number | string;
@@ -474,9 +458,6 @@ export interface PalabraKaraokeItem {
   finSeg: number;
 }
 
-/**
- * Karaoke anticolisión universal (`paintOrder: stroke fill`, `columnGap: 20px`, `paddingInline: 8px`).
- */
 export const CinemaKaraokeSafe: React.FC<{
   palabras: PalabraKaraokeItem[];
   doradoHex: string;
@@ -582,9 +563,7 @@ export const CinemaKaraokeSafe: React.FC<{
     <div
       style={{
         position: 'absolute',
-        ...(esSup
-          ? { top: topPx ?? 210 }
-          : { bottom: bottomPx ?? 292 }),
+        ...(esSup ? { top: topPx ?? 210 } : { bottom: bottomPx ?? 292 }),
         left: 72,
         right: 72,
         display: 'flex',
@@ -612,14 +591,16 @@ export const CinemaKaraokeSafe: React.FC<{
             key={`${chunkStart}-${i}`}
             style={{
               display: 'inline-block',
-              padding: esSup ? '4px 12px' : esTinta ? '2px 8px' : '2px 8px',
+              padding: esSup ? '4px 12px' : '2px 8px',
               borderRadius: 8,
               fontSize: esSup ? fsBase : esTinta ? fsBase - 2 : fsBase,
               lineHeight: 1.18,
               fontWeight: esTinta && !isAct ? 700 : 900,
               textTransform: esSup || esTinta ? 'none' : 'uppercase',
               letterSpacing: '0.02em',
-              fontFamily: esTinta ? 'Georgia, serif' : 'system-ui, -apple-system, sans-serif',
+              fontFamily: esTinta
+                ? 'Georgia, serif'
+                : 'system-ui, -apple-system, sans-serif',
               color: esTinta
                 ? isAct
                   ? colorActiva || '#8B1E1E'
@@ -640,7 +621,8 @@ export const CinemaKaraokeSafe: React.FC<{
                 : 'transparent',
               border: isAct && esSup ? '3px solid #9EC3FF' : 'none',
               transform: isAct ? `scale(${1 + 0.03 * pop})` : 'scale(1)',
-              WebkitTextStroke: esSup || esTinta ? '0px transparent' : '4px #180E0A',
+              WebkitTextStroke:
+                esSup || esTinta ? '0px transparent' : '4px #180E0A',
               paintOrder: 'stroke fill',
               textShadow: esTinta ? 'none' : '0 6px 18px rgba(0,0,0,0.78)',
               whiteSpace: 'nowrap',
