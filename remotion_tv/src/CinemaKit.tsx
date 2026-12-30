@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AbsoluteFill,
   Easing,
@@ -9,8 +9,37 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
+import { loadFont as loadPlayfair } from '@remotion/google-fonts/PlayfairDisplay';
+import { loadFont as loadInter } from '@remotion/google-fonts/Inter';
+import { loadFont as loadCormorant } from '@remotion/google-fonts/CormorantGaramond';
+import { fitText, fitTextOnNLines } from '@remotion/layout-utils';
+import {
+  Box,
+  Circle,
+  Highlight,
+  StrikeThrough,
+  Underline,
+} from '@remotion/rough-notation';
+
+const playfair = loadPlayfair('normal', {
+  weights: ['700', '900'],
+  subsets: ['latin'],
+});
+const inter = loadInter('normal', {
+  weights: ['700', '800', '900'],
+  subsets: ['latin'],
+});
+const cormorant = loadCormorant('italic', {
+  weights: ['600', '700'],
+  subsets: ['latin'],
+});
+
+export const FONT_SERIF = playfair.fontFamily;
+export const FONT_SANS = inter.fontFamily;
+export const FONT_ITALIC = cormorant.fontFamily;
 
 export const CINEMA_EASE = Easing.bezier(0.22, 1, 0.36, 1);
+export const CINEMA_SLIDE_BLUR = { shutterAngle: 180, samples: 8 } as const;
 
 export const resolveCinemaSrc = (src?: string): string => {
   if (!src) return '';
@@ -37,6 +66,111 @@ export const autoFitFontSize = (
   return Math.max(minSize, Math.min(baseSize, Math.floor(est)));
 };
 
+/**
+ * Medición real en navegador vía `@remotion/layout-utils` una vez cargada la fuente
+ * de `@remotion/google-fonts`, con fallback síncrono seguro.
+ */
+export const useFitTextSafe = (opts: {
+  text: string;
+  withinWidth: number;
+  fontFamily: string;
+  fontWeight?: string | number;
+  maxFontSize: number;
+  minFontSize?: number;
+  maxLines?: number;
+  textTransform?: 'uppercase' | 'lowercase' | 'capitalize' | 'none';
+  letterSpacing?: string;
+}): number => {
+  const {
+    text,
+    withinWidth,
+    fontFamily,
+    fontWeight = '900',
+    maxFontSize,
+    minFontSize = 20,
+    maxLines = 1,
+    textTransform,
+    letterSpacing,
+  } = opts;
+
+  const fallback = autoFitFontSize(
+    text,
+    maxFontSize,
+    withinWidth * (maxLines > 1 ? 1.55 : 1.0),
+    0.58,
+    minFontSize,
+  );
+  const [measured, setMeasured] = useState<number>(fallback);
+
+  useEffect(() => {
+    const clean = (text || '').trim();
+    if (!clean || withinWidth <= 20) {
+      setMeasured(fallback);
+      return;
+    }
+    let activo = true;
+    const esperar = Promise.all([
+      playfair.waitUntilDone(),
+      inter.waitUntilDone(),
+      cormorant.waitUntilDone(),
+    ]);
+    esperar
+      .then(() => {
+        if (!activo) return;
+        try {
+          const fsRaw =
+            maxLines > 1
+              ? fitTextOnNLines({
+                  text: clean,
+                  maxBoxWidth: withinWidth,
+                  maxLines,
+                  fontFamily,
+                  fontWeight,
+                  maxFontSize,
+                  textTransform,
+                  letterSpacing,
+                  validateFontIsLoaded: false,
+                }).fontSize
+              : fitText({
+                  text: clean,
+                  withinWidth,
+                  fontFamily,
+                  fontWeight,
+                  textTransform,
+                  letterSpacing,
+                  validateFontIsLoaded: false,
+                }).fontSize;
+          if (Number.isFinite(fsRaw) && fsRaw > 0) {
+            setMeasured(
+              Math.max(minFontSize, Math.min(maxFontSize, Math.floor(fsRaw))),
+            );
+          }
+        } catch {
+          setMeasured(fallback);
+        }
+      })
+      .catch(() => {
+        if (activo) setMeasured(fallback);
+      });
+    return () => {
+      activo = false;
+    };
+  }, [
+    text,
+    withinWidth,
+    fontFamily,
+    fontWeight,
+    maxFontSize,
+    minFontSize,
+    maxLines,
+    textTransform,
+    letterSpacing,
+    fallback,
+  ]);
+
+  return measured;
+};
+
 export const calcularDuracionesTransicion = (
   duracionesSeg: number[],
   fps: number,
@@ -59,6 +193,10 @@ export const calcularDuracionesTransicion = (
   return { duracionesFrames: expandidas, transFrames };
 };
 
+/**
+ * Texturas físicas reales (`paper_parchment.jpg`, `grain_0..3.png`, `vignette_cinema.png`)
+ * combinadas con polvo dorado y barrido de proyector.
+ */
 export const CinemaAtmosphere: React.FC<{
   doradoHex?: string;
   opacidadGrano?: number;
@@ -67,7 +205,7 @@ export const CinemaAtmosphere: React.FC<{
   claro?: boolean;
 }> = ({
   doradoHex = '#E8BC5A',
-  opacidadGrano = 0.048,
+  opacidadGrano = 0.22,
   mostrarHaces = true,
   mostrarMotas = true,
   claro = false,
@@ -75,11 +213,11 @@ export const CinemaAtmosphere: React.FC<{
   const frame = useCurrentFrame();
   const motas = useMemo(
     () =>
-      Array.from({ length: 28 }, (_, i) => ({
+      Array.from({ length: 26 }, (_, i) => ({
         x: (i * 53 + 17) % 100,
         y0: (i * 37 + 11) % 100,
-        r: i % 5 === 0 ? 4.4 : 1.8 + (i % 3) * 0.9,
-        spd: i % 5 === 0 ? 0.075 : 0.032 + (i % 4) * 0.012,
+        r: i % 5 === 0 ? 4.2 : 1.7 + (i % 3) * 0.9,
+        spd: i % 5 === 0 ? 0.072 : 0.03 + (i % 4) * 0.012,
         phase: i * 1.37,
         blur: i % 5 === 0,
       })),
@@ -87,9 +225,25 @@ export const CinemaAtmosphere: React.FC<{
   );
 
   const sweepX = -45 + ((frame * 0.14) % 190);
+  const grainIdx = frame % 4;
 
   return (
     <AbsoluteFill style={{ pointerEvents: 'none', overflow: 'hidden' }}>
+      {claro && (
+        <Img
+          src={staticFile('tex/paper_parchment.jpg')}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            opacity: 0.36,
+            mixBlendMode: 'multiply',
+          }}
+        />
+      )}
+
       {mostrarHaces && !claro && (
         <div
           style={{
@@ -129,33 +283,39 @@ export const CinemaAtmosphere: React.FC<{
         </svg>
       )}
 
-      <div
-        style={{
-          position: 'absolute',
-          inset: -4,
-          opacity: opacidadGrano,
-          backgroundImage: claro
-            ? 'repeating-linear-gradient(0deg, rgba(48,32,18,0.11) 0px, rgba(48,32,18,0.11) 1px, transparent 1px, transparent 4px),' +
-              'repeating-linear-gradient(90deg, rgba(90,64,40,0.06) 0px, rgba(90,64,40,0.06) 1px, transparent 1px, transparent 5px)'
-            : 'repeating-linear-gradient(0deg, rgba(255,244,225,0.11) 0px, rgba(255,244,225,0.11) 1px, transparent 1px, transparent 4px),' +
-              'repeating-linear-gradient(90deg, rgba(0,0,0,0.32) 0px, rgba(0,0,0,0.32) 1px, transparent 1px, transparent 5px)',
-          transform: `translate3d(${(frame % 3) - 1}px, ${((frame * 2) % 3) - 1}px, 0)`,
-        }}
-      />
-
-      <div
+      {/* Grano 35 mm orgánico rotando entre 4 láminas reales */}
+      <Img
+        src={staticFile(`tex/grain_${grainIdx}.png`)}
         style={{
           position: 'absolute',
           inset: 0,
-          background: claro
-            ? 'radial-gradient(circle at 50% 44%, transparent 56%, rgba(44,28,16,0.28) 100%)'
-            : 'radial-gradient(circle at 50% 42%, transparent 42%, rgba(5,3,2,0.78) 100%)',
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          opacity: Math.min(0.45, Math.max(0.10, opacidadGrano * 2.2)),
+          mixBlendMode: 'overlay',
+        }}
+      />
+
+      {/* Viñeta óptica real */}
+      <Img
+        src={staticFile('tex/vignette_cinema.png')}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          opacity: claro ? 0.34 : 0.88,
         }}
       />
     </AbsoluteFill>
   );
 };
 
+/**
+ * Light leak real (`tex/light_leak_warm.png`) sincronizado en los cortes de TransitionSeries.
+ */
 export const CinemaLightLeakFlash: React.FC<{
   duracionesFrames: number[];
   transFrames: number;
@@ -168,8 +328,8 @@ export const CinemaLightLeakFlash: React.FC<{
   for (let i = 0; i < duracionesFrames.length - 1; i++) {
     cursor += duracionesFrames[i] - transFrames;
     const dist = Math.abs(frame - cursor);
-    if (dist <= transFrames + 4) {
-      peak = Math.max(peak, Math.pow(1 - dist / (transFrames + 4), 1.6) * 0.34);
+    if (dist <= transFrames + 5) {
+      peak = Math.max(peak, Math.pow(1 - dist / (transFrames + 5), 1.5) * 0.55);
     }
   }
   if (peak <= 0.01) return null;
@@ -178,11 +338,91 @@ export const CinemaLightLeakFlash: React.FC<{
       style={{
         pointerEvents: 'none',
         zIndex: 45,
-        background: `radial-gradient(circle at 68% 36%, ${colorHex} 0%, ${colorHex}55 34%, transparent 72%)`,
         opacity: peak,
         mixBlendMode: 'screen',
       }}
-    />
+    >
+      <Img
+        src={staticFile('tex/light_leak_warm.png')}
+        style={{
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          transform: `scale(${1.04 + peak * 0.12})`,
+        }}
+      />
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background: `radial-gradient(circle at 68% 36%, ${colorHex}44 0%, transparent 65%)`,
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
+
+/**
+ * Anotaciones editoriales hechas a mano (`@remotion/rough-notation`) guiadas por frame.
+ */
+export const CinemaAnnotate: React.FC<{
+  type: 'highlight' | 'underline' | 'circle' | 'box' | 'strike';
+  color?: string;
+  strokeWidth?: number;
+  startFrame?: number;
+  durFrames?: number;
+  children: React.ReactNode;
+}> = ({
+  type,
+  color = 'rgba(232, 188, 90, 0.45)',
+  strokeWidth = 6,
+  startFrame = 6,
+  durFrames = 18,
+  children,
+}) => {
+  const frame = useCurrentFrame();
+  const progress = interpolate(
+    frame,
+    [startFrame, startFrame + Math.max(2, durFrames)],
+    [0, 1],
+    {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+      easing: CINEMA_EASE,
+    },
+  );
+  if (type === 'highlight') {
+    return (
+      <Highlight progress={progress} color={color} strokeWidth={strokeWidth}>
+        {children}
+      </Highlight>
+    );
+  }
+  if (type === 'circle') {
+    return (
+      <Circle progress={progress} color={color} strokeWidth={strokeWidth}>
+        {children}
+      </Circle>
+    );
+  }
+  if (type === 'box') {
+    return (
+      <Box progress={progress} color={color} strokeWidth={strokeWidth}>
+        {children}
+      </Box>
+    );
+  }
+  if (type === 'strike') {
+    return (
+      <StrikeThrough progress={progress} color={color} strokeWidth={strokeWidth}>
+        {children}
+      </StrikeThrough>
+    );
+  }
+  return (
+    <Underline progress={progress} color={color} strokeWidth={strokeWidth}>
+      {children}
+    </Underline>
   );
 };
 
@@ -261,7 +501,7 @@ export const CinemaProgressRail: React.FC<{
             fontSize: 17,
             fontWeight: 700,
             letterSpacing: '0.16em',
-            fontFamily: 'system-ui, -apple-system, sans-serif',
+            fontFamily: FONT_SANS,
           }}
         >
           {marcaPie}
@@ -357,10 +597,19 @@ export const PlacaArchivoMuseografica: React.FC<{
   doradoHex,
   cremaHex,
   fondoOscuroHex,
-  maxWidth = 760,
+  maxWidth = 780,
 }) => {
   const titUpper = (titulo || 'SEMANA SANTA DE MURCIA').toUpperCase();
-  const fsTit = autoFitFontSize(titUpper, 56, maxWidth - 130, 0.62, 30);
+  const fsTit = useFitTextSafe({
+    text: titUpper,
+    withinWidth: maxWidth - 130,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 56,
+    minFontSize: 28,
+    maxLines: 2,
+    letterSpacing: '0.04em',
+  });
 
   return (
     <div
@@ -409,7 +658,7 @@ export const PlacaArchivoMuseografica: React.FC<{
             fontSize: 22,
             fontWeight: 800,
             letterSpacing: '0.18em',
-            fontFamily: 'system-ui, -apple-system, sans-serif',
+            fontFamily: FONT_SANS,
           }}
         >
           {anio}
@@ -419,31 +668,25 @@ export const PlacaArchivoMuseografica: React.FC<{
         style={{
           color: cremaHex,
           fontSize: fsTit,
-          lineHeight: 1.14,
+          lineHeight: 1.16,
           fontWeight: 900,
-          fontFamily: 'Georgia, serif',
+          fontFamily: FONT_SERIF,
           letterSpacing: '0.04em',
           textShadow: '0 4px 18px rgba(0,0,0,0.65)',
-          wordWrap: 'break-word',
         }}
       >
-        {titUpper}
+        <CinemaAnnotate type="underline" color={doradoHex} strokeWidth={4} startFrame={10} durFrames={20}>
+          {titUpper}
+        </CinemaAnnotate>
       </div>
       <div
         style={{
-          width: 140,
-          height: 3,
-          margin: '20px auto 16px',
-          background: `linear-gradient(90deg, transparent, ${doradoHex}, transparent)`,
-        }}
-      />
-      <div
-        style={{
+          marginTop: 22,
           color: doradoHex,
           fontSize: 22,
           fontWeight: 800,
           letterSpacing: '0.24em',
-          fontFamily: 'system-ui, -apple-system, sans-serif',
+          fontFamily: FONT_SANS,
         }}
       >
         {subtitulo.toUpperCase()}
@@ -542,7 +785,7 @@ export const CinemaKaraokeSafe: React.FC<{
                   lineHeight: 1.12,
                   fontWeight: 900,
                   textTransform: 'uppercase',
-                  fontFamily: 'system-ui, -apple-system, sans-serif',
+                  fontFamily: FONT_SANS,
                   color: isAct ? colorActiva || '#8B1E1E' : '#221B14',
                   whiteSpace: 'nowrap',
                 }}
@@ -598,9 +841,7 @@ export const CinemaKaraokeSafe: React.FC<{
               fontWeight: esTinta && !isAct ? 700 : 900,
               textTransform: esSup || esTinta ? 'none' : 'uppercase',
               letterSpacing: '0.02em',
-              fontFamily: esTinta
-                ? 'Georgia, serif'
-                : 'system-ui, -apple-system, sans-serif',
+              fontFamily: esTinta ? FONT_SERIF : FONT_SANS,
               color: esTinta
                 ? isAct
                   ? colorActiva || '#8B1E1E'
