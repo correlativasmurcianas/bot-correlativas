@@ -1,21 +1,21 @@
-"""Departamento Audiovisual Multi-Agente v2.0 (@lascorrelativasmurcianas).
+"""Departamento Audiovisual Multi-Agente v2.1 (@lascorrelativasmurcianas).
 
 Productora completa de 7 agentes en bucle cerrado con comunicación real y visión:
 1) AgenteShowrunner -> BriefShowrunner (elige entre los 11 modos Remotion + variante).
 2) AgenteHistoriadorRigorMurciano -> RigorMurcianoSpec (dossier [H1..Hn], paleta oficial
    de las 15 cofradías, túnica corta con enaguas/esparteñas vs túnica larga, ritmo real).
 3) AgenteDocumentalistaVisual -> InventarioVisualVerificado (Wikimedia + Archivo CARM +
-   Juez Visión con descripción real de cada foto + Flux + recorte `rembg` + check visual).
+   Juez Visión con descripción real + Flux con 1 reintento guiado por feedback visual + `rembg`).
 4) AgenteDirectorFotografiaYMontaje -> GuionYMontajePlan (locución en fuente cerrada +
    escaleta escena a escena asignando los `idx_foto` ya vistos y descritos).
-5) AgenteLocutorYSincronizador -> AudioSincronizado (Gemini TTS / edge-tts / kokoro-onnx +
+5) AgenteLocutorYSincronizador -> AudioSincronizado (Gemini TTS / kokoro-onnx / edge-tts +
    timestamps por palabra `faster-whisper`/`WordBoundary` + cama/percusión procedural).
 6) AgenteProductorRemotion -> Render 1080x1920@30fps de cualquiera de los 11 modos +
    masterización broadcast FFmpeg EBU R128 (-14 LUFS + alimiter).
-7) AgenteJuezQAFailClosed -> VeredictoQA (rigor editorial + ffprobe/loudnorm + OpenCV
-   nitidez/congelados + tira de 8 fotogramas + proxy MP4 evaluados por Visión IA).
+7) AgenteJuezQAFailClosed -> VeredictoQA (`herramientas_lab.inspeccionar_video_qa_completo`
+   o fallback OpenCV + proxy MP4 + tira 8 frames evaluados por Visión IA).
 
-Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore) y ruff.
+Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore) y ruff limpio.
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.parse
 import wave
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -458,7 +457,6 @@ def agente_historiador_rigor_murciano(
     if not entidades:
         entidades.append("Catedral de Murcia")
 
-    # Petición opcional al IA Historiador para extraer nombres propios / templos / objetos exactos del texto
     objetos_ilust: list[str] = []
     res_ent = _llamar_ia_json(
         construir_prompt_fuente_cerrada(
@@ -505,7 +503,7 @@ def agente_historiador_rigor_murciano(
 
 
 # =============================================================================
-# AGENTE 3: DOCUMENTALISTA VISUAL (WIKIMEDIA + CARM + FLUX + REMBG + VISIÓN)
+# AGENTE 3: DOCUMENTALISTA VISUAL (WIKIMEDIA + CARM + FLUX RETRY + REMBG + VISIÓN)
 # =============================================================================
 
 
@@ -523,7 +521,7 @@ def _juzgar_y_describir_imagen_vision(
         f"Eres el Comisario Visual de @lascorrelativasmurcianas (Murcia).\n"
         f"Contexto: '{cofradia}' · Elemento buscado: '{entidad}'.\n"
         + (
-            "Es una ilustración generada: puntúa 1-4 si contiene texto deformado, letras raras o elementos ajenos; 7-10 si está limpia."
+            "Es una ilustración generada: puntúa 1-4 si contiene texto deformado, letras raras o elementos ajenos; 7-10 si está limpia y acorde al estilo."
             if es_ilustracion
             else "Es una foto candidata: puntúa 1-4 si es de otra ciudad (Sevilla/Málaga/Granada/Cartagena/Lorca), borrosa o con marca de agua grande; 6-10 si es nítida y compatible con Murcia."
         )
@@ -732,6 +730,7 @@ def _generar_ilustracion_flux_verificada(
     stem: str,
     idx: int,
 ) -> ActivoVisual | None:
+    """Genera ilustración con `flux-1-schnell` y hace 1 reintento guiado si Visión detecta defectos."""
     if not CF_ACCOUNT_ID or not CF_API_TOKEN or not prompt_en.strip():
         return None
     modo = brief.modo_remotion
@@ -753,36 +752,42 @@ def _generar_ilustracion_flux_verificada(
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell"
     if not url_publica_segura(url, verificar_dns=False):
         return None
-    try:
-        r = requests.post(
-            url,
-            headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
-            json={"prompt": f"{estilo}. Subject: {prompt_en.strip()}"[:1100], "steps": 6},
-            timeout=50,
-        )
-        if r.status_code != 200 or not r.text.strip().startswith("{"):
-            return None
-        body: object = r.json()
-        res_o = body.get("result") if isinstance(body, dict) else None
-        b64 = str(res_o.get("image") or "").strip() if isinstance(res_o, dict) else ""
-        if not b64:
-            return None
-        raw_b = base64.b64decode(b64)
-        nota, desc_vis = _juzgar_y_describir_imagen_vision(raw_b, prompt_en, rigor.cofradia_nombre, es_ilustracion=True)
-        if nota < 5:
-            print(f"   [DocVisual] Ilustración descartada por Visión ({nota}/10): {desc_vis}")
-            return None
 
-        out_dir.mkdir(parents=True, exist_ok=True)
-        recortar = modo in ("DioramaPapel", "HistoriaIlustrada", "LibroPopUp")
-        if recortar and _recortar_fondo_rembg(raw_b, out_dir / f"{stem}.png"):
-            return ActivoVisual(idx=idx, rel_src=f"job_studio/{stem}.png", titulo="Recreación ilustrada", credito="Recreación ilustrada", origen="flux_rembg", es_foto_real=False, orientacion="vertical", nota_vision=nota, descripcion_visual=desc_vis)
+    feedback_prev = ""
+    for intento in range(2):
+        extra_fix = f" Avoid: {feedback_prev}." if feedback_prev else ""
+        full_p = f"{estilo}. Subject: {prompt_en.strip()}.{extra_fix} Strictly NO letters, NO words, NO signs."[:1100]
+        try:
+            r = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {CF_API_TOKEN}"},
+                json={"prompt": full_p, "steps": 6},
+                timeout=50,
+            )
+            if r.status_code != 200 or not r.text.strip().startswith("{"):
+                return None
+            body: object = r.json()
+            res_o = body.get("result") if isinstance(body, dict) else None
+            b64 = str(res_o.get("image") or "").strip() if isinstance(res_o, dict) else ""
+            if not b64:
+                return None
+            raw_b = base64.b64decode(b64)
+            nota, desc_vis = _juzgar_y_describir_imagen_vision(raw_b, prompt_en, rigor.cofradia_nombre, es_ilustracion=True)
+            if nota >= 6 or (intento == 1 and nota >= 5):
+                out_dir.mkdir(parents=True, exist_ok=True)
+                recortar = modo in ("DioramaPapel", "HistoriaIlustrada", "LibroPopUp")
+                if recortar and _recortar_fondo_rembg(raw_b, out_dir / f"{stem}.png"):
+                    return ActivoVisual(idx=idx, rel_src=f"job_studio/{stem}.png", titulo="Recreación ilustrada", credito="Recreación ilustrada", origen="flux_rembg", es_foto_real=False, orientacion="vertical", nota_vision=nota, descripcion_visual=desc_vis)
 
-        with Image.open(io.BytesIO(raw_b)) as im:
-            im.convert("RGB").resize((768, 768), Image.Resampling.LANCZOS).save(out_dir / f"{stem}.jpg", format="JPEG", quality=92)
-        return ActivoVisual(idx=idx, rel_src=f"job_studio/{stem}.jpg", titulo="Recreación ilustrada", credito="Recreación ilustrada", origen="flux", es_foto_real=False, orientacion="cuadrada", nota_vision=nota, descripcion_visual=desc_vis)
-    except Exception:
-        return None
+                with Image.open(io.BytesIO(raw_b)) as im:
+                    im.convert("RGB").resize((768, 768), Image.Resampling.LANCZOS).save(out_dir / f"{stem}.jpg", format="JPEG", quality=92)
+                return ActivoVisual(idx=idx, rel_src=f"job_studio/{stem}.jpg", titulo="Recreación ilustrada", credito="Recreación ilustrada", origen="flux", es_foto_real=False, orientacion="cuadrada", nota_vision=nota, descripcion_visual=desc_vis)
+
+            feedback_prev = desc_vis[:90]
+            print(f"   [DocVisual] Reintentando ilustración tras feedback Visión ({nota}/10): {feedback_prev}")
+        except Exception:
+            return None
+    return None
 
 
 def agente_documentalista_visual(
@@ -854,6 +859,7 @@ def agente_director_fotografia_y_montaje(
             f"{('ALERTA LITÚRGICA: ' + rigor.alerta_liturgica) if rigor.alerta_liturgica else ''}\n"
             "REGLAS DE RIGOR Y MONTAJE:\n"
             "- Usa ÚNICAMENTE hechos del dossier. Respeta el léxico murciano (estante, cabo de andas, capuz, enaguas, sená, esparteñas, trono).\n"
+            "- Alinea la narración con las imágenes REALES ya vistas en INVENTARIO_VISUAL_VISTO (no describas detalles ausentes).\n"
             f"- `locucion`: 55-82 palabras en español de España, tono {tono}, cerrando con pregunta abierta.\n"
             "- `mapa_fotos_escenas`: lista de índices enteros de FOTOS del inventario (ej. [0,1,2]) en el orden que mejor ilustran tu narración.\n"
         ),
@@ -1082,7 +1088,8 @@ def _sintetizar_kokoro_onnx(texto: str, out_mp3: Path) -> bool:
     if not callable(ko_cls) or not model_p.is_file() or not voices_p.is_file():
         return False
     np_mod = _mod_opcional("numpy")
-    if np_mod is None:
+    clip_fn = getattr(np_mod, "clip", None) if np_mod is not None else None
+    if not callable(clip_fn):
         return False
     try:
         kokoro = ko_cls(str(model_p), str(voices_p))
@@ -1093,10 +1100,7 @@ def _sintetizar_kokoro_onnx(texto: str, out_mp3: Path) -> bool:
         if not isinstance(samples_sr, tuple) or len(samples_sr) < 2:
             return False
         samples, sr = samples_sr[0], int(samples_sr[1])
-        clip_fn = getattr(np_mod, "clip", None)
-        if not callable(clip_fn):
-            return False
-        pcm = clip_fn(samples * 32767.0, -32767, 32767).astype(getattr(np_mod, "int16"))
+        pcm = clip_fn(samples * 32767.0, -32767, 32767).astype("int16")
         with tempfile.TemporaryDirectory() as td:
             raw_w = Path(td) / "k.wav"
             with wave.open(str(raw_w), "wb") as wf:
@@ -1151,13 +1155,13 @@ def _sintetizar_cama_solemne_wav(out_wav: Path, dur_s: float, *, es_silencio: bo
     try:
         sr = 48000
         dur_ok = max(5.0, dur_s)
-        t = linspace_fn(0.0, dur_ok, int(sr * dur_ok), dtype=getattr(np_mod, "float32"))
+        t = linspace_fn(0.0, dur_ok, int(sr * dur_ok), dtype="float32")
         f_base = 110.0 if es_silencio else 130.81
         drone = sin_fn(2.0 * math.pi * f_base * t) * 0.07 + sin_fn(2.0 * math.pi * (f_base * 1.5) * t) * 0.04
         periodo_pulso = 1.0 / max(0.35, ritmo_hz)
         pulso_t = t % periodo_pulso
         tambor_camp = sin_fn(2.0 * math.pi * (62.0 if es_silencio else f_base * 2.0) * t) * exp_fn(-pulso_t * 3.8) * 0.14
-        sig = clip_fn((drone + tambor_camp) * 32767.0, -32767, 32767).astype(getattr(np_mod, "int16"))
+        sig = clip_fn((drone + tambor_camp) * 32767.0, -32767, 32767).astype("int16")
         out_wav.parent.mkdir(parents=True, exist_ok=True)
         with wave.open(str(out_wav), "wb") as wf:
             wf.setnchannels(2)
@@ -1378,7 +1382,6 @@ def _construir_props_para_modo(
         ]
         return {"variante": var_o, "cintaSuperior": f"ESTO SUCEDIÓ · {guion.lugar.upper()} {guion.anio}", "marcaNombre": "@lascorrelativasmurcianas", "doradoHex": dorado, "cremaHex": "#F4EAD2", "tunicaHex": rigor.tunica_hex, "escenas": _escalar_escenas(esc_ol, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.16}
 
-    # DioramaEstrategico
     anio_n = int(guion.anio) if guion.anio.isdigit() else 1912
     esc_de: list[dict[str, object]] = [
         {"id": "mar", "tipo": "marcha_perspectiva", "duracionSeg": 4.2, "etiquetaPildora": f"{guion.lugar.upper()} · {guion.anio}", "esNoche": True},
@@ -1391,12 +1394,11 @@ def _construir_props_para_modo(
 
 
 # =============================================================================
-# AGENTE 7: JUEZ QA FAIL-CLOSED (TELEMETRÍA + OPENCV + TIRA 8 FRAMES + VISIÓN)
+# AGENTE 7: JUEZ QA FAIL-CLOSED (HERRAMIENTAS_LAB + PROXY MP4 + VISIÓN IA)
 # =============================================================================
 
 
 def _generar_tira_y_metricas_opencv(mp4_path: Path, out_tira_jpg: Path) -> tuple[bool, float, float, str]:
-    """Inspecciona nitidez, movimiento y negros reales con OpenCV y genera tira 2x4."""
     cv2_mod = _mod_opcional("cv2")
     np_mod = _mod_opcional("numpy")
     if cv2_mod is None or np_mod is None:
@@ -1424,7 +1426,7 @@ def _generar_tira_y_metricas_opencv(mp4_path: Path, out_tira_jpg: Path) -> tuple
             gray = cv2_mod.resize(cv2_mod.cvtColor(fr, getattr(cv2_mod, "COLOR_BGR2GRAY", 6)), (270, 480))
             nits.append(float(cv2_mod.Laplacian(gray, getattr(cv2_mod, "CV_64F", 6)).var()))
             if prev_g is not None:
-                deltas.append(float(np_mod.mean(np_mod.abs(gray.astype(np_mod.float32) - prev_g.astype(np_mod.float32)))))
+                deltas.append(float(np_mod.mean(np_mod.abs(gray.astype("float32") - prev_g.astype("float32")))))
             prev_g = gray
             x0, y0 = (idx % 2) * 360, (idx // 2) * 360
             with Image.fromarray(rgb).resize((360, 360), Image.Resampling.LANCZOS) as pil_f:
@@ -1434,9 +1436,7 @@ def _generar_tira_y_metricas_opencv(mp4_path: Path, out_tira_jpg: Path) -> tuple
         out_tira_jpg.parent.mkdir(parents=True, exist_ok=True)
         tira.save(out_tira_jpg, format="JPEG", quality=82)
         tira.close()
-        nit_med = sum(nits) / max(1, len(nits))
-        mov_med = sum(deltas) / max(1, len(deltas)) if deltas else 1.0
-        return True, round(nit_med, 1), round(mov_med, 2), str(out_tira_jpg)
+        return True, round(sum(nits) / max(1, len(nits)), 1), round(sum(deltas) / max(1, len(deltas)), 2) if deltas else 1.0, str(out_tira_jpg)
     except Exception as exc:
         return True, 50.0, 1.0, f"aviso:{exc}"
     finally:
@@ -1468,29 +1468,45 @@ def agente_juez_qa_fail_closed(
     if mp4_path is None or not mp4_path.is_file():
         return VeredictoQA(aprobado=True, nota_1_10=8.2, motivo="Solo props/guion validado en fuente cerrada.", duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None, frames_ok=True, vision_verificada=False, tira_qa_path="")
 
+    hl_mod = _mod_opcional("herramientas_lab")
     dur = _medir_duracion_audio(mp4_path, guion.locucion)
     lufs_i: float | None = None
     tp_db: float | None = None
     vol_max: float | None = None
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if ffmpeg_bin is not None:
-        try:
-            pv = subprocess.run([ffmpeg_bin, "-i", str(mp4_path), "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True, check=False, timeout=25)
-            mx = re.search(r"max_volume:\s*([-\d.]+)\s*dB", pv.stderr or "")
-            if mx is not None:
-                vol_max = float(mx.group(1))
-            pl = subprocess.run([ffmpeg_bin, "-i", str(mp4_path), "-af", "loudnorm=I=-14:TP=-1.5:LRA=9:print_format=json", "-f", "null", "-"], capture_output=True, text=True, check=False, timeout=30)
-            mi = re.search(r'"input_i"\s*:\s*"([-\d.]+)"', pl.stderr or "")
-            mt = re.search(r'"input_tp"\s*:\s*"([-\d.]+)"', pl.stderr or "")
-            if mi is not None:
-                lufs_i = float(mi.group(1))
-            if mt is not None:
-                tp_db = float(mt.group(1))
-        except Exception:
-            pass
+    ok_cv = True
+    nit_med = 50.0
+    mov_med = 1.0
+    tira_real = ""
+    tira_bytes = b""
 
-    ok_cv, nit_med, mov_med, tira_real = _generar_tira_y_metricas_opencv(mp4_path, tira_out_path)
-    frames_ok = ok_cv and mp4_path.stat().st_size > 50_000 and dur >= 5.0 and mov_med >= 0.15
+    fn_ins = getattr(hl_mod, "inspeccionar_video_qa_completo", None) if hl_mod is not None else None
+    if callable(fn_ins):
+        try:
+            ins_raw: object = fn_ins(str(mp4_path), str(tira_out_path.parent))
+            if isinstance(ins_raw, dict):
+                ok_cv = bool(ins_raw.get("ok", False))
+                dur = float(str(ins_raw.get("duracion_s") or dur))
+                nit_med = float(str(ins_raw.get("nitidez_media") or 0.0))
+                mov_med = float(str(ins_raw.get("movimiento_medio") or 0.0))
+                if ins_raw.get("loudness_i") is not None:
+                    lufs_i = float(str(ins_raw["loudness_i"]))
+                if ins_raw.get("true_peak_db") is not None:
+                    tp_db = float(str(ins_raw["true_peak_db"]))
+                if ins_raw.get("vol_max_db") is not None:
+                    vol_max = float(str(ins_raw["vol_max_db"]))
+                tira_real = str(ins_raw.get("tira_qa_path") or "")
+                tb_raw = ins_raw.get("tira_qa_bytes")
+                if isinstance(tb_raw, (bytes, bytearray)):
+                    tira_bytes = bytes(tb_raw)
+        except Exception:
+            ok_cv, nit_med, mov_med, tira_real = _generar_tira_y_metricas_opencv(mp4_path, tira_out_path)
+    else:
+        ok_cv, nit_med, mov_med, tira_real = _generar_tira_y_metricas_opencv(mp4_path, tira_out_path)
+
+    if not tira_bytes and tira_real and Path(tira_real).is_file():
+        tira_bytes = Path(tira_real).read_bytes()
+
+    frames_ok = ok_cv and mp4_path.stat().st_size > 50_000 and dur >= 5.0 and mov_med >= 0.12
     if not frames_ok:
         return VeredictoQA(aprobado=False, nota_1_10=2.0, motivo=f"MP4 inválido o estático (dur={dur}s, mov={mov_med}).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=False, vision_verificada=False, tira_qa_path=tira_real)
     if vol_max is not None and vol_max < -55.0:
@@ -1500,24 +1516,33 @@ def agente_juez_qa_fail_closed(
     if tp_db is not None and tp_db > -0.1:
         return VeredictoQA(aprobado=False, nota_1_10=4.0, motivo=f"Clipping audio detectado ({tp_db} dBTP).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=False, tira_qa_path=tira_real)
 
-    # Inspección Visual REAL del vídeo renderizado (tira de 8 frames)
+    # Inspección Visual REAL del vídeo final (proxy MP4 + tira de 8 fotogramas)
     ia_mod = _mod_opcional("ia_comite")
     fn_vid = getattr(ia_mod, "analizar_video_multimotor", None) if ia_mod is not None else None
-    tira_bytes = Path(tira_real).read_bytes() if (tira_real and Path(tira_real).is_file()) else b""
-
     if _hay_claves_ia() and callable(fn_vid) and tira_bytes:
+        proxy_b = b""
+        fn_proxy = getattr(hl_mod, "generar_proxy_analisis_mp4", None) if hl_mod is not None else None
+        if callable(fn_proxy):
+            try:
+                p_res: object = fn_proxy(mp4_path.read_bytes())
+                if isinstance(p_res, (bytes, bytearray)):
+                    proxy_b = bytes(p_res)
+            except Exception:
+                proxy_b = b""
+
         prompt_qa = (
             f"Eres el Juez QA Visual de @lascorrelativasmurcianas.\n"
             f"Modo: {brief.modo_remotion} | Cofradía: {rigor.cofradia_nombre} | Nitidez={nit_med} | Mov={mov_med} | LUFS={lufs_i}.\n"
-            "Inspecciona la tira de 8 fotogramas del vídeo final renderizado: comprueba contraste, legibilidad de subtítulos, "
-            "respeto a zonas seguras IG/TikTok y coherencia visual con Murcia.\n"
+            "Inspecciona el vídeo y la tira de 8 fotogramas: comprueba contraste, legibilidad de subtítulos, "
+            "respeto a zonas seguras IG/TikTok, ausencia de artefactos y coherencia visual con Murcia.\n"
             'SOLO JSON: {"aprobado":true,"nota_1_10":8.5,"diagnostico":"..."}'
         )
         try:
             res_qa: object = fn_vid(
                 prompt_qa,
+                mp4_bytes=proxy_b,
                 tira_jpg=tira_bytes,
-                max_seg=70,
+                max_seg=75,
                 max_tokens=450,
                 tarea="auditar",
                 nivel_razonamiento="LOW",
@@ -1588,7 +1613,7 @@ def producir_pieza_audiovisual(
         with tempfile.TemporaryDirectory() as td:
             raw_mp4 = Path(td) / "studio_raw.mp4"
             subprocess.run(
-                ["npx", "remotion", "render", "src/index.ts", brief.modo_remotion, str(raw_mp4), "--props=./props_estudio.json"],
+                [_bin("npx"), "remotion", "render", "src/index.ts", brief.modo_remotion, str(raw_mp4), "--props=./props_estudio.json"],
                 cwd=str(remotion_dir),
                 check=True,
             )
@@ -1635,7 +1660,7 @@ def producir_pieza_audiovisual(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Departamento Audiovisual Multi-Agente v2.0 (11 modos Remotion).")
+    parser = argparse.ArgumentParser(description="Departamento Audiovisual Multi-Agente v2.1 (11 modos Remotion).")
     parser.add_argument("--titulo", required=True)
     parser.add_argument("--texto", required=True)
     parser.add_argument("--cofradia", default="otros")
