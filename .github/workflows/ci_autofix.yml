@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       max_files:
-        description: "Máximo de archivos a reparar en esta tanda"
+        description: "Máximo de archivos IA a reparar en esta tanda (además de los deterministas)"
         required: false
-        default: "8"
+        default: "12"
         type: string
 
 concurrency:
@@ -53,15 +53,16 @@ jobs:
         id: run_fix
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          MAX_FILES_IN: ${{ inputs.max_files || '8' }}
+          MAX_FILES_IN: ${{ inputs.max_files || '12' }}
         run: |
           PY_BIN="$(command -v python || command -v python3)"
           python scripts/ci_autofix_ty_ruff.py \
             --python "$PY_BIN" \
             --max-files "$MAX_FILES_IN" \
             --max-attempts 2 \
+            --max-seconds 660 \
             --run-tests
-          if [ -s .autofix.patch ]; then
+          if [ -s autofix.patch ]; then
             echo "has_patch=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_patch=false" >> "$GITHUB_OUTPUT"
@@ -70,8 +71,8 @@ jobs:
       - name: Publicar informe en Summary
         if: always()
         run: |
-          if [ -f .autofix_report.md ]; then
-            cat .autofix_report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ -f autofix_report.md ]; then
+            cat autofix_report.md >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Subir patch verificado
@@ -80,8 +81,8 @@ jobs:
         with:
           name: autofix-guardian-bundle
           path: |
-            .autofix.patch
-            .autofix_report.md
+            autofix.patch
+            autofix_report.md
           retention-days: 3
 
   abrir_pr:
@@ -113,9 +114,9 @@ jobs:
 
           BRANCH="autofix/ci-ty-ruff"
           git checkout -B "$BRANCH"
-          git apply --check .autofix.patch
-          git apply .autofix.patch
-          rm -f .autofix.patch
+          git apply --check autofix.patch
+          git apply autofix.patch
+          rm -f autofix.patch
 
           git add -u -- '*.py'
           git commit -m "fix(ci): auto-reparar diagnósticos ruff/ty verificados [skip autofix]"
@@ -123,11 +124,11 @@ jobs:
 
           EXISTING="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')"
           if [ -n "$EXISTING" ]; then
-            gh pr edit "$EXISTING" --body-file .autofix_report.md
+            gh pr edit "$EXISTING" --body-file autofix_report.md
           else
             gh pr create \
               --base main \
               --head "$BRANCH" \
               --title "Auto-fix Guardián CI: reparar ruff + ty" \
-              --body-file .autofix_report.md
+              --body-file autofix_report.md
           fi
