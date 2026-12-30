@@ -1,10 +1,11 @@
-"""Motor visual compartido v2.4 (Remotion + Departamento 11 modos + OpenCV + ONNX + EBU R128).
+"""Motor visual compartido v2.5 (Remotion + CinemaKit v2 + --gl=swangle + Depto 11 modos + OpenCV + ONNX + EBU R128).
 
 - `MODOS_DEPARTAMENTO_AUDIOVISUAL`, `CATALOGO_MODOS_VIDEO_UI` y `describir_modo_video(...)`
   sincronizados con `AUTO_DEPARTAMENTO` y los 11 modos de `departamento_audiovisual.py`.
-- `renderizar_con_departamento_audiovisual(...)` captura y valida el dossier real de los
-  7 agentes (Showrunner, Historiador, Documentalista con Visión, Director, Locutor,
-  Productor y Juez QA) con fallback seguro a `LabEditorial` cuando hay audio/láminas previos.
+- `obtener_capacidades_reales_lab()` expone `cinema_kit_v2`, backend GL (`REMOTION_GL_BACKEND`)
+  y detección real de `@remotion/effects`, `@remotion/motion-blur` y `@remotion/noise`.
+- `_resolver_flags_remotion()` activa `--gl=swangle` (WebGL2 por CPU) cuando se define
+  `REMOTION_GL_BACKEND=swangle` (o `swiftshader`/`angle`/`angle-egl`/`egl`/`vulkan`).
 - `inspeccionar_video_qa_completo(...)`: ffprobe + EBU R128 + muestreo OpenCV (8 frames,
   nitidez, movimiento, hoja de contacto JPEG 2x4) + proxy MP4 para auditoría visual real.
 - Limpio para ruff (`F401,B,S`) y Astral ty 1.0 (cero Any / cero # type: ignore).
@@ -70,6 +71,9 @@ _SEG_ONNX_SESSION: object | None = None
 _PADDLE_OCR_ENGINE: object | None = None
 
 _EXT_CLIP_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
+_GL_BACKENDS_VALIDOS: frozenset[str] = frozenset(
+    {"swangle", "swiftshader", "angle", "angle-egl", "egl", "vulkan"}
+)
 
 MODOS_DEPARTAMENTO_AUDIOVISUAL: tuple[str, ...] = (
     "AUTO_DEPARTAMENTO",
@@ -95,18 +99,18 @@ class _DnnSuperResProto(Protocol):
 
 
 CATALOGO_MODOS_VIDEO_UI: tuple[dict[str, object], ...] = (
-    {"id": "AUTO_DEPARTAMENTO", "nombre": "Departamento Audiovisual IA (Auto-Selector)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–48 s", "objetivo": "El consejo de 7 agentes elige el mejor de los 11 modos, vestimenta oficial y locución.", "que_muestra": "Selección automática + fotos Wikimedia/CARM vistas por IA + timestamps por palabra + QA visual."},
-    {"id": "HistoriaIlustrada", "nombre": "Historia Ilustrada (Estampas / Cofradías)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "25–42 s", "objetivo": "Anécdotas históricas, objetos y curiosidades con paleta oficial de las 15 cofradías.", "que_muestra": "Caja/objeto 2D, prensa recreada, polaroids reales en abanico, galería museo, procesión murciana y karaoke dorado."},
-    {"id": "ProcesionNocturna", "nombre": "Procesión Nocturna y Silencio", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–50 s", "objetivo": "Retención emocional nocturna con rigor nazareno murciano.", "que_muestra": "Foto real nocturna, velas, puerta dorada abriéndose, nazarenos murcianos (capuz/enaguas/esparteñas), tambor y trono al hombro."},
-    {"id": "CronicaAtmosferica", "nombre": "Crónica Atmosférica Oscura", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Crónicas de noche, lluvia, sanatorios/edificios y enigmas históricos.", "que_muestra": "Lluvia, linterna móvil, escalera cenital, pinar, carro antiguo, magnetófono con ondas vivas y cartel crema superior."},
-    {"id": "DioramaPapel", "nombre": "Diorama en Papel y Cartón", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Protocolos notariales, rutas geográficas y lanzamientos de dossier/libro.", "que_muestra": "Capas de cartón con sombras, decreto con sello de lacre rojo, mapa con flecha curva animada y portada de dossier."},
-    {"id": "LeyendaAnimada", "nombre": "Relato Animado con Marionetas 2D", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "35–60 s", "objetivo": "Storytelling narrativo dinámico y guardados.", "que_muestra": "Marionetas articuladas de cofrades/personajes, callouts con líneas, años tachados, mapas de hitos y cortinilla diagonal."},
-    {"id": "CuadernoAcuarela", "nombre": "Cuaderno Tinta y Acuarela (s. XVIII–XIX)", "plataformas": ["instagram", "facebook", "youtube_shorts"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Autoridad histórica con grabados antiguos y fuentes paralelas.", "que_muestra": "Papel crema con viñetas en tinta/acuarela (multiply), flechas manuscritas, campana animada y boceto comparativo."},
-    {"id": "SellosGeometricos", "nombre": "Sellos Geométricos (Mito vs. Verdad)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Desmontar mitos locales y explicar divergencias documentales.", "que_muestra": "Sellos de lacre partiéndose, cifra gigante en pergamino, pantalla partida, sello MITO/VERDAD y tachado rojo."},
-    {"id": "AzulejoMurciano", "nombre": "Azulejo Barroco Murciano (3D Flip)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Aniversarios, tradiciones populares y genealogías documentales.", "que_muestra": "Orla de cerámica murciana, cuadrícula de 30 azulejos girando en 3D, calendario, sobre, cifras y fichas."},
-    {"id": "LibroPopUp", "nombre": "Libro 3D Desplegable (Pop-Up)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–50 s", "objetivo": "Pasajes bíblicos de pasos, crónicas y protocolos notariales antiguos.", "que_muestra": "Mesa con velas, libro abierto con cita iluminada, diorama troquelado en 3D saliendo del lomo y cierre de tapa en cuero."},
-    {"id": "OleoYCineArchivo", "nombre": "Óleo Clásico / Novela Gráfica", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Máximo prestigio estético para biografías, Salzillo e imaginería.", "que_muestra": "Pinturas o línea clara europea, rayos de luz dorada, motas de polvo, velas de altar y tipografía serif clásica."},
-    {"id": "DioramaEstrategico", "nombre": "Diorama Táctico & Cortejo Lateral", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Efemérides con cifras/multitudes y cortejos laterales con rigor murciano.", "que_muestra": "Foco cenital, línea temporal, contadores animados, excavación, fractura poligonal y estantes/cabo de andas en calle."},
+    {"id": "AUTO_DEPARTAMENTO", "nombre": "Departamento Audiovisual IA (Auto-Selector)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–48 s", "objetivo": "El consejo de 7 agentes elige el mejor de los 11 modos, vestimenta oficial y locución.", "que_muestra": "Selección automática + CinemaKit v2 + fotos Wikimedia/CARM vistas por IA + QA visual."},
+    {"id": "HistoriaIlustrada", "nombre": "Historia Ilustrada (Estampas / Cofradías)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "25–42 s", "objetivo": "Anécdotas históricas, objetos y curiosidades con paleta oficial de las 15 cofradías.", "que_muestra": "Placa barroca solemne o caja dulce según cofradía, prensa, polaroids sin solape, TransitionSeries y karaoke seguro."},
+    {"id": "ProcesionNocturna", "nombre": "Procesión Nocturna y Silencio", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–50 s", "objetivo": "Retención emocional nocturna con rigor nazareno murciano.", "que_muestra": "Foto real nocturna Ken Burns, velas con halo orgánico, puerta dorada, tambor, TransitionSeries y luz dorada."},
+    {"id": "CronicaAtmosferica", "nombre": "Crónica Atmosférica Oscura", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Crónicas de noche, lluvia, sanatorios/edificios y enigmas históricos.", "que_muestra": "Lluvia 2 capas, linterna móvil, escalera cenital, magnetófono con ondas vivas, TransitionSeries y cartel crema seguro."},
+    {"id": "DioramaPapel", "nombre": "Diorama en Papel y Cartón", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Protocolos notariales, rutas geográficas y lanzamientos de dossier/libro.", "que_muestra": "Capas de cartón con sombras, grano CPU rápido, decreto con sello lacre, mapa animado y TransitionSeries."},
+    {"id": "LeyendaAnimada", "nombre": "Relato Animado con Marionetas 2D", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "35–60 s", "objetivo": "Storytelling narrativo dinámico y guardados.", "que_muestra": "Marionetas articuladas con sombras, callouts, mapas de hitos, TransitionSeries y cartel crema anticolisión."},
+    {"id": "CuadernoAcuarela", "nombre": "Cuaderno Tinta y Acuarela (s. XVIII–XIX)", "plataformas": ["instagram", "facebook", "youtube_shorts"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Autoridad histórica con grabados antiguos y fuentes paralelas.", "que_muestra": "Papel crema con viñetas tinta/acuarela, flechas manuscritas, campana animada, TransitionSeries y karaoke tinta."},
+    {"id": "SellosGeometricos", "nombre": "Sellos Geométricos (Mito vs. Verdad)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Desmontar mitos locales y explicar divergencias documentales.", "que_muestra": "Sellos partiéndose, cifra en pergamino, duelo MITO/VERDAD, tachado rojo y TransitionSeries con light leak."},
+    {"id": "AzulejoMurciano", "nombre": "Azulejo Barroco Murciano (3D Flip)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "28–50 s", "objetivo": "Aniversarios, tradiciones populares y genealogías documentales.", "que_muestra": "Orla de cerámica murciana, cortina 3D, calendario, fichas, TransitionSeries y karaoke tinta."},
+    {"id": "LibroPopUp", "nombre": "Libro 3D Desplegable (Pop-Up)", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–50 s", "objetivo": "Pasajes bíblicos de pasos, crónicas y protocolos notariales antiguos.", "que_muestra": "Mesa con velas orgánicas, cita iluminada, diorama 3D saliendo del lomo, cierre en cuero y TransitionSeries."},
+    {"id": "OleoYCineArchivo", "nombre": "Óleo Clásico / Novela Gráfica", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Máximo prestigio estético para biografías, Salzillo e imaginería.", "que_muestra": "Pintura/foto Ken Burns, haces dorados, motas de polvo, velas de altar, light leak y TransitionSeries."},
+    {"id": "DioramaEstrategico", "nombre": "Diorama Táctico & Cortejo Lateral", "plataformas": ["instagram", "facebook", "youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–55 s", "objetivo": "Efemérides con cifras/multitudes y cortejos laterales con rigor murciano.", "que_muestra": "Foco cenital, línea temporal, contadores, estantes/cabo de andas en calle y TransitionSeries."},
     {"id": "DocumentalYT16x9", "nombre": "Documental TV 16:9 (YPP)", "plataformas": ["youtube_long"], "aspecto": "16:9 (1920×1080)", "duracion_objetivo": "8–15 min (mid-roll YPP) o cápsula 1–3 min", "objetivo": "Retención larga, horas YPP y suscripciones.", "que_muestra": "Barra de capítulos, año odómetro, documento en marco museo, lupa OCR, clips, mapa de Murcia y fuentes."},
     {"id": "TikTokArchivoHook", "nombre": "Short / TikTok Gancho Rápido", "plataformas": ["youtube_shorts", "tiktok"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "25–58 s (YT Shorts) o 61–90 s (TikTok Creator Rewards)", "objetivo": "Retención 0–1,5 s, repeticiones y compartidos.", "que_muestra": "Hook de impacto con flash obturador, contador 01/04, lupa OCR, karaoke palabra a palabra y CTA final."},
     {"id": "FacebookMemoria", "nombre": "Memoria de Murcia (FB 35–65+)", "plataformas": ["facebook"], "aspecto": "9:16 (1080×1920)", "duracion_objetivo": "30–75 s", "objetivo": "Compartidos, comentarios y leads ARCHIVO.", "que_muestra": "Partículas doradas, sello del año, documento completo sin recortes, lupa OCR, subtítulos grandes y debate."},
@@ -210,12 +214,36 @@ def obtener_capacidades_reales_lab() -> dict[str, object]:
         if os.path.isdir(plugins_dir) else []
     )
     tiene_dav2 = bool(_ruta_modelo_cache("depth_anything_v2_small.onnx") or _ruta_modelo_cache("dav2_small_fp16.onnx"))
+    rem_pkg = Path("remotion_tv/package.json")
+    try:
+        pkg_txt = rem_pkg.read_text(encoding="utf-8") if rem_pkg.is_file() else ""
+    except OSError:
+        pkg_txt = ""
     return {
-        "motor_video": "Remotion v4 + Departamento Audiovisual (11 modos) + FFmpeg EBU R128 2-Pass + Sidechain + SFX",
+        "motor_video": "Remotion v4 + CinemaKit v2 + Departamento Audiovisual (11 modos) + FFmpeg EBU R128 2-Pass + Sidechain + SFX",
         "estilos_remotion_reales": _leer_estilos_remotion_reales(),
-        "composiciones_plataforma": ["FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9", "LabEditorial"],
+        "composiciones_plataforma": ["FacebookMemoria", "TikTokArchivoHook", "DocumentalYT16x9", "LabEditorial", "CuriosidadesCofrades"],
         "composiciones_departamento": list(MODOS_DEPARTAMENTO_AUDIOVISUAL),
         "departamento_disponible": _tiene_modulo("departamento_audiovisual"),
+        "cinema_kit_v2": {
+            "archivo": "remotion_tv/src/CinemaKit.tsx",
+            "primitivas": [
+                "CINEMA_EASE",
+                "CinemaAtmosphere",
+                "CinemaLightLeakFlash",
+                "CinemaRainLayer",
+                "CinemaPhotoStage",
+                "PlacaArchivoMuseografica",
+                "CinemaKaraokeSafe",
+                "CinemaProgressRail",
+                "autoFitFontSize",
+                "TransitionSeries (fade + slide)",
+            ],
+            "gl_backend": os.environ.get("REMOTION_GL_BACKEND", "").strip() or "auto",
+            "effects_webgl_instalado": "@remotion/effects" in pkg_txt,
+            "motion_blur_instalado": "@remotion/motion-blur" in pkg_txt,
+            "noise_instalado": "@remotion/noise" in pkg_txt,
+        },
         "catalogo_modos_ui": list(CATALOGO_MODOS_VIDEO_UI),
         "ocr": {"tesseract": bool(pytesseract is not None and shutil.which("tesseract")), "paddleocr": _tiene_modulo("paddleocr")},
         "alineacion_palabras": {"whisperx": _tiene_modulo("whisperx"), "faster_whisper": _tiene_modulo("faster_whisper"), "fallback_silabico_srt": True},
@@ -1145,7 +1173,17 @@ def _medir_pass1_mix_audio(inputs_audio: list[str], af_pass1: str, dur_total: fl
 
 def _resolver_flags_remotion() -> list[str]:
     conc = max(1, min(4, max(1, os.cpu_count() or 2)))
-    return [f"--concurrency={conc}", "--offthreadvideo-cache-size-in-bytes=536870912", "--offthreadvideo-video-threads=2", "--codec=h264", "--crf=20"]
+    flags = [
+        f"--concurrency={conc}",
+        "--offthreadvideo-cache-size-in-bytes=536870912",
+        "--offthreadvideo-video-threads=2",
+        "--codec=h264",
+        "--crf=20",
+    ]
+    gl_raw = os.environ.get("REMOTION_GL_BACKEND", "").strip().lower()
+    if gl_raw in _GL_BACKENDS_VALIDOS:
+        flags.append(f"--gl={gl_raw}")
+    return flags
 
 
 def renderizar_fotogramas_qa_remotion(
@@ -1154,6 +1192,8 @@ def renderizar_fotogramas_qa_remotion(
     os.makedirs(out_dir, exist_ok=True)
     salidas: list[str] = []
     t0, npx_bin = time.time(), _bin("npx")
+    gl_raw = os.environ.get("REMOTION_GL_BACKEND", "").strip().lower()
+    gl_flag = [f"--gl={gl_raw}"] if gl_raw in _GL_BACKENDS_VALIDOS else []
     for f_idx in frames[:4]:
         rem = timeout_s - (time.time() - t0)
         if rem < 12:
@@ -1161,7 +1201,7 @@ def renderizar_fotogramas_qa_remotion(
         out_jpg = os.path.join(out_dir, f"qa_f{int(f_idx)}.jpg")
         try:
             subprocess.run(
-                [npx_bin, "remotion", "still", "src/index.ts", composition_id, out_jpg, f"--frame={int(f_idx)}", f"--props={props_path}", "--image-format=jpeg", "--jpeg-quality=85"],
+                [npx_bin, "remotion", "still", "src/index.ts", composition_id, out_jpg, f"--frame={int(f_idx)}", f"--props={props_path}", "--image-format=jpeg", "--jpeg-quality=85", *gl_flag],
                 cwd=remotion_dir, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=max(15, int(rem)),
             )
             if os.path.exists(out_jpg):
