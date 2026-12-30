@@ -1,28 +1,9 @@
-"""Departamento Audiovisual Multi-Agente v2.3 (@lascorrelativasmurcianas).
-
-Productora completa de 7 agentes en bucle cerrado con visión real, texturas físicas y audio broadcast:
-1) AgenteShowrunner -> BriefShowrunner (elige entre los 11 modos Remotion + variante).
-2) AgenteHistoriadorRigorMurciano -> RigorMurcianoSpec (dossier [H1..Hn], paleta oficial).
-3) AgenteDocumentalistaVisual -> InventarioVisualVerificado (Wikimedia + CARM + anti-cruce
-   de cofradía/ciudad + Juez Visión estricto sin falsos aprobados 6/10 + Flux + `rembg`).
-4) AgenteDirectorFotografiaYMontaje -> GuionYMontajePlan (cero recortes a mitad de palabra,
-   cero siglas de archivo `AMM`/`AC`/`1592-1593` en locución, fuentes limpias).
-5) AgenteLocutorYSincronizador -> AudioSincronizado (Gemini TTS descubierto dinámicamente
-   con v1beta/es-ES -> kokoro-onnx -> edge-tts con pitch+WordBoundary + marcha libre real).
-6) AgenteProductorRemotion -> Genera texturas físicas (`texturas_cinema.py`) + render 1080x1920@30fps
-   (`--gl=swangle` si `REMOTION_GL_BACKEND`) + mezcla SFX (`boom`, `whoosh` en cortes, golpe de sello)
-   + `sidechaincompress` + 2-Pass EBU R128 (-14 LUFS + alimiter).
-7) AgenteJuezQAFailClosed -> VeredictoQA (checks deterministas de títulos truncados/siglas
-   + proxy MP4 + tira 8 frames evaluados por Visión IA).
-
-Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore) y ruff limpio.
-"""
-
 from __future__ import annotations
 
 import argparse
 import asyncio
 import base64
+import concurrent.futures
 import importlib
 import importlib.util
 import io
@@ -44,7 +25,6 @@ from PIL import Image, ImageDraw
 
 from ecosistema_contratos import (
     DEFAULT_HTTP_USER_AGENT,
-    Plataforma,
     clasificar_cofradia_key,
     clasificar_paso_murcia,
     construir_prompt_fuente_cerrada,
@@ -80,6 +60,9 @@ CF_ACCOUNT_ID = os.environ.get("CF_ACCOUNT_ID", "").strip()
 CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "").strip()
 VOZ_EDGE_DEFAULT = "es-ES-AlvaroNeural"
 
+MAX_BYTES_IMG = 20 * 1024 * 1024
+MAX_BYTES_AUDIO = 25 * 1024 * 1024
+
 MARCHAS_LIBRES_URLS: tuple[tuple[str, str], ...] = (
     (
         "marcha_funeral_brass.ogg",
@@ -93,9 +76,33 @@ MARCHAS_LIBRES_URLS: tuple[tuple[str, str], ...] = (
 
 _HTML_RE = re.compile(r"<[^>]+>")
 _ANIO_RE = re.compile(r"\b(15\d{2}|16\d{2}|17\d{2}|18\d{2}|19\d{2}|20\d{2})\b")
+_SIGLOS_CUADERNO_RE = re.compile(r"\b1[5-8]\d{2}\b|\bsiglo\s+(?:xvi|xvii|xviii|xix)\b", re.I)
+_LEYENDA_ANIOS_RE = re.compile(r"\b(?:1913|1936|1938)\b")
+_RANGO_ANIOS_RE = re.compile(r"(?<!\w)(1[5-9]\d{2}|20\d{2})\s*[-–/]\s*(1[5-9]\d{2}|20\d{2})(?!\w)")
 _SENT_RE = re.compile(r"(?<=[.!?])\s+")
 _SIGLAS_ARCHIVO_RE = re.compile(
-    r"\b(?:AMM|CARM|AGRM|AHN|BNE|BPRM|AC\s+\d{4}(?:[-–/]\d{2,4})?|Leg\.?\s*\d+|fol\.?\s*\d+[rv]?|exp\.?\s*\d+|sig\.?\s*\d+)\b",
+    r"\b(?:AMM|CARM|AGRM|AHN|AHPM|BNE|BPRM|"
+    r"AC\s+\d{4}(?:[-–/]\d{2,4})?|"
+    r"(?:NOT|HACIENDA|CAJ|LEG|PLANERO)[,\s]+\d+(?:/\d+)?|"
+    r"Leg\.?\s*\d+|fol\.?\s*\d+[rv]?|exp\.?\s*\d+|sig\.?\s*\d+)\b",
+    re.I,
+)
+_META_DIRECTIVAS_LOCUCION_RE = re.compile(
+    r"\b(?:"
+    r"prompt|json|llm|chatbot|"
+    r"voz\s+(?:grave|en\s+off|masculina|femenina|documental|calida|c[aá]lida|serena)|"
+    r"narrador\s+(?:documental|masculino|femenino|pausado|sereno)|"
+    r"pausas?\s+naturales|"
+    r"instrucci[oó]n(?:es)?\s+(?:de\s+)?(?:voz|estilo|sistema|ia)|"
+    r"directri(?:z|ces)\s+(?:de\s+)?(?:voz|estilo|ia)|"
+    r"lee\s+(?:este|el)\s+(?:texto|guion)|"
+    r"act[uú]a\s+como|"
+    r"estilo\s+documental|"
+    r"tono\s+(?:sereno|solemne|documental|c[aá]lido|pausado)\s+y\s+(?:sereno|solemne|documental|c[aá]lido|pausado)|"
+    r"espa[ñn]ol\s+castellano|"
+    r"formato\s+json|"
+    r"solo\s+json"
+    r")\b",
     re.I,
 )
 _PREPOSICIONES_COLGANTES: frozenset[str] = frozenset(
@@ -160,6 +167,64 @@ def _parse_float_seguro(val: object, default: float = 0.0) -> float:
         return default
 
 
+def _parse_bool_seguro(val: object, default: bool = False) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("true", "1", "yes", "si", "sí", "ok"):
+            return True
+        if s in ("false", "0", "no", ""):
+            return False
+    return default
+
+
+def _parece_html(data: bytes) -> bool:
+    head = data.lstrip()[:32].lower()
+    return head.startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
+
+
+def _parece_audio_valido(data: bytes) -> bool:
+    if len(data) < 2048 or _parece_html(data):
+        return False
+    return (
+        data.startswith((b"OggS", b"ID3", b"RIFF", b"fLaC"))
+        or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"\xff\xf1", b"\xff\xf9")
+    )
+
+
+def _descargar_bytes_limitado(
+    url: str,
+    *,
+    headers: dict[str, str],
+    timeout: int,
+    max_bytes: int,
+) -> tuple[int, str, bytes]:
+    if not url_publica_segura(url, verificar_dns=False):
+        return 0, "", b""
+    with requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, stream=True) as r:
+        if r.status_code != 200:
+            return r.status_code, (r.headers.get("content-type") or "").lower(), b""
+        final_url = str(r.url or url)
+        if not url_publica_segura(final_url, verificar_dns=False):
+            return 0, "", b""
+        ctype = (r.headers.get("content-type") or "").lower()
+        if "text/html" in ctype:
+            return r.status_code, ctype, b""
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in r.iter_content(chunk_size=65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                return r.status_code, ctype, b""
+            chunks.append(chunk)
+        return r.status_code, ctype, b"".join(chunks)
+
+
 def _recortar_palabras_limpio(texto: str, max_chars: int) -> str:
     t = re.sub(r"\s+", " ", str(texto or "")).strip()
     if len(t) <= max_chars:
@@ -183,8 +248,9 @@ def _limpiar_fuente_corta(fuente_doc: str, max_chars: int = 34) -> str:
 
 def _limpiar_texto_para_locucion(texto: str) -> str:
     t = re.sub(r"[*_#`]+", "", str(texto or ""))
-    t = re.sub(r"\(\s*(?:AMM|CARM|AGRM|AHN|BNE|AC|BPRM|Leg\.?[^)]*)\s*\)", "", t, flags=re.I)
+    t = re.sub(r"\(\s*(?:AMM|CARM|AGRM|AHN|AHPM|BNE|AC|BPRM|NOT|Leg\.?[^)]*)\s*\)", "", t, flags=re.I)
     t = _SIGLAS_ARCHIVO_RE.sub("", t)
+    t = _RANGO_ANIOS_RE.sub(r"\1 a \2", t)
     reemplazos = (
         (r"\bNtra\.?\s*Sra\.?\b", "Nuestra Señora"),
         (r"\bN\.?\s*P\.?\s*J\.?\b", "Nuestro Padre Jesús"),
@@ -479,9 +545,12 @@ def agente_showrunner(
         modo = "OleoYCineArchivo"
     elif any(w in cuerpo_l for w in ("protocolo", "escribano", "not,", "agrm", "testamento", "cabildo", "acta")):
         modo = "DioramaPapel"
-    elif any(w in cuerpo_l for w in ("grabado", "15", "16", "17", "18", "costumbre", "huerta")):
+    elif (
+        any(w in cuerpo_l for w in ("grabado", "costumbre", "huerta"))
+        or _SIGLOS_CUADERNO_RE.search(cuerpo_l) is not None
+    ):
         modo = "CuadernoAcuarela"
-    elif any(w in cuerpo_l for w in ("1913", "1936", "1938", "balc", "cortejo")):
+    elif _LEYENDA_ANIOS_RE.search(cuerpo_l) is not None or any(w in cuerpo_l for w in ("balc", "cortejo")):
         modo = "LeyendaAnimada"
     else:
         modo = "HistoriaIlustrada"
@@ -636,6 +705,29 @@ def _juzgar_y_describir_imagen_vision(
     return 0, "vision_no_disponible"
 
 
+def _generar_thumbnail_jpeg(img_bytes: bytes) -> tuple[str, bytes]:
+    with Image.open(io.BytesIO(img_bytes)) as im:
+        ori = "vertical" if im.height >= im.width else "horizontal"
+        th = im.convert("RGB")
+        try:
+            th.thumbnail((720, 720))
+            with io.BytesIO() as buf:
+                th.save(buf, format="JPEG", quality=82)
+                return ori, buf.getvalue()
+        finally:
+            th.close()
+
+
+def _guardar_jpeg_rgb(img_bytes: bytes, destino: Path, quality: int = 92) -> None:
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(io.BytesIO(img_bytes)) as raw_im:
+        rgb_im = raw_im.convert("RGB")
+        try:
+            rgb_im.save(destino, format="JPEG", quality=quality)
+        finally:
+            rgb_im.close()
+
+
 def _buscar_carm_fotos(
     entidad: str, out_dir: Path, filename: str, rigor: RigorMurcianoSpec, idx: int
 ) -> ActivoVisual | None:
@@ -646,14 +738,17 @@ def _buscar_carm_fotos(
     s = sess_cls(impersonate="chrome")
     urls: list[str] = []
     try:
-        r = s.get(
+        get_fn = getattr(s, "get", None)
+        if not callable(get_fn):
+            return None
+        r = get_fn(
             "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo",
             params={"campo_busqueda": entidad, "filtro_radio": "con_imagenes", "idses": "0", "pagina": "1", "num_docs_pagina": "5"},
             timeout=12,
         )
         if getattr(r, "status_code", 0) == 200:
             txt = str(getattr(r, "text", "") or "")
-            for m in re.finditer(r'src=["\'](https?://archivoconsulta\.carm\.es/[^"\']+\.jpg)["\']', txt, re.I):
+            for m in re.finditer(r'src=["\'](https?://archivoconsulta\.carm\.es/[^"\']+\.jpe?g)["\']', txt, re.I):
                 u = m.group(1).strip()
                 if url_publica_segura(u, verificar_dns=False) and u not in urls:
                     urls.append(u)
@@ -670,23 +765,17 @@ def _buscar_carm_fotos(
     umbral_ok = 7 if _hay_claves_ia() else 5
     for u in urls[:3]:
         try:
-            ri = requests.get(u, headers={"User-Agent": DEFAULT_HTTP_USER_AGENT}, timeout=15)
-            if ri.status_code != 200 or len(ri.content) < 12_000:
+            status, _ctype, img_b = _descargar_bytes_limitado(
+                u, headers={"User-Agent": DEFAULT_HTTP_USER_AGENT}, timeout=15, max_bytes=MAX_BYTES_IMG
+            )
+            if status != 200 or len(img_b) < 12_000 or _parece_html(img_b):
                 continue
-            with Image.open(io.BytesIO(ri.content)) as im:
-                ori = "vertical" if im.height >= im.width else "horizontal"
-                th = im.convert("RGB")
-                th.thumbnail((720, 720))
-                with io.BytesIO() as buf:
-                    th.save(buf, format="JPEG", quality=82)
-                    tb = buf.getvalue()
+            ori, tb = _generar_thumbnail_jpeg(img_b)
             nota, desc_vis = _juzgar_y_describir_imagen_vision(
                 tb, entidad, rigor.cofradia_nombre, rigor.cofradia_key, rigor.dossier_texto
             )
             if nota >= umbral_ok:
-                out_dir.mkdir(parents=True, exist_ok=True)
-                with Image.open(io.BytesIO(ri.content)) as im_save:
-                    im_save.convert("RGB").save(out_dir / filename, format="JPEG", quality=92)
+                _guardar_jpeg_rgb(img_b, out_dir / filename, quality=92)
                 return ActivoVisual(
                     idx=idx,
                     rel_src=f"job_studio/{filename}",
@@ -738,9 +827,12 @@ def _buscar_wikimedia_foto(
     best_score, best_bytes, best_cred, best_desc, best_ori = 0, b"", "", "", "vertical"
     umbral_ok = 7 if _hay_claves_ia() else 5
 
-    for p_obj in pages.values():
-        if not isinstance(p_obj, dict):
-            continue
+    paginas_ordenadas = sorted(
+        (p for p in pages.values() if isinstance(p, dict)),
+        key=lambda p: _parse_int_seguro(p.get("index"), 999),
+    )
+
+    for p_obj in paginas_ordenadas:
         file_title = str(p_obj.get("title") or "")
         if _hay_conflicto_cofradia_asset(file_title, rigor.cofradia_key, rigor.dossier_texto):
             continue
@@ -753,19 +845,15 @@ def _buscar_wikimedia_foto(
         if _parse_int_seguro(ii.get("width"), 0) < 480 or _parse_int_seguro(ii.get("height"), 0) < 360:
             continue
         url = str(ii.get("thumburl") or ii.get("url") or "").strip()
-        if not url or not url_publica_segura(url, verificar_dns=False):
+        if not url:
             continue
         try:
-            ri = requests.get(url, headers=headers, timeout=18)
-            if ri.status_code != 200 or len(ri.content) < 12_000:
+            status, _ctype, img_b = _descargar_bytes_limitado(
+                url, headers=headers, timeout=18, max_bytes=MAX_BYTES_IMG
+            )
+            if status != 200 or len(img_b) < 12_000 or _parece_html(img_b):
                 continue
-            with Image.open(io.BytesIO(ri.content)) as im:
-                ori = "vertical" if im.height >= im.width else "horizontal"
-                th = im.convert("RGB")
-                th.thumbnail((720, 720))
-                with io.BytesIO() as buf:
-                    th.save(buf, format="JPEG", quality=82)
-                    tb = buf.getvalue()
+            ori, tb = _generar_thumbnail_jpeg(img_b)
         except Exception:
             continue
 
@@ -778,15 +866,13 @@ def _buscar_wikimedia_foto(
             art_o, lic_o = ext_d.get("Artist"), ext_d.get("LicenseShortName")
             autor = _limpiar_html(str(art_o.get("value") if isinstance(art_o, dict) else ""))[:44] or "Wikimedia Commons"
             lic = _limpiar_html(str(lic_o.get("value") if isinstance(lic_o, dict) else ""))[:24] or "CC"
-            best_score, best_bytes, best_cred, best_desc, best_ori = nota, ri.content, f"{autor} / Wikimedia Commons · {lic}", desc_vis, ori
+            best_score, best_bytes, best_cred, best_desc, best_ori = nota, img_b, f"{autor} / Wikimedia Commons · {lic}", desc_vis, ori
         if nota >= 8:
             break
 
     if best_score < umbral_ok or not best_bytes:
         return None
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with Image.open(io.BytesIO(best_bytes)) as raw_im:
-        raw_im.convert("RGB").save(out_dir / filename, format="JPEG", quality=92)
+    _guardar_jpeg_rgb(best_bytes, out_dir / filename, quality=92)
     return ActivoVisual(
         idx=idx,
         rel_src=f"job_studio/{filename}",
@@ -882,8 +968,16 @@ def _generar_ilustracion_flux_verificada(
                 recortar = modo in ("DioramaPapel", "HistoriaIlustrada", "LibroPopUp")
                 if recortar and _recortar_fondo_rembg(raw_b, out_dir / f"{stem}.png"):
                     return ActivoVisual(idx=idx, rel_src=f"job_studio/{stem}.png", titulo="Recreación ilustrada", credito="Recreación ilustrada", origen="flux_rembg", es_foto_real=False, orientacion="vertical", nota_vision=nota, descripcion_visual=desc_vis)
-                with Image.open(io.BytesIO(raw_b)) as im:
-                    im.convert("RGB").resize((768, 768), Image.Resampling.LANCZOS).save(out_dir / f"{stem}.jpg", format="JPEG", quality=92)
+                with Image.open(io.BytesIO(raw_b)) as raw_im:
+                    rgb_im = raw_im.convert("RGB")
+                    try:
+                        resized = rgb_im.resize((768, 768), Image.Resampling.LANCZOS)
+                        try:
+                            resized.save(out_dir / f"{stem}.jpg", format="JPEG", quality=92)
+                        finally:
+                            resized.close()
+                    finally:
+                        rgb_im.close()
                 return ActivoVisual(idx=idx, rel_src=f"job_studio/{stem}.jpg", titulo="Recreación ilustrada", credito="Recreación ilustrada", origen="flux", es_foto_real=False, orientacion="cuadrada", nota_vision=nota, descripcion_visual=desc_vis)
             feedback_prev = desc_vis[:90]
             if intento == 0:
@@ -956,7 +1050,7 @@ def agente_director_fotografia_y_montaje(
             f"COFRADÍA: {rigor.cofradia_nombre} · Sede: {rigor.sede_historica} · Túnica: {'larga' if rigor.tunica_larga else 'corta (enaguas/esparteñas)'}.\n"
             f"{('ALERTA LITÚRGICA: ' + rigor.alerta_liturgica) if rigor.alerta_liturgica else ''}\n"
             "REGLAS INNEGOCIABLES:\n"
-            "- PROHIBIDO leer siglas o códigos de archivo en `locucion` (`AMM`, `AC`, `CARM`, `AGRM`, `Leg.`, `fol.`, `1592-1593`). Van SOLO al pie visual.\n"
+            "- PROHIBIDO leer siglas o códigos de archivo en `locucion` (`AMM`, `AC`, `CARM`, `AGRM`, `NOT`, `Leg.`, `fol.`, `1592-1593`). Van SOLO al pie visual.\n"
             "- Empieza `locucion` con un GANCHO real y concreto de Murcia (prohibido 'Murcia, 1593.' plano y prohibido repetir frases).\n"
             "- Todos los titulares (`hook_1`, `hook_2`, `cierre_1`, `cierre_2`) deben ser FRASES COMPLETAS (nunca acabar en 'en', 'de', 'la', 'el', 'del', 'y').\n"
             "- Céntrate en MURCIA (no conviertas el vídeo en un resumen sobre Sevilla/Granada/Córdoba).\n"
@@ -979,8 +1073,8 @@ def agente_director_fotografia_y_montaje(
     mer_mod = _mod_opcional("motor_editorial_rigor")
     fn_dep = getattr(mer_mod, "depurar_vocabulario_murciano_condicional", None) if mer_mod is not None else None
 
-    def _saneo_corto(s: object, max_l: int) -> str:
-        t = re.sub(r"\s+", " ", str(s or "")).strip()
+    def _saneo_corto(s: object, max_l: int, fallback: str = "") -> str:
+        t = re.sub(r"\s+", " ", str(s or "")).strip() or fallback
         if callable(fn_dep):
             t = str(fn_dep(t, rigor.dossier_texto))
         return _recortar_palabras_limpio(t, max_l)
@@ -1003,21 +1097,21 @@ def agente_director_fotografia_y_montaje(
         sello = sello_raw if sello_raw in ("MITO", "VERDAD") else ""
         return GuionYMontajePlan(
             locucion=_saneo_loc(res.get("locucion")),
-            hook_1=_saneo_corto(res.get("hook_1") or "HISTORIA DE MURCIA", 28),
-            hook_2=_saneo_corto(res.get("hook_2") or titulo, 34),
-            anio=_saneo_corto(res.get("anio") or rigor.anio_principal or "ARCHIVO", 16),
-            lugar=_saneo_corto(res.get("lugar") or rigor.sede_historica or "Murcia", 36),
-            etiqueta_caja=_saneo_corto(res.get("etiqueta_caja") or rigor.cofradia_nombre, 20),
-            sub_caja=_saneo_corto(res.get("sub_caja") or "ARCHIVO HISTÓRICO", 18),
-            cifra_clave=_saneo_corto(res.get("cifra_clave") or rigor.anio_principal or "MURCIA", 16),
-            texto_decreto=_saneo_corto(res.get("texto_decreto") or _limpiar_texto_para_locucion(texto_fuente), 220),
-            concepto_1=_saneo_corto(res.get("concepto_1") or "documento original", 34),
-            concepto_2=_saneo_corto(res.get("concepto_2") or "versión popular", 34),
+            hook_1=_saneo_corto(res.get("hook_1"), 28, "HISTORIA DE MURCIA"),
+            hook_2=_saneo_corto(res.get("hook_2"), 34, titulo),
+            anio=_saneo_corto(res.get("anio"), 16, rigor.anio_principal or "ARCHIVO"),
+            lugar=_saneo_corto(res.get("lugar"), 36, rigor.sede_historica or "Murcia"),
+            etiqueta_caja=_saneo_corto(res.get("etiqueta_caja"), 20, rigor.cofradia_nombre),
+            sub_caja=_saneo_corto(res.get("sub_caja"), 18, "ARCHIVO HISTÓRICO"),
+            cifra_clave=_saneo_corto(res.get("cifra_clave"), 16, rigor.anio_principal or "MURCIA"),
+            texto_decreto=_saneo_corto(res.get("texto_decreto"), 220, _limpiar_texto_para_locucion(texto_fuente)),
+            concepto_1=_saneo_corto(res.get("concepto_1"), 34, "documento original"),
+            concepto_2=_saneo_corto(res.get("concepto_2"), 34, "versión popular"),
             sello_veredicto=sello,
-            cierre_1=_saneo_corto(res.get("cierre_1") or "¿CONOCÍAS", 26),
-            cierre_2=_saneo_corto(res.get("cierre_2") or "ESTA HISTORIA?", 26),
+            cierre_1=_saneo_corto(res.get("cierre_1"), 26, "¿CONOCÍAS"),
+            cierre_2=_saneo_corto(res.get("cierre_2"), 26, "ESTA HISTORIA?"),
             mapa_fotos_escenas=mf_ok if mf_ok else tuple(range(n_fotos)),
-            notas_montaje=_saneo_corto(res.get("notas_montaje") or brief.motivo_eleccion, 240),
+            notas_montaje=_saneo_corto(res.get("notas_montaje"), 240, brief.motivo_eleccion),
         )
 
     limpio = _limpiar_texto_para_locucion(texto_fuente or titulo)
@@ -1040,13 +1134,13 @@ def agente_director_fotografia_y_montaje(
     return GuionYMontajePlan(
         locucion=_saneo_loc(loc_fb),
         hook_1="MEMORIA DE MURCIA",
-        hook_2=_saneo_corto(_limpiar_texto_para_locucion(titulo), 34),
+        hook_2=_saneo_corto(_limpiar_texto_para_locucion(titulo), 34, "CRÓNICA DE MURCIA"),
         anio=rigor.anio_principal or "ARCHIVO",
         lugar=rigor.sede_historica if rigor.sede_historica != "Murcia capital" else "Murcia",
-        etiqueta_caja=_saneo_corto(rigor.cofradia_nombre, 20),
+        etiqueta_caja=_saneo_corto(rigor.cofradia_nombre, 20, "MURCIA"),
         sub_caja="DOCUMENTO",
         cifra_clave=rigor.anio_principal or "MURCIA",
-        texto_decreto=_saneo_corto(cuerpo_loc, 200),
+        texto_decreto=_saneo_corto(cuerpo_loc, 200, "Crónica verificada en archivo de Murcia."),
         concepto_1="crónica verificada",
         concepto_2="relato popular",
         sello_veredicto="",
@@ -1097,9 +1191,14 @@ def _extraer_palabras_whisper(path_audio: Path) -> list[dict[str, object]]:
         tr_fn = getattr(model, "transcribe", None)
         if not callable(tr_fn):
             return []
-        segs, _ = tr_fn(str(path_audio), language="es", vad_filter=True, word_timestamps=True)
+        res_tr: object = tr_fn(str(path_audio), language="es", vad_filter=True, word_timestamps=True)
+        if not isinstance(res_tr, tuple) or not res_tr:
+            return []
+        segs: object = res_tr[0]
+        if not isinstance(segs, (list, tuple)) and not hasattr(segs, "__iter__"):
+            return []
         out: list[dict[str, object]] = []
-        for seg in segs:
+        for seg in segs:  # type: ignore[union-attr]
             words = getattr(seg, "words", None)
             if not isinstance(words, list):
                 continue
@@ -1126,7 +1225,13 @@ def _descubrir_modelos_gemini_tts() -> list[str]:
                     return limpios
         except Exception:
             pass
-    return ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]
+    # gemini-2.5-flash-preview-tts se apaga el 30/01/2027; priorizamos la serie 3.8.
+    return [
+        "gemini-3.8-flash-tts",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-2.5-pro-preview-tts",
+    ]
 
 
 def _sintetizar_gemini_tts(texto: str, out_mp3: Path, *, registro_vocal: str) -> bool:
@@ -1139,10 +1244,10 @@ def _sintetizar_gemini_tts(texto: str, out_mp3: Path, *, registro_vocal: str) ->
         return False
 
     es_solemne = registro_vocal == "solemne_nocturno"
-    # IMPORTANTE: Pasamos ÚNICAMENTE el texto limpio como contenido. Cero instrucciones de estilo concatenadas.
+    # Solo enviamos el texto limpio como contenido: cero directrices de estilo concatenadas.
     texto_locucion_limpio = _limpiar_texto_para_locucion(texto)
     voz = "Charon" if es_solemne else "Puck"
-    
+
     gen_cfg_cls = getattr(types_mod, "GenerateContentConfig", None)
     sp_cls = getattr(types_mod, "SpeechConfig", None)
     vc_cls = getattr(types_mod, "VoiceConfig", None)
@@ -1151,20 +1256,27 @@ def _sintetizar_gemini_tts(texto: str, out_mp3: Path, *, registro_vocal: str) ->
         return False
 
     modelos_tts = _descubrir_modelos_gemini_tts()
+    try:
+        speech_cfg: object = sp_cls(
+            voice_config=vc_cls(prebuilt_voice_config=pv_cls(voice_name=voz)),
+            language_code="es-ES",
+        )
+    except Exception:
+        speech_cfg = sp_cls(
+            voice_config=vc_cls(prebuilt_voice_config=pv_cls(voice_name=voz)),
+        )
+    cfg = gen_cfg_cls(response_modalities=["AUDIO"], speech_config=speech_cfg)
+
     with tempfile.TemporaryDirectory() as td:
         for key in GEMINI_KEYS:
             for mod in modelos_tts:
                 try:
                     cli = client_cls(api_key=key, http_options={"api_version": "v1beta", "timeout": 60_000})
-                    cfg = gen_cfg_cls(
-                        response_modalities=["AUDIO"],
-                        speech_config=sp_cls(
-                            voice_config=vc_cls(prebuilt_voice_config=pv_cls(voice_name=voz)),
-                            language_code="es-ES",
-                        ),
-                    )
-                    # AQUÍ ESTABA EL FALLO: Solo enviamos el texto de la locución, sin prefacios ni directrices de IA
-                    resp = cli.models.generate_content(
+                    models_obj = getattr(cli, "models", None)
+                    gen_fn = getattr(models_obj, "generate_content", None) if models_obj is not None else None
+                    if not callable(gen_fn):
+                        return False
+                    resp = gen_fn(
                         model=mod,
                         contents=[{"role": "user", "parts": [{"text": texto_locucion_limpio}]}],
                         config=cfg,
@@ -1203,7 +1315,9 @@ def _sintetizar_gemini_tts(texto: str, out_mp3: Path, *, registro_vocal: str) ->
                     if out_mp3.is_file() and out_mp3.stat().st_size > 2000:
                         return True
                 except Exception as exc_tts:
-                    if "429" in str(exc_tts) or "RESOURCE_EXHAUSTED" in str(exc_tts):
+                    err_s = redactar_secretos(str(exc_tts))
+                    print(f"   [Gemini TTS] {mod}: {err_s[:100]}")
+                    if "429" in err_s or "RESOURCE_EXHAUSTED" in err_s:
                         break
                     continue
     return False
@@ -1229,14 +1343,24 @@ def _sintetizar_kokoro_onnx(texto: str, out_mp3: Path) -> bool:
         if not isinstance(samples_sr, tuple) or len(samples_sr) < 2:
             return False
         samples, sr = samples_sr[0], int(samples_sr[1])
-        pcm = clip_fn(samples * 32767.0, -32767, 32767).astype("int16")
+        pcm_raw: object = clip_fn(samples * 32767.0, -32767, 32767)
+        astype_fn = getattr(pcm_raw, "astype", None)
+        if not callable(astype_fn):
+            return False
+        pcm = astype_fn("int16")
+        tobytes_fn = getattr(pcm, "tobytes", None)
+        if not callable(tobytes_fn):
+            return False
+        pcm_bytes = tobytes_fn()
+        if not isinstance(pcm_bytes, (bytes, bytearray)):
+            return False
         with tempfile.TemporaryDirectory() as td:
             raw_w = Path(td) / "k.wav"
             with wave.open(str(raw_w), "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(sr)
-                wf.writeframes(pcm.tobytes())
+                wf.writeframes(bytes(pcm_bytes))
             out_mp3.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(
                 [_bin("ffmpeg"), "-y", "-i", str(raw_w), "-vn", "-ac", "2", "-ar", "48000", "-b:a", "160k", str(out_mp3)],
@@ -1271,15 +1395,28 @@ async def _sintetizar_edge_async(texto: str, out_mp3: Path, *, registro_vocal: s
     return pals
 
 
+def _ejecutar_edge_sync(texto: str, out_mp3: Path, *, registro_vocal: str) -> list[dict[str, object]]:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_sintetizar_edge_async(texto, out_mp3, registro_vocal=registro_vocal))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(asyncio.run, _sintetizar_edge_async(texto, out_mp3, registro_vocal=registro_vocal))
+        return fut.result(timeout=90)
+
+
 def _descargar_marcha_wikimedia(job_dir: Path) -> str:
     for nombre, url in MARCHAS_LIBRES_URLS:
-        if not url_publica_segura(url, verificar_dns=False):
-            continue
         dest = job_dir / nombre
         try:
-            r = requests.get(url, headers={"User-Agent": DEFAULT_HTTP_USER_AGENT}, timeout=25, allow_redirects=True)
-            if r.status_code == 200 and len(r.content) > 50_000:
-                dest.write_bytes(r.content)
+            status, _ctype, audio_b = _descargar_bytes_limitado(
+                url,
+                headers={"User-Agent": DEFAULT_HTTP_USER_AGENT},
+                timeout=25,
+                max_bytes=MAX_BYTES_AUDIO,
+            )
+            if status == 200 and len(audio_b) > 50_000 and _parece_audio_valido(audio_b):
+                dest.write_bytes(audio_b)
                 return f"job_studio/{nombre}"
         except Exception:
             continue
@@ -1309,13 +1446,24 @@ def _sintetizar_cama_solemne_wav(out_wav: Path, dur_s: float, *, es_silencio: bo
             + sin_fn(2.0 * math.pi * (f_base * 1.498) * t) * 0.025
             + sin_fn(2.0 * math.pi * (f_base * 2.0) * t) * 0.015
         ) * env * respiracion
-        sig = clip_fn(pad * 32767.0, -32767, 32767).astype("int16")
+        sig_raw: object = clip_fn(pad * 32767.0, -32767, 32767)
+        astype_fn = getattr(sig_raw, "astype", None)
+        if not callable(astype_fn):
+            return False
+        sig = astype_fn("int16")
+        stereo = col_stack_fn((sig, sig))
+        tobytes_fn = getattr(stereo, "tobytes", None)
+        if not callable(tobytes_fn):
+            return False
+        frames = tobytes_fn()
+        if not isinstance(frames, (bytes, bytearray)):
+            return False
         out_wav.parent.mkdir(parents=True, exist_ok=True)
         with wave.open(str(out_wav), "wb") as wf:
             wf.setnchannels(2)
             wf.setsampwidth(2)
             wf.setframerate(sr)
-            wf.writeframes(col_stack_fn((sig, sig)).tobytes())
+            wf.writeframes(bytes(frames))
         return True
     except Exception:
         return False
@@ -1342,13 +1490,18 @@ def agente_locutor_y_sincronizador(
         dur = _medir_duracion_audio(voz_mp3, texto)
         pals = _extraer_palabras_whisper(voz_mp3) or _repartir_palabras_proporcional(texto, dur)
     else:
-        pals_e = asyncio.run(_sintetizar_edge_async(texto, voz_mp3, registro_vocal=brief.registro_vocal))
+        pals_e = _ejecutar_edge_sync(texto, voz_mp3, registro_vocal=brief.registro_vocal)
+        if not voz_mp3.is_file() or voz_mp3.stat().st_size < 1000:
+            raise RuntimeError("edge-tts no generó un archivo de audio válido.")
         dur = _medir_duracion_audio(voz_mp3, texto)
         pals = pals_e if pals_e else _repartir_palabras_proporcional(texto, dur)
 
     musica_rel = ""
     if Path("musica").is_dir():
-        locales = [p for p in Path("musica").iterdir() if p.suffix.lower() in (".mp3", ".ogg", ".wav", ".m4a")]
+        locales = sorted(
+            (p for p in Path("musica").iterdir() if p.is_file() and p.suffix.lower() in (".mp3", ".ogg", ".wav", ".m4a")),
+            key=lambda p: p.name.lower(),
+        )
         if locales:
             dest_m = job_dir / f"bgm{locales[0].suffix}"
             shutil.copy2(locales[0], dest_m)
@@ -1371,8 +1524,8 @@ def agente_locutor_y_sincronizador(
 
 def _escalar_escenas(escenas: list[dict[str, object]], dur_obj: float) -> list[dict[str, object]]:
     tot = sum(float(str(e.get("duracionSeg") or 3.5)) for e in escenas)
-    f = max(0.5, dur_obj / max(1.0, tot))
-    return [{**e, "duracionSeg": max(1.8, round(float(str(e.get("duracionSeg") or 3.5)) * f, 2))} for e in escenas]
+    f = min(3.0, max(0.45, dur_obj / max(1.0, tot)))
+    return [{**e, "duracionSeg": max(1.6, round(float(str(e.get("duracionSeg") or 3.5)) * f, 2))} for e in escenas]
 
 
 def _foto_por_posicion(inventario: InventarioVisualVerificado, mapa: tuple[int, ...], pos: int) -> str:
@@ -1518,11 +1671,18 @@ def _construir_props_para_modo(
         return {"tituloSerie": rigor.cofradia_nombre.upper(), "subtituloSerie": guion.anio, "colorAzulejoPrimario": rigor.tunica_hex if rigor.cofradia_key != "otros" else "#1B4B72", "colorAzulejoSecundario": "#276E50", "colorOcre": dorado, "colorTinta": "#1E2A3A", "escenas": _escalar_escenas(esc_az, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
     if modo == "LibroPopUp":
+        m_cif = re.search(r"\d{1,4}", guion.cifra_clave)
+        m_anio_lp = _ANIO_RE.search(guion.anio) or _ANIO_RE.search(rigor.anio_principal)
+        cifra_popup = (
+            m_cif.group(0)
+            if m_cif is not None
+            else (m_anio_lp.group(1) if m_anio_lp is not None else _recortar_palabras_limpio(guion.cifra_clave, 8))
+        )
         esc_lp: list[dict[str, object]] = [
             {"id": "cita", "tipo": "pagina_cita", "duracionSeg": 4.4, "tituloLibroPagina": fuente_corta, "citaTexto": _recortar_palabras_limpio(guion.texto_decreto, 110), "citaRef": f"{rigor.cofradia_nombre} · {guion.anio}"},
             {"id": "pop", "tipo": "escena_popup", "duracionSeg": 4.5, "imagenFondoPopUpSrc": f0, "imagenHeroSrc": il0, "esNoche": rigor.es_silencio},
             {"id": "mult", "tipo": "multitud_popup", "duracionSeg": 4.2, "numFiguras": 8, "imagenFondoPopUpSrc": f1},
-            {"id": "cif", "tipo": "cifra_popup", "duracionSeg": 4.0, "cifraGigante": guion.cifra_clave[:4], "numIconos": 8},
+            {"id": "cif", "tipo": "cifra_popup", "duracionSeg": 4.0, "cifraGigante": cifra_popup, "numIconos": 8},
             {"id": "cie", "tipo": "cierre_libro", "duracionSeg": 3.8, "tituloTapa": rigor.cofradia_nombre.upper()},
         ]
         return {"tituloTapa": "ARCHIVO DE MURCIA", "tunicaHex": rigor.tunica_hex, "acentoHex": dorado, "tunicaLarga": rigor.tunica_larga, "escenas": _escalar_escenas(esc_lp, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
@@ -1537,7 +1697,8 @@ def _construir_props_para_modo(
         ]
         return {"variante": var_o, "cintaSuperior": f"ESTO SUCEDIÓ · {guion.lugar.upper()} {guion.anio}", "marcaNombre": "@lascorrelativasmurcianas", "doradoHex": dorado, "cremaHex": "#F4EAD2", "tunicaHex": rigor.tunica_hex, "escenas": _escalar_escenas(esc_ol, dur_obj), "palabras": pals, "audioVozSrc": audio.voz_rel, "audioMusicaSrc": audio.musica_rel, "volumenMusica": 0.14}
 
-    anio_n = int(guion.anio) if guion.anio.isdigit() else 1912
+    m_anio_de = _ANIO_RE.search(guion.anio) or _ANIO_RE.search(rigor.anio_principal)
+    anio_n = int(m_anio_de.group(1)) if m_anio_de is not None else 1912
     esc_de: list[dict[str, object]] = [
         {"id": "mar", "tipo": "marcha_perspectiva", "duracionSeg": 4.2, "etiquetaPildora": f"{guion.lugar.upper()} · {guion.anio}", "esNoche": True},
         {"id": "cort", "tipo": "cortejo_lateral", "duracionSeg": 4.8, "etiquetaPildora": rigor.cofradia_nombre.upper(), "mostrarCabo": True, "etiquetaCabo": "Cabo de andas", "etiquetaEstantes": "Estantes", "esNoche": True, "ritmoPasoHz": rigor.ritmo_paso_hz},
@@ -1551,8 +1712,8 @@ def _construir_props_para_modo(
 def _validar_higiene_editorial_guion(guion: GuionYMontajePlan) -> list[str]:
     fallos: list[str] = []
     if _SIGLAS_ARCHIVO_RE.search(guion.locucion):
-        fallos.append("la locución lee siglas/códigos de archivo en voz alta (AMM/AC/CARM/Leg.)")
-    for nom, val in (("hook_2", guion.hook_2), ("etiqueta_caja", guion.etiqueta_caja)):
+        fallos.append("la locución lee siglas/códigos de archivo en voz alta (AMM/AC/CARM/NOT/Leg.)")
+    for nom, val in (("hook_2", guion.hook_2), ("etiqueta_caja", guion.etiqueta_caja), ("cierre_2", guion.cierre_2)):
         palabras = val.strip().split()
         if palabras and palabras[-1].strip(".,;:!?\"'()").lower() in _PREPOSICIONES_COLGANTES:
             fallos.append(f"{nom} truncado a mitad de frase ('{val}')")
@@ -1565,43 +1726,86 @@ def _generar_tira_y_metricas_opencv(mp4_path: Path, out_tira_jpg: Path) -> tuple
     if cv2_mod is None or np_mod is None:
         return True, 50.0, 1.0, ""
     cap_fn = getattr(cv2_mod, "VideoCapture", None)
-    if not callable(cap_fn):
+    cvt_fn = getattr(cv2_mod, "cvtColor", None)
+    resize_fn = getattr(cv2_mod, "resize", None)
+    lap_fn = getattr(cv2_mod, "Laplacian", None)
+    mean_fn = getattr(np_mod, "mean", None)
+    abs_fn = getattr(np_mod, "abs", None)
+    if not (
+        callable(cap_fn)
+        and callable(cvt_fn)
+        and callable(resize_fn)
+        and callable(lap_fn)
+        and callable(mean_fn)
+        and callable(abs_fn)
+    ):
         return True, 50.0, 1.0, ""
-    cap = cap_fn(str(mp4_path))
+    cap: object = cap_fn(str(mp4_path))
+    get_fn = getattr(cap, "get", None)
+    set_fn = getattr(cap, "set", None)
+    read_fn = getattr(cap, "read", None)
+    rel_fn = getattr(cap, "release", None)
+    if not (callable(get_fn) and callable(set_fn) and callable(read_fn)):
+        if callable(rel_fn):
+            rel_fn()
+        return True, 50.0, 1.0, ""
     try:
-        n_frames = int(cap.get(getattr(cv2_mod, "CAP_PROP_FRAME_COUNT", 7)) or 0)
+        prop_count = getattr(cv2_mod, "CAP_PROP_FRAME_COUNT", 7)
+        prop_pos = getattr(cv2_mod, "CAP_PROP_POS_FRAMES", 1)
+        bgr2rgb = getattr(cv2_mod, "COLOR_BGR2RGB", 4)
+        bgr2gray = getattr(cv2_mod, "COLOR_BGR2GRAY", 6)
+        cv64f = getattr(cv2_mod, "CV_64F", 6)
+
+        n_frames = _parse_int_seguro(get_fn(prop_count), 0)
         if n_frames < 10:
             return False, 0.0, 0.0, "Vídeo sin fotogramas suficientes."
-        tira = Image.new("RGB", (720, 1440), (16, 16, 16))
-        draw = ImageDraw.Draw(tira)
         nits: list[float] = []
         prev_g: object | None = None
         deltas: list[float] = []
-        for idx in range(8):
-            pos = min(n_frames - 1, int(round((idx / 7.0) * (n_frames - 1))))
-            cap.set(getattr(cv2_mod, "CAP_PROP_POS_FRAMES", 1), pos)
-            ok, fr = cap.read()
-            if not ok or fr is None:
-                continue
-            rgb = cv2_mod.cvtColor(fr, getattr(cv2_mod, "COLOR_BGR2RGB", 4))
-            gray = cv2_mod.resize(cv2_mod.cvtColor(fr, getattr(cv2_mod, "COLOR_BGR2GRAY", 6)), (270, 480))
-            nits.append(float(cv2_mod.Laplacian(gray, getattr(cv2_mod, "CV_64F", 6)).var()))
-            if prev_g is not None:
-                deltas.append(float(np_mod.mean(np_mod.abs(gray.astype("float32") - prev_g.astype("float32")))))
-            prev_g = gray
-            x0, y0 = (idx % 2) * 360, (idx // 2) * 360
-            with Image.fromarray(rgb).resize((360, 360), Image.Resampling.LANCZOS) as pil_f:
-                tira.paste(pil_f, (x0, y0))
-            draw.rectangle([x0, y0, x0 + 110, y0 + 24], fill=(0, 0, 0))
-            draw.text((x0 + 6, y0 + 5), f"f={pos}", fill=(255, 214, 122))
-        out_tira_jpg.parent.mkdir(parents=True, exist_ok=True)
-        tira.save(out_tira_jpg, format="JPEG", quality=82)
-        tira.close()
-        return True, round(sum(nits) / max(1, len(nits)), 1), round(sum(deltas) / max(1, len(deltas)), 2) if deltas else 1.0, str(out_tira_jpg)
+        with Image.new("RGB", (720, 1440), (16, 16, 16)) as tira:
+            draw = ImageDraw.Draw(tira)
+            for idx in range(8):
+                pos = min(n_frames - 1, int(round((idx / 7.0) * (n_frames - 1))))
+                set_fn(prop_pos, pos)
+                res_r: object = read_fn()
+                if not isinstance(res_r, tuple) or len(res_r) < 2:
+                    continue
+                ok, fr = bool(res_r[0]), res_r[1]
+                if not ok or fr is None:
+                    continue
+                rgb = cvt_fn(fr, bgr2rgb)
+                gray = resize_fn(cvt_fn(fr, bgr2gray), (270, 480))
+                lap_obj: object = lap_fn(gray, cv64f)
+                var_fn = getattr(lap_obj, "var", None)
+                if callable(var_fn):
+                    nits.append(_parse_float_seguro(var_fn(), 0.0))
+                ast_gray = getattr(gray, "astype", None)
+                if prev_g is not None and callable(ast_gray):
+                    ast_prev = getattr(prev_g, "astype", None)
+                    if callable(ast_prev):
+                        diff_obj = abs_fn(ast_gray("float32") - ast_prev("float32"))
+                        deltas.append(_parse_float_seguro(mean_fn(diff_obj), 0.0))
+                prev_g = gray
+                x0, y0 = (idx % 2) * 360, (idx // 2) * 360
+                with Image.fromarray(rgb) as raw_f:
+                    pil_f = raw_f.resize((360, 360), Image.Resampling.LANCZOS)
+                    try:
+                        tira.paste(pil_f, (x0, y0))
+                    finally:
+                        pil_f.close()
+                draw.rectangle([x0, y0, x0 + 110, y0 + 24], fill=(0, 0, 0))
+                draw.text((x0 + 6, y0 + 5), f"f={pos}", fill=(255, 214, 122))
+            out_tira_jpg.parent.mkdir(parents=True, exist_ok=True)
+            tira.save(out_tira_jpg, format="JPEG", quality=82)
+        return (
+            True,
+            round(sum(nits) / max(1, len(nits)), 1),
+            round(sum(deltas) / max(1, len(deltas)), 2) if deltas else 1.0,
+            str(out_tira_jpg),
+        )
     except Exception as exc:
         return True, 50.0, 1.0, f"aviso:{exc}"
     finally:
-        rel_fn = getattr(cap, "release", None)
         if callable(rel_fn):
             rel_fn()
 
@@ -1615,39 +1819,52 @@ def agente_juez_qa_fail_closed(
     tira_out_path: Path,
     fail_closed_sin_vision: bool = True,
 ) -> VeredictoQA:
-    # 1. CHECKS DETERMINISTAS DE HIGIENE EDITORIAL Y ANTI-CHAPUZA
-    loc_l = str(guion.locucion or "").lower()
-    palabras_prohibidas = (
-        "narrador", "documental", "masculino", "español", "española",
-        "castellano", "voz grave", "cálida", "serena", "pausadas", "naturales",
-        "estilo", "tono", "prompt", "json", "instrucción", "instruccion"
-    )
-    for p_prohibida in palabras_prohibidas:
-        if p_prohibida in loc_l:
-            return VeredictoQA(
-                aprobado=False, nota_1_10=1.0,
-                motivo=f"FALLO CRÍTICO: La locución contiene metadatos de directrices de IA ('{p_prohibida}').",
-                duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None,
-                frames_ok=False, vision_verificada=False, tira_qa_path=""
-            )
+    # 1. CHECKS DETERMINISTAS DE HIGIENE EDITORIAL Y FUGAS REALES DE DIRECTRICES IA
+    m_meta = _META_DIRECTIVAS_LOCUCION_RE.search(str(guion.locucion or ""))
+    if m_meta is not None:
+        return VeredictoQA(
+            aprobado=False,
+            nota_1_10=1.0,
+            motivo=f"FALLO CRÍTICO: La locución contiene metadatos/directrices de IA ('{m_meta.group(0)}').",
+            duracion_s=0.0,
+            lufs_i=None,
+            true_peak_db=None,
+            vol_max_db=None,
+            frames_ok=False,
+            vision_verificada=False,
+            tira_qa_path="",
+        )
 
     fallos_ed = _validar_higiene_editorial_guion(guion)
     if fallos_ed:
         return VeredictoQA(
-            aprobado=False, nota_1_10=2.5,
+            aprobado=False,
+            nota_1_10=2.5,
             motivo="Fallo higiene editorial: " + "; ".join(fallos_ed),
-            duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None,
-            frames_ok=False, vision_verificada=False, tira_qa_path=""
+            duracion_s=0.0,
+            lufs_i=None,
+            true_peak_db=None,
+            vol_max_db=None,
+            frames_ok=False,
+            vision_verificada=False,
+            tira_qa_path="",
         )
 
     if mp4_path is None or not mp4_path.is_file():
         return VeredictoQA(
-            aprobado=True, nota_1_10=8.2,
+            aprobado=True,
+            nota_1_10=8.2,
             motivo="Solo props/guion validado en fuente cerrada.",
-            duracion_s=0.0, lufs_i=None, true_peak_db=None, vol_max_db=None,
-            frames_ok=True, vision_verificada=False, tira_qa_path=""
+            duracion_s=0.0,
+            lufs_i=None,
+            true_peak_db=None,
+            vol_max_db=None,
+            frames_ok=True,
+            vision_verificada=False,
+            tira_qa_path="",
         )
 
+    tira_out_path.parent.mkdir(parents=True, exist_ok=True)
     hl_mod = _mod_opcional("herramientas_lab")
     dur = _medir_duracion_audio(mp4_path, guion.locucion)
     lufs_i: float | None = None
@@ -1684,11 +1901,26 @@ def agente_juez_qa_fail_closed(
 
     frames_ok = ok_cv and mp4_path.stat().st_size > 50_000 and dur >= 5.0 and mov_med >= 0.12
     if not frames_ok:
-        return VeredictoQA(aprobado=False, nota_1_10=2.0, motivo=f"MP4 inválido o estático (dur={dur}s, mov={mov_med}).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=False, vision_verificada=False, tira_qa_path=tira_real)
+        return VeredictoQA(
+            aprobado=False, nota_1_10=2.0,
+            motivo=f"MP4 inválido o estático (dur={dur}s, mov={mov_med}).",
+            duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max,
+            frames_ok=False, vision_verificada=False, tira_qa_path=tira_real,
+        )
     if vol_max is not None and vol_max < -55.0:
-        return VeredictoQA(aprobado=False, nota_1_10=2.0, motivo=f"Audio mudo (max={vol_max}dB).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=False, tira_qa_path=tira_real)
+        return VeredictoQA(
+            aprobado=False, nota_1_10=2.0,
+            motivo=f"Audio mudo (max={vol_max}dB).",
+            duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max,
+            frames_ok=True, vision_verificada=False, tira_qa_path=tira_real,
+        )
     if lufs_i is not None and (lufs_i < -22.0 or lufs_i > -9.5):
-        return VeredictoQA(aprobado=False, nota_1_10=4.0, motivo=f"Loudness fuera de norma ({lufs_i} LUFS).", duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max, frames_ok=True, vision_verificada=False, tira_qa_path=tira_real)
+        return VeredictoQA(
+            aprobado=False, nota_1_10=4.0,
+            motivo=f"Loudness fuera de norma ({lufs_i} LUFS).",
+            duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max,
+            frames_ok=True, vision_verificada=False, tira_qa_path=tira_real,
+        )
 
     # 2. INSPECCIÓN VISUAL REAL CON VISIÓN IA (Fail-Closed estricto)
     ia_mod = _mod_opcional("ia_comite")
@@ -1728,7 +1960,7 @@ def agente_juez_qa_fail_closed(
             )
             if isinstance(res_qa, dict):
                 nota_v = _parse_float_seguro(res_qa.get("nota_1_10"), 0.0)
-                aprob_v = bool(res_qa.get("aprobado", False)) and nota_v >= 6.5
+                aprob_v = _parse_bool_seguro(res_qa.get("aprobado"), False) and nota_v >= 6.5
                 return VeredictoQA(
                     aprobado=aprob_v,
                     nota_1_10=round(nota_v, 2),
@@ -1749,15 +1981,17 @@ def agente_juez_qa_fail_closed(
             aprobado=False, nota_1_10=0.0,
             motivo="FAIL-CLOSED: sin respuesta de Visión IA sobre el MP4 final.",
             duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max,
-            frames_ok=True, vision_verificada=False, tira_qa_path=tira_real
+            frames_ok=True, vision_verificada=False, tira_qa_path=tira_real,
         )
 
     return VeredictoQA(
         aprobado=True, nota_1_10=8.2,
         motivo="QA técnico OK (modo offline sin Visión IA).",
         duracion_s=dur, lufs_i=lufs_i, true_peak_db=tp_db, vol_max_db=vol_max,
-        frames_ok=True, vision_verificada=False, tira_qa_path=tira_real
+        frames_ok=True, vision_verificada=False, tira_qa_path=tira_real,
     )
+
+
 def _asegurar_texturas_locales(remotion_dir: Path) -> None:
     tex_mod = _mod_opcional("texturas_cinema")
     fn = getattr(tex_mod, "asegurar_texturas_cinema", None) if tex_mod is not None else None
@@ -1790,7 +2024,7 @@ def _masterizar_audio_broadcast(
     salida_mp4: Path,
     td_path: Path,
 ) -> None:
-    """Aplica SFX en cortes + sidechain ducking + 2-Pass EBU R128 vía `herramientas_lab`."""
+    """Aplica SFX en cortes + sidechain ducking + 2-Pass EBU R128 vía `herramientas_lab` con fallback seguro."""
     salida_mp4.parent.mkdir(parents=True, exist_ok=True)
     hl_mod = _mod_opcional("herramientas_lab")
     voz_abs = remotion_dir / "public" / audio.voz_rel
@@ -1803,45 +2037,48 @@ def _masterizar_audio_broadcast(
     fn_filt = getattr(hl_mod, "construir_filtro_audio_sidechain_broadcast", None) if hl_mod is not None else None
 
     if callable(fn_sfx) and callable(fn_p1) and callable(fn_filt) and voz_abs.is_file():
-        marcas_corte = _marcas_corte_desde_props(props)
-        sfx_wav = td_path / "sfx_studio.wav"
-        marcas_sello = [round(max(1.2, dur_total - 3.0), 2)]
-        fn_sfx(str(sfx_wav), dur_total=dur_total, marcas_whoosh=marcas_corte, golpe_inicio=True, marcas_sello=marcas_sello)
+        try:
+            marcas_corte = _marcas_corte_desde_props(props)
+            sfx_wav = td_path / "sfx_studio.wav"
+            marcas_sello = [round(max(1.2, dur_total - 3.0), 2)]
+            fn_sfx(str(sfx_wav), dur_total=dur_total, marcas_whoosh=marcas_corte, golpe_inicio=True, marcas_sello=marcas_sello)
 
-        inputs_all: list[str] = ["-i", str(raw_mp4), "-i", str(voz_abs)]
-        inputs_p1: list[str] = ["-i", str(voz_abs)]
-        idx_m_all: int | None = None
-        idx_m_p1: int | None = None
-        if musica_abs is not None and musica_abs.is_file():
-            idx_m_all = inputs_all.count("-i")
-            idx_m_p1 = inputs_p1.count("-i")
-            inputs_all.extend(["-i", str(musica_abs)])
-            inputs_p1.extend(["-i", str(musica_abs)])
+            inputs_all: list[str] = ["-i", str(raw_mp4), "-i", str(voz_abs)]
+            inputs_p1: list[str] = ["-i", str(voz_abs)]
+            idx_m_all: int | None = None
+            idx_m_p1: int | None = None
+            if musica_abs is not None and musica_abs.is_file():
+                idx_m_all = inputs_all.count("-i")
+                idx_m_p1 = inputs_p1.count("-i")
+                inputs_all.extend(["-i", str(musica_abs)])
+                inputs_p1.extend(["-i", str(musica_abs)])
 
-        idx_sfx_all: int | None = None
-        idx_sfx_p1: int | None = None
-        if sfx_wav.is_file() and sfx_wav.stat().st_size > 2048:
-            idx_sfx_all = inputs_all.count("-i")
-            idx_sfx_p1 = inputs_p1.count("-i")
-            inputs_all.extend(["-i", str(sfx_wav)])
-            inputs_p1.extend(["-i", str(sfx_wav)])
+            idx_sfx_all: int | None = None
+            idx_sfx_p1: int | None = None
+            if sfx_wav.is_file() and sfx_wav.stat().st_size > 2048:
+                idx_sfx_all = inputs_all.count("-i")
+                idx_sfx_p1 = inputs_p1.count("-i")
+                inputs_all.extend(["-i", str(sfx_wav)])
+                inputs_p1.extend(["-i", str(sfx_wav)])
 
-        af_p1 = str(fn_filt(0, idx_m_p1, idx_sfx_p1, dur_total, loudnorm_params=None))
-        med = fn_p1(inputs_p1, af_p1, dur_total, timeout_s=45)
-        af_final = str(fn_filt(1, idx_m_all, idx_sfx_all, dur_total, loudnorm_params=med))
-        subprocess.run(
-            [
-                _bin("ffmpeg"), "-y", *inputs_all,
-                "-filter_complex", af_final,
-                "-map", "0:v", "-map", "[aout]",
-                "-t", f"{dur_total:.2f}", "-r", "30",
-                "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-b:a", "160k",
-                "-movflags", "+faststart",
-                str(salida_mp4),
-            ],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        return
+            af_p1 = str(fn_filt(0, idx_m_p1, idx_sfx_p1, dur_total, loudnorm_params=None))
+            med = fn_p1(inputs_p1, af_p1, dur_total, timeout_s=45)
+            af_final = str(fn_filt(1, idx_m_all, idx_sfx_all, dur_total, loudnorm_params=med))
+            subprocess.run(
+                [
+                    _bin("ffmpeg"), "-y", *inputs_all,
+                    "-filter_complex", af_final,
+                    "-map", "0:v", "-map", "[aout]",
+                    "-t", f"{dur_total:.2f}", "-r", "30",
+                    "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-b:a", "160k",
+                    "-movflags", "+faststart",
+                    str(salida_mp4),
+                ],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
+            )
+            return
+        except Exception as exc_mix:
+            print(f"   [Audio Broadcast] Fallback a loudnorm simple: {redactar_secretos(str(exc_mix))[:110]}")
 
     subprocess.run(
         [
@@ -1852,7 +2089,7 @@ def _masterizar_audio_broadcast(
             "-movflags", "+faststart",
             str(salida_mp4),
         ],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
     )
 
 
@@ -1903,7 +2140,7 @@ def producir_pieza_audiovisual(
             gl_raw = os.environ.get("REMOTION_GL_BACKEND", "").strip().lower()
             if gl_raw in _GL_BACKENDS_VALIDOS:
                 rem_cmd.append(f"--gl={gl_raw}")
-            subprocess.run(rem_cmd, cwd=str(remotion_dir), check=True)
+            subprocess.run(rem_cmd, cwd=str(remotion_dir), check=True, timeout=600)
             _masterizar_audio_broadcast(
                 raw_mp4=raw_mp4,
                 remotion_dir=remotion_dir,
@@ -1942,7 +2179,7 @@ def producir_pieza_audiovisual(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Departamento Audiovisual Multi-Agente v2.3 (11 modos Remotion).")
+    parser = argparse.ArgumentParser(description="Departamento Audiovisual Multi-Agente v2.4 (11 modos Remotion).")
     parser.add_argument("--titulo", required=True)
     parser.add_argument("--texto", required=True)
     parser.add_argument("--cofradia", default="otros")
@@ -1955,6 +2192,7 @@ def main() -> int:
     parser.add_argument("--solo-props", action="store_true")
     parser.add_argument("--skip-fotos", action="store_true")
     parser.add_argument("--qa-offline", action="store_true")
+    parser.add_argument("--strict-exit", action="store_true", help="Devuelve código 2 si QA rechaza la pieza.")
     args = parser.parse_args()
 
     res = producir_pieza_audiovisual(
@@ -1971,8 +2209,10 @@ def main() -> int:
         skip_fotos=bool(args.skip_fotos),
         qa_offline=bool(args.qa_offline),
     )
-    print(redactar_secretos(json.dumps({"ok": True, "modo": res["brief_showrunner"], "qa": res["qa"]}, ensure_ascii=False)))
-    return 0
+    qa_obj = res.get("qa")
+    aprobado = bool(qa_obj.get("aprobado", False)) if isinstance(qa_obj, dict) else False
+    print(redactar_secretos(json.dumps({"ok": aprobado, "modo": res["brief_showrunner"], "qa": qa_obj}, ensure_ascii=False)))
+    return 2 if (args.strict_exit and not aprobado) else 0
 
 
 if __name__ == "__main__":
