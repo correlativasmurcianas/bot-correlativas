@@ -9,18 +9,24 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { TransitionSeries, linearTiming } from '@remotion/transitions';
+import { TransitionSeries, linearTiming, springTiming } from '@remotion/transitions';
 import { fade } from '@remotion/transitions/fade';
+import { slide } from '@remotion/transitions/slide';
 import {
+  CINEMA_EASE,
+  CINEMA_SLIDE_BLUR,
+  CinemaAnnotate,
   CinemaAtmosphere,
   CinemaKaraokeSafe,
   CinemaLightLeakFlash,
   CinemaPhotoStage,
   CinemaProgressRail,
   CinemaRainLayer,
-  autoFitFontSize,
+  FONT_SANS,
+  FONT_SERIF,
   calcularDuracionesTransicion,
   resolveCinemaSrc,
+  useFitTextSafe,
 } from './CinemaKit';
 
 export interface PalabraAtmosferica {
@@ -124,18 +130,106 @@ const SiluetaEdificioSVG: React.FC<{ frame: number; yOffset?: number; scale?: nu
           {[465, 555].map((vx, col) => {
             const lit = (row === 1 && col === 0) || (row === 0 && col === 1);
             return (
-              <rect key={`${row}-${col}`} x={vx} y={vy} width="56" height="92" fill={lit ? '#F6CA6A' : '#120F0E'} opacity={lit ? glow : 1} stroke="#161210" strokeWidth="4" />
+              <rect
+                key={`${row}-${col}`}
+                x={vx}
+                y={vy}
+                width="56"
+                height="92"
+                fill={lit ? '#F6CA6A' : '#120F0E'}
+                opacity={lit ? glow : 1}
+                stroke="#161210"
+                strokeWidth="4"
+              />
             );
           })}
         </g>
       ))}
       {[120, 210, 300, 720, 810, 900].map((vx, idx) => (
         <React.Fragment key={idx}>
-          <rect x={vx} y="815" width="52" height="86" fill={idx === 2 || idx === 4 ? '#F0BE59' : '#110E0E'} opacity={idx === 2 || idx === 4 ? glow : 1} stroke="#151210" strokeWidth="3" />
+          <rect
+            x={vx}
+            y="815"
+            width="52"
+            height="86"
+            fill={idx === 2 || idx === 4 ? '#F0BE59' : '#110E0E'}
+            opacity={idx === 2 || idx === 4 ? glow : 1}
+            stroke="#151210"
+            strokeWidth="3"
+          />
           <rect x={vx} y="960" width="52" height="92" fill="#110E0E" stroke="#151210" strokeWidth="3" />
         </React.Fragment>
       ))}
     </g>
+  );
+};
+
+const SiluetaDatoBlock: React.FC<{
+  escena: EscenaAtmosferica;
+  props: CronicaAtmosfericaProps;
+}> = ({ escena, props }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const pop = spring({ frame, fps, config: { damping: 14, stiffness: 120 } });
+  const etq = escena.etiquetaInferior || '';
+  const fsEtq = useFitTextSafe({
+    text: etq,
+    withinWidth: 820,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 38,
+    minFontSize: 22,
+    maxLines: 2,
+  });
+
+  return (
+    <div style={{ position: 'absolute', top: 510, left: 68, right: 68, display: 'flex', flexDirection: 'column', alignItems: 'center', transform: `scale(${0.86 + 0.14 * pop})` }}>
+      {escena.imagenIconoSrc ? (
+        <CinemaPhotoStage src={escena.imagenIconoSrc} width={520} height={640} fit="contain" />
+      ) : (
+        <svg width="460" height="680" viewBox="0 0 460 680">
+          <circle cx="230" cy="140" r="78" fill="#0D0A09" stroke={props.doradoHex} strokeWidth="6" />
+          <path d="M120,245 Q230,210 340,245 L385,640 L75,640 Z" fill="#0D0A09" stroke={props.doradoHex} strokeWidth="6" />
+        </svg>
+      )}
+      {etq && (
+        <div style={{ marginTop: 26, color: props.colorCartelCrema, fontSize: fsEtq, fontWeight: 900, fontFamily: FONT_SERIF, textAlign: 'center' }}>
+          <CinemaAnnotate type="underline" color={props.doradoHex} strokeWidth={4} startFrame={8} durFrames={18}>
+            {etq}
+          </CinemaAnnotate>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const CierreMedallonBlock: React.FC<{ props: CronicaAtmosfericaProps }> = ({ props }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const pop = spring({ frame, fps, config: { damping: 15, stiffness: 120 } });
+  const fsMarca = useFitTextSafe({
+    text: props.marcaNombre,
+    withinWidth: 360,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 40,
+    minFontSize: 24,
+    maxLines: 2,
+  });
+
+  return (
+    <div style={{ position: 'absolute', top: 680, left: 0, right: 0, display: 'flex', justifyContent: 'center', transform: `scale(${0.88 + 0.12 * pop})`, opacity: pop }}>
+      <div style={{ width: 440, height: 440, borderRadius: 999, backgroundColor: props.colorCartelCrema, border: `10px solid ${props.colorPalabraActiva}`, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 28, boxShadow: '0 24px 60px rgba(0,0,0,0.72)' }}>
+        {props.logoSrc ? (
+          <Img src={resolveCinemaSrc(props.logoSrc)} style={{ width: 280, height: 280, objectFit: 'contain', borderRadius: 999 }} />
+        ) : (
+          <>
+            <div style={{ color: props.colorPalabraActiva, fontSize: fsMarca, fontWeight: 900, fontFamily: FONT_SERIF, lineHeight: 1.12 }}>{props.marcaNombre}</div>
+            <div style={{ color: '#241B14', fontSize: 24, fontWeight: 800, marginTop: 14, letterSpacing: 3, fontFamily: FONT_SANS }}>{props.marcaSubtitulo}</div>
+          </>
+        )}
+      </div>
+    </div>
   );
 };
 
@@ -144,7 +238,7 @@ const EscenaAtmosfericaRenderer: React.FC<{
   props: CronicaAtmosfericaProps;
 }> = ({ escena, props }) => {
   const frame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
+  const { durationInFrames } = useVideoConfig();
   const p = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [0, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -171,12 +265,12 @@ const EscenaAtmosfericaRenderer: React.FC<{
       )}
 
       {escena.tipo === 'pasillo_linterna' && (() => {
-        const beamX = 560 + Math.sin(frame / 18) * 185;
-        const beamY = 930 + Math.cos(frame / 26) * 65;
+        const beamX = 560 + Math.sin(frame / 18) * 185 + Math.cos(frame / 7) * 14;
+        const beamY = 930 + Math.cos(frame / 26) * 65 + Math.sin(frame / 9) * 10;
         return (
           <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
             <defs>
-              <radialGradient id="hazLinternaV2" cx="50%" cy="50%" r="50%">
+              <radialGradient id="hazLinternaV3" cx="50%" cy="50%" r="50%">
                 <stop offset="0%" stopColor="#FFEFA8" stopOpacity="0.82" />
                 <stop offset="100%" stopColor="#FFEFA8" stopOpacity="0" />
               </radialGradient>
@@ -187,7 +281,7 @@ const EscenaAtmosfericaRenderer: React.FC<{
             <rect x="410" y="690" width="260" height="490" fill="#0B0F0F" />
             <rect x="480" y="760" width="120" height="180" fill="#293E3F" />
             <polygon points={`410,1120 ${beamX - 180},${beamY - 170} ${beamX + 180},${beamY + 170}`} fill="#FFEFA8" opacity="0.22" />
-            <circle cx={beamX} cy={beamY} r="240" fill="url(#hazLinternaV2)" />
+            <circle cx={beamX} cy={beamY} r="245" fill="url(#hazLinternaV3)" />
           </svg>
         );
       })()}
@@ -204,26 +298,7 @@ const EscenaAtmosfericaRenderer: React.FC<{
         </svg>
       )}
 
-      {escena.tipo === 'silueta_dato' && (() => {
-        const pop = spring({ frame, fps, config: { damping: 14, stiffness: 120 } });
-        return (
-          <div style={{ position: 'absolute', top: 520, left: 68, right: 68, display: 'flex', flexDirection: 'column', alignItems: 'center', transform: `scale(${0.86 + 0.14 * pop})` }}>
-            {escena.imagenIconoSrc ? (
-              <CinemaPhotoStage src={escena.imagenIconoSrc} width={520} height={640} fit="contain" />
-            ) : (
-              <svg width="460" height="680" viewBox="0 0 460 680">
-                <circle cx="230" cy="140" r="78" fill="#0D0A09" stroke={props.doradoHex} strokeWidth="6" />
-                <path d="M120,245 Q230,210 340,245 L385,640 L75,640 Z" fill="#0D0A09" stroke={props.doradoHex} strokeWidth="6" />
-              </svg>
-            )}
-            {escena.etiquetaInferior && (
-              <div style={{ marginTop: 26, color: props.colorCartelCrema, fontSize: autoFitFontSize(escena.etiquetaInferior, 36, 820, 0.56, 22), fontWeight: 800, fontFamily: 'Georgia, serif', textAlign: 'center' }}>
-                {escena.etiquetaInferior}
-              </div>
-            )}
-          </div>
-        );
-      })()}
+      {escena.tipo === 'silueta_dato' && <SiluetaDatoBlock escena={escena} props={props} />}
 
       {escena.tipo === 'bosque_pullback' && (
         <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
@@ -252,7 +327,7 @@ const EscenaAtmosfericaRenderer: React.FC<{
       )}
 
       {escena.tipo === 'carro_silueta' && (() => {
-        const cartX = -160 + p * 1240;
+        const cartX = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [-160, 1080], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
         return (
           <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
             <circle cx="210" cy="490" r="56" fill="#E6DAC0" opacity="0.72" />
@@ -293,7 +368,7 @@ const EscenaAtmosfericaRenderer: React.FC<{
               {escena.mostrarRec && (
                 <g>
                   <circle cx="520" cy="322" r="18" fill="#E63946" opacity={0.45 + 0.55 * Math.abs(Math.sin(frame / 10))} />
-                  <text x="554" y="332" fill="#E8D8B5" fontSize="30" fontWeight="900" fontFamily="system-ui, sans-serif">REC</text>
+                  <text x="554" y="332" fill="#E8D8B5" fontSize="30" fontWeight="900" fontFamily={FONT_SANS}>REC</text>
                 </g>
               )}
             </g>
@@ -318,23 +393,12 @@ const EscenaAtmosfericaRenderer: React.FC<{
             <SiluetaEdificioSVG frame={frame} yOffset={-120} scale={0.62} />
             <rect x="0" y="1060" width="1080" height="860" fill="#090D0E" />
           </svg>
-          <div style={{ position: 'absolute', top: 680, left: 0, right: 0, display: 'flex', justifyContent: 'center' }}>
-            <div style={{ width: 440, height: 440, borderRadius: 999, backgroundColor: props.colorCartelCrema, border: `10px solid ${props.colorPalabraActiva}`, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 28, boxShadow: '0 24px 60px rgba(0,0,0,0.72)' }}>
-              {props.logoSrc ? (
-                <Img src={resolveCinemaSrc(props.logoSrc)} style={{ width: 280, height: 280, objectFit: 'contain', borderRadius: 999 }} />
-              ) : (
-                <>
-                  <div style={{ color: props.colorPalabraActiva, fontSize: 40, fontWeight: 900, fontFamily: 'Georgia, serif' }}>{props.marcaNombre}</div>
-                  <div style={{ color: '#241B14', fontSize: 26, fontWeight: 800, marginTop: 12, letterSpacing: 3 }}>{props.marcaSubtitulo}</div>
-                </>
-              )}
-            </div>
-          </div>
+          <CierreMedallonBlock props={props} />
         </>
       )}
 
       {escena.mostrarLluvia && <CinemaRainLayer intensidad={54} />}
-      <CinemaAtmosphere doradoHex={props.doradoHex} opacidadGrano={0.05} />
+      <CinemaAtmosphere doradoHex={props.doradoHex} opacidadGrano={0.24} />
     </AbsoluteFill>
   );
 };
@@ -356,8 +420,13 @@ export const CronicaAtmosferica: React.FC<CronicaAtmosfericaProps> = (props) => 
             </TransitionSeries.Sequence>
             {idx < props.escenas.length - 1 && transFrames > 0 && (
               <TransitionSeries.Transition
-                presentation={fade()}
-                timing={linearTiming({ durationInFrames: transFrames })}
+                presentation={idx % 2 === 0 ? fade() : slide({ direction: 'from-bottom' })}
+                timing={
+                  idx % 2 === 0
+                    ? linearTiming({ durationInFrames: transFrames })
+                    : springTiming({ config: { damping: 24, stiffness: 160 }, durationInFrames: transFrames })
+                }
+                motionBlur={idx % 2 === 0 ? undefined : CINEMA_SLIDE_BLUR}
               />
             )}
           </React.Fragment>
