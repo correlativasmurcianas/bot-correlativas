@@ -57,6 +57,30 @@ import {
   SellosGeometricos,
   calcularFramesSellosGeometricos,
 } from './SellosGeometricos';
+import {
+  AzulejoMurciano,
+  EscenaAzulejo,
+  PROPS_DEMO_AZULEJO_MURCIANO,
+  calcularFramesAzulejoMurciano,
+} from './AzulejoMurciano';
+import {
+  EscenaPopUp,
+  LibroPopUp,
+  PROPS_DEMO_LIBRO_POPUP,
+  calcularFramesLibroPopUp,
+} from './LibroPopUp';
+import {
+  EscenaOleo,
+  OleoYCineArchivo,
+  PROPS_DEMO_OLEO_CINE,
+  calcularFramesOleoYCine,
+} from './OleoYCineArchivo';
+import {
+  DioramaEstrategico,
+  EscenaEstrategica,
+  PROPS_DEMO_DIORAMA_ESTRATEGICO,
+  calcularFramesDioramaEstrategico,
+} from './DioramaEstrategico';
 
 const defaultDocProps: DocumentalTVProps = {
   durationInFrames: 900,
@@ -209,9 +233,7 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={PROPS_DEMO_HISTORIA_ILUSTRADA as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
           durationInFrames: calcularFramesHistoriaIlustrada(
-            Array.isArray(props.escenas)
-              ? (props.escenas as EscenaIlustrada[])
-              : PROPS_DEMO_HISTORIA_ILUSTRADA.escenas,
+            Array.isArray(props.escenas) ? (props.escenas as EscenaIlustrada[]) : PROPS_DEMO_HISTORIA_ILUSTRADA.escenas,
             30,
           ),
         })}
@@ -226,9 +248,7 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={PROPS_DEMO_PROCESION_NOCTURNA as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
           durationInFrames: calcularFramesProcesionNocturna(
-            Array.isArray(props.escenas)
-              ? (props.escenas as EscenaNocturna[])
-              : PROPS_DEMO_PROCESION_NOCTURNA.escenas,
+            Array.isArray(props.escenas) ? (props.escenas as EscenaNocturna[]) : PROPS_DEMO_PROCESION_NOCTURNA.escenas,
             30,
           ),
         })}
@@ -243,9 +263,7 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={PROPS_DEMO_CRONICA_ATMOSFERICA as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
           durationInFrames: calcularFramesCronicaAtmosferica(
-            Array.isArray(props.escenas)
-              ? (props.escenas as EscenaAtmosferica[])
-              : PROPS_DEMO_CRONICA_ATMOSFERICA.escenas,
+            Array.isArray(props.escenas) ? (props.escenas as EscenaAtmosferica[]) : PROPS_DEMO_CRONICA_ATMOSFERICA.escenas,
             30,
           ),
         })}
@@ -260,9 +278,7 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={PROPS_DEMO_DIORAMA_PAPEL as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
           durationInFrames: calcularFramesDioramaPapel(
-            Array.isArray(props.escenas)
-              ? (props.escenas as EscenaPapel[])
-              : PROPS_DEMO_DIORAMA_PAPEL.escenas,
+            Array.isArray(props.escenas) ? (props.escenas as EscenaPapel[]) : PROPS_DEMO_DIORAMA_PAPEL.escenas,
             30,
           ),
         })}
@@ -277,9 +293,7 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={PROPS_DEMO_LEYENDA_ANIMADA as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
           durationInFrames: calcularFramesLeyendaAnimada(
-            Array.isArray(props.escenas)
-              ? (props.escenas as EscenaLeyenda[])
-              : PROPS_DEMO_LEYENDA_ANIMADA.escenas,
+            Array.isArray(props.escenas) ? (props.escenas as EscenaLeyenda[]) : PROPS_DEMO_LEYENDA_ANIMADA.escenas,
             30,
           ),
         })}
@@ -294,9 +308,7 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={PROPS_DEMO_CUADERNO_ACUARELA as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
           durationInFrames: calcularFramesCuadernoAcuarela(
-            Array.isArray(props.escenas)
-              ? (props.escenas as EscenaAcuarela[])
-              : PROPS_DEMO_CUADERNO_ACUARELA.escenas,
+            Array.isArray(props.escenas) ? (props.escenas as EscenaAcuarela[]) : PROPS_DEMO_CUADERNO_ACUARELA.escenas,
             30,
           ),
         })}
@@ -311,9 +323,67 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={PROPS_DEMO_SELLOS_GEOMETRICOS as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => ({
           durationInFrames: calcularFramesSellosGeometricos(
-            Array.isArray(props.escenas)
-              ? (props.escenas as EscenaGeometrica[])
-              : PROPS_DEMO_SELLOS_GEOMETRICOS.escenas,
+            Array.isArray(props.escenas) ? (props.escenas as EscenaGeometrica[]) : PROPS_DEMO_SELLOS_GEOMETRICOS.escenas,
+            30,
+          ),
+        })}
+      />
+      <Composition
+        id="AzulejoMurciano"
+        component={AzulejoMurciano as unknown as React.ComponentType<Record<string, unknown>>}
+        durationInFrames={calcularFramesAzulejoMurciano(PROPS_DEMO_AZULEJO_MURCIANO.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_AZULEJO_MURCIANO as unknown as Record<string, unknown>}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesAzulejoMurciano(
+            Array.isArray(props.escenas) ? (props.escenas as EscenaAzulejo[]) : PROPS_DEMO_AZULEJO_MURCIANO.escenas,
+            30,
+          ),
+        })}
+      />
+      <Composition
+        id="LibroPopUp"
+        component={LibroPopUp as unknown as React.ComponentType<Record<string, unknown>>}
+        durationInFrames={calcularFramesLibroPopUp(PROPS_DEMO_LIBRO_POPUP.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_LIBRO_POPUP as unknown as Record<string, unknown>}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesLibroPopUp(
+            Array.isArray(props.escenas) ? (props.escenas as EscenaPopUp[]) : PROPS_DEMO_LIBRO_POPUP.escenas,
+            30,
+          ),
+        })}
+      />
+      <Composition
+        id="OleoYCineArchivo"
+        component={OleoYCineArchivo as unknown as React.ComponentType<Record<string, unknown>>}
+        durationInFrames={calcularFramesOleoYCine(PROPS_DEMO_OLEO_CINE.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_OLEO_CINE as unknown as Record<string, unknown>}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesOleoYCine(
+            Array.isArray(props.escenas) ? (props.escenas as EscenaOleo[]) : PROPS_DEMO_OLEO_CINE.escenas,
+            30,
+          ),
+        })}
+      />
+      <Composition
+        id="DioramaEstrategico"
+        component={DioramaEstrategico as unknown as React.ComponentType<Record<string, unknown>>}
+        durationInFrames={calcularFramesDioramaEstrategico(PROPS_DEMO_DIORAMA_ESTRATEGICO.escenas, 30)}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={PROPS_DEMO_DIORAMA_ESTRATEGICO as unknown as Record<string, unknown>}
+        calculateMetadata={({ props }) => ({
+          durationInFrames: calcularFramesDioramaEstrategico(
+            Array.isArray(props.escenas) ? (props.escenas as EscenaEstrategica[]) : PROPS_DEMO_DIORAMA_ESTRATEGICO.escenas,
             30,
           ),
         })}
