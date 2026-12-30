@@ -13,13 +13,17 @@ import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
 import {
   CINEMA_EASE,
+  CINEMA_SLIDE_BLUR,
+  CinemaAnnotate,
   CinemaAtmosphere,
   CinemaKaraokeSafe,
   CinemaLightLeakFlash,
   CinemaProgressRail,
-  autoFitFontSize,
+  FONT_SANS,
+  FONT_SERIF,
   calcularDuracionesTransicion,
   resolveCinemaSrc,
+  useFitTextSafe,
 } from './CinemaKit';
 
 export interface PalabraEstrategica {
@@ -102,14 +106,35 @@ export const calcularFramesDioramaEstrategico = (escenas: EscenaEstrategica[], f
 const FocoCenitalVolumetrico: React.FC<{ amanecer?: boolean }> = ({ amanecer = false }) => (
   <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
     <defs>
-      <linearGradient id="hazCenitalV2" x1="0" y1="0" x2="0" y2="1">
+      <linearGradient id="hazCenitalV3" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stopColor={amanecer ? '#FFE499' : '#CBE6FA'} stopOpacity={amanecer ? '0.40' : '0.24'} />
         <stop offset="100%" stopColor={amanecer ? '#FFBA47' : '#3C6A8C'} stopOpacity="0" />
       </linearGradient>
     </defs>
-    <polygon points="455,0 625,0 980,1450 100,1450" fill="url(#hazCenitalV2)" />
+    <polygon points="455,0 625,0 980,1450 100,1450" fill="url(#hazCenitalV3)" />
   </svg>
 );
+
+const CitaImpactoBlock: React.FC<{ cita?: string }> = ({ cita }) => {
+  const fs = useFitTextSafe({
+    text: cita || 'MEMORIA DE MURCIA',
+    withinWidth: 880,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 60,
+    minFontSize: 30,
+    maxLines: 3,
+  });
+  return (
+    <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 84px', textAlign: 'center' }}>
+      <div style={{ color: '#FFFFFF', fontSize: fs, fontWeight: 900, lineHeight: 1.18, fontFamily: FONT_SERIF, textShadow: '0 10px 30px rgba(0,0,0,0.8)' }}>
+        <CinemaAnnotate type="highlight" color="rgba(184, 41, 36, 0.45)" startFrame={8} durFrames={18}>
+          {cita || 'MEMORIA HISTÓRICA DE MURCIA'}
+        </CinemaAnnotate>
+      </div>
+    </div>
+  );
+};
 
 const EscenaEstrategicaRenderer: React.FC<{ escena: EscenaEstrategica; props: DioramaEstrategicoProps }> = ({
   escena,
@@ -117,7 +142,11 @@ const EscenaEstrategicaRenderer: React.FC<{ escena: EscenaEstrategica; props: Di
 }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
-  const p = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
+  const p = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+    easing: CINEMA_EASE,
+  });
   const ent = spring({ frame, fps, config: { damping: 15, stiffness: 120 } });
   const esAmanecer = escena.tipo === 'amanecer_rayos';
 
@@ -145,7 +174,9 @@ const EscenaEstrategicaRenderer: React.FC<{ escena: EscenaEstrategica; props: Di
           </svg>
           {escena.etiquetaPildora && (
             <div style={{ position: 'absolute', top: 610, left: 68, right: 68, display: 'flex', justifyContent: 'center', transform: `scale(${0.88 + 0.12 * ent})` }}>
-              <div style={{ backgroundColor: 'rgba(12,24,42,0.88)', border: '3px solid #A4B9CE', borderRadius: 999, padding: '14px 42px', color: '#FFFFFF', fontSize: autoFitFontSize(escena.etiquetaPildora, 34, 780, 0.62, 20), fontWeight: 900, letterSpacing: 3 }}>{escena.etiquetaPildora}</div>
+              <div style={{ backgroundColor: 'rgba(12,24,42,0.88)', border: '3px solid #A4B9CE', borderRadius: 999, padding: '14px 42px', color: '#FFFFFF', fontSize: 32, fontWeight: 900, letterSpacing: 3, fontFamily: FONT_SANS }}>
+                {escena.etiquetaPildora}
+              </div>
             </div>
           )}
         </>
@@ -158,8 +189,10 @@ const EscenaEstrategicaRenderer: React.FC<{ escena: EscenaEstrategica; props: Di
         return (
           <>
             <div style={{ position: 'absolute', top: 440, left: 0, right: 0, textAlign: 'center' }}>
-              <div style={{ color: '#FFFFFF', fontSize: 104, fontWeight: 900, fontFamily: 'system-ui, sans-serif', textShadow: '0 8px 24px rgba(0,0,0,0.8)' }}>{formatted}</div>
-              {escena.etiquetaContador && <div style={{ color: '#A5C1DC', fontSize: 28, fontWeight: 800, letterSpacing: 5 }}>{escena.etiquetaContador}</div>}
+              <div style={{ color: '#FFFFFF', fontSize: 104, fontWeight: 900, fontFamily: FONT_SANS, textShadow: '0 8px 24px rgba(0,0,0,0.8)' }}>
+                {formatted}
+              </div>
+              {escena.etiquetaContador && <div style={{ color: '#A5C1DC', fontSize: 26, fontWeight: 800, letterSpacing: 5, fontFamily: FONT_SANS }}>{escena.etiquetaContador}</div>}
             </div>
             <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
               <ellipse cx="540" cy="1080" rx="340" ry="190" fill="none" stroke="#8FB4D4" strokeWidth="4" strokeDasharray="12 10" opacity="0.65" />
@@ -168,18 +201,16 @@ const EscenaEstrategicaRenderer: React.FC<{ escena: EscenaEstrategica; props: Di
             </svg>
             {escena.etiquetaLugar && (
               <div style={{ position: 'absolute', top: 1295, left: 68, right: 68, display: 'flex', justifyContent: 'center' }}>
-                <div style={{ backgroundColor: 'rgba(12,24,42,0.88)', border: '3px solid #A4B9CE', borderRadius: 999, padding: '12px 40px', color: '#FFFFFF', fontSize: autoFitFontSize(escena.etiquetaLugar, 28, 760, 0.62, 18), fontWeight: 800, letterSpacing: 4 }}>{escena.etiquetaLugar}</div>
+                <div style={{ backgroundColor: 'rgba(12,24,42,0.88)', border: '3px solid #A4B9CE', borderRadius: 999, padding: '12px 40px', color: '#FFFFFF', fontSize: 26, fontWeight: 800, letterSpacing: 4, fontFamily: FONT_SANS }}>
+                  {escena.etiquetaLugar}
+                </div>
               </div>
             )}
           </>
         );
       })()}
 
-      {escena.tipo === 'cita_impacto' && (
-        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 84px', textAlign: 'center', transform: `scale(${0.90 + 0.10 * ent})` }}>
-          <div style={{ color: '#FFFFFF', fontSize: autoFitFontSize(escena.citaGigante || 'MEMORIA DE MURCIA', 60, 860, 0.45, 32), fontWeight: 900, lineHeight: 1.18, fontFamily: 'Georgia, serif', textShadow: '0 10px 30px rgba(0,0,0,0.8)' }}>{escena.citaGigante || 'MEMORIA HISTÓRICA DE MURCIA'}</div>
-        </div>
-      )}
+      {escena.tipo === 'cita_impacto' && <CitaImpactoBlock cita={escena.citaGigante} />}
 
       {escena.tipo === 'excavacion_hallazgo' && (() => {
         const glowR = interpolate(frame, [10, 32], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
@@ -253,7 +284,7 @@ const EscenaEstrategicaRenderer: React.FC<{ escena: EscenaEstrategica; props: Di
             </svg>
             {escena.etiquetaPildora && (
               <div style={{ position: 'absolute', top: 430, left: 68, right: 68, display: 'flex', justifyContent: 'center' }}>
-                <div style={{ backgroundColor: 'rgba(16,22,30,0.88)', border: `3px solid ${props.acentoCofradiaHex}`, borderRadius: 999, padding: '12px 38px', color: '#FFFFFF', fontSize: autoFitFontSize(escena.etiquetaPildora, 28, 780, 0.58, 18), fontWeight: 900 }}>{escena.etiquetaPildora}</div>
+                <div style={{ backgroundColor: 'rgba(16,22,30,0.88)', border: `3px solid ${props.acentoCofradiaHex}`, borderRadius: 999, padding: '12px 38px', color: '#FFFFFF', fontSize: 26, fontWeight: 900, fontFamily: FONT_SANS }}>{escena.etiquetaPildora}</div>
               </div>
             )}
           </>
@@ -270,8 +301,14 @@ const EscenaEstrategicaRenderer: React.FC<{ escena: EscenaEstrategica; props: Di
             <rect x="0" y="1140" width="1080" height="780" fill="#32231B" opacity="0.88" />
           </svg>
           <div style={{ position: 'absolute', top: 530, left: 68, right: 68, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 18, transform: `scale(${0.88 + 0.12 * ent})` }}>
-            {escena.etiquetaPildora && <div style={{ backgroundColor: 'rgba(20,16,14,0.9)', border: '3px solid #E8C266', borderRadius: 999, padding: '16px 48px', color: '#FFFFFF', fontSize: autoFitFontSize(escena.etiquetaPildora, 38, 820, 0.58, 22), fontWeight: 900 }}>{escena.etiquetaPildora}</div>}
-            {escena.subPildora && <div style={{ backgroundColor: 'rgba(20,16,14,0.88)', border: '2px solid #C8B48A', borderRadius: 999, padding: '10px 34px', color: '#E8C266', fontSize: autoFitFontSize(escena.subPildora, 26, 760, 0.58, 18), fontWeight: 800 }}>{escena.subPildora}</div>}
+            {escena.etiquetaPildora && (
+              <CinemaAnnotate type="underline" color="#E8C266" strokeWidth={5} startFrame={8} durFrames={18}>
+                <div style={{ backgroundColor: 'rgba(20,16,14,0.9)', border: '3px solid #E8C266', borderRadius: 999, padding: '16px 48px', color: '#FFFFFF', fontSize: 36, fontWeight: 900, fontFamily: FONT_SANS }}>
+                  {escena.etiquetaPildora}
+                </div>
+              </CinemaAnnotate>
+            )}
+            {escena.subPildora && <div style={{ backgroundColor: 'rgba(20,16,14,0.88)', border: '2px solid #C8B48A', borderRadius: 999, padding: '10px 34px', color: '#E8C266', fontSize: 24, fontWeight: 800, fontFamily: FONT_SANS }}>{escena.subPildora}</div>}
           </div>
         </>
       )}
@@ -283,13 +320,13 @@ const EscenaEstrategicaRenderer: React.FC<{ escena: EscenaEstrategica; props: Di
           return (
             <div key={an} style={{ position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
               <div style={{ width: act ? 20 : 12, height: act ? 20 : 12, borderRadius: 999, backgroundColor: act ? '#FFFFFF' : '#7A8C9E' }} />
-              <span style={{ color: act ? '#FFFFFF' : '#7A8C9E', fontSize: act ? 24 : 20, fontWeight: act ? 900 : 700 }}>{an}</span>
+              <span style={{ color: act ? '#FFFFFF' : '#7A8C9E', fontSize: act ? 24 : 20, fontWeight: act ? 900 : 700, fontFamily: FONT_SANS }}>{an}</span>
             </div>
           );
         })}
       </div>
 
-      <CinemaAtmosphere doradoHex={props.acentoCofradiaHex} opacidadGrano={0.048} />
+      <CinemaAtmosphere doradoHex={props.acentoCofradiaHex} opacidadGrano={0.22} />
     </AbsoluteFill>
   );
 };
@@ -317,6 +354,7 @@ export const DioramaEstrategico: React.FC<DioramaEstrategicoProps> = (props) => 
                     ? linearTiming({ durationInFrames: transFrames })
                     : springTiming({ config: { damping: 24, stiffness: 170 }, durationInFrames: transFrames })
                 }
+                motionBlur={idx % 2 === 0 ? undefined : CINEMA_SLIDE_BLUR}
               />
             )}
           </React.Fragment>
