@@ -1,0 +1,629 @@
+"""Auto-fixer transaccional fail-closed para ruff + ty usando Gemini API gratuita.
+
+Garantías anti-regresión:
+- Nunca modifica archivos protegidos (`.github/`, este mismo script, ocultos).
+- Solo acepta ediciones quirúrgicas exactas (search único) sin `# type: ignore`, `# noqa` ni `Any` nuevos.
+- Tras cada archivo verifica: `ast.parse`, `py_compile`, `ruff check` global y `ty check` global.
+- Si el total global de errores no baja estrictamente o algún archivo empeora, revierte al instante.
+- Descubre modelos Gemini dinámicamente usando cabecera `x-goog-api-key` (sin claves en URL ni logs).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import io
+import json
+import os
+import py_compile
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+if isinstance(sys.stdout, io.TextIOWrapper):
+    sys.stdout.reconfigure(line_buffering=True)
+
+RUFF_SELECT = "E9,F63,F7,F82,F823"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_SECRET_RE = re.compile(r"AIza[0-9A-Za-z_\-]{20,}")
+_TY_LINE_RE = re.compile(r"^(?:\./)?([^:\n]+\.py):(\d+):(\d+):\s*(error|warning)\[([^\]]+)\]\s*(.+)$")
+_MODEL_EXCLUIDOS: tuple[str, ...] = (
+    "tts", "image", "imagen", "embedding", "live", "audio", "veo", "aqa",
+    "robotics", "computer-use", "whisper", "transcribe", "lyria", "moderation",
+)
+_MARCADORES_PROHIBIDOS: tuple[str, ...] = (
+    "# type: ignore",
+    "# ty: ignore",
+    "# noqa",
+)
+_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+)
+_SYSTEM_PROMPT = """Eres un ingeniero senior especialista en Python 3.11+, Ruff y Astral ty.
+Tu misión es reparar los diagnósticos reportados en UN archivo Python usando cambios MÍNIMOS y SEGUROS.
+
+REGLAS ESTRICTAS:
+1. PROHIBIDO usar `# type: ignore`, `# ty: ignore`, `# noqa` o añadir `Any` nuevo.
+2. PROHIBIDO cambiar la lógica de negocio o borrar funcionalidad.
+3. Devuelve SOLO un objeto JSON con este formato exacto:
+   {"edits": [{"search": "fragmento literal exacto del archivo", "replace": "fragmento corregido"}]}
+4. Cada `search` debe ser copia LITERAL y ÚNICA en el archivo (incluye 1-2 líneas de contexto si hace falta).
+5. Patrones recomendados:
+   - `hasattr(sys.stdout, "reconfigure")` -> `isinstance(sys.stdout, io.TextIOWrapper)` (añadiendo `import io` si falta).
+   - `Image.frombytes("RGB", [pix.width, pix.height], ...)` -> `(pix.width, pix.height)`.
+   - `types.GenerateContentConfig(**cfg_kw)` -> argumentos nominales explícitos.
+   - BeautifulSoup `a["href"]` / `img["src"]` / `tag.get(...)` -> envolver con `str(...)`; estrechar `h1 = soup.find("h1")`.
+   - Parámetros `dict = None` / `set = None` -> `dict | None = None` / `set | None = None`.
+   - `dict` invariante (`dict[str, str]` pasado a `dict[str, object]`) -> usar `Mapping[str, object]` (con `from collections.abc import Mapping`) o anotar el dict como `dict[str, object]`.
+   - Imports opcionales no instalados (`anti_slop_es`, `duckduckgo_search`, `qrcode`) -> carga dinámica con `importlib.util.find_spec` + `importlib.import_module`.
+   - Estrechar siempre `None` (`isinstance(...)`, `or {}`, `or ""`, `if x is None: ...`) antes de operar, indexar o llamar a `len(...)`.
+   - `cv2.VideoWriter_fourcc` -> `getattr(cv2, "VideoWriter_fourcc")`.
+   - `requests.post(..., json=pay)` cuando `pay: dict[str, object]` -> `data=json.dumps(pay)` + cabecera `"Content-Type": "application/json"`.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Diagnostic:
+    tool: str
+    path: str
+    line: int
+    col: int
+    severity: str
+    code: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    ruff_errors: list[Diagnostic]
+    ty_errors: list[Diagnostic]
+
+    @property
+    def ruff_count(self) -> int:
+        return len(self.ruff_errors)
+
+    @property
+    def ty_count(self) -> int:
+        return len(self.ty_errors)
+
+    @property
+    def total(self) -> int:
+        return self.ruff_count + self.ty_count
+
+    def counts_for_file(self, rel_path: str) -> tuple[int, int]:
+        r = sum(1 for d in self.ruff_errors if d.path == rel_path)
+        t = sum(1 for d in self.ty_errors if d.path == rel_path)
+        return r, t
+
+
+def _bin(name: str) -> str:
+    return shutil.which(name) or name
+
+
+def _api_keys() -> list[str]:
+    raw = os.environ.get("GEMINI_API_KEY", "")
+    return [k.strip() for k in raw.split(",") if k.strip()]
+
+
+def _redact(texto: str) -> str:
+    out = _SECRET_RE.sub("[REDACTED_KEY]", texto)
+    for k in _api_keys():
+        if len(k) >= 8:
+            out = out.replace(k, "[REDACTED_KEY]")
+    return out
+
+
+def _norm_rel(repo_root: Path, raw_path: str) -> str:
+    p = Path(raw_path.strip())
+    if p.is_absolute():
+        try:
+            return p.resolve().relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            return p.as_posix()
+    return p.as_posix().lstrip("./")
+
+
+def _is_editable_py(repo_root: Path, rel_path: str) -> bool:
+    if not rel_path.endswith(".py"):
+        return False
+    parts = Path(rel_path).parts
+    if not parts or ".." in parts:
+        return False
+    if any(part.startswith(".") for part in parts):
+        return False
+    if parts[0] in (".github", "venv", ".venv", "node_modules", "__pycache__"):
+        return False
+    if rel_path == "scripts/ci_autofix_ty_ruff.py":
+        return False
+    return (repo_root / rel_path).is_file()
+
+
+def _run_ruff(repo_root: Path) -> list[Diagnostic]:
+    proc = subprocess.run(
+        [_bin("ruff"), "check", "--output-format=json", "--select", RUFF_SELECT, "."],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    txt = (proc.stdout or "").strip()
+    if not txt or not txt.startswith("["):
+        return []
+    try:
+        raw: object = json.loads(txt)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(raw, list):
+        return []
+    out: list[Diagnostic] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        fn = _norm_rel(repo_root, str(item.get("filename") or ""))
+        loc = item.get("location")
+        line = int(loc.get("row") or 1) if isinstance(loc, dict) else 1
+        col = int(loc.get("column") or 1) if isinstance(loc, dict) else 1
+        code = str(item.get("code") or "RUFF")
+        msg = str(item.get("message") or "").strip()
+        if fn:
+            out.append(Diagnostic("ruff", fn, line, col, "error", code, msg))
+    return out
+
+
+def _run_ty(repo_root: Path) -> list[Diagnostic]:
+    proc = subprocess.run(
+        [_bin("ty"), "check", "--output-format", "concise"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    combined = _ANSI_RE.sub("", f"{proc.stdout or ''}\n{proc.stderr or ''}")
+    out: list[Diagnostic] = []
+    for raw_line in combined.splitlines():
+        m = _TY_LINE_RE.match(raw_line.strip())
+        if m is None:
+            continue
+        rel = _norm_rel(repo_root, m.group(1))
+        out.append(
+            Diagnostic(
+                tool="ty",
+                path=rel,
+                line=int(m.group(2)),
+                col=int(m.group(3)),
+                severity=m.group(4),
+                code=m.group(5),
+                message=m.group(6).strip(),
+            )
+        )
+    return out
+
+
+def _take_snapshot(repo_root: Path) -> Snapshot:
+    return Snapshot(ruff_errors=_run_ruff(repo_root), ty_errors=_run_ty(repo_root))
+
+
+def _check_syntax(file_path: Path, source: str) -> str | None:
+    try:
+        ast.parse(source, filename=str(file_path))
+    except SyntaxError as exc:
+        return f"SyntaxError en línea {exc.lineno}: {exc.msg}"
+    try:
+        py_compile.compile(str(file_path), doraise=True)
+    except py_compile.PyCompileError as exc:
+        return f"PyCompileError: {exc.msg}"
+    return None
+
+
+def _score_model(name: str) -> float:
+    low = name.lower()
+    if not low.startswith("gemini-") or any(bad in low for bad in _MODEL_EXCLUIDOS):
+        return -1.0
+    m = re.search(r"gemini-(\d+(?:\.\d+)?)", low)
+    ver = float(m.group(1)) if m is not None else 0.0
+    if ver < 2.0:
+        return -1.0
+    score = ver * 10.0
+    if "flash" in low:
+        score += 4.0
+    if "pro" in low:
+        score += 2.5
+    if "lite" in low:
+        score -= 3.0
+    if "preview" in low:
+        score -= 1.0
+    if "exp" in low:
+        score -= 2.0
+    return score
+
+
+def _discover_models(api_key: str) -> list[str]:
+    req = urllib.request.Request(
+        f"{GEMINI_BASE_URL}/models",
+        headers={"x-goog-api-key": api_key, "Accept": "application/json"},
+        method="GET",
+    )
+    ranked: list[tuple[float, str]] = []
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw: object = json.loads(resp.read().decode("utf-8", errors="replace"))
+        models = raw.get("models") if isinstance(raw, dict) else None
+        if isinstance(models, list):
+            for m in models:
+                if not isinstance(m, dict):
+                    continue
+                methods = m.get("supportedGenerationMethods")
+                if not isinstance(methods, list) or "generateContent" not in methods:
+                    continue
+                full_name = str(m.get("name") or "")
+                short = full_name.removeprefix("models/").strip()
+                sc = _score_model(short)
+                if sc > 0.0:
+                    ranked.append((sc, short))
+    except Exception as exc:
+        print(f"   [Gemini list] fallback a modelos base ({_redact(str(exc))[:120]})")
+    ranked.sort(key=lambda pair: (-pair[0], pair[1]))
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for _, name in ranked:
+        if name not in seen:
+            seen.add(name)
+            ordered.append(name)
+    for fb in _FALLBACK_MODELS:
+        if fb not in seen:
+            seen.add(fb)
+            ordered.append(fb)
+    return ordered[:6]
+
+
+def _extract_json_obj(text: str) -> dict[str, object] | None:
+    s = text.strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.I)
+        s = re.sub(r"\s*```$", "", s)
+    start = s.find("{")
+    end = s.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        parsed: object = json.loads(s[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    if isinstance(parsed, dict):
+        return {str(k): v for k, v in parsed.items()}
+    return None
+
+
+def _call_gemini(prompt: str, api_keys: list[str], models: list[str]) -> tuple[dict[str, object] | None, str]:
+    payload = {
+        "system_instruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.0,
+            "maxOutputTokens": 4096,
+            "responseMimeType": "application/json",
+        },
+    }
+    body = json.dumps(payload).encode("utf-8")
+    last_err = "sin respuesta"
+
+    for key in api_keys:
+        for model in models:
+            url = f"{GEMINI_BASE_URL}/models/{urllib.parse.quote(model, safe='')}:generateContent"
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    "x-goog-api-key": key,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=75) as resp:
+                    raw: object = json.loads(resp.read().decode("utf-8", errors="replace"))
+                cands = raw.get("candidates") if isinstance(raw, dict) else None
+                if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
+                    last_err = f"{model}: sin candidates"
+                    continue
+                content = cands[0].get("content")
+                parts = content.get("parts") if isinstance(content, dict) else None
+                if not isinstance(parts, list) or not parts or not isinstance(parts[0], dict):
+                    last_err = f"{model}: sin parts"
+                    continue
+                out_text = str(parts[0].get("text") or "")
+                parsed = _extract_json_obj(out_text)
+                if parsed is not None:
+                    return parsed, model
+                last_err = f"{model}: JSON inválido"
+            except urllib.error.HTTPError as exc:
+                err_body = _redact(exc.read().decode("utf-8", errors="replace")[:180])
+                last_err = f"{model}: HTTP {exc.code} {err_body}"
+                if exc.code == 429:
+                    time.sleep(2.0)
+                    break
+                continue
+            except Exception as exc:
+                last_err = f"{model}: {_redact(str(exc))[:140]}"
+                continue
+    return None, last_err
+
+
+def _build_file_context(source: str, diags: list[Diagnostic]) -> str:
+    lines = source.splitlines()
+    total = len(lines)
+    if total <= 260:
+        return "\n".join(f"{idx + 1}: {ln}" for idx, ln in enumerate(lines))
+
+    ranges: list[tuple[int, int]] = [(1, min(total, 70))]
+    for d in diags:
+        lo = max(1, d.line - 18)
+        hi = min(total, d.line + 18)
+        ranges.append((lo, hi))
+    ranges.sort()
+    merged: list[tuple[int, int]] = []
+    for lo, hi in ranges:
+        if not merged or lo > merged[-1][1] + 3:
+            merged.append((lo, hi))
+        else:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+
+    chunks: list[str] = []
+    for lo, hi in merged:
+        snippet = "\n".join(f"{i}: {lines[i - 1]}" for i in range(lo, hi + 1))
+        chunks.append(f"--- Líneas {lo}-{hi} ---\n{snippet}")
+    return "\n\n".join(chunks)[:26000]
+
+
+def _apply_safe_edits(original: str, edits_raw: object) -> tuple[str | None, str]:
+    if not isinstance(edits_raw, list) or not edits_raw:
+        return None, "lista `edits` vacía o inválida"
+    if len(edits_raw) > 25:
+        return None, "demasiados edits en un solo intento (>25)"
+
+    updated = original
+    applied = 0
+    for idx, edit in enumerate(edits_raw, start=1):
+        if not isinstance(edit, dict):
+            return None, f"edit #{idx} no es objeto JSON"
+        search = edit.get("search")
+        replace = edit.get("replace")
+        if not isinstance(search, str) or not isinstance(replace, str) or not search:
+            return None, f"edit #{idx} sin `search`/`replace` válidos"
+        if search == replace:
+            continue
+        for marker in _MARCADORES_PROHIBIDOS:
+            if marker in replace.lower() and marker not in search.lower():
+                return None, f"edit #{idx} introduce marcador prohibido `{marker}`"
+        if re.search(r"\bAny\b", replace) and not re.search(r"\bAny\b", search):
+            return None, f"edit #{idx} introduce `Any` prohibido"
+        count = updated.count(search)
+        if count != 1:
+            return None, f"edit #{idx}: `search` aparece {count} veces (debe ser exactamente 1)"
+        updated = updated.replace(search, replace, 1)
+        applied += 1
+
+    if applied == 0:
+        return None, "ningún cambio efectivo"
+    orig_lines = len(original.splitlines())
+    new_lines = len(updated.splitlines())
+    max_del = max(45, int(orig_lines * 0.15))
+    if (orig_lines - new_lines) > max_del:
+        return None, f"demasiadas líneas eliminadas ({orig_lines - new_lines} > {max_del})"
+    return updated, f"{applied} edit(s) aplicados"
+
+
+def _write_report(
+    report_json: Path,
+    report_md: Path,
+    before: Snapshot,
+    after: Snapshot,
+    accepted: list[dict[str, object]],
+    skipped: list[dict[str, str]],
+) -> None:
+    payload: dict[str, object] = {
+        "before_ruff": before.ruff_count,
+        "after_ruff": after.ruff_count,
+        "before_ty": before.ty_count,
+        "after_ty": after.ty_count,
+        "accepted_count": len(accepted),
+        "accepted": accepted,
+        "skipped": skipped,
+    }
+    report_json.parent.mkdir(parents=True, exist_ok=True)
+    report_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    md_lines: list[str] = [
+        "## Auto-Fix CI (`ruff` + `ty`)",
+        "",
+        "| Métrica | Antes | Después |",
+        "|---|---:|---:|",
+        f"| `ruff` (`{RUFF_SELECT}`) | {before.ruff_count} | {after.ruff_count} |",
+        f"| `ty check` | {before.ty_count} | {after.ty_count} |",
+        f"| **Total** | **{before.total}** | **{after.total}** |",
+        "",
+    ]
+    if accepted:
+        md_lines.append("### Archivos reparados (verificados sin regresiones)")
+        for item in accepted:
+            md_lines.append(
+                f"- `{item['file']}` ({item['model']}): "
+                f"ruff {item['ruff_before']}->{item['ruff_after']}, "
+                f"ty {item['ty_before']}->{item['ty_after']}"
+            )
+    else:
+        md_lines.append("### Sin cambios aceptados en esta ejecución")
+    if skipped:
+        md_lines.append("")
+        md_lines.append("### Archivos revertidos/omitidos por seguridad")
+        for sk in skipped:
+            md_lines.append(f"- `{sk['file']}`: {sk['reason']}")
+    report_md.parent.mkdir(parents=True, exist_ok=True)
+    report_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Auto-fixer fail-closed ruff + ty con Gemini.")
+    parser.add_argument("--repo-root", type=Path, default=Path("."))
+    parser.add_argument("--max-files", type=int, default=8)
+    parser.add_argument("--max-attempts", type=int, default=2)
+    parser.add_argument("--max-seconds", type=int, default=420)
+    parser.add_argument("--report-json", type=Path, default=Path(".autofix_report.json"))
+    parser.add_argument("--report-md", type=Path, default=Path(".autofix_report.md"))
+    args = parser.parse_args()
+
+    inicio = time.time()
+    repo_root = args.repo_root.resolve()
+    api_keys = _api_keys()
+    if not api_keys:
+        print("ERROR: Falta GEMINI_API_KEY en el entorno.", file=sys.stderr)
+        return 1
+
+    baseline = _take_snapshot(repo_root)
+    print(f"Baseline -> ruff: {baseline.ruff_count} | ty: {baseline.ty_count} | total: {baseline.total}")
+    if baseline.total == 0:
+        _write_report(args.report_json, args.report_md, baseline, baseline, [], [])
+        print("✓ Sin errores pendientes.")
+        return 0
+
+    models = _discover_models(api_keys[0])
+    print(f"Modelos Gemini seleccionados: {', '.join(models)}")
+
+    diags_by_file: dict[str, list[Diagnostic]] = {}
+    for d in (*baseline.ruff_errors, *baseline.ty_errors):
+        if _is_editable_py(repo_root, d.path):
+            diags_by_file.setdefault(d.path, []).append(d)
+
+    # Prioridad: archivos con errores críticos ruff primero, luego menor nº de errores ty (victorias rápidas).
+    ordered_files = sorted(
+        diags_by_file.keys(),
+        key=lambda f: (
+            0 if any(d.tool == "ruff" for d in diags_by_file[f]) else 1,
+            len(diags_by_file[f]),
+            f,
+        ),
+    )
+
+    current = baseline
+    accepted: list[dict[str, object]] = []
+    skipped: list[dict[str, str]] = []
+
+    for rel_file in ordered_files[: max(1, args.max_files)]:
+        if (time.time() - inicio) >= args.max_seconds:
+            print("⏱️ Límite de tiempo alcanzado; deteniendo turno de forma segura.")
+            break
+
+        file_path = repo_root / rel_file
+        original = file_path.read_text(encoding="utf-8")
+        cur_diags = [d for d in (*current.ruff_errors, *current.ty_errors) if d.path == rel_file]
+        if not cur_diags:
+            continue
+
+        r_before, t_before = current.counts_for_file(rel_file)
+        print(f"\n-> Reparando {rel_file} (ruff={r_before}, ty={t_before})")
+        feedback = ""
+        file_ok = False
+
+        for attempt in range(1, max(1, args.max_attempts) + 1):
+            diag_lines = "\n".join(
+                f"- [{d.tool}:{d.code}] línea {d.line}:{d.col} ({d.severity}): {d.message}"
+                for d in cur_diags[:40]
+            )
+            ctx = _build_file_context(original, cur_diags)
+            extra = f"\nINTENTO PREVIO RECHAZADO POR:\n{feedback}\nCorrige evitando ese fallo.\n" if feedback else ""
+            prompt = (
+                f"Archivo: {rel_file}\n"
+                f"Diagnósticos actuales ({len(cur_diags)}):\n{diag_lines}\n"
+                f"{extra}\n"
+                "Fragmentos exactos (SIN números de línea en tu campo `search`/`replace`):\n"
+                f"{ctx}\n\n"
+                'Devuelve SOLO JSON: {"edits": [{"search": "...", "replace": "..."}]}'
+            )
+
+            resp, model_or_err = _call_gemini(prompt, api_keys, models)
+            if resp is None:
+                feedback = f"Fallo API Gemini: {model_or_err}"
+                print(f"   ⚠️ intento {attempt}: {feedback}")
+                continue
+
+            patched, msg_edit = _apply_safe_edits(original, resp.get("edits"))
+            if patched is None:
+                feedback = f"Parche inválido: {msg_edit}"
+                print(f"   ⚠️ intento {attempt}: {feedback}")
+                continue
+
+            file_path.write_text(patched, encoding="utf-8")
+            syn_err = _check_syntax(file_path, patched)
+            if syn_err is not None:
+                file_path.write_text(original, encoding="utf-8")
+                feedback = syn_err
+                print(f"   ↩️ intento {attempt} revertido ({syn_err})")
+                continue
+
+            candidate = _take_snapshot(repo_root)
+            r_after, t_after = candidate.counts_for_file(rel_file)
+
+            mejora_estricta = (
+                candidate.ruff_count <= current.ruff_count
+                and candidate.ty_count <= current.ty_count
+                and candidate.total < current.total
+                and r_after <= r_before
+                and t_after <= t_before
+            )
+            if mejora_estricta:
+                print(
+                    f"   ✓ ACEPTADO ({model_or_err}, {msg_edit}): "
+                    f"archivo ruff {r_before}->{r_after}, ty {t_before}->{t_after} | "
+                    f"global {current.total}->{candidate.total}"
+                )
+                accepted.append(
+                    {
+                        "file": rel_file,
+                        "model": model_or_err,
+                        "ruff_before": r_before,
+                        "ruff_after": r_after,
+                        "ty_before": t_before,
+                        "ty_after": t_after,
+                    }
+                )
+                current = candidate
+                file_ok = True
+                break
+
+            file_path.write_text(original, encoding="utf-8")
+            nuevos = [
+                f"[{d.tool}:{d.code}] {d.path}:{d.line}: {d.message}"
+                for d in (*candidate.ruff_errors, *candidate.ty_errors)
+                if d.path == rel_file
+            ][:15]
+            feedback = (
+                f"Sin mejora estricta (global {current.total}->{candidate.total}, "
+                f"ruff {current.ruff_count}->{candidate.ruff_count}, "
+                f"ty {current.ty_count}->{candidate.ty_count}). "
+                f"Errores en archivo: {' | '.join(nuevos)}"
+            )
+            print(f"   ↩️ intento {attempt} revertido (no mejora estrictamente)")
+
+        if not file_ok:
+            skipped.append({"file": rel_file, "reason": feedback[:220]})
+
+    _write_report(args.report_json, args.report_md, baseline, current, accepted, skipped)
+    print(f"\nRESUMEN FINAL -> ruff: {baseline.ruff_count}->{current.ruff_count} | ty: {baseline.ty_count}->{current.ty_count} | aceptados: {len(accepted)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
