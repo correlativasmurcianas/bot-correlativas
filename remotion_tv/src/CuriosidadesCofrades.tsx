@@ -7,10 +7,13 @@ import {
 } from 'remotion';
 import {
   CINEMA_EASE,
+  CinemaAnnotate,
   CinemaAtmosphere,
   CinemaKaraokeSafe,
   CinemaProgressRail,
-  autoFitFontSize,
+  FONT_SANS,
+  FONT_SERIF,
+  useFitTextSafe,
 } from './CinemaKit';
 
 export interface CuriosidadItem {
@@ -174,6 +177,16 @@ export const CuriosidadesCofrades: React.FC<CuriosidadesCofradesProps> = ({
     );
   }, [curiosidadActiva, frameRel, framesPorCuriosidad]);
 
+  const fsTituloCur = useFitTextSafe({
+    text: curiosidadActiva.titulo,
+    withinWidth: 860,
+    fontFamily: FONT_SERIF,
+    fontWeight: '900',
+    maxFontSize: 50,
+    minFontSize: 26,
+    maxLines: 2,
+  });
+
   const palabrasKaraoke = useMemo(() => {
     if (palabras.length > 0) {
       return palabras.map((p) => ({ texto: p.text, inicioSeg: p.start, finSeg: p.end }));
@@ -205,7 +218,7 @@ export const CuriosidadesCofrades: React.FC<CuriosidadesCofradesProps> = ({
       />
 
       <div style={{ position: 'absolute', top: 198, left: 0, width: 1080, display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ textAlign: 'center', fontFamily: 'system-ui, sans-serif', fontSize: 20, fontWeight: 800, letterSpacing: 3, color: cAcento, textTransform: 'uppercase' }}>
+        <div style={{ textAlign: 'center', fontFamily: FONT_SANS, fontSize: 20, fontWeight: 800, letterSpacing: 3, color: cAcento, textTransform: 'uppercase' }}>
           {enIntro ? 'SEMANA SANTA DE MURCIA' : enFinal ? 'PARTICIPA CON TU ARCHIVO' : `CURIOSIDAD ${indexCuriosidad + 1} DE ${totalCuriosidades}`}
         </div>
         <BarraSegmentada totalSegmentos={totalCuriosidades} segmentoActivo={enIntro ? 0 : indexCuriosidad} colorAcento={cAcento} />
@@ -213,30 +226,32 @@ export const CuriosidadesCofrades: React.FC<CuriosidadesCofradesProps> = ({
 
       {enFinal ? (
         <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '0 84px', boxSizing: 'border-box' }}>
-          <h2 style={{ fontFamily: 'Georgia, serif', fontSize: autoFitFontSize(preguntaFinal, 48, 860, 0.54, 28), fontWeight: 900, color: '#FAF7F2', textAlign: 'center', textTransform: 'uppercase', margin: '0 0 36px', lineHeight: 1.18, textShadow: '0 4px 18px rgba(0,0,0,0.8)' }}>
-            {preguntaFinal}
+          <h2 style={{ fontFamily: FONT_SERIF, fontSize: 46, fontWeight: 900, color: '#FAF7F2', textAlign: 'center', textTransform: 'uppercase', margin: '0 0 36px', lineHeight: 1.18, textShadow: '0 4px 18px rgba(0,0,0,0.8)' }}>
+            <CinemaAnnotate type="underline" color={cAcento} strokeWidth={4} startFrame={6} durFrames={16}>
+              {preguntaFinal}
+            </CinemaAnnotate>
           </h2>
           <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', justifyContent: 'center', marginBottom: 40 }}>
             {Array.from({ length: totalCuriosidades }, (_, i) => i + 1).map((num, i) => {
               const esc = spring({ frame: Math.max(0, frameRel - i * 4), fps, config: { damping: 12, stiffness: 145 } });
               return (
-                <div key={num} style={{ width: 90, height: 90, borderRadius: '50%', backgroundColor: i % 2 === 0 ? cTunica : '#2C221C', border: `3px solid ${cAcento}`, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#FFF8E7', fontSize: 42, fontWeight: 900, fontFamily: 'system-ui, sans-serif', transform: `scale(${esc})`, boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}>
+                <div key={num} style={{ width: 90, height: 90, borderRadius: '50%', backgroundColor: i % 2 === 0 ? cTunica : '#2C221C', border: `3px solid ${cAcento}`, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#FFF8E7', fontSize: 42, fontWeight: 900, fontFamily: FONT_SANS, transform: `scale(${esc})`, boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}>
                   {num}
                 </div>
               );
             })}
           </div>
-          <div style={{ backgroundColor: cAcento, color: '#1A1208', padding: '14px 30px', borderRadius: 999, fontSize: 25, fontWeight: 800, fontFamily: 'system-ui, sans-serif', textTransform: 'uppercase', letterSpacing: 1 }}>
+          <div style={{ backgroundColor: cAcento, color: '#1A1208', padding: '14px 30px', borderRadius: 999, fontSize: 24, fontWeight: 900, fontFamily: FONT_SANS, textTransform: 'uppercase', letterSpacing: 1 }}>
             Cuéntamelo en comentarios
           </div>
         </div>
       ) : enIntro ? (
         <div style={{ position: 'absolute', top: 380, left: 72, right: 72, display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
-          <div style={{ fontSize: 24, fontWeight: 800, fontFamily: 'system-ui, sans-serif', letterSpacing: 4, color: '#FFF8E7', marginBottom: 16, opacity: 0.9 }}>MURCIA CAPITAL</div>
-          <h1 style={{ fontFamily: 'Georgia, serif', fontSize: autoFitFontSize(cofradiaNombre, 64, 880, 0.56, 36), fontWeight: 900, lineHeight: 1.08, color: cAcento, textTransform: 'uppercase', margin: '0 0 28px', textShadow: '0 6px 24px rgba(0,0,0,0.8)' }}>
+          <div style={{ fontSize: 24, fontWeight: 800, fontFamily: FONT_SANS, letterSpacing: 4, color: '#FFF8E7', marginBottom: 16, opacity: 0.9 }}>MURCIA CAPITAL</div>
+          <h1 style={{ fontFamily: FONT_SERIF, fontSize: 62, fontWeight: 900, lineHeight: 1.08, color: cAcento, textTransform: 'uppercase', margin: '0 0 28px', textShadow: '0 6px 24px rgba(0,0,0,0.8)' }}>
             {cofradiaNombre}
           </h1>
-          <div style={{ backgroundColor: cTunica, color: '#FFFFFF', padding: '12px 28px', borderRadius: 999, fontSize: 22, fontWeight: 800, fontFamily: 'system-ui, sans-serif', letterSpacing: 2, textTransform: 'uppercase', border: `2px solid ${cAcento}`, marginBottom: 56 }}>
+          <div style={{ backgroundColor: cTunica, color: '#FFFFFF', padding: '12px 28px', borderRadius: 999, fontSize: 22, fontWeight: 800, fontFamily: FONT_SANS, letterSpacing: 2, textTransform: 'uppercase', border: `2px solid ${cAcento}`, marginBottom: 56 }}>
             {totalCuriosidades} CURIOSIDADES DOCUMENTADAS
           </div>
           <div style={{ width: 560, height: 240 }}>
@@ -245,14 +260,14 @@ export const CuriosidadesCofrades: React.FC<CuriosidadesCofradesProps> = ({
         </div>
       ) : (
         <div style={{ position: 'absolute', top: 360, left: 72, right: 72, display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', transform: `scale(${0.92 + 0.08 * animEntrada})`, opacity: animEntrada }}>
-          <h2 style={{ fontFamily: 'Georgia, serif', fontSize: autoFitFontSize(curiosidadActiva.titulo, 52, 860, 0.54, 28), fontWeight: 900, lineHeight: 1.14, color: '#FFFFFF', textTransform: 'uppercase', margin: '0 0 20px', textShadow: '0 4px 20px rgba(0,0,0,0.85)' }}>
+          <h2 style={{ fontFamily: FONT_SERIF, fontSize: fsTituloCur, fontWeight: 900, lineHeight: 1.14, color: '#FFFFFF', textTransform: 'uppercase', margin: '0 0 20px', textShadow: '0 4px 20px rgba(0,0,0,0.85)' }}>
             {curiosidadActiva.titulo}
           </h2>
           {valorContador !== null ? (
             <div style={{ margin: '24px 0' }}>
               <div style={{ width: 240, height: 240, borderRadius: '50%', backgroundColor: cAcento, color: '#1B120A', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', boxShadow: '0 12px 36px rgba(0,0,0,0.6)', border: '6px solid #FFF8E7' }}>
-                <span style={{ fontFamily: 'system-ui, sans-serif', fontSize: 88, fontWeight: 900, lineHeight: 1 }}>{valorContador}</span>
-                {curiosidadActiva.unidadContador && <span style={{ fontFamily: 'system-ui, sans-serif', fontSize: 18, fontWeight: 800, textTransform: 'uppercase', letterSpacing: 1.5, marginTop: 4 }}>{curiosidadActiva.unidadContador}</span>}
+                <span style={{ fontFamily: FONT_SANS, fontSize: 88, fontWeight: 900, lineHeight: 1 }}>{valorContador}</span>
+                {curiosidadActiva.unidadContador && <span style={{ fontFamily: FONT_SANS, fontSize: 18, fontWeight: 800, textTransform: 'uppercase', letterSpacing: 1.5, marginTop: 4 }}>{curiosidadActiva.unidadContador}</span>}
               </div>
             </div>
           ) : (
@@ -267,7 +282,7 @@ export const CuriosidadesCofrades: React.FC<CuriosidadesCofradesProps> = ({
             </div>
           )}
           {curiosidadActiva.badgeTexto && (
-            <div style={{ backgroundColor: 'rgba(26, 20, 16, 0.92)', color: cAcento, border: `2.5px solid ${cAcento}`, borderRadius: 999, padding: '12px 28px', fontFamily: 'system-ui, sans-serif', fontSize: autoFitFontSize(curiosidadActiva.badgeTexto, 24, 780, 0.58, 16), fontWeight: 800, textTransform: 'uppercase', letterSpacing: 1.5, boxShadow: '0 8px 24px rgba(0,0,0,0.4)', marginTop: 10 }}>
+            <div style={{ backgroundColor: 'rgba(26, 20, 16, 0.92)', color: cAcento, border: `2.5px solid ${cAcento}`, borderRadius: 999, padding: '12px 28px', fontFamily: FONT_SANS, fontSize: 22, fontWeight: 800, textTransform: 'uppercase', letterSpacing: 1.5, boxShadow: '0 8px 24px rgba(0,0,0,0.4)', marginTop: 10 }}>
               {curiosidadActiva.badgeTexto}
             </div>
           )}
@@ -276,7 +291,7 @@ export const CuriosidadesCofrades: React.FC<CuriosidadesCofradesProps> = ({
 
       {!enFinal && <CinemaKaraokeSafe palabras={palabrasKaraoke} doradoHex={cAcento} cremaHex="#FFFFFF" bottomPx={292} />}
       <CinemaProgressRail colorHex={cAcento} bottomPx={208} marcaPie="@LASCORRELATIVASMURCIANAS" />
-      <CinemaAtmosphere doradoHex={cAcento} opacidadGrano={0.048} />
+      <CinemaAtmosphere doradoHex={cAcento} opacidadGrano={0.22} />
     </div>
   );
 };
