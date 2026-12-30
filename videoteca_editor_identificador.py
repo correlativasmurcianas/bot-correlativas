@@ -1,7 +1,8 @@
-"""Editor e identificador exhaustivo de videoteca histórica (v2.1 Broadcast, 4× ahorro tokens).
+"""Editor e identificador exhaustivo de videoteca histórica (v2.2 Broadcast, 4× ahorro tokens).
 
 Equipo técnico integrado por fases:
-1. Descarga efímera en /tmp (NUNCA en Drive) con fallback HTTP -> RTVE directo -> `yt-dlp`.
+1. Descarga efímera en /tmp (NUNCA en Drive) con fallback HTTP -> RTVE directo/HLS -> `yt-dlp`
+   (con soporte opcional de `YT_COOKIES_B64`, `YT_DLP_PROXY` y JS runtime `deno`/`node`).
 2. Detección híbrida de planos (0 tokens IA): PySceneDetect -> FFmpeg scene+blackdetect.
 3. Deduplicación perceptual dHash + filtro nocturno/16mm.
 4. Contexto de audio/subtítulos (0 tokens IA): RTVE `.vtt` o `faster-whisper` local.
@@ -16,6 +17,8 @@ Compatible con Python 3.12+, Astral ty 1.0 (cero Any / cero # type: ignore), ruf
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import importlib
 import importlib.util
 import json
@@ -26,6 +29,7 @@ import sqlite3
 import subprocess
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -115,7 +119,14 @@ _REGEX_VTT_CUE = re.compile(
     r"(\d{1,2}):(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[.,](\d{3})"
 )
 _REGEX_YT_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_REGEX_YT_BOT_BLOCK = re.compile(
+    r"sign\s+in\s+to\s+confirm|not\s+a\s+bot|cookies\s+are\s+no\s+longer\s+valid|bot\s+detection",
+    re.I,
+)
 _EXTS_VIDEO_YTDLP = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v", ".ts", ".flv"})
+_SCHEMES_PROXY_VALIDOS = frozenset({"http", "https", "socks4", "socks5", "socks5h"})
+
+_YT_BOT_BLOQUEADO_SESION = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +220,72 @@ def _parse_float_flexible(val: object, default: float = 0.0) -> float:
         return default
 
 
+def _es_url_youtube(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == "youtu.be" or host.endswith("youtube.com") or host.endswith("youtube-nocookie.com")
+
+
+def _preparar_cookies_ytdlp_tmp(tmp_dir: Path) -> Path | None:
+    """Decodifica `YT_COOKIES_B64` a un archivo Netscape efímero (0600) en /tmp."""
+    b64 = os.environ.get("YT_COOKIES_B64", "").strip()
+    if not b64:
+        return None
+    try:
+        raw = base64.b64decode(b64, validate=False)
+    except (binascii.Error, ValueError):
+        print("   [Videoteca yt-dlp] YT_COOKIES_B64 no es Base64 válido; se omite.")
+        return None
+    if len(raw) < 20 or len(raw) > 512_000:
+        print("   [Videoteca yt-dlp] YT_COOKIES_B64 tiene un tamaño inválido; se omite.")
+        return None
+    txt_head = raw[:400].decode("utf-8", errors="ignore")
+    if "\t" not in txt_head and "netscape" not in txt_head.lower():
+        print("   [Videoteca yt-dlp] YT_COOKIES_B64 no parece formato cookies Netscape; se omite.")
+        return None
+
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    cookies_path = tmp_dir / "yt_cookies.txt"
+    try:
+        cookies_path.write_bytes(raw)
+        os.chmod(cookies_path, 0o600)
+        return cookies_path
+    except OSError:
+        cookies_path.unlink(missing_ok=True)
+        return None
+
+
+def _obtener_proxy_ytdlp_seguro() -> str:
+    raw = os.environ.get("YT_DLP_PROXY", "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() not in _SCHEMES_PROXY_VALIDOS or not parsed.hostname:
+        return ""
+    return raw
+
+
+def _detectar_args_js_runtime_ytdlp() -> list[str]:
+    """Activa el mejor runtime JS instalado para resolver retos EJS de YouTube (yt-dlp 2026+)."""
+    for nombre in ("deno", "node", "bun", "quickjs", "qjs"):
+        bin_path = shutil.which(nombre)
+        if bin_path is None:
+            continue
+        if nombre == "deno":
+            return ["--js-runtimes", f"deno:{bin_path}"]
+        if nombre == "node":
+            return ["--js-runtimes", f"node:{bin_path}"]
+        if nombre == "bun":
+            return ["--js-runtimes", f"bun:{bin_path}"]
+        return ["--js-runtimes", f"quickjs:{bin_path}"]
+    return []
+
+
 def _resolver_url_descarga_ytdlp(registro: dict[str, object]) -> str:
     """Resuelve la URL real de vídeo para `yt-dlp` (YouTube directo o embebido en CinePD)."""
     ext_id = str(registro.get("id_externo") or "").strip()
@@ -222,12 +299,14 @@ def _resolver_url_descarga_ytdlp(registro: dict[str, object]) -> str:
     return ""
 
 
-def _resolver_stream_rtve_directo(registro: dict[str, object]) -> str:
-    """Intenta resolver la URL directa MP4 desde los endpoints públicos de RTVE."""
+def _resolver_streams_rtve_directo(registro: dict[str, object]) -> tuple[str, str]:
+    """Intenta resolver URL directa `(mp4_url, hls_m3u8_url)` desde endpoints públicos de RTVE."""
     fuente = str(registro.get("fuente") or "")
     vid = str(registro.get("id_externo") or "").strip()
     if not fuente.startswith("rtve") or not vid.isdigit():
-        return ""
+        return "", ""
+    mp4_url = ""
+    hls_url = ""
     for api_u in (
         f"https://www.rtve.es/api/videos/{vid}/config/alacarta_videos.json",
         f"https://www.rtve.es/api/videos/{vid}.json",
@@ -238,18 +317,36 @@ def _resolver_stream_rtve_directo(registro: dict[str, object]) -> str:
         try:
             with abrir_url_segura(req, timeout_s=12.0, verificar_dns=True, permitir_redirects=True) as resp:
                 raw_txt = resp.read(500_000).decode("utf-8", errors="replace")
-            for m in re.finditer(r"https://[^\"'\\\s<>]+\.mp4(?:\?[^\"'\\\s<>]+)?", raw_txt, re.I):
-                cand = m.group(0).strip()
-                if url_publica_segura(cand, verificar_dns=False):
-                    return cand
+            if not mp4_url:
+                for m in re.finditer(r"https://[^\"'\\\s<>]+\.mp4(?:\?[^\"'\\\s<>]+)?", raw_txt, re.I):
+                    cand = m.group(0).strip()
+                    if url_publica_segura(cand, verificar_dns=False):
+                        mp4_url = cand
+                        break
+            if not hls_url:
+                for mh in re.finditer(r"https://[^\"'\\\s<>]+\.m3u8(?:\?[^\"'\\\s<>]+)?", raw_txt, re.I):
+                    cand_h = mh.group(0).strip()
+                    if url_publica_segura(cand_h, verificar_dns=False):
+                        hls_url = cand_h
+                        break
+            if mp4_url:
+                return mp4_url, hls_url
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError):
             continue
-    return ""
+    return mp4_url, hls_url
+
+
+def _resolver_stream_rtve_directo(registro: dict[str, object]) -> str:
+    """Wrapper retrocompatible que devuelve únicamente la URL MP4 directa de RTVE."""
+    mp4_url, _ = _resolver_streams_rtve_directo(registro)
+    return mp4_url
 
 
 def descargar_video_efimero(url: str, destino: Path, max_bytes: int = MAX_BYTES_DESCARGA_TMP) -> bool:
     """Descarga por bloques en /tmp validando SSRF/DNS, MIME y límite estricto."""
     if not url_publica_segura(url, verificar_dns=True):
+        return False
+    if "accion=imagen" in url.lower():
         return False
     destino.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(  # noqa: S310
@@ -271,7 +368,10 @@ def descargar_video_efimero(url: str, destino: Path, max_bytes: int = MAX_BYTES_
                 return False
             hdrs = getattr(resp, "headers", None)
             ctype = str(hdrs.get("Content-Type") or "").lower() if hdrs is not None else ""
-            if "text/html" in ctype or "application/json" in ctype or "text/plain" in ctype:
+            if any(
+                bad in ctype
+                for bad in ("text/html", "application/json", "text/plain", "text/xml", "application/xml", "image/")
+            ):
                 destino.unlink(missing_ok=True)
                 return False
             while True:
@@ -292,66 +392,117 @@ def descargar_video_efimero(url: str, destino: Path, max_bytes: int = MAX_BYTES_
         return False
 
 
+def _descargar_video_ytdlp_con_estado(
+    url: str,
+    destino: Path,
+    max_bytes: int = MAX_BYTES_DESCARGA_TMP,
+) -> tuple[Path | None, str]:
+    """Descarga efímera en /tmp mediante `yt-dlp` devolviendo `(ruta_o_none, codigo_error)`."""
+    ytdlp_bin = shutil.which("yt-dlp")
+    if ytdlp_bin is None or not url_publica_segura(url, verificar_dns=True):
+        return None, "NO_YTDLP_O_URL"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+
+    plantilla = str(destino.parent / f"{destino.stem}.%(ext)s")
+    max_mb = max(10, int(max_bytes // (1024 * 1024)))
+    es_youtube = _es_url_youtube(url)
+    cookies_p = _preparar_cookies_ytdlp_tmp(destino.parent) if es_youtube else None
+    proxy_url = _obtener_proxy_ytdlp_seguro()
+    js_args = _detectar_args_js_runtime_ytdlp() if es_youtube else []
+
+    if es_youtube:
+        formatos = (
+            "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b",
+            "b[ext=mp4]/b",
+        )
+        # No forzar android_vr cuando se pasan cookies: android_vr ignora sesiones autenticadas.
+        clientes_yt: tuple[str, ...] = (
+            ("default", "web,web_safari")
+            if cookies_p is not None
+            else ("android_vr,web", "default")
+        )
+    else:
+        formatos = ("b[ext=mp4]/bv*+ba/b", "best")
+        clientes_yt = ("",)
+
+    motivo_error = "ERROR_DESCARGA"
+    try:
+        for cliente_yt in clientes_yt:
+            for fmt in formatos:
+                for previo in destino.parent.glob(f"{destino.stem}.*"):
+                    if previo != cookies_p:
+                        previo.unlink(missing_ok=True)
+                cmd = [
+                    ytdlp_bin,
+                    "--no-playlist",
+                    "--no-cache-dir",
+                    "--no-warnings",
+                    "--retries", "2",
+                    "--socket-timeout", "15",
+                    "--max-filesize", f"{max_mb}M",
+                    "--format", fmt,
+                    "--merge-output-format", "mp4",
+                ]
+                if proxy_url:
+                    cmd.extend(["--proxy", proxy_url])
+                if cookies_p is not None:
+                    cmd.extend(["--cookies", str(cookies_p)])
+                if js_args:
+                    cmd.extend(js_args)
+                if es_youtube and cliente_yt and cliente_yt != "default":
+                    cmd.extend(["--extractor-args", f"youtube:player_client={cliente_yt}"])
+                cmd.extend(["-o", plantilla, "--", url])
+
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
+                except (subprocess.TimeoutExpired, OSError):
+                    motivo_error = "TIMEOUT_YTDLP"
+                    continue
+
+                candidatos = [
+                    p
+                    for p in destino.parent.glob(f"{destino.stem}.*")
+                    if p != cookies_p
+                    and p.is_file()
+                    and p.suffix.lower() in _EXTS_VIDEO_YTDLP
+                    and p.stat().st_size >= 10_000
+                ]
+                if candidatos:
+                    elegido = max(candidatos, key=lambda p: p.stat().st_size)
+                    if elegido.stat().st_size <= max_bytes:
+                        return elegido, "OK"
+                    for resto in destino.parent.glob(f"{destino.stem}.*"):
+                        if resto != cookies_p:
+                            resto.unlink(missing_ok=True)
+                    return None, "MAX_BYTES"
+
+                if proc.returncode != 0:
+                    stderr_raw = proc.stderr or ""
+                    err_det = redactar_secretos(stderr_raw.replace("\n", " "))[:180]
+                    print(f"   [Videoteca yt-dlp] Intento fallo {url[:70]}: {err_det}")
+                    if es_youtube and _REGEX_YT_BOT_BLOCK.search(stderr_raw):
+                        motivo_error = "BOT_BLOCK_YT"
+                        if cookies_p is None and not proxy_url:
+                            # Sin cookies ni proxy, reintentar más formatos no supera el bloqueo de IP.
+                            return None, motivo_error
+
+        for resto in destino.parent.glob(f"{destino.stem}.*"):
+            if resto != cookies_p:
+                resto.unlink(missing_ok=True)
+        return None, motivo_error
+    finally:
+        if cookies_p is not None:
+            cookies_p.unlink(missing_ok=True)
+
+
 def descargar_video_ytdlp_efimero(
     url: str,
     destino: Path,
     max_bytes: int = MAX_BYTES_DESCARGA_TMP,
 ) -> Path | None:
-    """Descarga efímera en /tmp mediante `yt-dlp` con respaldo de formato y player_client."""
-    ytdlp_bin = shutil.which("yt-dlp")
-    if ytdlp_bin is None or not url_publica_segura(url, verificar_dns=True):
-        return None
-    destino.parent.mkdir(parents=True, exist_ok=True)
-
-    plantilla = str(destino.parent / f"{destino.stem}.%(ext)s")
-    max_mb = max(10, int(max_bytes // (1024 * 1024)))
-    es_youtube = "youtube.com" in url.lower() or "youtu.be" in url.lower()
-    formatos = (
-        "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b",
-        "b[ext=mp4]/b",
-    )
-
-    for fmt in formatos:
-        for previo in destino.parent.glob(f"{destino.stem}.*"):
-            previo.unlink(missing_ok=True)
-        cmd = [
-            ytdlp_bin,
-            "--no-playlist",
-            "--no-cache-dir",
-            "--no-warnings",
-            "--retries", "2",
-            "--socket-timeout", "15",
-            "--max-filesize", f"{max_mb}M",
-            "--format", fmt,
-            "--merge-output-format", "mp4",
-        ]
-        if es_youtube:
-            cmd.extend(["--extractor-args", "youtube:player_client=android_vr,web"])
-        cmd.extend(["-o", plantilla, "--", url])
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
-        except (subprocess.TimeoutExpired, OSError):
-            continue
-
-        candidatos = [
-            p
-            for p in destino.parent.glob(f"{destino.stem}.*")
-            if p.is_file() and p.suffix.lower() in _EXTS_VIDEO_YTDLP and p.stat().st_size >= 10_000
-        ]
-        if candidatos:
-            elegido = max(candidatos, key=lambda p: p.stat().st_size)
-            if elegido.stat().st_size <= max_bytes:
-                return elegido
-            for resto in destino.parent.glob(f"{destino.stem}.*"):
-                resto.unlink(missing_ok=True)
-            return None
-        if proc.returncode != 0:
-            err_det = redactar_secretos((proc.stderr or "").replace("\n", " "))[:160]
-            print(f"   [Videoteca yt-dlp] Intento fallo {url[:70]}: {err_det}")
-
-    for resto in destino.parent.glob(f"{destino.stem}.*"):
-        resto.unlink(missing_ok=True)
-    return None
+    """Descarga efímera en /tmp mediante `yt-dlp` con cookies, JS runtime y respaldo de formato."""
+    ruta, _ = _descargar_video_ytdlp_con_estado(url, destino, max_bytes=max_bytes)
+    return ruta
 
 
 def sondear_video_ffprobe(ruta_video: Path) -> InfoVideo | None:
@@ -759,6 +910,13 @@ def construir_hoja_contacto_lote(lote: list[SegmentoCandidato], salida_jpg: Path
         cw, ch = 512, 288
         lienzo = new_fn("RGB", (cw * cols, ch * rows), (14, 12, 11))
         draw = draw_fn(lienzo)
+        paste_fn = getattr(lienzo, "paste", None)
+        save_fn = getattr(lienzo, "save", None)
+        close_l_fn = getattr(lienzo, "close", None)
+        rect_fn = getattr(draw, "rectangle", None)
+        text_fn = getattr(draw, "text", None)
+        if not (callable(paste_fn) and callable(save_fn) and callable(rect_fn) and callable(text_fn)):
+            return False
         try:
             for idx, seg in enumerate(lote[:4]):
                 ruta_src = seg.ruta_frame_clave or seg.ruta_collage
@@ -768,23 +926,33 @@ def construir_hoja_contacto_lote(lote: list[SegmentoCandidato], salida_jpg: Path
                 oy = (idx // cols) * ch
                 im_raw = open_fn(ruta_src)
                 try:
-                    tile = im_raw.convert("RGB")
-                    tile.thumbnail((cw - 6, ch - 28))
-                    tw, th = tile.size
-                    lienzo.paste(tile, (ox + (cw - tw) // 2, oy + 24 + (ch - 26 - th) // 2))
+                    conv_fn = getattr(im_raw, "convert", None)
+                    if not callable(conv_fn):
+                        continue
+                    tile = conv_fn("RGB")
+                    thumb_fn = getattr(tile, "thumbnail", None)
+                    if callable(thumb_fn):
+                        thumb_fn((cw - 6, ch - 28))
+                    size_obj = getattr(tile, "size", (cw - 6, ch - 28))
+                    tw = int(size_obj[0]) if isinstance(size_obj, tuple) and len(size_obj) >= 2 else (cw - 6)
+                    th = int(size_obj[1]) if isinstance(size_obj, tuple) and len(size_obj) >= 2 else (ch - 28)
+                    paste_fn(tile, (ox + (cw - tw) // 2, oy + 24 + (ch - 26 - th) // 2))
                 finally:
-                    im_raw.close()
-                draw.rectangle([ox, oy, ox + cw, oy + 22], fill=(95, 22, 22))
-                draw.text(
+                    close_i = getattr(im_raw, "close", None)
+                    if callable(close_i):
+                        close_i()
+                rect_fn([ox, oy, ox + cw, oy + 22], fill=(95, 22, 22))
+                text_fn(
                     (ox + 8, oy + 5),
                     f"#{idx + 1} | {seg.inicio_s:.1f}s - {seg.fin_s:.1f}s ({seg.duracion_s():.1f}s)",
                     fill=(255, 238, 190),
                 )
             salida_jpg.parent.mkdir(parents=True, exist_ok=True)
-            lienzo.save(str(salida_jpg), format="JPEG", quality=82, optimize=True)
+            save_fn(str(salida_jpg), format="JPEG", quality=82, optimize=True)
             return salida_jpg.is_file()
         finally:
-            lienzo.close()
+            if callable(close_l_fn):
+                close_l_fn()
     except Exception:
         return False
 
@@ -1382,6 +1550,8 @@ def procesar_video_efimero(
     permitir_archivo_privado: bool = False,
 ) -> list[ClipAprobado]:
     """Descarga en /tmp, extrae TODOS los clips válidos en lotes 2×2 y purga el bruto."""
+    global _YT_BOT_BLOQUEADO_SESION
+
     video_key = str(registro.get("video_key") or "")
     if not video_key or es_tombstone_videoteca(conn, video_key):
         return []
@@ -1403,10 +1573,30 @@ def procesar_video_efimero(
         return []
 
     estado_clip_final = "PENDIENTE_REVISION" if tiene_permiso_pub else "PENDIENTE_PERMISO"
-    url_rtve_directo = _resolver_stream_rtve_directo(registro)
+    url_rtve_mp4, url_rtve_hls = _resolver_streams_rtve_directo(registro)
     url_ytdlp = _resolver_url_descarga_ytdlp(registro)
-    if not url_dl and not url_rtve_directo and not url_ytdlp:
+    if not url_dl and not url_rtve_mp4 and not url_rtve_hls and not url_ytdlp:
         _marcar_estado_video(conn, video_key, "SIN_URL_DESCARGA")
+        return []
+
+    solo_yt = (
+        not url_dl
+        and not url_rtve_mp4
+        and not url_rtve_hls
+        and bool(url_ytdlp)
+        and _es_url_youtube(url_ytdlp)
+    )
+    if solo_yt and _YT_BOT_BLOQUEADO_SESION:
+        print(
+            f"   [Videoteca yt-dlp] Omitido {video_key}: YouTube bloqueó esta IP en la sesión "
+            "(configura YT_COOKIES_B64 o YT_DLP_PROXY)."
+        )
+        _marcar_estado_video(
+            conn,
+            video_key,
+            "ERROR_DESCARGA",
+            derechos_video=derechos_eval if es_autorizado_humano else None,
+        )
         return []
 
     ia_adapter = crear_router_ia_comite()
@@ -1426,18 +1616,30 @@ def procesar_video_efimero(
         tmp_dir = Path(tmp_str)
         ruta_raw_base = tmp_dir / "source_raw.mp4"
         ruta_raw: Path | None = None
+        ultimo_err_yt = ""
         try:
-            for cand_http in (url_dl, url_rtve_directo):
-                if not cand_http:
+            for cand_http in (url_dl, url_rtve_mp4):
+                if not cand_http or "accion=imagen" in cand_http.lower():
                     continue
                 seguro, _, _ = es_descarga_segura_runner(cand_http, MAX_BYTES_DESCARGA_TMP)
                 if seguro and descargar_video_efimero(cand_http, ruta_raw_base):
                     ruta_raw = ruta_raw_base
                     break
+            if ruta_raw is None and url_rtve_hls:
+                ruta_raw, ultimo_err_yt = _descargar_video_ytdlp_con_estado(url_rtve_hls, ruta_raw_base)
             if ruta_raw is None and url_ytdlp:
-                ruta_raw = descargar_video_ytdlp_efimero(url_ytdlp, ruta_raw_base)
-            if ruta_raw is None and url_dl:
-                ruta_raw = descargar_video_ytdlp_efimero(url_dl, ruta_raw_base)
+                if _es_url_youtube(url_ytdlp) and _YT_BOT_BLOQUEADO_SESION:
+                    ultimo_err_yt = "BOT_BLOCK_YT"
+                else:
+                    ruta_raw, ultimo_err_yt = _descargar_video_ytdlp_con_estado(url_ytdlp, ruta_raw_base)
+                    if ultimo_err_yt == "BOT_BLOCK_YT" and _es_url_youtube(url_ytdlp):
+                        _YT_BOT_BLOQUEADO_SESION = True
+                        print(
+                            "   [Videoteca yt-dlp] AVISO: YouTube pidió login anti-bot desde esta IP. "
+                            "Añade el secret YT_COOKIES_B64 (Base64 de cookies.txt Netscape) o YT_DLP_PROXY."
+                        )
+            if ruta_raw is None and url_dl and "accion=imagen" not in url_dl.lower():
+                ruta_raw, _ = _descargar_video_ytdlp_con_estado(url_dl, ruta_raw_base)
 
             if ruta_raw is None or not ruta_raw.is_file():
                 _marcar_estado_video(
