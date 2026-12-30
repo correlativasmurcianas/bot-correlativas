@@ -1587,6 +1587,27 @@ def _parsear_filas_carm(html_text: str, grafia: str, solo_digitalizados: bool = 
     return out
 
 
+def descubrir_buscador_carm(s: object) -> dict[str, str]:
+    defaults: dict[str, str] = {
+        "url": "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo",
+        "radio_key": "filtro_radio",
+        "radio_img_val": "con_imagenes",
+        "docs_key": "num_docs_pagina",
+        "desde_key": "fecha_desde",
+        "hasta_key": "fecha_hasta",
+    }
+    fn = getattr(sbl, "_descubrir_campos_carm", None)
+    if callable(fn):
+        res: object = fn(s)
+        if isinstance(res, dict):
+            merged = dict(defaults)
+            for k, v in res.items():
+                if v is not None:
+                    merged[str(k)] = str(v)
+            return merged
+    return defaults
+
+
 def ampliar_indice_exhaustivo(s, inicio: float) -> None:
     _, cli = _asegurar_servicios_google()
     rows_ind = cli.leer_rango(TAB_INDICE, "A2:I10000")
@@ -1595,20 +1616,6 @@ def ampliar_indice_exhaustivo(s, inicio: float) -> None:
         (_safe_int(r[1] if len(r) > 1 else 0), _limpiar(r[2] if len(r) > 2 else ""))
         for r in rows_ind
         if r and len(r) > 2
-    }
-    def descubrir_buscador_carm(s: object) -> dict[str, str]:
-    fn = getattr(sbl, "_descubrir_campos_carm", None)
-    if callable(fn):
-        res: object = fn(s)
-        if isinstance(res, dict):
-            return {str(k): str(v) for k, v in res.items()}
-    return {
-        "url": "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo",
-        "radio_key": "filtro_radio",
-        "radio_img_val": "con_imagenes",
-        "docs_key": "num_docs_pagina",
-        "desde_key": "fecha_desde",
-        "hasta_key": "fecha_hasta",
     }
     busc = descubrir_buscador_carm(s)
     nuevos: list[dict[str, object]] = []
@@ -1977,12 +1984,12 @@ def ejecutar_kraken_htr(img_mejorada_bytes: bytes) -> str:
         if callable(seg_fn) and callable(rpred_fn) and callable(load_fn):
             if _KRAKEN_NET_CACHE is None:
                 _KRAKEN_NET_CACHE = load_fn(modelo_htr)
+            lineas: list[str] = []
             with Image.open(io.BytesIO(img_mejorada_bytes)) as raw_im:
                 im = raw_im.convert("RGB")
                 try:
                     seg: object = seg_fn(im)
                     preds: object = rpred_fn(_KRAKEN_NET_CACHE, im, seg)
-                    lineas: list[str] = []
                     if isinstance(preds, list):
                         for rec in preds:
                             pred_txt = str(getattr(rec, "prediction", "") or "")
@@ -2057,7 +2064,6 @@ def _llamar_ia_json_con_reintentos(
     preferir_groq: bool = False,
     max_intentos: int = 3,
 ) -> tuple[dict[str, object] | None, dict[str, str]]:
-    global ULTIMO_ERROR_IA
     err_info: dict[str, str] = {
         "codigo": "",
         "mensaje": "",
@@ -2404,18 +2410,24 @@ REGLAS:
 2. Si alguna cifra, calle, fecha o nombre no consta en la transcripción/imagen, pon [ilegible] y 0 en importe_reales_num.
 3. Conserva todas las propiedades, obras y detalles reales en "transcripcion_fiel".
 Devuelve SOLO el JSON validado."""
-    raw_v2, prov_v2 = sg.llamar_ia_forense(
-        prompt_v2,
-        imagenes=imgs_muestra[:2] if imgs_muestra else None,
-        json_mode=True,
-        preferir_distinto_de="",
-        temperatura=0.0,
-        max_tokens=4400,
-    )
-    d2 = _extraer_json(raw_v2)
-    if isinstance(d2, dict) and "es_familia_salzillo" in d2:
-        print(f"   -> [Juez Documental{' + Visión' if imgs_muestra else ''}] validado por {prov_v2}")
-        return d2
+    try:
+        raw_v2, prov_v2 = sg.llamar_ia_forense(
+            prompt_v2,
+            imagenes=imgs_muestra[:2] if imgs_muestra else None,
+            json_mode=True,
+            preferir_distinto_de="",
+            temperatura=0.0,
+            max_tokens=4400,
+        )
+        d2 = _extraer_json(raw_v2)
+        if isinstance(d2, dict) and "es_familia_salzillo" in d2:
+            print(f"   -> [Juez Documental{' + Visión' if imgs_muestra else ''}] validado por {prov_v2}")
+            return d2
+    except Exception as ex_v2:
+        print(
+            f"   ⚠️ [Juez Documental] fallo transitorio ({redactar_secretos(str(ex_v2))[:110]}); "
+            "conservando extracción previa."
+        )
     return acumulado
 
 
@@ -3177,7 +3189,10 @@ def main() -> None:
         cola = cola_unica
 
         reintentos_pend = sum(1 for d in cola if d.get("_es_reintento_error"))
-        print(f"-> Reproceso: {len(incompletos_previos)} | Nuevos: {len(nuevos_pendientes)} | Reintentos IA pendientes: {reintentos_pend} | Cola única: {len(cola)}")
+        print(
+            f"-> Reproceso: {len(incompletos_previos)} | Nuevos: {len(nuevos_pendientes)} | "
+            f"Reintentos IA pendientes: {reintentos_pend} | Cola única: {len(cola)}"
+        )
         sondeos_sin_url = 0
 
         for doc in cola:
@@ -3360,6 +3375,14 @@ def main() -> None:
                     else:
                         ok_p1, motivo_p1, hubo_ia = filtro_previo_pagina1(doc, imgs_raw[0])
                         if not hubo_ia:
+                            if motivo_p1 == "IMAGEN_PRIMERA_VACIA_O_CORRUPTA":
+                                sin_imagen_batch.append(
+                                    {
+                                        "range": f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}",
+                                        "values": [["SIN_IMAGEN_CARM", motivo_p1]],
+                                    }
+                                )
+                                continue
                             est_fin, det_err = _determinar_estado_fallo_ia(doc, ULTIMO_ERROR_IA, "FALLO_FILTRO_PREVIO")
                             sin_imagen_batch.append(
                                 {"range": f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}", "values": [[est_fin, det_err]]}
