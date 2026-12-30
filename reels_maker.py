@@ -137,6 +137,14 @@ _MAP_MODOS_DEPARTAMENTO: dict[str, str] = {
     "CUADERNOACUARELA": "CuadernoAcuarela",
     "SELLOS_GEOMETRICOS": "SellosGeometricos",
     "SELLOSGEOMETRICOS": "SellosGeometricos",
+    "AZULEJO_MURCIANO": "AzulejoMurciano",
+    "AZULEJOMURCIANO": "AzulejoMurciano",
+    "LIBRO_POPUP": "LibroPopUp",
+    "LIBROPOPUP": "LibroPopUp",
+    "OLEO_Y_CINE_ARCHIVO": "OleoYCineArchivo",
+    "OLEOYCINEARCHIVO": "OleoYCineArchivo",
+    "DIORAMA_ESTRATEGICO": "DioramaEstrategico",
+    "DIORAMAESTRATEGICO": "DioramaEstrategico",
 }
 VOZ_NARRACION_RESPALDO = "es-ES-AlvaroNeural"
 MARCHAS_LIBRES = [
@@ -176,6 +184,10 @@ creds = service_account.Credentials.from_service_account_info(
     SA_KEY_JSON, scopes=["https://www.googleapis.com/auth/spreadsheets"]
 )
 sheets_svc: Any = build("sheets", "v4", credentials=creds, cache_discovery=False)
+
+
+class _RechazoQADepartamentoError(RuntimeError):
+    """Error fail-closed: el vídeo del Departamento se generó pero QA lo rechazó."""
 
 
 def _sheets_exec(req: Any) -> Any:
@@ -1638,9 +1650,8 @@ def _ejecutar_departamento_en_reel(
     correcciones: str,
     datos_verif: str,
     out_mp4: str,
-) -> tuple[str, str]:
-    import departamento_audiovisual as depto
-
+) -> tuple[str, str, dict[str, Any]]:
+    """Ejecuta los 7 agentes de `departamento_audiovisual` (via `herramientas_lab` o directo)."""
     bloques: list[str] = []
     for l_it in laminas_texto:
         if isinstance(l_it, dict):
@@ -1654,34 +1665,76 @@ def _ejecutar_departamento_en_reel(
         bloques.append(f"Correcciones del editor: {correcciones}")
     if datos_verif:
         bloques.append(datos_verif)
-
     texto_fuente = "\n\n".join(bloques).strip() or titulo or cofradia_eff
-    res = depto.producir_pieza_audiovisual(
-        titulo=titulo[:90] or cofradia_eff,
-        texto_fuente=texto_fuente,
-        cofradia=cofradia_eff,
-        fecha_doc=fecha_doc,
-        fuente_doc=periodico or "Archivo Histórico de Murcia",
-        modo=modo_dep,
-        salida_mp4=Path(out_mp4),
-    )
+
+    res: dict[str, Any] = {}
+    if importlib.util.find_spec("herramientas_lab") is not None:
+        hl_mod = importlib.import_module("herramientas_lab")
+        fn_hl = getattr(hl_mod, "renderizar_con_departamento_audiovisual", None)
+        if callable(fn_hl):
+            res_raw = fn_hl(
+                modo_departamento=("AUTO_DEPARTAMENTO" if modo_dep == "auto" else modo_dep),
+                titulo=titulo[:90] or cofradia_eff,
+                texto_fuente=texto_fuente,
+                cofradia=cofradia_eff,
+                fecha_doc=fecha_doc,
+                fuente_doc=periodico or "Archivo Histórico de Murcia",
+                out_mp4=out_mp4,
+            )
+            res = res_raw if isinstance(res_raw, dict) else {}
+
+    if not res:
+        import departamento_audiovisual as depto
+
+        res_raw_d = depto.producir_pieza_audiovisual(
+            titulo=titulo[:90] or cofradia_eff,
+            texto_fuente=texto_fuente,
+            cofradia=cofradia_eff,
+            fecha_doc=fecha_doc,
+            fuente_doc=periodico or "Archivo Histórico de Murcia",
+            modo=modo_dep,
+            salida_mp4=Path(out_mp4),
+        )
+        res = res_raw_d if isinstance(res_raw_d, dict) else {}
+
     qa_raw = res.get("qa")
     qa = qa_raw if isinstance(qa_raw, dict) else {}
     if not bool(qa.get("aprobado", False)):
-        raise RuntimeError(f"QA Departamento rechazó MP4: {qa.get('motivo', 'sin detalle')}")
-    brief_raw = res.get("brief_showrunner")
-    modo_final = str((brief_raw if isinstance(brief_raw, dict) else {}).get("modo_remotion") or modo_dep)
-    props_p = Path(str(res.get("props_path") or ""))
-    loc_real = ""
-    if props_p.is_file():
-        try:
-            p_dec = json.loads(props_p.read_text(encoding="utf-8"))
-            pals = p_dec.get("palabras") if isinstance(p_dec, dict) else None
-            if isinstance(pals, list):
-                loc_real = " ".join(str(x.get("texto") or "") for x in pals if isinstance(x, dict)).strip()
-        except Exception:
-            pass
-    return modo_final, loc_real
+        raise _RechazoQADepartamentoError(f"QA Departamento rechazó MP4: {qa.get('motivo', 'sin detalle')}")
+
+    brief_d = res.get("brief_showrunner") if isinstance(res.get("brief_showrunner"), dict) else {}
+    rigor_d = res.get("rigor_murciano") if isinstance(res.get("rigor_murciano"), dict) else {}
+    inv_d = res.get("inventario_visual") if isinstance(res.get("inventario_visual"), dict) else {}
+    guion_d = res.get("guion_y_montaje") if isinstance(res.get("guion_y_montaje"), dict) else {}
+    aud_d = res.get("audio") if isinstance(res.get("audio"), dict) else {}
+
+    modo_final = str(brief_d.get("modo_remotion") or modo_dep)
+    loc_real = str(guion_d.get("locucion") or "").strip()
+    if not loc_real:
+        props_p = Path(str(res.get("props_path") or ""))
+        if props_p.is_file():
+            try:
+                p_dec = json.loads(props_p.read_text(encoding="utf-8"))
+                pals = p_dec.get("palabras") if isinstance(p_dec, dict) else None
+                if isinstance(pals, list):
+                    loc_real = " ".join(str(x.get("texto") or "") for x in pals if isinstance(x, dict)).strip()
+            except Exception:
+                pass
+
+    fotos_r = inv_d.get("fotos_reales") if isinstance(inv_d.get("fotos_reales"), list) else []
+    ilus_r = inv_d.get("ilustraciones") if isinstance(inv_d.get("ilustraciones"), list) else []
+    resumen_depto: dict[str, Any] = {
+        "modo_remotion": modo_final,
+        "cofradia_key": str(rigor_d.get("cofradia_key") or "otros"),
+        "tunica_larga": bool(rigor_d.get("tunica_larga", False)),
+        "fotos_reales": len(fotos_r),
+        "ilustraciones": len(ilus_r),
+        "motor_voz": str(aud_d.get("motor_voz") or ""),
+        "nota_qa": qa.get("nota_1_10"),
+        "vision_verificada": bool(qa.get("vision_verificada", False)),
+        "lufs_i": qa.get("lufs_i"),
+    }
+    return modo_final, loc_real, resumen_depto
 
 
 def procesar_trabajo(fila: int, row: list[Any]) -> None:
@@ -1770,24 +1823,34 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
         out_mp4 = os.path.join(tmp_dir, nombre_mp4)
         dur_audio = 30.0
         texto_loc = ""
+        datos_verif = _verificar_datos_correccion_ia(cofradia_eff, correcciones)
+        usar_depto_ok = False
+        modo_eff = modo
 
         if modo_dep is not None:
-            datos_verif = _verificar_datos_correccion_ia(cofradia_eff, correcciones)
-            titulo_dep = _extraer_gancho_portada(caption, laminas_texto, cofradia_eff)
-            modo_usado, texto_loc = _ejecutar_departamento_en_reel(
-                modo_dep, titulo_dep, laminas_texto, caption, cofradia_eff,
-                fecha_doc, periodico, correcciones, datos_verif, out_mp4,
-            )
-            extra_dict["modo_departamento_usado"] = modo_usado
-        else:
-            datos_verif = ""
+            try:
+                titulo_dep = _extraer_gancho_portada(caption, laminas_texto, cofradia_eff)
+                modo_usado, texto_loc, resumen_dep = _ejecutar_departamento_en_reel(
+                    modo_dep, titulo_dep, laminas_texto, caption, cofradia_eff,
+                    fecha_doc, periodico, correcciones, datos_verif, out_mp4,
+                )
+                extra_dict["modo_departamento_usado"] = modo_usado
+                extra_dict["departamento_resumen"] = resumen_dep
+                usar_depto_ok = True
+            except _RechazoQADepartamentoError:
+                raise
+            except Exception as exc_dep:
+                print(f"   [IG Fallback Departamento -> Clásico] {redactar_secretos(str(exc_dep))[:180]}")
+                extra_dict["departamento_fallback_motivo"] = redactar_secretos(str(exc_dep))[:180]
+                modo_eff = "DOCUMENTAL_TV" if orig_img is not None else ("CARRUSEL" if lamina_imgs else "DOCUMENTAL_TV")
+
+        if not usar_depto_ok:
             if locucion_manual:
                 texto_loc = validar_lexico_nazareno_murciano(re.sub(r"\s+", " ", re.sub(r"[*_#\[\]@]", "", locucion_manual)).strip())
             else:
-                datos_verif = _verificar_datos_correccion_ia(cofradia_eff, correcciones)
                 pal_obj, max_p = (
                     ("90 a 108 palabras exactas", 116)
-                    if (modo in ("CRONICA_HUERTA", "DOCUMENTAL_TV", "CINE_HUERTA") or modos_lab.soporta_modo(modo))
+                    if (modo_eff in ("CRONICA_HUERTA", "DOCUMENTAL_TV", "CINE_HUERTA") or modos_lab.soporta_modo(modo_eff))
                     else ("55 y 68 palabras exactas", 74)
                 )
                 texto_loc = generar_guion_locucion(cofradia, periodico, fecha_doc, laminas_texto, caption, palabras_objetivo=pal_obj, max_palabras_tope=max_p, foco=foco, correcciones=correcciones, datos_verificados=datos_verif)
@@ -1795,19 +1858,19 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
             path_mp3, path_srt, path_ass = os.path.join(tmp_dir, "voz.mp3"), os.path.join(tmp_dir, "subs.srt"), os.path.join(tmp_dir, "subs.ass")
             dur_audio = generar_audio_y_srt(texto_loc, path_mp3, path_srt, path_ass)
 
-            if modo == "PERIODICO":
+            if modo_eff == "PERIODICO":
                 doc_periodico = orig_img or (lamina_imgs[-1] if lamina_imgs else None)
                 if doc_periodico is None:
                     raise RuntimeError("Falta imagen original y láminas para PERIODICO.")
                 construir_reel_periodico(tmp_dir, doc_periodico, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
-            elif modo == "CRONICA_HUERTA":
+            elif modo_eff == "CRONICA_HUERTA":
                 construir_reel_cronica_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_ass, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom)
-            elif modo == "DOCUMENTAL_TV":
+            elif modo_eff == "DOCUMENTAL_TV":
                 construir_reel_documental_tv(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom)
-            elif modo == "CINE_HUERTA":
+            elif modo_eff == "CINE_HUERTA":
                 ch.construir_reel_cine_huerta(tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom, rm_ctx=_ctx_cine_completo())
-            elif modos_lab.soporta_modo(modo):
-                modos_lab.ejecutar_modo_lab(modo, tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, path_ass, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom, rm_ctx=_ctx_cine_completo())
+            elif modos_lab.soporta_modo(modo_eff):
+                modos_lab.ejecutar_modo_lab(modo_eff, tmp_dir, orig_img, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, texto_loc, laminas_texto, path_mp3, path_srt, path_ass, dur_audio, audio_marcha, start_sec, out_mp4, folder_id=folder_id, foco=foco, correcciones=correcciones, datos_verificados=datos_verif, escenas_custom=escenas_custom, rm_ctx=_ctx_cine_completo())
             else:
                 construir_reel_carrusel(tmp_dir, lamina_imgs, logo_img, escudo_img, cofradia_eff, periodico, fecha_doc, path_mp3, path_srt, dur_audio, audio_marcha, start_sec, out_mp4)
 
@@ -1833,7 +1896,7 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
             str(res_drive.get("id", "")), str(res_drive.get("url", "")),
             locucion_txt=texto_loc, extra_json_upd=extra_upd,
         )
-        print(f"-> [LISTO {modo}] {id_reel} ({dur_mp4_real}s)")
+        print(f"-> [LISTO {modo_eff}] {id_reel} ({dur_mp4_real}s)")
 
 
 def main() -> None:
@@ -1857,7 +1920,7 @@ def main() -> None:
             except Exception as e:
                 print(f"   [ERROR] Fila {idx}: {redactar_secretos(str(e))[:200]}")
                 actualizar_fila_reel(idx, f"ERROR: {redactar_secretos(str(e))[:120]}")
-    print(f"-> Fábrica de Reels v5.4 finalizada. Trabajos procesados: {procesados}")
+    print(f"-> Fábrica de Reels v5.5 finalizada. Trabajos procesados: {procesados}")
 
 
 if __name__ == "__main__":
