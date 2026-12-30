@@ -1198,7 +1198,24 @@ def _extraer_palabras_whisper(path_audio: Path) -> list[dict[str, object]]:
         if not isinstance(segs, (list, tuple)) and not hasattr(segs, "__iter__"):
             return []
         out: list[dict[str, object]] = []
-        for seg in segs:  # type: ignore[union-attr]
+        if isinstance(segs, (list, tuple)):
+            iter_segs: list[object] = list(segs)
+        else:
+            iter_fn = getattr(segs, "__iter__", None)
+            if not callable(iter_fn):
+                return []
+            raw_it: object = iter_fn()
+            next_fn = getattr(raw_it, "__next__", None)
+            if not callable(next_fn):
+                return []
+            iter_segs = []
+            while True:
+                try:
+                    iter_segs.append(next_fn())
+                except StopIteration:
+                    break
+        out: list[dict[str, object]] = []
+        for seg in iter_segs:
             words = getattr(seg, "words", None)
             if not isinstance(words, list):
                 continue
