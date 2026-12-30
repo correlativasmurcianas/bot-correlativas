@@ -1,12 +1,14 @@
-"""Fábrica omnicanal de vídeo broadcast v2.1 (Fuente Cerrada + Visión + Departamento + Suite Web).
+"""Fábrica omnicanal de vídeo broadcast v2.2 (Fuente Cerrada + Departamento 11 modos + QA Respaldo).
 
-Novedades v2.1:
-- Conectado a `AUTO_DEPARTAMENTO` y los 7 modos Remotion de `departamento_audiovisual`
-  (`HistoriaIlustrada`, `ProcesionNocturna`, `CronicaAtmosferica`, `DioramaPapel`,
-  `LeyendaAnimada`, `CuadernoAcuarela`, `SellosGeometricos`).
-- Mantiene al 100% la fábrica de Reels de Facebook (`preparar_guiones_facebook` y
-  `renderizar_guiones_aprobados`) y `renderizar_pendientes_suite_omnicanal(...)`.
-- Audita todo MP4 resultante de forma FAIL-CLOSED con `auditor_creativo.reauditar_video_demo_lab`.
+Novedades v2.2:
+- Conectado a `AUTO_DEPARTAMENTO` y los 11 modos Remotion de `departamento_audiovisual`:
+  `HistoriaIlustrada`, `ProcesionNocturna`, `CronicaAtmosferica`, `DioramaPapel`,
+  `LeyendaAnimada`, `CuadernoAcuarela`, `SellosGeometricos`, `AzulejoMurciano`,
+  `LibroPopUp`, `OleoYCineArchivo`, `DioramaEstrategico`.
+- Captura y persiste el dossier real de los 7 agentes en `payload["dossier_departamento"]`
+  con fallback controlado al flujo clásico Remotion/Lab si el departamento falla.
+- `_auditar_mp4_fail_closed` con telemetría `hl.inspeccionar_video_qa_completo` (OpenCV
+  8 frames + EBU R128) y respaldo de Visión IA vía `ia_comite.analizar_video_multimotor`.
 - Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignore).
 """
 
@@ -116,6 +118,14 @@ _MODOS_DEPARTAMENTO_CANON: dict[str, str] = {
     "CUADERNO_ACUARELA": "CuadernoAcuarela",
     "SELLOSGEOMETRICOS": "SellosGeometricos",
     "SELLOS_GEOMETRICOS": "SellosGeometricos",
+    "AZULEJOMURCIANO": "AzulejoMurciano",
+    "AZULEJO_MURCIANO": "AzulejoMurciano",
+    "LIBROPOPUP": "LibroPopUp",
+    "LIBRO_POPUP": "LibroPopUp",
+    "OLEOYCINEARCHIVO": "OleoYCineArchivo",
+    "OLEO_Y_CINE_ARCHIVO": "OleoYCineArchivo",
+    "DIORAMAESTRATEGICO": "DioramaEstrategico",
+    "DIORAMA_ESTRATEGICO": "DioramaEstrategico",
 }
 
 MAX_BYTES_IMAGEN = 20_000_000
@@ -527,15 +537,7 @@ def _renderizar_facsimil_tipografico(
     f_tit = _cargar_fuente_serif(58, bold=True)
     f_sub = _cargar_fuente_serif(32, bold=False)
 
-    _llamar_metodo(
-        d,
-        "text",
-        (ancho // 2, 130),
-        "ARCHIVO HISTÓRICO DE MURCIA",
-        font=f_cab,
-        fill=tunica,
-        anchor="mm",
-    )
+    _llamar_metodo(d, "text", (ancho // 2, 130), "ARCHIVO HISTÓRICO DE MURCIA", font=f_cab, fill=tunica, anchor="mm")
     _llamar_metodo(d, "line", [(120, 175), (ancho - 120, 175)], fill=acento, width=3)
 
     y_cur = 310
@@ -544,24 +546,8 @@ def _renderizar_facsimil_tipografico(
         y_cur += 78
 
     _llamar_metodo(d, "line", [(220, y_cur + 40), (ancho - 220, y_cur + 40)], fill=acento, width=2)
-    _llamar_metodo(
-        d,
-        "text",
-        (ancho // 2, y_cur + 115),
-        fecha or "Archivo documental",
-        font=f_sub,
-        fill=tunica,
-        anchor="mm",
-    )
-    _llamar_metodo(
-        d,
-        "text",
-        (ancho // 2, y_cur + 175),
-        fuente[:56],
-        font=f_sub,
-        fill=(80, 66, 52),
-        anchor="mm",
-    )
+    _llamar_metodo(d, "text", (ancho // 2, y_cur + 115), fecha or "Archivo documental", font=f_sub, fill=tunica, anchor="mm")
+    _llamar_metodo(d, "text", (ancho // 2, y_cur + 175), fuente[:56], font=f_sub, fill=(80, 66, 52), anchor="mm")
     return doc
 
 
@@ -583,16 +569,11 @@ def _descargar_pil_seguro(url_o_id: str) -> object | None:
         return None
     req = urllib.request.Request(  # noqa: S310
         url_directa,
-        headers={"User-Agent": "LasCorrelativasMurcianas-FBReels/3.3"},
+        headers={"User-Agent": "LasCorrelativasMurcianas-FBReels/3.4"},
         method="GET",
     )
     try:
-        with abrir_url_segura(
-            req,
-            timeout_s=35.0,
-            verificar_dns=True,
-            permitir_redirects=True,
-        ) as resp:
+        with abrir_url_segura(req, timeout_s=35.0, verificar_dns=True, permitir_redirects=True) as resp:
             if int(getattr(resp, "status", 0)) >= 400:
                 return None
             hdrs = getattr(resp, "headers", None)
@@ -610,6 +591,84 @@ def _descargar_pil_seguro(url_o_id: str) -> object | None:
     return None
 
 
+def _parsear_nota_segura(val: object) -> float:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    if isinstance(val, str):
+        try:
+            return float(val.strip().replace(",", "."))
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
+def _qa_respaldo_ia_comite(
+    mp4_bytes: bytes,
+    estilo_fb: str,
+    tema: str,
+    titulo: str,
+    plataforma_nombre: str,
+) -> dict[str, object] | None:
+    """Respaldo real de Visión IA cuando `auditor_creativo` no está o falla."""
+    if importlib.util.find_spec("ia_comite") is None or importlib.util.find_spec("herramientas_lab") is None:
+        return None
+    try:
+        hl = importlib.import_module("herramientas_lab")
+        ia = importlib.import_module("ia_comite")
+        fn_vid = getattr(ia, "analizar_video_multimotor", None)
+        if not callable(fn_vid):
+            return None
+        with tempfile.TemporaryDirectory(prefix="fb_qa_fbk_") as td:
+            p_mp4 = Path(td) / "qa.mp4"
+            p_mp4.write_bytes(mp4_bytes)
+            ins: object = hl.inspeccionar_video_qa_completo(str(p_mp4), td)
+            ins_d = ins if isinstance(ins, dict) else {}
+            if not bool(ins_d.get("ok", False)):
+                return {
+                    "aprobado": False,
+                    "nota_1_10": 2.0,
+                    "diagnostico_duro": f"Telemetría MP4 inválida: {ins_d.get('error') or 'sin frames/resolución'}",
+                }
+            mov = _parsear_nota_segura(ins_d.get("movimiento_medio"))
+            vol_max = ins_d.get("vol_max_db")
+            if isinstance(vol_max, (int, float)) and vol_max < -55.0:
+                return {"aprobado": False, "nota_1_10": 2.0, "diagnostico_duro": f"Audio mudo ({vol_max}dB)."}
+            if mov < 0.08:
+                return {"aprobado": False, "nota_1_10": 3.0, "diagnostico_duro": f"Vídeo congelado (mov={mov})."}
+
+            raw_tira = ins_d.get("tira_qa_bytes")
+            tira_b = bytes(raw_tira) if isinstance(raw_tira, (bytes, bytearray)) else b""
+            proxy_b: bytes = hl.generar_proxy_analisis_mp4(mp4_bytes)
+            prompt = (
+                f"Juez QA Visual FAIL-CLOSED ({plataforma_nombre} · modo={estilo_fb} · {tema} · {titulo}).\n"
+                f"Telemetría: dur={ins_d.get('duracion_s')}s, res={ins_d.get('resolucion')}, "
+                f"LUFS={ins_d.get('loudness_i')}, TP={ins_d.get('true_peak_db')}, nitidez={ins_d.get('nitidez_media')}, mov={mov}.\n"
+                "Evalúa contraste, legibilidad móvil, zonas seguras y rigor visual con Murcia.\n"
+                'SOLO JSON: {"aprobado":true,"nota_1_10":8.0,"diagnostico_duro":"..."}'
+            )
+            res: object = fn_vid(
+                prompt,
+                mp4_bytes=proxy_b,
+                tira_jpg=tira_b,
+                max_seg=75,
+                max_tokens=450,
+                tarea="auditar",
+                nivel_razonamiento="LOW",
+                claves_requeridas=("nota_1_10", "aprobado"),
+            )
+            if isinstance(res, dict):
+                nota = _parsear_nota_segura(res.get("nota_1_10"))
+                return {
+                    "aprobado": bool(res.get("aprobado", False)) and nota >= NOTA_MINIMA_VIDEO_FB,
+                    "nota_1_10": nota,
+                    "diagnostico_duro": str(res.get("diagnostico_duro") or "QA Visión respaldo OK")[:260],
+                    "origen_qa": "ia_comite_respaldo",
+                }
+    except Exception as exc:
+        print(f"   [FB QA Respaldo] {redactar_secretos(str(exc))[:120]}")
+    return None
+
+
 def _auditar_mp4_fail_closed(
     mp4_bytes: bytes,
     estilo_fb: str,
@@ -617,13 +676,7 @@ def _auditar_mp4_fail_closed(
     titulo: str,
     plataforma_nombre: str = "FACEBOOK",
 ) -> dict[str, object]:
-    """QA VISUAL ESTRICTAMENTE FAIL-CLOSED: nunca aprueba sin visión real + nota >= 7."""
-    if importlib.util.find_spec("auditor_creativo") is None:
-        return {
-            "aprobado": False,
-            "nota_1_10": 0,
-            "diagnostico_duro": "FAIL-CLOSED: auditor_creativo.py no disponible.",
-        }
+    """QA VISUAL ESTRICTAMENTE FAIL-CLOSED con doble vía (`auditor_creativo` -> `ia_comite`)."""
     tiene_clave_vision = any(os.environ.get(k, "").strip() for k in _ENV_CLAVES_VISION)
     if not tiene_clave_vision:
         return {
@@ -632,58 +685,46 @@ def _auditar_mp4_fail_closed(
             "pendiente_vision": True,
             "diagnostico_duro": "FAIL-CLOSED: faltan claves IA visual para verificar el MP4.",
         }
-    try:
-        ac = importlib.import_module("auditor_creativo")
-        fn = getattr(ac, "reauditar_video_demo_lab", None)
-        if not callable(fn):
-            return {
-                "aprobado": False,
-                "nota_1_10": 0,
-                "diagnostico_duro": "FAIL-CLOSED: auditor_creativo sin reauditar_video_demo_lab.",
-            }
-        res: object = fn(
-            mp4_bytes,
-            estilo_fb,
-            tema,
-            titulo,
-            (
-                f"Vídeo nativo de {plataforma_nombre} (Murcia). Verifica: apertura nítida frame 0, "
-                "logo corporativo y escudo visibles, documento original/fotos coherentes (cero errores), "
-                "subtítulos legibles en móvil, voz humana y audio EBU R128 -14 LUFS."
-            ),
-        )
-        if not isinstance(res, dict):
-            return {
-                "aprobado": False,
-                "nota_1_10": 0,
-                "diagnostico_duro": "FAIL-CLOSED: reauditar_video_demo_lab no devolvió dict válido.",
-            }
-        out: dict[str, object] = {str(k): v for k, v in res.items()}
-        raw_nota = out.get("nota_1_10")
-        nota = (
-            float(raw_nota)
-            if isinstance(raw_nota, (int, float)) and not isinstance(raw_nota, bool)
-            else 0.0
-        )
-        if nota == 0.0 and isinstance(raw_nota, str):
-            try:
-                nota = float(raw_nota.strip())
-            except ValueError:
-                nota = 0.0
-        pendiente = bool(out.get("pendiente_vision", False))
-        aprobado = bool(out.get("aprobado", False)) and (not pendiente) and nota >= NOTA_MINIMA_VIDEO_FB
-        out["aprobado"] = aprobado
-        if not aprobado and "nota_1_10" in out and nota < NOTA_MINIMA_VIDEO_FB:
-            out["diagnostico_duro"] = (
-                f"Nota {nota}/10 < {NOTA_MINIMA_VIDEO_FB}: {str(out.get('diagnostico_duro') or '')}"
-            )
-        return out
-    except Exception as exc:
-        return {
-            "aprobado": False,
-            "nota_1_10": 0,
-            "diagnostico_duro": f"FAIL-CLOSED: error auditor visual: {redactar_secretos(str(exc))[:160]}",
-        }
+
+    if importlib.util.find_spec("auditor_creativo") is not None:
+        try:
+            ac = importlib.import_module("auditor_creativo")
+            fn = getattr(ac, "reauditar_video_demo_lab", None)
+            if callable(fn):
+                res: object = fn(
+                    mp4_bytes,
+                    estilo_fb,
+                    tema,
+                    titulo,
+                    (
+                        f"Vídeo nativo de {plataforma_nombre} (Murcia). Verifica: apertura nítida frame 0, "
+                        "logo corporativo y escudo visibles, documento original/fotos coherentes (cero errores), "
+                        "subtítulos legibles en móvil, voz humana y audio EBU R128 -14 LUFS."
+                    ),
+                )
+                if isinstance(res, dict):
+                    out: dict[str, object] = {str(k): v for k, v in res.items()}
+                    nota = _parsear_nota_segura(out.get("nota_1_10"))
+                    pendiente = bool(out.get("pendiente_vision", False))
+                    if not pendiente:
+                        aprobado = bool(out.get("aprobado", False)) and nota >= NOTA_MINIMA_VIDEO_FB
+                        out["aprobado"] = aprobado
+                        if not aprobado and nota < NOTA_MINIMA_VIDEO_FB:
+                            out["diagnostico_duro"] = f"Nota {nota}/10 < {NOTA_MINIMA_VIDEO_FB}: {str(out.get('diagnostico_duro') or '')}"
+                        return out
+        except Exception as exc:
+            print(f"   [FB QA Primario] Fallback a ia_comite: {redactar_secretos(str(exc))[:140]}")
+
+    res_fbk = _qa_respaldo_ia_comite(mp4_bytes, estilo_fb, tema, titulo, plataforma_nombre)
+    if res_fbk is not None:
+        return res_fbk
+
+    return {
+        "aprobado": False,
+        "nota_1_10": 0,
+        "pendiente_vision": True,
+        "diagnostico_duro": "FAIL-CLOSED: ni auditor_creativo ni el respaldo visual pudieron verificar el MP4.",
+    }
 
 
 def _resolver_modo_lab_real(estilo_raw: str, modos_lab_mod: object) -> str:
@@ -720,20 +761,10 @@ def _recomprimir_mp4_para_drive(src_mp4: Path, dst_mp4: Path) -> bool:
     if ffmpeg_bin is None or not src_mp4.is_file():
         return False
     cmd = [
-        ffmpeg_bin,
-        "-y",
-        "-threads", "2",
-        "-i", str(src_mp4),
-        "-c:v", "libx264",
-        "-preset", "medium",
-        "-crf", "26",
-        "-maxrate", "2200k",
-        "-bufsize", "4400k",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-movflags", "+faststart",
-        str(dst_mp4),
+        ffmpeg_bin, "-y", "-threads", "2", "-i", str(src_mp4),
+        "-c:v", "libx264", "-preset", "medium", "-crf", "26",
+        "-maxrate", "2200k", "-bufsize", "4400k", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(dst_mp4),
     ]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
@@ -758,12 +789,8 @@ def _subir_reel_drive_con_respaldo(
         folder = os.environ.get("FB_REELS_DRIVE_FOLDER_ID", "FACEBOOK_REELS_PROPIOS").strip() or "FACEBOOK_REELS_PROPIOS"
 
     drive_url, metodo_dr = subir_archivo_drive_seguro(
-        mp4_path,
-        nombre_drive,
-        mime_type="video/mp4",
-        folder_id=folder,
-        drive_upload_url=drive_url_env,
-        webapp_secret=webapp_sec,
+        mp4_path, nombre_drive, mime_type="video/mp4", folder_id=folder,
+        drive_upload_url=drive_url_env, webapp_secret=webapp_sec,
     )
     if drive_url:
         return drive_url, metodo_dr
@@ -773,12 +800,8 @@ def _subir_reel_drive_con_respaldo(
             cmp_mp4 = Path(td) / f"cmp_{mp4_path.name}"
             if _recomprimir_mp4_para_drive(mp4_path, cmp_mp4):
                 drive_url, metodo_dr = subir_archivo_drive_seguro(
-                    cmp_mp4,
-                    nombre_drive,
-                    mime_type="video/mp4",
-                    folder_id=folder,
-                    drive_upload_url=drive_url_env,
-                    webapp_secret=webapp_sec,
+                    cmp_mp4, nombre_drive, mime_type="video/mp4", folder_id=folder,
+                    drive_upload_url=drive_url_env, webapp_secret=webapp_sec,
                 )
                 if drive_url:
                     return drive_url, f"{metodo_dr}_compacto"
@@ -791,7 +814,7 @@ def renderizar_reel_facebook(
     *,
     plataforma: Plataforma | None = None,
 ) -> tuple[bool, str, dict[str, object]]:
-    """Renderiza vídeo con pre-chequeo de rigor, voz humana IG, logo/escudo y QA fail-closed."""
+    """Renderiza vídeo con comunicación real entre agentes, fallback y QA fail-closed."""
     plat_dest = plataforma if plataforma is not None else _plataforma_desde_str(str(payload.get("plataforma") or "facebook"))
     titulo = str(payload.get("titulo") or "Archivo de Murcia")
     cofradia = str(payload.get("cofradia_o_tema") or "Semana Santa de Murcia")
@@ -837,43 +860,47 @@ def renderizar_reel_facebook(
         texto_fuente_dep = "\n\n".join(
             p for p in (dossier_f1, locucion, str(payload.get("copy_completo") or "")) if p
         )
-        with tempfile.TemporaryDirectory(prefix="omni_dep_") as tmp_dep:
-            laminas_obj: list[object] = [dict(x) for x in laminas_txt]
-            hl.renderizar_con_remotion_plataforma(
-                plataforma=plat_dest,
-                modo_o_estilo=modo_elegido,
-                tmp_dir=tmp_dep,
-                orig_img=None,
-                lamina_imgs=[],
-                logo_img=None,
-                escudo_img=None,
-                cofradia=cofradia,
-                periodico=periodico,
-                fecha_doc=fecha_doc,
-                laminas_texto=laminas_obj,
-                path_mp3="",
-                path_srt="",
-                dur_audio=0.0,
-                audio_marcha="",
-                marcha_start=0,
-                out_mp4=str(salida_mp4),
-                hook_titulo=hook_txt,
-                cta_texto=CTAS_POR_PLATAFORMA.get(plat_dest, CTAS_POR_PLATAFORMA[Plataforma.FACEBOOK]),
+        try:
+            dossier_dep = hl.renderizar_con_departamento_audiovisual(
+                modo_departamento=modo_elegido,
+                titulo=hook_txt or titulo,
                 texto_fuente=texto_fuente_dep,
+                cofradia=cofradia,
+                fecha_doc=fecha_doc,
+                fuente_doc=periodico,
+                out_mp4=str(salida_mp4),
             )
-        if not salida_mp4.is_file() or salida_mp4.stat().st_size < 30_000:
-            return False, f"El render con {modo_elegido} no produjo un MP4 válido.", {}
-        audit_vis = _auditar_mp4_fail_closed(
-            salida_mp4.read_bytes(),
-            modo_elegido,
-            cofradia,
-            titulo,
-            plataforma_nombre=plat_dest.value.upper(),
-        )
-        if not bool(audit_vis.get("aprobado", False)):
-            salida_mp4.unlink(missing_ok=True)
-            return False, f"QA visual rechazó el MP4: {str(audit_vis.get('diagnostico_duro') or '')[:260]}", audit_vis
-        return True, "OK", audit_vis
+            payload["dossier_departamento"] = dossier_dep
+            if salida_mp4.is_file() and salida_mp4.stat().st_size >= 30_000:
+                qa_raw = dossier_dep.get("qa")
+                qa_d = qa_raw if isinstance(qa_raw, dict) else {}
+                nota_dep = _parsear_nota_segura(qa_d.get("nota_1_10"))
+                if (
+                    bool(qa_d.get("vision_verificada", False))
+                    and bool(qa_d.get("aprobado", False))
+                    and nota_dep >= NOTA_MINIMA_VIDEO_FB
+                ):
+                    return True, "OK", {
+                        "aprobado": True,
+                        "nota_1_10": nota_dep,
+                        "diagnostico_duro": str(qa_d.get("motivo") or "QA Departamento Visión OK"),
+                        "origen_qa": "departamento_audiovisual",
+                    }
+                audit_vis = _auditar_mp4_fail_closed(
+                    salida_mp4.read_bytes(),
+                    modo_elegido,
+                    cofradia,
+                    titulo,
+                    plataforma_nombre=plat_dest.value.upper(),
+                )
+                if not bool(audit_vis.get("aprobado", False)):
+                    salida_mp4.unlink(missing_ok=True)
+                    return False, f"QA visual rechazó el MP4: {str(audit_vis.get('diagnostico_duro') or '')[:260]}", audit_vis
+                return True, "OK", audit_vis
+            raise RuntimeError(f"El modo {modo_elegido} no produjo un MP4 válido.")
+        except Exception as exc_dep:
+            print(f"   [FB Fallback Departamento -> Clásico] {redactar_secretos(str(exc_dep))[:180]}")
+            modo_elegido = estilo_default
 
     logo_id = str(payload.get("logo_url") or "").strip()
     escudo_id = str(payload.get("escudo_url") or "").strip()
@@ -1045,11 +1072,7 @@ def renderizar_reel_facebook(
     )
     if not bool(audit_vis.get("aprobado", False)):
         salida_mp4.unlink(missing_ok=True)
-        return (
-            False,
-            f"QA visual rechazó el MP4: {str(audit_vis.get('diagnostico_duro') or '')[:260]}",
-            audit_vis,
-        )
+        return False, f"QA visual rechazó el MP4: {str(audit_vis.get('diagnostico_duro') or '')[:260]}", audit_vis
     return True, "OK", audit_vis
 
 
@@ -1157,11 +1180,8 @@ def renderizar_pendientes_suite_omnicanal(
             continue
 
         drive_url, metodo_dr = _subir_reel_drive_con_respaldo(
-            mp4_path,
-            f"{plat_raw.upper()}_{id_pieza}.mp4",
-            plataforma=plat_enum,
+            mp4_path, f"{plat_raw.upper()}_{id_pieza}.mp4", plataforma=plat_enum,
         )
-        # YouTube y TikTok suben el MP4 local desde el runner; Facebook usa Drive URL (o local)
         media_programada = (
             str(mp4_path)
             if plat_enum in (Plataforma.YOUTUBE_SHORTS, Plataforma.YOUTUBE_LONG, Plataforma.TIKTOK)
@@ -1235,12 +1255,8 @@ def preparar_guiones_facebook(
             continue
 
         guion, motivo = redactar_y_auditar_guion_fb(
-            pieza,
-            estilo_fb,
-            motivo_estilo,
-            url_catalogo=url_catalogo,
-            feedback_fb_txt=feedback_fb,
-            tendencias_fb_txt=tendencias_fb,
+            pieza, estilo_fb, motivo_estilo, url_catalogo=url_catalogo,
+            feedback_fb_txt=feedback_fb, tendencias_fb_txt=tendencias_fb,
             memoria_editorial_prompt=memoria_editorial_prompt,
         )
         if guion is None:
@@ -1248,9 +1264,7 @@ def preparar_guiones_facebook(
             continue
 
         logo_id, escudo_id = cargar_activos_marca_corporativos(
-            pieza.cofradia_o_tema,
-            es_cofrade=guion.es_semana_santa,
-            cliente_sheets=cli_sh,
+            pieza.cofradia_o_tema, es_cofrade=guion.es_semana_santa, cliente_sheets=cli_sh,
         )
         slot = analista.elegir_slot_optimo()
         payload_g: dict[str, object] = {
@@ -1419,32 +1433,21 @@ def renderizar_guiones_aprobados(
                 "Revisa y aprueba desde la Suite Web (o aquí como respaldo)."
             )
             enviado_ok = tg_hub.enviar_video_revision(
-                aprobacion_id=aid,
-                ruta_mp4=mp4_path,
-                caption_html=caption_vid,
-                preview_url=drive_url,
+                aprobacion_id=aid, ruta_mp4=mp4_path, caption_html=caption_vid, preview_url=drive_url,
             )
             if not enviado_ok and mp4_path.is_file() and mp4_path.stat().st_size > MAX_BYTES_TG_SAFE:
                 with tempfile.TemporaryDirectory(prefix="fb_tg_") as td_tg:
                     tg_cmp = Path(td_tg) / f"tg_{mp4_path.name}"
                     if _recomprimir_mp4_para_drive(mp4_path, tg_cmp) and tg_cmp.stat().st_size <= MAX_BYTES_TG_SAFE:
                         enviado_ok = tg_hub.enviar_video_revision(
-                            aprobacion_id=aid,
-                            ruta_mp4=tg_cmp,
-                            caption_html=caption_vid,
-                            preview_url=drive_url,
+                            aprobacion_id=aid, ruta_mp4=tg_cmp, caption_html=caption_vid, preview_url=drive_url,
                         )
             if not enviado_ok:
-                link_dr = (
-                    f'\n🔗 <a href="{html.escape(drive_url, quote=True)}">Ver MP4 en Drive ↗</a>'
-                    if drive_url
-                    else ""
-                )
+                link_dr = f'\n🔗 <a href="{html.escape(drive_url, quote=True)}">Ver MP4 en Drive ↗</a>' if drive_url else ""
                 _avisar_tg_fb(
                     tg_hub,
                     f"⚠️ <b>Reel renderizado pero falló sendVideo en Telegram</b> · <code>{html.escape(aid)}</code>\n"
-                    f"<b>Estado en DB:</b> <code>PENDIENTE_VIDEO_ENVIO</code>"
-                    f"{link_dr}",
+                    f"<b>Estado en DB:</b> <code>PENDIENTE_VIDEO_ENVIO</code>{link_dr}",
                 )
         renderizados.append({"aprobacion_id": aid, "drive_url": drive_url, "enviado_telegram": enviado_ok})
 
@@ -1453,7 +1456,7 @@ def renderizar_guiones_aprobados(
 
 def _construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Fábrica omnicanal de vídeo broadcast v2.1 (FB + Suite Web YT/TikTok)."
+        description="Fábrica omnicanal de vídeo broadcast v2.2 (FB + Suite Web YT/TikTok + Departamento 11 modos)."
     )
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument(
@@ -1500,27 +1503,16 @@ def main() -> int:
                 + piezas_desde_libro_paginas(rows_lib, url_cat)
             )
             res_guiones = preparar_guiones_facebook(
-                conn,
-                piezas,
-                max_guiones=max(1, int(args.max_guiones)),
-                url_catalogo=url_cat,
-                dry_run=bool(args.dry_run),
-                tg_hub=hub,
+                conn, piezas, max_guiones=max(1, int(args.max_guiones)),
+                url_catalogo=url_cat, dry_run=bool(args.dry_run), tg_hub=hub,
             )
 
         if args.modo in ("renderizar_pendientes", "ciclo_completo") and not args.dry_run:
-            res_renders = renderizar_guiones_aprobados(
-                conn,
-                max_renders=max(1, int(args.max_renders)),
-                tg_hub=hub,
-            )
+            res_renders = renderizar_guiones_aprobados(conn, max_renders=max(1, int(args.max_renders)), tg_hub=hub)
 
         if args.modo in ("renderizar_suite_omnicanal", "ciclo_completo"):
             res_suite = renderizar_pendientes_suite_omnicanal(
-                conn,
-                max_renders=max(1, int(args.max_renders)),
-                dry_run=bool(args.dry_run),
-                tg_hub=hub,
+                conn, max_renders=max(1, int(args.max_renders)), dry_run=bool(args.dry_run), tg_hub=hub,
             )
     finally:
         conn.close()
