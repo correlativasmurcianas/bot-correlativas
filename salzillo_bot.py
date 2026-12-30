@@ -47,7 +47,7 @@ from sheets_drive_seguro import (
     subir_archivo_drive_seguro,
 )
 
-if hasattr(sys.stdout, "reconfigure"):
+if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
 
 
@@ -352,7 +352,7 @@ def _es_fuente_externa(clave_doc: str) -> bool:
     return str(clave_doc or "").startswith(PREFIJOS_EXTERNOS_SALZ)
 
 
-def _es_biblio_secundaria(doc: dict[str, object]) -> bool:
+def _es_biblio_secundaria(doc: Mapping[str, object]) -> bool:
     clave = str(doc.get("clave_doc") or "").strip().upper()
     sig = str(doc.get("signatura") or "").strip().upper()
     graf = str(doc.get("grafia") or "").strip().upper()
