@@ -15,6 +15,7 @@ import tempfile
 import time
 import unicodedata
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urljoin, urlparse
