@@ -284,7 +284,7 @@ _ESTADOS_HUMANOS_INDICE: frozenset[str] = frozenset(
 )
 _ESTADOS_BORRADO_INDICE: frozenset[str] = frozenset({"BORRAR", "ELIMINAR", "ELIMINADO"})
 
-_MAX_TAMANO_SEGURO_BYTES = 1_800_000_000  # 1,8 GB máx. en runner gratuito.
+_MAX_TAMANO_SEGURO_BYTES = 1_800_000_000
 _DOMAIN_COOLDOWN_S = 600.0
 _DOMAIN_UMBRAL_FALLOS = 4
 _DOMAIN_FAILS_MEM: dict[str, int] = {}
@@ -314,7 +314,6 @@ class HallazgoVideo:
     es_murcia_capital: bool
 
     def apto_descarga_auto(self) -> bool:
-        """True si es libre/autorizado y tiene URL HTTPS pública (directa o ficha yt-dlp)."""
         tiene_url = (
             self.url_descarga_directa.startswith("https://")
             and url_publica_segura(self.url_descarga_directa, verificar_dns=False)
@@ -367,7 +366,6 @@ def _extraer_int(valor: object, default: int = 0) -> int:
 
 
 def _extraer_duracion_s(valor: object, default: int = 0) -> int:
-    """Convierte duraciones en segundos, formato `0h8m14s` o `HH:MM:SS`."""
     if isinstance(valor, bool):
         return default
     if isinstance(valor, (int, float)):
@@ -664,6 +662,7 @@ def _verificar_licencia_youtube_ytdlp(ytdlp_bin: str, yurl: str) -> tuple[str, s
         "--no-playlist",
         "--no-warnings",
         "--skip-download",
+        "--extractor-args", "youtube:player_client=android_vr,web",
         "--socket-timeout", "8",
         "--",
         yurl,
@@ -957,7 +956,7 @@ class BuscadorVideotecas:
         return res
 
     # -------------------------------------------------------------------------
-    # MOTOR 2: regmurcia.com (crawl directo flexible, sin duplicar #anchors)
+    # MOTOR 2: regmurcia.com (captura directa de enlace MediatecaCRM/ServletLink)
     # -------------------------------------------------------------------------
     def _parsear_pagina_regmurcia_videos(
         self, html_txt: str, url_base: str, eje_origen: str
@@ -967,21 +966,22 @@ class BuscadorVideotecas:
         salida: list[HallazgoVideo] = []
         vistos_ids: set[str] = set()
         pat = re.compile(
-            r"MediatecaCRM/ServletLink\?[^\"']*?\bid=(\d+)[^\"']*[\"'][^>]*>"
+            r"href=[\"']([^\"']*MediatecaCRM/ServletLink\?[^\"']*?\bid=(\d+)[^\"']*)[\"'][^>]*>"
             r"([\s\S]{0,1600}?)"
             r"(?:Duraci[oó]n\s*:\s*([0-9hms:]+)|(?=MediatecaCRM/ServletLink)|$)",
             re.I,
         )
         for m in pat.finditer(html_txt):
-            mid = m.group(1)
+            raw_href = html.unescape(m.group(1) or "").strip()
+            mid = m.group(2)
             if mid in vistos_ids:
                 continue
             vkey = hash_estable(f"REGMURCIA::{mid}", 20)
             if vkey in self._tombstones:
                 self._sumar_diag("omitidos_tombstone", 1)
                 continue
-            bloque_raw = m.group(2) or ""
-            dur_raw = m.group(3) or ""
+            bloque_raw = m.group(3) or ""
+            dur_raw = m.group(4) or ""
             txt_limpio = _limpiar_html_texto(bloque_raw)
             if len(txt_limpio) < 8:
                 continue
@@ -993,6 +993,9 @@ class BuscadorVideotecas:
             ):
                 continue
             vistos_ids.add(mid)
+            url_media = urllib.parse.urljoin(url_base, raw_href)
+            if not url_publica_segura(url_media, verificar_dns=False):
+                url_media = ""
             anio = _extraer_anio(f"{tit} {desc}")
             tipo_suc, sc_suc = _puntuar_suceso_video(tit, desc, eje_origen)
             derechos = ld.clasificar_derechos_video(
@@ -1011,8 +1014,8 @@ class BuscadorVideotecas:
                     cofradia_key=_clasificar_cofradia_video(f"{tit} {desc}"),
                     tipo_suceso=tipo_suc,
                     score_suceso=sc_suc,
-                    url_ficha=url_base,
-                    url_descarga_directa="",
+                    url_ficha=url_media or url_base,
+                    url_descarga_directa=url_media if url_media.startswith("https://") else "",
                     licencia_raw="Fundación Integra / Región de Murcia Digital (solicitar autorización)",
                     derechos_video=derechos,
                     duracion_s=_extraer_duracion_s(dur_raw),
@@ -1191,7 +1194,7 @@ class BuscadorVideotecas:
         return res
 
     # -------------------------------------------------------------------------
-    # MOTOR 4: RTVE Play API (incluye Documentales B/N, Archivo Histórico, Revista Imágenes)
+    # MOTOR 4: RTVE Play API
     # -------------------------------------------------------------------------
     def _parsear_item_rtve(
         self,
@@ -1372,7 +1375,7 @@ class BuscadorVideotecas:
         return list(self._rtve_videos_cache)
 
     # -------------------------------------------------------------------------
-    # MOTOR 5 y 6: Internet Archive + Wikimedia Commons (subcategorías + continue)
+    # MOTOR 5 y 6: Internet Archive + Wikimedia Commons
     # -------------------------------------------------------------------------
     def _parsear_doc_ia(
         self, doc: dict[str, object], eje_origen: str, resolver_mp4: bool = True
@@ -1989,7 +1992,7 @@ def obtener_cola_cronologica(
     solo_descargables: bool = True,
     limite: int = 10,
 ) -> list[dict[str, object]]:
-    """Devuelve pendientes con URL HTTPS: AUTORIZADO primero, luego PRIORIZAR/INDEXADO."""
+    """Prioriza AUTORIZADO y URL directa HTTPS real antes que páginas HTML/yt-dlp."""
     lim_ok = max(1, min(limite, 100))
     if solo_descargables:
         rows = conn.execute(
@@ -2005,6 +2008,7 @@ def obtener_cola_cronologica(
               AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
             ORDER BY
                 CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
+                CASE WHEN url_descarga_directa LIKE 'https://%' THEN 0 ELSE 1 END ASC,
                 anio ASC,
                 es_murcia_capital DESC,
                 score_suceso DESC,
@@ -2021,6 +2025,7 @@ def obtener_cola_cronologica(
               AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
             ORDER BY
                 CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
+                CASE WHEN url_descarga_directa LIKE 'https://%' THEN 0 ELSE 1 END ASC,
                 anio ASC,
                 es_murcia_capital DESC,
                 score_suceso DESC,
@@ -2244,9 +2249,9 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
 def _rotar_misiones(conn: sqlite3.Connection, rotar: bool) -> tuple[tuple[str, tuple[str, ...]], ...]:
     if not rotar:
         return MISIONES_CAZA_VIDEO
-    raw = kv_get(conn, "videoteca_ultimo_eje", "0")
+    raw = kv_get(self_conn := conn, "videoteca_ultimo_eje", "0")
     idx = int(raw) % len(MISIONES_CAZA_VIDEO) if raw.isdigit() else 0
-    kv_set(conn, "videoteca_ultimo_eje", str((idx + 1) % len(MISIONES_CAZA_VIDEO)), namespace="videoteca")
+    kv_set(self_conn, "videoteca_ultimo_eje", str((idx + 1) % len(MISIONES_CAZA_VIDEO)), namespace="videoteca")
     return MISIONES_CAZA_VIDEO[idx:] + MISIONES_CAZA_VIDEO[:idx]
 
 
@@ -2263,6 +2268,7 @@ def _construir_parser() -> argparse.ArgumentParser:
     parser.add_argument("--catalogo-filmoteca", type=Path, default=None)
     parser.add_argument("--max-queries-eje", type=int, default=0)
     parser.add_argument("--rotar-ejes", action="store_true")
+    parser.add_argument("--reintentar-errores", action="store_true")
     parser.add_argument("--no-sheets", action="store_true")
     parser.add_argument("--no-telegram", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -2289,6 +2295,17 @@ def main() -> int:
             cli_sheets = SheetsClienteSeguro.desde_entorno()
             if cli_sheets is not None:
                 humanos_pre = _importar_cambios_humanos_sheets(conn, cli_sheets)
+
+        if args.reintentar_errores and not args.dry_run:
+            conn.execute(
+                """
+                UPDATE videoteca_indice
+                SET estado = 'INDEXADO', actualizado_en = ?
+                WHERE estado IN ('ERROR_DESCARGA', 'SIN_URL_DESCARGA', 'SIN_CLIPS_UTILES')
+                """,
+                (utc_now_iso(),),
+            )
+            conn.commit()
 
         ruido_purgado = purgar_ruido_no_ss_sqlite(conn, incluir_region=bool(args.incluir_region))
         misiones = _rotar_misiones(conn, bool(args.rotar_ejes))
