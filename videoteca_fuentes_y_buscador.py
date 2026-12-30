@@ -49,11 +49,11 @@ from sheets_drive_seguro import SheetsClienteSeguro, eliminar_archivo_drive_segu
 
 RTVE_NODO_PROGRAM_ID = "50991"
 RTVE_PROGRAMAS_SEED: tuple[tuple[str, str], ...] = (
-    ("32434", "Noticias Murcia"),
     ("76210", "Semana Santa en RTVE"),
     ("50991", "NO-DO"),
 )
-_RTVE_PROG_CACHE_KV = "rtve_program_ids_murcia_v5"
+_RTVE_PROG_CACHE_KV = "rtve_program_ids_murcia_v6"
+_RTVE_BAD_PID_TTL_S = 86_400.0
 _RTVE_LETRAS_ARCHIVO: tuple[str, ...] = ("a", "d", "i", "l", "m", "n", "r", "s")
 _RTVE_NOMBRES_ARCHIVO_EXACTOS: tuple[str, ...] = (
     "documentales blanco y negro",
@@ -78,8 +78,16 @@ _CINE_PATRIMONIO_QUERIES: tuple[tuple[str, str], ...] = (
 
 _WMC_CATEGORIAS: tuple[str, ...] = (
     "Category:Holy_Week_in_Murcia",
+    "Category:Semana_Santa_en_Murcia",
     "Category:Francisco_Salzillo",
     "Category:Salzillo_Museum",
+    "Category:Videos_of_Murcia",
+)
+
+_WMC_QUERIES_BILINGUES: tuple[tuple[str, str], ...] = (
+    ("Holy Week Murcia", "curiosidades_costumbres"),
+    ("Francisco Salzillo", "restauraciones_1936"),
+    ("Semana Santa Murcia", "curiosidades_costumbres"),
 )
 
 _YTDLP_QUERIES: tuple[tuple[str, str, str], ...] = (
@@ -149,22 +157,23 @@ MARCADORES_MURCIA_CAPITAL: tuple[str, ...] = (
 _RX_PROCESION_ESTRICTA = re.compile(
     r"\b(?:"
     r"semana\s+santa|"
-    r"procesion(?:es|al|ales)?|"
-    r"cofrad(?:ia|ias|e|es)|"
+    r"holy\s+week|good\s+friday|holy\s+thursday|maundy\s+thursday|palm\s+sunday|easter\s+procession|"
+    r"procesion(?:es|al|ales)?|procession(?:s)?|"
+    r"cofrad(?:ia|ias|e|es)|confraternit(?:y|ies)|"
     r"archicofrad(?:ia|ias)|"
     r"hermandad(?:es)?|"
-    r"nazaren(?:o|os|a|as)|"
+    r"nazaren(?:o|os|a|as|e|es)|"
     r"estante(?:s)?|"
     r"cabo\s+de\s+andas|cabo\s+de\s+varas|"
     r"mayordom(?:o|os)|"
     r"capuz|capuces|capirote(?:s)?|"
     r"enaguas|cingul(?:o|os)|"
-    r"penitente(?:s)?|via\s*crucis|"
+    r"penitent(?:e|es|s)?|via\s*crucis|"
     r"pregon(?:ero)?\s+de\s+(?:la\s+)?semana\s+santa|"
     r"tronos?|"
     r"paso\s+(?:de\s+(?:cristo|palio|misterio|salzillo|la\s+virgen|la\s+caida|la\s+veronica|la\s+cena|los\s+azotes)|del\s+(?:prendimiento|lavatorio|huerto|sepulcro|rescate|perdon|amparo|refugio|yacente))|"
     r"nuevo\s+paso|caida\s+(?:del\s+)?paso|pasos\s+en\s+la\s+acera|"
-    r"salzill(?:o|os)|museo\s+salzillo|iglesia\s+de\s+jesus|"
+    r"salzill(?:o|os)|museo\s+salzillo|salzillo\s+museum|iglesia\s+de\s+jesus|"
     r"colora(?:o|os)|mora(?:o|os)|servitas|"
     r"domingo\s+de\s+ramos|lunes\s+santo|martes\s+santo|miercoles\s+santo|"
     r"jueves\s+santo|viernes\s+santo|sabado\s+santo|domingo\s+de\s+resurreccion|"
@@ -187,9 +196,10 @@ _RX_PROCESION_ESTRICTA = re.compile(
 )
 
 _RX_SS_NUCLEO_RESCATE = re.compile(
-    r"\b(?:semana\s+santa|procesion(?:es|al)?|cofrad(?:ia|ias)|archicofrad(?:ia|ias)|"
-    r"nazaren(?:o|os)|estante(?:s)?|colora(?:o|os)|salzill(?:o|os)|museo\s+salzillo|"
-    r"santo\s+entierro|santo\s+sepulcro|pregon(?:ero)?\s+de\s+(?:la\s+)?semana\s+santa)\b",
+    r"\b(?:semana\s+santa|holy\s+week|easter\s+procession|procesion(?:es|al)?|procession(?:s)?|"
+    r"cofrad(?:ia|ias)|archicofrad(?:ia|ias)|nazaren(?:o|os)|estante(?:s)?|colora(?:o|os)|"
+    r"salzill(?:o|os)|museo\s+salzillo|santo\s+entierro|santo\s+sepulcro|"
+    r"pregon(?:ero)?\s+de\s+(?:la\s+)?semana\s+santa)\b",
     re.I,
 )
 
@@ -510,7 +520,7 @@ def _motivo_rechazo_tematico(titulo: str, descripcion: str) -> str:
             return f"admin:{fp}"
 
     if "entierro de la sardina" in todo_limpio and not re.search(
-        r"\b(?:santo\s+entierro|santo\s+sepulcro|semana\s+santa)\b", todo_limpio
+        r"\b(?:santo\s+entierro|santo\s+sepulcro|semana\s+santa|holy\s+week)\b", todo_limpio
     ):
         return "entierro_sardina"
 
@@ -568,15 +578,16 @@ def _construir_query_lucene_ia(query: str) -> str:
     if "no-do" in q_norm or "nodo" in q_norm:
         return (
             '("NO-DO" OR NODO) AND '
-            '("Semana Santa" OR procesion OR procesiones OR Salzillo OR cofradia OR nazareno OR coloraos) '
-            'AND Murcia AND mediatype:movies'
+            '("Semana Santa" OR "Holy Week" OR procesion OR procesiones OR procession '
+            'OR Salzillo OR cofradia OR nazareno OR coloraos) '
+            'AND (Murcia OR Salzillo) AND mediatype:movies'
         )
     if "salzillo" in q_norm:
-        return '(Salzillo OR "Museo Salzillo" OR "Los Salzillos") AND mediatype:movies'
+        return '(Salzillo OR "Museo Salzillo" OR "Los Salzillos" OR "Salzillo Museum") AND mediatype:movies'
     return (
-        '("Semana Santa" OR procesion OR procesiones OR cofradia OR cofradias '
-        'OR nazareno OR nazarenos OR coloraos OR "Los Coloraos" OR salzillos) '
-        'AND Murcia AND mediatype:movies'
+        '("Semana Santa" OR "Holy Week" OR procesion OR procesiones OR procession '
+        'OR cofradia OR cofradias OR nazareno OR nazarenos OR coloraos OR "Los Coloraos" OR Salzillo) '
+        'AND (Murcia OR Salzillo) AND mediatype:movies'
     )
 
 
@@ -679,11 +690,12 @@ def _verificar_licencia_youtube_ytdlp(ytdlp_bin: str, yurl: str) -> tuple[str, s
         return "", "", "", 0
     if not isinstance(dec, dict):
         return "", "", "", 0
-    lic = _extraer_str(dec.get("license"))
-    desc = _extraer_str(dec.get("description"))
-    udate = _extraer_str(dec.get("upload_date"))
-    dur = _extraer_duracion_s(dec.get("duration"))
-    return lic, desc, udate, dur
+    return (
+        _extraer_str(dec.get("license")),
+        _extraer_str(dec.get("description")),
+        _extraer_str(dec.get("upload_date")),
+        _extraer_duracion_s(dec.get("duration")),
+    )
 
 
 class BuscadorVideotecas:
@@ -713,40 +725,28 @@ class BuscadorVideotecas:
         self._wmc_cats_ejecutadas: bool = False
         self._muestras_descarte: list[str] = []
         self.diagnostico: dict[str, object] = {
-            "rtve_hits": 0,
-            "ia_hits": 0,
-            "wmc_hits": 0,
-            "europeana_hits": 0,
-            "cine_patrimonio_hits": 0,
-            "regmurcia_hits": 0,
-            "youtube_ytdlp_hits": 0,
-            "youtube_cc_ok": 0,
-            "yt_lic_saltadas_cache": 0,
-            "ia_meta_saltadas_cache": 0,
-            "omitidos_tombstone": 0,
-            "descartados_ruido": 0,
-            "descartados_municipio": 0,
-            "errores": [],
+            "rtve_hits": 0, "ia_hits": 0, "wmc_hits": 0, "europeana_hits": 0,
+            "cine_patrimonio_hits": 0, "regmurcia_hits": 0,
+            "youtube_ytdlp_hits": 0, "youtube_cc_ok": 0,
+            "yt_lic_saltadas_cache": 0, "ia_meta_saltadas_cache": 0,
+            "omitidos_tombstone": 0, "descartados_ruido": 0,
+            "descartados_municipio": 0, "errores": [],
         }
 
     def _cargar_claves_existentes(self) -> None:
         if self._conn is None:
             return
         try:
-            rows = self._conn.execute(
+            for r in self._conn.execute(
                 "SELECT video_key, url_descarga_directa FROM videoteca_indice"
-            ).fetchall()
-            for r in rows:
+            ).fetchall():
                 vk = str(r["video_key"] or "")
                 if not vk:
                     continue
                 self._existing_keys.add(vk)
                 if str(r["url_descarga_directa"] or "").startswith("https://"):
                     self._existing_with_dl.add(vk)
-            t_rows = self._conn.execute(
-                "SELECT item_key FROM videoteca_tombstones"
-            ).fetchall()
-            for tr in t_rows:
+            for tr in self._conn.execute("SELECT item_key FROM videoteca_tombstones").fetchall():
                 tk = str(tr["item_key"] or "")
                 if tk:
                     self._tombstones.add(tk)
@@ -760,8 +760,7 @@ class BuscadorVideotecas:
 
     def _sumar_diag(self, clave: str, n: int) -> None:
         actual = self.diagnostico.get(clave)
-        base = int(actual) if isinstance(actual, int) else 0
-        self.diagnostico[clave] = base + n
+        self.diagnostico[clave] = (int(actual) if isinstance(actual, int) else 0) + n
 
     def _en_cooldown(self, url: str) -> bool:
         dom = _dominio(url)
@@ -772,14 +771,15 @@ class BuscadorVideotecas:
         return time.time() < _DOMAIN_COOLDOWN_MEM.get(dom, 0.0)
 
     def _registrar_fallo(self, url: str, status: int) -> None:
+        # 400/404/410 en un recurso puntual no deben abrir el circuit breaker de todo el dominio.
+        if status in (400, 404, 410):
+            return
         dom = _dominio(url)
         if not dom:
             return
         if self._conn is not None:
             cb_registrar_fallo(
-                self._conn,
-                dom,
-                status,
+                self._conn, dom, status,
                 umbral_fallos=_DOMAIN_UMBRAL_FALLOS,
                 cooldown_s=_DOMAIN_COOLDOWN_S,
                 bloquear_en_403=False,
@@ -799,13 +799,13 @@ class BuscadorVideotecas:
         else:
             _DOMAIN_FAILS_MEM.pop(dom, None)
 
-    def _get(self, url: str, params: dict[str, str]) -> dict[str, object] | None:
+    def _get_con_status(self, url: str, params: dict[str, str]) -> tuple[dict[str, object] | None, int]:
         dom = _dominio(url)
         if self._en_cooldown(url):
             msg = f"CB cooldown activo en {dom}"
             print(f"   [Videoteca CB] {msg}")
             self._registrar_diag_error(msg)
-            return None
+            return None, 0
         resp = self._transport.get_json(url, params)
         st = int(resp.get("status", 0))
         body = resp.get("body")
@@ -815,17 +815,16 @@ class BuscadorVideotecas:
             print(f"   [Videoteca ERROR] {msg}")
             self._registrar_diag_error(msg)
             self._registrar_fallo(url, st)
-            return None
+            return None, st
         self._registrar_ok(url)
+        return body, st
+
+    def _get(self, url: str, params: dict[str, str]) -> dict[str, object] | None:
+        body, _ = self._get_con_status(url, params)
         return body
 
     def _aceptar_ambito_y_tema(
-        self,
-        titulo: str,
-        descripcion: str,
-        *,
-        extra_geo: str = "",
-        etiqueta_fuente: str = "",
+        self, titulo: str, descripcion: str, *, extra_geo: str = "", etiqueta_fuente: str = ""
     ) -> bool:
         todo_geo = f"{descripcion} {extra_geo}".strip()
         if self._incluir_region:
@@ -857,11 +856,10 @@ class BuscadorVideotecas:
         if not isinstance(items, list):
             return ""
         for item in items:
-            if not isinstance(item, dict):
-                continue
-            src = _extraer_url_segura(item.get("src"))
-            if src and src.lower().endswith(".vtt"):
-                return src
+            if isinstance(item, dict):
+                src = _extraer_url_segura(item.get("src"))
+                if src and src.lower().endswith(".vtt"):
+                    return src
         return ""
 
     # -------------------------------------------------------------------------
@@ -903,16 +901,12 @@ class BuscadorVideotecas:
                     cnt_obj = post.get("content")
                     exc_txt = _limpiar_html_texto(exc_obj.get("rendered") if isinstance(exc_obj, dict) else exc_obj)
                     cnt_html = str(cnt_obj.get("rendered") if isinstance(cnt_obj, dict) else (cnt_obj or ""))
-                    cnt_txt = _limpiar_html_texto(cnt_html)
-                    desc = exc_txt if len(exc_txt) >= 60 else cnt_txt[:580]
+                    desc = exc_txt if len(exc_txt) >= 60 else _limpiar_html_texto(cnt_html)[:580]
 
-                    if not tit_raw:
-                        continue
-                    if not self._aceptar_ambito_y_tema(
+                    if not tit_raw or not self._aceptar_ambito_y_tema(
                         tit_raw, desc, extra_geo="Murcia", etiqueta_fuente="CINEPD"
                     ):
                         continue
-
                     m_yt = re.search(
                         r"(?:youtube(?:-nocookie)?\.com/(?:embed/|watch\?v=|v/)|youtu\.be/|i\.ytimg\.com/vi/)([A-Za-z0-9_-]{11})",
                         cnt_html,
@@ -926,11 +920,10 @@ class BuscadorVideotecas:
                     if "cine domestico" in _limpiar(f"{tit_raw} {desc}"):
                         sc_s = min(100, sc_s + 14)
 
-                    ext_id = f"{pid}:{yt_id}" if yt_id else pid
                     hv = HallazgoVideo(
                         video_key=vkey,
                         fuente="mediateca_regmurcia",
-                        id_externo=ext_id,
+                        id_externo=f"{pid}:{yt_id}" if yt_id else pid,
                         anio=anio_hist,
                         fecha_doc=fecha_raw[:10],
                         titulo=tit_raw[:220],
@@ -984,24 +977,23 @@ class BuscadorVideotecas:
             dur_raw = m.group(4) or ""
             txt_limpio = _limpiar_html_texto(bloque_raw)
             if len(txt_limpio) < 8:
+                m_alt = re.search(r'(?:alt|title)=["\']([^"\']{8,200})["\']', bloque_raw, re.I)
+                txt_limpio = html.unescape(m_alt.group(1)).strip() if m_alt is not None else ""
+            if len(txt_limpio) < 8:
                 continue
             partes = txt_limpio.split(".", 1)
             tit = partes[0].strip()[:200]
             desc = (partes[1].strip() if len(partes) > 1 else txt_limpio)[:550]
-            if not self._aceptar_ambito_y_tema(
-                tit, desc, extra_geo="Murcia", etiqueta_fuente="REGMURCIA"
-            ):
+            if not self._aceptar_ambito_y_tema(tit, desc, extra_geo="Murcia", etiqueta_fuente="REGMURCIA"):
                 continue
             vistos_ids.add(mid)
             url_media = urllib.parse.urljoin(url_base, raw_href)
             if not url_publica_segura(url_media, verificar_dns=False):
                 url_media = ""
+            es_miniatura_img = "accion=imagen" in url_media.lower()
+            url_dl_segura = url_media if (url_media.startswith("https://") and not es_miniatura_img) else ""
             anio = _extraer_anio(f"{tit} {desc}")
             tipo_suc, sc_suc = _puntuar_suceso_video(tit, desc, eje_origen)
-            derechos = ld.clasificar_derechos_video(
-                "mediateca_regmurcia",
-                "Fundación Integra - Región de Murcia Digital",
-            )
             salida.append(
                 HallazgoVideo(
                     video_key=vkey,
@@ -1014,10 +1006,12 @@ class BuscadorVideotecas:
                     cofradia_key=_clasificar_cofradia_video(f"{tit} {desc}"),
                     tipo_suceso=tipo_suc,
                     score_suceso=sc_suc,
-                    url_ficha=url_media or url_base,
-                    url_descarga_directa=url_media if url_media.startswith("https://") else "",
+                    url_ficha=url_dl_segura or url_base,
+                    url_descarga_directa=url_dl_segura,
                     licencia_raw="Fundación Integra / Región de Murcia Digital (solicitar autorización)",
-                    derechos_video=derechos,
+                    derechos_video=ld.clasificar_derechos_video(
+                        "mediateca_regmurcia", "Fundación Integra - Región de Murcia Digital"
+                    ),
                     duracion_s=_extraer_duracion_s(dur_raw),
                     resolucion="",
                     es_murcia_capital=_es_murcia_capital_relevante(tit, f"{desc} Murcia"),
@@ -1027,21 +1021,20 @@ class BuscadorVideotecas:
         enlaces_nav: list[str] = []
         for href, texto in re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>([\s\S]{0,160}?)</a>', html_txt, re.I):
             t_nav = _limpiar(_limpiar_html_texto(texto))
-            if any(k in t_nav for k in ("video", "siguiente", "salzillo", "semana santa")) or (
+            if any(k in t_nav for k in ("video", "siguiente", "salzillo", "semana santa", "mediateca", "reportaje")) or (
                 t_nav.isdigit() and int(t_nav) <= 6
             ):
                 full_u = _sin_fragmento_url(urllib.parse.urljoin(url_base, html.unescape(href.strip())))
                 if "regmurcia.com/" in full_u.lower() and full_u not in enlaces_nav:
                     enlaces_nav.append(full_u)
-        return salida, enlaces_nav[:10]
+        return salida, enlaces_nav[:12]
 
     def _buscar_regmurcia_directo(self) -> list[HallazgoVideo]:
         hallados: dict[str, HallazgoVideo] = {}
         cola: list[str] = [_sin_fragmento_url(u) for u in _REGMURCIA_SEED_URLS]
         visitadas: set[str] = set()
-        max_fetches = 12
+        max_fetches = 16
         bytes_tot = 0
-
         while cola and len(visitadas) < max_fetches:
             u = cola.pop(0)
             if u in visitadas:
@@ -1074,26 +1067,19 @@ class BuscadorVideotecas:
         idx = int(raw_cur) % total if raw_cur.isdigit() else 0
         if self._conn is not None:
             kv_set(self._conn, "yt_query_cursor", str((idx + _YTDLP_LOTES_POR_TURNO) % total), namespace="videoteca")
-        rot = _YTDLP_QUERIES[idx:] + _YTDLP_QUERIES[:idx]
-        return list(rot[:_YTDLP_LOTES_POR_TURNO])
+        return list((_YTDLP_QUERIES[idx:] + _YTDLP_QUERIES[:idx])[:_YTDLP_LOTES_POR_TURNO])
 
     def _buscar_youtube_ytdlp(self) -> list[HallazgoVideo]:
         ytdlp_bin = shutil.which("yt-dlp")
         if not ytdlp_bin:
             return []
-
         salida: dict[str, HallazgoVideo] = {}
         brutos = 0
         licencias_verificadas = 0
         for _, eje, q_yt in self._seleccionar_queries_ytdlp():
             cmd = [
-                ytdlp_bin,
-                "--flat-playlist",
-                "--dump-single-json",
-                "--no-warnings",
-                "--ignore-errors",
-                "--socket-timeout",
-                "10",
+                ytdlp_bin, "--flat-playlist", "--dump-single-json",
+                "--no-warnings", "--ignore-errors", "--socket-timeout", "10",
                 f"ytsearch15:{q_yt}",
             ]
             try:
@@ -1114,7 +1100,6 @@ class BuscadorVideotecas:
             if not isinstance(entries, list):
                 continue
             brutos += len(entries)
-
             for ent in entries:
                 if not isinstance(ent, dict):
                     continue
@@ -1131,11 +1116,8 @@ class BuscadorVideotecas:
                 if vkey in self._tombstones:
                     self._sumar_diag("omitidos_tombstone", 1)
                     continue
-                if not self._aceptar_ambito_y_tema(
-                    tit, desc, extra_geo=uploader, etiqueta_fuente="YTDLP"
-                ):
+                if not self._aceptar_ambito_y_tema(tit, desc, extra_geo=uploader, etiqueta_fuente="YTDLP"):
                     continue
-
                 lic_real = _extraer_str(ent.get("license"))
                 udate = _extraer_str(ent.get("upload_date"))
                 dur_s = _extraer_duracion_s(ent.get("duration"))
@@ -1144,43 +1126,31 @@ class BuscadorVideotecas:
                 elif not lic_real and licencias_verificadas < 16:
                     licencias_verificadas += 1
                     l2, d2, u2, dur2 = _verificar_licencia_youtube_ytdlp(ytdlp_bin, wurl)
-                    if l2:
-                        lic_real = l2
+                    lic_real = l2 or lic_real
                     if d2 and len(d2) > len(desc):
                         desc = d2
-                    if u2 and not udate:
-                        udate = u2
+                    udate = udate or u2
                     if dur2 > 0 and dur_s == 0:
                         dur_s = dur2
 
                 derechos = ld.clasificar_derechos_video("youtube_archivo", lic_real)
                 if derechos == "CC_BY_OK":
                     self._sumar_diag("youtube_cc_ok", 1)
-
                 anio = _extraer_anio(f"{tit} {desc}")
                 if anio == 9999:
                     anio = _extraer_anio(udate, fallback=9999)
                 tipo_s, sc_s = _puntuar_suceso_video(tit, desc, eje)
-                if "no-do" in _limpiar(tit) or "1948" in tit or "1945" in tit or "cine domestico" in _limpiar(tit):
+                if any(k in _limpiar(tit) for k in ("no-do", "1948", "1945", "cine domestico")):
                     sc_s = min(100, sc_s + 16)
-
                 hv = HallazgoVideo(
-                    video_key=vkey,
-                    fuente="youtube_archivo",
-                    id_externo=yid,
-                    anio=anio,
-                    fecha_doc=udate[:8],
-                    titulo=tit[:220],
+                    video_key=vkey, fuente="youtube_archivo", id_externo=yid,
+                    anio=anio, fecha_doc=udate[:8], titulo=tit[:220],
                     descripcion=(f"[{uploader}] {desc}" if uploader else desc)[:600],
                     cofradia_key=_clasificar_cofradia_video(f"{tit} {desc}"),
-                    tipo_suceso=tipo_s,
-                    score_suceso=sc_s,
-                    url_ficha=wurl,
-                    url_descarga_directa="",
+                    tipo_suceso=tipo_s, score_suceso=sc_s,
+                    url_ficha=wurl, url_descarga_directa="",
                     licencia_raw=lic_real or f"YouTube / {uploader or 'Canal'} (verificar/solicitar cesión)",
-                    derechos_video=derechos,
-                    duracion_s=dur_s,
-                    resolucion="",
+                    derechos_video=derechos, duracion_s=dur_s, resolucion="",
                     es_murcia_capital=_es_murcia_capital_relevante(tit, f"{desc} {uploader}"),
                 )
                 salida[hv.video_key] = hv
@@ -1194,13 +1164,23 @@ class BuscadorVideotecas:
         return res
 
     # -------------------------------------------------------------------------
-    # MOTOR 4: RTVE Play API
+    # MOTOR 4: RTVE Play API (resiliente ante 400/404 + fallback agr-programas)
     # -------------------------------------------------------------------------
+    def _rtve_pid_en_blacklist(self, pid: str) -> bool:
+        if self._conn is None:
+            return False
+        raw = kv_get(self._conn, f"rtve_bad_pid_{pid}", "0")
+        try:
+            return time.time() < float(raw)
+        except ValueError:
+            return False
+
+    def _marcar_rtve_pid_blacklist(self, pid: str) -> None:
+        if self._conn is not None:
+            kv_set(self._conn, f"rtve_bad_pid_{pid}", f"{time.time() + _RTVE_BAD_PID_TTL_S:.0f}", namespace="videoteca")
+
     def _parsear_item_rtve(
-        self,
-        item: dict[str, object],
-        eje_origen: str,
-        prog_fallback: str = "",
+        self, item: dict[str, object], eje_origen: str, prog_fallback: str = ""
     ) -> HallazgoVideo | None:
         vid = _extraer_str(item.get("id"))
         if not vid:
@@ -1212,21 +1192,17 @@ class BuscadorVideotecas:
         titulo = _extraer_str(item.get("longTitle")) or _extraer_str(item.get("title"))
         desc = _extraer_str(item.get("shortDescription")) or _extraer_str(item.get("description"))
         prog_obj = item.get("programInfo")
-        prog_title = (
-            _extraer_str(prog_obj.get("title")) if isinstance(prog_obj, dict) else prog_fallback
-        )
+        prog_title = _extraer_str(prog_obj.get("title")) if isinstance(prog_obj, dict) else prog_fallback
         if not self._aceptar_ambito_y_tema(
             titulo, desc, extra_geo=prog_title, etiqueta_fuente=f"RTVE-{prog_fallback[:8]}"
         ):
             return None
-
         contexto = f"{prog_title} {desc}".strip()
         fecha_raw = _extraer_str(item.get("broadcastDate")) or _extraer_str(item.get("publicationDate"))
         anio = _extraer_anio(f"{fecha_raw} {titulo}")
         dur_raw = _extraer_duracion_s(item.get("duration"))
         dur_s = dur_raw // 1000 if dur_raw > 10000 else dur_raw
         url_html = _extraer_url_segura(item.get("htmlUrl")) or f"https://www.rtve.es/v/{urllib.parse.quote(vid, safe='')}"
-
         p_norm = _limpiar(f"{prog_title} {titulo}")
         fuente_tag = (
             "rtve_noticias_murcia"
@@ -1234,41 +1210,29 @@ class BuscadorVideotecas:
             else ("rtve_nodo_archivo" if ("no-do" in p_norm or "nodo" in p_norm) else "rtve_archivo")
         )
         tipo_suc, sc_suc = _puntuar_suceso_video(titulo, desc, eje_origen)
-        derechos = ld.clasificar_derechos_video(fuente_tag, "RTVE / Filmoteca Española")
         return HallazgoVideo(
-            video_key=vkey,
-            fuente=fuente_tag,
-            id_externo=vid,
-            anio=anio,
-            fecha_doc=fecha_raw[:20],
-            titulo=titulo[:220],
+            video_key=vkey, fuente=fuente_tag, id_externo=vid, anio=anio,
+            fecha_doc=fecha_raw[:20], titulo=titulo[:220],
             descripcion=(f"[{prog_title}] {desc}" if prog_title else desc)[:600],
             cofradia_key=_clasificar_cofradia_video(f"{titulo} {contexto}"),
-            tipo_suceso=tipo_suc,
-            score_suceso=sc_suc,
-            url_ficha=url_html,
+            tipo_suceso=tipo_suc, score_suceso=sc_suc, url_ficha=url_html,
             url_descarga_directa="",
             licencia_raw="RTVE / Filmoteca Española (solicitar autorización)",
-            derechos_video=derechos,
-            duracion_s=dur_s,
-            resolucion="",
+            derechos_video=ld.clasificar_derechos_video(fuente_tag, "RTVE / Filmoteca Española"),
+            duracion_s=dur_s, resolucion="",
             es_murcia_capital=_es_murcia_capital_relevante(titulo, contexto),
         )
 
     def _descubrir_programas_rtve(self) -> list[tuple[str, str]]:
         if self._rtve_program_ids is not None:
             return self._rtve_program_ids
-
         if self._conn is not None:
             raw_cache = kv_get(self._conn, _RTVE_PROG_CACHE_KV, "")
             if raw_cache:
                 try:
                     dec: object = json.loads(raw_cache)
                     if isinstance(dec, list) and dec:
-                        pares: list[tuple[str, str]] = []
-                        for el in dec:
-                            if isinstance(el, list) and len(el) == 2:
-                                pares.append((str(el[0]), str(el[1])))
+                        pares = [(str(el[0]), str(el[1])) for el in dec if isinstance(el, list) and len(el) == 2]
                         if pares:
                             self._rtve_program_ids = pares
                             return pares
@@ -1277,13 +1241,8 @@ class BuscadorVideotecas:
 
         encontrados: dict[str, str] = {pid: nom for pid, nom in RTVE_PROGRAMAS_SEED}
         for letra in _RTVE_LETRAS_ARCHIVO:
-            body = self._get(
-                "https://www.rtve.es/api/programas.json",
-                {"startWithLetter": letra, "size": "100", "page": "1"},
-            )
-            if body is None:
-                continue
-            page = body.get("page")
+            body = self._get("https://www.rtve.es/api/programas.json", {"startWithLetter": letra, "size": "100", "page": "1"})
+            page = body.get("page") if body is not None else None
             items = page.get("items") if isinstance(page, dict) else None
             if not isinstance(items, list):
                 continue
@@ -1293,11 +1252,9 @@ class BuscadorVideotecas:
                 pid = _extraer_str(it.get("id"))
                 nom = _extraer_str(it.get("name")) or _extraer_str(it.get("title"))
                 nom_n = _limpiar(nom)
-                if not pid or not pid.isdigit():
+                if not pid or not pid.isdigit() or pid == "32434":
                     continue
-                es_murcia = "murcia" in nom_n and any(
-                    k in nom_n for k in ("noticia", "informativ", "tele", "archivo", "seman")
-                )
+                es_murcia = "murcia" in nom_n and any(k in nom_n for k in ("noticia", "informativ", "tele", "archivo", "seman"))
                 es_archivo_nac = any(exacto in nom_n for exacto in _RTVE_NOMBRES_ARCHIVO_EXACTOS)
                 if es_murcia or es_archivo_nac:
                     encontrados[pid] = nom
@@ -1315,21 +1272,26 @@ class BuscadorVideotecas:
         if self._rtve_videos_cache is None:
             hallados_prog: list[HallazgoVideo] = []
             if isinstance(self._transport, UrllibJsonTransport):
-                page_size = 60
-                for pid, pnom in self._descubrir_programas_rtve()[:9]:
+                page_size = 40
+                for pid, pnom in self._descubrir_programas_rtve()[:10]:
+                    if self._rtve_pid_en_blacklist(pid):
+                        continue
                     kv_k = f"rtve_cursor_pag_{pid}"
                     raw_p = kv_get(self._conn, kv_k, "1") if self._conn is not None else "1"
                     pag_ini = int(raw_p) if raw_p.isdigit() and int(raw_p) >= 1 else 1
-                    pags_lote = 8
-                    total_pags = 0
                     ultima_ok = pag_ini
                     alcanzo_fin = False
-
-                    for num_pag in range(pag_ini, pag_ini + pags_lote):
-                        body_p = self._get(
-                            f"https://www.rtve.es/api/programas/{pid}/videos.json",
-                            {"size": str(page_size), "page": str(num_pag)},
-                        )
+                    ruta_api = f"https://www.rtve.es/api/programas/{pid}/videos.json"
+                    for num_pag in range(pag_ini, pag_ini + 6):
+                        body_p, st_p = self._get_con_status(ruta_api, {"size": str(page_size), "page": str(num_pag)})
+                        if body_p is None and num_pag == pag_ini and st_p in (400, 404):
+                            ruta_alt = f"https://www.rtve.es/api/agr-programas/{pid}/videos.json"
+                            body_p, st_alt = self._get_con_status(ruta_alt, {"size": str(page_size), "page": str(num_pag)})
+                            if body_p is not None:
+                                ruta_api = ruta_alt
+                            elif st_alt in (400, 404):
+                                self._marcar_rtve_pid_blacklist(pid)
+                                break
                         if body_p is None:
                             break
                         pg_p = body_p.get("page")
@@ -1338,40 +1300,32 @@ class BuscadorVideotecas:
                             alcanzo_fin = True
                             break
                         for it_p in items_p:
-                            if not isinstance(it_p, dict):
-                                continue
-                            hv_p = self._parsear_item_rtve(it_p, eje_origen, prog_fallback=pnom)
-                            if hv_p is not None:
-                                hallados_prog.append(hv_p)
-                        total_pags = _extraer_int(
-                            pg_p.get("totalPages") if isinstance(pg_p, dict) else 0,
-                            default=0,
-                        )
+                            if isinstance(it_p, dict):
+                                hv_p = self._parsear_item_rtve(it_p, eje_origen, prog_fallback=pnom)
+                                if hv_p is not None:
+                                    hallados_prog.append(hv_p)
+                        total_pags = _extraer_int(pg_p.get("totalPages") if isinstance(pg_p, dict) else 0, default=0)
                         ultima_ok = num_pag
                         if (total_pags > 0 and num_pag >= total_pags) or (total_pags == 0 and len(items_p) < page_size):
                             alcanzo_fin = True
                             break
                     if self._conn is not None:
-                        sig_pag = 1 if alcanzo_fin else (ultima_ok + 1)
-                        kv_set(self._conn, kv_k, str(sig_pag), namespace="videoteca")
+                        kv_set(self._conn, kv_k, str(1 if alcanzo_fin else (ultima_ok + 1)), namespace="videoteca")
             else:
                 body_direct = self._get(
                     "https://www.rtve.es/api/videos.json",
                     {"q": query, "size": str(max(1, min(size, 60))), "lang": "es"},
                 )
-                if body_direct is not None:
-                    pg_d = body_direct.get("page")
-                    items_d = pg_d.get("items") if isinstance(pg_d, dict) else None
-                    if isinstance(items_d, list):
-                        for it_d in items_d:
-                            if isinstance(it_d, dict):
-                                hv = self._parsear_item_rtve(it_d, eje_origen)
-                                if hv is not None:
-                                    hallados_prog.append(hv)
-            dedup_rtve = {h.video_key: h for h in hallados_prog}
-            self._rtve_videos_cache = list(dedup_rtve.values())
+                pg_d = body_direct.get("page") if body_direct is not None else None
+                items_d = pg_d.get("items") if isinstance(pg_d, dict) else None
+                if isinstance(items_d, list):
+                    for it_d in items_d:
+                        if isinstance(it_d, dict):
+                            hv = self._parsear_item_rtve(it_d, eje_origen)
+                            if hv is not None:
+                                hallados_prog.append(hv)
+            self._rtve_videos_cache = list({h.video_key: h for h in hallados_prog}.values())
             self._sumar_diag("rtve_hits", len(self._rtve_videos_cache))
-
         return list(self._rtve_videos_cache)
 
     # -------------------------------------------------------------------------
@@ -1396,33 +1350,20 @@ class BuscadorVideotecas:
         lic = _extraer_str(doc.get("licenseurl"))
         derechos = ld.clasificar_derechos_video("internet_archive", lic)
         tipo_suc, sc_suc = _puntuar_suceso_video(titulo, desc, eje_origen)
-
-        dl_url = ""
-        dur_s = 0
-        res_str = ""
+        dl_url, dur_s, res_str = "", 0, ""
         if resolver_mp4 and ld.permite_monetizacion_video(derechos):
             if vkey in self._existing_with_dl:
                 self._sumar_diag("ia_meta_saltadas_cache", 1)
             else:
                 dl_url, dur_s, res_str = self.resolver_mp4_internet_archive(ident)
-
         return HallazgoVideo(
-            video_key=vkey,
-            fuente="internet_archive",
-            id_externo=ident,
-            anio=anio,
-            fecha_doc=fecha_raw[:20],
-            titulo=titulo[:220],
-            descripcion=desc[:600],
+            video_key=vkey, fuente="internet_archive", id_externo=ident, anio=anio,
+            fecha_doc=fecha_raw[:20], titulo=titulo[:220], descripcion=desc[:600],
             cofradia_key=_clasificar_cofradia_video(f"{titulo} {desc}"),
-            tipo_suceso=tipo_suc,
-            score_suceso=sc_suc,
+            tipo_suceso=tipo_suc, score_suceso=sc_suc,
             url_ficha=f"https://archive.org/details/{urllib.parse.quote(ident, safe='')}",
-            url_descarga_directa=dl_url,
-            licencia_raw=lic or "sin_especificar",
-            derechos_video=derechos,
-            duracion_s=dur_s,
-            resolucion=res_str,
+            url_descarga_directa=dl_url, licencia_raw=lic or "sin_especificar",
+            derechos_video=derechos, duracion_s=dur_s, resolucion=res_str,
             es_murcia_capital=_es_murcia_capital_relevante(titulo, desc),
         )
 
@@ -1433,20 +1374,14 @@ class BuscadorVideotecas:
         if isinstance(self._transport, UrllibJsonTransport) and q_ia in self._ia_queries_ejecutadas:
             return []
         self._ia_queries_ejecutadas.add(q_ia)
-
         campos = ("identifier", "title", "year", "date", "description", "licenseurl")
         qs_parts = [f"q={urllib.parse.quote(q_ia)}"]
         qs_parts.extend(f"fl[]={urllib.parse.quote(c)}" for c in campos)
         qs_parts.extend(["sort[]=year%20asc", f"rows={max(1, min(rows, 50))}", "output=json"])
-        url = f"https://archive.org/advancedsearch.php?{'&'.join(qs_parts)}"
-        body = self._get(url, {})
-        docs: list[object] = []
-        if body is not None:
-            resp_obj = body.get("response")
-            raw_docs = resp_obj.get("docs") if isinstance(resp_obj, dict) else None
-            if isinstance(raw_docs, list):
-                docs = list(raw_docs)
-
+        body = self._get(f"https://archive.org/advancedsearch.php?{'&'.join(qs_parts)}", {})
+        resp_obj = body.get("response") if body is not None else None
+        raw_docs = resp_obj.get("docs") if isinstance(resp_obj, dict) else None
+        docs: list[object] = list(raw_docs) if isinstance(raw_docs, list) else []
         if not docs and isinstance(self._transport, UrllibJsonTransport):
             body_sc = self._get(
                 "https://archive.org/services/search/v1/scrape",
@@ -1455,24 +1390,17 @@ class BuscadorVideotecas:
             raw_items_sc = body_sc.get("items") if body_sc is not None else None
             if isinstance(raw_items_sc, list):
                 docs = list(raw_items_sc)
-
-        salida: list[HallazgoVideo] = []
-        for doc in docs:
-            if not isinstance(doc, dict):
-                continue
-            hv = self._parsear_doc_ia(doc, eje_origen, resolver_mp4=True)
-            if hv is not None:
-                salida.append(hv)
-
+        salida = [
+            hv for doc in docs
+            if isinstance(doc, dict) and (hv := self._parsear_doc_ia(doc, eje_origen, resolver_mp4=True)) is not None
+        ]
         self._sumar_diag("ia_hits", len(salida))
         return salida
 
     def resolver_mp4_internet_archive(self, identifier: str) -> tuple[str, int, str]:
         id_enc = urllib.parse.quote(identifier, safe="")
         body = self._get(f"https://archive.org/metadata/{id_enc}", {})
-        if body is None:
-            return "", 0, ""
-        files = body.get("files")
+        files = body.get("files") if body is not None else None
         if not isinstance(files, list):
             return "", 0, ""
         cands: list[tuple[int, str, int, str]] = []
@@ -1482,14 +1410,12 @@ class BuscadorVideotecas:
             name = _extraer_str(fobj.get("name"))
             if not name.lower().endswith((".mp4", ".webm", ".ogv")):
                 continue
-            w = _extraer_int(fobj.get("width"))
-            h = _extraer_int(fobj.get("height"))
+            w, h = _extraer_int(fobj.get("width")), _extraer_int(fobj.get("height"))
             dur = _extraer_duracion_s(fobj.get("length"))
             peso = 3 if name.lower().endswith(".mp4") else 1
             dl_url = f"https://archive.org/download/{id_enc}/{urllib.parse.quote(name, safe='/')}"
-            if not url_publica_segura(dl_url, verificar_dns=False):
-                continue
-            cands.append((peso * 10000 + w, dl_url, dur, f"{w}x{h}" if (w > 0 and h > 0) else ""))
+            if url_publica_segura(dl_url, verificar_dns=False):
+                cands.append((peso * 10000 + w, dl_url, dur, f"{w}x{h}" if (w > 0 and h > 0) else ""))
         if not cands:
             return "", 0, ""
         cands.sort(key=lambda x: x[0], reverse=True)
@@ -1497,11 +1423,7 @@ class BuscadorVideotecas:
         return best_u, best_d, best_r
 
     def _parsear_pages_wikimedia(
-        self,
-        pages: dict[object, object],
-        eje_origen: str,
-        *,
-        extra_geo: str = "",
+        self, pages: dict[object, object], eje_origen: str, *, extra_geo: str = ""
     ) -> list[HallazgoVideo]:
         salida: list[HallazgoVideo] = []
         for pv in pages.values():
@@ -1527,39 +1449,26 @@ class BuscadorVideotecas:
                 return _extraer_str(entry.get("value")) if isinstance(entry, dict) else ""
 
             desc = _limpiar_html_texto(_mv("ImageDescription"))
-            cats = _limpiar_html_texto(_mv("Categories"))
-            desc_full = f"{desc} {cats}".strip()
-            if not self._aceptar_ambito_y_tema(
-                titulo_raw, desc_full, extra_geo=extra_geo, etiqueta_fuente="WMC"
-            ):
+            desc_full = f"{desc} {_limpiar_html_texto(_mv('Categories'))}".strip()
+            if not self._aceptar_ambito_y_tema(titulo_raw, desc_full, extra_geo=extra_geo, etiqueta_fuente="WMC"):
                 continue
             lic = _mv("LicenseShortName") or _mv("LicenseUrl")
             fecha_raw = _mv("DateTimeOriginal") or _mv("DateTime")
-            anio = _extraer_anio(f"{fecha_raw} {titulo_raw}")
-            w = _extraer_int(ii.get("width"))
-            h = _extraer_int(ii.get("height"))
-            dur = _extraer_duracion_s(ii.get("duration"))
-            u_dir = _extraer_url_segura(ii.get("url"))
-            u_desc = _extraer_url_segura(ii.get("descriptionurl"))
+            w, h = _extraer_int(ii.get("width")), _extraer_int(ii.get("height"))
+            u_dir, u_desc = _extraer_url_segura(ii.get("url")), _extraer_url_segura(ii.get("descriptionurl"))
             derechos = ld.clasificar_derechos_video("wikimedia_commons", lic)
             tipo_suc, sc_suc = _puntuar_suceso_video(titulo_raw, desc_full, eje_origen)
             salida.append(
                 HallazgoVideo(
-                    video_key=vkey,
-                    fuente="wikimedia_commons",
-                    id_externo=titulo_raw[:120],
-                    anio=anio,
-                    fecha_doc=fecha_raw[:20],
-                    titulo=titulo_raw[:220],
-                    descripcion=desc[:600],
+                    video_key=vkey, fuente="wikimedia_commons", id_externo=titulo_raw[:120],
+                    anio=_extraer_anio(f"{fecha_raw} {titulo_raw}"), fecha_doc=fecha_raw[:20],
+                    titulo=titulo_raw[:220], descripcion=desc[:600],
                     cofradia_key=_clasificar_cofradia_video(f"{titulo_raw} {desc_full}"),
-                    tipo_suceso=tipo_suc,
-                    score_suceso=sc_suc,
+                    tipo_suceso=tipo_suc, score_suceso=sc_suc,
                     url_ficha=u_desc or u_dir,
                     url_descarga_directa=u_dir if ld.permite_monetizacion_video(derechos) else "",
-                    licencia_raw=lic or "sin_especificar",
-                    derechos_video=derechos,
-                    duracion_s=dur,
+                    licencia_raw=lic or "sin_especificar", derechos_video=derechos,
+                    duracion_s=_extraer_duracion_s(ii.get("duration")),
                     resolucion=f"{w}x{h}" if (w > 0 and h > 0) else "",
                     es_murcia_capital=_es_murcia_capital_relevante(titulo_raw, f"{desc_full} {extra_geo}"),
                 )
@@ -1570,49 +1479,28 @@ class BuscadorVideotecas:
         b_sub = self._get(
             "https://commons.wikimedia.org/w/api.php",
             {
-                "action": "query",
-                "list": "categorymembers",
-                "cmtitle": categoria_raiz,
-                "cmtype": "subcat",
-                "cmlimit": str(max(1, min(limite * 2, 12))),
-                "format": "json",
+                "action": "query", "list": "categorymembers", "cmtitle": categoria_raiz,
+                "cmtype": "subcat", "cmlimit": str(max(1, min(limite * 2, 12))), "format": "json",
             },
         )
-        if b_sub is None:
-            return []
-        q_obj = b_sub.get("query")
+        q_obj = b_sub.get("query") if b_sub is not None else None
         cm = q_obj.get("categorymembers") if isinstance(q_obj, dict) else None
         if not isinstance(cm, list):
             return []
-        subcats: list[str] = []
-        for item in cm:
-            if not isinstance(item, dict):
-                continue
-            tit = _extraer_str(item.get("title"))
-            if tit.startswith("Category:"):
-                subcats.append(tit)
-            if len(subcats) >= limite:
-                break
-        return subcats
+        return [
+            tit for item in cm
+            if isinstance(item, dict) and (tit := _extraer_str(item.get("title"))).startswith("Category:")
+        ][:limite]
 
     def _recorrer_categoria_wmc(
-        self,
-        categoria: str,
-        eje_origen: str,
-        salida: dict[str, HallazgoVideo],
-        max_paginas: int = 2,
+        self, categoria: str, eje_origen: str, salida: dict[str, HallazgoVideo], max_paginas: int = 2
     ) -> None:
         gcmcontinue = ""
         for _ in range(max_paginas):
             params: dict[str, str] = {
-                "action": "query",
-                "generator": "categorymembers",
-                "gcmtitle": categoria,
-                "gcmtype": "file",
-                "gcmlimit": "50",
-                "prop": "imageinfo",
-                "iiprop": "url|size|mime|extmetadata",
-                "format": "json",
+                "action": "query", "generator": "categorymembers", "gcmtitle": categoria,
+                "gcmtype": "file", "gcmlimit": "50", "prop": "imageinfo",
+                "iiprop": "url|size|mime|extmetadata", "format": "json",
             }
             if gcmcontinue:
                 params["gcmcontinue"] = gcmcontinue
@@ -1633,37 +1521,43 @@ class BuscadorVideotecas:
         self, query: str, eje_origen: str = "curiosidades_costumbres", limit: int = 30
     ) -> list[HallazgoVideo]:
         salida: dict[str, HallazgoVideo] = {}
-
         body = self._get(
             "https://commons.wikimedia.org/w/api.php",
             {
-                "action": "query",
-                "generator": "search",
-                "gsrnamespace": "6",
-                "gsrsearch": f"filetype:video {query}",
-                "gsrlimit": str(max(1, min(limit, 40))),
-                "prop": "imageinfo",
-                "iiprop": "url|size|mime|extmetadata",
-                "format": "json",
+                "action": "query", "generator": "search", "gsrnamespace": "6",
+                "gsrsearch": f"filetype:video {query}", "gsrlimit": str(max(1, min(limit, 40))),
+                "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "format": "json",
             },
         )
-        if body is not None:
-            q_obj = body.get("query")
-            pages = q_obj.get("pages") if isinstance(q_obj, dict) else None
-            if isinstance(pages, dict):
-                for hv in self._parsear_pages_wikimedia(pages, eje_origen):
-                    salida[hv.video_key] = hv
+        q_obj = body.get("query") if body is not None else None
+        pages = q_obj.get("pages") if isinstance(q_obj, dict) else None
+        if isinstance(pages, dict):
+            for hv in self._parsear_pages_wikimedia(pages, eje_origen):
+                salida[hv.video_key] = hv
 
         if isinstance(self._transport, UrllibJsonTransport) and not self._wmc_cats_ejecutadas:
             self._wmc_cats_ejecutadas = True
-            categorias_objetivo: list[str] = list(_WMC_CATEGORIAS)
+            for q_bi, eje_bi in _WMC_QUERIES_BILINGUES:
+                b_bi = self._get(
+                    "https://commons.wikimedia.org/w/api.php",
+                    {
+                        "action": "query", "generator": "search", "gsrnamespace": "6",
+                        "gsrsearch": f"filetype:video {q_bi}", "gsrlimit": "40",
+                        "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "format": "json",
+                    },
+                )
+                q_bi_obj = b_bi.get("query") if b_bi is not None else None
+                pages_bi = q_bi_obj.get("pages") if isinstance(q_bi_obj, dict) else None
+                if isinstance(pages_bi, dict):
+                    for hv in self._parsear_pages_wikimedia(pages_bi, eje_bi, extra_geo="Murcia"):
+                        salida[hv.video_key] = hv
+            categorias_objetivo = list(_WMC_CATEGORIAS)
             subcats_extra: list[str] = []
             for cat in _WMC_CATEGORIAS:
                 for sc in self._descubrir_subcategorias_wmc(cat, limite=2):
                     if sc not in categorias_objetivo and sc not in subcats_extra:
                         subcats_extra.append(sc)
-            categorias_objetivo.extend(subcats_extra[:6])
-            for cat in categorias_objetivo:
+            for cat in categorias_objetivo + subcats_extra[:6]:
                 self._recorrer_categoria_wmc(cat, eje_origen, salida, max_paginas=2)
 
         res = list(salida.values())
@@ -1678,20 +1572,13 @@ class BuscadorVideotecas:
         body = self._get(
             "https://api.europeana.eu/record/v2/search.json",
             {
-                "wskey": self._europeana_key,
-                "query": query,
-                "qf": "TYPE:VIDEO",
-                "reusability": "open",
-                "rows": str(max(1, min(rows, 50))),
-                "profile": "standard",
+                "wskey": self._europeana_key, "query": query, "qf": "TYPE:VIDEO",
+                "reusability": "open", "rows": str(max(1, min(rows, 50))), "profile": "standard",
             },
         )
-        if body is None:
-            return []
-        items = body.get("items")
+        items = body.get("items") if body is not None else None
         if not isinstance(items, list):
             return []
-
         salida: list[HallazgoVideo] = []
         for item in items:
             if not isinstance(item, dict):
@@ -1703,13 +1590,10 @@ class BuscadorVideotecas:
             if vkey in self._tombstones:
                 self._sumar_diag("omitidos_tombstone", 1)
                 continue
-            titulo = _extraer_str(item.get("title"), eid)
-            desc = _extraer_str(item.get("dcDescription"))
+            titulo, desc = _extraer_str(item.get("title"), eid), _extraer_str(item.get("dcDescription"))
             if not self._aceptar_ambito_y_tema(titulo, desc, etiqueta_fuente="EUR"):
                 continue
-            fecha_raw = _extraer_str(item.get("year"))
-            anio = _extraer_anio(f"{fecha_raw} {titulo}")
-            rights = _extraer_str(item.get("rights"))
+            fecha_raw, rights = _extraer_str(item.get("year")), _extraer_str(item.get("rights"))
             u_ficha = _extraer_url_segura(item.get("guid")) or f"https://www.europeana.eu/item{eid}"
             shown = _extraer_url_segura(item.get("edmIsShownBy"))
             try:
@@ -1720,25 +1604,16 @@ class BuscadorVideotecas:
             tipo_suc, sc_suc = _puntuar_suceso_video(titulo, desc, eje_origen)
             salida.append(
                 HallazgoVideo(
-                    video_key=vkey,
-                    fuente="europeana",
-                    id_externo=eid,
-                    anio=anio,
-                    fecha_doc=fecha_raw[:20],
-                    titulo=titulo[:220],
-                    descripcion=desc[:600],
+                    video_key=vkey, fuente="europeana", id_externo=eid,
+                    anio=_extraer_anio(f"{fecha_raw} {titulo}"), fecha_doc=fecha_raw[:20],
+                    titulo=titulo[:220], descripcion=desc[:600],
                     cofradia_key=_clasificar_cofradia_video(f"{titulo} {desc}"),
-                    tipo_suceso=tipo_suc,
-                    score_suceso=sc_suc,
-                    url_ficha=u_ficha,
+                    tipo_suceso=tipo_suc, score_suceso=sc_suc, url_ficha=u_ficha,
                     url_descarga_directa=(
                         shown if (ld.permite_monetizacion_video(derechos) and shown_path.endswith((".mp4", ".webm"))) else ""
                     ),
-                    licencia_raw=rights or "sin_especificar",
-                    derechos_video=derechos,
-                    duracion_s=0,
-                    resolucion="",
-                    es_murcia_capital=_es_murcia_capital_relevante(titulo, desc),
+                    licencia_raw=rights or "sin_especificar", derechos_video=derechos,
+                    duracion_s=0, resolucion="", es_murcia_capital=_es_murcia_capital_relevante(titulo, desc),
                 )
             )
         self._sumar_diag("europeana_hits", len(salida))
@@ -1756,7 +1631,6 @@ class BuscadorVideotecas:
         lista = decoded.get("items") if isinstance(decoded, dict) else decoded
         if not isinstance(lista, list):
             return []
-
         salida: list[HallazgoVideo] = []
         for idx, item in enumerate(lista, start=1):
             if not isinstance(item, dict):
@@ -1766,32 +1640,24 @@ class BuscadorVideotecas:
             if vkey in self._tombstones:
                 self._sumar_diag("omitidos_tombstone", 1)
                 continue
-            titulo = _extraer_str(item.get("titulo"))
-            desc = _extraer_str(item.get("descripcion"))
+            titulo, desc = _extraer_str(item.get("titulo")), _extraer_str(item.get("descripcion"))
             if not titulo or not self._aceptar_ambito_y_tema(titulo, desc, etiqueta_fuente="JSON"):
                 continue
             fecha_raw = _extraer_str(item.get("fecha"))
-            anio = _extraer_int(item.get("anio"), default=_extraer_anio(f"{fecha_raw} {titulo}"))
             lic = _extraer_str(item.get("licencia"), licencia_defecto)
             derechos = ld.clasificar_derechos_video(fuente_nombre, lic)
             tipo_suc, sc_suc = _puntuar_suceso_video(titulo, desc, _extraer_str(item.get("tipo_suceso"), "general"))
             u_dl = _extraer_url_segura(item.get("url_descarga_directa"))
             salida.append(
                 HallazgoVideo(
-                    video_key=vkey,
-                    fuente=fuente_nombre,
-                    id_externo=ext_id,
-                    anio=anio,
-                    fecha_doc=fecha_raw[:20],
-                    titulo=titulo[:220],
-                    descripcion=desc[:600],
+                    video_key=vkey, fuente=fuente_nombre, id_externo=ext_id,
+                    anio=_extraer_int(item.get("anio"), default=_extraer_anio(f"{fecha_raw} {titulo}")),
+                    fecha_doc=fecha_raw[:20], titulo=titulo[:220], descripcion=desc[:600],
                     cofradia_key=_clasificar_cofradia_video(f"{titulo} {desc}"),
-                    tipo_suceso=tipo_suc,
-                    score_suceso=sc_suc,
+                    tipo_suceso=tipo_suc, score_suceso=sc_suc,
                     url_ficha=_extraer_url_segura(item.get("url_ficha")),
                     url_descarga_directa=u_dl if ld.permite_monetizacion_video(derechos) else "",
-                    licencia_raw=lic,
-                    derechos_video=derechos,
+                    licencia_raw=lic, derechos_video=derechos,
                     duracion_s=_extraer_duracion_s(item.get("duracion_s")),
                     resolucion=_extraer_str(item.get("resolucion")),
                     es_murcia_capital=_es_murcia_capital_relevante(titulo, desc),
@@ -1805,14 +1671,12 @@ class BuscadorVideotecas:
         if not isinstance(self._transport, UrllibJsonTransport):
             self._motores_extra_cache = []
             return []
-
-        combinados = (
+        self._motores_extra_cache = (
             self._buscar_cine_patrimonio_digital()
             + self._buscar_regmurcia_directo()
             + self._buscar_youtube_ytdlp()
         )
-        self._motores_extra_cache = combinados
-        return combinados
+        return self._motores_extra_cache
 
     def ejecutar_barrido(
         self,
@@ -1825,7 +1689,6 @@ class BuscadorVideotecas:
     ) -> list[HallazgoVideo]:
         mapa: dict[str, HallazgoVideo] = {}
         queries_vistas: set[str] = set()
-
         for eje, queries in misiones:
             lote_q = queries[:max_queries_por_eje] if max_queries_por_eje > 0 else queries
             for q in lote_q:
@@ -1848,54 +1711,31 @@ class BuscadorVideotecas:
             if prev is None or item.score_suceso > prev.score_suceso:
                 mapa[item.video_key] = item
 
-        if catalogo_videorepo_json is not None:
-            for item in self.cargar_catalogo_json(
-                catalogo_videorepo_json, "videorepositorio_murcia_4k", "CC0 / Public Domain Mark 1.0"
-            ):
-                mapa.setdefault(item.video_key, item)
-        if catalogo_mediateca_json is not None:
-            for item in self.cargar_catalogo_json(
-                catalogo_mediateca_json, "mediateca_regmurcia", "Fundación Integra - verificar licencia"
-            ):
-                mapa.setdefault(item.video_key, item)
-        if catalogo_filmoteca_json is not None:
-            for item in self.cargar_catalogo_json(
-                catalogo_filmoteca_json, "filmoteca_regional_murcia", "Filmoteca Regional - solicitar cesión"
-            ):
-                mapa.setdefault(item.video_key, item)
+        for ruta_cat, fn_cat, lic_cat in (
+            (catalogo_videorepo_json, "videorepositorio_murcia_4k", "CC0 / Public Domain Mark 1.0"),
+            (catalogo_mediateca_json, "mediateca_regmurcia", "Fundación Integra - verificar licencia"),
+            (catalogo_filmoteca_json, "filmoteca_regional_murcia", "Filmoteca Regional - solicitar cesión"),
+        ):
+            if ruta_cat is not None:
+                for item in self.cargar_catalogo_json(ruta_cat, fn_cat, lic_cat):
+                    mapa.setdefault(item.video_key, item)
 
         if self._muestras_descarte:
             print(f"   [Videoteca Muestras Descarte] {self._muestras_descarte}")
 
         return sorted(
             mapa.values(),
-            key=lambda h: (
-                h.anio,
-                0 if h.es_murcia_capital else 1,
-                -h.score_suceso,
-                0 if h.apto_descarga_auto() else 1,
-                h.titulo.lower(),
-            ),
+            key=lambda h: (h.anio, 0 if h.es_murcia_capital else 1, -h.score_suceso, 0 if h.apto_descarga_auto() else 1, h.titulo.lower()),
         )
 
 
-def purgar_ruido_no_ss_sqlite(
-    conn: sqlite3.Connection, *, incluir_region: bool = False
-) -> int:
+def purgar_ruido_no_ss_sqlite(conn: sqlite3.Connection, *, incluir_region: bool = False) -> int:
     rows = conn.execute(
-        """
-        SELECT video_key, titulo, descripcion
-        FROM videoteca_indice
-        WHERE estado = 'INDEXADO' AND drive_clip_count = 0
-        """
+        "SELECT video_key, titulo, descripcion FROM videoteca_indice WHERE estado = 'INDEXADO' AND drive_clip_count = 0"
     ).fetchall()
-    ahora = utc_now_iso()
-    marcados = 0
-    muestras: list[str] = []
+    ahora, marcados, muestras = utc_now_iso(), 0, []
     for r in rows:
-        vk = str(r["video_key"])
-        tit = str(r["titulo"] or "")
-        desc = str(r["descripcion"] or "")
+        tit, desc = str(r["titulo"] or ""), str(r["descripcion"] or "")
         ambito_ok = (
             ("murcia" in _limpiar(f"{tit} {desc}") or "salzillo" in _limpiar(f"{tit} {desc}"))
             if incluir_region
@@ -1903,12 +1743,8 @@ def purgar_ruido_no_ss_sqlite(
         )
         if not ambito_ok or not _es_semana_santa_o_salzillo_estricto(tit, desc):
             conn.execute(
-                """
-                UPDATE videoteca_indice
-                SET estado = 'IGNORAR', score_suceso = 0, actualizado_en = ?
-                WHERE video_key = ? AND estado = 'INDEXADO'
-                """,
-                (ahora, vk),
+                "UPDATE videoteca_indice SET estado = 'IGNORAR', score_suceso = 0, actualizado_en = ? WHERE video_key = ? AND estado = 'INDEXADO'",
+                (ahora, str(r["video_key"])),
             )
             marcados += 1
             if len(muestras) < 5:
@@ -1920,8 +1756,7 @@ def purgar_ruido_no_ss_sqlite(
 
 
 def persistir_hallazgos_sqlite(conn: sqlite3.Connection, hallazgos: list[HallazgoVideo]) -> int:
-    ahora = utc_now_iso()
-    nuevos = 0
+    ahora, nuevos = utc_now_iso(), 0
     for h in hallazgos:
         if es_tombstone_videoteca(conn, h.video_key):
             continue
@@ -1935,24 +1770,10 @@ def persistir_hallazgos_sqlite(conn: sqlite3.Connection, hallazgos: list[Hallazg
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'INDEXADO', ?)
             """,
             (
-                h.video_key,
-                h.fuente,
-                h.id_externo,
-                h.anio,
-                h.fecha_doc,
-                h.titulo,
-                h.descripcion,
-                h.cofradia_key,
-                h.tipo_suceso,
-                int(h.score_suceso),
-                h.url_ficha,
-                h.url_descarga_directa,
-                h.licencia_raw,
-                h.derechos_video,
-                h.duracion_s,
-                h.resolucion,
-                1 if h.es_murcia_capital else 0,
-                ahora,
+                h.video_key, h.fuente, h.id_externo, h.anio, h.fecha_doc, h.titulo,
+                h.descripcion, h.cofradia_key, h.tipo_suceso, int(h.score_suceso),
+                h.url_ficha, h.url_descarga_directa, h.licencia_raw, h.derechos_video,
+                h.duracion_s, h.resolucion, 1 if h.es_murcia_capital else 0, ahora,
             ),
         )
         if cur.rowcount > 0:
@@ -1972,14 +1793,8 @@ def persistir_hallazgos_sqlite(conn: sqlite3.Connection, hallazgos: list[Hallazg
                 WHERE video_key = ?
                 """,
                 (
-                    int(h.score_suceso),
-                    h.derechos_video,
-                    h.derechos_video,
-                    h.url_ficha,
-                    h.url_descarga_directa,
-                    h.duracion_s,
-                    h.resolucion,
-                    h.video_key,
+                    int(h.score_suceso), h.derechos_video, h.derechos_video,
+                    h.url_ficha, h.url_descarga_directa, h.duracion_s, h.resolucion, h.video_key,
                 ),
             )
     conn.commit()
@@ -1987,54 +1802,39 @@ def persistir_hallazgos_sqlite(conn: sqlite3.Connection, hallazgos: list[Hallazg
 
 
 def obtener_cola_cronologica(
-    conn: sqlite3.Connection,
-    *,
-    solo_descargables: bool = True,
-    limite: int = 10,
+    conn: sqlite3.Connection, *, solo_descargables: bool = True, limite: int = 10
 ) -> list[dict[str, object]]:
-    """Prioriza AUTORIZADO y URL directa HTTPS real antes que páginas HTML/yt-dlp."""
+    """Prioriza AUTORIZADO, URL directa HTTPS y fuentes no-YouTube si no hay cookies/proxy YT."""
     lim_ok = max(1, min(limite, 100))
-    if solo_descargables:
-        rows = conn.execute(
-            """
-            SELECT * FROM videoteca_indice
-            WHERE (
-                estado = 'AUTORIZADO'
-                OR (
-                    estado IN ('INDEXADO', 'PRIORIZAR')
-                    AND derechos_video IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO')
-                )
-            )
-              AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
-            ORDER BY
-                CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
-                CASE WHEN url_descarga_directa LIKE 'https://%' THEN 0 ELSE 1 END ASC,
-                anio ASC,
-                es_murcia_capital DESC,
-                score_suceso DESC,
-                video_key ASC
-            LIMIT ?
-            """,
-            (lim_ok,),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            """
-            SELECT * FROM videoteca_indice
-            WHERE estado IN ('INDEXADO', 'PRIORIZAR', 'AUTORIZADO')
-              AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
-            ORDER BY
-                CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
-                CASE WHEN url_descarga_directa LIKE 'https://%' THEN 0 ELSE 1 END ASC,
-                anio ASC,
-                es_murcia_capital DESC,
-                score_suceso DESC,
-                video_key ASC
-            LIMIT ?
-            """,
-            (lim_ok,),
-        ).fetchall()
-    return [{k: row[k] for k in row.keys()} for row in rows]
+    yt_habilitado = bool(
+        os.environ.get("YT_COOKIES_B64", "").strip() or os.environ.get("YT_DLP_PROXY", "").strip()
+    )
+    order_yt = (
+        "0"
+        if yt_habilitado
+        else (
+            "CASE WHEN fuente = 'youtube_archivo' OR url_ficha LIKE '%youtube.com%' "
+            "OR url_ficha LIKE '%youtu.be%' THEN 1 ELSE 0 END"
+        )
+    )
+    filtro = (
+        "(estado = 'AUTORIZADO' OR (estado IN ('INDEXADO', 'PRIORIZAR') "
+        "AND derechos_video IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO')))"
+        if solo_descargables
+        else "estado IN ('INDEXADO', 'PRIORIZAR', 'AUTORIZADO')"
+    )
+    sql = f"""
+        SELECT * FROM videoteca_indice
+        WHERE {filtro}
+          AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
+        ORDER BY
+            CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
+            CASE WHEN url_descarga_directa LIKE 'https://%' AND url_descarga_directa NOT LIKE '%accion=imagen%' THEN 0 ELSE 1 END ASC,
+            {order_yt} ASC,
+            anio ASC, es_murcia_capital DESC, score_suceso DESC, video_key ASC
+        LIMIT ?
+    """
+    return [{k: row[k] for k in row.keys()} for row in conn.execute(sql, (lim_ok,)).fetchall()]
 
 
 def eliminar_video_cascada(
@@ -2049,13 +1849,8 @@ def eliminar_video_cascada(
     stats = {"clips_borrados_db": 0, "clips_drive_trash": 0, "filas_sheets_borradas": 0}
     if not vk:
         return stats
-
-    clips_rows = conn.execute(
-        "SELECT clip_id, ruta_mp4, drive_file_id FROM videoteca_clips WHERE video_key = ?",
-        (vk,),
-    ).fetchall()
     clip_ids_borrar: set[str] = set()
-    for cr in clips_rows:
+    for cr in conn.execute("SELECT clip_id, ruta_mp4, drive_file_id FROM videoteca_clips WHERE video_key = ?", (vk,)).fetchall():
         cid = str(cr["clip_id"] or "").strip()
         if cid:
             clip_ids_borrar.add(cid)
@@ -2070,25 +1865,15 @@ def eliminar_video_cascada(
             p_loc = Path(ruta_raw)
             if p_loc.is_file() and ".." not in p_loc.parts:
                 p_loc.unlink(missing_ok=True)
-
     cur_c = conn.execute("DELETE FROM videoteca_clips WHERE video_key = ?", (vk,))
     stats["clips_borrados_db"] = max(0, cur_c.rowcount)
     conn.execute("DELETE FROM videoteca_indice WHERE video_key = ?", (vk,))
     registrar_tombstone_videoteca(conn, vk, "video", motivo=motivo)
     conn.commit()
-
     if cliente_sheets is not None:
-        stats["filas_sheets_borradas"] += cliente_sheets.eliminar_filas_por_clave(
-            TABS_REALES["videoteca_indice"],
-            {vk},
-            col_clave=0,
-        )
+        stats["filas_sheets_borradas"] += cliente_sheets.eliminar_filas_por_clave(TABS_REALES["videoteca_indice"], {vk}, col_clave=0)
         if clip_ids_borrar:
-            stats["filas_sheets_borradas"] += cliente_sheets.eliminar_filas_por_clave(
-                TABS_REALES["videoteca_clips"],
-                clip_ids_borrar,
-                col_clave=0,
-            )
+            stats["filas_sheets_borradas"] += cliente_sheets.eliminar_filas_por_clave(TABS_REALES["videoteca_clips"], clip_ids_borrar, col_clave=0)
     return stats
 
 
@@ -2097,17 +1882,13 @@ def _importar_cambios_humanos_sheets(conn: sqlite3.Connection, cliente: SheetsCl
     if tab_idx not in cliente.listar_pestanas():
         return 0
     rows = cliente.leer_rango(tab_idx, "A2:K5000")
-    aplicados = 0
-    ahora = utc_now_iso()
-    col_key = IDX_VIDEOTECA_INDICE["video_key"]
-    col_est = IDX_VIDEOTECA_INDICE["estado"]
+    aplicados, ahora = 0, utc_now_iso()
+    col_key, col_est = IDX_VIDEOTECA_INDICE["video_key"], IDX_VIDEOTECA_INDICE["estado"]
     claves_borrar: list[str] = []
-
     for row in rows:
         if len(row) <= max(col_key, col_est):
             continue
-        vk = row[col_key].strip()
-        est = row[col_est].strip().upper()
+        vk, est = row[col_key].strip(), row[col_est].strip().upper()
         if not vk:
             continue
         if est in _ESTADOS_BORRADO_INDICE:
@@ -2118,11 +1899,8 @@ def _importar_cambios_humanos_sheets(conn: sqlite3.Connection, cliente: SheetsCl
         est_db = "INDEXADO" if est == "REPROCESAR" else est
         if est_db == "AUTORIZADO":
             cur = conn.execute(
-                """
-                UPDATE videoteca_indice
-                SET estado = 'AUTORIZADO', derechos_video = 'AUTORIZADO_ARCHIVO', actualizado_en = ?
-                WHERE video_key = ? AND (estado != 'AUTORIZADO' OR derechos_video != 'AUTORIZADO_ARCHIVO')
-                """,
+                "UPDATE videoteca_indice SET estado = 'AUTORIZADO', derechos_video = 'AUTORIZADO_ARCHIVO', actualizado_en = ? "
+                "WHERE video_key = ? AND (estado != 'AUTORIZADO' OR derechos_video != 'AUTORIZADO_ARCHIVO')",
                 (ahora, vk),
             )
         else:
@@ -2134,14 +1912,8 @@ def _importar_cambios_humanos_sheets(conn: sqlite3.Connection, cliente: SheetsCl
             aplicados += 1
     if aplicados:
         conn.commit()
-
     for vk_del in claves_borrar:
-        eliminar_video_cascada(
-            conn,
-            vk_del,
-            cliente_sheets=cliente,
-            motivo="borrado_desde_sheets_suite",
-        )
+        eliminar_video_cascada(conn, vk_del, cliente_sheets=cliente, motivo="borrado_desde_sheets_suite")
         aplicados += 1
     return aplicados
 
@@ -2157,11 +1929,9 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
     resumen = {"humanos_importados": 0, "indice_ins": 0, "indice_upd": 0, "perm_ins": 0, "perm_upd": 0}
     if cli is None:
         return False, resumen
-
     try:
         if importar_humanos:
             resumen["humanos_importados"] = _importar_cambios_humanos_sheets(conn, cli)
-
         all_rows = conn.execute(
             """
             SELECT * FROM videoteca_indice
@@ -2170,76 +1940,30 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
             LIMIT 2500
             """
         ).fetchall()
-
         filas_indice: list[list[object]] = []
         for r in all_rows:
             der = str(r["derechos_video"] or "")
-            u_dl = str(r["url_descarga_directa"] or "")
-            u_fi = str(r["url_ficha"] or "")
-            apto = (
-                "SI"
-                if (ld.permite_monetizacion_video(der) and (u_dl.startswith("https://") or u_fi.startswith("https://")))
-                else "NO"
-            )
-            filas_indice.append(
-                [
-                    r["video_key"],
-                    r["anio"],
-                    r["fecha_doc"],
-                    r["fuente"],
-                    r["cofradia_key"],
-                    r["tipo_suceso"],
-                    r["score_suceso"],
-                    r["titulo"],
-                    der,
-                    apto,
-                    r["estado"],
-                    r["duracion_s"],
-                    r["resolucion"],
-                    "SI" if int(r["es_murcia_capital"] or 0) == 1 else "NO",
-                    u_fi,
-                    u_dl,
-                    r["licencia_raw"],
-                    r["descripcion"],
-                    r["actualizado_en"],
-                ]
-            )
-        st_idx = cli.upsert_por_clave(
-            TABS_REALES["videoteca_indice"],
-            CABECERAS_VIDEOTECA_INDICE,
-            filas_indice,
-            col_clave=0,
-            preservar_estado_cols=(),
-        )
-        resumen["indice_ins"] = st_idx["insertadas"]
-        resumen["indice_upd"] = st_idx["actualizadas"]
-
+            u_dl, u_fi = str(r["url_descarga_directa"] or ""), str(r["url_ficha"] or "")
+            apto = "SI" if (ld.permite_monetizacion_video(der) and (u_dl.startswith("https://") or u_fi.startswith("https://"))) else "NO"
+            filas_indice.append([
+                r["video_key"], r["anio"], r["fecha_doc"], r["fuente"], r["cofradia_key"],
+                r["tipo_suceso"], r["score_suceso"], r["titulo"], der, apto, r["estado"],
+                r["duracion_s"], r["resolucion"], "SI" if int(r["es_murcia_capital"] or 0) == 1 else "NO",
+                u_fi, u_dl, r["licencia_raw"], r["descripcion"], r["actualizado_en"],
+            ])
+        st_idx = cli.upsert_por_clave(TABS_REALES["videoteca_indice"], CABECERAS_VIDEOTECA_INDICE, filas_indice, col_clave=0, preservar_estado_cols=())
+        resumen["indice_ins"], resumen["indice_upd"] = st_idx["insertadas"], st_idx["actualizadas"]
         filas_perm: list[list[object]] = [
             [
-                s.get("id_solicitud", ""),
-                s.get("titular_key", ""),
-                s.get("titular_nombre", ""),
-                s.get("tipo_tramite", ""),
-                s.get("email_o_portal", ""),
-                s.get("num_documentos", 0),
-                s.get("cofradias", ""),
-                s.get("estado", "BORRADOR_REVISAR"),
-                s.get("asunto", ""),
-                s.get("signaturas_resumen", ""),
-                str(s.get("cuerpo_carta", ""))[:35000],
-                s.get("actualizado_es", ""),
+                s.get("id_solicitud", ""), s.get("titular_key", ""), s.get("titular_nombre", ""),
+                s.get("tipo_tramite", ""), s.get("email_o_portal", ""), s.get("num_documentos", 0),
+                s.get("cofradias", ""), s.get("estado", "BORRADOR_REVISAR"), s.get("asunto", ""),
+                s.get("signaturas_resumen", ""), str(s.get("cuerpo_carta", ""))[:35000], s.get("actualizado_es", ""),
             ]
             for s in solicitudes_perm
         ]
-        st_perm = cli.upsert_por_clave(
-            TABS_REALES["videoteca_permisos"],
-            CABECERAS_VIDEOTECA_PERMISOS,
-            filas_perm,
-            col_clave=0,
-            preservar_estado_cols=(7,),
-        )
-        resumen["perm_ins"] = st_perm["insertadas"]
-        resumen["perm_upd"] = st_perm["actualizadas"]
+        st_perm = cli.upsert_por_clave(TABS_REALES["videoteca_permisos"], CABECERAS_VIDEOTECA_PERMISOS, filas_perm, col_clave=0, preservar_estado_cols=(7,))
+        resumen["perm_ins"], resumen["perm_upd"] = st_perm["insertadas"], st_perm["actualizadas"]
         return True, resumen
     except Exception as exc:
         print(f"   [Videoteca Sheets] Error sincronizando: {redactar_secretos(str(exc))[:160]}")
@@ -2249,16 +1973,14 @@ def sincronizar_videoteca_indice_y_permisos_sheets(
 def _rotar_misiones(conn: sqlite3.Connection, rotar: bool) -> tuple[tuple[str, tuple[str, ...]], ...]:
     if not rotar:
         return MISIONES_CAZA_VIDEO
-    raw = kv_get(self_conn := conn, "videoteca_ultimo_eje", "0")
+    raw = kv_get(conn, "videoteca_ultimo_eje", "0")
     idx = int(raw) % len(MISIONES_CAZA_VIDEO) if raw.isdigit() else 0
-    kv_set(self_conn, "videoteca_ultimo_eje", str((idx + 1) % len(MISIONES_CAZA_VIDEO)), namespace="videoteca")
+    kv_set(conn, "videoteca_ultimo_eje", str((idx + 1) % len(MISIONES_CAZA_VIDEO)), namespace="videoteca")
     return MISIONES_CAZA_VIDEO[idx:] + MISIONES_CAZA_VIDEO[:idx]
 
 
 def _construir_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Buscador multi-mecanismo Semana Santa de Murcia / Salzillo (0 tokens IA)."
-    )
+    parser = argparse.ArgumentParser(description="Buscador multi-mecanismo Semana Santa de Murcia / Salzillo (0 tokens IA).")
     parser.add_argument("--db", type=Path, default=Path("estado/ecosistema.db"))
     parser.add_argument("--salida-json", type=Path, default=Path("estado/videoteca_indice.json"))
     parser.add_argument("--salida-permisos-md", type=Path, default=Path("estado/videoteca_permisos_audiovisuales.md"))
@@ -2280,9 +2002,7 @@ def main() -> int:
     conn = inicializar_db_ecosistema(Path(args.db))
     sync_ok = False
     stats_sheets: dict[str, int] = {}
-    humanos_pre = 0
-    nuevos = 0
-    ruido_purgado = 0
+    humanos_pre = nuevos = ruido_purgado = 0
     cola_libre: list[dict[str, object]] = []
     cola_archivo: list[dict[str, object]] = []
     hallazgos: list[HallazgoVideo] = []
@@ -2298,24 +2018,20 @@ def main() -> int:
 
         if args.reintentar_errores and not args.dry_run:
             conn.execute(
-                """
-                UPDATE videoteca_indice
-                SET estado = 'INDEXADO', actualizado_en = ?
-                WHERE estado IN ('ERROR_DESCARGA', 'SIN_URL_DESCARGA', 'SIN_CLIPS_UTILES')
-                """,
+                "UPDATE videoteca_indice SET estado = 'INDEXADO', actualizado_en = ? "
+                "WHERE estado IN ('ERROR_DESCARGA', 'SIN_URL_DESCARGA', 'SIN_CLIPS_UTILES')",
                 (utc_now_iso(),),
             )
             conn.commit()
 
         ruido_purgado = purgar_ruido_no_ss_sqlite(conn, incluir_region=bool(args.incluir_region))
-        misiones = _rotar_misiones(conn, bool(args.rotar_ejes))
         buscador = BuscadorVideotecas(
             incluir_region_murcia=bool(args.incluir_region),
             europeana_api_key=os.environ.get("EUROPEANA_API_KEY", ""),
             db_conn=conn,
         )
         hallazgos = buscador.ejecutar_barrido(
-            misiones=misiones,
+            misiones=_rotar_misiones(conn, bool(args.rotar_ejes)),
             catalogo_videorepo_json=args.catalogo_videorepo,
             catalogo_mediateca_json=args.catalogo_mediateca,
             catalogo_filmoteca_json=args.catalogo_filmoteca,
@@ -2337,25 +2053,19 @@ def main() -> int:
             ORDER BY anio ASC
             """
         ).fetchall()
-        videos_perm = [{k: r[k] for k in r.keys()} for r in protegidos_rows]
-        solicitudes_perm = ld.generar_solicitudes_permiso_videos(videos_perm)
+        solicitudes_perm = ld.generar_solicitudes_permiso_videos([{k: r[k] for k in r.keys()} for r in protegidos_rows])
         if solicitudes_perm:
             ld.exportar_dossier_permisos_md(solicitudes_perm, str(args.salida_permisos_md))
 
         if cli_sheets is not None:
             sync_ok, stats_sheets = sincronizar_videoteca_indice_y_permisos_sheets(
-                conn,
-                solicitudes_perm,
-                cliente=cli_sheets,
-                importar_humanos=False,
+                conn, solicitudes_perm, cliente=cli_sheets, importar_humanos=False
             )
             stats_sheets["humanos_importados"] = humanos_pre
     finally:
         conn.close()
 
-    top_joyas = [
-        h.to_dict() for h in sorted(hallazgos, key=lambda x: (-x.score_suceso, x.anio))[:20]
-    ]
+    top_joyas = [h.to_dict() for h in sorted(hallazgos, key=lambda x: (-x.score_suceso, x.anio))[:20]]
     resumen: dict[str, object] = {
         "generado_en": utc_now_iso(),
         "total_encontrados": len(hallazgos),
