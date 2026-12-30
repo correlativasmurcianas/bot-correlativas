@@ -15,9 +15,11 @@ from __future__ import annotations
 import hashlib
 import importlib
 import importlib.util
+import logging
 import re
+import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import salzillo_grafologia as sg
 from ecosistema_contratos import construir_prompt_fuente_cerrada
@@ -636,6 +638,99 @@ def _elegir_urls_facsimil_prioritarias(fuentes: Sequence[dict[str, object]], max
     return (prios + resto)[:max_urls]
 
 
+ESTADO_ERROR_IA_REINTENTAR = "ERROR_IA_REINTENTAR"
+_LOGGER = logging.getLogger(__name__)
+
+
+def reintentar_ia(
+    documento: object,
+    max_intentos: int = 3,
+    *,
+    procesador: Callable[[object], object] | None = None,
+    backoff_base: float = 1.0,
+) -> dict[str, object]:
+    """Reintenta el procesamiento IA de un documento en ERROR_IA_REINTENTAR con back-off exponencial."""
+    total_max = max(1, int(max_intentos))
+    intentos: list[dict[str, object]] = []
+    ultimo_error = ""
+
+    for intento in range(1, total_max + 1):
+        espera = round(backoff_base * (2 ** (intento - 1)), 3) if intento > 1 else 0.0
+        if espera > 0.0:
+            time.sleep(espera)
+
+        _LOGGER.info(
+            "Reintento IA %d/%d para documento (espera=%.3fs)",
+            intento,
+            total_max,
+            espera,
+        )
+
+        if procesador is None:
+            intentos.append(
+                {
+                    "intento": intento,
+                    "espera_seg": espera,
+                    "ok": False,
+                    "error": "procesador_no_configurado",
+                }
+            )
+            ultimo_error = "procesador_no_configurado"
+            continue
+
+        try:
+            resultado = procesador(documento)
+            exito = bool(resultado) if isinstance(resultado, bool) else resultado is not None
+            intentos.append(
+                {
+                    "intento": intento,
+                    "espera_seg": espera,
+                    "ok": exito,
+                    "error": "" if exito else "resultado_vacio",
+                }
+            )
+            if exito:
+                if isinstance(documento, dict):
+                    documento["estado"] = "OK"
+                    documento["intentos_ia"] = intentos
+                return {
+                    "ok": True,
+                    "estado": "OK",
+                    "intentos_realizados": intento,
+                    "intentos": intentos,
+                    "resultado": resultado,
+                }
+            ultimo_error = "resultado_vacio"
+        except Exception as exc:
+            ultimo_error = f"{type(exc).__name__}: {exc}"
+            _LOGGER.warning(
+                "Fallo en reintento IA %d/%d: %s",
+                intento,
+                total_max,
+                ultimo_error,
+            )
+            intentos.append(
+                {
+                    "intento": intento,
+                    "espera_seg": espera,
+                    "ok": False,
+                    "error": ultimo_error,
+                }
+            )
+
+    if isinstance(documento, dict):
+        documento["estado"] = ESTADO_ERROR_IA_REINTENTAR
+        documento["intentos_ia"] = intentos
+
+    return {
+        "ok": False,
+        "estado": ESTADO_ERROR_IA_REINTENTAR,
+        "intentos_realizados": len(intentos),
+        "intentos": intentos,
+        "error": ultimo_error,
+    }
+
+
 def _asignar_documento_a_capitulo(anio: int, tipo_f: str, texto_clean: str, cat_doc: str) -> str:
     """Clasificación única determinista: evita que un mismo documento se cuente en 4 capítulos."""
     sin_avisos = re.sub(r"\[aviso_folios_pendientes:[^\]]*\]", " ", texto_clean, flags=re.I)
@@ -760,6 +855,15 @@ class AgenteNarradorSalzillo:
             grado_doc = str(r[12] if len(r) > 12 else "").upper()
             if ETQ_BIBLIO_SECUNDARIA in grado_doc:
                 continue
+            if any(ESTADO_ERROR_IA_REINTENTAR in str(c).upper() for c in r):
+                res_reintento = reintentar_ia(r, max_intentos=3, backoff_base=0.0)
+                _LOGGER.info(
+                    "Documento %s en %s: intentos=%s estado=%s",
+                    r[3] if len(r) > 3 else "sin_signatura",
+                    ESTADO_ERROR_IA_REINTENTAR,
+                    res_reintento.get("intentos_realizados"),
+                    res_reintento.get("estado"),
+                )
             y = _safe_int(r[1], 0)
             todo_txt = _limpiar(f"{r[5]} {r[6]} {r[7]} {str(r[8])[:2500]}")
             cat_doc = str(r[6] or "")
