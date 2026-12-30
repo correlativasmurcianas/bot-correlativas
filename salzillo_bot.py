@@ -1596,6 +1596,20 @@ def ampliar_indice_exhaustivo(s, inicio: float) -> None:
         for r in rows_ind
         if r and len(r) > 2
     }
+    def descubrir_buscador_carm(s: object) -> dict[str, str]:
+    fn = getattr(sbl, "_descubrir_campos_carm", None)
+    if callable(fn):
+        res: object = fn(s)
+        if isinstance(res, dict):
+            return {str(k): str(v) for k, v in res.items()}
+    return {
+        "url": "https://archivo.carm.es/ArchivoGeneral/BuscarArchidocWebArchivo",
+        "radio_key": "filtro_radio",
+        "radio_img_val": "con_imagenes",
+        "docs_key": "num_docs_pagina",
+        "desde_key": "fecha_desde",
+        "hasta_key": "fecha_hasta",
+    }
     busc = descubrir_buscador_carm(s)
     nuevos: list[dict[str, object]] = []
 
