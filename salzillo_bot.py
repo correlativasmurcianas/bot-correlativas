@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -30,6 +31,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from PIL import Image
 
+import notificador
 import salzillo_agentes
 import salzillo_buscador_lagunas as sbl
 import salzillo_grafologia as sg
@@ -89,6 +91,13 @@ DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 MODO_EJECUCION = os.environ.get("MODO_EJECUCION", "reprocesar_y_nuevos").strip() or "reprocesar_y_nuevos"
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
+if len(sys.argv) > 1:
+    for idx_arg, arg in enumerate(sys.argv):
+        if arg in ("--modo", "-m") and idx_arg + 1 < len(sys.argv):
+            MODO_EJECUCION = sys.argv[idx_arg + 1].strip()
+        elif arg.startswith("--modo="):
+            MODO_EJECUCION = arg.split("=", 1)[1].strip()
+
 TAB_CALLEJERO = "Salzillo_Callejero"
 TAB_PLANOS = "Salzillo_Planos_Originales"
 TAB_INDICE = "Salzillo_Indice"
@@ -110,9 +119,10 @@ PREFIJOS_BIBLIO_SECUNDARIA: tuple[str, ...] = (
     "BNE:OA_", "BNE:CR_", "BNE:EUR_", "BIBLIO_OA_", "BIBLIO_CR_", "EUROPEANA_",
 )
 
-MAX_DOCS_TURNO = _env_int("MAX_DOCS_TURNO", 3, 1, 20)
+MAX_DOCS_TURNO = _env_int("MAX_DOCS_TURNO", 4, 1, 20)
 MAX_FOLIOS_PDF = _env_int("MAX_FOLIOS_PDF", 32, 4, 60)
 MAX_SEGUNDOS_TURNO = _env_int("MAX_SEGUNDOS_TURNO", 680, 120, 3600)
+MAX_INTENTOS_DOC_IA = 3
 MAX_BYTES_DESCARGA = 40 * 1024 * 1024
 MAX_BYTES_XML = 2_000_000
 _RE_XML_PELIGROSO = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
@@ -128,16 +138,8 @@ MARCA_V8_RESCATE = "RESCATE_FORENSE_V2"
 MARCA_V4_TXT = "[Transcripción completa (.txt):"
 
 _SIGS_RESCATE_PRIORITARIO: tuple[str, ...] = (
-    "not,2887",
-    "not,9230/3",
-    "not,3961",
-    "not,2785/1",
-    "not,4222",
-    "not,4007",
-    "not,2995",
-    "not,2789",
-    "not,2932",
-    "not,2673",
+    "not,2887", "not,9230/3", "not,3961", "not,2785/1", "not,4222",
+    "not,4007", "not,2995", "not,2789", "not,2932", "not,2673",
 )
 
 _KRAKEN_MODELO_CACHE: str | None = None
@@ -247,7 +249,7 @@ CALLEJERO_BASE_XVIII: list[list[str]] = [
 ESQUEMAS_SALZILLO: dict[str, list[str]] = {
     TAB_CALLEJERO: ["Toponimo_XVIII", "Tipo", "Parroquia_Partido", "Equivalente_Actual", "Latitud", "Longitud", "Fuente_Historica", "Notas"],
     TAB_PLANOS: ["Signatura", "Titulo_Plano", "Anio", "URL_Fuente", "URL_Drive", "Toponimos_Extraidos", "Fecha_Registro"],
-    TAB_INDICE: ["Clave_Doc", "Anio", "Signatura", "Grafia_Origen", "Titulo_Catalogo", "URL_Fuente", "Img_Portada", "Estado"],
+    TAB_INDICE: ["Clave_Doc", "Anio", "Signatura", "Grafia_Origen", "Titulo_Catalogo", "URL_Fuente", "Img_Portada", "Estado", "Detalle_Error"],
     TAB_DOCS: ["Clave_Doc", "Anio", "Fecha_Exacta", "Signatura_Archivo", "Escribano_Notario", "Protagonista", "Categoria", "Titulo_Catalogo", "Transcripcion_Fiel", "Citas_Literales", "URL_Fuente", "URL_Drive", "Grado_Verificacion", "Fecha_Registro"],
     TAB_BIBLIO: ["Clave_Doc", "Anio_Referencia", "Signatura_Cita", "Fuente_Academica", "Titulo_Referencia", "Resumen_Cita_Verificada", "Signaturas_Citadas", "URL_Fuente", "URL_Drive", "Etiqueta_Rigor", "Grado_Verificacion", "Fecha_Registro"],
     TAB_PROPS: ["Anio", "Fecha", "Signatura", "Comprador_Vendedor", "Tipo_Bien", "Ubicacion_Literal_XVIII", "Parroquia_Partido", "Callejero_Match", "Latitud", "Longitud", "Extension_Tahullas", "Importe_Literal", "Importe_Reales_Vellon", "Observaciones_Verificadas", "URL_Drive", "Precision_Geo", "GeoJSON_Parcela"],
@@ -257,6 +259,67 @@ ESQUEMAS_SALZILLO: dict[str, list[str]] = {
 
 sheets_svc = None
 sheets_cli: SheetsClienteSeguro | None = None
+
+ULTIMO_ERROR_IA: dict[str, str] = {
+    "codigo": "",
+    "mensaje": "",
+    "proveedor": "",
+    "payload_resumen": "",
+}
+
+
+def _extraer_intentos_error_ia(estado: str) -> int:
+    m = re.search(r"ERROR_IA_REINTENTAR[_: ]*(\d+)", estado)
+    if m:
+        return int(m.group(1))
+    if estado.startswith("ERROR_IA_REINTENTAR"):
+        return 1
+    return 0
+
+
+def _determinar_estado_fallo_ia(
+    doc: dict[str, object],
+    err_info: dict[str, str],
+    motivo_defecto: str = "ERROR_IA",
+) -> tuple[str, str]:
+    estado_prev = str(doc.get("estado") or "")
+    intentos_prev = _extraer_intentos_error_ia(estado_prev)
+    nuevo_intento = intentos_prev + 1
+    cod = err_info.get("codigo") or motivo_defecto
+    msg = err_info.get("mensaje") or "Fallo en inferencia IA"
+    prov = err_info.get("proveedor") or "N/A"
+    detalle = f"[{cod}|{prov}] {msg}"[:250]
+
+    if nuevo_intento >= MAX_INTENTOS_DOC_IA:
+        estado_fin = "ERROR_IA_FALLA"
+        _notificar_fallo_definitivo(doc, err_info)
+    else:
+        estado_fin = f"ERROR_IA_REINTENTAR_{nuevo_intento}"
+    return estado_fin, detalle
+
+
+def _notificar_fallo_definitivo(doc: dict[str, object], err_info: dict[str, str]) -> None:
+    sig = str(doc.get("signatura") or "")
+    clave = str(doc.get("clave_doc") or "")
+    anio = str(doc.get("anio") or "")
+    cod = err_info.get("codigo", "ERROR_DESCONOCIDO")
+    msg = err_info.get("mensaje", "Sin detalle")
+    prov = err_info.get("proveedor", "N/A")
+    texto_aviso = (
+        f"🚨 [Salzillo_Indice] Documento {sig} ({anio}) marcado como ERROR_IA_FALLA tras agotar reintentos.\n"
+        f"• Clave: {clave}\n"
+        f"• Código: {cod} (Proveedor: {prov})\n"
+        f"• Detalle: {msg[:180]}"
+    )
+    print(f"   📢 {texto_aviso}")
+    try:
+        if hasattr(notificador, "enviar_aviso"):
+            notificador.enviar_aviso(
+                f"Fallo IA definitivo en Salzillo: {sig}",
+                texto_aviso,
+            )
+    except Exception as ex_n:
+        print(f"   [Aviso Notificador] {redactar_secretos(str(ex_n))[:100]}")
 
 
 def _asegurar_servicios_google():
@@ -605,7 +668,6 @@ def _eliminar_registro_previo_biblio(sheet_ids: dict[str, int], clave_doc: str) 
 
 
 def migrar_biblio_secundaria_desde_docs(sheet_ids: dict[str, int]) -> int:
-    """Mueve de forma idempotente registros bibliográficos secundarios fuera de `Salzillo_Documentos`."""
     _, cli = _asegurar_servicios_google()
     rows_d = cli.leer_rango(TAB_DOCS, "A2:N10000")
     rows_b = cli.leer_rango(TAB_BIBLIO, "A2:A10000")
@@ -685,7 +747,6 @@ def guardar_cursor_kv(clave: str, fila: int | None, v1: str, v2: str = "", v3: s
         cli.append_filas_seguras(TAB_CURSOR, ESQUEMAS_SALZILLO[TAB_CURSOR], [list(vals[0])])
 
 
-# --- DRIVE (RESUMABLE API v3 >32 MB + WEBAPP <=32 MB) ---
 def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -> str:
     if not contenido_bytes:
         return ""
@@ -831,7 +892,6 @@ def _leer_transcripcion_previa_doc(texto_celda: str) -> str:
     return re.sub(r"^\[v\d+\.\d+\|[^\n]*\n*", "", txt).strip()
 
 
-# --- CARTOGRAFÍA BASE ---
 def cargar_callejero_mapa() -> list[dict[str, str]]:
     _, cli = _asegurar_servicios_google()
     rows = cli.leer_rango(TAB_CALLEJERO, "A2:H5000")
@@ -1069,11 +1129,6 @@ def emparejar_con_callejero(
                     (obtener_parcela_catastro_wfs(lat_g, lon_g) if m_portal is not None else ""),
                 )
     return "", "", "", "SIN_UBICAR", ""
-
-
-# --- DESCARGA CARM + DIGITUM UM ---
-def descubrir_buscador_carm(s: object) -> dict[str, str]:
-    return sbl._descubrir_campos_carm(s)
 
 
 def _es_url_imagen_doc_carm(u: str) -> bool:
@@ -1534,7 +1589,7 @@ def _parsear_filas_carm(html_text: str, grafia: str, solo_digitalizados: bool = 
 
 def ampliar_indice_exhaustivo(s, inicio: float) -> None:
     _, cli = _asegurar_servicios_google()
-    rows_ind = cli.leer_rango(TAB_INDICE, "A2:H10000")
+    rows_ind = cli.leer_rango(TAB_INDICE, "A2:I10000")
     claves_ya = {str(r[0]).strip() for r in rows_ind if r and r[0]}
     sigs_ya = {
         (_safe_int(r[1] if len(r) > 1 else 0), _limpiar(r[2] if len(r) > 2 else ""))
@@ -1650,6 +1705,7 @@ def ampliar_indice_exhaustivo(s, inicio: float) -> None:
                 d["url_fuente"],
                 d["img_url"],
                 "PENDIENTE",
+                "",
             ]
             for d in nuevos
         ]
@@ -1968,7 +2024,7 @@ def _llamar_ia_texto_o_vision(
     turno_offset: int = 0,
 ) -> str:
     imgs_comp = [_preparar_img_vlm(b) for b in (partes_binarias or [])[:3]]
-    txt, _ = sg.llamar_ia_forense(
+    txt, prov = sg.llamar_ia_forense(
         prompt,
         imagenes=imgs_comp,
         json_mode=json_mode,
@@ -1977,7 +2033,88 @@ def _llamar_ia_texto_o_vision(
         max_tokens=4200,
         turno_offset=turno_offset,
     )
+    ULTIMO_ERROR_IA["proveedor"] = prov or "desconocido"
     return txt
+
+
+def _llamar_ia_json_con_reintentos(
+    prompt: str,
+    partes_binarias: list[bytes],
+    preferir_groq: bool = False,
+    max_intentos: int = 3,
+) -> tuple[dict[str, object] | None, dict[str, str]]:
+    global ULTIMO_ERROR_IA
+    err_info: dict[str, str] = {
+        "codigo": "",
+        "mensaje": "",
+        "proveedor": "",
+        "payload_resumen": prompt[:160].replace("\n", " "),
+    }
+    if not prompt or not prompt.strip():
+        err_info["codigo"] = "PROMPT_VACIO"
+        err_info["mensaje"] = "El prompt para la IA está vacío."
+        return None, err_info
+
+    imgs_validas: list[bytes] = []
+    for b in (partes_binarias or []):
+        if isinstance(b, (bytes, bytearray)) and len(b) > 400:
+            imgs_validas.append(bytes(b))
+
+    pref_g = preferir_groq
+    for intento in range(1, max_intentos + 1):
+        t0 = time.time()
+        try:
+            imgs_comp = [_preparar_img_vlm(b) for b in imgs_validas[:3]]
+            txt, prov = sg.llamar_ia_forense(
+                prompt,
+                imagenes=imgs_comp,
+                json_mode=True,
+                preferir_distinto_de="gemini/" if pref_g else "",
+                temperatura=0.0,
+                max_tokens=4200,
+                turno_offset=intento - 1,
+            )
+            err_info["proveedor"] = prov or "desconocido"
+            if not txt or not str(txt).strip():
+                raise ValueError(f"Respuesta vacía del proveedor {prov}")
+
+            parsed = _extraer_json(str(txt))
+            if not isinstance(parsed, dict) or not parsed:
+                raise ValueError(f"JSON inválido devuelto por {prov}: {str(txt)[:120]}")
+
+            return parsed, err_info
+
+        except Exception as exc:
+            err_str = str(exc)
+            err_clean = redactar_secretos(err_str)
+            err_info["mensaje"] = err_clean[:220]
+
+            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "rate limit" in err_str.lower():
+                err_info["codigo"] = "HTTP_429_RATE_LIMIT"
+            elif "401" in err_str or "403" in err_str or "API_KEY" in err_str:
+                err_info["codigo"] = "HTTP_AUTH_ERROR"
+            elif "400" in err_str or "INVALID_ARGUMENT" in err_str:
+                err_info["codigo"] = "HTTP_400_BAD_REQUEST"
+            elif "500" in err_str or "503" in err_str or "INTERNAL" in err_str:
+                err_info["codigo"] = "HTTP_5XX_SERVER_ERROR"
+            elif "timeout" in err_str.lower() or "timed out" in err_str.lower():
+                err_info["codigo"] = "TIMEOUT"
+            elif "json" in err_str.lower():
+                err_info["codigo"] = "JSON_PARSE_ERROR"
+            else:
+                err_info["codigo"] = "ERROR_INFERENCIA"
+
+            print(
+                f"   ⚠️ [Intento {intento}/{max_intentos}] Fallo IA ({err_info['codigo']}): "
+                f"{err_clean[:110]} ({round(time.time() - t0, 1)}s)"
+            )
+
+            if intento < max_intentos:
+                pref_g = not pref_g
+                espera = min(10.0, (1.8 ** intento) + random.uniform(0.2, 0.8))
+                time.sleep(espera)
+
+    return None, err_info
 
 
 def _llamar_ia_json(
@@ -1985,16 +2122,19 @@ def _llamar_ia_json(
     partes_binarias: list[bytes],
     preferir_groq: bool = False,
 ) -> dict[str, object] | None:
-    return _extraer_json(
-        _llamar_ia_texto_o_vision(
-            prompt, partes_binarias, json_mode=True, preferir_groq=preferir_groq
-        )
+    global ULTIMO_ERROR_IA
+    res, err_info = _llamar_ia_json_con_reintentos(
+        prompt, partes_binarias, preferir_groq=preferir_groq, max_intentos=3
     )
+    ULTIMO_ERROR_IA = err_info
+    return res
 
 
 def filtro_previo_pagina1(doc: dict[str, object], primera_img: bytes) -> tuple[bool, str, bool]:
     if _es_fuente_externa(str(doc.get("clave_doc") or "")):
         return True, "FUENTE_ARCHIVISTICA_EXTERNA", True
+    if not primera_img or len(primera_img) < 500:
+        return False, "IMAGEN_PRIMERA_VACIA_O_CORRUPTA", False
     p = (
         f"Inspecciona únicamente esta primera imagen del registro CARM ({doc['signatura']}, año catálogo {doc['anio']}).\n"
         'Responde "aceptar": false si es un impreso moderno (siglos XIX-XXI: ficha mecanografiada, juzgado, tribunal, boletín, manual de ayuda) '
@@ -2003,7 +2143,8 @@ def filtro_previo_pagina1(doc: dict[str, object], primera_img: bytes) -> tuple[b
     )
     d = _llamar_ia_json(p, [primera_img], preferir_groq=True)
     if d is None:
-        return True, "SIN_IA", False
+        motivo_err = ULTIMO_ERROR_IA.get("codigo") or "SIN_IA"
+        return True, motivo_err, False
     if d.get("aceptar") is False:
         return False, str(d.get("motivo") or "descartado filtro previo"), True
     return True, "OK", True
@@ -2052,7 +2193,6 @@ def buscar_corroboracion_academica(s, anio: int) -> str:
 
 
 def _analizar_biblio_secundaria(doc: dict[str, object], texto_descargado: str) -> dict[str, object]:
-    """Estructura una referencia académica sin hacerla pasar jamás por transcripción primaria."""
     tit_cat = str(doc.get("titulo_catalogo") or "").strip()
     base_txt = (texto_descargado or tit_cat).strip()
     sigs = _extraer_signaturas_citadas(f"{tit_cat}\n{base_txt}")
@@ -2267,7 +2407,7 @@ Devuelve SOLO el JSON validado."""
 
 def _leer_indice_dict() -> list[dict[str, object]]:
     _, cli = _asegurar_servicios_google()
-    rows = cli.leer_rango(TAB_INDICE, "A2:H10000")
+    rows = cli.leer_rango(TAB_INDICE, "A2:I10000")
     return [
         {
             "fila": idx + 2,
@@ -2279,6 +2419,7 @@ def _leer_indice_dict() -> list[dict[str, object]]:
             "url_fuente": r[5] if len(r) > 5 else "",
             "img_url": r[6] if len(r) > 6 else "",
             "estado": r[7] if len(r) > 7 else "PENDIENTE",
+            "detalle_error": r[8] if len(r) > 8 else "",
         }
         for idx, r in enumerate(rows)
         if r and r[0]
@@ -2518,7 +2659,7 @@ def _guardar_registro_y_derivados(
     txt_url = (
         subir_a_drive(
             transcripcion_completa.encode("utf-8"),
-            f"SALZILLO_{anio_int}_{sig_limpia}_TRANSCRIPCION_v81.txt",
+            f"SALZILLO_{anio_int}_{sig_limpia}_TRANSCRIPCION_v82.txt",
             "text/plain",
         )
         if transcripcion_completa
@@ -2682,7 +2823,7 @@ def _guardar_registro_y_derivados(
 def main() -> None:
     inicio = time.time()
     print("==========================================================")
-    print("  BOT INVESTIGADOR SALZILLO v8.1 (RESCATE V2 + BIBLIO SEPARADA)")
+    print("  BOT INVESTIGADOR SALZILLO v8.2 (RESILIENCIA IA + RETRY COLA)")
     print(
         f"  Modo: {MODO_EJECUCION} | HTR: {_encontrar_modelo_kraken() or 'Solo Vision'} | "
         f"MaxDocs: {MAX_DOCS_TURNO} | MaxSeg: {MAX_SEGUNDOS_TURNO}s"
@@ -2709,6 +2850,7 @@ def main() -> None:
     }
 
     guardados = 0
+    fallos_ia_consecutivos = 0
     sin_imagen_batch: list[dict[str, object]] = []
 
     def _volcar_sin_imagen() -> None:
@@ -2754,7 +2896,7 @@ def main() -> None:
             docs_r = _a_filas_obj(cli.leer_rango(TAB_DOCS, "A2:N10000"))
             props_r = _a_filas_obj(cli.leer_rango(TAB_PROPS, "A2:Q10000"))
             obras_r = _a_filas_obj(cli.leer_rango(TAB_OBRAS, "A2:L10000"))
-            ind_r_str = cli.leer_rango(TAB_INDICE, "A2:H10000")
+            ind_r_str = cli.leer_rango(TAB_INDICE, "A2:I10000")
             ind_r = _a_filas_obj(ind_r_str)
             claves_ya = {str(r[0]).strip() for r in ind_r_str if r and r[0]}
             sigs_ya = {
@@ -2787,7 +2929,7 @@ def main() -> None:
                 vals_n: list[list[object]] = [
                     [
                         d["clave_doc"], d["anio"], d["signatura"], d["grafia"],
-                        d["titulo_catalogo"], d["url_fuente"], d["img_url"], "PENDIENTE",
+                        d["titulo_catalogo"], d["url_fuente"], d["img_url"], "PENDIENTE", "",
                     ]
                     for d in nuevos_unicos
                 ]
@@ -2803,7 +2945,7 @@ def main() -> None:
             movidos = migrar_biblio_secundaria_desde_docs(sheet_ids)
             if movidos:
                 print(f"   ✓ Separados {movidos} registros de bibliografía secundaria a '{TAB_BIBLIO}'.")
-            rows_ind_p = cli.leer_rango(TAB_INDICE, "A2:H10000")
+            rows_ind_p = cli.leer_rango(TAB_INDICE, "A2:I10000")
             idx_bas_ind = [
                 i_r + 1
                 for i_r, r in enumerate(rows_ind_p)
@@ -2861,6 +3003,7 @@ def main() -> None:
             "auditar_anomalias",
             "reanalizar_debilidades",
             "rescatar_ilegibles",
+            "reintentar_fallos",
         ):
             ampliar_indice_exhaustivo(s, inicio)
 
@@ -2907,16 +3050,27 @@ def main() -> None:
                     d["_drive_url_prev"] = str((info_d or {}).get("drive_url") or "")
                     d["_score_debilidad"] = _safe_int((info_d or {}).get("score_debilidad"), 40)
                     incompletos_previos.append(d)
-            elif estado_d in ("PENDIENTE", "ERROR_IA_REINTENTAR"):
+            elif (
+                estado_d == "PENDIENTE"
+                or estado_d.startswith("ERROR_IA_REINTENTAR")
+                or (MODO_EJECUCION in ("reintentar_fallos", "forzar_todos_guardados") and estado_d == "ERROR_IA_FALLA")
+            ):
                 if sig_k in sigs_ya_completas and MODO_EJECUCION != "forzar_todos_guardados":
-                    sin_imagen_batch.append({"range": f"'{TAB_INDICE}'!H{d['fila']}", "values": [["DUPLICADO"]]})
+                    sin_imagen_batch.append(
+                        {"range": f"'{TAB_INDICE}'!H{d['fila']}:I{d['fila']}", "values": [["DUPLICADO", ""]]}
+                    )
                     continue
                 d["_es_reproceso"] = False
                 d["_drive_url_prev"] = ""
                 d["_score_debilidad"] = 0
+                d["_es_reintento_error"] = estado_d.startswith("ERROR_IA")
                 nuevos_pendientes.append(d)
 
-        if MODO_EJECUCION in ("auditar_anomalias", "rescatar_ilegibles"):
+        if MODO_EJECUCION == "reintentar_fallos":
+            cola = [d for d in nuevos_pendientes if d.get("_es_reintento_error")]
+            if not cola:
+                print("   ✓ No hay documentos con fallos de IA pendientes de reintentar.")
+        elif MODO_EJECUCION in ("auditar_anomalias", "rescatar_ilegibles"):
             cands_rescate: list[dict[str, object]] = []
             for d in indice:
                 sig_d = str(d["signatura"])
@@ -2970,6 +3124,7 @@ def main() -> None:
             )
             nuevos_pendientes.sort(
                 key=lambda x: (
+                    0 if x.get("_es_reintento_error") else 1,
                     0 if (x["img_url"] or _es_fuente_externa(str(x["clave_doc"]))) else 1,
                     _safe_int(x["anio"]),
                     str(x["signatura"]),
@@ -2994,6 +3149,10 @@ def main() -> None:
                         cola.append(incompletos_previos[i_m])
                 cola.extend(cola_ext[1:])
 
+                reintentos_cola = [d for d in cola if d.get("_es_reintento_error")]
+                otros_cola = [d for d in cola if not d.get("_es_reintento_error")]
+                cola = reintentos_cola + otros_cola
+
         vistos_sig: set[tuple[int, str]] = set()
         cola_unica: list[dict[str, object]] = []
         for d in cola:
@@ -3003,7 +3162,8 @@ def main() -> None:
                 cola_unica.append(d)
         cola = cola_unica
 
-        print(f"-> Reproceso: {len(incompletos_previos)} | Nuevos: {len(nuevos_pendientes)} | Cola única: {len(cola)}")
+        reintentos_pend = sum(1 for d in cola if d.get("_es_reintento_error"))
+        print(f"-> Reproceso: {len(incompletos_previos)} | Nuevos: {len(nuevos_pendientes)} | Reintentos IA pendientes: {reintentos_pend} | Cola única: {len(cola)}")
         sondeos_sin_url = 0
 
         for doc in cola:
@@ -3018,7 +3178,6 @@ def main() -> None:
             anio_d = _safe_int(doc["anio"])
             fila_ind = _safe_int(doc["fila"])
 
-            # --- RUTA EXCLUSIVA: BIBLIOGRAFIA_SECUNDARIA_CITADA (NUNCA MEZCLADA CON TAB_DOCS) ---
             if _es_biblio_secundaria(doc):
                 try:
                     print(f"\n-> [{ETQ_BIBLIO_SECUNDARIA}] [{anio_d}] {sig_d}")
@@ -3038,12 +3197,13 @@ def main() -> None:
                     _sheets_exec(
                         svc.spreadsheets().values().update(
                             spreadsheetId=SHEET_ID,
-                            range=f"'{TAB_INDICE}'!H{fila_ind}",
+                            range=f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}",
                             valueInputOption="RAW",
-                            body={"values": [["GUARDADO_BIBLIO"]]},
+                            body={"values": [["GUARDADO_BIBLIO", ""]]},
                         )
                     )
                     guardados += 1
+                    fallos_ia_consecutivos = 0
                     sigs_raw = info_bib.get("signaturas_citadas")
                     n_sigs = len(sigs_raw) if isinstance(sigs_raw, list) else 0
                     print(f"   ✓ [GUARDADO_BIBLIO #{guardados}] {sig_d} | Signaturas citadas: {n_sigs}")
@@ -3089,6 +3249,7 @@ def main() -> None:
                         "auditar_anomalias",
                         "reanalizar_debilidades",
                         "rescatar_ilegibles",
+                        "reintentar_fallos",
                     ):
                         b_dr = descargar_pdf_desde_drive_url(drive_url)
                         if b_dr and not _es_pdf_basura(b_dr):
@@ -3117,7 +3278,10 @@ def main() -> None:
 
                 if not imgs_raw and not texto_directo:
                     sin_imagen_batch.append(
-                        {"range": f"'{TAB_INDICE}'!H{fila_ind}", "values": [["SIN_IMAGEN_CARM"]]}
+                        {
+                            "range": f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}",
+                            "values": [["SIN_IMAGEN_CARM", "Sin imágenes disponibles en visor"]],
+                        }
                     )
                     if doc.get("_es_reproceso") and not drive_url:
                         _guardar_registro_y_derivados(
@@ -3180,12 +3344,20 @@ def main() -> None:
                         )
                         lectura_completa = bool(sb_ctx.get("ultimo_descifrado_completo", True))
                     else:
-                        ok_p1, _motivo_p1, hubo_ia = filtro_previo_pagina1(doc, imgs_raw[0])
+                        ok_p1, motivo_p1, hubo_ia = filtro_previo_pagina1(doc, imgs_raw[0])
                         if not hubo_ia:
+                            est_fin, det_err = _determinar_estado_fallo_ia(doc, ULTIMO_ERROR_IA, "FALLO_FILTRO_PREVIO")
                             sin_imagen_batch.append(
-                                {"range": f"'{TAB_INDICE}'!H{fila_ind}", "values": [["ERROR_IA_REINTENTAR"]]}
+                                {"range": f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}", "values": [[est_fin, det_err]]}
                             )
-                            break
+                            fallos_ia_consecutivos += 1
+                            if fallos_ia_consecutivos >= 3:
+                                print("   ⚠️ 3 fallos consecutivos de IA. Pausando el turno para preservar cuotas.")
+                                break
+                            continue
+
+                        fallos_ia_consecutivos = 0
+
                         if not ok_p1:
                             if drive_url:
                                 eliminar_archivo_drive(drive_url)
@@ -3193,19 +3365,19 @@ def main() -> None:
                             _sheets_exec(
                                 svc.spreadsheets().values().update(
                                     spreadsheetId=SHEET_ID,
-                                    range=f"'{TAB_INDICE}'!H{fila_ind}",
+                                    range=f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}",
                                     valueInputOption="RAW",
-                                    body={"values": [["DESCARTADO_AJENO"]]},
+                                    body={"values": [["DESCARTADO_AJENO", motivo_p1[:200]]]},
                                 )
                             )
                             eliminar_registros_previos_doc(sheet_ids, clave_d, sig_d, anio_d, drive_url)
                             continue
+
                         transcripcion_completa, imgs_muestra = salzillo_agentes.descifrar_folios_consejo_paleografico(
                             doc, imgs_raw, inicio, sb_ctx
                         )
                         lectura_completa = bool(sb_ctx.get("ultimo_descifrado_completo", True))
 
-                        # Si quedaron folios finales sin leer o múltiples [ilegible] y aún hay tiempo, rescatar ahora
                         diag_post = sg.detectar_zonas_ilegibles_y_truncado(
                             transcripcion_completa, total_folios=len(imgs_raw)
                         )
@@ -3228,10 +3400,15 @@ def main() -> None:
                     transcripcion_completa, imgs_muestra = texto_directo, imgs_raw[:2]
 
                 if not lectura_completa and not (len((transcripcion_completa or "").strip()) >= 1200 and guardados == 0):
+                    est_fin, det_err = _determinar_estado_fallo_ia(doc, ULTIMO_ERROR_IA, "LECTURA_INCOMPLETA")
                     sin_imagen_batch.append(
-                        {"range": f"'{TAB_INDICE}'!H{fila_ind}", "values": [["ERROR_IA_REINTENTAR"]]}
+                        {"range": f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}", "values": [[est_fin, det_err]]}
                     )
-                    break
+                    fallos_ia_consecutivos += 1
+                    if fallos_ia_consecutivos >= 3:
+                        print("   ⚠️ 3 fallos consecutivos de transcripción IA. Pausando turno.")
+                        break
+                    continue
 
                 analisis = analizar_y_verificar_documento(
                     doc,
@@ -3241,10 +3418,18 @@ def main() -> None:
                     buscar_corroboracion_academica(s, anio_d),
                 )
                 if not analisis:
+                    est_fin, det_err = _determinar_estado_fallo_ia(doc, ULTIMO_ERROR_IA, "FALLO_ANALISIS_DOC")
                     sin_imagen_batch.append(
-                        {"range": f"'{TAB_INDICE}'!H{fila_ind}", "values": [["ERROR_IA_REINTENTAR"]]}
+                        {"range": f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}", "values": [[est_fin, det_err]]}
                     )
+                    fallos_ia_consecutivos += 1
+                    if fallos_ia_consecutivos >= 3:
+                        print("   ⚠️ 3 fallos consecutivos en análisis IA. Pausando turno.")
+                        break
                     continue
+
+                fallos_ia_consecutivos = 0
+
                 if not analisis.get("es_familia_salzillo"):
                     if drive_url:
                         eliminar_archivo_drive(drive_url)
@@ -3252,9 +3437,9 @@ def main() -> None:
                     _sheets_exec(
                         svc.spreadsheets().values().update(
                             spreadsheetId=SHEET_ID,
-                            range=f"'{TAB_INDICE}'!H{fila_ind}",
+                            range=f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}",
                             valueInputOption="RAW",
-                            body={"values": [["DESCARTADO_AJENO"]]},
+                            body={"values": [["DESCARTADO_AJENO", "No corresponde a la familia Salzillo"]]},
                         )
                     )
                     eliminar_registros_previos_doc(sheet_ids, clave_d, sig_d, anio_d, drive_url)
@@ -3284,29 +3469,39 @@ def main() -> None:
                     max(len(imgs_raw), 1),
                     lectura_completa,
                 )
-                estado_fin = "GUARDADO" if lectura_completa else "ERROR_IA_REINTENTAR"
+                estado_fin = "GUARDADO" if lectura_completa else "ERROR_IA_REINTENTAR_1"
                 _asegurar_limites_sheet(sheet_ids[TAB_INDICE], fila_ind)
                 _sheets_exec(
                     svc.spreadsheets().values().update(
                         spreadsheetId=SHEET_ID,
-                        range=f"'{TAB_INDICE}'!H{fila_ind}",
+                        range=f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}",
                         valueInputOption="RAW",
-                        body={"values": [[estado_fin]]},
+                        body={"values": [[estado_fin, ""]]},
                     )
                 )
                 guardados += 1
+                fallos_ia_consecutivos = 0
                 print(
                     f"   ✓ [{estado_fin} #{guardados}] {anio_d} | {sig_d} | "
                     f"Grado: {grado} | Props: {n_p} | Obras: {n_o}"
                 )
             except Exception as e_doc:
-                print(
-                    f"   ❌ Error procesando {sig_d}: "
-                    f"{redactar_secretos(str(e_doc))[:180]}"
-                )
+                err_s = redactar_secretos(str(e_doc))
+                print(f"   ❌ Error procesando {sig_d}: {err_s[:180]}")
+                err_map = {
+                    "codigo": "EXCEPCION_DOC",
+                    "mensaje": err_s[:220],
+                    "proveedor": ULTIMO_ERROR_IA.get("proveedor", "N/A"),
+                    "payload_resumen": f"doc:{sig_d}",
+                }
+                est_fin, det_err = _determinar_estado_fallo_ia(doc, err_map, "EXCEPCION_PROCESO")
                 sin_imagen_batch.append(
-                    {"range": f"'{TAB_INDICE}'!H{fila_ind}", "values": [["ERROR_IA_REINTENTAR"]]}
+                    {"range": f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}", "values": [[est_fin, det_err]]}
                 )
+                fallos_ia_consecutivos += 1
+                if fallos_ia_consecutivos >= 3:
+                    print("   ⚠️ 3 excepciones consecutivas. Pausando turno.")
+                    break
     finally:
         _volcar_sin_imagen()
         try:
@@ -3315,7 +3510,7 @@ def main() -> None:
             pass
 
     _regenerar_y_subir_mapa_historico(callejero)
-    print(f"\n[FIN TURNO SALZILLO v8.1] Guardados: {guardados} | Tiempo: {int(time.time() - inicio)}s")
+    print(f"\n[FIN TURNO SALZILLO v8.2] Guardados: {guardados} | Tiempo: {int(time.time() - inicio)}s")
 
 
 if __name__ == "__main__":
