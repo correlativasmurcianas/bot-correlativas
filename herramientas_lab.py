@@ -1073,31 +1073,63 @@ def _mezclar_pulso(buf: np.ndarray, t_ini: float, clip: np.ndarray, ganancia: fl
 
 
 def generar_sfx_cinematograficos_wav(
-    path_wav: str, dur_total: float, marcas_whoosh: list[float] | None = None, golpe_inicio: bool = True, marcas_sello: list[float] | None = None
+    path_wav: str,
+    dur_total: float,
+    marcas_whoosh: list[float] | None = None,
+    golpe_inicio: bool = True,
+    marcas_sello: list[float] | None = None,
 ) -> None:
     sr, n_samples = 48000, max(48000, int(round(dur_total * 48000)))
     buf = np.zeros(n_samples, dtype=np.float32)
     rng = np.random.default_rng(1929)
     if golpe_inicio:
         ts = np.arange(min(n_samples, int(0.42 * sr)), dtype=np.float32) / sr
-        boom = np.sin(2.0 * math.pi * np.cumsum(86.0 * np.exp(-ts * 5.6) + 40.0) / sr) * np.sin(np.linspace(0.0, math.pi, len(ts), dtype=np.float32)) * np.exp(-ts * 4.8)
+        env_boom = np.maximum(0.0, np.sin(np.linspace(0.0, math.pi, len(ts), dtype=np.float32)))
+        boom = (
+            np.sin(2.0 * math.pi * np.cumsum(86.0 * np.exp(-ts * 5.6) + 40.0) / sr)
+            * env_boom
+            * np.exp(-ts * 4.8)
+        )
         _mezclar_pulso(buf, 0.0, boom, ganancia=0.38, sr=sr)
     if marcas_whoosh:
         dur_w = int(0.28 * sr)
-        suave = np.convolve(rng.standard_normal(dur_w).astype(np.float32), np.ones(18, dtype=np.float32) / 18.0, mode="same")
-        whoosh = (suave - np.convolve(suave, np.ones(95, dtype=np.float32) / 95.0, mode="same")) * (np.sin(np.linspace(0.0, math.pi, dur_w, dtype=np.float32)) ** 1.7)
-        whoosh = whoosh / (float(np.max(np.abs(whoosh))) or 1.0)
+        suave = np.convolve(
+            rng.standard_normal(dur_w).astype(np.float32),
+            np.ones(18, dtype=np.float32) / 18.0,
+            mode="same",
+        )
+        # np.maximum(0.0, ...) previene el NaN por redondeo negativo en float32
+        env_whoosh = np.maximum(
+            0.0, np.sin(np.linspace(0.0, math.pi, dur_w, dtype=np.float32))
+        ) ** 1.7
+        whoosh = (
+            suave
+            - np.convolve(
+                suave, np.ones(95, dtype=np.float32) / 95.0, mode="same"
+            )
+        ) * env_whoosh
+        whoosh_peak = float(np.max(np.abs(whoosh))) or 1.0
+        whoosh = whoosh / whoosh_peak
         for t_w in marcas_whoosh:
             if 0.6 <= float(t_w) <= dur_total - 0.5:
-                _mezclar_pulso(buf, max(0.0, float(t_w) - 0.12), whoosh, ganancia=0.22, sr=sr)
+                _mezclar_pulso(
+                    buf, max(0.0, float(t_w) - 0.12), whoosh, ganancia=0.22, sr=sr
+                )
     if marcas_sello:
         dur_s = int(0.18 * sr)
         ts_s = np.arange(dur_s, dtype=np.float32) / sr
-        sello = np.sin(2.0 * math.pi * np.cumsum(165.0 * np.exp(-ts_s * 18.0) + 58.0) / sr) * np.exp(-ts_s * 21.0) + rng.standard_normal(dur_s).astype(np.float32) * np.exp(-ts_s * 65.0) * 0.25
-        sello = sello / (float(np.max(np.abs(sello))) or 1.0)
+        sello = (
+            np.sin(2.0 * math.pi * np.cumsum(165.0 * np.exp(-ts_s * 18.0) + 58.0) / sr)
+            * np.exp(-ts_s * 21.0)
+            + rng.standard_normal(dur_s).astype(np.float32) * np.exp(-ts_s * 65.0) * 0.25
+        )
+        sello_peak = float(np.max(np.abs(sello))) or 1.0
+        sello = sello / sello_peak
         for t_s in marcas_sello:
             if 0.05 <= float(t_s) <= dur_total - 0.4:
                 _mezclar_pulso(buf, float(t_s), sello, ganancia=0.36, sr=sr)
+
+    buf = np.nan_to_num(buf, nan=0.0, posinf=0.88, neginf=-0.88)
     peak_tot = float(np.max(np.abs(buf)))
     if peak_tot > 0.88:
         buf = buf * (0.88 / peak_tot)
