@@ -12,14 +12,19 @@ import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
 import {
   CINEMA_EASE,
+  CINEMA_SLIDE_BLUR,
+  CinemaAnnotate,
   CinemaAtmosphere,
   CinemaKaraokeSafe,
   CinemaLightLeakFlash,
   CinemaPhotoStage,
   CinemaProgressRail,
-  autoFitFontSize,
+  FONT_ITALIC,
+  FONT_SANS,
+  FONT_SERIF,
   calcularDuracionesTransicion,
   resolveCinemaSrc,
+  useFitTextSafe,
 } from './CinemaKit';
 
 export interface PalabraLeyenda {
@@ -189,8 +194,8 @@ const CapaCallouts: React.FC<{ callouts?: CalloutLeyenda[] }> = ({ callouts }) =
           <g key={idx} opacity={p}>
             <line x1={c.puntoX} y1={c.puntoY} x2={c.etiquetaX} y2={c.etiquetaY + 22} stroke="#EFE7D6" strokeWidth="3" strokeDasharray="6 4" />
             <circle cx={c.puntoX} cy={c.puntoY} r="7" fill="#FFFFFF" stroke="#1E140E" strokeWidth="2.5" />
-            <text x={c.etiquetaX} y={c.etiquetaY - 6} textAnchor="middle" fill="#F7EEDB" fontSize="24" fontWeight="900" fontFamily="system-ui, sans-serif">{c.titulo}</text>
-            {c.subtitulo && <text x={c.etiquetaX} y={c.etiquetaY + 22} textAnchor="middle" fill="#D8C8AA" fontSize="19" fontWeight="600" fontFamily="system-ui, sans-serif">{c.subtitulo}</text>}
+            <text x={c.etiquetaX} y={c.etiquetaY - 6} textAnchor="middle" fill="#F7EEDB" fontSize="24" fontWeight="900" fontFamily={FONT_SANS}>{c.titulo}</text>
+            {c.subtitulo && <text x={c.etiquetaX} y={c.etiquetaY + 22} textAnchor="middle" fill="#D8C8AA" fontSize="19" fontWeight="600" fontFamily={FONT_SANS}>{c.subtitulo}</text>}
           </g>
         );
       })}
@@ -198,7 +203,81 @@ const CapaCallouts: React.FC<{ callouts?: CalloutLeyenda[] }> = ({ callouts }) =
   );
 };
 
-const EscenaLeyendaRenderer: React.FC<{ escena: EscenaLeyenda; props: LeyendaAnimadaProps }> = ({ escena, props }) => {
+const CortejoPortadaTitleBlock: React.FC<{ escena: EscenaLeyenda; acentoHex: string }> = ({
+  escena,
+  acentoHex,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const ent = spring({ frame, fps, config: { damping: 15, stiffness: 120 } });
+  const tit = escena.tituloPortada || '';
+  const fsTit = useFitTextSafe({ text: tit, withinWidth: 880, fontFamily: FONT_SERIF, fontWeight: '900', maxFontSize: 58, minFontSize: 28, maxLines: 2 });
+  if (!tit) return null;
+
+  return (
+    <div style={{ position: 'absolute', top: 350, left: 68, right: 68, textAlign: 'center', opacity: ent }}>
+      <div style={{ color: '#F5EBD2', fontSize: fsTit, fontWeight: 900, fontFamily: FONT_SERIF, lineHeight: 1.12, textShadow: '0 6px 18px rgba(0,0,0,0.65)' }}>
+        <CinemaAnnotate type="underline" color={acentoHex} strokeWidth={4} startFrame={8} durFrames={18}>
+          {tit}
+        </CinemaAnnotate>
+      </div>
+      {escena.subtituloPortada && (
+        <div style={{ color: '#D9C7A2', fontSize: 28, marginTop: 12, fontFamily: FONT_ITALIC, fontStyle: 'italic' }}>{escena.subtituloPortada}</div>
+      )}
+    </div>
+  );
+};
+
+const MapaHitosBlock: React.FC<{ escena: EscenaLeyenda }> = ({ escena }) => {
+  const cifra = escena.cifraMapa || 'MURCIA';
+  const fsCifra = useFitTextSafe({ text: cifra, withinWidth: 740, fontFamily: FONT_SANS, fontWeight: '900', maxFontSize: 56, minFontSize: 26 });
+  return (
+    <>
+      <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
+        <rect width="1080" height="1920" fill="#B59867" />
+        <path d="M170,660 L540,560 L880,680 L830,1180 L520,1360 L210,1220 Z" fill="#8D6E46" stroke="#2A1E14" strokeWidth="8" />
+      </svg>
+      <div style={{ position: 'absolute', top: 410, left: 68, right: 68, display: 'flex', justifyContent: 'center' }}>
+        <div style={{ backgroundColor: '#F3E7CB', border: '5px solid #2A1E14', borderRadius: 10, padding: '20px 48px', textAlign: 'center', boxShadow: '0 18px 34px rgba(0,0,0,0.45)' }}>
+          <div style={{ color: '#8B1E1E', fontSize: fsCifra, fontWeight: 900, fontFamily: FONT_SANS }}>{cifra}</div>
+          {escena.etiquetaMapa && <div style={{ color: '#2A1E14', fontSize: 25, fontWeight: 700, marginTop: 4, fontFamily: FONT_SERIF }}>{escena.etiquetaMapa}</div>}
+        </div>
+      </div>
+    </>
+  );
+};
+
+const AmanecerCierreBlock: React.FC<{ escena: EscenaLeyenda; props: LeyendaAnimadaProps }> = ({
+  escena,
+  props,
+}) => {
+  const frame = useCurrentFrame();
+  const ritmo = escena.ritmoPasoHz ?? 0.7;
+  const tit = escena.tituloPortada || props.serieTitulo;
+  const sub = escena.subtituloPortada || props.serieSubtitulo;
+  const fsTit = useFitTextSafe({ text: tit, withinWidth: 880, fontFamily: FONT_SERIF, fontWeight: '900', maxFontSize: 62, minFontSize: 30, maxLines: 2 });
+  const fsSub = useFitTextSafe({ text: sub, withinWidth: 800, fontFamily: FONT_SANS, fontWeight: '700', maxFontSize: 26, minFontSize: 16 });
+
+  return (
+    <>
+      <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
+        <MarionetaPersonajeSVG x={380} y={1080} scale={1.1} frame={frame} brazosArriba />
+        <MarionetaNazarenoSVG x={740} y={1070} scale={1.02} tunicaHex={props.tunicaHex} acentoHex={props.acentoHex} tunicaLarga={Boolean(props.tunicaLarga)} frame={frame} fase={0.5} ritmoHz={ritmo} />
+      </svg>
+      <div style={{ position: 'absolute', top: 365, left: 64, right: 64, textAlign: 'center' }}>
+        <div style={{ color: '#261A10', fontSize: fsTit, fontWeight: 900, fontFamily: FONT_SERIF, lineHeight: 1.12 }}>{tit}</div>
+        <div style={{ display: 'inline-block', marginTop: 18, backgroundColor: '#261A10', color: '#F3E7CB', padding: '12px 32px', borderRadius: 999, fontSize: fsSub, fontWeight: 700, fontFamily: FONT_SANS }}>
+          {sub}
+        </div>
+      </div>
+    </>
+  );
+};
+
+const EscenaLeyendaRenderer: React.FC<{ escena: EscenaLeyenda; props: LeyendaAnimadaProps }> = ({
+  escena,
+  props,
+}) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
   const ent = spring({ frame, fps, config: { damping: 15, stiffness: 120 } });
@@ -214,9 +293,7 @@ const EscenaLeyendaRenderer: React.FC<{ escena: EscenaLeyenda; props: LeyendaAni
       )}
       <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
         {esDia ? (
-          <g transform="translate(830 390)">
-            <circle cx="0" cy="0" r="98" fill="#E8B948" stroke="#2B1F12" strokeWidth="5" />
-          </g>
+          <circle cx="830" cy="400" r="96" fill="#E8B948" stroke="#2B1F12" strokeWidth="5" />
         ) : (
           <circle cx="790" cy="360" r="76" fill="#EFE4C6" opacity="0.88" />
         )}
@@ -232,23 +309,18 @@ const EscenaLeyendaRenderer: React.FC<{ escena: EscenaLeyenda; props: LeyendaAni
               <MarionetaNazarenoSVG key={i} x={nx} y={1055} scale={0.92} tunicaHex={props.tunicaHex} acentoHex={props.acentoHex} tunicaLarga={Boolean(props.tunicaLarga)} frame={frame} fase={(i + 1) * 0.7} ritmoHz={ritmo} />
             ))}
           </svg>
-          {escena.tituloPortada && (
-            <div style={{ position: 'absolute', top: 300, left: 68, right: 68, textAlign: 'center', opacity: ent }}>
-              <div style={{ color: '#F5EBD2', fontSize: autoFitFontSize(escena.tituloPortada, 60, 900, 0.56, 30), fontWeight: 900, fontFamily: 'Georgia, serif', textShadow: '0 6px 18px rgba(0,0,0,0.65)' }}>{escena.tituloPortada}</div>
-              {escena.subtituloPortada && (
-                <div style={{ color: '#D9C7A2', fontSize: 28, marginTop: 10, fontFamily: 'Georgia, serif', fontStyle: 'italic' }}>{escena.subtituloPortada}</div>
-              )}
-            </div>
-          )}
+          <CortejoPortadaTitleBlock escena={escena} acentoHex={props.acentoHex} />
         </>
       )}
 
       {escena.tipo === 'reloj_hito' && (
-        <div style={{ position: 'absolute', top: 410, left: 0, right: 0, display: 'flex', justifyContent: 'center', transform: `rotate(-2deg) scale(${0.86 + 0.14 * ent})` }}>
-          <div style={{ backgroundColor: '#F1E3C2', border: '5px solid #2A1E14', borderRadius: 12, padding: '26px 64px', textAlign: 'center', boxShadow: '0 18px 38px rgba(0,0,0,0.55)' }}>
-            <div style={{ color: '#241910', fontSize: 92, fontWeight: 900, fontFamily: 'system-ui, sans-serif' }}>{escena.valorCentral || '00:00'}</div>
-            {escena.subValorCentral && <div style={{ color: '#6E5233', fontSize: 30, fontWeight: 700, marginTop: 4 }}>{escena.subValorCentral}</div>}
-          </div>
+        <div style={{ position: 'absolute', top: 430, left: 0, right: 0, display: 'flex', justifyContent: 'center', transform: `rotate(-2deg) scale(${0.86 + 0.14 * ent})` }}>
+          <CinemaAnnotate type="circle" color="#8B1E1E" strokeWidth={5} startFrame={8} durFrames={18}>
+            <div style={{ backgroundColor: '#F1E3C2', border: '5px solid #2A1E14', borderRadius: 12, padding: '26px 64px', textAlign: 'center', boxShadow: '0 18px 38px rgba(0,0,0,0.55)' }}>
+              <div style={{ color: '#241910', fontSize: 92, fontWeight: 900, fontFamily: FONT_SANS }}>{escena.valorCentral || '00:00'}</div>
+              {escena.subValorCentral && <div style={{ color: '#6E5233', fontSize: 30, fontWeight: 700, marginTop: 4, fontFamily: FONT_SERIF }}>{escena.subValorCentral}</div>}
+            </div>
+          </CinemaAnnotate>
         </div>
       )}
 
@@ -256,47 +328,45 @@ const EscenaLeyendaRenderer: React.FC<{ escena: EscenaLeyenda; props: LeyendaAni
         const drawCircle = interpolate(frame, [10, Math.max(24, durationInFrames - 18)], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
         return (
           <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
-            {escena.dibujarCirculoSuelo && (
-              <ellipse cx="390" cy="1275" rx="160" ry="44" fill="none" stroke="#F4EBD6" strokeWidth="7" pathLength={100} strokeDasharray={100} strokeDashoffset={100 - drawCircle * 100} />
-            )}
+            {escena.dibujarCirculoSuelo && <ellipse cx="390" cy="1275" rx="160" ry="44" fill="none" stroke="#F4EBD6" strokeWidth="7" pathLength={100} strokeDasharray={100} strokeDashoffset={100 - drawCircle * 100} />}
             <MarionetaPersonajeSVG x={390} y={1085} scale={1.04} frame={frame} />
             <MarionetaNazarenoSVG x={785} y={1075} scale={0.95} tunicaHex={props.tunicaHex} acentoHex={props.acentoHex} tunicaLarga={Boolean(props.tunicaLarga)} frame={frame} fase={0.9} ritmoHz={ritmo} conCruz />
           </svg>
         );
       })()}
 
-      {escena.tipo === 'mapa_hitos' && (
-        <>
+      {escena.tipo === 'escalera_balcon' && (() => {
+        const climb = interpolate(frame, [0, Math.max(2, durationInFrames)], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: CINEMA_EASE });
+        return (
           <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
-            <rect width="1080" height="1920" fill="#B59867" />
-            <path d="M170,660 L540,560 L880,680 L830,1180 L520,1360 L210,1220 Z" fill="#8D6E46" stroke="#2A1E14" strokeWidth="8" />
+            <rect x="120" y="380" width="840" height="1140" fill="#B57A54" stroke="#22150D" strokeWidth="6" />
+            <rect x="340" y="540" width="400" height="440" fill="#2A2F35" stroke="#22150D" strokeWidth="6" />
+            <MarionetaPersonajeSVG x={280 - climb * 20} y={1180 - climb * 320} scale={0.95} frame={frame} colorChaqueta="#9E2B25" />
           </svg>
-          <div style={{ position: 'absolute', top: 380, left: 68, right: 68, display: 'flex', justifyContent: 'center' }}>
-            <div style={{ backgroundColor: '#F3E7CB', border: '5px solid #2A1E14', borderRadius: 10, padding: '20px 48px', textAlign: 'center', boxShadow: '0 18px 34px rgba(0,0,0,0.45)' }}>
-              <div style={{ color: '#8B1E1E', fontSize: autoFitFontSize(escena.cifraMapa || 'MURCIA', 58, 760, 0.58, 28), fontWeight: 900, fontFamily: 'system-ui, sans-serif' }}>{escena.cifraMapa || 'MURCIA'}</div>
-              {escena.etiquetaMapa && <div style={{ color: '#2A1E14', fontSize: 25, fontWeight: 700, marginTop: 4 }}>{escena.etiquetaMapa}</div>}
-            </div>
-          </div>
-        </>
-      )}
+        );
+      })()}
 
-      {escena.tipo === 'amanecer_cierre' && (
-        <>
-          <svg width="1080" height="1920" viewBox="0 0 1080 1920" style={{ position: 'absolute', inset: 0 }}>
-            <MarionetaPersonajeSVG x={380} y={1080} scale={1.1} frame={frame} brazosArriba />
-            <MarionetaNazarenoSVG x={740} y={1070} scale={1.02} tunicaHex={props.tunicaHex} acentoHex={props.acentoHex} tunicaLarga={Boolean(props.tunicaLarga)} frame={frame} fase={0.5} ritmoHz={ritmo} />
-          </svg>
-          <div style={{ position: 'absolute', top: 270, left: 64, right: 64, textAlign: 'center' }}>
-            <div style={{ color: '#261A10', fontSize: autoFitFontSize(escena.tituloPortada || props.serieTitulo, 64, 900, 0.56, 32), fontWeight: 900, fontFamily: 'Georgia, serif' }}>{escena.tituloPortada || props.serieTitulo}</div>
-            <div style={{ display: 'inline-block', marginTop: 18, backgroundColor: '#261A10', color: '#F3E7CB', padding: '12px 32px', borderRadius: 999, fontSize: autoFitFontSize(escena.subtituloPortada || props.serieSubtitulo, 26, 820, 0.56, 18), fontWeight: 700 }}>
-              {escena.subtituloPortada || props.serieSubtitulo}
+      {escena.tipo === 'anios_tachados' && (() => {
+        const lista = escena.aniosLista && escena.aniosLista.length ? escena.aniosLista : ['1913', '1926', '1938'];
+        const step = Math.max(1, Math.floor(durationInFrames / lista.length));
+        const idx = Math.min(lista.length - 1, Math.floor(frame / step));
+        return (
+          <div style={{ position: 'absolute', top: 520, left: 0, right: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+            <div style={{ backgroundColor: '#F1E3C2', border: '6px solid #2A1E14', borderRadius: 12, padding: '26px 88px', boxShadow: '0 22px 42px rgba(0,0,0,0.55)' }}>
+              <CinemaAnnotate type="strike" color="#B82420" strokeWidth={12} startFrame={6} durFrames={14}>
+                <span style={{ color: '#241910', fontSize: 108, fontWeight: 900, fontFamily: FONT_SANS }}>{lista[idx]}</span>
+              </CinemaAnnotate>
             </div>
+            {escena.subValorCentral && <div style={{ marginTop: 28, color: '#F5E7C4', fontSize: 34, fontWeight: 800, fontFamily: FONT_SERIF }}>{escena.subValorCentral}</div>}
           </div>
-        </>
-      )}
+        );
+      })()}
+
+      {escena.tipo === 'mapa_hitos' && <MapaHitosBlock escena={escena} />}
+      {escena.tipo === 'amanecer_cierre' && <AmanecerCierreBlock escena={escena} props={props} />}
 
       <CapaCallouts callouts={escena.callouts} />
-      <CinemaAtmosphere doradoHex={props.acentoHex} claro={esDia} opacidadGrano={0.045} />
+      <CinemaAtmosphere doradoHex={props.acentoHex} claro={esDia} opacidadGrano={0.22} />
     </AbsoluteFill>
   );
 };
@@ -324,6 +394,7 @@ export const LeyendaAnimada: React.FC<LeyendaAnimadaProps> = (props) => {
                     ? linearTiming({ durationInFrames: transFrames })
                     : springTiming({ config: { damping: 24, stiffness: 175 }, durationInFrames: transFrames })
                 }
+                motionBlur={idx % 2 === 0 ? undefined : CINEMA_SLIDE_BLUR}
               />
             )}
           </React.Fragment>
