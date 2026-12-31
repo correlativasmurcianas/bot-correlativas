@@ -663,14 +663,20 @@ def reordenar_programadas_plataforma(
         return 0
 
     buckets: dict[int, list[sqlite3.Row]] = {i: [] for i in range(16)}
+    carga_cofradia: dict[int, int] = {i: 0 for i in range(16)}
     for r in libres:
         idx_c = _ORDEN_COFRADIAS.get(str(r["cofradia_key"] or "otros"), 15)
         buckets[idx_c].append(r)
+    for r in rows:
+        idx_c = _ORDEN_COFRADIAS.get(str(r["cofradia_key"] or "otros"), 15)
+        carga_cofradia[idx_c] = carga_cofradia.get(idx_c, 0) + 1
+    # Rotación equitativa: primero las cofradías con menos piezas ya programadas en esta plataforma.
+    orden_cofradias = sorted(range(16), key=lambda i: (carga_cofradia.get(i, 0), i))
 
     ordenadas: list[sqlite3.Row] = []
     ultimo_modo = ""
     while any(buckets.values()):
-        for idx_c in range(16):
+        for idx_c in orden_cofradias:
             lst = buckets[idx_c]
             if not lst:
                 continue
