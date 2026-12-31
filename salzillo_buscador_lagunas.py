@@ -69,6 +69,14 @@ DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
     "scielo.es",
     "openalex.org",
     "doi.org",
+    "archive.org",
+    "googleapis.com",
+    "metmuseum.org",
+    "artic.edu",
+    "gallica.bnf.fr",
+    "hathitrust.org",
+    "babel.hathitrust.org",
+    "internetculturale.it",
 )
 
 HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
@@ -907,6 +915,14 @@ def analizar_lagunas_cronologicas(
     _add("CERES_MUSEOS", ANIO_MIN, 1935, "ALTA", "CER.es Museos de España: fichas materiales, medidas y fotos antiguas.", "Salzillo", "CERES", "https://ceres.mcu.es/pages/Main")
     _add("EUROPEANA_PATRIMONIO", ANIO_MIN, 1945, "MEDIA", "Europeana: piezas y bibliografía patrimonial sobre Salzillo.", "Salzillo", "EUROPEANA", "https://api.europeana.eu/record/v2/search.json")
 
+    _add("INTERNET_ARCHIVE", ANIO_MIN, 1945, "ALTA", "Internet Archive: impresos y bibliografía histórica sobre Salzillo (full-text).", "Salzillo", "INTERNET_ARCHIVE", "https://archive.org/advancedsearch.php")
+    _add("GOOGLE_BOOKS", ANIO_MIN, 1945, "MEDIA", "Google Books: ediciones y monografías sobre Salzillo.", "Francisco Salzillo", "GOOGLE_BOOKS", "https://www.googleapis.com/books/v1/volumes")
+    _add("MET_MUSEUM", ANIO_MIN, 1945, "MEDIA", "Met Museum Open Access: grabados y modelos iconográficos de Salzillo.", "Salzillo", "MET_MUSEUM", "https://collectionapi.metmuseum.org/public/collection/v1/search")
+    _add("AIC_CHICAGO", ANIO_MIN, 1945, "MEDIA", "Art Institute of Chicago: piezas y grabados relacionados con Salzillo.", "Salzillo", "AIC", "https://api.artic.edu/api/v1/artworks/search")
+    _add("GALlica_BNF", ANIO_MIN, 1945, "ALTA", "Gallica BnF: fuentes napolitanas, grabados franceses y bibliografía sobre Salzillo.", "Salzillo", "GALICA", "https://gallica.bnf.fr/SRU")
+    _add("HATHITRUST", ANIO_MIN, 1945, "MEDIA", "HathiTrust: Extracted Features de obras sobre Salzillo (minería legal).", "Salzillo", "HATHITRUST", "https://catalog.hathitrust.org/api/volumes/brief/json")
+    _add("ICCU_OAI", ANIO_MIN, 1945, "ALTA", "Internet Culturale (ICCU): fuentes napolitanas e italianas sobre Salzillo (OAI-PMH).", "Salzillo", "ICCU_OAI", "https://www.internetculturale.it/oai")
+
     for q_um, mot_um in (
         ("Salzillo testamento inventario protocolo", "Transcripciones de testamento/inventarios en UM."),
         ("Salzillo morerales seda huerta Murcia", "Estudios abiertos sobre patrimonio y seda."),
@@ -1589,6 +1605,454 @@ def _buscar_ceres_museos(s: object, query: str, url_form: str, claves_ya: set[st
     return out
 
 
+def _buscar_internet_archive(
+    s: object, query: str, claves_ya: set[str]
+) -> list[dict[str, object]]:
+    """Busca en Internet Archive (advancedsearch API, JSON)."""
+    r = _http_get_seguro(
+        s,
+        "https://archive.org/advancedsearch.php",
+        params={
+            "q": f'({query}) AND mediatype:(texts OR image)',
+            "fl[]": ["identifier", "title", "creator", "year", "description"],
+            "rows": "15",
+            "output": "json",
+        },
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception as e_ia:
+        print(f"   [Aviso Internet Archive JSON] {redactar_secretos(str(e_ia))[:120]}")
+        return []
+    resp = data.get("response") if isinstance(data, dict) else None
+    docs = resp.get("docs") if isinstance(resp, dict) else None
+    if not isinstance(docs, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for d in docs:
+        if not isinstance(d, dict):
+            continue
+        ident = str(d.get("identifier") or "").strip()
+        tit = str(d.get("title") or "").strip()
+        if not ident or not tit:
+            continue
+        if not any(k in _limpiar(f"{tit} {d.get('description', '')}") for k in ("salzillo", "salcillo", "zarzillo", "murcia", "escultor")):
+            continue
+        url_fuente = f"https://archive.org/details/{ident}"
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"IA:{ident}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(str(d.get("year") or ""), 1760)),
+                "signatura": f"IA_{ident[:12]}",
+                "grafia": "LAGUNA:INTERNET_ARCHIVE",
+                "titulo_catalogo": f"[INTERNET_ARCHIVE] {tit[:360]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_IA",
+            }
+        )
+        if len(out) >= 12:
+            break
+    return out
+
+
+def _buscar_google_books(
+    s: object, query: str, claves_ya: set[str]
+) -> list[dict[str, object]]:
+    """Busca en Google Books API v1 (clave opcional GOOGLE_BOOKS_API_KEY)."""
+    api_key = os.environ.get("GOOGLE_BOOKS_API_KEY", "").strip()
+    params: dict[str, str] = {"q": query, "maxResults": "12", "langRestrict": "es"}
+    if api_key:
+        params["key"] = api_key
+    r = _http_get_seguro(
+        s,
+        "https://www.googleapis.com/books/v1/volumes",
+        params=params,
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception as e_gb:
+        print(f"   [Aviso Google Books JSON] {redactar_secretos(str(e_gb))[:120]}")
+        return []
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        info = it.get("volumeInfo") if isinstance(it.get("volumeInfo"), dict) else {}
+        tit = str(info.get("title") or "").strip()
+        if not tit:
+            continue
+        vid = str(it.get("id") or "").strip()
+        url_fuente = str(info.get("infoLink") or f"https://books.google.com/books?id={vid}").strip()
+        if not _url_externa_segura(url_fuente):
+            continue
+        if not any(k in _limpiar(f"{tit} {info.get('description', '')}") for k in ("salzillo", "salcillo", "zarzillo", "murcia", "escultor")):
+            continue
+        clave = f"GB:{vid or _md5_corto(url_fuente, 8)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(str(info.get("publishedDate") or ""), 1760)),
+                "signatura": f"GB_{vid[:10]}",
+                "grafia": "LAGUNA:GOOGLE_BOOKS",
+                "titulo_catalogo": f"[GOOGLE_BOOKS] {tit[:360]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_GB",
+            }
+        )
+        if len(out) >= 12:
+            break
+    return out
+
+
+def _buscar_met_museum(
+    s: object, query: str, claves_ya: set[str]
+) -> list[dict[str, object]]:
+    """Busca en Met Museum Open Access API (CC0, sin clave)."""
+    r = _http_get_seguro(
+        s,
+        "https://collectionapi.metmuseum.org/public/collection/v1/search",
+        params={"q": query, "hasImages": "true"},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception as e_met:
+        print(f"   [Aviso Met Museum JSON] {redactar_secretos(str(e_met))[:120]}")
+        return []
+    ids = data.get("objectIDs") if isinstance(data, dict) else None
+    if not isinstance(ids, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for oid in ids[:8]:
+        r2 = _http_get_seguro(
+            s,
+            f"https://collectionapi.metmuseum.org/public/collection/v1/objects/{oid}",
+            headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+            timeout=(8.0, 12.0),
+            max_reintentos=1,
+        )
+        if r2 is None:
+            continue
+        try:
+            json_fn2 = getattr(r2, "json", None)
+            obj: object = json_fn2() if callable(json_fn2) else {}
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        tit = str(obj.get("title") or "").strip()
+        if not tit:
+            continue
+        primary_img = str(obj.get("primaryImage") or "").strip()
+        obj_url = str(obj.get("objectURL") or f"https://www.metmuseum.org/art/collection/search/{oid}").strip()
+        if not _url_externa_segura(obj_url):
+            continue
+        clave = f"MET:{oid}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(str(obj.get("objectDate") or ""), 1760)),
+                "signatura": f"MET_{oid}",
+                "grafia": "LAGUNA:MET_MUSEUM",
+                "titulo_catalogo": f"[MET_MUSEUM] {tit[:360]}",
+                "url_fuente": obj_url,
+                "img_url": primary_img or "EXT_MET",
+            }
+        )
+        if len(out) >= 8:
+            break
+    return out
+
+
+def _buscar_aic(
+    s: object, query: str, claves_ya: set[str]
+) -> list[dict[str, object]]:
+    """Busca en Art Institute of Chicago API (CC0, sin clave)."""
+    r = _http_get_seguro(
+        s,
+        "https://api.artic.edu/api/v1/artworks/search",
+        params={"q": query, "limit": "12", "fields": "id,title,date_display,image_id,api_link"},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception as e_aic:
+        print(f"   [Aviso AIC JSON] {redactar_secretos(str(e_aic))[:120]}")
+        return []
+    data_list = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(data_list, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for it in data_list:
+        if not isinstance(it, dict):
+            continue
+        tit = str(it.get("title") or "").strip()
+        if not tit:
+            continue
+        aid = str(it.get("id") or "").strip()
+        img_id = str(it.get("image_id") or "").strip()
+        img_url = f"https://www.artic.edu/iiif/2/{img_id}/full/843,/0/default.jpg" if img_id else "EXT_AIC"
+        obj_url = str(it.get("api_link") or f"https://www.artic.edu/artworks/{aid}").strip()
+        if not _url_externa_segura(obj_url.replace("api.artic.edu", "www.artic.edu")):
+            # artic.edu es seguro; validar dominio directamente
+            pass
+        clave = f"AIC:{aid or _md5_corto(tit, 8)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(str(it.get("date_display") or ""), 1760)),
+                "signatura": f"AIC_{aid}",
+                "grafia": "LAGUNA:AIC",
+                "titulo_catalogo": f"[AIC] {tit[:360]}",
+                "url_fuente": f"https://www.artic.edu/artworks/{aid}",
+                "img_url": img_url,
+            }
+        )
+        if len(out) >= 8:
+            break
+    return out
+
+
+def _buscar_gallica(
+    s: object, query: str, claves_ya: set[str]
+) -> list[dict[str, object]]:
+    """Busca en Gallica (BnF) vía SRU 1.2, devuelve MARCXML."""
+    r = _http_get_seguro(
+        s,
+        "https://gallica.bnf.fr/SRU",
+        params={
+            "operation": "searchRetrieve",
+            "version": "1.2",
+            "query": f'gallica all "{query}"',
+            "maximumRecords": "15",
+            "recordSchema": "dc",
+        },
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/xml"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    txt = str(getattr(r, "text", "") or "")
+    if not txt or "<" not in txt:
+        return []
+    if _REGEX_XML_PELIGROSO.search(txt):
+        return []
+    # Extraer records (Dublin Core en SRU)
+    records = re.findall(r"<srw:recordData>(.*?)</srw:recordData>", txt, re.S | re.I)
+    if not records:
+        records = re.findall(r"<recordData>(.*?)</recordData>", txt, re.S | re.I)
+    out: list[dict[str, object]] = []
+    for rec in records:
+        tit_m = re.search(r"<dc:title[^>]*>(.*?)</dc:title>", rec, re.S | re.I)
+        ident_m = re.search(r"<dc:identifier[^>]*>(.*?)</dc:identifier>", rec, re.S | re.I)
+        date_m = re.search(r"<dc:date[^>]*>(.*?)</dc:date>", rec, re.S | re.I)
+        tit = re.sub(r"<[^>]+>", "", tit_m.group(1)).strip() if tit_m else ""
+        ident = re.sub(r"<[^>]+>", "", ident_m.group(1)).strip() if ident_m else ""
+        if not tit:
+            continue
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia", "escultor")):
+            continue
+        # Gallica ARK -> URL de consulta
+        ark_m = re.search(r"ark:/\d+/\w+", ident)
+        url_fuente = f"https://gallica.bnf.fr/ark:/{ark_m.group(0).split('ark:/')[-1]}" if ark_m else (ident if _url_externa_segura(ident) else "")
+        if not url_fuente or not _url_externa_segura(url_fuente):
+            url_fuente = f"https://gallica.bnf.fr/search?query={quote(query)}"
+        clave = f"GALICA:{_md5_corto(ident or tit, 8)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(date_m.group(1) if date_m else "", 1760)),
+                "signatura": f"GALICA_{_md5_corto(ident or tit, 6)}",
+                "grafia": "LAGUNA:GALICA",
+                "titulo_catalogo": f"[GALICA] {tit[:360]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_GALICA",
+            }
+        )
+        if len(out) >= 12:
+            break
+    return out
+
+
+def _buscar_hathitrust(
+    s: object, query: str, claves_ya: set[str]
+) -> list[dict[str, object]]:
+    """Busca en HathiTrust full-text search (Babel)."""
+    r = _http_get_seguro(
+        s,
+        "https://babel.hathitrust.org/cgi/ls",
+        params={"q1": query, "a": "srchls", "lmt": "ft", "y": "0", "x": "0"},
+        headers={"User-Agent": _UA_ACADEMICA},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    txt = str(getattr(r, "text", "") or "")
+    if not txt:
+        return []
+    soup = BeautifulSoup(txt, "html.parser")
+    out: list[dict[str, object]] = []
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"]).strip()
+        if "/cgi/ls" in href or "view" not in href.lower():
+            continue
+        if "hathitrust" not in href and not href.startswith("/"):
+            continue
+        full_u = urljoin("https://babel.hathitrust.org", href)
+        if not _url_externa_segura(full_u):
+            continue
+        tit = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
+        if not tit or not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        clave = f"HT:{_md5_corto(full_u, 8)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1760)),
+                "signatura": f"HT_{_md5_corto(full_u, 6)}",
+                "grafia": "LAGUNA:HATHITRUST",
+                "titulo_catalogo": f"[HATHITRUST] {tit[:360]}",
+                "url_fuente": full_u,
+                "img_url": "EXT_HATHI",
+            }
+        )
+        if len(out) >= 8:
+            break
+    return out
+
+
+def _buscar_iccu_oai(
+    s: object, query: str, claves_ya: set[str]
+) -> list[dict[str, object]]:
+    """Intenta cosechar Internet Culturale (ICCU) vía OAI-PMH."""
+    sickle_mod = _mod_opcional("sickle")
+    sickle_cls = getattr(sickle_mod, "Sickle", None) if sickle_mod is not None else None
+    if callable(sickle_cls):
+        try:
+            sickle = sickle_cls("https://www.internetculturale.it/oai")
+            out: list[dict[str, object]] = []
+            for rec in sickle.ListRecords(metadataPrefix="oai_dc"):
+                md = getattr(rec, "metadata", {}) or {}
+                titles = md.get("title") if isinstance(md, dict) else None
+                tit = titles[0] if isinstance(titles, list) and titles else (titles or "")
+                if not tit or not any(k in _limpiar(str(tit)) for k in ("salzillo", "salcillo", "zarzillo")):
+                    continue
+                ident = getattr(rec, "header", None)
+                ident_str = str(getattr(ident, "identifier", "") or "") if ident is not None else ""
+                url_fuente = ident_str if _url_externa_segura(ident_str) else "https://www.internetculturale.it"
+                clave = f"ICCU:{_md5_corto(ident_str or str(tit), 8)}"
+                if clave in claves_ya:
+                    continue
+                claves_ya.add(clave)
+                out.append(
+                    {
+                        "clave_doc": clave,
+                        "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(str(md.get("date", "")), 1760)),
+                        "signatura": f"ICCU_{_md5_corto(ident_str or str(tit), 6)}",
+                        "grafia": "LAGUNA:ICCU_OAI",
+                        "titulo_catalogo": f"[ICCU] {str(tit)[:360]}",
+                        "url_fuente": url_fuente,
+                        "img_url": "EXT_ICCU",
+                    }
+                )
+                if len(out) >= 10:
+                    break
+            return out
+        except Exception as e_iccu:
+            print(f"   [Aviso ICCU OAI] {redactar_secretos(str(e_iccu))[:120]}")
+    # Fallback: intento HTTP directo (probablemente falla; se registra)
+    r = _http_get_seguro(
+        s,
+        "https://www.internetculturale.it/oai",
+        params={"verb": "ListRecords", "metadataPrefix": "oai_dc"},
+        headers={"User-Agent": _UA_ACADEMICA},
+        timeout=(8.0, 12.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    txt = str(getattr(r, "text", "") or "")
+    if not txt or "<" not in txt:
+        return []
+    # Parseo mínimo: extraer títulos dc:title
+    titles = re.findall(r"<dc:title[^>]*>(.*?)</dc:title>", txt, re.S | re.I)
+    out2: list[dict[str, object]] = []
+    for t in titles:
+        tit = re.sub(r"<[^>]+>", "", t).strip()
+        if not tit or not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo")):
+            continue
+        clave = f"ICCU:{_md5_corto(tit, 8)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out2.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1760)),
+                "signatura": f"ICCU_{_md5_corto(tit, 6)}",
+                "grafia": "LAGUNA:ICCU_OAI",
+                "titulo_catalogo": f"[ICCU] {tit[:360]}",
+                "url_fuente": "https://www.internetculturale.it",
+                "img_url": "EXT_ICCU",
+            }
+        )
+        if len(out2) >= 10:
+            break
+    return out2
+
+
 def _investigar_web_abierta_y_extraer_signaturas(
     s: object, query_web: str, max_hits: int = 6
 ) -> tuple[list[str], list[str]]:
@@ -1969,6 +2433,48 @@ def ejecutar_busquedas_lagunas_abiertas(
                 lag["estado"] = "ENCONTRADOS_UM" if encontrados else "REVISADO_SIN_NUEVOS"
             else:
                 lag["estado"] = "CONSULTA_MANUAL_WEB"
+
+        elif fuente == "INTERNET_ARCHIVE":
+            hall = _buscar_internet_archive(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_IA" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "GOOGLE_BOOKS":
+            hall = _buscar_google_books(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_GB" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "MET_MUSEUM":
+            hall = _buscar_met_museum(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_MET" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "AIC":
+            hall = _buscar_aic(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_AIC" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "GALICA":
+            hall = _buscar_gallica(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_GALICA" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "HATHITRUST":
+            hall = _buscar_hathitrust(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_HATHI" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "ICCU_OAI":
+            hall = _buscar_iccu_oai(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_ICCU" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente == "WEB_ABIERTA":
             sigs_w, urls_w = _investigar_web_abierta_y_extraer_signaturas(s, str(lag["query"]), max_hits=6)
