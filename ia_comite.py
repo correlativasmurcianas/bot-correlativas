@@ -22,8 +22,8 @@ try:
 
     genai = _genai
     types = _types
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [ia_comite L25] {type(e).__name__}: {str(e)[:60]}")
 
 Image: Any = None
 ImageOps: Any = None
@@ -32,24 +32,24 @@ try:
 
     Image = _Image
     ImageOps = _ImageOps
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [ia_comite L35] {type(e).__name__}: {str(e)[:60]}")
 
 requests: Any = None
 try:
     import requests as _requests
 
     requests = _requests
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [ia_comite L43] {type(e).__name__}: {str(e)[:60]}")
 
 pymupdf: Any = None
 try:
     import pymupdf as _pymupdf
 
     pymupdf = _pymupdf
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [ia_comite L51] {type(e).__name__}: {str(e)[:60]}")
 
 MODELOS_GEMINI_RESPALDO_FIJO = [
     "gemini-helium",
@@ -247,8 +247,8 @@ def _cargar_telemetria_si_aplica() -> None:
             for k, v in data.items():
                 if k not in _TEL_DATA:
                     _TEL_DATA[k] = v
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [ia_comite L246] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _compactar_telemetria(mapa: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -337,8 +337,8 @@ def _volcar_telemetria_si_dirty() -> None:
         with _LOCK:
             _TEL_DELTAS.clear()
             _TEL_DIRTY = False
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [ia_comite L336] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _registrar_tel(prov: str, mod: str, resultado: str, lat_ms: float = 0.0) -> None:
@@ -839,8 +839,8 @@ def descubrir_modelos_openrouter_gratis(es_vision: bool = False) -> list[str]:
                 if b not in out:
                     out.append(b)
             return _set_cache_modelos(cache_k, out[:5])
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [ia_comite L822] {type(e).__name__}: {str(e)[:60]}")
     return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
 
 
@@ -954,8 +954,8 @@ def _extraer_json(texto: str) -> dict[str, Any] | None:
                 return data[0]
             if isinstance(data, dict):
                 return data
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [ia_comite L937] {type(e).__name__}: {str(e)[:60]}")
     decoder = json.JSONDecoder()
     for m in re.finditer(r"\{", limpio):
         frag = re.sub(r",\s*([}\]])", r"\1", limpio[m.start():])
@@ -1770,14 +1770,14 @@ def analizar_video_multimotor(
                     if uploaded_file is not None:
                         try:
                             client.files.delete(name=uploaded_file.name)
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            print(f"   [ia_comite L1728] {type(e).__name__}: {str(e)[:60]}")
         finally:
             if tmp_path is not None and os.path.exists(tmp_path):
                 try:
                     os.remove(tmp_path)
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [ia_comite L1734] {type(e).__name__}: {str(e)[:60]}")
 
     if tira_jpg and _tiempo_restante(inicio, max_seg) > 8.0:
         prompt_tira = (
