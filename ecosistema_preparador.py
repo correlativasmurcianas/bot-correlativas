@@ -767,12 +767,19 @@ def ejecutar_preparacion(
                 estados_cola[est_c] = estados_cola.get(est_c, 0) + 1
                 encoladas.append(aid)
             else:
-                rechazadas.append(
-                    {
-                        "origen_id": pieza.origen_id,
-                        "motivo": str(res.get("motivo_rechazo") or "ya_existente_o_rechazada")[:180],
-                    }
-                )
+                motivo_rechazo = str(res.get("motivo_rechazo") or "ya_existente_o_rechazada")[:180]
+                rechazadas.append({"origen_id": pieza.origen_id, "motivo": motivo_rechazo})
+                # Solo se marca DESCARTADO el rechazo editorial del auditor (trae 'score').
+                # Los rechazos previos (derechos, duración, ya usada) no traen score y no se tocan.
+                if res.get("aprobada_por_auditor") is False and "score" in res:
+                    marcar_uso_plataforma(
+                        conn,
+                        red,
+                        pieza.origen_id,
+                        "DESCARTADO",
+                        origen_pestana=pieza.origen_pestana,
+                        notas=f"RECHAZADO_RIGOR: {motivo_rechazo}"[:300],
+                    )
 
         total_encoladas += len(encoladas)
         resumen_redes[red] = {
