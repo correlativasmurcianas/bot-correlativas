@@ -145,8 +145,8 @@ def _juzgar_y_describir_foto_vision(
             nota = max(1, min(10, int(str(res["nota"]).strip())))
             desc = str(res.get("descripcion_visual") or entidad).strip()[:160]
             return nota, desc
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [historia_ilustrada L148] {type(e).__name__}: {str(e)[:60]}")
     return 6, entidad
 
 
@@ -175,8 +175,8 @@ def _buscar_foto_carm(entidad: str, cofradia: str, destino_dir: Path, nombre_arc
         if callable(close_fn):
             try:
                 close_fn()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [historia_ilustrada L178] {type(e).__name__}: {str(e)[:60]}")
 
     for u in urls[:3]:
         try:
@@ -422,8 +422,8 @@ def _medir_duracion_audio(path_audio: Path, texto: str) -> float:
         dur = float(r.stdout.strip())
         if dur > 0.5:
             return dur
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [historia_ilustrada L425] {type(e).__name__}: {str(e)[:60]}")
     return max(6.0, round(len(texto.split()) / 2.3, 2))
 
 
@@ -615,8 +615,8 @@ def _qa_video_directo(mp4_path: Path, titulo: str, cofradia: str) -> dict[str, o
             if isinstance(res, dict):
                 nota = float(str(res.get("nota_1_10") or 0.0))
                 return {"aprobado": bool(res.get("aprobado", False)) and nota >= 6.5, "vision_verificada": True, "nota_1_10": nota, "motivo": str(res.get("diagnostico") or "")[:200]}
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [historia_ilustrada L618] {type(e).__name__}: {str(e)[:60]}")
     return {"aprobado": False, "vision_verificada": False, "nota_1_10": 0.0, "motivo": "Sin respuesta de Visión QA."}
 
 
