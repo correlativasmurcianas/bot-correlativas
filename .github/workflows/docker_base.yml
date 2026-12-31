@@ -93,6 +93,7 @@ jobs:
           ruff --version
           actionlint -version | head -n 1
           tesseract --list-langs | grep -qx "spa"
+          ocrmypdf --version
           test -d /opt/remotion_tv/node_modules
 
           echo "-> Comprobando caché de modelos ONNX/MediaPipe/FastEmbed..."
@@ -113,7 +114,7 @@ jobs:
           python - <<'PY'
           import sqlite3, sqlite_vec, fastembed
           import requests, curl_cffi, bs4, lxml, trafilatura, ddgs
-          import pymupdf, pypdfium2, img2pdf, PIL, numpy, cv2, pytesseract, mediapipe
+          import pymupdf, pypdfium2, img2pdf, PIL, numpy, cv2, pytesseract, mediapipe, ocrmypdf
           import typst, segno, rapidfuzz
           from google import genai
           import googleapiclient, google.auth, groq, onnxruntime, gradio_client
