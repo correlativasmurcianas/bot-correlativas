@@ -44,6 +44,8 @@ def estado_herramientas_respaldo() -> dict[str, object]:
         "pyav": _modulo_disponible("av"),
         "flashrank": _modulo_disponible("flashrank"),
         "surya": _modulo_disponible("surya"),
+        "sqlite_vec": _modulo_disponible("sqlite_vec"),
+        "sentence_transformers": _modulo_disponible("sentence_transformers"),
         "leanScene": _modulo_disponible("leanscene"),
         "rapidocr_error": _RAPIDOCR_ERROR,
     }
@@ -458,6 +460,46 @@ def ocr_surya_imagen(img_bytes: bytes) -> str:
         return ""
 
 
+def rag_semantico_disponible() -> bool:
+    """True si sqlite-vec y sentence-transformers están instalados."""
+    return _modulo_disponible("sqlite_vec") and _modulo_disponible("sentence_transformers")
+
+
+def embeddings_bge_m3(textos: list[str]) -> list[list[float]]:
+    """Genera embeddings con BGE-M3 si está disponible. Devuelve [] si no."""
+    if not textos or not _modulo_disponible("sentence_transformers"):
+        return []
+    try:
+        from sentence_transformers import SentenceTransformer
+
+        modelo = SentenceTransformer("BAAI/bge-m3")
+        vecs = modelo.encode(textos, normalize_embeddings=True)
+        return [list(v) for v in vecs]
+    except Exception:
+        return []
+
+
+def buscar_sqlite_vec(db_path: str, query: str, top_k: int = 5) -> list[tuple[str, float]]:
+    """Búsqueda vectorial en SQLite con sqlite-vec. Devuelve [] si no está disponible."""
+    if not query or not _modulo_disponible("sqlite_vec"):
+        return []
+    try:
+        import sqlite3
+        import sqlite_vec
+
+        conn = sqlite3.connect(db_path)
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        # El caller debe haber creado la tabla vec con columna embedding.
+        rows = conn.execute(
+            "SELECT doc_id, distance FROM vec WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
+            (query, top_k),
+        ).fetchall()
+        conn.close()
+        return [(str(r[0]), float(r[1])) for r in rows]
+    except Exception:
+        return []
+
 
 __all__ = [
     "agrupar_duplicados_perceptuales",
@@ -473,4 +515,7 @@ __all__ = [
     "extraer_frames_video_pyav",
     "reranking_flashrank",
     "ocr_surya_imagen",
+    "rag_semantico_disponible",
+    "embeddings_bge_m3",
+    "buscar_sqlite_vec",
 ]
