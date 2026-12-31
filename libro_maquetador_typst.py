@@ -163,8 +163,8 @@ def _guardar_qr_svg(url: str, path_svg: str, solo_bn: bool = True, bg_hex: str =
             if callable(save_fn):
                 save_fn(path_svg, kind="svg", scale=4, border=1, dark=dark, light=bg_hex)
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [libro_maquetador_typst L166] {type(e).__name__}: {str(e)[:60]}")
     mat = lmp_fb._generar_qr_matriz(u)
     if not mat:
         return False
