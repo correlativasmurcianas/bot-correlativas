@@ -113,8 +113,8 @@ def _descargar_readme_repo(full_name: str, token: str) -> str:
             if b64:
                 raw = base64.b64decode(b64).decode("utf-8", errors="ignore")
                 return _limpiar_readme(raw)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [radar_github_ia L116] {type(e).__name__}: {str(e)[:60]}")
     return ""
 
 
@@ -167,8 +167,8 @@ def sondear_repos_github_y_evaluar(
                     ).replace(tzinfo=timezone.utc)
                     if dt_push < limite_fecha:
                         continue
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [radar_github_ia L170] {type(e).__name__}: {str(e)[:60]}")
 
                 vistos.add(full_name.lower())
                 vistos.add(html_url.lower())
@@ -184,8 +184,8 @@ def sondear_repos_github_y_evaluar(
                 })
                 if len(candidatos) >= 4:
                     break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [radar_github_ia L187] {type(e).__name__}: {str(e)[:60]}")
         if len(candidatos) >= 4:
             break
 
