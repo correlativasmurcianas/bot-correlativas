@@ -90,8 +90,8 @@ def _descubrir_modelos_tts() -> list[str]:
             ms: object = fn()
             if isinstance(ms, list) and ms:
                 return [str(m) for m in ms if str(m).strip()]
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [story_curator L93] {type(e).__name__}: {str(e)[:60]}")
     return ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 
 
@@ -180,8 +180,8 @@ def contexto_temporal_y_liturgico(caption: str, post_fecha_es: str, ahora_es: da
             f_doc = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
             ramos = calcular_domingo_resurreccion(f_doc.year) - timedelta(days=7)
             lineas.append(f"Fecha documento histórico: {f_doc.strftime('%d/%m/%Y')} (Ramos {f_doc.year}={ramos.strftime('%d/%m/%Y')}).")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [story_curator L183] {type(e).__name__}: {str(e)[:60]}")
     return "\n".join(lin for lin in lineas if lin)
 
 
@@ -190,8 +190,8 @@ def cargar_fuente(path: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.Im
         if os.path.exists(p):
             try:
                 return ImageFont.truetype(p, size)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [story_curator L193] {type(e).__name__}: {str(e)[:60]}")
     return ImageFont.load_default()
 
 
@@ -720,8 +720,8 @@ def _medir_duracion_audio(path_audio: str, texto_respaldo: str = "") -> float:
         dur = float(r.stdout.strip())
         if dur > 0.5:
             return dur
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [story_curator L723] {type(e).__name__}: {str(e)[:60]}")
     palabras = len(texto_respaldo.split())
     return max(6.0, round(palabras / 2.45, 2))
 
@@ -887,8 +887,8 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
                     with open(destino, "wb") as f:
                         f.write(r.content)
                     return destino, start_sec
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [story_curator L890] {type(e).__name__}: {str(e)[:60]}")
     raise RuntimeError("No se pudo descargar ninguna marcha libre de derechos.")
 
 
@@ -926,8 +926,8 @@ def _obtener_logo_corporativo_pil() -> Image.Image | None:
                 if b:
                     with Image.open(io.BytesIO(b)) as im:
                         return im.convert("RGBA")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [story_curator L929] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -944,8 +944,8 @@ def descargar_drive_por_id(file_id: str) -> bytes:
                 data = fh.getvalue()
                 if data and len(data) > 300:
                     return data
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [story_curator L947] {type(e).__name__}: {str(e)[:60]}")
     s = cffi_requests.Session(impersonate="chrome")
     try:
         for url in (
@@ -961,13 +961,13 @@ def descargar_drive_por_id(file_id: str) -> bytes:
                     and "text/html" not in (r.headers.get("content-type") or "").lower()
                 ):
                     return bytes(r.content)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [story_curator L964] {type(e).__name__}: {str(e)[:60]}")
     finally:
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [story_curator L969] {type(e).__name__}: {str(e)[:60]}")
     return b""
 
 
@@ -1056,8 +1056,8 @@ def _detectar_sujeto_saliencia_opencv(img_pil: Image.Image) -> tuple[float, floa
             x1 = min(1.0, float(np.percentile(xs, 96)) / float(sw) + 0.04)
             if (y1 - y0) >= 0.14 and (x1 - x0) >= 0.14:
                 return y0, x0, y1, x1
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [story_curator L1059] {type(e).__name__}: {str(e)[:60]}")
     return 0.12, 0.18, 0.88, 0.82
 
 
@@ -1102,8 +1102,8 @@ def _analizar_contexto_y_encuadre_vision(
                     if txt and len(txt) <= 50 and "no puedo" not in txt.lower():
                         subtitulo = txt
                 caja_vis = _normalizar_caja_sujeto(d.get("caja_sujeto"))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [story_curator L1105] {type(e).__name__}: {str(e)[:60]}")
 
     caja_final = caja_vis if caja_vis is not None else _detectar_sujeto_saliencia_opencv(img_pil)
     return subtitulo, caja_final
