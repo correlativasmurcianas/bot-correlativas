@@ -41,6 +41,7 @@ USAR_OCR = os.environ.get("USAR_OCR", "true").strip().lower() in ("1", "true", "
 MAX_SEGUNDOS = max(120, int(os.environ.get("MAX_SEGUNDOS_BUSQUEDA", "720") or 720))
 
 TAB_RESULTADOS = "Buscador_Resultados"
+TAB_RAG_ESTADO = "RAG_Estado"
 CACHE_OCR_NOMBRE = "cache_ocr_buscador.json.gz"
 OUT_DIR = os.path.join(os.getcwd(), "out_busqueda")
 
@@ -223,28 +224,162 @@ def _extraer_texto_pdf_o_imagen(raw: bytes, ubicacion: str = "", usar_ocr: bool 
     return pags_txt
 
 
-def _cargar_cache_ocr_drive(drive_svc) -> tuple[dict, str]:
+def _leer_estado_rag(sheets_svc) -> dict[str, str]:
+    try:
+        rows = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_RAG_ESTADO}'!A2:C",
+        ).execute().get("values", [])
+    except Exception:
+        return {}
+    estado: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 2:
+            continue
+        clave, valor = str(row[0]).strip(), str(row[1]).strip()
+        if clave and valor:
+            estado[clave] = valor
+    return estado
+
+
+def _guardar_estado_rag(sheets_svc, clave: str, valor: str) -> None:
+    if not sheets_svc or not clave or not valor:
+        return
+    try:
+        meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
+        tabs = {str(s["properties"]["title"]) for s in meta.get("sheets", [])}
+        if TAB_RAG_ESTADO not in tabs:
+            sheets_svc.spreadsheets().batchUpdate(
+                spreadsheetId=SHEET_ID,
+                body={"requests": [{"addSheet": {"properties": {"title": TAB_RAG_ESTADO}}}]},
+            ).execute()
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_RAG_ESTADO}'!A1:C1",
+                valueInputOption="RAW",
+                body={"values": [["Clave", "Valor", "Actualizado"]]},
+            ).execute()
+        rows = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_RAG_ESTADO}'!A2:C",
+        ).execute().get("values", [])
+        fila = None
+        for idx, row in enumerate(rows, start=2):
+            if isinstance(row, list) and row and str(row[0]).strip() == clave:
+                fila = idx
+                break
+        ahora = datetime.now(TZ_ES).strftime("%Y-%m-%d %H:%M:%S")
+        vals = [[clave, valor, ahora]]
+        if fila is not None:
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_RAG_ESTADO}'!A{fila}:C{fila}",
+                valueInputOption="RAW",
+                body={"values": vals},
+            ).execute()
+        else:
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_RAG_ESTADO}'!A:C",
+                valueInputOption="RAW",
+                body={"values": vals},
+            ).execute()
+    except Exception:
+        pass
+
+
+def _buscar_drive_personal_archivo(nombre: str) -> list[str]:
+    if not DRIVE_UPLOAD_URL or not nombre:
+        return []
+    pay = {"accion": "buscar_archivo_drive_personal", "nombre": nombre}
+    if WEBAPP_SECRET:
+        pay["secret"] = WEBAPP_SECRET
+    try:
+        r = requests.post(DRIVE_UPLOAD_URL, json=pay, allow_redirects=False, timeout=18)
+        texto = ""
+        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+            recho = requests.get(r.headers["Location"], timeout=18)
+            if recho.status_code == 200:
+                texto = recho.text.strip()
+        elif r.status_code == 200:
+            texto = r.text.strip()
+        if not texto.startswith("{"):
+            return []
+        data: object = json.loads(texto)
+        if not isinstance(data, dict):
+            return []
+        files = data.get("files")
+        if not isinstance(files, list):
+            return []
+        ids: list[str] = []
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            fid = str(item.get("id") or "").strip()
+            if fid and fid not in ids:
+                ids.append(fid)
+        return ids
+    except Exception:
+        return []
+
+
+def _descargar_publico_drive(fid: str) -> bytes:
+    if not fid:
+        return b""
+    try:
+        r = requests.get(
+            "https://drive.usercontent.google.com/download",
+            params={"id": fid, "export": "download", "confirm": "t"},
+            timeout=50,
+        )
+        if r.status_code != 200 or len(r.content) < 100:
+            return b""
+        if "text/html" in str(r.headers.get("Content-Type") or "").lower():
+            return b""
+        return r.content
+    except Exception:
+        return b""
+
+
+def _cargar_cache_ocr_drive(drive_svc, sheets_svc=None) -> tuple[dict, str]:
+    estado = _leer_estado_rag(sheets_svc) if sheets_svc is not None else {}
+    candidatos: list[str] = []
+    fid_est = estado.get("cache_ocr_file_id", "").strip()
+    if fid_est:
+        candidatos.append(fid_est)
     try:
         res = drive_svc.files().list(
             q=f"name = '{CACHE_OCR_NOMBRE}' and trashed = false",
             orderBy="modifiedTime desc", pageSize=2, fields="files(id)",
             includeItemsFromAllDrives=True, supportsAllDrives=True,
         ).execute()
-        files = res.get("files") or []
-        if not files:
-            return {}, ""
-        fid = files[0]["id"]
-        raw = _descargar_drive_bytes(drive_svc, fid)
-        if raw:
-            data = json.loads(gzip.decompress(raw).decode("utf-8"))
-            if isinstance(data, dict):
-                return data, fid
+        for item in res.get("files") or []:
+            fid_api = str(item.get("id") or "").strip()
+            if fid_api and fid_api not in candidatos:
+                candidatos.append(fid_api)
     except Exception:
         pass
-    return {}, ""
+    for fid_apps in _buscar_drive_personal_archivo(CACHE_OCR_NOMBRE):
+        if fid_apps not in candidatos:
+            candidatos.append(fid_apps)
+    for fid in candidatos[:8]:
+        raw = _descargar_drive_bytes(drive_svc, fid)
+        if not raw:
+            raw = _descargar_publico_drive(fid)
+        if not raw:
+            continue
+        try:
+            data = json.loads(gzip.decompress(raw).decode("utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            if sheets_svc is not None and fid != fid_est:
+                _guardar_estado_rag(sheets_svc, "cache_ocr_file_id", fid)
+            return data, fid
+    return {}, fid_est
 
 
-def _guardar_cache_ocr_drive(cache_ocr: dict, old_fid: str) -> str:
+def _guardar_cache_ocr_drive(cache_ocr: dict, old_fid: str, sheets_svc=None) -> str:
     if not DRIVE_UPLOAD_URL or not cache_ocr:
         return old_fid
     try:
@@ -259,7 +394,8 @@ def _guardar_cache_ocr_drive(cache_ocr: dict, old_fid: str) -> str:
             pay["secret"] = WEBAPP_SECRET
         r = requests.post(DRIVE_UPLOAD_URL, json=pay, timeout=45)
         if r.status_code == 200 and r.text.strip().startswith("{"):
-            new_id = str(r.json().get("id") or "")
+            data: object = json.loads(r.text)
+            new_id = str(data.get("id") or "").strip() if isinstance(data, dict) else ""
             if new_id:
                 if old_fid and old_fid != new_id:
                     del_p = {"accion": "eliminar_archivo", "fileId": old_fid}
@@ -269,6 +405,8 @@ def _guardar_cache_ocr_drive(cache_ocr: dict, old_fid: str) -> str:
                         requests.post(DRIVE_UPLOAD_URL, json=del_p, timeout=20)
                     except Exception:
                         pass
+                if sheets_svc is not None:
+                    _guardar_estado_rag(sheets_svc, "cache_ocr_file_id", new_id)
                 return new_id
     except Exception:
         pass
@@ -489,7 +627,7 @@ def main() -> int:
             vistos_ids.add(it["fid"])
             cola_unicos.append(it)
 
-    cache_ocr, cache_fid = _cargar_cache_ocr_drive(drive_svc) if cola_unicos else ({}, "")
+    cache_ocr, cache_fid = _cargar_cache_ocr_drive(drive_svc, sheets_svc) if cola_unicos else ({}, "")
     if cache_ocr:
         print(f"   ⚡ Caché OCR cargada desde Drive ({len(cache_ocr)} archivo(s) instantáneos).")
 
@@ -532,12 +670,12 @@ def main() -> int:
             if escaneados % 10 == 0 or escaneados == total_pend:
                 print(f"   🔎 Progreso Drive: {escaneados}/{total_pend} ({int(time.time() - t0)}s) | Hallazgos totales: {len(resultados)}")
             if cache_modificada and escaneados % 80 == 0:
-                cache_fid = _guardar_cache_ocr_drive(cache_ocr, cache_fid)
+                cache_fid = _guardar_cache_ocr_drive(cache_ocr, cache_fid, sheets_svc)
                 cache_modificada = False
                 print(f"   💾 Guardado intermedio de caché OCR ({len(cache_ocr)} archivos).")
 
     if cache_modificada:
-        _guardar_cache_ocr_drive(cache_ocr, cache_fid)
+        _guardar_cache_ocr_drive(cache_ocr, cache_fid, sheets_svc)
         print(f"   💾 Caché OCR actualizada en Drive ({len(cache_ocr)} archivo(s) indexados para búsquedas de 3s).")
 
     print("\n==================== RESUMEN DE COINCIDENCIAS ====================")
