@@ -88,6 +88,9 @@ DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
     "commons.wikimedia.org",
     "wikidata.org",
     "query.wikidata.org",
+    "dialnet.unirioja.es",
+    "recolecta.fecyt.es",
+    "doaj.org",
 )
 
 HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
@@ -941,6 +944,9 @@ def analizar_lagunas_cronologicas(
     _add("DPLA", ANIO_MIN, 1945, "MEDIA", "DPLA: biblioteca digital estadounidense con fondos sobre Salzillo.", "Salzillo", "DPLA", "https://api.dp.la/v2/items")
     _add("WIKIMEDIA_COMMONS", ANIO_MIN, 2026, "ALTA", "Wikimedia Commons: imágenes de obras de Salzillo.", "Salzillo", "WIKIMEDIA_COMMONS", "https://commons.wikimedia.org/w/index.php?search=Salzillo")
     _add("WIKIDATA_SALZILLO", ANIO_MIN, 2026, "ALTA", "Wikidata: obras y entidades estructuradas de Salzillo (SPARQL).", "Salzillo", "WIKIDATA_SALZILLO", "https://www.wikidata.org/wiki/Q356169")
+    _add("DIALNET", ANIO_MIN, 2026, "ALTA", "Dialnet: repositorio académico español con artículos y tesis sobre Salzillo.", "Salzillo", "DIALNET", "https://dialnet.unirioja.es/servlet/busquedadoc")
+    _add("RECOLECTA", ANIO_MIN, 2026, "MEDIA", "Recolecta: repositorios institucionales españoles con documentos sobre Salzillo.", "Salzillo", "RECOLECTA", "https://recolecta.fecyt.es/search")
+    _add("DOAJ", ANIO_MIN, 2026, "MEDIA", "DOAJ: revistas de acceso abierto con artículos sobre Salzillo.", "Salzillo", "DOAJ", "https://doaj.org/search/articles")
 
     for q_um, mot_um in (
         ("Salzillo testamento inventario protocolo", "Transcripciones de testamento/inventarios en UM."),
@@ -2564,6 +2570,159 @@ def _buscar_wikidata(
     return out[:25]
 
 
+def _buscar_dialnet(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Busca en Dialnet (repositorio académico español) documentos sobre Salzillo."""
+    r = _http_get_seguro(
+        s,
+        "https://dialnet.unirioja.es/servlet/busquedadoc",
+        params={"query": query, "tipodoc": "ALL"},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "text/html"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    html = str(getattr(r, "text", "") or "")
+    out: list[dict[str, object]] = []
+    for m in re.finditer(r'href="([^"]*(?:articulo|tesis|libro|documento)[^"]*codigo=\d+[^"]*)"[^>]*>([^<]{8,200})', html, re.IGNORECASE):
+        url_rel, tit = m.group(1).strip(), re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        if not tit or len(tit) < 8:
+            continue
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        url_fuente = url_rel if url_rel.startswith("http") else f"https://dialnet.unirioja.es{url_rel}"
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"DIALNET:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1780)),
+                "signatura": f"DIALNET_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[DIALNET] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out[:12]
+
+
+def _buscar_recolecta(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Busca en Recolecta (repositorios institucionales españoles) documentos sobre Salzillo."""
+    r = _http_get_seguro(
+        s,
+        "https://recolecta.fecyt.es/search",
+        params={"query": query},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "text/html"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    html = str(getattr(r, "text", "") or "")
+    out: list[dict[str, object]] = []
+    for m in re.finditer(r'href="([^"]*(?:record|item|handle|article)[^"]*)"[^>]*>([^<]{8,200})', html, re.IGNORECASE):
+        url_rel, tit = m.group(1).strip(), re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        if not tit or len(tit) < 8:
+            continue
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        url_fuente = url_rel if url_rel.startswith("http") else f"https://recolecta.fecyt.es{url_rel}"
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"RECOLECTA:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1780)),
+                "signatura": f"RECOLECTA_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[RECOLECTA] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out[:12]
+
+
+def _buscar_doaj(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Busca artículos en DOAJ (Directory of Open Access Journals)."""
+    r = _http_get_seguro(
+        s,
+        f"https://doaj.org/api/search/articles/{query}",
+        params={"pageSize": "10"},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception:
+        return []
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return []
+    out: list[dict[str, object]] = []
+    for wk in results:
+        if not isinstance(wk, dict):
+            continue
+        bib = wk.get("bibjson") if isinstance(wk.get("bibjson"), dict) else {}
+        tit = str(bib.get("title") or "").strip()
+        if not tit:
+            continue
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        links = bib.get("link")
+        url_fuente = ""
+        if isinstance(links, list):
+            for lk in links:
+                if isinstance(lk, dict) and lk.get("url"):
+                    url_fuente = str(lk.get("url"))
+                    break
+        if not url_fuente:
+            url_fuente = str(wk.get("id") or "")
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"DOAJ:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(str(bib.get("year") or tit), 1780)),
+                "signatura": f"DOAJ_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[DOAJ] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out[:10]
+
+
 def _investigar_web_abierta_y_extraer_signaturas(
     s: object, query_web: str, max_hits: int = 6
 ) -> tuple[list[str], list[str]]:
@@ -3025,6 +3184,24 @@ def ejecutar_busquedas_lagunas_abiertas(
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_DPLA" if hall else "REVISADO_SIN_NUEVOS"
 
+        elif fuente == "DIALNET":
+            hall = _buscar_dialnet(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_DIALNET" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "RECOLECTA":
+            hall = _buscar_recolecta(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_RECOLECTA" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "DOAJ":
+            hall = _buscar_doaj(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_DOAJ" if hall else "REVISADO_SIN_NUEVOS"
+
         elif fuente == "WIKIMEDIA_COMMONS":
             hall = _buscar_wikimedia_commons(s, str(lag["query"]), claves_indice_ya)
             nuevos_indice.extend(hall)
@@ -3072,6 +3249,22 @@ def ejecutar_busquedas_lagunas_abiertas(
             if hall_w:
                 nuevos_indice.extend(hall_w)
                 print(f"   ✓ [Académico/Web→CARM] {sig_w} devolvió {len(hall_w)} documento(s) digitalizado(s).")
+
+    # Enriquecimiento NER (prosopografía) sobre títulos encontrados (opcional)
+    try:
+        import herramientas_respaldo as _hr_ner
+        if _hr_ner.ner_disponible():
+            for _d in nuevos_indice:
+                if not isinstance(_d, dict):
+                    continue
+                _tit = str(_d.get("titulo_catalogo") or "")
+                if not _tit:
+                    continue
+                _ents = _hr_ner.extraer_entidades_ner(_tit)
+                if _ents:
+                    _d["entidades_ner"] = _ents
+    except Exception:
+        pass
 
     print(f"   [Red Lagunas] {redactar_secretos(str(obtener_resumen_circuitos()))}")
     return lagunas, nuevos_indice
