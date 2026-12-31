@@ -1316,8 +1316,20 @@ def _dividir_subfolios_paquetes(
                 sauv_jpg = _paq_bytes(paq, "sauv_jpg")
                 if modelo_kraken and len(sub_folios) < 6:
                     htr_txt, htr_lineas = ejecutar_kraken_con_lineas(sauv_jpg, modelo_kraken)
+                    if not str(htr_txt or "").strip():
+                        try:
+                            import herramientas_respaldo as _hr
+                            htr_txt = _hr.ocr_surya_imagen(sauv_jpg)
+                        except Exception:
+                            htr_txt = ""
                 elif callable(htr_raw) and len(sub_folios) < 5:
                     htr_txt = str(htr_raw(sauv_jpg) or "")
+                    if not htr_txt.strip():
+                        try:
+                            import herramientas_respaldo as _hr
+                            htr_txt = _hr.ocr_surya_imagen(sauv_jpg)
+                        except Exception:
+                            htr_txt = ""
             sub_folios.append(
                 {
                     "indice_pag": idx,

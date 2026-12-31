@@ -39,6 +39,9 @@ def estado_herramientas_respaldo() -> dict[str, object]:
         "imagehash": _modulo_disponible("imagehash"),
         "docling": _modulo_disponible("docling"),
         "faster_whisper": _modulo_disponible("faster_whisper"),
+        "surya": _modulo_disponible("surya"),
+        "sqlite_vec": _modulo_disponible("sqlite_vec"),
+        "sentence_transformers": _modulo_disponible("sentence_transformers"),
         "leanScene": _modulo_disponible("leanscene"),
         "rapidocr_error": _RAPIDOCR_ERROR,
     }
@@ -291,6 +294,73 @@ def transcribir_audio_faster_whisper(ruta_o_bytes, *, modelo: str = "tiny", idio
         return ""
 
 
+def ocr_surya_imagen(img_bytes: bytes) -> str:
+    """OCR con Surya (opcional, requiere torch + surya-ocr, licencia GPL-3.0). Devuelve '' si no está instalado."""
+    if not img_bytes or not _modulo_disponible("surya"):
+        return ""
+    try:
+        import io as _io
+        from PIL import Image
+        from surya.ocr import run_ocr
+        from surya.model.detection.model import load_model as load_det, load_processor as load_det_proc
+        from surya.model.recognition.model import load_model as load_rec, load_processor as load_rec_proc
+
+        img = Image.open(_io.BytesIO(img_bytes)).convert("RGB")
+        det_model, det_proc = load_det(), load_det_proc()
+        rec_model, rec_proc = load_rec(), load_rec_proc()
+        langs = ["es"]
+        res = run_ocr([img], [langs], det_model, det_proc, rec_model, rec_proc)
+        out_lines = []
+        for page in (res or []):
+            for line in (getattr(page, "text_lines", None) or []):
+                t = getattr(line, "text", None)
+                if t:
+                    out_lines.append(str(t))
+        return "\n".join(out_lines).strip()
+    except Exception:
+        return ""
+
+
+def rag_semantico_disponible() -> bool:
+    """True si sqlite-vec y sentence-transformers están instalados."""
+    return _modulo_disponible("sqlite_vec") and _modulo_disponible("sentence_transformers")
+
+
+def embeddings_bge_m3(textos: list[str]) -> list[list[float]]:
+    """Genera embeddings con BGE-M3 si está disponible. Devuelve [] si no."""
+    if not textos or not _modulo_disponible("sentence_transformers"):
+        return []
+    try:
+        from sentence_transformers import SentenceTransformer
+
+        modelo = SentenceTransformer("BAAI/bge-m3")
+        vecs = modelo.encode(textos, normalize_embeddings=True)
+        return [list(v) for v in vecs]
+    except Exception:
+        return []
+
+
+def buscar_sqlite_vec(db_path: str, query: str, top_k: int = 5) -> list[tuple[str, float]]:
+    """Búsqueda vectorial en SQLite con sqlite-vec. Devuelve [] si no está disponible."""
+    if not query or not _modulo_disponible("sqlite_vec"):
+        return []
+    try:
+        import sqlite3
+        import sqlite_vec
+
+        conn = sqlite3.connect(db_path)
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        rows = conn.execute(
+            "SELECT doc_id, distance FROM vec WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
+            (query, top_k),
+        ).fetchall()
+        conn.close()
+        return [(str(r[0]), float(r[1])) for r in rows]
+    except Exception:
+        return []
+
+
 __all__ = [
     "agrupar_duplicados_perceptuales",
     "distancia_hamming_hex",
@@ -300,4 +370,8 @@ __all__ = [
     "ranking_bm25s",
     "extraer_texto_pdf_docling",
     "transcribir_audio_faster_whisper",
+    "ocr_surya_imagen",
+    "rag_semantico_disponible",
+    "embeddings_bge_m3",
+    "buscar_sqlite_vec",
 ]
