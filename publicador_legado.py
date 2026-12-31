@@ -129,13 +129,13 @@ def _descargar_video_drive(file_id: str, drive_svc=None) -> bytes:
                 r = s.get(u, timeout=60)
                 if r.status_code == 200 and len(r.content) > 25_000 and "text/html" not in (r.headers.get("content-type") or "").lower():
                     return r.content
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [publicador_legado L132] {type(e).__name__}: {str(e)[:60]}")
     finally:
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [publicador_legado L137] {type(e).__name__}: {str(e)[:60]}")
     return b""
 
 
