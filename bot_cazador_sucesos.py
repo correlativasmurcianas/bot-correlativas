@@ -1,9 +1,9 @@
 import base64
+import difflib
 import html
 import io
 import json
 import os
-import difflib
 import re
 import sys
 import time
@@ -20,6 +20,7 @@ from googleapiclient.errors import HttpError
 from PIL import Image, ImageOps
 
 import ia_comite
+import herramientas_respaldo
 from herramientas_respaldo import ocr_rapidocr_imagen
 
 try:
@@ -277,15 +278,12 @@ def _titulo_similar(a: str, b: str, umbral: float = 0.72) -> bool:
 
 def _http_get_con_reintento(s, url: str, timeout: int = 14, reintentos: int = 2, **kw):
     """GET con reintentos simples para descargas frágiles."""
-    ultimo = None
     for intento in range(reintentos + 1):
         try:
             r = s.get(url, timeout=timeout, **kw)
             if r.status_code == 200:
                 return r
-            ultimo = r
-        except Exception as e:
-            ultimo = e
+        except Exception:
             if intento < reintentos:
                 time.sleep(1.5 * (intento + 1))
     return None
@@ -481,8 +479,8 @@ def _buscar_la_opinion(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
     q_clean = re.sub(r"\s+", " ", q_clean).strip()
     docs, vistos, raw_hits = [], set(), 0
     try:
-        r = s.get(f"https://www.laopiniondemurcia.es/buscar/?q={quote(q_clean)}&page={pag}", timeout=14)
-        if r.status_code != 200:
+        r = _http_get_con_reintento(s, f"https://www.laopiniondemurcia.es/buscar/?q={quote(q_clean)}&page={pag}", timeout=14)
+        if not r or getattr(r, "status_code", 0) != 200:
             return [], 0
         soup = BeautifulSoup(r.text, "html.parser")
         for a in soup.find_all("a", href=True):
@@ -778,7 +776,7 @@ def main():
 
     hem_rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:H")).get("values", [])
     existentes = {str(r[0]).strip() for r in hem_rows if r and r[0]}
-    titulos_existentes = {str(r[0]).strip() for r in hem_rows if r and r[0]}
+    titulos_existentes = {str(r[4]).strip() if (len(r) > 4 and r[4]) else str(r[0]).strip() for r in hem_rows if r and r[0]}
     registrados = {
         (_norm_fecha(r[1] if len(r) > 1 else ""), _limpiar(r[2] if len(r) > 2 else ""), _clave_cofradia(r[3] if len(r) > 3 else ""))
         for r in hem_rows if r and len(r) > 1
@@ -884,9 +882,8 @@ def main():
                     # Enriquecimiento NER (prosopografía) sobre el texto extraído
                     texto_ner = ""
                     try:
-                        import herramientas_respaldo as _hr_ner
-                        if _hr_ner.ner_disponible() and ventana:
-                            _ents = _hr_ner.extraer_entidades_ner(str(ventana)[:1500])
+                        if herramientas_respaldo.ner_disponible() and ventana:
+                            _ents = herramientas_respaldo.extraer_entidades_ner(str(ventana)[:1500])
                             if _ents:
                                 texto_ner = "\n[ENTIDADES NER] " + ", ".join(
                                     f"{e.get('texto')} ({e.get('tipo')})" for e in _ents[:12]
@@ -952,6 +949,8 @@ def main():
                         val_n = max(7, min(10, int(m_val.group()))) if m_val else 9
                         filas_sheet.append([nom, f_doc, per, cof_s, it.get("resumen", ""), it.get("anecdota", ""), val_n, "SIN USAR", f"BOT-CAZADOR ({ahora_h})", url_dr])
                         registrados.add((f_norm, per_l, _clave_cofradia(cof_s)))
+                        if it.get("resumen"):
+                            titulos_existentes.add(str(it.get("resumen")))
 
                     _sheets_exec(sheets_svc.spreadsheets().values().append(
                         spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A:J", valueInputOption="RAW", body={"values": filas_sheet},
