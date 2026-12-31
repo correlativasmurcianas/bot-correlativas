@@ -56,8 +56,8 @@ DRIVE_UPLOAD_URL = os.environ.get("DRIVE_UPLOAD_URL", "").strip()
 WEBAPP_SECRET = os.environ.get("WEBAPP_SECRET", "").strip()
 
 MAX_CHARS_ARCHIVO_OBJ = 180_000
-MAX_CHARS_CONTEXTO_TOTAL = 22_000
-MAX_CHARS_ARCHIVO_ENTERO_PROMPT = 16_000
+MAX_CHARS_CONTEXTO_TOTAL = 11_500
+MAX_CHARS_ARCHIVO_ENTERO_PROMPT = 10_000
 UMBRAL_MODO_PARCHES_CHARS = 10_000
 MAX_TIEMPO_JOB_S = 780
 
@@ -152,6 +152,16 @@ def _extraer_tokens_busqueda(*textos: str) -> set[str]:
     return tokens
 
 
+def _lineas_citadas_en_consulta(consulta_txt: str) -> set[int]:
+    """Extrae números de línea citados en el error ('line 183', 'línea 183', '.py:183', 'L183')."""
+    nums: set[int] = set()
+    for m in re.finditer(r"(?:\bl[ií]nea\s+|\bline\s+|\.py:|\bL)(\d{1,5})\b", consulta_txt, re.I):
+        n = int(m.group(1))
+        if 1 <= n <= 100_000:
+            nums.add(n)
+    return nums
+
+
 def _construir_vista_archivo_inteligente(
     rel: str, raw: str, consulta_txt: str, budget_chars: int
 ) -> str:
@@ -161,6 +171,7 @@ def _construir_vista_archivo_inteligente(
 
     lineas = raw.splitlines()
     tokens = _extraer_tokens_busqueda(consulta_txt, os.path.basename(rel))
+    lineas_citadas = _lineas_citadas_en_consulta(consulta_txt)
     partes: list[str] = []
     usado = 0
 
@@ -195,6 +206,8 @@ def _construir_vista_archivo_inteligente(
                     nom_low = node.name.lower()
                     score = sum(8 for t in tokens if t in nom_low) + sum(1 for t in tokens if t in seg_low)
                     # Bonus si el bloque coincide con una línea citada en el error anterior
+                    if any(ini <= ln <= fin for ln in lineas_citadas):
+                        score += 60
                     if f"line {ini}" in consulta_txt.lower() or node.name in consulta_txt:
                         score += 20
                     bloques.append((score, ini, fin, seg))
@@ -209,9 +222,17 @@ def _construir_vista_archivo_inteligente(
                     continue
                 if usado >= budget_chars - 300:
                     break
+                ini_mostrado = ini
                 if len(seg) > max(1200, budget_chars - usado):
-                    seg = seg[: max(800, budget_chars - usado - 120)]
-                if _agregar(f"BLOQUE L{ini}-L{fin} (score={sc})", seg):
+                    seg_lineas = seg.splitlines()
+                    citadas_bloque = [ln for ln in lineas_citadas if ini <= ln <= fin]
+                    if citadas_bloque:
+                        ln_ref = min(citadas_bloque, key=lambda x: abs(x - ini))
+                        offset = max(0, min(ln_ref - ini - 15, len(seg_lineas) - 1))
+                        seg_lineas = seg_lineas[offset:]
+                        ini_mostrado = ini + offset
+                    seg = "\n".join(seg_lineas)[: max(800, budget_chars - usado - 120)]
+                if _agregar(f"BLOQUE L{ini_mostrado}-L{fin} (score={sc})", seg):
                     elegidos.append((ini, fin, seg))
                 if len(elegidos) >= 6:
                     break
@@ -227,6 +248,9 @@ def _construir_vista_archivo_inteligente(
         sc = sum(1 for t in tokens if t in ll)
         if sc > 0:
             puntuadas.append((sc, idx))
+    for ln in lineas_citadas:
+        if 1 <= ln <= len(lineas):
+            puntuadas.append((999, ln - 1))
     puntuadas.sort(key=lambda x: (-x[0], x[1]))
 
     rangos: list[tuple[int, int]] = []
@@ -771,7 +795,9 @@ def _generar_cambios_en_rama(
 
         consulta_slice = f"{tit}\n{que_falla}\n{que_hara}\n{notas}\n{ultimo_error}"
         n_files = max(1, len(contexto_archivos))
-        budget_por_archivo = max(6000, MAX_CHARS_CONTEXTO_TOTAL // n_files)
+        budget_por_archivo = max(
+            1, min(MAX_CHARS_ARCHIVO_ENTERO_PROMPT, MAX_CHARS_CONTEXTO_TOTAL // n_files)
+        )
         bloques_ctx: list[str] = []
         for rel_a, raw_a in contexto_archivos.items():
             vista = _construir_vista_archivo_inteligente(rel_a, raw_a, consulta_slice, budget_por_archivo)
@@ -1007,7 +1033,7 @@ def _cargar_muestra_sandbox(rm: Any) -> dict[str, Any] | None:
                 doc = pymupdf.open(stream=b_orig, filetype="pdf")
                 try:
                     pix = doc[max(0, min(len(doc) - 1, pag - 1))].get_pixmap(dpi=190, alpha=False)
-                    orig_img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                    orig_img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                 finally:
                     doc.close()
             else:
