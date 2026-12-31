@@ -496,9 +496,9 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
 
     if DDGS is not None:
         sitios = (
-            "(site:laverdad.es OR site:laopiniondemurcia.es OR site:regmurcia.com)"
+            "(site:laverdad.es OR site:laopiniondemurcia.es OR site:regmurcia.com OR site:murcia.com)"
             if pag % 2 == 1
-            else "(site:prensahistorica.mcu.es OR site:hemerotecadigital.bne.es OR site:regmurcia.com)"
+            else "(site:prensahistorica.mcu.es OR site:hemerotecadigital.bne.es OR site:regmurcia.com OR site:abc.es)"
         )
         try:
             for it in list(DDGS(timeout=12).text(f"{q_clean} {sitios}", region="es-es", max_results=7)):
@@ -596,7 +596,7 @@ def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | 
                     return ri.content, "jpg", "image/jpeg", ""
         except Exception as e:
             print(f"   [bot_cazador L597] {type(e).__name__}: {str(e)[:60]}")
-    elif doc["origen"] == "WEB":
+    elif doc["origen"] in ("WEB", "LO"):
         try:
             rw = s.get(doc["url_web"], timeout=14)
             if rw.status_code == 200 and len(rw.text) > 500:
