@@ -34,16 +34,16 @@ try:
     import ia_comite as _ia_comite
 
     ia_comite = _ia_comite
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [auditor_ig L37] {type(e).__name__}: {str(e)[:60]}")
 
 anti_slop_es: Any = None
 try:
     import anti_slop_es as _anti_slop_es
 
     anti_slop_es = _anti_slop_es
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [auditor_ig L45] {type(e).__name__}: {str(e)[:60]}")
 
 if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
@@ -550,16 +550,16 @@ def construir_cruce_sheets_y_dms() -> tuple[dict[str, dict[str, Any]], dict[str,
                 mapa_modos_vid[vid] = modo_c
                 if dur_est > 0:
                     mapa_dur_vid[vid] = dur_est
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [auditor_ig L553] {type(e).__name__}: {str(e)[:60]}")
     try:
         resp_d = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Historial_DM_Archivo'!A2:B"))
         for rd in (resp_d.get("values", []) if isinstance(resp_d, dict) else []):
             if isinstance(rd, list) and len(rd) >= 2 and rd[1]:
                 pid = str(rd[1]).strip()
                 dms_por_post[pid] = dms_por_post.get(pid, 0) + 1
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [auditor_ig L561] {type(e).__name__}: {str(e)[:60]}")
     try:
         resp_p = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Programadas_IG'!A2:K"))
         for rp in (resp_p.get("values", []) if isinstance(resp_p, dict) else []):
@@ -577,8 +577,8 @@ def construir_cruce_sheets_y_dms() -> tuple[dict[str, dict[str, Any]], dict[str,
                     parsed_g = json.loads(raw_g)
                     if isinstance(parsed_g, dict):
                         es_trial = bool(parsed_g.get("esTrial"))
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [auditor_ig L580] {type(e).__name__}: {str(e)[:60]}")
             elif '"VIDEO"' in raw_g:
                 subfmt = "MIXTO"
             coll = str(rp[10] if len(rp) > 10 else "").strip()
@@ -592,8 +592,8 @@ def construir_cruce_sheets_y_dms() -> tuple[dict[str, dict[str, Any]], dict[str,
             cap_k = _norm_cap_cruce(str(rp[7] if len(rp) > 7 else ""))
             if len(cap_k) >= 18:
                 meta_por_cap[cap_k] = info_obj
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [auditor_ig L595] {type(e).__name__}: {str(e)[:60]}")
     return meta_por_post, meta_por_cap, dms_por_post
 
 
@@ -872,8 +872,8 @@ def actualizar_y_analizar_trial_reels_lab() -> list[dict[str, Any]]:
         saved, shares = ins.get("saved", 0) or 0, ins.get("shares", 0) or 0
         try:
             _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Trial_Reels_Lab'!G{idx}:L{idx}", valueInputOption="USER_ENTERED", body={"values": [[views, reach, avg_w, skip_r, saved, shares]]}))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_ig L875] {type(e).__name__}: {str(e)[:60]}")
         resultados.append({"cofradia": r[2] if len(r) > 2 else "", "gancho": r[4] if len(r) > 4 else "", "views": views, "reach": reach, "avg_watch_ms": avg_w, "skip_rate": skip_r, "saved": saved, "shares": shares})
     return resultados
 
@@ -918,8 +918,8 @@ def leer_agenda_y_stories_recientes(ahora_es: datetime) -> dict[str, Any]:
                 posts_hoy.append(f"{cof} ({r[3]} - {est})")
             elif est == "PROGRAMADO":
                 prox_muro.append(f"{fec} {cof}")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [auditor_ig L921] {type(e).__name__}: {str(e)[:60]}")
     try:
         resp_s = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_HIST_STORIES}'!A2:G"))
         rows_s = resp_s.get("values", []) if isinstance(resp_s, dict) else []
@@ -927,8 +927,8 @@ def leer_agenda_y_stories_recientes(ahora_es: datetime) -> dict[str, Any]:
             if isinstance(r, list) and r:
                 met_st = f" [Views:{r[4]} Reach:{r[5]}]" if len(r) > 5 and (r[4] or r[5]) else ""
                 ult_stories.append(f"{r[1] if len(r) > 1 else ''}: {r[2] if len(r) > 2 else ''}{met_st}")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [auditor_ig L930] {type(e).__name__}: {str(e)[:60]}")
     return {"hoy_es": f"{DIAS_ES[ahora_es.weekday()]} {hoy_str}", "publicaciones_hoy_muro": posts_hoy, "proximas_programadas": prox_muro[:6], "ultimas_stories": ult_stories}
 
 
@@ -1188,8 +1188,8 @@ def main() -> None:
             try:
                 for c_txt in (f.result() or []):
                     comentarios_pool.append(c_txt)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [auditor_ig L1191] {type(e).__name__}: {str(e)[:60]}")
     comentarios_pool = comentarios_pool[:30]
 
     hoy_solo_fecha = ahora_es_dt.strftime("%d/%m/%Y")
