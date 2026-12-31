@@ -162,8 +162,8 @@ def main():
                         if WEBAPP_SECRET:
                             pay_del["secret"] = WEBAPP_SECRET
                         requests.post(DRIVE_UPLOAD_URL, json=pay_del, timeout=10)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        print(f"   [purgar_duplicados L165] {type(e).__name__}: {str(e)[:60]}")
 
     if filas_a_eliminar and sheet_id_hemeroteca is not None:
         filas_ord = sorted(filas_a_eliminar, reverse=True)
