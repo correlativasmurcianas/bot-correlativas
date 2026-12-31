@@ -2471,12 +2471,49 @@ Devuelve SOLO el JSON validado."""
         d2 = _extraer_json(raw_v2)
         if isinstance(d2, dict) and "es_familia_salzillo" in d2:
             print(f"   -> [Juez Documental{' + Visión' if imgs_muestra else ''}] validado por {prov_v2}")
+            try:
+                import herramientas_respaldo as _hr
+                ents = _hr.extraer_entidades_ner(transcripcion_completa[:8000])
+                if ents:
+                    d2["entidades_ner"] = ents
+                obras = d2.get("obras_escultoricas")
+                if isinstance(obras, list) and obras:
+                    fichas: list[dict[str, object]] = []
+                    for o in obras[:3]:
+                        if isinstance(o, dict):
+                            txt_obra = str(o.get("obra") or "") + " " + str(o.get("materiales_vestimenta_literal") or "")
+                            f = _hr.generar_ficha_obra_estructurada(txt_obra or transcripcion_completa[:2000])
+                            if f:
+                                fichas.append(f)
+                    if fichas:
+                        d2["fichas_obra_estructuradas"] = fichas
+            except Exception:
+                pass
             return d2
     except Exception as ex_v2:
         print(
             f"   ⚠️ [Juez Documental] fallo transitorio ({redactar_secretos(str(ex_v2))[:110]}); "
             "conservando extracción previa."
         )
+    if isinstance(acumulado, dict):
+        try:
+            import herramientas_respaldo as _hr
+            ents = _hr.extraer_entidades_ner(transcripcion_completa[:8000])
+            if ents:
+                acumulado["entidades_ner"] = ents
+            obras = acumulado.get("obras_escultoricas")
+            if isinstance(obras, list) and obras:
+                fichas: list[dict[str, object]] = []
+                for o in obras[:3]:
+                    if isinstance(o, dict):
+                        txt_obra = str(o.get("obra") or "") + " " + str(o.get("materiales_vestimenta_literal") or "")
+                        f = _hr.generar_ficha_obra_estructurada(txt_obra or transcripcion_completa[:2000])
+                        if f:
+                            fichas.append(f)
+                if fichas:
+                    acumulado["fichas_obra_estructuradas"] = fichas
+        except Exception:
+            pass
     return acumulado
 
 
