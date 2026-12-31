@@ -2984,6 +2984,15 @@ def main() -> None:
             lags, nuevos_ind = sbl.ejecutar_busquedas_lagunas_abiertas(
                 s, lags, claves_ya, inicio, max_seg_busqueda=340
             )
+            try:
+                nuevos_rag = sbl.enriquecer_lagunas_con_rag(
+                    docs_r, lags, claves_ya, inicio, max_seg=60
+                )
+                if nuevos_rag:
+                    nuevos_ind.extend(nuevos_rag)
+                    print(f"   [RAG] {len(nuevos_rag)} documento(s) similar(es) encontrado(s).")
+            except Exception as e_rag:
+                print(f"   [RAG aviso] {type(e_rag).__name__}: {str(e_rag)[:80]}")
             nuevos_unicos: list[dict[str, object]] = []
             for d in nuevos_ind:
                 sk = (_safe_int(d.get("anio")), _limpiar(d.get("signatura")))
