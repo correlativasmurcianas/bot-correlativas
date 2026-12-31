@@ -1,12 +1,12 @@
 name: Dependabot Auto-Merge (Solo Minor/Patch)
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  schedule:
+    - cron: "35 * * * *"
   workflow_dispatch:
     inputs:
       pr_number:
-        description: "Opcional: nº de PR de Dependabot (vacío = solo comprobar que el workflow funciona)"
+        description: "Opcional: nº de PR de Dependabot (vacío = revisar todos los abiertos)"
         required: false
         default: ""
         type: string
@@ -15,48 +15,117 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: dependabot-automerge
+  cancel-in-progress: false
+
 jobs:
   auto_merge_seguro:
     runs-on: ubuntu-24.04
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'dependabot[bot]'
     timeout-minutes: 5
     steps:
-      - name: Leer metadatos de Dependabot
-        if: github.event_name == 'pull_request_target'
-        id: metadata
-        uses: dependabot/fetch-metadata@v3
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Habilitar auto-merge (squash) solo para minor/patch sin torch
-        if: github.event_name == 'pull_request_target' && (steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor')
+      - name: Habilitar auto-merge (squash) en PRs de Dependabot minor/patch
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
-          DEP_NAMES: ${{ steps.metadata.outputs.dependency-names }}
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ github.event.inputs.pr_number || '' }}
         run: |
-          if printf '%s' "$DEP_NAMES" | grep -Eq '(^|,[[:space:]]*)torch($|,)'; then
-            echo "Dependencia protegida (torch); se omite auto-merge."
-            exit 0
-          fi
-          echo "Auto-merge habilitado ($UPDATE_TYPE): $DEP_NAMES"
-          gh pr merge --auto --squash "$PR_URL"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
 
-      - name: Comprobación o auto-merge manual
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUM: ${{ inputs.pr_number }}
-        run: |
-          if [ -z "$PR_NUM" ]; then
-            echo "✓ Workflow Dependabot Auto-Merge válido y listo."
-            exit 0
-          fi
-          AUTOR=$(gh pr view "$PR_NUM" --json author -q '.author.login')
-          echo "Autor del PR #$PR_NUM: $AUTOR"
-          if [ "$AUTOR" != "dependabot" ] && [ "$AUTOR" != "dependabot[bot]" ] && [ "$AUTOR" != "app/dependabot" ]; then
-            echo "Este PR no es de Dependabot; se omite por seguridad."
-            exit 0
-          fi
-          gh pr merge --auto --squash "$PR_NUM"
+          env = dict(os.environ)
+          pr_input = env.get("PR_NUM", "").strip().lstrip("#")
+          grupos_permitidos = {
+              "pip-minor-patch",
+              "npm-otros-minor-patch",
+              "actions-minor-patch",
+              "remotion-sync",
+              "react-sync",
+          }
+          autores_ok = {"app/dependabot", "dependabot", "dependabot[bot]"}
+
+          def gh(*args: str) -> str:
+              proc = subprocess.run(
+                  ["gh", *args], capture_output=True, text=True, env=env, check=False
+              )
+              if proc.returncode != 0:
+                  raise RuntimeError((proc.stderr or proc.stdout).strip()[:300])
+              return proc.stdout
+
+          def nivel_actualizacion(titulo: str) -> str:
+              m = re.search(
+                  r"Bump\s+\S+\s+from\s+v?([0-9][0-9A-Za-z.+\-]*)\s+to\s+v?([0-9][0-9A-Za-z.+\-]*)",
+                  titulo,
+              )
+              if m is None:
+                  g = re.search(r"Bump the ([a-z0-9\-]+) group\b", titulo)
+                  if g is not None and g.group(1) in grupos_permitidos:
+                      return "minor"
+                  return ""
+              a = [int(x) for x in re.findall(r"\d+", m.group(1))[:3]]
+              b = [int(x) for x in re.findall(r"\d+", m.group(2))[:3]]
+              if not a or not b:
+                  return ""
+              while len(a) < 3:
+                  a.append(0)
+              while len(b) < 3:
+                  b.append(0)
+              if b[0] != a[0]:
+                  return "major"
+              if b[1] != a[1]:
+                  return "minor"
+              if b[2] != a[2]:
+                  return "patch"
+              return ""
+
+          if pr_input:
+              numeros = [pr_input]
+          else:
+              crudos = json.loads(
+                  gh("pr", "list", "--author", "app/dependabot", "--state", "open",
+                     "--limit", "50", "--json", "number")
+              )
+              numeros = [str(x["number"]) for x in crudos if isinstance(x, dict)]
+
+          fallos = 0
+          for num in numeros:
+              try:
+                  datos = json.loads(
+                      gh("pr", "view", num, "--json", "number,title,author,url")
+                  )
+              except RuntimeError as exc:
+                  print(f"#{num}: no se pudo leer ({exc})")
+                  fallos += 1
+                  continue
+              autor = datos.get("author") if isinstance(datos.get("author"), dict) else {}
+              login = str(autor.get("login") or "")
+              titulo = str(datos.get("title") or "")
+              url = str(datos.get("url") or "")
+              if login not in autores_ok:
+                  print(f"#{num}: no es Dependabot ({login}); se omite.")
+                  continue
+              nivel = nivel_actualizacion(titulo)
+              if nivel not in ("minor", "patch"):
+                  print(f"#{num}: omitido por tipo/actualización no permitida ({titulo}).")
+                  continue
+              if "torch" in titulo.lower():
+                  print(f"#{num}: omitido por dependencia protegida (torch).")
+                  continue
+              proc = subprocess.run(
+                  ["gh", "pr", "merge", "--auto", "--squash", url],
+                  capture_output=True,
+                  text=True,
+                  env=env,
+                  check=False,
+              )
+              if proc.returncode == 0:
+                  print(f"#{num}: auto-merge habilitado ({nivel}): {titulo}")
+              else:
+                  detalle = (proc.stderr or proc.stdout).strip()[:240]
+                  print(f"#{num}: ERROR al habilitar auto-merge: {detalle}")
+                  fallos += 1
+          sys.exit(1 if fallos else 0)
+          PY

@@ -1810,14 +1810,15 @@ def obtener_cola_cronologica(
         os.environ.get("YT_COOKIES_B64", "").strip() or os.environ.get("YT_DLP_PROXY", "").strip()
     )
     yt_penalizar = 0 if yt_habilitado else 1
+    extra_error = " OR estado = 'ERROR_DESCARGA'" if yt_habilitado else ""
     if solo_descargables:
         rows = conn.execute(
-            """
+            f"""
             SELECT * FROM videoteca_indice
             WHERE (
                 estado = 'AUTORIZADO'
                 OR (
-                    estado IN ('INDEXADO', 'PRIORIZAR')
+                    (estado IN ('INDEXADO', 'PRIORIZAR'){extra_error})
                     AND derechos_video IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO')
                 )
             )
@@ -1833,9 +1834,9 @@ def obtener_cola_cronologica(
         ).fetchall()
     else:
         rows = conn.execute(
-            """
+            f"""
             SELECT * FROM videoteca_indice
-            WHERE estado IN ('INDEXADO', 'PRIORIZAR', 'AUTORIZADO')
+            WHERE (estado IN ('INDEXADO', 'PRIORIZAR', 'AUTORIZADO'){extra_error})
               AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
             ORDER BY
                 CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,

@@ -299,6 +299,13 @@ def _resolver_url_descarga_ytdlp(registro: dict[str, object]) -> str:
     return ""
 
 
+def _es_registro_solo_youtube(registro: dict[str, object]) -> bool:
+    url_dl = str(registro.get("url_descarga_directa") or "").strip()
+    if url_dl and "accion=imagen" not in url_dl.lower():
+        return False
+    return _es_url_youtube(_resolver_url_descarga_ytdlp(registro))
+
+
 def _resolver_streams_rtve_directo(registro: dict[str, object]) -> tuple[str, str]:
     """Intenta resolver URL directa `(mp4_url, hls_m3u8_url)` desde endpoints públicos de RTVE."""
     fuente = str(registro.get("fuente") or "")
@@ -417,7 +424,7 @@ def _descargar_video_ytdlp_con_estado(
         )
         # No forzar android_vr cuando se pasan cookies: android_vr ignora sesiones autenticadas.
         clientes_yt: tuple[str, ...] = (
-            ("default", "web,web_safari")
+            ("default", "web,web_safari", "web_safari,tv", "mweb")
             if cookies_p is not None
             else ("android_vr,web", "default")
         )
@@ -1591,12 +1598,6 @@ def procesar_video_efimero(
             f"   [Videoteca yt-dlp] Omitido {video_key}: YouTube bloqueó esta IP en la sesión "
             "(configura YT_COOKIES_B64 o YT_DLP_PROXY)."
         )
-        _marcar_estado_video(
-            conn,
-            video_key,
-            "ERROR_DESCARGA",
-            derechos_video=derechos_eval if es_autorizado_humano else None,
-        )
         return []
 
     ia_adapter = crear_router_ia_comite()
@@ -1639,9 +1640,17 @@ def procesar_video_efimero(
                             "Añade el secret YT_COOKIES_B64 (Base64 de cookies.txt Netscape) o YT_DLP_PROXY."
                         )
             if ruta_raw is None and url_dl and "accion=imagen" not in url_dl.lower():
-                ruta_raw, _ = _descargar_video_ytdlp_con_estado(url_dl, ruta_raw_base)
+                ruta_raw, ultimo_err_yt = _descargar_video_ytdlp_con_estado(url_dl, ruta_raw_base)
+                if ultimo_err_yt == "BOT_BLOCK_YT" and _es_url_youtube(url_dl):
+                    _YT_BOT_BLOQUEADO_SESION = True
 
             if ruta_raw is None or not ruta_raw.is_file():
+                if ultimo_err_yt == "BOT_BLOCK_YT" or (solo_yt and _YT_BOT_BLOQUEADO_SESION):
+                    print(
+                        f"   [Videoteca yt-dlp] Se pospone {video_key}: bloqueo anti-bot de YouTube "
+                        "(no se marca ERROR_DESCARGA; configura cookies/proxy válidos)."
+                    )
+                    return []
                 _marcar_estado_video(
                     conn,
                     video_key,
@@ -1892,12 +1901,21 @@ def main() -> int:
             if cli_sh is not None:
                 _importar_cambios_clips_sheets(conn, cli_sh)
 
+            limite_videos = max(1, int(args.limit_videos))
             cola = obtener_cola_cronologica(
                 conn,
                 solo_descargables=not modo_archivo,
-                limite=max(1, int(args.limit_videos)),
+                limite=max(limite_videos * 5, 5),
             )
             for reg in cola:
+                if videos_procesados >= limite_videos:
+                    break
+                if _YT_BOT_BLOQUEADO_SESION and _es_registro_solo_youtube(reg):
+                    print(
+                        f"   [Videoteca Editor] Omitido {reg.get('video_key', '')}: "
+                        "YouTube bloqueado en esta sesión."
+                    )
+                    continue
                 clips = procesar_video_efimero(
                     conn,
                     reg,

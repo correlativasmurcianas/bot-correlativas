@@ -23,11 +23,11 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+import requests
 
 if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
@@ -156,19 +156,25 @@ class GeminiPool:
         for k_idx, model in pairs:
             key = self.api_keys[k_idx]
             url = f"{GEMINI_BASE_URL}/models/{urllib.parse.quote(model, safe='')}:generateContent"
-            req = urllib.request.Request(
-                url,
-                data=body,
-                headers={
-                    "x-goog-api-key": key,
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                },
-                method="POST",
-            )
+            headers = {
+                "x-goog-api-key": key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            }
             try:
-                with urllib.request.urlopen(req, timeout=35) as resp:
-                    raw: object = json.loads(resp.read().decode("utf-8", errors="replace"))
+                resp = requests.post(url, data=body, headers=headers, timeout=35)
+                if resp.status_code >= 400:
+                    err_body = _redact(resp.text[:140]).replace("\n", " ")
+                    last_err = f"{model}: HTTP {resp.status_code} {err_body}"
+                    print(f"   [skip] {model}: HTTP {resp.status_code}")
+                    if resp.status_code == 429:
+                        self._cooldowns[(k_idx, model)] = time.time() + 90.0
+                    elif resp.status_code in (400, 403, 404):
+                        self._cooldowns[(k_idx, model)] = time.time() + 3600.0
+                    else:
+                        self._cooldowns[(k_idx, model)] = time.time() + 30.0
+                    continue
+                raw: object = json.loads(resp.text)
                 cands = raw.get("candidates") if isinstance(raw, dict) else None
                 if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
                     last_err = f"{model}: sin candidates"
@@ -186,21 +192,15 @@ class GeminiPool:
                     return parsed, model
                 last_err = f"{model}: JSON inválido"
                 print(f"   [skip] {last_err}")
-            except urllib.error.HTTPError as exc:
-                err_body = _redact(exc.read().decode("utf-8", errors="replace")[:140]).replace("\n", " ")
-                last_err = f"{model}: HTTP {exc.code} {err_body}"
-                print(f"   [skip] {model}: HTTP {exc.code}")
-                if exc.code == 429:
-                    self._cooldowns[(k_idx, model)] = time.time() + 90.0
-                elif exc.code in (400, 403, 404):
-                    self._cooldowns[(k_idx, model)] = time.time() + 3600.0
-                else:
-                    self._cooldowns[(k_idx, model)] = time.time() + 30.0
+            except requests.RequestException as exc:
+                last_err = f"{model}: {_redact(str(exc))[:110]}"
+                print(f"   [skip] {last_err}")
+                self._cooldowns[(k_idx, model)] = time.time() + 40.0
                 continue
             except Exception as exc:
                 last_err = f"{model}: {_redact(str(exc))[:110]}"
                 print(f"   [skip] {last_err}")
-                self._cooldowns[(k_idx, model)] = time.time() + 40.0
+                self._cooldowns[(k_idx, model)] = time.time() + 90.0
                 continue
         return None, last_err
 
@@ -421,15 +421,16 @@ def _score_model(name: str) -> float:
 
 
 def _discover_models(api_key: str) -> list[str]:
-    req = urllib.request.Request(
-        f"{GEMINI_BASE_URL}/models",
-        headers={"x-goog-api-key": api_key, "Accept": "application/json"},
-        method="GET",
-    )
     ranked: list[tuple[float, str]] = []
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw: object = json.loads(resp.read().decode("utf-8", errors="replace"))
+        resp = requests.get(
+            f"{GEMINI_BASE_URL}/models",
+            headers={"x-goog-api-key": api_key, "Accept": "application/json"},
+            timeout=20,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        raw: object = json.loads(resp.text)
         models = raw.get("models") if isinstance(raw, dict) else None
         if isinstance(models, list):
             for m in models:
