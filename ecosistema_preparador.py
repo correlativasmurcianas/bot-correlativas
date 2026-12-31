@@ -94,8 +94,8 @@ def _describir_modo_seguro(modo_id: str) -> dict[str, object]:
                 res: object = fn(modo_id)
                 if isinstance(res, dict):
                     return {str(k): v for k, v in res.items()}
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [ecosistema_preparador L97] {type(e).__name__}: {str(e)[:60]}")
     return {
         "id": modo_id,
         "nombre": modo_id,
