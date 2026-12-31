@@ -97,8 +97,8 @@ def _guardar_qr_svg(url: str, path_svg: str, solo_bn: bool = True, bg_hex: str =
             if callable(save_fn):
                 save_fn(path_svg, kind="svg", scale=4, border=1, dark=dark_color, light=bg_hex)
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_libro_typst L100] {type(e).__name__}: {str(e)[:60]}")
     lmp_fb = _mod_opcional("libro_maquetador_pdf")
     gen_mat = getattr(lmp_fb, "_generar_qr_matriz", None) if lmp_fb is not None else None
     if callable(gen_mat):
