@@ -468,7 +468,7 @@ def _buscar_la_opinion(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
             tit = a.get_text(" ", strip=True)
             if len(tit) < 12:
                 continue
-            if not any(k in _limpiar(tit) for k in ("procesion", "cofrad", "nazaren", "trono", "paso", "salzill", "semana santa")):
+            if not any(k in _limpiar(tit) for k in ("procesion", "cofrad", "nazaren", "trono", "paso", "salzill", "semana santa", "esquela", "fallec", "obito", "difunt", "sepelio")):
                 continue
             if _es_otro_municipio(f"{tit} {h}"):
                 continue
