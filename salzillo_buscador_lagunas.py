@@ -476,6 +476,12 @@ def _descubrir_campos_carm(s: object) -> dict[str, str]:
     return info
 
 
+_RE_ENLACE_DETALLE_CARM_LAGUNAS = re.compile(
+    r"(detalle|ViewImage|mostrar_visor|archivodoc|visor|idDetalle=|[?&]id=\d)",
+    re.I,
+)
+
+
 def _es_basura_carm(txt: str) -> bool:
     t = _limpiar(txt)
     if any(p in t for p in _SERIES_MODERNAS_EXC) or any(p in t for p in _PALABRAS_BASURA):
@@ -1240,8 +1246,11 @@ def _buscar_carm_paginado(
             det_url = ""
             for a in tr.find_all("a", href=True):
                 h = str(a["href"]).strip()
-                if h and not h.lower().startswith("javascript:") and h != "#":
-                    det_url = urljoin(busc["url"], h)
+                if not h or h.lower().startswith("javascript:") or h == "#":
+                    continue
+                cand = urljoin(busc["url"], h)
+                if _RE_ENLACE_DETALLE_CARM_LAGUNAS.search(cand):
+                    det_url = cand
                     break
             m_id = re.search(r"[?&]id=(\d+)", det_url)
             sufijo_id = m_id.group(1) if m_id is not None else _md5_corto(txt, 8)

@@ -1210,6 +1210,39 @@ def _es_pdf_basura(pdf_bytes: bytes) -> bool:
             doc.close()
 
 
+def _es_imagen_placeholder_basura(img_bytes: bytes) -> bool:
+    """Detecta imágenes corruptas o placeholders tipo 'ANOMALY DETECTED' (fondo casi negro)."""
+    if not img_bytes or len(img_bytes) < 500:
+        return True
+    try:
+        arr = np.frombuffer(img_bytes, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    except Exception:
+        return True
+    if img is None or img.size == 0:
+        return True
+    alto, ancho = img.shape[:2]
+    if alto < 80 or ancho < 80:
+        return False
+    gris = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    pequena = cv2.resize(gris, (64, 64), interpolation=cv2.INTER_AREA)
+    oscuros = float(np.mean(pequena < 28))
+    p90 = float(np.percentile(pequena, 90))
+    if oscuros < 0.78 or p90 >= 70:
+        return False
+    mod_ocr = _mod_opcional("pytesseract")
+    fn_ocr = getattr(mod_ocr, "image_to_string", None) if mod_ocr is not None else None
+    if callable(fn_ocr):
+        try:
+            txt = str(fn_ocr(img, lang="eng", config="--psm 6")).upper()
+            if any(k in txt for k in ("ANOMALY", "ANOMALIA", "ANOMALÍA", "DETECTED")):
+                return True
+            return False
+        except Exception:
+            pass
+    return oscuros >= 0.88 and p90 < 55
+
+
 def _unir_imagenes_a_pdf_sin_perdida(imgs_bytes: list[bytes], calidad_fallback: int = 84) -> bytes:
     if not imgs_bytes:
         return b""
@@ -1316,19 +1349,34 @@ def _sondear_folios_correlativos_carm(
             break
 
 
+_RE_ENLACE_DETALLE_CARM = re.compile(
+    r"(detalle|ViewImage|mostrar_visor|archivodoc|visor|idDetalle=|[?&]id=\d)",
+    re.I,
+)
+
+
 def _extraer_enlace_detalle_tr(tr) -> str:
+    fallback = ""
     for a in tr.find_all("a", href=True):
         h = str(a["href"]).strip()
+        candidato = ""
         if h and not h.lower().startswith("javascript:") and h != "#":
-            return urljoin("https://archivo.carm.es/ArchivoGeneral/", h)
-        m_oc = re.search(
-            r"['\"]((?:https?://|/)?[^'\"]*(?:Ver|Detalle|Archidoc|Visor|mostrar_visor)[^'\"]*)['\"]",
-            str(a.get("onclick") or ""),
-            re.I,
-        )
-        if m_oc is not None:
-            return urljoin("https://archivo.carm.es/ArchivoGeneral/", m_oc.group(1))
-    return ""
+            candidato = urljoin("https://archivo.carm.es/ArchivoGeneral/", h)
+        else:
+            m_oc = re.search(
+                r"['\"]((?:https?://|/)?[^'\"]*(?:Ver|Detalle|Archidoc|Visor|mostrar_visor)[^'\"]*)['\"]",
+                str(a.get("onclick") or ""),
+                re.I,
+            )
+            if m_oc is not None:
+                candidato = urljoin("https://archivo.carm.es/ArchivoGeneral/", m_oc.group(1))
+        if not candidato:
+            continue
+        if _RE_ENLACE_DETALLE_CARM.search(candidato):
+            return candidato
+        if not fallback:
+            fallback = candidato
+    return fallback
 
 
 def _localizar_fila_especifica_carm(s, doc: dict[str, object]) -> tuple[str, str]:
@@ -3305,6 +3353,15 @@ def main() -> None:
                                 }
                             )
                             doc["url_fuente"] = url_res
+
+                if imgs_raw:
+                    imgs_limpias = [b for b in imgs_raw if not _es_imagen_placeholder_basura(b)]
+                    if len(imgs_limpias) != len(imgs_raw):
+                        print(
+                            f"   [Filtro] {len(imgs_raw) - len(imgs_limpias)} página(s) basura/placeholder "
+                            f"descartadas en {sig_d}"
+                        )
+                    imgs_raw = imgs_limpias
 
                 if not imgs_raw and not texto_directo:
                     sin_imagen_batch.append(
