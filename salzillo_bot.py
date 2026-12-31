@@ -3397,18 +3397,16 @@ def main() -> None:
                         fallos_ia_consecutivos = 0
 
                         if not ok_p1:
-                            if drive_url:
-                                eliminar_archivo_drive(drive_url)
+                            # Nivel B: una sola IA no decide el borrado. Se marca para revisión humana sin borrar Drive ni registros.
                             _asegurar_limites_sheet(sheet_ids[TAB_INDICE], fila_ind)
                             _sheets_exec(
                                 svc.spreadsheets().values().update(
                                     spreadsheetId=SHEET_ID,
                                     range=f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}",
                                     valueInputOption="RAW",
-                                    body={"values": [["DESCARTADO_AJENO", motivo_p1[:200]]]},
+                                    body={"values": [["DESCARTADO_AJENO", f"IA: {motivo_p1[:160]} | revisable (sin borrado)"]]},
                                 )
                             )
-                            eliminar_registros_previos_doc(sheet_ids, clave_d, sig_d, anio_d, drive_url)
                             continue
 
                         transcripcion_completa, imgs_muestra = salzillo_agentes.descifrar_folios_consejo_paleografico(
@@ -3469,18 +3467,16 @@ def main() -> None:
                 fallos_ia_consecutivos = 0
 
                 if not analisis.get("es_familia_salzillo"):
-                    if drive_url:
-                        eliminar_archivo_drive(drive_url)
+                    # Nivel B: una sola IA no decide el borrado. Se marca para revisión humana sin borrar Drive ni registros.
                     _asegurar_limites_sheet(sheet_ids[TAB_INDICE], fila_ind)
                     _sheets_exec(
                         svc.spreadsheets().values().update(
                             spreadsheetId=SHEET_ID,
                             range=f"'{TAB_INDICE}'!H{fila_ind}:I{fila_ind}",
                             valueInputOption="RAW",
-                            body={"values": [["DESCARTADO_AJENO", "No corresponde a la familia Salzillo"]]},
+                            body={"values": [["DESCARTADO_AJENO", "IA: no corresponde a la familia Salzillo | revisable (sin borrado)"]]},
                         )
                     )
-                    eliminar_registros_previos_doc(sheet_ids, clave_d, sig_d, anio_d, drive_url)
                     continue
 
                 sig_limpia = re.sub(r"[^A-Za-z0-9_-]", "_", sig_d)
