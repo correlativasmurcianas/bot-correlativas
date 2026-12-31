@@ -16,6 +16,7 @@ numpy
 opencv-python-headless
 pytesseract
 mediapipe>=1.5,<2
+ocrmypdf>=17,<18
 
 # Maquetación editorial profesional, QR vectorial y deduplicación difusa
 typst
