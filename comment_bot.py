@@ -232,8 +232,8 @@ def obtener_page_access_token() -> tuple[str, str]:
         ).json()
         if r.get("access_token"):
             return META_PAGE_ID, str(r["access_token"])
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [comment_bot L235] {type(e).__name__}: {str(e)[:60]}")
     try:
         acc = cffi_requests.get(
             meta_api.meta_url("me/accounts", META_GRAPH_VERSION),
@@ -243,8 +243,8 @@ def obtener_page_access_token() -> tuple[str, str]:
         for p in acc.get("data") or []:
             if p.get("id") and p.get("access_token"):
                 return str(p["id"]), str(p["access_token"])
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [comment_bot L246] {type(e).__name__}: {str(e)[:60]}")
     return META_PAGE_ID, META_TOKEN
 
 
@@ -565,8 +565,8 @@ def _buscar_info_post_por_url_o_id(media_id: str, media_url: str, posts_cache: d
             if r.get("id") and "error" not in r:
                 posts_cache[str(r["id"])] = r
                 return str(r["id"]), str(r.get("caption") or ""), str(r.get("permalink") or media_url)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [comment_bot L568] {type(e).__name__}: {str(e)[:60]}")
     if media_url:
         u_clean = media_url.split("?")[0].rstrip("/")
         for pid, p in posts_cache.items():
@@ -868,8 +868,8 @@ def atender_mensajes_privados_dm(
             if "error" not in r and r.get("data"):
                 convs = r["data"]
                 break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [comment_bot L871] {type(e).__name__}: {str(e)[:60]}")
 
     if not convs:
         return 0
