@@ -222,8 +222,8 @@ def construir_indice_drive_sa() -> dict:
             pt = res.get("nextPageToken")
             if not pt:
                 break
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reanalizador L225] {type(e).__name__}: {str(e)[:60]}")
     return idx
 
 
@@ -260,8 +260,8 @@ def buscar_archivo_drive_completo(campo_archivo: str, drive_url_fila: str, indic
                         indice_sa[nl] = fid_as
                         return fid_as, str(files[0].get("url") or f"https://drive.google.com/file/d/{fid_as}/view")
                 _APPS_SCRIPT_NO_HALLADOS.add(nl)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reanalizador L263] {type(e).__name__}: {str(e)[:60]}")
     return "", ""
 
 
@@ -278,8 +278,8 @@ def descargar_de_drive(fid: str) -> tuple[bytes, str]:
             contenido = fh.getvalue()
             if contenido and len(contenido) > 500:
                 return contenido, ("application/pdf" if ("pdf" in mime.lower() or contenido.startswith(b"%PDF-")) else "image/jpeg")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reanalizador L281] {type(e).__name__}: {str(e)[:60]}")
     s_pub = cffi_requests.Session(impersonate="chrome")
     try:
         for u in (f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t", f"https://lh3.googleusercontent.com/d/{fid}=s2400"):
@@ -287,13 +287,13 @@ def descargar_de_drive(fid: str) -> tuple[bytes, str]:
                 r = s_pub.get(u, timeout=22)
                 if r.status_code == 200 and len(r.content) > 1500 and "text/html" not in (r.headers.get("content-type") or "").lower():
                     return r.content, ("application/pdf" if r.content.startswith(b"%PDF-") else "image/jpeg")
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reanalizador L290] {type(e).__name__}: {str(e)[:60]}")
     finally:
         try:
             s_pub.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reanalizador L295] {type(e).__name__}: {str(e)[:60]}")
     return b"", ""
 
 
@@ -323,8 +323,8 @@ def subir_imagen_marcada_drive(img_bytes: bytes, nombre_archivo: str) -> str:
         rf = requests.get(DRIVE_UPLOAD_URL, params=params_f, timeout=12)
         if rf.status_code == 200 and rf.text.strip().startswith("{") and rf.json().get("id"):
             return rf.json().get("url") or f"https://drive.google.com/file/d/{rf.json()['id']}/view"
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reanalizador L326] {type(e).__name__}: {str(e)[:60]}")
     return ""
 
 
@@ -352,8 +352,8 @@ def _render_pagina_jpg(contenido: bytes, mime: str, pag_num: int = 1, max_lado: 
         if im is not None:
             try:
                 im.close()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reanalizador L355] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _dibujar_recuadro_rojo(img_jpg: bytes, caja_norm: list, cajas_parrafos: list | None = None) -> bytes:
@@ -457,8 +457,8 @@ def leer_lecciones_humanas_hemeroteca() -> str:
         for r in rows[-60:]:
             if len(r) >= 9 and str(r[8]).strip().upper() == "ACTIVA" and str(r[0]).upper() in ("RECORTE_MANUAL", "RECLASIFICACION_COFRADIA", "DESCARTE_FICHA", "EDICION_LAMINA") and str(r[7]).strip():
                 lecciones.append(f"- [{r[0]}] {r[7].strip()}")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reanalizador L460] {type(e).__name__}: {str(e)[:60]}")
     _CACHE_MEM_HUMANA = "\n".join(lecciones[-10:])
     return _CACHE_MEM_HUMANA
 
@@ -553,8 +553,8 @@ def leer_cursor() -> tuple[int | None, int]:
         for idx, r in enumerate(_sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Cursor_Anos_Bots'!A2:E")).get("values", [])):
             if r and r[0] == "ALTA_PRODUCCION_HEM":
                 return idx + 2, max(2, int(r[1]) if len(r) > 1 and str(r[1]).isdigit() else 2)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reanalizador L556] {type(e).__name__}: {str(e)[:60]}")
     return None, 2
 
 
@@ -565,8 +565,8 @@ def guardar_cursor(fila_c: int | None, proxima_fila: int, estado: str):
             _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Cursor_Anos_Bots'!A{fila_c}:F{fila_c}", valueInputOption="RAW", body={"values": vals}))
         else:
             _sheets_exec(sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range="'Cursor_Anos_Bots'!A:F", valueInputOption="RAW", body={"values": vals}))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reanalizador L568] {type(e).__name__}: {str(e)[:60]}")
 
 
 def asegurar_cabeceras():
@@ -574,8 +574,8 @@ def asegurar_cabeceras():
         vals = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Hemeroteca'!K1:M1")).get("values", [[]])[0]
         if len(vals) < 3 or not vals[0]:
             _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range="'Hemeroteca'!K1:M1", valueInputOption="RAW", body={"values": [["Ubicacion_en_Plana", "Texto_Literal_Transcripcion", "Datos_Clave_y_Marcado"]]}))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reanalizador L577] {type(e).__name__}: {str(e)[:60]}")
 
 
 def main():
