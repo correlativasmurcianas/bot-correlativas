@@ -37,6 +37,7 @@ def estado_herramientas_respaldo() -> dict[str, object]:
         "rapidocr": _modulo_disponible("rapidocr"),
         "bm25s": _modulo_disponible("bm25s"),
         "imagehash": _modulo_disponible("imagehash"),
+        "pyav": _modulo_disponible("av"),
         "leanScene": _modulo_disponible("leanscene"),
         "rapidocr_error": _RAPIDOCR_ERROR,
     }
@@ -230,6 +231,52 @@ def ranking_bm25s(
         return []
 
 
+
+def extraer_frames_video_pyav(ruta_o_bytes, *, max_frames: int = 8) -> list:
+    """Extrae hasta max_frames fotogramas (PIL.Image) de un vídeo con PyAV (opcional)."""
+    if not _modulo_disponible("av"):
+        return []
+    try:
+        import io as _io
+        import tempfile
+        import av
+        from PIL import Image
+
+        if isinstance(ruta_o_bytes, (bytes, bytearray)):
+            with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
+                tmp.write(ruta_o_bytes)
+                ruta = tmp.name
+            borrar = True
+        else:
+            ruta = str(ruta_o_bytes)
+            borrar = False
+        try:
+            cont = av.open(ruta)
+            stream = cont.streams.video[0]
+            total = stream.frames or 0
+            paso = max(1, (total // max(1, max_frames)) if total else 30)
+            out = []
+            for i, frame in enumerate(cont.decode(video=0)):
+                if i % paso != 0:
+                    continue
+                img = frame.to_image()
+                out.append(img)
+                if len(out) >= max_frames:
+                    break
+            cont.close()
+            return out
+        finally:
+            if borrar:
+                try:
+                    import os as _os
+                    _os.remove(ruta)
+                except Exception:
+                    pass
+    except Exception:
+        return []
+
+
+
 __all__ = [
     "agrupar_duplicados_perceptuales",
     "distancia_hamming_hex",
@@ -237,4 +284,5 @@ __all__ = [
     "huella_perceptual_imagen",
     "ocr_rapidocr_imagen",
     "ranking_bm25s",
+    "extraer_frames_video_pyav",
 ]
