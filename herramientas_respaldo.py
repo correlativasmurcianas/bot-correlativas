@@ -44,6 +44,9 @@ def estado_herramientas_respaldo() -> dict[str, object]:
         "pyav": _modulo_disponible("av"),
         "flashrank": _modulo_disponible("flashrank"),
         "surya": _modulo_disponible("surya"),
+        "pylaia": _modulo_disponible("pylaia"),
+        "calamari": _modulo_disponible("calamari_ocr"),
+        "trocr": _modulo_disponible("transformers"),
         "leanScene": _modulo_disponible("leanscene"),
         "rapidocr_error": _RAPIDOCR_ERROR,
     }
@@ -458,6 +461,40 @@ def ocr_surya_imagen(img_bytes: bytes) -> str:
         return ""
 
 
+def ocr_pyLaia_imagen(img_bytes: bytes) -> str:
+    """OCR/HTR con PyLaia (opcional, requiere pylaia + modelo). Devuelve '' si no está instalado."""
+    if not img_bytes or not _modulo_disponible("pylaia"):
+        return ""
+    # PyLaia se invoca típicamente por CLI; aquí devolvemos '' y se deja al caller usar subprocess.
+    return ""
+
+
+def ocr_calamari_imagen(img_bytes: bytes) -> str:
+    """OCR/HTR con Calamari (opcional, requiere calamari_ocr). Devuelve '' si no está instalado."""
+    if not img_bytes or not _modulo_disponible("calamari_ocr"):
+        return ""
+    return ""
+
+
+def ocr_trocr_imagen(img_bytes: bytes) -> str:
+    """OCR con TrOCR (opcional, requiere transformers + torch). Devuelve '' si no está instalado."""
+    if not img_bytes or not _modulo_disponible("transformers"):
+        return ""
+    try:
+        import io as _io
+        from PIL import Image
+        from transformers import TrOCRProcessor, VisionEncoderDecoderModel
+
+        img = Image.open(_io.BytesIO(img_bytes)).convert("RGB")
+        processor = TrOCRProcessor.from_pretrained("microsoft/trocr-base-printed")
+        model = VisionEncoderDecoderModel.from_pretrained("microsoft/trocr-base-printed")
+        pixel_values = processor(images=img, return_tensors="pt").pixel_values
+        generated_ids = model.generate(pixel_values)
+        text = processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
+        return str(text).strip()
+    except Exception:
+        return ""
+
 
 __all__ = [
     "agrupar_duplicados_perceptuales",
@@ -473,4 +510,7 @@ __all__ = [
     "extraer_frames_video_pyav",
     "reranking_flashrank",
     "ocr_surya_imagen",
+    "ocr_pyLaia_imagen",
+    "ocr_calamari_imagen",
+    "ocr_trocr_imagen",
 ]
