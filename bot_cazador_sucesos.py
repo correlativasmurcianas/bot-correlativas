@@ -184,6 +184,10 @@ _PATRONES_SUCESO_PESO = (
     (re.compile(r"\b(?:esquela\w*|fallec\w*|obito\w*|deceso\w*|sepelio|funeral|difunt\w*)", re.I), 20),
     (re.compile(r"\b(?:companer\w*|lagrim\w*|llanto|emotiv\w*|emocion\w*|homenaj\w*|promesa|milagr\w*|prodigi\w*)", re.I), 16),
     (re.compile(r"\b(?:insolit\w*|curios\w*|anecdot\w*|singular\w*)", re.I), 14),
+    (re.compile(r"\b(?:tromba|granizada|pedrisco|ventolera|rafaga|viento\s+fuerte)", re.I), 18),
+    (re.compile(r"\b(?:cortocircuito|apagon|oscurec\w*|electric\w*)", re.I), 16),
+    (re.compile(r"\b(?:balcon|ventana|tejado|cornisa|derrumb\w*|desprendimiento)", re.I), 20),
+    (re.compile(r"\b(?:nino|nina|ninos|chiquillo|chiquilla|muchacho|muchacha)\b", re.I), 12),
 )
 
 PROMPT_CAZADOR_SUCESOS = """
@@ -440,6 +444,48 @@ def _buscar_la_verdad(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], in
             })
     except Exception as e:
         print(f"   [bot_cazador L441] {type(e).__name__}: {str(e)[:60]}")
+    return docs, raw_hits
+
+
+def _buscar_la_opinion(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int]:
+    """Busca en la hemeroteca de La Opinión de Murcia."""
+    q_clean = re.sub(r'\b(?:OR|AND)\b|"', " ", q_raw)
+    q_clean = re.sub(r"\s+", " ", q_clean).strip()
+    docs, vistos, raw_hits = [], set(), 0
+    try:
+        r = s.get(f"https://www.laopiniondemurcia.es/buscar/?q={quote(q_clean)}&page={pag}", timeout=14)
+        if r.status_code != 200:
+            return [], 0
+        soup = BeautifulSoup(r.text, "html.parser")
+        for a in soup.find_all("a", href=True):
+            h = a["href"].strip()
+            if not h.startswith("http"):
+                h = urljoin("https://www.laopiniondemurcia.es", h)
+            if "laopiniondemurcia.es" not in h:
+                continue
+            if h in vistos:
+                continue
+            tit = a.get_text(" ", strip=True)
+            if len(tit) < 12:
+                continue
+            if not any(k in _limpiar(tit) for k in ("procesion", "cofrad", "nazaren", "trono", "paso", "salzill", "semana santa")):
+                continue
+            if _es_otro_municipio(f"{tit} {h}"):
+                continue
+            vistos.add(h)
+            raw_hits += 1
+            slug_u = re.sub(r"[^a-zA-Z0-9]+", "_", h.split("?")[0][-42:])
+            clave = f"LO:{slug_u}"
+            if clave in mem:
+                continue
+            fp = _norm_fecha(tit) or _norm_fecha(h)
+            docs.append({
+                "clave_doc": clave, "origen": "LO", "fuente": "La Opinión de Murcia",
+                "pagina": str(pag), "url_web": h, "fecha_pista": fp,
+                "pista": f"La Opinión de Murcia | {tit[:220]}",
+            })
+    except Exception as e:
+        print(f"   [bot_cazador L_OP] {type(e).__name__}: {str(e)[:60]}")
     return docs, raw_hits
 
 
@@ -745,11 +791,12 @@ def main():
                 print(f"\n🔎 [{eje}] '{q}' | Pág: {pag}")
 
                 c_lv, r_lv = _buscar_la_verdad(s, q, pag, mem_vistos)
+                c_lo, r_lo = _buscar_la_opinion(s, q, pag if isinstance(pag, int) else 1, mem_vistos)
                 c_am, r_am, cnt_am, cnt_rm = _buscar_archivo_murcia_y_regmurcia(s, q, pag, mem_vistos)
                 c_wb, r_wb, cnt_web, cnt_carm = _buscar_web_y_carm(s, q, pag, mem_vistos)
 
                 c_prensa = sorted(
-                    c_lv + c_am + [d for d in c_wb if d.get("origen") != "CARM"],
+                    c_lv + c_lo + c_am + [d for d in c_wb if d.get("origen") != "CARM"],
                     key=lambda d: _score_pista(d.get("pista", "")),
                     reverse=True,
                 )
@@ -759,8 +806,8 @@ def main():
                     reverse=True,
                 )
                 cands = c_prensa[:7] + c_carm[:1] + c_prensa[7:]
-                raw_tot = r_lv + r_am + r_wb
-                print(f"   → Nuevos: {len(cands)} (LV:{len(c_lv)} AM:{cnt_am} RM:{cnt_rm} WEB/BVPH:{cnt_web} CARM:{cnt_carm}) | brutos:{raw_tot}")
+                raw_tot = r_lv + r_lo + r_am + r_wb
+                print(f"   → Nuevos: {len(cands)} (LV:{len(c_lv)} LO:{len(c_lo)} AM:{cnt_am} RM:{cnt_rm} WEB/BVPH:{cnt_web} CARM:{cnt_carm}) | brutos:{raw_tot}")
 
                 if not cands:
                     pag_sig = (pag + 1) if (raw_tot > 0 and pag < MAX_PAGINAS_CURSOR) else 1
@@ -791,13 +838,25 @@ def main():
                     if not cont:
                         continue
 
+                    # Enriquecimiento NER (prosopografía) sobre el texto extraído
+                    texto_ner = ""
+                    try:
+                        import herramientas_respaldo as _hr_ner
+                        if _hr_ner.ner_disponible() and ventana:
+                            _ents = _hr_ner.extraer_entidades_ner(str(ventana)[:1500])
+                            if _ents:
+                                texto_ner = "\n[ENTIDADES NER] " + ", ".join(
+                                    f"{e.get('texto')} ({e.get('tipo')})" for e in _ents[:12]
+                                )
+                    except Exception:
+                        texto_ner = ""
                     prompt = PROMPT_CAZADOR_SUCESOS.replace("{termino}", q).replace("{pista_archivo}", doc.get("pista", ""))
                     ia_calls += 1
                     ia_en_query += 1
                     res = ia_comite.analizar_documento_multimotor(
                         cont, mime, prompt,
                         inicio=inicio, max_seg=MAX_SEGUNDOS_TURNO,
-                        texto_extra=ventana,
+                        texto_extra=(ventana or "") + texto_ner,
                         preferir_texto_externo=bool(ventana),
                     )
                     prov_usado = ia_comite.obtener_ultimo_proveedor() or "ninguno"
