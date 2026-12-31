@@ -735,8 +735,8 @@ def _descargar_en_paralelo(
                     fid, data = f.result()
                     if data:
                         cache_mem[fid] = data
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [libro_bot L738] {type(e).__name__}: {str(e)[:60]}")
     for fid in pendientes:
         if fid not in cache_mem and _RE_DRIVE_ID.match(fid):
             data = archivero.descargar_original_bytes(fid)
@@ -1459,8 +1459,8 @@ def main() -> int:
                     if nom_old.startswith("REC_MAN_"):
                         continue
                     old_es_auto_rec = nom_old.startswith("REC_")
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [libro_bot L1462] {type(e).__name__}: {str(e)[:60]}")
             raw_b = archivero.descargar_original_bytes(str(p.get("original_drive_url") or ""))
             if not raw_b:
                 continue
@@ -2007,8 +2007,8 @@ def main() -> int:
                     d_tmp = pymupdf.open(stream=pdf_b, filetype="pdf")
                     if d_tmp.page_count >= 24:
                         num_pags = int(d_tmp.page_count)
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [libro_bot L2010] {type(e).__name__}: {str(e)[:60]}")
                 finally:
                     if d_tmp is not None:
                         d_tmp.close()
