@@ -440,8 +440,8 @@ def _hay_lab_modos_en_curso() -> bool:
                 isinstance(run, dict) and run.get("status") in ("in_progress", "queued", "waiting")
                 for run in runs
             )
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [auditor_sistema L443] {type(e).__name__}: {str(e)[:60]}")
     return False
 
 
@@ -515,8 +515,8 @@ def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
                 if datetime.strptime(f_act[:16], "%Y-%m-%d %H:%M").replace(tzinfo=TZ_ES) < hace_2h:
                     _sheets_exec(svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Cola_Reels'!M{idx}", valueInputOption="RAW", body={"values": [["PENDIENTE"]]}))
                     recuperadas.append(f"Cola_Reels fila {idx} ({r[0] if r else ''}) devuelta a PENDIENTE")
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [auditor_sistema L518] {type(e).__name__}: {str(e)[:60]}")
 
     if _hay_lab_modos_en_curso():
         return recuperadas
@@ -529,8 +529,8 @@ def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
                 if datetime.strptime(f_p[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES) < hace_2h:
                     _sheets_exec(svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!L{idx}", valueInputOption="RAW", body={"values": [["PROPUESTA"]]}))
                     recuperadas.append(f"Propuestas_Mejora fila {idx} ({r[0] if r else ''}) devuelta a PROPUESTA")
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [auditor_sistema L532] {type(e).__name__}: {str(e)[:60]}")
     return recuperadas
 
 
@@ -564,8 +564,8 @@ def _auditar_salud_plugins_y_remotion() -> list[str]:
                     alertas.append(f"remotion_tv versiones desalineadas: {rem_vers}")
                 elif any(v.startswith(("^", "~")) for v in rem_vers.values()):
                     alertas.append("remotion_tv usa ^/~ en @remotion/* (fijar versión exacta)")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_sistema L567] {type(e).__name__}: {str(e)[:60]}")
     return alertas
 
 
@@ -660,8 +660,8 @@ def auditar_hojas_y_colas_detallado(ahora_es: datetime) -> tuple[list[str], list
             dt_au = datetime.strptime(act_str[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES)
             if (ahora_es - dt_au) > timedelta(hours=36):
                 alertas_tecnicas.append(f"Auditoria_IG desactualizada ({act_str})")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_sistema L663] {type(e).__name__}: {str(e)[:60]}")
 
     return alertas_tecnicas, notas_editoriales
 
@@ -790,8 +790,8 @@ def _sondear_meta_graph_api() -> dict[str, Any]:
             for it in list(DDGS().text("Meta Graph API Instagram latest version changelog 2026", max_results=3) or []):
                 if isinstance(it, dict):
                     snippets.append(f"{it.get('title', '')}: {str(it.get('body', ''))[:150]}")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_sistema L793] {type(e).__name__}: {str(e)[:60]}")
     return {"version_config_sistema": ver_negociada, "versiones_detectadas_py": sorted(versiones_repo), "changelog_web": snippets}
 
 
@@ -808,8 +808,8 @@ def _sondear_pypi_clave() -> dict[str, str]:
             if r.status_code == 200:
                 info = r.json().get("info") if isinstance(r.json(), dict) else {}
                 versiones[pkg] = str((info or {}).get("version") or "")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_sistema L811] {type(e).__name__}: {str(e)[:60]}")
     versiones["torch"] = "PINNED_MAX_2.14 (regla salzillo.yml/Kraken)"
     return versiones
 
@@ -824,16 +824,16 @@ def _sondear_remotion() -> dict[str, str]:
             deps = raw_pkg.get("dependencies") if isinstance(raw_pkg, dict) else {}
             if isinstance(deps, dict):
                 local_ver = str(deps.get("remotion") or deps.get("@remotion/renderer") or "")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_sistema L827] {type(e).__name__}: {str(e)[:60]}")
     try:
         r = _HTTP.get("https://registry.npmjs.org/remotion/latest", timeout=6)
         if r.status_code == 200:
             data_npm = r.json()
             if isinstance(data_npm, dict):
                 npm_latest = str(data_npm.get("version") or "")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [auditor_sistema L835] {type(e).__name__}: {str(e)[:60]}")
     return {"local": local_ver or "desconocida", "npm_latest": npm_latest or "desconocida"}
 
 
@@ -1069,8 +1069,8 @@ def intentar_auto_reparacion_en_legado(ahora_es: datetime, wf_fallos: list[dict[
             try:
                 if datetime.strptime(f_p[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES) > hace_24h:
                     return "Cooldown 24h auto-reparación segura"
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [auditor_sistema L1072] {type(e).__name__}: {str(e)[:60]}")
 
     archivos_reales_set = set(_listar_archivos_reales_repo())
     candidata = ""
