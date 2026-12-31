@@ -699,11 +699,8 @@ def geolocalizar_propiedad_con_agentes(
         return "", "", "", "SIN_UBICAR", "", ""
     ub = str(prop.get("ubicacion_literal") or "").strip()
     par = str(prop.get("parroquia_partido") or "").strip()
-    lind_raw = (
-        prop.get("linderos_estructurados")
-        if isinstance(prop.get("linderos_estructurados"), dict)
-        else {}
-    )
+    _lind_val = prop.get("linderos_estructurados")
+    lind_raw: dict[str, object] = _lind_val if isinstance(_lind_val, dict) else {}
     lind_txt = str(prop.get("linderos") or "").strip()
 
     texto_ubicacion = " ".join(
