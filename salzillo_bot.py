@@ -403,8 +403,8 @@ def _sheets_exec(req):
                                 ]
                             },
                         ).execute()
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [salzillo_bot L406] {type(e).__name__}: {str(e)[:60]}")
                 time.sleep(2)
                 continue
             if getattr(e.resp, "status", None) in (429, 500, 502, 503, 504) and intento < 3:
@@ -444,8 +444,8 @@ def _asegurar_limites_sheet(sheet_id: int, fila_necesaria: int) -> None:
                     )
                 )
                 break
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L447] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _sanear_celda_sheet(val: object) -> str:
@@ -860,8 +860,8 @@ def descargar_pdf_desde_drive_url(url_o_id: str) -> bytes:
                 data = b"".join(chunks)
                 if len(data) > 200:
                     return data
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L863] {type(e).__name__}: {str(e)[:60]}")
     sc = cffi_requests.Session(impersonate="chrome")
     try:
         r = sc.get(u, timeout=30)
@@ -871,13 +871,13 @@ def descargar_pdf_desde_drive_url(url_o_id: str) -> bytes:
             and "text/html" not in (r.headers.get("content-type") or "").lower()
         ):
             return bytes(r.content)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L874] {type(e).__name__}: {str(e)[:60]}")
     finally:
         try:
             sc.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_bot L879] {type(e).__name__}: {str(e)[:60]}")
     return b""
 
 
@@ -952,8 +952,8 @@ def _geocodificar_cartociudad_ign(consulta: str) -> tuple[str, str]:
                 lon = str(c.get("lng") or c.get("lon") or "")
                 if _coord_valida_murcia(lat, lon):
                     return lat, lon
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L955] {type(e).__name__}: {str(e)[:60]}")
     return "", ""
 
 
@@ -973,8 +973,8 @@ def _geocodificar_osm(consulta: str) -> tuple[str, str]:
             lon = str(r.json()[0].get("lon", ""))
             if _coord_valida_murcia(lat, lon):
                 return lat, lon
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L976] {type(e).__name__}: {str(e)[:60]}")
     return "", ""
 
 
@@ -1008,8 +1008,8 @@ def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
             geo_cached = str(fn_cache(lat_s, lon_s) or "")
             if geo_cached:
                 return geo_cached
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_bot L1011] {type(e).__name__}: {str(e)[:60]}")
     try:
         lat = salzillo_agentes.parse_coord(lat_s)
         lon = salzillo_agentes.parse_coord(lon_s)
@@ -1045,8 +1045,8 @@ def obtener_parcela_catastro_wfs(lat_s: str, lon_s: str) -> str:
                     if coords[0] != coords[-1]:
                         coords.append(coords[0])
                     return json.dumps({"type": "Polygon", "coordinates": [coords]}, ensure_ascii=False)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L1048] {type(e).__name__}: {str(e)[:60]}")
     return ""
 
 
@@ -1238,8 +1238,8 @@ def _es_imagen_placeholder_basura(img_bytes: bytes) -> bool:
             if any(k in txt for k in ("ANOMALY", "ANOMALIA", "ANOMALÍA", "DETECTED")):
                 return True
             return False
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_bot L1241] {type(e).__name__}: {str(e)[:60]}")
     return oscuros >= 0.88 and p90 < 55
 
 
@@ -1259,8 +1259,8 @@ def _unir_imagenes_a_pdf_sin_perdida(imgs_bytes: list[bytes], calidad_fallback: 
         out = img2pdf.convert(jpgs)
         if out and len(out) <= 18_000_000:
             return bytes(out)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L1262] {type(e).__name__}: {str(e)[:60]}")
     doc = pymupdf.open()
     try:
         max_l = 1650 if len(imgs_bytes) > 8 else 1950
@@ -1280,8 +1280,8 @@ def _unir_imagenes_a_pdf_sin_perdida(imgs_bytes: list[bytes], calidad_fallback: 
                         )
                 finally:
                     im.close()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [salzillo_bot L1283] {type(e).__name__}: {str(e)[:60]}")
         return bytes(doc.tobytes(deflate=True))
     finally:
         doc.close()
@@ -1318,8 +1318,8 @@ def _url_valida_recurso(s, u: str) -> bytes | None:
             )
         ):
             return bytes(r.content)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L1321] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -1405,8 +1405,8 @@ def _localizar_fila_especifica_carm(s, doc: dict[str, object]) -> tuple[str, str
                         return _extraer_enlace_detalle_tr(tr) or url_f, (
                             str(img["src"]).strip() if img is not None else img_p
                         )
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_bot L1408] {type(e).__name__}: {str(e)[:60]}")
     return url_f, img_p
 
 
@@ -1466,10 +1466,10 @@ def descargar_documento_completo_carm(
                                 for u in i2:
                                     if u not in img_urls:
                                         img_urls.append(u)
-                        except Exception:
-                            pass
-        except Exception:
-            pass
+                        except Exception as e:
+                            print(f"   [salzillo_bot L1469] {type(e).__name__}: {str(e)[:60]}")
+        except Exception as e:
+            print(f"   [salzillo_bot L1471] {type(e).__name__}: {str(e)[:60]}")
 
     if (
         img_portada
@@ -1759,8 +1759,8 @@ def ampliar_indice_exhaustivo(s, inicio: float) -> None:
                                     "img_url": "DIGITUM_PDF",
                                 }
                             )
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [salzillo_bot L1762] {type(e).__name__}: {str(e)[:60]}")
         guardar_cursor_kv("INDICE_UM_SALZILLO", f_um, "1", "1", "COMPLETADO")
 
     if nuevos:
@@ -1912,8 +1912,8 @@ def construir_callejero_y_planos_fase0(s, callejero: list[dict[str, str]]) -> No
                     ],
                 )
                 ya_planos.add(sig)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_bot L1915] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _preparar_img_vlm(img_bytes: bytes, max_lado: int = 2000, calidad: int = 88) -> bytes:
@@ -1997,8 +1997,8 @@ def dividir_si_doble_folio(img_bytes: bytes) -> list[tuple[str, bytes]]:
                     )
                     if ok1 and ok2:
                         return [("mitad izquierda", e1.tobytes()), ("mitad derecha", e2.tobytes())]
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L2000] {type(e).__name__}: {str(e)[:60]}")
     return [("folio único", img_bytes)]
 
 
@@ -2052,8 +2052,8 @@ def ejecutar_kraken_htr(img_mejorada_bytes: bytes) -> str:
                     im.close()
             if lineas:
                 return "\n".join(lineas)[:4800]
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L2055] {type(e).__name__}: {str(e)[:60]}")
     tmp_dir = tempfile.mkdtemp(prefix="htr_")
     in_p = os.path.join(tmp_dir, "page.jpg")
     out_p = os.path.join(tmp_dir, "page.txt")
@@ -2070,8 +2070,8 @@ def ejecutar_kraken_htr(img_mejorada_bytes: bytes) -> str:
             txt = Path(out_p).read_text(encoding="utf-8", errors="ignore").strip()
             if txt:
                 return txt[:4800]
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L2073] {type(e).__name__}: {str(e)[:60]}")
     finally:
         for p in (in_p, out_p):
             try:
@@ -2256,8 +2256,8 @@ def buscar_corroboracion_academica(s, anio: int) -> str:
                 nom = str(obj.get("_embedded", {}).get("indexableObject", {}).get("name", ""))
                 if nom:
                     hallazgos.append(f"DIGITUM: {nom}")
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_bot L2259] {type(e).__name__}: {str(e)[:60]}")
     return "\n".join(hallazgos)[:600]
 
 
@@ -2683,8 +2683,8 @@ def _reparar_coordenadas_props_offline(
                             "values": [[_sanear_celda_sheet(r[16])]],
                         }
                     )
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [salzillo_bot L2686] {type(e).__name__}: {str(e)[:60]}")
     for i in range(0, len(reparar_batch), 40):
         _sheets_exec(
             svc.spreadsheets().values().batchUpdate(
@@ -3597,8 +3597,8 @@ def main() -> None:
         _volcar_sin_imagen()
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_bot L3600] {type(e).__name__}: {str(e)[:60]}")
 
     _regenerar_y_subir_mapa_historico(callejero)
     print(f"\n[FIN TURNO SALZILLO v8.2] Guardados: {guardados} | Tiempo: {int(time.time() - inicio)}s")
