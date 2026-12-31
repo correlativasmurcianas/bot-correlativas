@@ -85,6 +85,7 @@ DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
     "api.semanticscholar.org",
     "dp.la",
     "api.dp.la",
+    "recolecta.fecyt.es",
 )
 
 HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
@@ -936,6 +937,7 @@ def analizar_lagunas_cronologicas(
     _add("TESEO_TESIS", ANIO_MIN, 2026, "MEDIA", "TESEO: tesis españolas sobre Salzillo.", "Francisco Salzillo", "TESEO_TESIS", "https://www.educacion.gob.es/teseo/irABuscarTesis.do")
     _add("SEMANTIC_SCHOLAR", ANIO_MIN, 1945, "MEDIA", "Semantic Scholar: artículos y libros académicos sobre Salzillo.", "Francisco Salzillo Murcia", "SEMANTIC_SCHOLAR", "https://api.semanticscholar.org/graph/v1/paper/search")
     _add("DPLA", ANIO_MIN, 1945, "MEDIA", "DPLA: biblioteca digital estadounidense con fondos sobre Salzillo.", "Salzillo", "DPLA", "https://api.dp.la/v2/items")
+    _add("RECOLECTA", ANIO_MIN, 2026, "MEDIA", "Recolecta: repositorios institucionales españoles con documentos sobre Salzillo.", "Salzillo", "RECOLECTA", "https://recolecta.fecyt.es/search")
 
     for q_um, mot_um in (
         ("Salzillo testamento inventario protocolo", "Transcripciones de testamento/inventarios en UM."),
@@ -2401,6 +2403,51 @@ def _buscar_teseo_tesis(
     return out[:8]
 
 
+def _buscar_recolecta(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Busca en Recolecta (repositorios institucionales españoles) documentos sobre Salzillo."""
+    r = _http_get_seguro(
+        s,
+        "https://recolecta.fecyt.es/search",
+        params={"query": query},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "text/html"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    html = str(getattr(r, "text", "") or "")
+    out: list[dict[str, object]] = []
+    for m in re.finditer(r'href="([^"]*(?:record|item|handle|article)[^"]*)"[^>]*>([^<]{8,200})', html, re.IGNORECASE):
+        url_rel, tit = m.group(1).strip(), re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        if not tit or len(tit) < 8:
+            continue
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        url_fuente = url_rel if url_rel.startswith("http") else f"https://recolecta.fecyt.es{url_rel}"
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"RECOLECTA:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1780)),
+                "signatura": f"RECOLECTA_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[RECOLECTA] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out[:12]
+
+
 def _investigar_web_abierta_y_extraer_signaturas(
     s: object, query_web: str, max_hits: int = 6
 ) -> tuple[list[str], list[str]]:
@@ -2861,6 +2908,12 @@ def ejecutar_busquedas_lagunas_abiertas(
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_DPLA" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "RECOLECTA":
+            hall = _buscar_recolecta(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_RECOLECTA" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente == "WEB_ABIERTA":
             sigs_w, urls_w = _investigar_web_abierta_y_extraer_signaturas(s, str(lag["query"]), max_hits=6)
