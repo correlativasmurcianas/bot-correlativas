@@ -985,7 +985,8 @@ def _buscar_openalex_academico(
     try:
         json_fn = getattr(r, "json", None)
         data: object = json_fn() if callable(json_fn) else {}
-    except Exception:
+    except Exception as e_oa:
+        print(f"   [Aviso OpenAlex JSON] {redactar_secretos(str(e_oa))[:120]}")
         return []
     results = data.get("results") if isinstance(data, dict) else None
     if not isinstance(results, list):
@@ -1070,7 +1071,8 @@ def _buscar_crossref_academico(
     try:
         json_fn = getattr(r, "json", None)
         data: object = json_fn() if callable(json_fn) else {}
-    except Exception:
+    except Exception as e_cr:
+        print(f"   [Aviso Crossref JSON] {redactar_secretos(str(e_cr))[:120]}")
         return []
     msg = data.get("message") if isinstance(data, dict) else None
     items = msg.get("items") if isinstance(msg, dict) else None
@@ -1147,7 +1149,8 @@ def _buscar_europeana_salzillo(
     try:
         json_fn = getattr(r, "json", None)
         data: object = json_fn() if callable(json_fn) else {}
-    except Exception:
+    except Exception as e_eur:
+        print(f"   [Aviso Europeana JSON] {redactar_secretos(str(e_eur))[:120]}")
         return []
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
@@ -1395,7 +1398,8 @@ def _buscar_hispana_sru(s: object, query: str, claves_ya: set[str]) -> list[dict
         return []
     try:
         root = ET.fromstring(txt_xml)  # noqa: S314
-    except ET.ParseError:
+    except ET.ParseError as e_his:
+        print(f"   [Aviso Hispana XML] {redactar_secretos(str(e_his))[:120]}")
         return []
 
     out: list[dict[str, object]] = []
@@ -1493,7 +1497,8 @@ def _buscar_bne_sparql_y_bdh(s: object, claves_ya: set[str]) -> list[dict[str, o
             data: object = json_fn() if callable(json_fn) else {}
             res_obj = data.get("results") if isinstance(data, dict) else None
             bindings = res_obj.get("bindings") if isinstance(res_obj, dict) else []
-        except Exception:
+        except Exception as e_bne:
+            print(f"   [Aviso BNE SPARQL JSON] {redactar_secretos(str(e_bne))[:120]}")
             bindings = []
         for b in bindings if isinstance(bindings, list) else []:
             if not isinstance(b, dict):
@@ -1603,7 +1608,8 @@ def _investigar_web_abierta_y_extraer_signaturas(
         text_fn = getattr(inst, "text", None)
         resultados_obj: object = text_fn(query_web, max_results=max_hits) if callable(text_fn) else []
         resultados = list(resultados_obj) if isinstance(resultados_obj, list) else []
-    except Exception:
+    except Exception as e_web:
+        print(f"   [Aviso Web abierta] {redactar_secretos(str(e_web))[:120]}")
         return [], []
 
     for res in resultados:
@@ -1939,7 +1945,8 @@ def ejecutar_busquedas_lagunas_abiertas(
                     sr = emb.get("searchResult") if isinstance(emb, dict) else None
                     emb2 = sr.get("_embedded") if isinstance(sr, dict) else None
                     objs = emb2.get("objects", []) if isinstance(emb2, dict) else []
-                except Exception:
+                except Exception as e_um:
+                    print(f"   [Aviso Digitum UM JSON] {redactar_secretos(str(e_um))[:120]}")
                     objs = []
                 for obj in objs if isinstance(objs, list) else []:
                     if not isinstance(obj, dict):
@@ -2034,7 +2041,8 @@ def cruce_solo_lectura_hemeroteca_y_libro(
             resp: object = sheets_exec_fn(get_fn(spreadsheetId=sheet_id, range=rango))
             vals = resp.get("values", []) if isinstance(resp, dict) else []
             return [x for x in vals if isinstance(x, list)] if isinstance(vals, list) else []
-        except Exception:
+        except Exception as e_sh:
+            print(f"   [Aviso Sheets lectura {rango}] {redactar_secretos(str(e_sh))[:120]}")
             return []
 
     rf_mod = _mod_opcional("rapidfuzz.fuzz")
