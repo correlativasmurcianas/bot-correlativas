@@ -120,8 +120,8 @@ def ocr_rapidocr_imagen(
                 try:
                     if float(scores[i]) < min_score:
                         continue
-                except (TypeError, ValueError):
-                    pass
+                except (TypeError, ValueError) as e:
+                    print(f"   [herramientas_respaldo L116] {type(e).__name__}: {str(e)[:60]}")
             salida.append(txt)
         return "\n".join(salida).strip()
     except Exception as exc:
@@ -259,6 +259,7 @@ def extraer_texto_pdf_docling(pdf_bytes: bytes) -> str:
             return str(res or "")
         finally:
             try:
+                import os as _os
                 _os.remove(tmp_path)
             except Exception:
                 pass

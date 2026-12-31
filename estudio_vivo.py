@@ -131,8 +131,8 @@ def cargar_fuente(path: str, size: int):
         if os.path.exists(p):
             try:
                 return ImageFont.truetype(p, size)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [estudio_vivo L134] {type(e).__name__}: {str(e)[:60]}")
     return ImageFont.load_default()
 
 
@@ -656,8 +656,8 @@ def detectar_quad_superficie(room_u8: np.ndarray, trabajo_box: tuple[int, int, i
                     best_quad = c_pt + (q - c_pt) * 0.94
         if best_quad is not None:
             return best_quad
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [estudio_vivo L659] {type(e).__name__}: {str(e)[:60]}")
 
     return np.array([tl, tr, br, bl], dtype=np.float32)
 

@@ -369,8 +369,8 @@ def _descargar_recurso_drive(
             fid_api = str(item.get("id") or "").strip()
             if fid_api and fid_api not in candidatos:
                 candidatos.append(fid_api)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [archivo_rag L372] {type(e).__name__}: {str(e)[:60]}")
     for fid_apps in _buscar_drive_personal_archivo(nombre):
         if fid_apps not in candidatos:
             candidatos.append(fid_apps)
@@ -419,8 +419,8 @@ def _subir_gz_drive(
                     dp["secret"] = WEBAPP_SECRET
                 try:
                     _HTTP.post(DRIVE_UPLOAD_URL, json=dp, timeout=20)
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [archivo_rag L422] {type(e).__name__}: {str(e)[:60]}")
             if sheets_svc is not None and clave_estado:
                 _guardar_estado_rag(sheets_svc, clave_estado, new_id)
             return new_id

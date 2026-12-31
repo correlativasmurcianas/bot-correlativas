@@ -22,8 +22,8 @@ try:
 
     genai = _genai
     types = _types
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [ia_comite L25] {type(e).__name__}: {str(e)[:60]}")
 
 Image: Any = None
 ImageOps: Any = None
@@ -32,24 +32,24 @@ try:
 
     Image = _Image
     ImageOps = _ImageOps
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [ia_comite L35] {type(e).__name__}: {str(e)[:60]}")
 
 requests: Any = None
 try:
     import requests as _requests
 
     requests = _requests
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [ia_comite L43] {type(e).__name__}: {str(e)[:60]}")
 
 pymupdf: Any = None
 try:
     import pymupdf as _pymupdf
 
     pymupdf = _pymupdf
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [ia_comite L51] {type(e).__name__}: {str(e)[:60]}")
 
 MODELOS_GEMINI_RESPALDO_FIJO = [
     "gemini-helium",
@@ -85,18 +85,20 @@ _GEMINI_MOD_AGOTADO: set[str] = set()
 _CLIENTES_GEMINI: dict[tuple[str, int], Any] = {}
 
 _PROVS_AGOTADOS: set[tuple[str, str]] = set()
+_PROVS_PERM_DISABLED: set[str] = set()
 _PROVS_MOD_COOLDOWN: dict[tuple[str, str, str], float] = {}
 _PROVS_RED_COOLDOWN: dict[str, float] = {}
 _CACHE_MODELOS: dict[str, list[str]] = {}
 _CACHE_MODELOS_EXP: dict[str, float] = {}
-_PROMPT_CACHE: dict[str, dict[str, Any]] = {}
+_PROMPT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_PROMPT_CACHE_TTL = 3600.0
 _ULTIMO_PROVEEDOR_GLOBAL = ""
 
 _HTTP_SESSION: Any = requests.Session() if requests is not None else None
 
 MAX_INLINE_BYTES = 18 * 1024 * 1024
 _DISCOVERY_FALLBACK_TTL = 600.0
-_MAX_PROMPT_CACHE = 96
+_MAX_PROMPT_CACHE = 256
 
 # Telemetría persistente y merge-on-write en Config_Sistema (Google Sheets)
 _TEL_KEY = "IA_TELEMETRIA_JSON"
@@ -174,6 +176,8 @@ def reset_cache_ram() -> None:
         _GEMINI_AGOTADOS.clear()
         _GEMINI_COOLDOWN.clear()
         _GEMINI_MOD_AGOTADO.clear()
+        _PROVS_AGOTADOS.clear()
+        _PROVS_PERM_DISABLED.clear()
         _PROVS_MOD_COOLDOWN.clear()
         _PROVS_RED_COOLDOWN.clear()
         _CLIENTES_GEMINI.clear()
@@ -243,8 +247,8 @@ def _cargar_telemetria_si_aplica() -> None:
             for k, v in data.items():
                 if k not in _TEL_DATA:
                     _TEL_DATA[k] = v
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [ia_comite L246] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _compactar_telemetria(mapa: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -333,8 +337,8 @@ def _volcar_telemetria_si_dirty() -> None:
         with _LOCK:
             _TEL_DELTAS.clear()
             _TEL_DIRTY = False
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [ia_comite L336] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _registrar_tel(prov: str, mod: str, resultado: str, lat_ms: float = 0.0) -> None:
@@ -475,6 +479,7 @@ def obtener_estado_circuitos() -> dict[str, int]:
             "gemini_modelos_agotados": len(_GEMINI_MOD_AGOTADO),
             "gemini_cooldowns_activos": sum(1 for v in _GEMINI_COOLDOWN.values() if ahora < v),
             "externos_agotados": len(_PROVS_AGOTADOS),
+            "externos_perm_disabled": len(_PROVS_PERM_DISABLED),
             "externos_cooldowns_activos": sum(1 for v in _PROVS_MOD_COOLDOWN.values() if ahora < v),
             "externos_red_cooldowns": sum(1 for v in _PROVS_RED_COOLDOWN.values() if ahora < v),
             "cache_ram_items": len(_PROMPT_CACHE),
@@ -541,15 +546,30 @@ def _set_cache_modelos(key: str, valor: list[str], ttl: float | None = None) -> 
 def _cache_get_prompt(cache_k: str) -> dict[str, Any] | None:
     with _LOCK:
         hit = _PROMPT_CACHE.get(cache_k)
-        return copy.deepcopy(hit) if hit is not None else None
+        if hit is None:
+            return None
+        ts, val = hit
+        if time.time() - ts > _PROMPT_CACHE_TTL:
+            _PROMPT_CACHE.pop(cache_k, None)
+            return None
+        # LRU: mover al final
+        _PROMPT_CACHE.pop(cache_k, None)
+        _PROMPT_CACHE[cache_k] = (time.time(), copy.deepcopy(val))
+        return copy.deepcopy(val)
 
 
 def _cache_set_prompt(cache_k: str, data: dict[str, Any]) -> None:
     with _LOCK:
         if len(_PROMPT_CACHE) >= _MAX_PROMPT_CACHE:
-            primera = next(iter(_PROMPT_CACHE))
-            _PROMPT_CACHE.pop(primera, None)
-        _PROMPT_CACHE[cache_k] = copy.deepcopy(data)
+            # Evict expired first, then oldest
+            ahora = time.time()
+            expirados = [k for k, (ts, _) in _PROMPT_CACHE.items() if ahora - ts > _PROMPT_CACHE_TTL]
+            for k in expirados:
+                _PROMPT_CACHE.pop(k, None)
+            if len(_PROMPT_CACHE) >= _MAX_PROMPT_CACHE:
+                primera = next(iter(_PROMPT_CACHE))
+                _PROMPT_CACHE.pop(primera, None)
+        _PROMPT_CACHE[cache_k] = (time.time(), copy.deepcopy(data))
 
 
 def _hash_prompt_cache(
@@ -819,8 +839,8 @@ def descubrir_modelos_openrouter_gratis(es_vision: bool = False) -> list[str]:
                 if b not in out:
                     out.append(b)
             return _set_cache_modelos(cache_k, out[:5])
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [ia_comite L822] {type(e).__name__}: {str(e)[:60]}")
     return _set_cache_modelos(cache_k, base, ttl=_DISCOVERY_FALLBACK_TTL)
 
 
@@ -934,8 +954,8 @@ def _extraer_json(texto: str) -> dict[str, Any] | None:
                 return data[0]
             if isinstance(data, dict):
                 return data
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [ia_comite L937] {type(e).__name__}: {str(e)[:60]}")
     decoder = json.JSONDecoder()
     for m in re.finditer(r"\{", limpio):
         frag = re.sub(r",\s*([}\]])", r"\1", limpio[m.start():])
@@ -1186,6 +1206,26 @@ def _intentar_gemini_multimotor(
     validador: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any] | None:
     modelos_ord = sorted(modelos, key=lambda m: _score_modelo("Gemini", m, tarea=tarea), reverse=True)
+    # Fast-fail: si ningún (key, modelo) está disponible, no iterar.
+    _alguno_gemini = False
+    for _m in modelos_ord:
+        if _m in _GEMINI_MOD_AGOTADO:
+            continue
+        if _en_cooldown_persistente("Gemini", _m):
+            continue
+        for _ik in range(len(gemini_keys)):
+            if _ik in _GEMINI_KEYS_PERM_BAD:
+                continue
+            if (_ik, _m) in _GEMINI_AGOTADOS_PERM or (_ik, _m) in _GEMINI_AGOTADOS:
+                continue
+            if time.time() < _GEMINI_COOLDOWN.get((_ik, _m), 0):
+                continue
+            _alguno_gemini = True
+            break
+        if _alguno_gemini:
+            break
+    if not _alguno_gemini:
+        return None
     for mod in modelos_ord:
         with _LOCK:
             if mod in _GEMINI_MOD_AGOTADO:
@@ -1297,6 +1337,10 @@ def _intentar_externos_openai(
     )
 
     max_read_to = 28 if tarea == "programar" else (38 if es_vis else 24)
+    proveedores = [p for p in proveedores if p[0] not in _PROVS_PERM_DISABLED]
+    if not proveedores:
+        print("   [ia_comite] Sin proveedores externos disponibles (todos desactivados).")
+        return None
     for prov, url, tokens, mods, use_j in proveedores:
         if not url or not tokens or not mods:
             continue
@@ -1382,6 +1426,7 @@ def _intentar_externos_openai(
                     if r.status_code in (401, 402, 403):
                         with _LOCK:
                             _PROVS_AGOTADOS.add((prov, cred_id))
+                            _PROVS_PERM_DISABLED.add(prov)
                         if r.status_code == 402:
                             _registrar_tel(prov, mod, "402")
                         print(f"   [ia_comite] {prov} HTTP {r.status_code} (clave desactivada).")
@@ -1725,14 +1770,14 @@ def analizar_video_multimotor(
                     if uploaded_file is not None:
                         try:
                             client.files.delete(name=uploaded_file.name)
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            print(f"   [ia_comite L1728] {type(e).__name__}: {str(e)[:60]}")
         finally:
             if tmp_path is not None and os.path.exists(tmp_path):
                 try:
                     os.remove(tmp_path)
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [ia_comite L1734] {type(e).__name__}: {str(e)[:60]}")
 
     if tira_jpg and _tiempo_restante(inicio, max_seg) > 8.0:
         prompt_tira = (

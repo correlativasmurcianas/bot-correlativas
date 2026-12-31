@@ -439,8 +439,8 @@ def depurar_vocabulario_murciano_condicional(texto: str, texto_fuente_ref: str) 
             fn_clean = getattr(as_mod, "limpiar_tics_seguros_es", None)
             if callable(fn_clean):
                 limpio = str(fn_clean(limpio, depurar_murcia=False))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [motor_editorial_rigor L442] {type(e).__name__}: {str(e)[:60]}")
     return limpio
 
 

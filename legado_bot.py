@@ -30,8 +30,8 @@ try:
     import pymupdf as _pymupdf
 
     pymupdf = _pymupdf
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [legado_bot L33] {type(e).__name__}: {str(e)[:60]}")
 
 if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
@@ -185,8 +185,8 @@ def _notificar_issue_preaviso(dias_inact: float, ultimo_es: str) -> None:
             f"`legado_bot.py` mantendrá vivo el perfil siguiendo `Auditoria_IG`."
         )
         requests.post(f"https://api.github.com/repos/{GITHUB_REPO}/issues", headers=h, json={"title": "[LEGADO] Pre-aviso: cola vacía e inactividad >= 14 días (72h gracia)", "body": cuerpo}, timeout=15)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [legado_bot L188] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _leer_mapa_auditoria() -> dict[str, str]:
@@ -214,15 +214,15 @@ def _parsear_iso_o_es(iso_str: object, fecha_str: object = "") -> datetime | Non
         try:
             dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
             return dt.astimezone(TZ_ES) if dt.tzinfo else dt.replace(tzinfo=TZ_ES)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [legado_bot L217] {type(e).__name__}: {str(e)[:60]}")
     f = str(fecha_str or "").strip()
     if f:
         for fmt in ("%d/%m/%Y %H:%M", "%d/%m/%Y"):
             try:
                 return datetime.strptime(f[:16], fmt).replace(tzinfo=TZ_ES)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [legado_bot L224] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -387,8 +387,8 @@ def seleccionar_siguiente_ficha(ultima_cof_idx: int) -> dict[str, Any] | None:
             parsed_jm = json.loads(str(r[12] if len(r) > 12 else "{}"))
             if isinstance(parsed_jm, dict):
                 jm = parsed_jm
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [legado_bot L390] {type(e).__name__}: {str(e)[:60]}")
         cands_por_cof[c_idx].append({
             "fila": row_num, "archivo": archivo, "fecha": str(r[1] if len(r) > 1 else "").strip(),
             "periodico": str(r[2] if len(r) > 2 else "").strip(), "cofradia": cof_txt.strip() or ORDEN_COFRADIAS[c_idx][1],
@@ -454,8 +454,8 @@ def _obtener_logo_y_escudo(cofradia: str) -> tuple[str, Image.Image | None, str,
                     if im_l is not None:
                         logo_id, logo_img = str(f["id"]), im_l
                         break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [legado_bot L457] {type(e).__name__}: {str(e)[:60]}")
     return logo_id, logo_img, esc_id, esc_img
 
 
@@ -470,8 +470,8 @@ def _preparar_recorte_y_original(ficha: dict[str, Any]) -> tuple[str, bytes, Ima
             while not done:
                 _, done = dl.next_chunk()
             b_orig = fh.getvalue()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [legado_bot L473] {type(e).__name__}: {str(e)[:60]}")
     if not b_orig:
         return orig_id, b"", None
 
@@ -589,8 +589,8 @@ def _crear_carpeta_drive_legado(ficha: dict[str, Any], caption: str) -> str:
             d = r.json()
             if isinstance(d, dict) and d.get("folderId"):
                 return str(d["folderId"])
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [legado_bot L592] {type(e).__name__}: {str(e)[:60]}")
     return DRIVE_FOLDER_ID or "HISTORIAS_IG"
 
 

@@ -327,8 +327,8 @@ def investigar_contexto_asunto_previo(cofradia: str, asunto: str) -> dict:
         try:
             res = list(DDGS(timeout=10).text(f"{asunto} {cofradia} Murcia escultor año", region="es-es", max_results=5))
             snippets_web = "\n".join(f"- {r.get('title', '')}: {r.get('body', '')}" for r in res)[:1800]
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_laverdad L330] {type(e).__name__}: {str(e)[:60]}")
     prompt = (
         f"Eres historiador de la Semana Santa de Murcia capital.\nCofradía: '{cofradia}'\nAsunto: '{asunto}'\n"
         + (f"Web:\n{snippets_web}\n\n" if snippets_web else "\n")
@@ -346,8 +346,8 @@ def investigar_contexto_asunto_previo(cofradia: str, asunto: str) -> dict:
                 data = _extraer_json_texto(resp.text)
                 if data and data.get("anio_inicio_recomendado"):
                     break
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [bot_laverdad L349] {type(e).__name__}: {str(e)[:60]}")
         if data and data.get("anio_inicio_recomendado"):
             break
     if not data:
@@ -362,8 +362,8 @@ def investigar_contexto_asunto_previo(cofradia: str, asunto: str) -> dict:
             terms = data.get("terminos_busqueda") or []
             if isinstance(terms, list):
                 info_def["terminos"] = [str(t).strip() for t in terms if str(t).strip()][:4]
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_laverdad L365] {type(e).__name__}: {str(e)[:60]}")
     return info_def
 
 
@@ -430,8 +430,8 @@ def asegurar_pestana_sheet(nombre_pestana: str, cabeceras: list):
         if nombre_pestana not in [s["properties"]["title"] for s in meta.get("sheets", [])]:
             _sheets_exec(sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre_pestana}}}]}))
             _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre_pestana}'!A1", valueInputOption="RAW", body={"values": [cabeceras]}))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_laverdad L433] {type(e).__name__}: {str(e)[:60]}")
 
 
 def leer_estado_hemeroteca():
@@ -479,8 +479,8 @@ def leer_cursor_anio(clave_cursor: str, anio_defecto: int):
                     "pagina": max(1, int(f[2])) if len(f) > 2 and str(f[2]).strip().isdigit() else 1,
                     "ultima_fecha": str(f[3]).strip() if len(f) > 3 else "",
                 }
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_laverdad L482] {type(e).__name__}: {str(e)[:60]}")
     return {"fila": None, "anio": anio_defecto, "pagina": 1, "ultima_fecha": ""}
 
 
@@ -494,8 +494,8 @@ def guardar_cursor_anio(clave_cursor: str, cursor_info: dict, anio: int, pagina:
             m_row = re.search(r"!A(\d+):", ((res.get("updates") or {}).get("updatedRange") or ""))
             if m_row:
                 cursor_info["fila"] = int(m_row.group(1))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_laverdad L497] {type(e).__name__}: {str(e)[:60]}")
 
 
 def leer_cola_carrusel():
@@ -544,8 +544,8 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
         r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(10, 30))
         if r.status_code == 200 and r.text.strip().startswith("{"):
             return r.json()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_laverdad L547] {type(e).__name__}: {str(e)[:60]}")
     return {}
 
 
@@ -616,8 +616,8 @@ def descubrir_parametros_buscador_lv(s):
                 info["hasta_key"] = name
             elif nl in ("year", "anio", "ano"):
                 info["anio_key"] = name
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_laverdad L619] {type(e).__name__}: {str(e)[:60]}")
     return info
 
 
@@ -653,8 +653,8 @@ def buscar_en_la_verdad(s, termino: str, pagina: int, anio_filtro: int = 0, lv_f
                 candidatos.append({"clave_doc": clave_doc, "origen": "LV", "fuente": "La Verdad", "pagina": pag_num, "url_pagina": "https://hemeroteca.laverdad.es" + ("" if h.startswith("/") else "/") + h, "fecha_pista": fecha_pista, "pista": f"La Verdad Murcia {fecha_pista} Pág {pag_num} | {pista_txt}"})
             if enlaces_pag > 0:
                 break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_laverdad L656] {type(e).__name__}: {str(e)[:60]}")
     candidatos.sort(key=_clave_orden_doc)
     return candidatos, raw_hits
 
@@ -691,8 +691,8 @@ def descargar_la_verdad(s, doc: dict):
             r_img = s.get(u_img, headers={"Referer": url_pg}, timeout=15)
             if r_img.status_code == 200 and r_img.content.startswith(b"\xff\xd8\xff") and len(r_img.content) > 5000:
                 return _optimizar_imagen_para_ia(r_img.content), "jpg", "image/jpeg"
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_laverdad L694] {type(e).__name__}: {str(e)[:60]}")
     return None, None, None
 
 
@@ -713,8 +713,8 @@ def buscar_en_la_opinion_murcia(termino: str, memoria_vistos: set = None) -> tup
                 m_f = re.search(r"/(\d{4})/(\d{2})/(\d{2})/", u)
                 fecha_pista = f"{m_f.group(3)}/{m_f.group(2)}/{m_f.group(1)}" if m_f else ""
                 candidatos.append({"clave_doc": clave_doc, "origen": "LOM", "fuente": "La Opinión de Murcia", "pagina": "2", "url_pagina": u, "fecha_pista": fecha_pista, "pista": f"La Opinión de Murcia {fecha_pista} | {titulo}"})
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_laverdad L716] {type(e).__name__}: {str(e)[:60]}")
     return candidatos, raw_hits
 
 
@@ -780,8 +780,8 @@ def buscar_en_carm(s, termino: str, pagina: int, memoria_vistos: set = None) -> 
                 candidatos.append({"clave_doc": clave_doc, "origen": "CARM", "fuente": "Archivo General Región de Murcia", "pagina": "2", "url_img": img_url, "fecha_pista": fecha_pista, "pista": texto_fila})
             if len(candidatos) >= 6:
                 break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_laverdad L783] {type(e).__name__}: {str(e)[:60]}")
     candidatos.sort(key=_clave_orden_doc)
     return candidatos, raw_hits
 
@@ -793,8 +793,8 @@ def descargar_carm(s, doc: dict):
             return _optimizar_imagen_para_ia(r.content), "jpg", "image/jpeg"
         if r.status_code == 200 and r.content.startswith(b"%PDF") and len(r.content) > 4000:
             return r.content, "pdf", "application/pdf"
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_laverdad L796] {type(e).__name__}: {str(e)[:60]}")
     return None, None, None
 
 
@@ -963,12 +963,12 @@ def main():
     finally:
         try:
             _flush_memoria(mem_lote)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_laverdad L966] {type(e).__name__}: {str(e)[:60]}")
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_laverdad L970] {type(e).__name__}: {str(e)[:60]}")
 
     print(f"\n[FIN LV+CARM v3] Guardados Murcia Capital: {guardados_total} | Tiempo: {int(time.time() - inicio)}s")
 

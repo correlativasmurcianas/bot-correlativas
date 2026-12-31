@@ -333,8 +333,8 @@ def generar_proxy_analisis_mp4(
         if os.path.exists(p_out) and os.path.getsize(p_out) > 10_000:
             datos = Path(p_out).read_bytes()
             return datos if len(datos) < len(mp4_bytes) else mp4_bytes
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [herramientas_lab L336] {type(e).__name__}: {str(e)[:60]}")
     finally:
         for fp, cond in ((p_in, True), (p_out, not out_path)):
             if cond and os.path.exists(fp):
@@ -364,8 +364,8 @@ def inspeccionar_video_qa_completo(mp4_path: str, tmp_dir: str = "") -> dict[str
             mx = re.search(r"max_volume:\s*([-\d.]+)\s*dB", pv.stderr or "")
             if mx is not None:
                 vol_max_db = float(mx.group(1))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [herramientas_lab L367] {type(e).__name__}: {str(e)[:60]}")
 
     ancho, alto, nit_med, mov_med, frames_leidos = 0, 0, 0.0, 0.0, 0
     tira_bytes = b""
@@ -619,8 +619,8 @@ def localizar_cajas_palabras_ocr(img_pil: Image.Image, citas_objetivo: list[str]
                     }
                     for c in cands[:4]
                 ]
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [herramientas_lab L622] {type(e).__name__}: {str(e)[:60]}")
 
     zonas = detector_zonas_texto_y_titular(rgb)
     par_boxes = zonas["parrafos"]
@@ -675,8 +675,8 @@ def _calcular_foco_saliencia_25d(rgb: np.ndarray) -> tuple[float, float]:
                 max(0.15, min(0.85, float(np.median(xs)) / float(max(1, small.shape[1])))),
                 max(0.18, min(0.82, float(np.percentile(ys, 42)) / float(max(1, small.shape[0])))),
             )
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [herramientas_lab L678] {type(e).__name__}: {str(e)[:60]}")
     return 0.50, 0.45
 
 
@@ -719,8 +719,8 @@ def localizar_y_extraer_fotos_periodico(orig_pil: Image.Image, cofradia: str = "
                         y1, x1, y2, x2 = [max(0, min(1000, int(v))) for v in c]
                         if y2 > y1 + 70 and x2 > x1 + 70:
                             cajas_norm.append([y1, x1, y2, x2])
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        print(f"   [herramientas_lab L722] {type(e).__name__}: {str(e)[:60]}")
         elif d is None:
             cajas_norm = cands_cv[:1]
 
@@ -772,8 +772,8 @@ def _obtener_sesion_esrgan_x2() -> object | None:
             if r.status_code == 200 and len(r.content) > 10_000_000:
                 Path(dest).write_bytes(r.content)
                 cache_p = dest
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [herramientas_lab L775] {type(e).__name__}: {str(e)[:60]}")
     if not cache_p:
         return None
     try:
@@ -825,8 +825,8 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
             up_sr = _esrgan_tiled_x2(rgb, sess, max_seg=25.0)
             if up_sr is not None:
                 return Image.fromarray(up_sr)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [herramientas_lab L828] {type(e).__name__}: {str(e)[:60]}")
 
     dnn_sr_mod = getattr(cv2, "dnn_superres", None)
     if dnn_sr_mod is not None:
@@ -836,8 +836,8 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
                 r = requests.get(FSRCNN_X2_PB_URL, timeout=20, allow_redirects=True)
                 if r.status_code == 200 and len(r.content) > 10_000:
                     Path(pb_path).write_bytes(r.content)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [herramientas_lab L839] {type(e).__name__}: {str(e)[:60]}")
         if os.path.exists(pb_path) and os.path.getsize(pb_path) > 10_000:
             try:
                 create_fn = getattr(dnn_sr_mod, "DnnSuperResImpl_create", None)
@@ -847,8 +847,8 @@ def mejorar_calidad_foto_superres(img_pil: Image.Image) -> Image.Image:
                         sr_obj.readModel(pb_path)
                         sr_obj.setModel("fsrcnn", 2)
                         return Image.fromarray(cv2.cvtColor(sr_obj.upsample(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)), cv2.COLOR_BGR2RGB))
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [herramientas_lab L850] {type(e).__name__}: {str(e)[:60]}")
 
     up_l = cv2.resize(rgb, (rgb.shape[1] * 2, rgb.shape[0] * 2), interpolation=cv2.INTER_LANCZOS4)
     return Image.fromarray(np.clip(cv2.addWeighted(up_l, 1.34, cv2.GaussianBlur(up_l, (0, 0), 1.3), -0.34, 0), 0, 255).astype(np.uint8))
@@ -994,15 +994,15 @@ def renderizar_clip_foto_25d(
     except Exception:
         try:
             proc.kill()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [herramientas_lab L997] {type(e).__name__}: {str(e)[:60]}")
         raise
     finally:
         if not stdin.closed:
             try:
                 stdin.close()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [herramientas_lab L1004] {type(e).__name__}: {str(e)[:60]}")
     return out_mp4
 
 
@@ -1104,8 +1104,8 @@ def extraer_palabras_sincronizadas(
                                         out_w.append({"start": round(ws, 3), "end": round(max(float(getattr(w, "end", ws + 0.08)), ws + 0.08), 3), "text": txt})
                     if len(out_w) >= 3:
                         return _alinear_srt_con_whisper(base_srt, out_w) if base_srt else out_w
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [herramientas_lab L1107] {type(e).__name__}: {str(e)[:60]}")
     return base_srt
 
 
@@ -1235,8 +1235,8 @@ def medir_loudness_ebur128(path_audio: str, timeout_s: int = 30) -> dict[str, ob
         if m is not None:
             d: object = json.loads(m.group(1))
             return {str(k): v for k, v in d.items()} if isinstance(d, dict) else {}
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [herramientas_lab L1238] {type(e).__name__}: {str(e)[:60]}")
     return {}
 
 
@@ -1255,8 +1255,8 @@ def _medir_pass1_mix_audio(inputs_audio: list[str], af_pass1: str, dur_total: fl
             d: object = json.loads(m.group(1))
             if isinstance(d, dict) and str(d.get("input_i", "")).strip() not in ("-inf", "inf", ""):
                 return {str(k): v for k, v in d.items()}
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [herramientas_lab L1258] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -1471,8 +1471,8 @@ def renderizar_con_remotion_lab(
                             renderizar_clip_foto_25d(foto_hd, clip_p, dur_seg=6.0, timeout_s=65)
                             if os.path.exists(clip_p) and os.path.getsize(clip_p) > 10_000:
                                 foto_rest_vid_src = "job_lab/foto_25d.mp4"
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            print(f"   [herramientas_lab L1474] {type(e).__name__}: {str(e)[:60]}")
 
         logo_src = ""
         if logo_img is not None:

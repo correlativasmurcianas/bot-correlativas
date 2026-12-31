@@ -589,8 +589,8 @@ out center 5;"""
                     if _coord_valida_murcia(lat, lon):
                         res = (lat, lon, nom)
                         break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_agentes L592] {type(e).__name__}: {str(e)[:60]}")
     _CACHE_OVERPASS_HITOS[q_clean] = res
     return res
 

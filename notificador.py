@@ -57,8 +57,8 @@ def _leer_retry_after(err_body: str, default_s: float = 2.0) -> float:
             ra_d = dec.get("retry_after")
             if isinstance(ra_d, (int, float)):
                 return min(max(0.5, float(ra_d)), _MAX_RETRY_AFTER_S)
-    except json.JSONDecodeError:
-        pass
+    except json.JSONDecodeError as e:
+        print(f"   [notificador L60] {type(e).__name__}: {str(e)[:60]}")
     return default_s
 
 

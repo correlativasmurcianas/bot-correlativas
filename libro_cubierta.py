@@ -374,8 +374,8 @@ def _construir_mosaico_continuo(
         for v in validas:
             try:
                 v.close()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [libro_cubierta L377] {type(e).__name__}: {str(e)[:60]}")
 
     return dpi_real
 

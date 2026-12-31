@@ -299,8 +299,8 @@ def investigar_contexto_asunto_previo(cofradia: str, asunto: str) -> dict:
                     info_def["resumen_contexto"] = str(data.get("resumen_contexto") or "").strip()
                     info_def["terminos"] = [str(t).strip() for t in (data.get("terminos_busqueda") or []) if str(t).strip()][:4]
                     return info_def
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [main L302] {type(e).__name__}: {str(e)[:60]}")
     return info_def
 
 
@@ -405,8 +405,8 @@ def subir_a_drive(contenido_bytes, nombre_archivo, mime_type):
         r = requests.post(DRIVE_UPLOAD_URL, json=payload, timeout=(8, 22))
         if r.status_code == 200:
             return r.json()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [main L408] {type(e).__name__}: {str(e)[:60]}")
     return {}
 
 
@@ -416,8 +416,8 @@ def asegurar_pestana_sheet(nombre_pestana: str, cabeceras: list):
         if nombre_pestana not in titulos:
             sheets_svc.spreadsheets().batchUpdate(spreadsheetId=SHEET_ID, body={"requests": [{"addSheet": {"properties": {"title": nombre_pestana}}}]}).execute()
             sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{nombre_pestana}'!A1", valueInputOption="RAW", body={"values": [cabeceras]}).execute()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [main L419] {type(e).__name__}: {str(e)[:60]}")
 
 
 def leer_estado_hemeroteca():
@@ -456,8 +456,8 @@ def leer_memoria_bots():
         for f in sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A2:A").execute().get("values", []):
             if f and f[0]:
                 vistos.add(str(f[0]).strip())
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [main L459] {type(e).__name__}: {str(e)[:60]}")
     return vistos
 
 
@@ -466,8 +466,8 @@ def registrar_en_memoria_bots(clave_doc: str, bot_tag: str, fecha_doc: str, esta
         return
     try:
         sheets_svc.spreadsheets().values().append(spreadsheetId=SHEET_ID, range=f"'{PESTANA_MEMORIA}'!A:E", valueInputOption="RAW", body={"values": [[clave_doc, bot_tag, fecha_doc, estado, datetime.now().strftime("%Y-%m-%d %H:%M")]]}).execute()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [main L469] {type(e).__name__}: {str(e)[:60]}")
 
 
 def leer_cursor_anio(clave_cursor: str, anio_defecto: int):
@@ -476,8 +476,8 @@ def leer_cursor_anio(clave_cursor: str, anio_defecto: int):
         for idx, f in enumerate(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_CURSORES}'!A2:F").execute().get("values", [])):
             if f and str(f[0]).strip() == clave_cursor:
                 return {"fila": idx + 2, "anio": int(f[1]) if len(f) > 1 and str(f[1]).strip().isdigit() else anio_defecto, "pagina": max(1, int(f[2])) if len(f) > 2 and str(f[2]).strip().isdigit() else 1, "ultima_fecha": str(f[3]).strip() if len(f) > 3 else ""}
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [main L479] {type(e).__name__}: {str(e)[:60]}")
     return {"fila": None, "anio": anio_defecto, "pagina": 1, "ultima_fecha": ""}
 
 
@@ -492,8 +492,8 @@ def guardar_cursor_anio(clave_cursor: str, cursor_info: dict, anio: int, pagina:
             m_row = re.search(r"!A(\d+):", rng)
             if m_row:
                 cursor_info["fila"] = int(m_row.group(1))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [main L495] {type(e).__name__}: {str(e)[:60]}")
 
 
 def leer_cola_carrusel():
@@ -593,8 +593,8 @@ def _buscar_web_hemeroteca_moderna(termino: str, anio_min: int, mem: set) -> tup
             for q_w in (f"site:laopiniondemurcia.es {termino} Murcia", f"site:laverdad.es {termino} Murcia", f"site:carmesi.regmurcia.com {termino}"):
                 for it in list(DDGS(timeout=12).text(q_w, region="es-es", max_results=5)):
                     _add_web(it.get("href") or it.get("url") or "", it.get("title") or "")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [main L596] {type(e).__name__}: {str(e)[:60]}")
     return candidatos, raw_hits
 
 
@@ -714,8 +714,8 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
                 raw_hits_total += raw_h
                 print(f"   [Hispana/BVPH/BVPB] ({q}) -> {len(lote_h)} registros válidos")
                 _agregar_lote(lote_h)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [main L717] {type(e).__name__}: {str(e)[:60]}")
 
     return _priorizar_candidatos(todos_docs), hubo_error_red, raw_hits_total
 
@@ -769,8 +769,8 @@ def _resolver_y_descargar_bvph_bvpb(s, url_reg: str):
                         return _optimizar_imagen_para_ia(ri.content), "jpg", "image/jpeg"
                     if ri.status_code == 200 and ri.content.startswith(b"%PDF"):
                         return ri.content, "pdf", "application/pdf"
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [main L772] {type(e).__name__}: {str(e)[:60]}")
     return None, None, None
 
 
@@ -806,8 +806,8 @@ def descargar_facsimil(doc):
                     return _optimizar_imagen_para_ia(r.content), "jpg", "image/jpeg"
                 if r.content.startswith(b"%PDF"):
                     return r.content, "pdf", "application/pdf"
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [main L809] {type(e).__name__}: {str(e)[:60]}")
     return None, None, None
 
 

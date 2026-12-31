@@ -438,8 +438,8 @@ def _buscar_la_verdad(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], in
                 "url_pagina": "https://hemeroteca.laverdad.es" + ("" if h.startswith("/") else "/") + h,
                 "fecha_pista": f_pista, "pista": f"La Verdad {f_pista} Pág {pnum} | {pista}",
             })
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_cazador L441] {type(e).__name__}: {str(e)[:60]}")
     return docs, raw_hits
 
 
@@ -485,8 +485,8 @@ def _buscar_archivo_murcia_y_regmurcia(s, q_raw: str, pag: int, mem: set) -> tup
                     cnt_am += 1
                 else:
                     cnt_rm += 1
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_cazador L488] {type(e).__name__}: {str(e)[:60]}")
     return docs, raw_hits, cnt_am, cnt_rm
 
 
@@ -528,8 +528,8 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
                     "pagina": "1", "url_web": u, "fecha_pista": fp, "pista": f"{tit} | {body[:220]}",
                 })
                 cnt_web += 1
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_cazador L531] {type(e).__name__}: {str(e)[:60]}")
 
     q_carm = re.sub(r"\s+", " ", re.sub(r"\bmurcia\b", " ", q_clean, flags=re.I)).strip() or q_clean
     try:
@@ -560,8 +560,8 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
                     "pagina": "1", "url_img": iu, "fecha_pista": _norm_fecha(txt), "pista": txt,
                 })
                 cnt_carm += 1
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_cazador L563] {type(e).__name__}: {str(e)[:60]}")
     return docs, raw_hits, cnt_web, cnt_carm
 
 
@@ -594,8 +594,8 @@ def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | 
                             return None, None, "DESCARTADO_SIN_SENAL", ""
                         return ri.content, "jpg", "image/jpeg", ventana
                     return ri.content, "jpg", "image/jpeg", ""
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_cazador L597] {type(e).__name__}: {str(e)[:60]}")
     elif doc["origen"] == "WEB":
         try:
             rw = s.get(doc["url_web"], timeout=14)
@@ -620,8 +620,8 @@ def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | 
                         return pdf.tobytes(), "pdf", "application/pdf", ventana or cpo[:4500]
                     finally:
                         pdf.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_cazador L623] {type(e).__name__}: {str(e)[:60]}")
     elif doc.get("url_img"):
         try:
             ri = s.get(doc["url_img"], timeout=16)
@@ -642,8 +642,8 @@ def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | 
                             return None, None, "DESCARTADO_SIN_SENAL", ""
                         return ri.content, "jpg", "image/jpeg", ventana
                     return ri.content, "jpg", "image/jpeg", ""
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_cazador L645] {type(e).__name__}: {str(e)[:60]}")
     return None, None, None, ""
 
 
@@ -661,8 +661,8 @@ def _subir_drive(contenido: bytes, nombre: str, mime: str) -> str:
         if r.status_code == 200 and r.text.strip().startswith("{"):
             d = r.json()
             return str(d.get("url") or (f"https://drive.google.com/file/d/{d['id']}/view" if d.get("id") else ""))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_cazador L664] {type(e).__name__}: {str(e)[:60]}")
     return ""
 
 
@@ -871,12 +871,12 @@ def main():
     finally:
         try:
             _flush_memoria(sheets_svc, mem_lote)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_cazador L874] {type(e).__name__}: {str(e)[:60]}")
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_cazador L878] {type(e).__name__}: {str(e)[:60]}")
 
     print(
         f"\n[FIN CAZADOR v3] Joyas guardadas: {guardados} | IA enviadas: {ia_calls} | "

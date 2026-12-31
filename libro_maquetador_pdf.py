@@ -563,8 +563,8 @@ def _render_bloque_fotos(p, fotos_items: list, x_ini: float, y: float, w_total: 
         if fb:
             try:
                 p.insert_image(pymupdf.Rect(fx + 2, y + 2, fx + fw - 2, y + fh - 2), stream=fb, keep_proportion=True)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [libro_maquetador_pdf L566] {type(e).__name__}: {str(e)[:60]}")
         if pie_txt:
             _dibujar_texto(p, fx + 2, y + fh + 3, fw - 4, y + fh + pie_h + 2, pie_txt, "LSI", fc.ital, 7.2, 9.5, tema.muted)
     return y + fh + (pie_h if any(_normalizar_foto_item(it)[1] for it in fotos_items[:n]) else 4) + 10
@@ -644,8 +644,8 @@ def _render_entradas_flujo_editorial(
             p.draw_rect(pymupdf.Rect(m_izq, y, x_fin, y + h_rec), color=tema.rule, fill=None, width=0.55)
             try:
                 p.insert_image(pymupdf.Rect(m_izq + 2, y + 2, x_fin - 2, y + h_rec - 2), stream=rec_b, keep_proportion=True)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [libro_maquetador_pdf L647] {type(e).__name__}: {str(e)[:60]}")
             y += h_rec + 3
             p.insert_textbox(pymupdf.Rect(m_izq, y, x_fin, y + 12), f"Facsímil original: {ent.get('periodico') or 'Hemeroteca'} ({ent.get('fecha_doc') or '-'})", fontname="LSI", fontsize=7.4, color=tema.muted, align=1)
             y += 18
@@ -661,8 +661,8 @@ def _render_entradas_flujo_editorial(
             p.draw_rect(pymupdf.Rect(x_fin - w_rec, y, x_fin, y + h_rec), color=tema.rule, fill=None, width=0.55)
             try:
                 p.insert_image(pymupdf.Rect(x_fin - w_rec + 2, y + 2, x_fin - 2, y + h_rec - 2), stream=rec_b, keep_proportion=True)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [libro_maquetador_pdf L664] {type(e).__name__}: {str(e)[:60]}")
             p.insert_textbox(pymupdf.Rect(x_fin - w_rec, y + h_rec + 2, x_fin, y + h_rec + 14), "Facsímil original", fontname="LSI", fontsize=7.2, color=tema.muted, align=1)
             y_txt, restante = _dibujar_texto_flujo(
                 p, m_izq, y, w_total - w_rec - 14, w_total, y + h_rec + 16, y_limite_pagina - 72,
