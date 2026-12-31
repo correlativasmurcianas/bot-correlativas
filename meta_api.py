@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import time
 
 import requests
@@ -11,6 +12,14 @@ _CACHE_SHEET_ID = ""
 _HTTP = requests.Session()
 _VER_RE = re.compile(r"^v(\d+)\.(\d+)$")
 _CODES_TRANSITORIOS = {1, 2, 4, 17, 32, 613}
+
+
+def _log_fallo_silencioso(contexto: str, exc: Exception) -> None:
+    """Deja traza del fallo sin volcar credenciales ni detalles sensibles."""
+    print(
+        f"[meta_api] {contexto}: {type(exc).__name__}: {str(exc)[:140]}",
+        file=sys.stderr,
+    )
 
 
 def _extraer_num_version(ver: str) -> int:
@@ -40,8 +49,8 @@ def _safe_json_obj(resp) -> dict:
         if resp.text.strip().startswith("{"):
             data = resp.json()
             return data if isinstance(data, dict) else {}
-    except Exception:
-        pass
+    except Exception as e:
+        _log_fallo_silencioso("_safe_json_obj", e)
     return {}
 
 
@@ -75,8 +84,8 @@ def leer_version_meta_config(sheets_svc=None, sheet_id: str = "") -> str:
                         _CACHE_VER_MEM = v
                         _CACHE_SHEET_ID = sheet_id
                         return v
-        except Exception:
-            pass
+        except Exception as e:
+            _log_fallo_silencioso("leer_version_meta_config", e)
     env_ver = os.environ.get("META_GRAPH_VERSION", "").strip()
     if _es_version_valida(env_ver):
         return env_ver
@@ -140,8 +149,8 @@ def guardar_version_meta_config(version: str, sheets_svc=None, sheet_id: str = "
                 },
             )
         )
-    except Exception:
-        pass
+    except Exception as e:
+        _log_fallo_silencioso("guardar_version_meta_config", e)
 
 
 def es_error_version_obsoleta(resp_json: dict) -> bool:
