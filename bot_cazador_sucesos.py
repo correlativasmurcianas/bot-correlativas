@@ -1,4 +1,5 @@
 import base64
+import difflib
 import html
 import io
 import json
@@ -19,6 +20,7 @@ from googleapiclient.errors import HttpError
 from PIL import Image, ImageOps
 
 import ia_comite
+import herramientas_respaldo
 from herramientas_respaldo import ocr_rapidocr_imagen
 
 try:
@@ -184,6 +186,10 @@ _PATRONES_SUCESO_PESO = (
     (re.compile(r"\b(?:esquela\w*|fallec\w*|obito\w*|deceso\w*|sepelio|funeral|difunt\w*)", re.I), 20),
     (re.compile(r"\b(?:companer\w*|lagrim\w*|llanto|emotiv\w*|emocion\w*|homenaj\w*|promesa|milagr\w*|prodigi\w*)", re.I), 16),
     (re.compile(r"\b(?:insolit\w*|curios\w*|anecdot\w*|singular\w*)", re.I), 14),
+    (re.compile(r"\b(?:tromba|granizada|pedrisco|ventolera|rafaga|viento\s+fuerte)", re.I), 18),
+    (re.compile(r"\b(?:cortocircuito|apagon|oscurec\w*|electric\w*)", re.I), 16),
+    (re.compile(r"\b(?:balcon|ventana|tejado|cornisa|derrumb\w*|desprendimiento)", re.I), 20),
+    (re.compile(r"\b(?:nino|nina|ninos|chiquillo|chiquilla|muchacho|muchacha)\b", re.I), 12),
 )
 
 PROMPT_CAZADOR_SUCESOS = """
@@ -257,6 +263,30 @@ def _limpiar(txt: str) -> str:
 
 def _slug(txt: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", _limpiar(txt)).strip("_")[:34]
+
+
+def _titulo_similar(a: str, b: str, umbral: float = 0.72) -> bool:
+    """True si dos títulos son suficientemente similares (dedup por título)."""
+    ta = " ".join(w for w in _limpiar(a).split() if w not in STOP_WORDS)
+    tb = " ".join(w for w in _limpiar(b).split() if w not in STOP_WORDS)
+    if not ta or not tb:
+        return False
+    if ta == tb:
+        return True
+    return difflib.SequenceMatcher(None, ta, tb).ratio() >= umbral
+
+
+def _http_get_con_reintento(s, url: str, timeout: int = 14, reintentos: int = 2, **kw):
+    """GET con reintentos simples para descargas frágiles."""
+    for intento in range(reintentos + 1):
+        try:
+            r = s.get(url, timeout=timeout, **kw)
+            if r.status_code == 200:
+                return r
+        except Exception:
+            if intento < reintentos:
+                time.sleep(1.5 * (intento + 1))
+    return None
 
 
 def _es_otro_municipio(txt: str) -> bool:
@@ -443,6 +473,48 @@ def _buscar_la_verdad(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], in
     return docs, raw_hits
 
 
+def _buscar_la_opinion(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int]:
+    """Busca en la hemeroteca de La Opinión de Murcia."""
+    q_clean = re.sub(r'\b(?:OR|AND)\b|"', " ", q_raw)
+    q_clean = re.sub(r"\s+", " ", q_clean).strip()
+    docs, vistos, raw_hits = [], set(), 0
+    try:
+        r = _http_get_con_reintento(s, f"https://www.laopiniondemurcia.es/buscar/?q={quote(q_clean)}&page={pag}", timeout=14)
+        if not r or getattr(r, "status_code", 0) != 200:
+            return [], 0
+        soup = BeautifulSoup(r.text, "html.parser")
+        for a in soup.find_all("a", href=True):
+            h = a["href"].strip()
+            if not h.startswith("http"):
+                h = urljoin("https://www.laopiniondemurcia.es", h)
+            if "laopiniondemurcia.es" not in h:
+                continue
+            if h in vistos:
+                continue
+            tit = a.get_text(" ", strip=True)
+            if len(tit) < 12:
+                continue
+            if not any(k in _limpiar(tit) for k in ("procesion", "cofrad", "nazaren", "trono", "paso", "salzill", "semana santa", "esquela", "fallec", "obito", "difunt", "sepelio")):
+                continue
+            if _es_otro_municipio(f"{tit} {h}"):
+                continue
+            vistos.add(h)
+            raw_hits += 1
+            slug_u = re.sub(r"[^a-zA-Z0-9]+", "_", h.split("?")[0][-42:])
+            clave = f"LO:{slug_u}"
+            if clave in mem:
+                continue
+            fp = _norm_fecha(tit) or _norm_fecha(h)
+            docs.append({
+                "clave_doc": clave, "origen": "LO", "fuente": "La Opinión de Murcia",
+                "pagina": str(pag), "url_web": h, "fecha_pista": fp,
+                "pista": f"La Opinión de Murcia | {tit[:220]}",
+            })
+    except Exception as e:
+        print(f"   [bot_cazador L_OP] {type(e).__name__}: {str(e)[:60]}")
+    return docs, raw_hits
+
+
 def _buscar_archivo_murcia_y_regmurcia(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int, int, int]:
     pals = [w for w in _limpiar(re.sub(r'"|\b(?:OR|AND|murcia)\b', " ", q_raw)).split() if w not in STOP_WORDS and len(w) > 2][:2]
     q_p = " ".join(pals)
@@ -496,9 +568,9 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
 
     if DDGS is not None:
         sitios = (
-            "(site:laverdad.es OR site:laopiniondemurcia.es OR site:regmurcia.com)"
+            "(site:laverdad.es OR site:laopiniondemurcia.es OR site:regmurcia.com OR site:murcia.com OR site:elpais.com)"
             if pag % 2 == 1
-            else "(site:prensahistorica.mcu.es OR site:hemerotecadigital.bne.es OR site:regmurcia.com)"
+            else "(site:prensahistorica.mcu.es OR site:hemerotecadigital.bne.es OR site:regmurcia.com OR site:abc.es OR site:elpais.com)"
         )
         try:
             for it in list(DDGS(timeout=12).text(f"{q_clean} {sitios}", region="es-es", max_results=7)):
@@ -568,12 +640,12 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
 def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | None, str]:
     if doc["origen"] == "LV":
         try:
-            rp = s.get(doc["url_pagina"], timeout=14)
-            if rp.status_code != 200:
+            rp = _http_get_con_reintento(s, doc["url_pagina"], timeout=14)
+            if not rp or getattr(rp, "status_code", 0) != 200:
                 return None, None, None, ""
             for up in re.findall(r'href=["\'](https://hemeroteca\.laverdad\.es/files/download/[^"\']+\.pdf)["\']', rp.text, re.I):
-                rf = s.get(up, headers={"Referer": doc["url_pagina"]}, timeout=22)
-                if rf.status_code == 200 and rf.content.startswith(b"%PDF") and len(rf.content) > 4000:
+                rf = _http_get_con_reintento(s, up, timeout=22, headers={"Referer": doc["url_pagina"]})
+                if rf and getattr(rf, "status_code", 0) == 200 and rf.content.startswith(b"%PDF") and len(rf.content) > 4000:
                     txt = ia_comite.extraer_texto_pdf_completo(rf.content, max_pags=8)
                     if len(txt) >= 350:
                         if _es_otro_municipio(txt):
@@ -585,8 +657,8 @@ def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | 
                     return rf.content, "pdf", "application/pdf", ""
             for ui in re.findall(r'(?:src|href)=["\']((?:https?:)?//static\.laverdad\.es/hpdf/img/[^"\']+\.jpg)["\']', rp.text, re.I):
                 ui_f = ("https:" + ui) if ui.startswith("//") else ui
-                ri = s.get(ui_f, headers={"Referer": doc["url_pagina"]}, timeout=16)
-                if ri.status_code == 200 and ri.content.startswith(b"\xff\xd8\xff"):
+                ri = _http_get_con_reintento(s, ui_f, timeout=16, headers={"Referer": doc["url_pagina"]})
+                if ri and getattr(ri, "status_code", 0) == 200 and ri.content.startswith(b"\xff\xd8\xff"):
                     txt_ocr = _ocr_local_imagen(ri.content)
                     if len(txt_ocr) >= 280:
                         sc, ventana = evaluar_proximidad_y_ventana(txt_ocr)
@@ -596,10 +668,10 @@ def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | 
                     return ri.content, "jpg", "image/jpeg", ""
         except Exception as e:
             print(f"   [bot_cazador L597] {type(e).__name__}: {str(e)[:60]}")
-    elif doc["origen"] == "WEB":
+    elif doc["origen"] in ("WEB", "LO"):
         try:
-            rw = s.get(doc["url_web"], timeout=14)
-            if rw.status_code == 200 and len(rw.text) > 500:
+            rw = _http_get_con_reintento(s, doc["url_web"], timeout=14)
+            if rw and getattr(rw, "status_code", 0) == 200 and len(rw.text) > 500:
                 soup = BeautifulSoup(rw.text, "html.parser")
                 tit = soup.find("h1").get_text(" ", strip=True) if soup.find("h1") else doc["fuente"]
                 cpo = (trafilatura.extract(rw.text, include_comments=False) or "") if trafilatura else ""
@@ -624,8 +696,8 @@ def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | 
             print(f"   [bot_cazador L623] {type(e).__name__}: {str(e)[:60]}")
     elif doc.get("url_img"):
         try:
-            ri = s.get(doc["url_img"], timeout=16)
-            if ri.status_code == 200 and len(ri.content) > 3500:
+            ri = _http_get_con_reintento(s, doc["url_img"], timeout=16)
+            if ri and getattr(ri, "status_code", 0) == 200 and len(ri.content) > 3500:
                 if ri.content.startswith(b"%PDF"):
                     txt = ia_comite.extraer_texto_pdf_completo(ri.content, max_pags=6)
                     if len(txt) >= 350:
@@ -704,6 +776,7 @@ def main():
 
     hem_rows = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A2:H")).get("values", [])
     existentes = {str(r[0]).strip() for r in hem_rows if r and r[0]}
+    titulos_existentes = {str(r[4]).strip() if (len(r) > 4 and r[4]) else str(r[0]).strip() for r in hem_rows if r and r[0]}
     registrados = {
         (_norm_fecha(r[1] if len(r) > 1 else ""), _limpiar(r[2] if len(r) > 2 else ""), _clave_cofradia(r[3] if len(r) > 3 else ""))
         for r in hem_rows if r and len(r) > 1
@@ -745,11 +818,12 @@ def main():
                 print(f"\n🔎 [{eje}] '{q}' | Pág: {pag}")
 
                 c_lv, r_lv = _buscar_la_verdad(s, q, pag, mem_vistos)
+                c_lo, r_lo = _buscar_la_opinion(s, q, pag if isinstance(pag, int) else 1, mem_vistos)
                 c_am, r_am, cnt_am, cnt_rm = _buscar_archivo_murcia_y_regmurcia(s, q, pag, mem_vistos)
                 c_wb, r_wb, cnt_web, cnt_carm = _buscar_web_y_carm(s, q, pag, mem_vistos)
 
                 c_prensa = sorted(
-                    c_lv + c_am + [d for d in c_wb if d.get("origen") != "CARM"],
+                    c_lv + c_lo + c_am + [d for d in c_wb if d.get("origen") != "CARM"],
                     key=lambda d: _score_pista(d.get("pista", "")),
                     reverse=True,
                 )
@@ -759,8 +833,15 @@ def main():
                     reverse=True,
                 )
                 cands = c_prensa[:7] + c_carm[:1] + c_prensa[7:]
-                raw_tot = r_lv + r_am + r_wb
-                print(f"   → Nuevos: {len(cands)} (LV:{len(c_lv)} AM:{cnt_am} RM:{cnt_rm} WEB/BVPH:{cnt_web} CARM:{cnt_carm}) | brutos:{raw_tot}")
+                # Dedup por similitud de título dentro del lote
+                _unicos = []
+                for _d in cands:
+                    if any(_titulo_similar(_d.get("pista", ""), _x.get("pista", "")) for _x in _unicos):
+                        continue
+                    _unicos.append(_d)
+                cands = _unicos
+                raw_tot = r_lv + r_lo + r_am + r_wb
+                print(f"   → Nuevos: {len(cands)} (LV:{len(c_lv)} LO:{len(c_lo)} AM:{cnt_am} RM:{cnt_rm} WEB/BVPH:{cnt_web} CARM:{cnt_carm}) | brutos:{raw_tot}")
 
                 if not cands:
                     pag_sig = (pag + 1) if (raw_tot > 0 and pag < MAX_PAGINAS_CURSOR) else 1
@@ -781,6 +862,13 @@ def main():
                     clave_d = doc["clave_doc"]
                     if clave_d in mem_vistos:
                         continue
+                    # Dedup por similitud de título frente a Hemeroteca existente
+                    pista_doc = str(doc.get("pista", ""))
+                    if any(_titulo_similar(pista_doc, t) for t in titulos_existentes):
+                        mem_vistos.add(clave_d)
+                        mem_lote.append([clave_d, "CAZADOR", doc.get("fecha_pista", ""), "DUPLICADO_TITULO_SIMILAR", datetime.now().strftime("%Y-%m-%d %H:%M")])
+                        print(f"   · dedup título similar: {clave_d}")
+                        continue
 
                     cont, ext, mime, ventana = _descargar_candidato(s, doc)
                     if mime == "DESCARTADO_SIN_SENAL":
@@ -791,13 +879,24 @@ def main():
                     if not cont:
                         continue
 
+                    # Enriquecimiento NER (prosopografía) sobre el texto extraído
+                    texto_ner = ""
+                    try:
+                        if herramientas_respaldo.ner_disponible() and ventana:
+                            _ents = herramientas_respaldo.extraer_entidades_ner(str(ventana)[:1500])
+                            if _ents:
+                                texto_ner = "\n[ENTIDADES NER] " + ", ".join(
+                                    f"{e.get('texto')} ({e.get('tipo')})" for e in _ents[:12]
+                                )
+                    except Exception:
+                        texto_ner = ""
                     prompt = PROMPT_CAZADOR_SUCESOS.replace("{termino}", q).replace("{pista_archivo}", doc.get("pista", ""))
                     ia_calls += 1
                     ia_en_query += 1
                     res = ia_comite.analizar_documento_multimotor(
                         cont, mime, prompt,
                         inicio=inicio, max_seg=MAX_SEGUNDOS_TURNO,
-                        texto_extra=ventana,
+                        texto_extra=(ventana or "") + texto_ner,
                         preferir_texto_externo=bool(ventana),
                     )
                     prov_usado = ia_comite.obtener_ultimo_proveedor() or "ninguno"
@@ -850,11 +949,14 @@ def main():
                         val_n = max(7, min(10, int(m_val.group()))) if m_val else 9
                         filas_sheet.append([nom, f_doc, per, cof_s, it.get("resumen", ""), it.get("anecdota", ""), val_n, "SIN USAR", f"BOT-CAZADOR ({ahora_h})", url_dr])
                         registrados.add((f_norm, per_l, _clave_cofradia(cof_s)))
+                        if it.get("resumen"):
+                            titulos_existentes.add(str(it.get("resumen")))
 
                     _sheets_exec(sheets_svc.spreadsheets().values().append(
                         spreadsheetId=SHEET_ID, range=f"'{PESTANA_DATOS}'!A:J", valueInputOption="RAW", body={"values": filas_sheet},
                     ))
                     existentes.add(nom)
+                    titulos_existentes.add(nom)
                     mem_vistos.add(clave_d)
                     mem_lote.append([clave_d, "CAZADOR", f_norm, "GUARDADO", datetime.now().strftime("%Y-%m-%d %H:%M")])
                     guardados += 1
