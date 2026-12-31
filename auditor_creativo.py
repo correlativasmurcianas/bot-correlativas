@@ -266,13 +266,13 @@ def _descargar_drive(file_id: str) -> bytes:
                 r = s.get(u, timeout=35)
                 if r.status_code == 200 and len(r.content) > 15_000 and "text/html" not in (r.headers.get("content-type") or "").lower():
                     return bytes(r.content)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [auditor_creativo L269] {type(e).__name__}: {str(e)[:60]}")
     finally:
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_creativo L274] {type(e).__name__}: {str(e)[:60]}")
     return b""
 
 
@@ -321,8 +321,8 @@ def _detectar_cortes_reales(mp4_path: str, dur_s: float) -> tuple[int, float]:
                 scenes = det_fn(mp4_path, cd_cls(threshold=26.0))
                 cortes = max(0, len(scenes) - 1)
                 return cortes, round((cortes * 10.0) / max(1.0, dur_s), 2)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_creativo L324] {type(e).__name__}: {str(e)[:60]}")
 
     cap = cv2.VideoCapture(mp4_path)
     try:
@@ -404,8 +404,8 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict[str, Any]:
                     vol_mean_db = float(mm.group(1))
                 if mx:
                     vol_max_db = float(mx.group(1))
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [auditor_creativo L407] {type(e).__name__}: {str(e)[:60]}")
 
         cap = cv2.VideoCapture(mp4_path)
         try:
@@ -447,8 +447,8 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict[str, Any]:
                             ok_m, pts_m, _ = ev.detectar_y_validar_manos_21pts(fa_rgb, "rodillo")
                             if ok_m and pts_m:
                                 manos_hits += 1
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            print(f"   [auditor_creativo L450] {type(e).__name__}: {str(e)[:60]}")
                     if fb is not None:
                         mg, mm_f = _flujo_optico_par(fa, fb)
                         movs_glob.append(mg)
@@ -519,8 +519,8 @@ def inspeccionar_mp4_real(mp4_bytes: bytes, modo: str) -> dict[str, Any]:
     finally:
         try:
             os.remove(mp4_path)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_creativo L522] {type(e).__name__}: {str(e)[:60]}")
 
 
 def construir_inventario_herramientas_reales() -> str:
@@ -547,8 +547,8 @@ def _buscar_auditoria_previa_reciente(modo: str, id_reel: str, horas: int = 36) 
                         "modo": modo, "nota_1_10": nota,
                         "redundante_con": str(r[8]), "diagnostico_duro": diag_txt, "reutilizado": True,
                     }
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [auditor_creativo L550] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -662,8 +662,8 @@ def _descargar_clip_referencia_ytdlp(url: str, max_dur_s: int = 75, max_bytes: i
                 if os.path.isfile(p) and 20_000 < os.path.getsize(p) <= max_bytes:
                     with open(p, "rb") as fh:
                         return fh.read()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_creativo L665] {type(e).__name__}: {str(e)[:60]}")
     return b""
 
 
@@ -815,8 +815,8 @@ def _descubrir_youtube_rss_y_busqueda() -> tuple[list[dict[str, Any]], list[dict
                         vistos.add(u)
                         yt_cands.append({"url": u, "views": views, "titulo": tit})
                         web_items.append({"url": u, "titulo": f"{tit} ({views} views)", "fuente": "YouTube_RSS"})
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_creativo L818] {type(e).__name__}: {str(e)[:60]}")
 
     if DDGS is not None and len(yt_cands) < 4:
         for q in (
@@ -834,8 +834,8 @@ def _descubrir_youtube_rss_y_busqueda() -> tuple[list[dict[str, Any]], list[dict
                         yt_cands.append({"url": u_yt, "views": 0, "titulo": str(it.get("title") or "")})
                     if u.startswith("http"):
                         web_items.append({"url": u, "titulo": str(it.get("title", "")), "resumen": str(it.get("body", ""))[:160], "fuente": "DDG"})
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [auditor_creativo L837] {type(e).__name__}: {str(e)[:60]}")
 
     if len(yt_cands) < 3:
         for it_fb in _buscar_refs_ytdlp_fallback(limite=6):
