@@ -89,14 +89,15 @@ _PROVS_MOD_COOLDOWN: dict[tuple[str, str, str], float] = {}
 _PROVS_RED_COOLDOWN: dict[str, float] = {}
 _CACHE_MODELOS: dict[str, list[str]] = {}
 _CACHE_MODELOS_EXP: dict[str, float] = {}
-_PROMPT_CACHE: dict[str, dict[str, Any]] = {}
+_PROMPT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_PROMPT_CACHE_TTL = 3600.0
 _ULTIMO_PROVEEDOR_GLOBAL = ""
 
 _HTTP_SESSION: Any = requests.Session() if requests is not None else None
 
 MAX_INLINE_BYTES = 18 * 1024 * 1024
 _DISCOVERY_FALLBACK_TTL = 600.0
-_MAX_PROMPT_CACHE = 96
+_MAX_PROMPT_CACHE = 256
 
 # Telemetría persistente y merge-on-write en Config_Sistema (Google Sheets)
 _TEL_KEY = "IA_TELEMETRIA_JSON"
@@ -541,15 +542,30 @@ def _set_cache_modelos(key: str, valor: list[str], ttl: float | None = None) -> 
 def _cache_get_prompt(cache_k: str) -> dict[str, Any] | None:
     with _LOCK:
         hit = _PROMPT_CACHE.get(cache_k)
-        return copy.deepcopy(hit) if hit is not None else None
+        if hit is None:
+            return None
+        ts, val = hit
+        if time.time() - ts > _PROMPT_CACHE_TTL:
+            _PROMPT_CACHE.pop(cache_k, None)
+            return None
+        # LRU: mover al final
+        _PROMPT_CACHE.pop(cache_k, None)
+        _PROMPT_CACHE[cache_k] = (time.time(), copy.deepcopy(val))
+        return copy.deepcopy(val)
 
 
 def _cache_set_prompt(cache_k: str, data: dict[str, Any]) -> None:
     with _LOCK:
         if len(_PROMPT_CACHE) >= _MAX_PROMPT_CACHE:
-            primera = next(iter(_PROMPT_CACHE))
-            _PROMPT_CACHE.pop(primera, None)
-        _PROMPT_CACHE[cache_k] = copy.deepcopy(data)
+            # Evict expired first, then oldest
+            ahora = time.time()
+            expirados = [k for k, (ts, _) in _PROMPT_CACHE.items() if ahora - ts > _PROMPT_CACHE_TTL]
+            for k in expirados:
+                _PROMPT_CACHE.pop(k, None)
+            if len(_PROMPT_CACHE) >= _MAX_PROMPT_CACHE:
+                primera = next(iter(_PROMPT_CACHE))
+                _PROMPT_CACHE.pop(primera, None)
+        _PROMPT_CACHE[cache_k] = (time.time(), copy.deepcopy(data))
 
 
 def _hash_prompt_cache(
