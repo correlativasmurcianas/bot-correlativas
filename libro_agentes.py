@@ -573,8 +573,8 @@ def depurar_lexico_murciano(texto: str, fuente_ref: str = "") -> str:
         if callable(fn_clean):
             try:
                 res = str(fn_clean(res, depurar_murcia=True))
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [libro_agentes L576] {type(e).__name__}: {str(e)[:60]}")
     return res
 
 
@@ -783,8 +783,8 @@ class AgenteArchiveroRecortador:
                             val = fh.getvalue()
                             if self._es_binario_valido(val):
                                 return val
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [libro_agentes L786] {type(e).__name__}: {str(e)[:60]}")
 
         urls = (
             f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t",
@@ -883,8 +883,8 @@ class AgenteArchiveroRecortador:
                             xmax = min(1000, max(int(x["xmax"]) for x in hits_ocr) + 40)
                             if ymax > ymin + 90 and xmax > xmin + 120:
                                 caja = [ymin, xmin, ymax, xmax]
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [libro_agentes L886] {type(e).__name__}: {str(e)[:60]}")
 
             if caja and caja[2] > caja[0] + 30 and caja[3] > caja[1] + 30:
                 w, h = im.size
@@ -909,8 +909,8 @@ class AgenteArchiveroRecortador:
             if im is not None:
                 try:
                     im.close()
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [libro_agentes L912] {type(e).__name__}: {str(e)[:60]}")
 
     def eliminar_archivo_drive(self, file_id: str) -> bool:
         fid = extraer_drive_id(file_id)
@@ -1109,8 +1109,8 @@ class AgenteDocumentalistaFotos:
                                     anio_dec = anio_dec or str(d_vis.get("anio_o_decada") or "").strip()[:40]
                                     fuente_atr = "Visión IA (Pendiente validar editor)"
                                     notas = str(d_vis.get("observacion") or "")[:220]
-                            except Exception:
-                                pass
+                            except Exception as e:
+                                print(f"   [libro_agentes L1112] {type(e).__name__}: {str(e)[:60]}")
 
                     sug = self._sugerir_entrada_para_foto(cof_k, anio_dec, paginas_ref or [])
                     nuevas_filas.append(
