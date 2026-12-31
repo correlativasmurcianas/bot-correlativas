@@ -230,6 +230,41 @@ def ranking_bm25s(
         return []
 
 
+
+def transcribir_audio_whisperx(ruta_o_bytes, *, modelo: str = "tiny", idioma: str | None = "es") -> str:
+    """Transcribe audio con WhisperX (opcional, requiere torch). Devuelve '' si no está instalado o falla."""
+    if not _modulo_disponible("whisperx"):
+        return ""
+    try:
+        import os as _os
+        import tempfile
+        import whisperx
+
+        if isinstance(ruta_o_bytes, (bytes, bytearray)):
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                tmp.write(ruta_o_bytes)
+                ruta = tmp.name
+            borrar = True
+        else:
+            ruta = str(ruta_o_bytes)
+            borrar = False
+        try:
+            device = "cpu"
+            model = whisperx.load_model(modelo, device, compute_type="int8")
+            audio = whisperx.load_audio(ruta)
+            result = model.transcribe(audio, batch_size=4, language=idioma)
+            return " ".join((s.get("text") or "").strip() for s in (result.get("segments") or [])).strip()
+        finally:
+            if borrar:
+                try:
+                    _os.remove(ruta)
+                except Exception:
+                    pass
+    except Exception:
+        return ""
+
+
+
 __all__ = [
     "agrupar_duplicados_perceptuales",
     "distancia_hamming_hex",
