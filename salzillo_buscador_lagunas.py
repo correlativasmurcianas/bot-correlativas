@@ -2898,6 +2898,22 @@ def ejecutar_busquedas_lagunas_abiertas(
                 nuevos_indice.extend(hall_w)
                 print(f"   ✓ [Académico/Web→CARM] {sig_w} devolvió {len(hall_w)} documento(s) digitalizado(s).")
 
+    # Enriquecimiento NER (prosopografía) sobre títulos encontrados (opcional)
+    try:
+        import herramientas_respaldo as _hr_ner
+        if _hr_ner.ner_disponible():
+            for _d in nuevos_indice:
+                if not isinstance(_d, dict):
+                    continue
+                _tit = str(_d.get("titulo_catalogo") or "")
+                if not _tit:
+                    continue
+                _ents = _hr_ner.extraer_entidades_ner(_tit)
+                if _ents:
+                    _d["entidades_ner"] = _ents
+    except Exception:
+        pass
+
     print(f"   [Red Lagunas] {redactar_secretos(str(obtener_resumen_circuitos()))}")
     return lagunas, nuevos_indice
 
