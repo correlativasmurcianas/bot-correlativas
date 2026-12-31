@@ -608,8 +608,8 @@ def asegurar_pestana_sheet(nombre_pestana: str, cabeceras: list) -> None:
                     body={"values": [cabeceras]},
                 )
             )
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_hemerotecas L611] {type(e).__name__}: {str(e)[:60]}")
 
 
 def leer_estado_hemeroteca():
@@ -691,8 +691,8 @@ def leer_todos_cursores() -> dict:
                     "pagina": max(1, pag),
                     "ultima_fecha": str(f[3]).strip() if len(f) > 3 else "",
                 }
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_hemerotecas L694] {type(e).__name__}: {str(e)[:60]}")
     return cache
 
 
@@ -868,8 +868,8 @@ def _recortar_pdf_por_termino(
         if doc is not None:
             try:
                 doc.close()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [bot_hemerotecas L871] {type(e).__name__}: {str(e)[:60]}")
 
 
 def analizar_con_comite_ia(
@@ -936,8 +936,8 @@ def _descargar_pdf_seguro(s, url_pdf: str, referer: str = "") -> bytes | None:
                     r2 = s.get(u2, headers={"Referer": url_pdf}, timeout=28)
                     if r2.status_code == 200 and 4000 < len(r2.content) <= MAX_BYTES_PDF_REMOTO and r2.content.startswith(b"%PDF"):
                         return r2.content
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_hemerotecas L939] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -993,8 +993,8 @@ def buscar_en_archive_org(s, termino: str, pagina: int, anio_desde: int = 1850):
                     })
                 if docs:
                     break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_hemerotecas L996] {type(e).__name__}: {str(e)[:60]}")
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
 
@@ -1027,8 +1027,8 @@ def descargar_archive_org(s, doc: dict, termino: str):
             doc["pagina_match"] = pag_match
             print(f"   -> PDF Archive.org ({ident}, pág ~{pag_match}, {len(pdf_rec) // 1024} KB)")
             return pdf_rec, "pdf", "application/pdf", txt_rec
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_hemerotecas L1030] {type(e).__name__}: {str(e)[:60]}")
     return None, None, None, ""
 
 
@@ -1068,8 +1068,8 @@ def buscar_en_um_academico(s, termino: str, pagina: int):
                     })
                 if objs:
                     break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_hemerotecas L1071] {type(e).__name__}: {str(e)[:60]}")
 
     for rev in ("imafronte", "rmu", "analeshc", "estudiosromanicos", "monteagudo"):
         try:
@@ -1096,8 +1096,8 @@ def buscar_en_um_academico(s, termino: str, pagina: int):
                         "fecha_pista": fecha_pista,
                         "pista": f"Revistas UM/{rev} ({fecha_pista}) | {txt[:200]}",
                     })
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_hemerotecas L1099] {type(e).__name__}: {str(e)[:60]}")
 
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
@@ -1145,8 +1145,8 @@ def descargar_um_academico(s, doc: dict, termino: str):
             doc["pagina_match"] = pag_match
             print(f"   -> PDF UM recortado (pág ~{pag_match}, {len(pdf_rec) // 1024} KB)")
             return pdf_rec, "pdf", "application/pdf", txt_rec
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_hemerotecas L1148] {type(e).__name__}: {str(e)[:60]}")
     return None, None, None, ""
 
 
@@ -1196,8 +1196,8 @@ def buscar_en_openalex_pdf(s, termino: str, pagina: int):
                 })
             if candidatos:
                 break
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_hemerotecas L1199] {type(e).__name__}: {str(e)[:60]}")
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
 
@@ -1263,8 +1263,8 @@ def buscar_en_hemerotecas_web_pdf(s, termino: str, pagina: int):
                     "fecha_pista": fecha_p,
                     "pista": f"Portal ES ({fecha_p or 'PDF'}) | {tit[:190]}",
                 })
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_hemerotecas L1266] {type(e).__name__}: {str(e)[:60]}")
 
     try:
         rw = s.get(
@@ -1312,8 +1312,8 @@ def buscar_en_hemerotecas_web_pdf(s, termino: str, pagina: int):
                             "fecha_pista": _normalizar_fecha_str(tit_f),
                             "pista": f"Wikimedia PDF | {tit_f[:180]}",
                         })
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [bot_hemerotecas L1315] {type(e).__name__}: {str(e)[:60]}")
 
     candidatos.sort(key=_clave_orden_doc)
     return candidatos
@@ -1649,8 +1649,8 @@ def main() -> None:
         volcar_pendientes_sheets(memoria_buffer, updates_batch, list(nuevos_cursores.values()))
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [bot_hemerotecas L1652] {type(e).__name__}: {str(e)[:60]}")
 
     print(
         f"\n[FIN HEMLIB v3.3] {int(time.time() - inicio)}s | Guardados: {guardados_total} "
