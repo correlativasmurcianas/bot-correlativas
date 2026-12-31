@@ -77,6 +77,10 @@ DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
     "hathitrust.org",
     "babel.hathitrust.org",
     "internetculturale.it",
+    "semanticscholar.org",
+    "api.semanticscholar.org",
+    "dp.la",
+    "api.dp.la",
 )
 
 HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
@@ -372,7 +376,7 @@ def _http_get_seguro(
     s: object,
     url: str,
     *,
-    params: dict[str, str] | None = None,
+    params: dict[str, object] | None = None,
     headers: dict[str, str] | None = None,
     timeout: tuple[float, float] | float = (8.0, 18.0),
     max_reintentos: int = 2,
@@ -422,7 +426,7 @@ def _http_post_seguro(
     s: object,
     url: str,
     *,
-    data: dict[str, str] | None = None,
+    data: dict[str, object] | None = None,
     headers: dict[str, str] | None = None,
     timeout: tuple[float, float] | float = (10.0, 22.0),
 ) -> object | None:
@@ -547,7 +551,7 @@ def _enviar_formulario_html(
 
     action = urljoin(base_r0, str(form_elegido.get("action") or url_form))
     method = str(form_elegido.get("method") or "get").lower()
-    payload: dict[str, str] = {}
+    payload: dict[str, object] = {}
     campo_texto = ""
 
     for el in form_elegido.find_all(["input", "select"]):
@@ -922,6 +926,8 @@ def analizar_lagunas_cronologicas(
     _add("GALlica_BNF", ANIO_MIN, 1945, "ALTA", "Gallica BnF: fuentes napolitanas, grabados franceses y bibliografía sobre Salzillo.", "Salzillo", "GALICA", "https://gallica.bnf.fr/SRU")
     _add("HATHITRUST", ANIO_MIN, 1945, "MEDIA", "HathiTrust: Extracted Features de obras sobre Salzillo (minería legal).", "Salzillo", "HATHITRUST", "https://catalog.hathitrust.org/api/volumes/brief/json")
     _add("ICCU_OAI", ANIO_MIN, 1945, "ALTA", "Internet Culturale (ICCU): fuentes napolitanas e italianas sobre Salzillo (OAI-PMH).", "Salzillo", "ICCU_OAI", "https://www.internetculturale.it/oai")
+    _add("SEMANTIC_SCHOLAR", ANIO_MIN, 1945, "MEDIA", "Semantic Scholar: artículos y libros académicos sobre Salzillo.", "Francisco Salzillo Murcia", "SEMANTIC_SCHOLAR", "https://api.semanticscholar.org/graph/v1/paper/search")
+    _add("DPLA", ANIO_MIN, 1945, "MEDIA", "DPLA: biblioteca digital estadounidense con fondos sobre Salzillo.", "Salzillo", "DPLA", "https://api.dp.la/v2/items")
 
     for q_um, mot_um in (
         ("Salzillo testamento inventario protocolo", "Transcripciones de testamento/inventarios en UM."),
@@ -1224,7 +1230,7 @@ def _buscar_carm_paginado(
     encontrados: list[dict[str, object]] = []
     busc = _descubrir_campos_carm(s)
     for pag in range(1, max_paginas + 1):
-        params: dict[str, str] = {
+        params: dict[str, object] = {
             "campo_busqueda": query,
             busc["radio_key"]: busc["radio_img_val"] if solo_imagenes else "todos",
             "idses": "0",
@@ -1678,7 +1684,7 @@ def _buscar_google_books(
 ) -> list[dict[str, object]]:
     """Busca en Google Books API v1 (clave opcional GOOGLE_BOOKS_API_KEY)."""
     api_key = os.environ.get("GOOGLE_BOOKS_API_KEY", "").strip()
-    params: dict[str, str] = {"q": query, "maxResults": "12", "langRestrict": "es"}
+    params: dict[str, object] = {"q": query, "maxResults": "12", "langRestrict": "es"}
     if api_key:
         params["key"] = api_key
     r = _http_get_seguro(
@@ -2056,6 +2062,154 @@ def _buscar_iccu_oai(
         if len(out2) >= 10:
             break
     return out2
+
+
+def _buscar_semantic_scholar(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+    sigs_detectadas: set[str],
+) -> list[dict[str, object]]:
+    """Consulta Semantic Scholar API para localizar artículos y libros sobre Salzillo."""
+    dedup_k = f"SS|{query}"
+    if dedup_k in _QUERIES_EJECUTADAS:
+        _CIRCUIT_STATS["dedup_query"] += 1
+        return []
+    _QUERIES_EJECUTADAS.add(dedup_k)
+
+    r = _http_get_seguro(
+        s,
+        "https://api.semanticscholar.org/graph/v1/paper/search",
+        params={
+            "query": query,
+            "limit": "10",
+            "fields": "paperId,title,authors,year,abstract,url,openAccessPdf,externalIds",
+        },
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception:
+        return []
+    results = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for wk in results:
+        if not isinstance(wk, dict):
+            continue
+        tit = str(wk.get("title") or "").strip()
+        if not tit or not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia", "roque lopez")):
+            continue
+        pid = str(wk.get("paperId") or "").strip()
+        year = _safe_int(wk.get("year"), 0)
+
+        oa_pdf = wk.get("openAccessPdf")
+        oa_url = str(oa_pdf.get("url") or "") if isinstance(oa_pdf, dict) else ""
+        landing_u = str(wk.get("url") or "").strip()
+        url_fuente = oa_url or landing_u or f"https://www.semanticscholar.org/paper/{pid}"
+        if not _url_externa_segura(url_fuente):
+            continue
+
+        autores_raw = wk.get("authors")
+        autores: list[str] = []
+        if isinstance(autores_raw, list):
+            for au in autores_raw[:3]:
+                if isinstance(au, dict):
+                    dn = str(au.get("name") or "").strip()
+                    if dn:
+                        autores.append(dn)
+        autor_str = ", ".join(autores) or "Autor académico"
+
+        abst = str(wk.get("abstract") or "").strip()
+        sigs_detectadas.update(_extraer_signaturas_de_texto(f"{tit} {abst}"))
+
+        clave = f"SS:{pid or _md5_corto(url_fuente, 8)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        anio_hist = min(ANIO_MAX_EXT, _extraer_anio_flexible(f"{tit} {abst}", 1780))
+        cita_acad = f"[BIBLIOGRAFIA_SECUNDARIA_CITADA: {autor_str} ({year or 's/f'})]"
+        res_abs = f"{cita_acad} {tit}. {abst[:240]}".strip()
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": anio_hist,
+                "signatura": f"BIBLIO_SS_{pid[:10]}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": res_abs[:420],
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out
+
+
+def _buscar_dpla(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Consulta DPLA (Digital Public Library of America) API."""
+    r = _http_get_seguro(
+        s,
+        "https://api.dp.la/v2/items",
+        params={
+            "q": query,
+            "page_size": "10",
+            "api_key": os.environ.get("DPLA_API_KEY", "").strip() or "",
+        },
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception:
+        return []
+    docs = data.get("docs") if isinstance(data, dict) else None
+    if not isinstance(docs, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for wk in docs:
+        if not isinstance(wk, dict):
+            continue
+        prov = wk.get("sourceResource") if isinstance(wk.get("sourceResource"), dict) else {}
+        tit = str(prov.get("title") or "").strip()
+        if isinstance(tit, list):
+            tit = str(tit[0] if tit else "").strip()
+        if not tit or not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        url_fuente = str(wk.get("@id") or wk.get("id") or "").strip()
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"DPLA:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        anio_hist = min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1780))
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": anio_hist,
+                "signatura": f"DPLA_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[DPLA] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out
 
 
 def _investigar_web_abierta_y_extraer_signaturas(
@@ -2482,6 +2636,18 @@ def ejecutar_busquedas_lagunas_abiertas(
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_ICCU" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "SEMANTIC_SCHOLAR":
+            hall = _buscar_semantic_scholar(s, str(lag["query"]), claves_indice_ya, sigs_web_a_sondear)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_SS" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "DPLA":
+            hall = _buscar_dpla(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_DPLA" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente == "WEB_ABIERTA":
             sigs_w, urls_w = _investigar_web_abierta_y_extraer_signaturas(s, str(lag["query"]), max_hits=6)
