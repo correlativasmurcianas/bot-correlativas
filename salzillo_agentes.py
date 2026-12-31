@@ -217,7 +217,8 @@ def parse_coord(v: object) -> float | None:
     try:
         val = float(s)
         return val if math.isfinite(val) else None
-    except ValueError:
+    except ValueError as e_pc:
+        print(f"   [salzillo_agentes parse_coord] {redactar_secretos(str(e_pc))[:80]}")
         return None
 
 
@@ -277,7 +278,8 @@ def _normalizar_punto_murcia(p: object) -> list[float] | None:
         return None
     try:
         x, y = float(p[0]), float(p[1])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as e_np:
+        print(f"   [salzillo_agentes _normalizar_punto_murcia] {redactar_secretos(str(e_np))[:80]}")
         return None
     if _coord_valida_murcia(y, x):
         return [round(y, 6), round(x, 6)]
@@ -313,7 +315,8 @@ def mejora_tinta_desvaida_adaptativa(img_bytes: bytes) -> bytes:
         mezcla = cv2.addWeighted(den, 0.55, adapt, 0.45, 0)
         ok, enc = cv2.imencode(".jpg", mezcla, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
         return enc.tobytes() if ok else img_bytes
-    except Exception:
+    except Exception as e_tinta:
+        print(f"   [salzillo_agentes mejora_tinta_desvaida_adaptativa] {redactar_secretos(str(e_tinta))[:80]}")
         return img_bytes
 
 
@@ -938,7 +941,8 @@ def generar_mapa_historico_html(
                 parsed_g = json.loads(r[16])
                 if isinstance(parsed_g, dict):
                     geo_extra = parsed_g
-            except Exception:
+            except Exception as e_geo:
+                print(f"   [salzillo_agentes generar_mapa_historico_html] {redactar_secretos(str(e_geo))[:80]}")
                 geo_extra = {}
 
         m_directo, _ = emparejar_texto_offline(f"{ub} {par}", callejero)
