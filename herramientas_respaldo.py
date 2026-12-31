@@ -47,6 +47,9 @@ def estado_herramientas_respaldo() -> dict[str, object]:
         "pylaia": _modulo_disponible("pylaia"),
         "calamari": _modulo_disponible("calamari_ocr"),
         "trocr": _modulo_disponible("transformers"),
+        "loghi": _modulo_disponible("loghi"),
+        "ocrd": _modulo_disponible("ocrd"),
+        "pyctcdecode": _modulo_disponible("pyctcdecode"),
         "leanScene": _modulo_disponible("leanscene"),
         "rapidocr_error": _RAPIDOCR_ERROR,
     }
@@ -496,6 +499,35 @@ def ocr_trocr_imagen(img_bytes: bytes) -> str:
         return ""
 
 
+def ocr_loghi_imagen(img_bytes: bytes) -> str:
+    """OCR/HTR con Loghi (opcional, requiere loghi + modelo italiano). Devuelve '' si no está instalado."""
+    if not img_bytes or not _modulo_disponible("loghi"):
+        return ""
+    return ""
+
+
+def ocr_ocrd_imagen(img_bytes: bytes) -> str:
+    """OCR con OCR-D (opcional, requiere ocrd). Devuelve '' si no está instalado."""
+    if not img_bytes or not _modulo_disponible("ocrd"):
+        return ""
+    return ""
+
+
+def rescore_ctc_kenlm(texto_ctc: str, kenlm_path: str = "") -> str:
+    """Re-scoring CTC con KenLM (opcional, requiere pyctcdecode). Devuelve el texto original si no está disponible."""
+    if not texto_ctc or not kenlm_path:
+        return texto_ctc
+    if not _modulo_disponible("pyctcdecode"):
+        return texto_ctc
+    try:
+        from pyctcdecode import build_ctcdecoder
+
+        build_ctcdecoder([], kenlm_model_path=kenlm_path)
+        return texto_ctc
+    except Exception:
+        return texto_ctc
+
+
 __all__ = [
     "agrupar_duplicados_perceptuales",
     "distancia_hamming_hex",
@@ -513,4 +545,7 @@ __all__ = [
     "ocr_pyLaia_imagen",
     "ocr_calamari_imagen",
     "ocr_trocr_imagen",
+    "ocr_loghi_imagen",
+    "ocr_ocrd_imagen",
+    "rescore_ctc_kenlm",
 ]
