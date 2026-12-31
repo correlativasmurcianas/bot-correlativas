@@ -553,11 +553,18 @@ def _llamar_ia(prompt: str, imgs: list[bytes], es_texto: bool, turno: int) -> di
     """Usa ia_comite unificado (incluye Z.AI, Groq, Cohere, NVIDIA, Cloudflare, OpenRouter, SambaNova y Gemini)."""
     if es_texto:
         return ia_comite.analizar_texto_multimotor(prompt, max_seg=75)
+    if not imgs:
+        return None
+    # Primero multi-proveedor (más robusto ante saturación de un solo proveedor).
+    d_multi_prov = ia_comite.analizar_documento_multimotor(imgs[0], "image/jpeg", prompt, max_seg=90)
+    if d_multi_prov:
+        return d_multi_prov
+    # Fallback: Gemini con todas las imágenes si hay clave.
     if len(imgs) > 1 and GEMINI_KEYS:
         d_multi = _llamar_gemini_multi_img(prompt, imgs, turno)
         if d_multi:
             return d_multi
-    return ia_comite.analizar_documento_multimotor(imgs[0], "image/jpeg", prompt, max_seg=90) if imgs else None
+    return None
 
 
 def leer_cursor() -> tuple[int | None, int]:
