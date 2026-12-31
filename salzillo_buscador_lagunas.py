@@ -85,6 +85,9 @@ DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
     "api.semanticscholar.org",
     "dp.la",
     "api.dp.la",
+    "commons.wikimedia.org",
+    "wikidata.org",
+    "query.wikidata.org",
 )
 
 HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
@@ -936,6 +939,8 @@ def analizar_lagunas_cronologicas(
     _add("TESEO_TESIS", ANIO_MIN, 2026, "MEDIA", "TESEO: tesis españolas sobre Salzillo.", "Francisco Salzillo", "TESEO_TESIS", "https://www.educacion.gob.es/teseo/irABuscarTesis.do")
     _add("SEMANTIC_SCHOLAR", ANIO_MIN, 1945, "MEDIA", "Semantic Scholar: artículos y libros académicos sobre Salzillo.", "Francisco Salzillo Murcia", "SEMANTIC_SCHOLAR", "https://api.semanticscholar.org/graph/v1/paper/search")
     _add("DPLA", ANIO_MIN, 1945, "MEDIA", "DPLA: biblioteca digital estadounidense con fondos sobre Salzillo.", "Salzillo", "DPLA", "https://api.dp.la/v2/items")
+    _add("WIKIMEDIA_COMMONS", ANIO_MIN, 2026, "ALTA", "Wikimedia Commons: imágenes de obras de Salzillo.", "Salzillo", "WIKIMEDIA_COMMONS", "https://commons.wikimedia.org/w/index.php?search=Salzillo")
+    _add("WIKIDATA_SALZILLO", ANIO_MIN, 2026, "ALTA", "Wikidata: obras y entidades estructuradas de Salzillo (SPARQL).", "Salzillo", "WIKIDATA_SALZILLO", "https://www.wikidata.org/wiki/Q356169")
 
     for q_um, mot_um in (
         ("Salzillo testamento inventario protocolo", "Transcripciones de testamento/inventarios en UM."),
@@ -2401,6 +2406,164 @@ def _buscar_teseo_tesis(
     return out[:8]
 
 
+def _buscar_wikimedia_commons(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Busca archivos (imágenes) en Wikimedia Commons relacionados con Salzillo."""
+    r = _http_get_seguro(
+        s,
+        "https://commons.wikimedia.org/w/api.php",
+        params={
+            "action": "query",
+            "list": "search",
+            "srsearch": query,
+            "srnamespace": "6",
+            "srlimit": "15",
+            "format": "json",
+        },
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception:
+        return []
+    q = data.get("query") if isinstance(data, dict) else None
+    sr = q.get("search") if isinstance(q, dict) else None
+    if not isinstance(sr, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for wk in sr:
+        if not isinstance(wk, dict):
+            continue
+        tit = str(wk.get("title") or "").strip()
+        if not tit:
+            continue
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        pageid = wk.get("pageid")
+        url_fuente = f"https://commons.wikimedia.org/wiki/{tit.replace(' ', '_')}"
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"WMC:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1780)),
+                "signatura": f"WMC_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[WIKIMEDIA_COMMONS] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": url_fuente,
+            }
+        )
+    return out[:12]
+
+
+def _buscar_wikidata(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Consulta Wikidata SPARQL para obras y entidades relacionadas con Salzillo."""
+    sparql = (
+        "SELECT ?work ?workLabel ?image ?locationLabel ?materialLabel ?inception WHERE { "
+        "?work wdt:P170 wd:Q356169. "
+        "OPTIONAL { ?work wdt:P18 ?image. } "
+        "OPTIONAL { ?work wdt:P276 ?location. } "
+        "OPTIONAL { ?work wdt:P186 ?material. } "
+        "OPTIONAL { ?work wdt:P571 ?inception. } "
+        'SERVICE wikibase:label { bd:serviceParam wikibase:language "es,en". } '
+        "} LIMIT 50"
+    )
+    r = _http_get_seguro(
+        s,
+        "https://query.wikidata.org/sparql",
+        params={"query": sparql, "format": "json"},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/sparql-results+json"},
+        timeout=(10.0, 25.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception:
+        return []
+    results = data.get("results") if isinstance(data, dict) else None
+    bindings = results.get("bindings") if isinstance(results, dict) else None
+    if not isinstance(bindings, list):
+        return []
+
+    out: list[dict[str, object]] = []
+    for b in bindings:
+        if not isinstance(b, dict):
+            continue
+        work = b.get("work") if isinstance(b.get("work"), dict) else {}
+        uri = str(work.get("value") or "").strip()
+        if not uri:
+            continue
+        label = ""
+        wl = b.get("workLabel")
+        if isinstance(wl, dict):
+            label = str(wl.get("value") or "").strip()
+        if not label:
+            continue
+        img = ""
+        iv = b.get("image")
+        if isinstance(iv, dict):
+            img = str(iv.get("value") or "").strip()
+        loc = ""
+        lv = b.get("locationLabel")
+        if isinstance(lv, dict):
+            loc = str(lv.get("value") or "").strip()
+        mat = ""
+        mv = b.get("materialLabel")
+        if isinstance(mv, dict):
+            mat = str(mv.get("value") or "").strip()
+        anio = 1780
+        iv2 = b.get("inception")
+        if isinstance(iv2, dict):
+            anio = _extraer_anio_flexible(str(iv2.get("value") or ""), 1780)
+        url_fuente = uri
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"WD:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        titulo = f"[WIKIDATA] {label}"
+        if loc:
+            titulo += f" | ubicacion: {loc}"
+        if mat:
+            titulo += f" | material: {mat}"
+        if img:
+            titulo += f" | imagen: {img}"
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, anio),
+                "signatura": f"WD_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": titulo[:400],
+                "url_fuente": url_fuente,
+                "img_url": img if img else "EXT_ACADEMICO",
+            }
+        )
+    return out[:25]
+
+
 def _investigar_web_abierta_y_extraer_signaturas(
     s: object, query_web: str, max_hits: int = 6
 ) -> tuple[list[str], list[str]]:
@@ -2861,6 +3024,18 @@ def ejecutar_busquedas_lagunas_abiertas(
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_DPLA" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "WIKIMEDIA_COMMONS":
+            hall = _buscar_wikimedia_commons(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_WMC" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "WIKIDATA_SALZILLO":
+            hall = _buscar_wikidata(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_WD" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente == "WEB_ABIERTA":
             sigs_w, urls_w = _investigar_web_abierta_y_extraer_signaturas(s, str(lag["query"]), max_hits=6)
