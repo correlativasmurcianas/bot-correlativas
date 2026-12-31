@@ -1258,6 +1258,7 @@ def _identificar_y_juzgar_lote_con_estado(
                 aprobados_final[idx0] = prop
             return aprobados_final, True
 
+    print("   [Videoteca Juez] Sin veredicto del juez visual; los clips quedan PENDIENTE_REVISION_JUEZ.")
     return preaprobados, True
 
 
@@ -1468,10 +1469,17 @@ def _importar_cambios_clips_sheets(conn: sqlite3.Connection, cliente: SheetsClie
             if eliminar_clip_definitivo(conn, cid, cliente_sheets=cliente, motivo="borrado_desde_sheets"):
                 aplicados += 1
         elif est in _ESTADOS_CLIPS_HUMANOS:
-            cur = conn.execute(
-                "UPDATE videoteca_clips SET estado = ? WHERE clip_id = ? AND estado != ?",
-                (est, cid, est),
-            )
+            if est in ("APROBADO", "VERIFICADO"):
+                cur = conn.execute(
+                    "UPDATE videoteca_clips SET estado = ?, dictamen_juez = 'APROBADO' "
+                    "WHERE clip_id = ? AND (estado != ? OR dictamen_juez != 'APROBADO')",
+                    (est, cid, est),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE videoteca_clips SET estado = ? WHERE clip_id = ? AND estado != ?",
+                    (est, cid, est),
+                )
             if cur.rowcount > 0:
                 aplicados += 1
     conn.commit()
@@ -1523,6 +1531,11 @@ def obtener_clips_por_cofradia_y_paso(
         est = str(r["estado"] or "").upper()
         if est in _ESTADOS_CLIPS_BORRAR:
             continue
+        dict_est = str(r["dictamen_juez"] or "").upper()
+        if est == "PENDIENTE_REVISION_JUEZ":
+            continue
+        if dict_est and dict_est != "APROBADO" and est not in ("APROBADO", "VERIFICADO"):
+            continue
         if solo_monetizables:
             der = str(r["derechos_video"] or "")
             if est == "PENDIENTE_PERMISO" or (der and not ld.permite_monetizacion_video(der)):
@@ -1572,7 +1585,7 @@ def procesar_video_efimero(
         _marcar_estado_video(conn, video_key, "OMITIDO_DERECHOS")
         return []
 
-    estado_clip_final = "PENDIENTE_REVISION" if tiene_permiso_pub else "PENDIENTE_PERMISO"
+    estado_clip_base = "PENDIENTE_REVISION" if tiene_permiso_pub else "PENDIENTE_PERMISO"
     url_rtve_mp4, url_rtve_hls = _resolver_streams_rtve_directo(registro)
     url_ytdlp = _resolver_url_descarga_ytdlp(registro)
     if not url_dl and not url_rtve_mp4 and not url_rtve_hls and not url_ytdlp:
@@ -1747,6 +1760,12 @@ def procesar_video_efimero(
                             shutil.move(str(mp4_local), str(respaldo))
                             destino_final = str(respaldo)
 
+                    dictamen_clip = str(veredicto.get("dictamen_juez") or "").upper()
+                    estado_clip_final = (
+                        estado_clip_base
+                        if (not tiene_permiso_pub or dictamen_clip == "APROBADO")
+                        else "PENDIENTE_REVISION_JUEZ"
+                    )
                     clip_obj = ClipAprobado(
                         clip_id=clip_id,
                         video_key=video_key,

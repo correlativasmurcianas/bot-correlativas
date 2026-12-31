@@ -86,6 +86,7 @@ _CLIENTES_GEMINI: dict[tuple[str, int], Any] = {}
 
 _PROVS_AGOTADOS: set[tuple[str, str]] = set()
 _PROVS_MOD_COOLDOWN: dict[tuple[str, str, str], float] = {}
+_PROVS_RED_COOLDOWN: dict[str, float] = {}
 _CACHE_MODELOS: dict[str, list[str]] = {}
 _CACHE_MODELOS_EXP: dict[str, float] = {}
 _PROMPT_CACHE: dict[str, dict[str, Any]] = {}
@@ -174,6 +175,7 @@ def reset_cache_ram() -> None:
         _GEMINI_COOLDOWN.clear()
         _GEMINI_MOD_AGOTADO.clear()
         _PROVS_MOD_COOLDOWN.clear()
+        _PROVS_RED_COOLDOWN.clear()
         _CLIENTES_GEMINI.clear()
     _set_ultimo_proveedor("")
 
@@ -474,6 +476,7 @@ def obtener_estado_circuitos() -> dict[str, int]:
             "gemini_cooldowns_activos": sum(1 for v in _GEMINI_COOLDOWN.values() if ahora < v),
             "externos_agotados": len(_PROVS_AGOTADOS),
             "externos_cooldowns_activos": sum(1 for v in _PROVS_MOD_COOLDOWN.values() if ahora < v),
+            "externos_red_cooldowns": sum(1 for v in _PROVS_RED_COOLDOWN.values() if ahora < v),
             "cache_ram_items": len(_PROMPT_CACHE),
         }
 
@@ -1309,8 +1312,12 @@ def _intentar_externos_openai(
             with _LOCK:
                 if (prov, cred_id) in _PROVS_AGOTADOS:
                     continue
+                if time.time() < _PROVS_RED_COOLDOWN.get(prov, 0.0):
+                    continue
             for mod in mods_ord:
                 with _LOCK:
+                    if time.time() < _PROVS_RED_COOLDOWN.get(prov, 0.0):
+                        break
                     if time.time() < _PROVS_MOD_COOLDOWN.get((prov, cred_id, mod), 0.0):
                         continue
                 if _en_cooldown_persistente(prov, mod):
@@ -1408,10 +1415,19 @@ def _intentar_externos_openai(
                         continue
                     print(f"   [ia_comite] {prov}/{mod} HTTP {r.status_code}: {_sanear_log(str(getattr(r, 'text', ''))[:90])}")
                 except Exception as e_ext:
+                    err_txt = str(e_ext).lower()
+                    es_red = any(
+                        k in err_txt
+                        for k in ("timed out", "timeout", "connection", "name resolution", "temporarily unavailable")
+                    )
                     with _LOCK:
-                        _PROVS_MOD_COOLDOWN[(prov, cred_id, mod)] = time.time() + 45
+                        _PROVS_MOD_COOLDOWN[(prov, cred_id, mod)] = time.time() + (180 if es_red else 45)
+                        if es_red:
+                            _PROVS_RED_COOLDOWN[prov] = time.time() + 120
                     _registrar_tel(prov, mod, "net")
                     print(f"   [ia_comite] {prov}/{mod} error: {_sanear_log(e_ext)[:90]}")
+                    if es_red:
+                        break
                     continue
     return None
 

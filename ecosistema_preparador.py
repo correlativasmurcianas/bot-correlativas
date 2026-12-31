@@ -448,7 +448,13 @@ def procesar_pendientes_guion_desde_suite(
         com_ok = str(adapt.get("primer_comentario_sugerido") or "").strip()
         url_utm = str(mkt.get("url_utm") or "")
         dossier_f1 = str(adapt.get("dossier_fase1") or "")
-        dictamen_j = str(adapt.get("dictamen_juez_estado") or ("APROBADO" if aud.aprobado else "RECHAZADO"))
+        dictamen_adapt = str(adapt.get("dictamen_juez_estado") or "").strip().upper()
+        if aud.aprobado:
+            dictamen_j = dictamen_adapt or "APROBADO"
+        elif dictamen_adapt.startswith("RECHAZADO"):
+            dictamen_j = dictamen_adapt
+        else:
+            dictamen_j = "RECHAZADO_RIGOR"
         lex_cond = 1 if bool(adapt.get("lexico_condicional_activo", False)) else 0
 
         if aud.aprobado:

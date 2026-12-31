@@ -318,6 +318,10 @@ def piezas_desde_videoteca_clips(
         FROM videoteca_clips c
         JOIN videoteca_indice v ON v.video_key = c.video_key
         WHERE c.estado IN ('PENDIENTE_REVISION', 'APROBADO', 'VERIFICADO')
+          AND (
+              UPPER(COALESCE(c.dictamen_juez, '')) = 'APROBADO'
+              OR UPPER(COALESCE(c.estado, '')) IN ('APROBADO', 'VERIFICADO')
+          )
           AND NOT EXISTS (
               SELECT 1 FROM videoteca_tombstones t
               WHERE t.item_key = c.clip_id OR t.item_key = c.video_key
