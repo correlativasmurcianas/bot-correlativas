@@ -579,6 +579,38 @@ def _auditar_seguridad_ast_lab(rel: str, src: str) -> tuple[bool, str]:
     return True, "OK"
 
 
+def _contar_any_py(src: str) -> int:
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return 0
+    total = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "Any":
+            total += 1
+        elif isinstance(node, ast.Attribute) and node.attr == "Any":
+            total += 1
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "typing":
+            total += sum(1 for al in node.names if al.name == "Any")
+    return total
+
+
+def _auditar_marcadores_nuevos(rel: str, original: str, nuevo: str) -> tuple[bool, str]:
+    """Rechaza si la IA añade supresiones de tipos o 'Any' nuevos respecto al original."""
+    for etiqueta, patron in (
+        ("# type: ignore", r"#\s*type\s*:\s*ignore\b"),
+        ("# ty: ignore", r"#\s*ty\s*:\s*ignore\b"),
+        ("# noqa", r"#\s*noqa\b"),
+    ):
+        antes = len(re.findall(patron, original, re.I))
+        ahora = len(re.findall(patron, nuevo, re.I))
+        if ahora > antes:
+            return False, f"Seguridad Lab: no se permite añadir '{etiqueta}' en {rel}."
+    if _contar_any_py(nuevo) > _contar_any_py(original):
+        return False, f"Seguridad Lab: no se permite añadir 'Any' nuevo en {rel}."
+    return True, "OK"
+
+
 def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema: bool = False) -> tuple[bool, str]:
     py_mods: list[str] = []
     for rel in rutas_modificadas:
@@ -787,7 +819,8 @@ def _generar_cambios_en_rama(
                 f"1. Plugin aislado en `{PLUGINS_DIR}/<slug>.py` (NO toques `modos_lab.py`: hay autodescubrimiento `pkgutil`).\n"
                 "2. Exporta `MODO_ID`, `MODO_META` (con `nombre`, `descripcion`, `estilo`, `prioridad`) y `def construir(...)`.\n"
                 "3. Llama a `hl.renderizar_con_remotion_lab(...)` SIN truncar la duración real de `dur_audio`.\n"
-                "4. PROHIBIDO importar `requests`, `sys`, `subprocess`, `importlib`, `socket`, `urllib`, usar `getattr` o `os.environ`."
+                "4. PROHIBIDO importar `requests`, `sys`, `subprocess`, `importlib`, `socket`, `urllib`, usar `getattr` o `os.environ`.\n"
+                "5. No añadas `# type: ignore`, `# ty: ignore`, `# noqa` ni `Any` nuevos."
             )
         elif es_tsx:
             reglas_dom = (
@@ -798,7 +831,8 @@ def _generar_cambios_en_rama(
         else:
             reglas_dom = (
                 "1. Modifica SOLO lo necesario sin eliminar funciones existentes.\n"
-                "2. Debe pasar AST, Ruff (E9,F63,F7,F82,F823) y `tests_sistema.py`."
+                "2. Debe pasar AST, Ruff (E9,F63,F7,F82,F823) y `tests_sistema.py`.\n"
+                "3. No añadas `# type: ignore`, `# ty: ignore`, `# noqa` ni `Any` nuevos."
             )
 
         if usar_parches:
@@ -898,6 +932,20 @@ def _generar_cambios_en_rama(
         if not hubo_cambio:
             _restaurar_backups(backups, rutas_escritas)
             ultimo_error = "La IA devolvió código idéntico al actual (sin cambios reales)."
+            continue
+
+        ok_mk, err_mk = True, "OK"
+        for rel_m in rutas_escritas:
+            if rel_m.endswith(".py"):
+                ok_mk, err_mk = _auditar_marcadores_nuevos(
+                    rel_m, backups.get(rel_m, ""), _leer_archivo_utf8(rel_m)
+                )
+                if not ok_mk:
+                    break
+        if not ok_mk:
+            ultimo_error = err_mk
+            print(f"   [Validación fallida {intento_cod + 1}/3] {_log_seguro(err_mk[:300])}")
+            _restaurar_backups(backups, rutas_escritas)
             continue
 
         ok, err_val = _validar_codigo_local(rutas_escritas, permitir_red_en_sistema=not es_plugin)
