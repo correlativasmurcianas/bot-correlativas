@@ -85,6 +85,7 @@ _GEMINI_MOD_AGOTADO: set[str] = set()
 _CLIENTES_GEMINI: dict[tuple[str, int], Any] = {}
 
 _PROVS_AGOTADOS: set[tuple[str, str]] = set()
+_PROVS_PERM_DISABLED: set[str] = set()
 _PROVS_MOD_COOLDOWN: dict[tuple[str, str, str], float] = {}
 _PROVS_RED_COOLDOWN: dict[str, float] = {}
 _CACHE_MODELOS: dict[str, list[str]] = {}
@@ -175,6 +176,8 @@ def reset_cache_ram() -> None:
         _GEMINI_AGOTADOS.clear()
         _GEMINI_COOLDOWN.clear()
         _GEMINI_MOD_AGOTADO.clear()
+        _PROVS_AGOTADOS.clear()
+        _PROVS_PERM_DISABLED.clear()
         _PROVS_MOD_COOLDOWN.clear()
         _PROVS_RED_COOLDOWN.clear()
         _CLIENTES_GEMINI.clear()
@@ -476,6 +479,7 @@ def obtener_estado_circuitos() -> dict[str, int]:
             "gemini_modelos_agotados": len(_GEMINI_MOD_AGOTADO),
             "gemini_cooldowns_activos": sum(1 for v in _GEMINI_COOLDOWN.values() if ahora < v),
             "externos_agotados": len(_PROVS_AGOTADOS),
+            "externos_perm_disabled": len(_PROVS_PERM_DISABLED),
             "externos_cooldowns_activos": sum(1 for v in _PROVS_MOD_COOLDOWN.values() if ahora < v),
             "externos_red_cooldowns": sum(1 for v in _PROVS_RED_COOLDOWN.values() if ahora < v),
             "cache_ram_items": len(_PROMPT_CACHE),
@@ -1202,6 +1206,26 @@ def _intentar_gemini_multimotor(
     validador: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any] | None:
     modelos_ord = sorted(modelos, key=lambda m: _score_modelo("Gemini", m, tarea=tarea), reverse=True)
+    # Fast-fail: si ningún (key, modelo) está disponible, no iterar.
+    _alguno_gemini = False
+    for _m in modelos_ord:
+        if _m in _GEMINI_MOD_AGOTADO:
+            continue
+        if _en_cooldown_persistente("Gemini", _m):
+            continue
+        for _ik in range(len(gemini_keys)):
+            if _ik in _GEMINI_KEYS_PERM_BAD:
+                continue
+            if (_ik, _m) in _GEMINI_AGOTADOS_PERM or (_ik, _m) in _GEMINI_AGOTADOS:
+                continue
+            if time.time() < _GEMINI_COOLDOWN.get((_ik, _m), 0):
+                continue
+            _alguno_gemini = True
+            break
+        if _alguno_gemini:
+            break
+    if not _alguno_gemini:
+        return None
     for mod in modelos_ord:
         with _LOCK:
             if mod in _GEMINI_MOD_AGOTADO:
@@ -1313,6 +1337,10 @@ def _intentar_externos_openai(
     )
 
     max_read_to = 28 if tarea == "programar" else (38 if es_vis else 24)
+    proveedores = [p for p in proveedores if p[0] not in _PROVS_PERM_DISABLED]
+    if not proveedores:
+        print("   [ia_comite] Sin proveedores externos disponibles (todos desactivados).")
+        return None
     for prov, url, tokens, mods, use_j in proveedores:
         if not url or not tokens or not mods:
             continue
@@ -1398,6 +1426,7 @@ def _intentar_externos_openai(
                     if r.status_code in (401, 402, 403):
                         with _LOCK:
                             _PROVS_AGOTADOS.add((prov, cred_id))
+                            _PROVS_PERM_DISABLED.add(prov)
                         if r.status_code == 402:
                             _registrar_tel(prov, mod, "402")
                         print(f"   [ia_comite] {prov} HTTP {r.status_code} (clave desactivada).")
