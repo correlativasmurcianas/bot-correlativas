@@ -32,6 +32,8 @@ rapidocr>=3.10,<4
 bm25s>=0.3,<1
 imagehash>=4.3,<6
 scenedetect-headless>=0.6,<1
+flashrank>=0.2,<1
+tokenizers>=0.20,<1
 docling>=2.15,<3
 
 # SDKs de Inteligencia Artificial y runtime CPU
