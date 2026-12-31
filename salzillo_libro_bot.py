@@ -591,7 +591,7 @@ def main() -> int:
     filas_a_actualizar: list[list[object]] = []
     filas_a_mover: list[list[object]] = []
     
-    for i, fila in enumerate(indice_rows):
+    for fila in indice_rows:
         if len(fila) < 15: 
             continue
         
