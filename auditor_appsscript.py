@@ -85,14 +85,15 @@ def _validar_js_con_node(js_code: str, nombre_archivo: str) -> list[str] | None:
         detalle = (proc.stderr or proc.stdout or "error de sintaxis").strip().splitlines()
         resumen = " | ".join(detalle[:4])[:400]
         return [f"{nombre_archivo}: Error de sintaxis / delimitador JS (node --check): {resumen}"]
-    except Exception:
+    except Exception as e:
+        print(f"   [auditor_appsscript L88] {type(e).__name__}: {str(e)[:60]}")
         return None
     finally:
         if tmp_path and os.path.exists(tmp_path):
             try:
                 os.remove(tmp_path)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [auditor_appsscript L94] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _auditar_delimitadores_js_fallback(js_code: str, nombre_archivo: str) -> list[str]:
@@ -302,8 +303,8 @@ def empaquetar_arquitectura_para_ai_studio(output_path: str = "contexto_arquitec
             buf.append("]]>")
             buf.append("  </archivo>")
             total_archivos += 1
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [auditor_appsscript L305] {type(e).__name__}: {str(e)[:60]}")
 
     buf.append("</proyecto_correlativas>")
     dest = os.path.join(ROOT, output_path)
