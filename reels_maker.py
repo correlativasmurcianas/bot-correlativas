@@ -288,8 +288,8 @@ def leer_estudio_epoca_sheet(epoca_id: str) -> tuple[int | None, dict[str, Any] 
                     "modo_texto": str(r[7] if len(r) > 7 else "").strip(), "ver_url": r[9] if len(r) > 9 else "",
                     "aprobado": str(r[10] if len(r) > 10 else "").strip().upper(), "ver_video": r[11] if len(r) > 11 else "",
                 }
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reels_maker L291] {type(e).__name__}: {str(e)[:60]}")
     return None, None
 
 
@@ -306,16 +306,16 @@ def actualizar_fila_reel(
                 spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!Q{fila}", valueInputOption="RAW",
                 body={"values": [[extra_json_upd]]},
             ))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L309] {type(e).__name__}: {str(e)[:60]}")
     if locucion_txt:
         try:
             _sheets_exec(sheets_svc.spreadsheets().values().update(
                 spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!R{fila}", valueInputOption="USER_ENTERED",
                 body={"values": [[locucion_txt]]},
             ))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L317] {type(e).__name__}: {str(e)[:60]}")
 
 
 def descargar_drive_por_id(file_id: str) -> bytes:
@@ -339,13 +339,13 @@ def descargar_drive_por_id(file_id: str) -> bytes:
                         r2 = s.get(f"https://drive.google.com/uc?export=download&confirm={m.group(1)}&id={fid}", timeout=25)
                         if r2.status_code == 200 and len(r2.content) > 300 and "text/html" not in (r2.headers.get("content-type") or "").lower():
                             return bytes(r2.content)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reels_maker L342] {type(e).__name__}: {str(e)[:60]}")
     finally:
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L347] {type(e).__name__}: {str(e)[:60]}")
     return b""
 
 
@@ -465,8 +465,8 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
                     with open(dest, "wb") as f:
                         f.write(r.content)
                     return dest, start_sec
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reels_maker L468] {type(e).__name__}: {str(e)[:60]}")
     return "", 0
 
 
@@ -501,8 +501,8 @@ def _llamar_ia_guion(prompt: str, temp: float = 0.05) -> str:
                             txt = str((msg.get("content") if isinstance(msg, dict) else "") or "").strip()
                             if len(txt) > 25:
                                 return re.sub(r"<think>[\s\S]*?</think>", "", txt).strip()
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [reels_maker L504] {type(e).__name__}: {str(e)[:60]}")
     return ""
 
 
@@ -521,8 +521,8 @@ def _verificar_datos_correccion_ia(cofradia: str, correcciones: str) -> str:
                 )
                 if resp.text and len(resp.text.strip()) > 15:
                     return resp.text.strip()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reels_maker L524] {type(e).__name__}: {str(e)[:60]}")
     return _llamar_ia_guion(pf, temp=0.0)
 
 
@@ -684,8 +684,8 @@ def _sintetizar_piper_offline(texto: str, path_mp3: str) -> bool:
         if os.path.exists(wav_p):
             try:
                 os.remove(wav_p)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reels_maker L687] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list[tuple[float, float, str]]:
@@ -703,8 +703,8 @@ def _extraer_timestamps_whisper(path_audio: str, texto_guia: str) -> list[tuple[
             ]
             if len(evs) >= 4:
                 return evs
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L706] {type(e).__name__}: {str(e)[:60]}")
     return []
 
 
@@ -795,13 +795,13 @@ def generar_audio_solo(texto: str, path_mp3: str) -> float:
     ok_g, pw = False, ""
     try:
         ok_g, pw = _ejecutar_con_timeout(_sintetizar_gemini_tts, 90, texto, path_mp3)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reels_maker L798] {type(e).__name__}: {str(e)[:60]}")
     if ok_g and pw and os.path.exists(pw):
         try:
             os.remove(pw)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L803] {type(e).__name__}: {str(e)[:60]}")
     elif not ok_g:
         try:
             asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
@@ -815,8 +815,8 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str 
     eventos: list[tuple[float, float, str]] = []
     try:
         ok_g, pw = _ejecutar_con_timeout(_sintetizar_gemini_tts, 90, texto, path_mp3)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reels_maker L818] {type(e).__name__}: {str(e)[:60]}")
     if ok_g:
         try:
             eventos = _ejecutar_con_timeout(_extraer_timestamps_whisper, 90, pw or path_mp3, texto)
@@ -825,8 +825,8 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str 
         if pw and os.path.exists(pw):
             try:
                 os.remove(pw)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reels_maker L828] {type(e).__name__}: {str(e)[:60]}")
     else:
         try:
             eventos = asyncio.run(_sintetizar_edge_tts(texto, path_mp3))
@@ -1039,8 +1039,8 @@ def _parsear_json_vision(txt: str) -> dict[str, Any] | None:
         if p != -1 and u > p:
             d = json.loads(l[p:u + 1])
             return d if isinstance(d, dict) else None
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reels_maker L1042] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -1068,13 +1068,13 @@ def _buscar_bing_images_directo(queries: list[str], ent: str, ctx: str, urls_usa
                         continue
                 if len(out) >= 10:
                     break
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reels_maker L1071] {type(e).__name__}: {str(e)[:60]}")
     finally:
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L1076] {type(e).__name__}: {str(e)[:60]}")
     return out[:12]
 
 
@@ -1090,8 +1090,8 @@ def _buscar_paginas_google_y_ddg(queries: list[str], ent: str, ctx: str, urls_us
                 if u.startswith("http") and u not in vistas and u not in urls_usadas and not _contiene_otra_cofradia(str(it.get("title") or ""), ctx):
                     vistas.add(u)
                     urls_p.append((u, str(it.get("title") or "")))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L1093] {type(e).__name__}: {str(e)[:60]}")
     return urls_p[:8]
 
 
@@ -1124,8 +1124,8 @@ def _buscar_wikipedia_es_fotos(queries: list[str], ent: str, ctx: str, urls_usad
                             ub = str((p.get("thumbnail") or {}).get("source") or (p.get("original") or {}).get("source") or "")
                             if ub and ub not in urls_usadas:
                                 out.append(([ub], f"Wikipedia:{wt}", wt))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L1127] {type(e).__name__}: {str(e)[:60]}")
     return out
 
 
@@ -1146,8 +1146,8 @@ def _descargar_archivo_wikimedia(tit: str) -> dict[str, Any] | None:
                         if ri.status_code == 200 and len(ri.content) > 5000:
                             with Image.open(io.BytesIO(ri.content)) as im:
                                 return {"titulo": tit, "url": str(u), "pil": im.convert("RGB")}
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [reels_maker L1149] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -1182,8 +1182,8 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
                     if img_b64:
                         with Image.open(io.BytesIO(base64.b64decode(img_b64))) as im:
                             return im.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reels_maker L1185] {type(e).__name__}: {str(e)[:60]}")
     if POLLINATIONS_API_KEY:
         try:
             r = requests.get(
@@ -1193,8 +1193,8 @@ def generar_imagen_ia_gratis(prompt_en: str, width: int = 860, height: int = 860
             if r.status_code == 200 and len(r.content) > 5000:
                 with Image.open(io.BytesIO(r.content)) as im:
                     return im.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L1196] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -1238,8 +1238,8 @@ def _llamar_hf_space_wan_i2v(room_pil: Image.Image, prompt_mov: str, tmp_dir: st
                     subprocess.run([ffmpeg_bin, "-y", "-i", vp, "-filter_complex", "[0:v]fps=30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,split[f][r];[r]reverse,trim=start_frame=1,setpts=PTS-STARTPTS[rr];[f][rr]concat=n=2:v=1:a=0,format=yuv420p[vout]", "-map", "[vout]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", loop_mp4], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
                     if os.path.exists(loop_mp4):
                         return loop_mp4
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L1241] {type(e).__name__}: {str(e)[:60]}")
     return ""
 
 
@@ -1424,15 +1424,15 @@ def construir_reel_cronica_huerta(tmp_dir: str, orig_img: Image.Image | None, la
     except Exception:
         try:
             proc.kill()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [reels_maker L1427] {type(e).__name__}: {str(e)[:60]}")
         raise
     finally:
         if proc.stdin is not None and not proc.stdin.closed:
             try:
                 proc.stdin.close()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reels_maker L1434] {type(e).__name__}: {str(e)[:60]}")
 
 
 def construir_reel_documental_tv(tmp_dir: str, orig_img: Image.Image | None, lamina_imgs: list[Image.Image], logo_img: Image.Image | None, escudo_img: Image.Image | None, cofradia: str, periodico: str, fecha_doc: str, texto_locucion: str, laminas_texto: list[Any], path_mp3: str, path_srt: str, dur_audio: float, audio_marcha: str, marcha_start: int, out_mp4: str, folder_id: str = "", foco: str = "", correcciones: str = "", datos_verificados: str = "", escenas_custom: list[Any] | None = None) -> None:
@@ -1763,8 +1763,8 @@ def _ejecutar_departamento_en_reel(
                 pals = p_dec.get("palabras") if isinstance(p_dec, dict) else None
                 if isinstance(pals, list):
                     loc_real = " ".join(str(x.get("texto") or "") for x in pals if isinstance(x, dict)).strip()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [reels_maker L1766] {type(e).__name__}: {str(e)[:60]}")
 
     raw_fr = inv_d.get("fotos_reales")
     raw_ir = inv_d.get("ilustraciones")
