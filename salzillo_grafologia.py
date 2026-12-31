@@ -190,8 +190,8 @@ def _descubrir_gemini(rapido: bool = False) -> list[str]:
             ms: object = fn(rapido_primero=rapido)
             if isinstance(ms, list) and ms:
                 return [str(x).strip() for x in ms if str(x).strip()][:5]
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_grafologia L193] {type(e).__name__}: {str(e)[:60]}")
     return (
         ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"]
         if rapido
@@ -221,8 +221,8 @@ def _descubrir_groq(es_vision: bool) -> list[str]:
                         if b not in ms:
                             ms.append(b)
                     return ms[:3]
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_grafologia L224] {type(e).__name__}: {str(e)[:60]}")
     return base
 
 
@@ -240,8 +240,8 @@ def _descubrir_nvidia(es_vision: bool = False) -> list[str]:
                     ms_s = str(m).strip()
                     if ms_s and ms_s not in out:
                         out.append(ms_s)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_grafologia L243] {type(e).__name__}: {str(e)[:60]}")
     return out[:3]
 
 
@@ -253,8 +253,8 @@ def _descubrir_openrouter(es_vision: bool) -> list[str]:
             ms_raw: object = fn(es_vision=es_vision)
             if isinstance(ms_raw, list) and ms_raw:
                 return [str(m).strip() for m in ms_raw if str(m).strip()][:3]
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_grafologia L256] {type(e).__name__}: {str(e)[:60]}")
     return ["google/gemma-4-31b-it:free", "openrouter/free"]
 
 
@@ -264,8 +264,8 @@ def _usa_thinking(modelo: str) -> bool:
     if callable(fn):
         try:
             return bool(fn(modelo))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_grafologia L267] {type(e).__name__}: {str(e)[:60]}")
     ml = str(modelo or "").lower()
     return ("lite" not in ml) and (
         any(v in ml for v in ("helium", "hydrogen", "3.8", "4-", "3.7", "3.6"))
@@ -281,8 +281,8 @@ def _extraer_json(txt: str) -> dict[str, object] | None:
             res: object = fn(txt)
             if isinstance(res, dict):
                 return {str(k): v for k, v in res.items()}
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_grafologia L284] {type(e).__name__}: {str(e)[:60]}")
     sin_think = re.sub(r"<think>[\s\S]*?</think>", "", str(txt or ""))
     s = re.sub(r"^```json\s*|^```\s*|```\s*$", "", sin_think, flags=re.I | re.M).strip()
     try:
@@ -412,8 +412,8 @@ def corregir_inclinacion_folio(img_bgr: np.ndarray, max_grados: float = 5.5) -> 
                 mejor_ang = float(ang)
         if abs(mejor_ang) >= 0.5:
             return _rotar_folio_con_borde(img_bgr, mejor_ang)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_grafologia L415] {type(e).__name__}: {str(e)[:60]}")
     return img_bgr
 
 
@@ -1213,8 +1213,8 @@ def _similitud_textos(lect_a: str, lect_b: str) -> float:
     if callable(tsr_fn):
         try:
             return round(_safe_float(tsr_fn(na, nb), 0.0) / 100.0, 2)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_grafologia L1216] {type(e).__name__}: {str(e)[:60]}")
     return round(difflib.SequenceMatcher(None, na, nb).ratio(), 2)
 
 
