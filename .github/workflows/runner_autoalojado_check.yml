@@ -1,0 +1,37 @@
+name: Comprobar Runner Autoalojado
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: comprobar-runner-autoalojado
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  comprobar:
+    runs-on: [self-hosted, murcia-local]
+    timeout-minutes: 10
+    steps:
+      - name: Datos del runner
+        run: |
+          echo "Runner autoalojado operativo"
+          echo "Sistema: ${{ runner.os }}"
+          echo "Nombre: ${{ runner.name }}"
+      - name: Comprobar Unix
+        if: runner.os != 'Windows'
+        run: |
+          set -e
+          hostname
+          uname -a
+          python3 --version
+          docker --version || echo "Docker no instalado"
+      - name: Comprobar Windows
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:COMPUTERNAME
+          [System.Environment]::OSVersion.VersionString
+          python --version
