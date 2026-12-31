@@ -651,5 +651,73 @@ class TestRegresionesBugsCorregidos(unittest.TestCase):
         self.assertNotIn(fake_ai, saneado)
 
 
+class TestHerramientasRespaldoFase1(unittest.TestCase):
+    def test_phash_y_agrupacion_duplicados(self):
+        try:
+            import imagehash
+            from PIL import Image
+        except ImportError:
+            self.skipTest("imagehash o Pillow no instalados")
+        self.assertTrue(imagehash is not None)
+        import io
+        import herramientas_respaldo as hr
+
+        im = Image.new("RGB", (96, 72), "white")
+        for x in range(10, 80):
+            for y in range(10, 60):
+                im.putpixel((x, y), (x % 255, y % 255, (x + y) % 255))
+        b1 = io.BytesIO()
+        im.save(b1, format="JPEG", quality=90)
+        b2 = io.BytesIO()
+        im.save(b2, format="JPEG", quality=80)
+        im_negra = Image.new("RGB", (96, 72), "black")
+        b3 = io.BytesIO()
+        im_negra.save(b3, format="PNG")
+        h1 = hr.huella_perceptual_imagen(b1.getvalue())
+        h2 = hr.huella_perceptual_imagen(b2.getvalue())
+        h3 = hr.huella_perceptual_imagen(b3.getvalue())
+        self.assertEqual(len(h1), 16)
+        self.assertLessEqual(hr.distancia_hamming_hex(h1, h2), 8)
+        self.assertGreater(hr.distancia_hamming_hex(h1, h3), 8)
+        grupos = hr.agrupar_duplicados_perceptuales({"a": h1, "b": h2, "c": h3}, umbral=8)
+        self.assertIn(["a", "b"], grupos)
+
+    def test_ocr_rapidocr_filtra_por_score(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow no instalado")
+        import io
+        import herramientas_respaldo as hr
+
+        im = Image.new("RGB", (64, 48), "white")
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG")
+
+        class FakeRes:
+            txts = ("Murcia 1932", "ruido", "Procesión")
+            scores = (0.95, 0.1, 0.8)
+
+        with patch.object(hr, "_RAPIDOCR_ENGINE", lambda _b: FakeRes()):
+            texto = hr.ocr_rapidocr_imagen(buf.getvalue(), min_score=0.3)
+        self.assertEqual(texto, "Murcia 1932\nProcesión")
+
+    def test_bm25s_ranking_basico(self):
+        try:
+            import bm25s
+        except ImportError:
+            self.skipTest("bm25s no instalado")
+        self.assertTrue(bm25s is not None)
+        import herramientas_respaldo as hr
+
+        res = hr.ranking_bm25s(
+            ["Santa Cena Murcia 1932", "Salzillo 1755", "Guerra Civil"],
+            "Santa Cena Murcia",
+            top_k=2,
+        )
+        self.assertGreaterEqual(len(res), 1)
+        self.assertEqual(res[0][0], 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

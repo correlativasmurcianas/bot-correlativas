@@ -23,6 +23,8 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 from PIL import Image, ImageOps
 
+from herramientas_respaldo import ocr_rapidocr_imagen
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -163,17 +165,21 @@ def _descargar_lote_paralelo(drive_svc, creds, fids: list[str]) -> dict[str, byt
 
 
 def _ocr_pagina_img_bytes(img_bytes: bytes) -> str:
+    texto_tesseract = ""
     try:
         with Image.open(io.BytesIO(img_bytes)) as raw_im:
             im = ImageOps.exif_transpose(raw_im).convert("L")
         try:
             if max(im.size) > 2000:
                 im.thumbnail((2000, 2000), Image.Resampling.LANCZOS)
-            return (pytesseract.image_to_string(im, lang="spa", config="--psm 6") or "").strip()
+            texto_tesseract = (pytesseract.image_to_string(im, lang="spa", config="--psm 6") or "").strip()
         finally:
             im.close()
     except Exception:
-        return ""
+        texto_tesseract = ""
+    if texto_tesseract:
+        return texto_tesseract
+    return ocr_rapidocr_imagen(img_bytes)
 
 
 def _extraer_texto_pdf_o_imagen(raw: bytes, ubicacion: str = "", usar_ocr: bool = True) -> dict[str, str]:
