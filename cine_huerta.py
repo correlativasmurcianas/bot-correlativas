@@ -102,8 +102,8 @@ def _asegurar_pestana_escenarios(ctx: dict):
                     "Color_Tunica", "Fecha_Creacion", "Ver_Imagen", "Aprobado", "Ver_Video",
                 ]]},
             ))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [cine_huerta L105] {type(e).__name__}: {str(e)[:60]}")
 
 
 def leer_escenario_huerta_sheet(ctx: dict, esc_id: str) -> tuple[int | None, dict | None]:
@@ -121,8 +121,8 @@ def leer_escenario_huerta_sheet(ctx: dict, esc_id: str) -> tuple[int | None, dic
                     "color": r[4] if len(r) > 4 else "",
                     "aprobado": (r[7] if len(r) > 7 else "").strip().upper(),
                 }
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [cine_huerta L124] {type(e).__name__}: {str(e)[:60]}")
     return None, None
 
 
@@ -163,8 +163,8 @@ def descargar_torre_catedral_murcia() -> Image.Image | None:
                         if r_img.status_code == 200 and len(r_img.content) > 5000:
                             with Image.open(io.BytesIO(r_img.content)) as raw_im:
                                 return raw_im.convert("RGB")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [cine_huerta L166] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -204,8 +204,8 @@ def _generar_imagen_ia_robusta(ctx: dict, prompt_en: str, width: int = 576, heig
             if r.status_code == 200 and len(r.content) > 8000 and "image" in (r.headers.get("content-type") or "").lower():
                 with Image.open(io.BytesIO(r.content)) as raw_im:
                     return raw_im.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [cine_huerta L207] {type(e).__name__}: {str(e)[:60]}")
     return None
 
 
@@ -292,8 +292,8 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
             try:
                 with open(wan_mp4, "rb") as fw:
                     vid_id = ctx["subir_video_a_drive"](fw.read(), folder_id_cache, f"cache_huerta_{esc_id}.mp4").get("id", "")
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [cine_huerta L295] {type(e).__name__}: {str(e)[:60]}")
 
     if (not cache or not cache.get("imagen_id") or cache.get("aprobado") == "RECHAZAR") and ctx.get("DRIVE_UPLOAD_URL"):
         try:
@@ -302,8 +302,8 @@ def obtener_o_generar_escenario_huerta_tv(ctx: dict, torre_pil: Image.Image | No
                 img_id_s = ctx["subir_archivo_generico_a_drive"](buf_j.getvalue(), folder_id_cache, f"cache_huerta_{esc_id}.jpg", "image/jpeg").get("id", "")
             if img_id_s:
                 guardar_escenario_huerta_sheet(ctx, fila_c, esc_id, f"Casa Huerta ({esc_id})", img_id_s, vid_id, tunica_desc, aprobado="SI")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [cine_huerta L305] {type(e).__name__}: {str(e)[:60]}")
     elif vid_id and cache and not cache.get("video_id"):
         guardar_escenario_huerta_sheet(ctx, fila_c, esc_id, f"Casa Huerta ({esc_id})", cache.get("imagen_id", ""), vid_id, tunica_desc, aprobado="SI")
 
@@ -495,8 +495,8 @@ def puntuar_foto_documental_ia(ctx: dict, pil_img: Image.Image, entidad_exacta: 
             nota = max(1, min(10, int(res["nota"])))
             print(f"   [Juez Foto '{entidad_exacta}'] {nota}/10 ({ia_comite.obtener_ultimo_proveedor()}) | {res.get('que_ves', '')}")
             return nota
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [cine_huerta L498] {type(e).__name__}: {str(e)[:60]}")
     return 6
 
 
@@ -510,13 +510,13 @@ def _buscar_fotos_carm_para_cine(query: str, urls_usadas: set) -> list:
                 u = m.group(1).strip()
                 if u not in urls_usadas:
                     out.append(([u], "ArchivoGeneralCARM", query))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [cine_huerta L513] {type(e).__name__}: {str(e)[:60]}")
     finally:
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [cine_huerta L518] {type(e).__name__}: {str(e)[:60]}")
     return out[:4]
 
 
@@ -544,8 +544,8 @@ def buscar_foto_cine_huerta_afinado(ctx: dict, query_foto: str, entidad_exacta: 
                     if tmp_im.width >= 340 and tmp_im.height >= 240 and 0.45 <= (tmp_im.width / max(1, tmp_im.height)) <= 2.2:
                         im = tmp_im
                         break
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [cine_huerta L547] {type(e).__name__}: {str(e)[:60]}")
         if im is None:
             continue
         if ctx["es_duplicada_visual"](im, firmas_vistas):
