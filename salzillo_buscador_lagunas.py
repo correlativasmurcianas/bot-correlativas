@@ -85,6 +85,7 @@ DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
     "api.semanticscholar.org",
     "dp.la",
     "api.dp.la",
+    "doaj.org",
 )
 
 HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
@@ -936,6 +937,7 @@ def analizar_lagunas_cronologicas(
     _add("TESEO_TESIS", ANIO_MIN, 2026, "MEDIA", "TESEO: tesis españolas sobre Salzillo.", "Francisco Salzillo", "TESEO_TESIS", "https://www.educacion.gob.es/teseo/irABuscarTesis.do")
     _add("SEMANTIC_SCHOLAR", ANIO_MIN, 1945, "MEDIA", "Semantic Scholar: artículos y libros académicos sobre Salzillo.", "Francisco Salzillo Murcia", "SEMANTIC_SCHOLAR", "https://api.semanticscholar.org/graph/v1/paper/search")
     _add("DPLA", ANIO_MIN, 1945, "MEDIA", "DPLA: biblioteca digital estadounidense con fondos sobre Salzillo.", "Salzillo", "DPLA", "https://api.dp.la/v2/items")
+    _add("DOAJ", ANIO_MIN, 2026, "MEDIA", "DOAJ: revistas de acceso abierto con artículos sobre Salzillo.", "Salzillo", "DOAJ", "https://doaj.org/search/articles")
 
     for q_um, mot_um in (
         ("Salzillo testamento inventario protocolo", "Transcripciones de testamento/inventarios en UM."),
@@ -2401,6 +2403,69 @@ def _buscar_teseo_tesis(
     return out[:8]
 
 
+def _buscar_doaj(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Busca artículos en DOAJ (Directory of Open Access Journals)."""
+    r = _http_get_seguro(
+        s,
+        f"https://doaj.org/api/search/articles/{query}",
+        params={"pageSize": "10"},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "application/json"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    try:
+        json_fn = getattr(r, "json", None)
+        data: object = json_fn() if callable(json_fn) else {}
+    except Exception:
+        return []
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return []
+    out: list[dict[str, object]] = []
+    for wk in results:
+        if not isinstance(wk, dict):
+            continue
+        bib = wk.get("bibjson") if isinstance(wk.get("bibjson"), dict) else {}
+        tit = str(bib.get("title") or "").strip()
+        if not tit:
+            continue
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        links = bib.get("link")
+        url_fuente = ""
+        if isinstance(links, list):
+            for lk in links:
+                if isinstance(lk, dict) and lk.get("url"):
+                    url_fuente = str(lk.get("url"))
+                    break
+        if not url_fuente:
+            url_fuente = str(wk.get("id") or "")
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"DOAJ:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(str(bib.get("year") or tit), 1780)),
+                "signatura": f"DOAJ_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[DOAJ] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out[:10]
+
+
 def _investigar_web_abierta_y_extraer_signaturas(
     s: object, query_web: str, max_hits: int = 6
 ) -> tuple[list[str], list[str]]:
@@ -2861,6 +2926,12 @@ def ejecutar_busquedas_lagunas_abiertas(
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_DPLA" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "DOAJ":
+            hall = _buscar_doaj(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_DOAJ" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente == "WEB_ABIERTA":
             sigs_w, urls_w = _investigar_web_abierta_y_extraer_signaturas(s, str(lag["query"]), max_hits=6)
