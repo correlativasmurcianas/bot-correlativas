@@ -37,6 +37,7 @@ def estado_herramientas_respaldo() -> dict[str, object]:
         "rapidocr": _modulo_disponible("rapidocr"),
         "bm25s": _modulo_disponible("bm25s"),
         "imagehash": _modulo_disponible("imagehash"),
+        "rapidfuzz": _modulo_disponible("rapidfuzz"),
         "leanScene": _modulo_disponible("leanscene"),
         "rapidocr_error": _RAPIDOCR_ERROR,
     }
@@ -230,6 +231,31 @@ def ranking_bm25s(
         return []
 
 
+
+def reranking_rapidfuzz(consulta: str, pasajes: list[str], *, top_k: int = 10) -> list[tuple[int, float]]:
+    """Reordenador ligero por similitud fuzzy (rapidfuzz). Devuelve [(índice, puntuación), ...].
+    Útil para recuperar nombres propios/topónimos exactos sin modelos pesados."""
+    if not consulta.strip() or not pasajes or top_k <= 0:
+        return []
+    if not _modulo_disponible("rapidfuzz"):
+        return []
+    try:
+        from rapidfuzz import fuzz
+
+        puntuados: list[tuple[int, float]] = []
+        for i, p in enumerate(pasajes):
+            if not p:
+                continue
+            sc = float(fuzz.WRatio(consulta, p))
+            puntuados.append((i, sc))
+        puntuados.sort(key=lambda x: x[1], reverse=True)
+        k = max(1, min(int(top_k), len(puntuados)))
+        return puntuados[:k]
+    except Exception:
+        return []
+
+
+
 __all__ = [
     "agrupar_duplicados_perceptuales",
     "distancia_hamming_hex",
@@ -237,4 +263,5 @@ __all__ = [
     "huella_perceptual_imagen",
     "ocr_rapidocr_imagen",
     "ranking_bm25s",
+    "reranking_rapidfuzz",
 ]
