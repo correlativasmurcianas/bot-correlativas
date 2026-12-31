@@ -187,7 +187,27 @@ def _filtrar_nuevas_por_plataforma(
         if _ya_en_telegram(conn, plataforma, p.origen_id):
             continue
         salida.append(p)
-    return salida
+    if not salida:
+        return salida
+    # Rotación equitativa: prioriza cofradías con menos piezas ya en esa plataforma.
+    carga: dict[str, int] = {}
+    for sql in (
+        "SELECT cofradia_key, COUNT(*) AS n FROM cola_editorial_plataforma "
+        "WHERE plataforma = ? GROUP BY cofradia_key",
+        "SELECT cofradia_key, COUNT(*) AS n FROM programadas_plataforma "
+        "WHERE plataforma = ? GROUP BY cofradia_key",
+    ):
+        for row in conn.execute(sql, (plataforma,)).fetchall():
+            clave_c = str(row["cofradia_key"] or "otros")
+            carga[clave_c] = carga.get(clave_c, 0) + int(row["n"])
+    pares = list(enumerate(salida))
+    pares.sort(
+        key=lambda par: (
+            carga.get(clasificar_cofradia_key(par[1].cofradia_o_tema), 0),
+            par[0],
+        )
+    )
+    return [p for _, p in pares]
 
 
 def _resolver_estado_inicial_cola(
