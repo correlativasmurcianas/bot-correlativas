@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import difflib
 import html as html_lib
 import importlib
@@ -42,31 +43,24 @@ from ecosistema_contratos import redactar_secretos, url_publica_segura
 import estudio_vivo as ev
 import modos_lab
 
-anti_slop_es: Any = None
-try:
-    import anti_slop_es as _anti_slop_es
 
-    anti_slop_es = _anti_slop_es
-except Exception:
-    pass
+def _cargar_opcional(nombre: str) -> Any:
+    if importlib.util.find_spec(nombre) is None:
+        return None
+    try:
+        return importlib.import_module(nombre)
+    except Exception:
+        return None
 
-WhisperModel: Any = None
-try:
-    from faster_whisper import WhisperModel as _WhisperModel
 
-    WhisperModel = _WhisperModel
-except Exception:
-    pass
+anti_slop_es: Any = _cargar_opcional("anti_slop_es")
 
-GradioClient: Any = None
-gradio_handle_file: Any = None
-try:
-    from gradio_client import Client as _GradioClient, handle_file as _gradio_handle_file
+_fw_mod = _cargar_opcional("faster_whisper")
+WhisperModel: Any = getattr(_fw_mod, "WhisperModel", None) if _fw_mod is not None else None
 
-    GradioClient = _GradioClient
-    gradio_handle_file = _gradio_handle_file
-except Exception:
-    pass
+_gc_mod = _cargar_opcional("gradio_client")
+GradioClient: Any = getattr(_gc_mod, "Client", None) if _gc_mod is not None else None
+gradio_handle_file: Any = getattr(_gc_mod, "handle_file", None) if _gc_mod is not None else None
 
 if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
@@ -108,16 +102,17 @@ def _limpiar_cf_account(raw: str) -> str:
 CF_ACCOUNT_ID = _limpiar_cf_account(os.environ.get("CF_ACCOUNT_ID", ""))
 CF_API_TOKEN = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
 
-ia_comite: Any = None
-try:
-    import ia_comite as _ia_comite
-
-    ia_comite = _ia_comite
-    MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
-    MODELOS_GEMINI_TTS = ia_comite.descubrir_modelos_gemini_tts()
-except Exception:
-    MODELOS_GEMINI = ["gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
-    MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
+ia_comite: Any = _cargar_opcional("ia_comite")
+if ia_comite is not None:
+    try:
+        MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
+        MODELOS_GEMINI_TTS = ia_comite.descubrir_modelos_gemini_tts()
+    except Exception:
+        MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
+        MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"]
+else:
+    MODELOS_GEMINI = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
+    MODELOS_GEMINI_TTS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"]
 
 PESTANA_REELS, PESTANA_ESTUDIOS, PESTANA_FEEDBACK_AUTO = "Cola_Reels", "Estudios_Epocas", "Feedback_IG_Auto"
 _MAP_MODOS_DEPARTAMENTO: dict[str, str] = {
@@ -442,7 +437,11 @@ def subir_video_a_drive(mp4_bytes: bytes, folder_id: str, filename: str) -> dict
 
 def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
     if os.path.isdir("musica"):
-        locales = [os.path.join("musica", f) for f in os.listdir("musica") if f.lower().endswith((".mp3", ".ogg", ".wav", ".m4a"))]
+        locales = sorted(
+            os.path.join("musica", f)
+            for f in os.listdir("musica")
+            if f.lower().endswith((".mp3", ".ogg", ".wav", ".m4a"))
+        )
         if locales:
             return random.choice(locales), 0
     candidatas = list(MARCHAS_LIBRES)
@@ -456,7 +455,13 @@ def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
                     if metodo == "requests"
                     else cffi_requests.get(url, headers=ev.WIKIMEDIA_HEADERS, impersonate="chrome", timeout=30)
                 )
-                if r.status_code == 200 and len(r.content) > 50_000:
+                ctype = (r.headers.get("content-type") or "").lower()
+                if (
+                    r.status_code == 200
+                    and 50_000 < len(r.content) <= 25_000_000
+                    and "text/html" not in ctype
+                    and not r.content.lstrip()[:20].lower().startswith((b"<!doctype", b"<html"))
+                ):
                     with open(dest, "wb") as f:
                         f.write(r.content)
                     return dest, start_sec
@@ -632,25 +637,33 @@ def _guardar_bytes_audio_a_mp3(audio_bytes: bytes, path_mp3: str) -> str:
 
 
 def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> tuple[bool, str]:
-    estilo = "Mature adult male Spanish documentary narrator from Spain (Castilian accent). Deep warm baritone voice."
+    """Envía solo el texto limpio (sin speech_metadata que provocaba HTTP 400)."""
     for k in GEMINI_KEYS:
         client = genai.Client(api_key=k, http_options={"api_version": "v1beta", "timeout": 60_000})
         for mod in MODELOS_GEMINI_TTS:
             try:
-                sc = types.SpeechConfig(
-                    voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Charon")),
-                    language_code="es-ES",
-                )
+                try:
+                    sc = types.SpeechConfig(
+                        voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Orus")),
+                        language_code="es-ES",
+                    )
+                except Exception:
+                    sc = types.SpeechConfig(
+                        voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Orus")),
+                    )
                 resp = client.models.generate_content(
                     model=mod,
-                    contents=[{"role": "user", "parts": [{"text": texto, "speech_metadata": {"style": estilo}}]}],
+                    contents=[{"role": "user", "parts": [{"text": texto}]}],
                     config=types.GenerateContentConfig(response_modalities=["AUDIO"], speech_config=sc),
                 )
                 for cand in (getattr(resp, "candidates", None) or []):
                     for part in (getattr(getattr(cand, "content", None), "parts", None) or []):
                         inl = getattr(part, "inline_data", None)
-                        if inl and getattr(inl, "data", None):
-                            return True, _guardar_bytes_audio_a_mp3(bytes(inl.data), path_mp3)
+                        raw_d = getattr(inl, "data", None) if inl is not None else None
+                        if raw_d:
+                            ab = bytes(raw_d) if isinstance(raw_d, (bytes, bytearray)) else base64.b64decode(str(raw_d))
+                            if len(ab) > 1000:
+                                return True, _guardar_bytes_audio_a_mp3(ab, path_mp3)
             except Exception as e:
                 if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
                     break
@@ -756,7 +769,7 @@ def _alinear_guion_con_timestamps(
 
 
 async def _sintetizar_edge_tts(texto: str, path_mp3: str) -> list[tuple[float, float, str]]:
-    comm = edge_tts.Communicate(texto, VOZ_NARRACION_RESPALDO, rate="-3%", pitch="-7Hz", boundary="WordBoundary")
+    comm = edge_tts.Communicate(texto, VOZ_NARRACION_RESPALDO, rate="-1%", pitch="-4Hz", boundary="WordBoundary")
     evs: list[tuple[float, float, str]] = []
     with open(path_mp3, "wb") as f_out:
         async for ch_k in comm.stream():
@@ -772,7 +785,6 @@ async def _sintetizar_edge_tts(texto: str, path_mp3: str) -> list[tuple[float, f
 
 
 def _ejecutar_con_timeout(fn: Any, timeout_s: int, *args: Any) -> Any:
-    import concurrent.futures
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
         return ex.submit(fn, *args).result(timeout=timeout_s)
@@ -1200,12 +1212,17 @@ def _llamar_hf_space_wan_i2v(room_pil: Image.Image, prompt_mov: str, tmp_dir: st
             if HF_TOKEN and "token" in sig.parameters:
                 kw["token"] = HF_TOKEN
             client = GradioClient(sp, **kw)
-            named_eps = (client.view_api(return_format="dict").get("named_endpoints") or {})
+            api_info: object = client.view_api(return_format="dict")
+            named_eps_raw = api_info.get("named_endpoints") if isinstance(api_info, dict) else None
+            named_eps = named_eps_raw if isinstance(named_eps_raw, dict) else {}
+            predict_fn = getattr(client, "predict", None)
+            if not callable(predict_fn):
+                continue
             for ep, info in named_eps.items():
-                if "load_example" in ep.lower() or "extract_frame" in ep.lower():
+                if not isinstance(info, dict) or "load_example" in str(ep).lower() or "extract_frame" in str(ep).lower():
                     continue
-                kwargs = {
-                    p.get("parameter_name"): (
+                kwargs: dict[str, Any] = {
+                    str(p.get("parameter_name")): (
                         gradio_handle_file(in_png)
                         if ("image" in str(p.get("parameter_name") or "").lower() or "start" in str(p.get("parameter_name") or "").lower())
                         else (prompt_mov[:500] if ("prompt" in str(p.get("parameter_name") or "").lower() and "negative" not in str(p.get("parameter_name") or "").lower()) else p.get("parameter_default"))
@@ -1213,7 +1230,7 @@ def _llamar_hf_space_wan_i2v(room_pil: Image.Image, prompt_mov: str, tmp_dir: st
                     for p in (info.get("parameters") or [])
                     if isinstance(p, dict) and p.get("parameter_name") and (("image" in str(p["parameter_name"]).lower() or "start" in str(p["parameter_name"]).lower()) or ("prompt" in str(p["parameter_name"]).lower() and "negative" not in str(p["parameter_name"]).lower()) or p.get("parameter_has_default"))
                 }
-                res = client.predict(**kwargs, api_name=ep)
+                res = predict_fn(**kwargs, api_name=str(ep))
                 vp: Any = res["video"] if isinstance(res, dict) and "video" in res else (res[0] if isinstance(res, (list, tuple)) and res else str(res))
                 if isinstance(vp, dict):
                     vp = vp.get("path") or vp.get("url") or ""
@@ -1639,6 +1656,24 @@ def generar_portadas_reels_programados() -> None:
         hechas += 1
 
 
+def _extraer_fotos_manuales_extra(extra_dict: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    fm = extra_dict.get("fotosManuales")
+    if isinstance(fm, list):
+        for x in fm:
+            s = str(x or "").strip()
+            if s and s not in out:
+                out.append(s)
+    ec = extra_dict.get("escenasPersonalizadas")
+    if isinstance(ec, list):
+        for it in ec:
+            if isinstance(it, dict):
+                v = str(it.get("fileId") or it.get("url") or "").strip()
+                if v and v not in out:
+                    out.append(v)
+    return out
+
+
 def _ejecutar_departamento_en_reel(
     modo_dep: str,
     titulo: str,
@@ -1650,8 +1685,9 @@ def _ejecutar_departamento_en_reel(
     correcciones: str,
     datos_verif: str,
     out_mp4: str,
+    fotos_manuales: list[str] | None = None,
 ) -> tuple[str, str, dict[str, Any]]:
-    """Ejecuta los 7 agentes de `departamento_audiovisual` (via `herramientas_lab` o directo)."""
+    """Ejecuta los 7 agentes de `departamento_audiovisual` v3.0 (acepta `fotos_manuales`)."""
     bloques: list[str] = []
     for l_it in laminas_texto:
         if isinstance(l_it, dict):
@@ -1668,7 +1704,7 @@ def _ejecutar_departamento_en_reel(
     texto_fuente = "\n\n".join(bloques).strip() or titulo or cofradia_eff
 
     res: dict[str, Any] = {}
-    if importlib.util.find_spec("herramientas_lab") is not None:
+    if not fotos_manuales and importlib.util.find_spec("herramientas_lab") is not None:
         hl_mod = importlib.import_module("herramientas_lab")
         fn_hl = getattr(hl_mod, "renderizar_con_departamento_audiovisual", None)
         if callable(fn_hl):
@@ -1686,15 +1722,20 @@ def _ejecutar_departamento_en_reel(
     if not res:
         import departamento_audiovisual as depto
 
-        res_raw_d = depto.producir_pieza_audiovisual(
-            titulo=titulo[:90] or cofradia_eff,
-            texto_fuente=texto_fuente,
-            cofradia=cofradia_eff,
-            fecha_doc=fecha_doc,
-            fuente_doc=periodico or "Archivo Histórico de Murcia",
-            modo=modo_dep,
-            salida_mp4=Path(out_mp4),
-        )
+        fn_prod = getattr(depto, "producir_pieza_audiovisual")
+        sig_p = inspect.signature(fn_prod)
+        kw_d: dict[str, Any] = {
+            "titulo": titulo[:90] or cofradia_eff,
+            "texto_fuente": texto_fuente,
+            "cofradia": cofradia_eff,
+            "fecha_doc": fecha_doc,
+            "fuente_doc": periodico or "Archivo Histórico de Murcia",
+            "modo": modo_dep,
+            "salida_mp4": Path(out_mp4),
+        }
+        if fotos_manuales and "fotos_manuales" in sig_p.parameters:
+            kw_d["fotos_manuales"] = fotos_manuales
+        res_raw_d = fn_prod(**kw_d)
         res = res_raw_d if isinstance(res_raw_d, dict) else {}
 
     qa_raw = res.get("qa")
@@ -1702,11 +1743,16 @@ def _ejecutar_departamento_en_reel(
     if not bool(qa.get("aprobado", False)):
         raise _RechazoQADepartamentoError(f"QA Departamento rechazó MP4: {qa.get('motivo', 'sin detalle')}")
 
-    brief_d = res.get("brief_showrunner") if isinstance(res.get("brief_showrunner"), dict) else {}
-    rigor_d = res.get("rigor_murciano") if isinstance(res.get("rigor_murciano"), dict) else {}
-    inv_d = res.get("inventario_visual") if isinstance(res.get("inventario_visual"), dict) else {}
-    guion_d = res.get("guion_y_montaje") if isinstance(res.get("guion_y_montaje"), dict) else {}
-    aud_d = res.get("audio") if isinstance(res.get("audio"), dict) else {}
+    raw_brief = res.get("brief_showrunner")
+    raw_rigor = res.get("rigor_murciano")
+    raw_inv = res.get("inventario_visual")
+    raw_guion = res.get("guion_y_montaje")
+    raw_aud = res.get("audio")
+    brief_d: dict[str, Any] = raw_brief if isinstance(raw_brief, dict) else {}
+    rigor_d: dict[str, Any] = raw_rigor if isinstance(raw_rigor, dict) else {}
+    inv_d: dict[str, Any] = raw_inv if isinstance(raw_inv, dict) else {}
+    guion_d: dict[str, Any] = raw_guion if isinstance(raw_guion, dict) else {}
+    aud_d: dict[str, Any] = raw_aud if isinstance(raw_aud, dict) else {}
 
     modo_final = str(brief_d.get("modo_remotion") or modo_dep)
     loc_real = str(guion_d.get("locucion") or "").strip()
@@ -1721,8 +1767,10 @@ def _ejecutar_departamento_en_reel(
             except Exception:
                 pass
 
-    fotos_r = inv_d.get("fotos_reales") if isinstance(inv_d.get("fotos_reales"), list) else []
-    ilus_r = inv_d.get("ilustraciones") if isinstance(inv_d.get("ilustraciones"), list) else []
+    raw_fr = inv_d.get("fotos_reales")
+    raw_ir = inv_d.get("ilustraciones")
+    fotos_r = raw_fr if isinstance(raw_fr, list) else []
+    ilus_r = raw_ir if isinstance(raw_ir, list) else []
     resumen_depto: dict[str, Any] = {
         "modo_remotion": modo_final,
         "cofradia_key": str(rigor_d.get("cofradia_key") or "otros"),
@@ -1753,8 +1801,9 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
     extra_str = str(row[16] if len(row) > 16 else "")
 
     extra_dict: dict[str, Any] = {}
-    foco = correcciones = locucion_manual = ""
+    foco = correcciones = locucion_manual = fase_req = ""
     escenas_custom: list[Any] = []
+    fotos_manuales: list[str] = []
     if extra_str:
         try:
             ej = json.loads(extra_str)
@@ -1763,8 +1812,10 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
                 foco = str(ej.get("foco") or "").strip()
                 correcciones = str(ej.get("correcciones") or "").strip()
                 locucion_manual = str(ej.get("locucionManual") or "").strip()
+                fase_req = str(ej.get("fase") or "").strip().lower()
                 ec_raw = ej.get("escenasPersonalizadas")
                 escenas_custom = ec_raw if isinstance(ec_raw, list) else []
+                fotos_manuales = _extraer_fotos_manuales_extra(ej)
         except Exception:
             extra_dict = {}
     cofradia_eff = foco or cofradia
@@ -1780,6 +1831,52 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
         file_ids = fid_parsed if isinstance(fid_parsed, list) else []
     except Exception:
         file_ids = []
+
+    modo_dep = _MAP_MODOS_DEPARTAMENTO.get(modo)
+
+    # Flujo de 2 fases (Fase 1): prepara guion + candidatas SIN gastar TTS ni Remotion
+    if modo_dep is not None and (fase_req == "preparar" or ACCION_REELS == "preparar_borradores"):
+        import departamento_audiovisual as depto
+
+        with tempfile.TemporaryDirectory() as tmp_b:
+            bor_path = Path(tmp_b) / f"borrador_{id_reel}.json"
+            bloques_f = [
+                f"{str(l_it.get('titulo') or '').strip()}. {str(l_it.get('cuerpo') or '').strip()}".strip(". ")
+                for l_it in laminas_texto if isinstance(l_it, dict)
+            ]
+            if caption.strip():
+                bloques_f.append(caption.strip()[:1600])
+            texto_fuente = "\n\n".join(b for b in bloques_f if b) or cofradia_eff
+            bor = depto.preparar_borrador_estudio(
+                titulo=_extraer_gancho_portada(caption, laminas_texto, cofradia_eff)[:90],
+                texto_fuente=texto_fuente,
+                cofradia=cofradia_eff,
+                fecha_doc=fecha_doc,
+                fuente_doc=periodico or "Archivo Histórico de Murcia",
+                modo=modo_dep,
+                salida_borrador_json=bor_path,
+            )
+            bor_bytes = bor_path.read_bytes()
+            up_bor = subir_archivo_generico_a_drive(
+                bor_bytes, folder_id, f"borrador_{id_reel}.json", "application/json"
+            )
+            g_b = bor.get("guion") if isinstance(bor.get("guion"), dict) else {}
+            loc_b = str(g_b.get("locucion") or "") if isinstance(g_b, dict) else ""
+            extra_dict["borrador_file_id"] = str(up_bor.get("id") or "")
+            extra_dict["borrador_url"] = str(up_bor.get("url") or "")
+            extra_dict["requisitos_modo"] = bor.get("requisitos_modo")
+            extra_dict["imagenes_seleccionadas"] = bor.get("imagenes_seleccionadas")
+            extra_dict["imagenes_candidatas"] = bor.get("imagenes_candidatas")
+            actualizar_fila_reel(
+                fila,
+                "BORRADOR_LISTO",
+                str(up_bor.get("id") or ""),
+                str(up_bor.get("url") or ""),
+                locucion_txt=loc_b,
+                extra_json_upd=json.dumps(extra_dict, ensure_ascii=False)[:42000],
+            )
+            print(f"-> [BORRADOR_LISTO] {id_reel} | {up_bor.get('url', '')}")
+            return
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         lamina_imgs: list[Image.Image] = []
@@ -1818,7 +1915,6 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
             )
             return
 
-        modo_dep = _MAP_MODOS_DEPARTAMENTO.get(modo)
         nombre_mp4 = f"reel_{modo.lower()}_{int(time.time())}.mp4"
         out_mp4 = os.path.join(tmp_dir, nombre_mp4)
         dur_audio = 30.0
@@ -1833,6 +1929,7 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
                 modo_usado, texto_loc, resumen_dep = _ejecutar_departamento_en_reel(
                     modo_dep, titulo_dep, laminas_texto, caption, cofradia_eff,
                     fecha_doc, periodico, correcciones, datos_verif, out_mp4,
+                    fotos_manuales=fotos_manuales or None,
                 )
                 extra_dict["modo_departamento_usado"] = modo_usado
                 extra_dict["departamento_resumen"] = resumen_dep
@@ -1920,7 +2017,7 @@ def main() -> None:
             except Exception as e:
                 print(f"   [ERROR] Fila {idx}: {redactar_secretos(str(e))[:200]}")
                 actualizar_fila_reel(idx, f"ERROR: {redactar_secretos(str(e))[:120]}")
-    print(f"-> Fábrica de Reels v5.5 finalizada. Trabajos procesados: {procesados}")
+    print(f"-> Fábrica de Reels v5.6 finalizada. Trabajos procesados: {procesados}")
 
 
 if __name__ == "__main__":
