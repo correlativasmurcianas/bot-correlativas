@@ -278,8 +278,8 @@ def _descargar_drive_url(url: str, timeout: int = 24) -> bytes:
                 data = b"".join(chunks)
                 if len(data) > 200:
                     return data
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_libro_bot L281] {type(e).__name__}: {str(e)[:60]}")
     s = cffi_requests.Session(impersonate="chrome")
     try:
         r = s.get(url, timeout=timeout)
@@ -289,13 +289,13 @@ def _descargar_drive_url(url: str, timeout: int = 24) -> bytes:
             and "text/html" not in (r.headers.get("content-type") or "").lower()
         ):
             return bytes(r.content)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [salzillo_libro_bot L292] {type(e).__name__}: {str(e)[:60]}")
     finally:
         try:
             s.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_libro_bot L297] {type(e).__name__}: {str(e)[:60]}")
     return b""
 
 
@@ -339,8 +339,8 @@ def _descargar_facsimil_vision(drive_url: str, max_pags: int = 1) -> list[bytes]
                             bytes(doc[i].get_pixmap(dpi=150, alpha=False).tobytes("jpeg"))
                         )
                     )
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [salzillo_libro_bot L342] {type(e).__name__}: {str(e)[:60]}")
             finally:
                 if doc is not None:
                     doc.close()
