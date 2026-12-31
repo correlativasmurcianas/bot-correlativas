@@ -113,8 +113,8 @@ def ocr_rapidocr_imagen(
                 try:
                     if float(scores[i]) < min_score:
                         continue
-                except (TypeError, ValueError):
-                    pass
+                except (TypeError, ValueError) as e:
+                    print(f"   [herramientas_respaldo L116] {type(e).__name__}: {str(e)[:60]}")
             salida.append(txt)
         return "\n".join(salida).strip()
     except Exception as exc:
