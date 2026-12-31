@@ -31,8 +31,8 @@ def _cargar_fuente_regular(size: int):
         if os.path.exists(p):
             try:
                 return ImageFont.truetype(p, size)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [renderizador_laminas L34] {type(e).__name__}: {str(e)[:60]}")
     return ImageFont.load_default()
 
 
