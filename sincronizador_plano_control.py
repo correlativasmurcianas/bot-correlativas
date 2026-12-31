@@ -64,6 +64,7 @@ _MAPA_TABS_PLATAFORMA: tuple[tuple[str, str, str, str], ...] = (
     ("facebook", TABS_REALES["cola_fb"], TABS_REALES["programadas_fb"], TABS_REALES["memoria_fb"]),
     ("youtube", TABS_REALES["cola_yt"], TABS_REALES["programadas_yt"], TABS_REALES["memoria_yt"]),
     ("tiktok", TABS_REALES["cola_tiktok"], TABS_REALES["programadas_tiktok"], TABS_REALES["memoria_tiktok"]),
+    ("threads", TABS_REALES["cola_threads"], TABS_REALES["programadas_threads"], TABS_REALES["memoria_threads"]),
 )
 
 _ORDEN_COFRADIAS: dict[str, int] = {
@@ -91,6 +92,8 @@ def _grupo_plataforma(plat_raw: str) -> str:
         return "tiktok"
     if p == "facebook":
         return "facebook"
+    if p == "threads":
+        return "threads"
     return ""
 
 
@@ -114,6 +117,8 @@ def _plataforma_vinculada_env(grupo: str) -> bool:
             os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip()
             or os.environ.get("TIKTOK_REFRESH_TOKEN", "").strip()
         )
+    if grupo == "threads":
+        return bool(os.environ.get("THREADS_ACCESS_TOKEN", "").strip())
     return False
 
 
@@ -122,6 +127,8 @@ def _plataforma_enum_principal(grupo: str) -> Plataforma:
         return Plataforma.YOUTUBE_SHORTS
     if grupo == "tiktok":
         return Plataforma.TIKTOK
+    if grupo == "threads":
+        return Plataforma.THREADS
     return Plataforma.FACEBOOK
 
 
@@ -148,6 +155,8 @@ def _grupo_desde_tab_cola(tab_cola: str) -> str:
         return "youtube_shorts"
     if "tiktok" in low:
         return "tiktok"
+    if "threads" in low:
+        return "threads"
     return "facebook"
 
 
@@ -156,7 +165,7 @@ def reflejar_aprobaciones_en_cola_omnicanal(conn: sqlite3.Connection) -> int:
     rows = conn.execute(
         """
         SELECT * FROM telegram_aprobaciones
-        WHERE plataforma IN ('facebook', 'youtube_shorts', 'youtube_long', 'tiktok')
+        WHERE plataforma IN ('facebook', 'youtube_shorts', 'youtube_long', 'tiktok', 'threads')
         """
     ).fetchall()
     insertadas = 0
@@ -628,7 +637,7 @@ def reordenar_programadas_plataforma(
     plats = (
         ("youtube_shorts", "youtube_long")
         if grupo == "youtube"
-        else ((grupo,) if grupo in ("facebook", "tiktok") else ())
+        else ((grupo,) if grupo in ("facebook", "tiktok", "threads") else ())
     )
     if not plats:
         return 0

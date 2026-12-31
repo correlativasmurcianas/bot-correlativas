@@ -212,6 +212,9 @@ TABS_REALES: dict[str, str] = {
     "memoria_fb": "Memoria_Editorial_FB",
     "memoria_yt": "Memoria_Editorial_YT",
     "memoria_tiktok": "Memoria_Editorial_TT",
+    "cola_threads": "Cola_Threads",
+    "programadas_threads": "Programadas_Threads",
+    "memoria_threads": "Memoria_Editorial_Threads",
     "config_plataformas": "Config_Plataformas",
     "tendencias_cambios": "Tendencias_Cambios",
 }

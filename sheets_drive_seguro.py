@@ -534,10 +534,13 @@ def asegurar_esquema_omnicanal(cliente: SheetsClienteSeguro) -> list[str]:
         (TABS_REALES["programadas_yt"], CABECERAS_PROGRAMADAS_OMNICANAL),
         (TABS_REALES["cola_tiktok"], CABECERAS_COLA_OMNICANAL),
         (TABS_REALES["programadas_tiktok"], CABECERAS_PROGRAMADAS_OMNICANAL),
+        (TABS_REALES["cola_threads"], CABECERAS_COLA_OMNICANAL),
+        (TABS_REALES["programadas_threads"], CABECERAS_PROGRAMADAS_OMNICANAL),
         (TABS_REALES["uso_por_plataforma"], CABECERAS_USO_PLATAFORMA),
         (TABS_REALES["memoria_fb"], CABECERAS_MEMORIA_PLATAFORMA),
         (TABS_REALES["memoria_yt"], CABECERAS_MEMORIA_PLATAFORMA),
         (TABS_REALES["memoria_tiktok"], CABECERAS_MEMORIA_PLATAFORMA),
+        (TABS_REALES["memoria_threads"], CABECERAS_MEMORIA_PLATAFORMA),
         (TABS_REALES["config_plataformas"], CABECERAS_CONFIG_PLATAFORMAS),
     )
     listas_ok: list[str] = []
