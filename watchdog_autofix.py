@@ -348,8 +348,8 @@ def _extraer_contexto_codigo_traceback(extracto: str) -> str:
             contexto = _sanear_secretos("\n".join(f"{i + 1:4d}: {lineas_arch[i]}" for i in range(ini, fin)))
             rel_mostrada = os.path.relpath(ruta_real, ROOT).replace("\\", "/")
             bloques.append(f"--- CÓDIGO REAL EN {rel_mostrada} (Líneas {ini + 1}-{fin}) ---\n{contexto}")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [watchdog_autofix L351] {type(e).__name__}: {str(e)[:60]}")
     return "\n\n".join(bloques)
 
 
