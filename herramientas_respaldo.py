@@ -574,6 +574,116 @@ def buscar_sqlite_vec(db_path: str, query: str, top_k: int = 5) -> list[tuple[st
         return []
 
 
+def ner_disponible() -> bool:
+    """True si GLiNER o spaCy están instalados."""
+    return _modulo_disponible("gliner") or _modulo_disponible("spacy")
+
+
+def extraer_entidades_ner(texto: str) -> list[dict[str, object]]:
+    """Extrae entidades (personas, lugares, fechas) con GLiNER o spaCy. Devuelve [] si no disponible."""
+    if not texto or not ner_disponible():
+        return []
+    out: list[dict[str, object]] = []
+    # Intentar GLiNER primero
+    try:
+        if _modulo_disponible("gliner"):
+            from gliner import GLiNER
+
+            modelo = GLiNER.from_pretrained("urchade/gliner_medium-v2.1")
+            labels = ["persona", "lugar", "fecha", "obra", "institucion"]
+            ents = modelo.predict_entities(texto, labels)
+            for e in ents:
+                out.append({"texto": e.get("text"), "tipo": e.get("label"), "score": e.get("score")})
+            return out
+    except Exception:
+        pass
+    # Fallback spaCy
+    try:
+        if _modulo_disponible("spacy"):
+            import spacy
+
+            try:
+                nlp = spacy.load("es_core_news_lg")
+            except Exception:
+                nlp = spacy.load("es_core_news_sm")
+            doc = nlp(texto)
+            for ent in doc.ents:
+                out.append({"texto": ent.text, "tipo": ent.label_, "score": 1.0})
+            return out
+    except Exception:
+        pass
+    return out
+
+
+def ficha_obra_disponible() -> bool:
+    """True si instructor o dspy están instalados."""
+    return _modulo_disponible("instructor") or _modulo_disponible("dspy")
+
+
+def generar_ficha_obra_estructurada(texto: str) -> dict[str, object]:
+    """Genera ficha estructurada de obra (JSON) a partir de transcripción. Devuelve {} si no disponible."""
+    if not texto or not ficha_obra_disponible():
+        return {}
+    # Intentar instructor primero
+    try:
+        if _modulo_disponible("instructor") and _modulo_disponible("openai"):
+            import instructor
+            from openai import OpenAI
+            from pydantic import BaseModel, Field
+
+            class FichaObra(BaseModel):
+                titulo: str = Field(default="")
+                autor: str = Field(default="")
+                fecha: str = Field(default="")
+                material: str = Field(default="")
+                dimensiones: str = Field(default="")
+                ubicacion: str = Field(default="")
+                descripcion: str = Field(default="")
+
+            client = instructor.from_openai(OpenAI())
+            ficha = client.chat.completions.create(
+                model="gpt-4o-mini",
+                response_model=FichaObra,
+                messages=[{"role": "user", "content": f"Extrae la ficha de obra del siguiente texto:\n\n{texto[:4000]}"}],
+            )
+            return ficha.model_dump()
+    except Exception:
+        pass
+    # Fallback dspy
+    try:
+        if _modulo_disponible("dspy"):
+            import dspy
+
+            dspy.configure(lm=dspy.LM("openai/gpt-4o-mini"))
+
+            class ExtraerFicha(dspy.Signature):
+                """Extrae una ficha estructurada de obra de arte a partir de un texto."""
+
+                texto: str = dspy.InputField()
+                titulo: str = dspy.OutputField()
+                autor: str = dspy.OutputField()
+                fecha: str = dspy.OutputField()
+                material: str = dspy.OutputField()
+                dimensiones: str = dspy.OutputField()
+                ubicacion: str = dspy.OutputField()
+                descripcion: str = dspy.OutputField()
+
+            predictor = dspy.Predict(ExtraerFicha)
+            resultado = predictor(texto=texto[:4000])
+            return {
+                "titulo": getattr(resultado, "titulo", ""),
+                "autor": getattr(resultado, "autor", ""),
+                "fecha": getattr(resultado, "fecha", ""),
+                "material": getattr(resultado, "material", ""),
+                "dimensiones": getattr(resultado, "dimensiones", ""),
+                "ubicacion": getattr(resultado, "ubicacion", ""),
+                "descripcion": getattr(resultado, "descripcion", ""),
+            }
+    except Exception:
+        pass
+    return {}
+
+
 __all__ = [
     "agrupar_duplicados_perceptuales",
     "distancia_hamming_hex",
@@ -597,4 +707,9 @@ __all__ = [
     "rag_semantico_disponible",
     "embeddings_bge_m3",
     "buscar_sqlite_vec",
+    "ner_disponible",
+    "extraer_entidades_ner",
+    "ficha_obra_disponible",
+    "generar_ficha_obra_estructurada",
 ]
+
