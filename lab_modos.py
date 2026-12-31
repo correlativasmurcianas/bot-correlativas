@@ -35,8 +35,8 @@ try:
     import pymupdf as _pymupdf
 
     pymupdf = _pymupdf
-except Exception:
-    pass
+except Exception as e:
+    print(f"   [lab_modos L38] {type(e).__name__}: {str(e)[:60]}")
 
 if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
@@ -394,8 +394,8 @@ def _leer_modo_id_de_plugin(ruta_plugin: str) -> str:
                         and isinstance(node.value.value, str)
                     ):
                         return node.value.value.strip()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [lab_modos L397] {type(e).__name__}: {str(e)[:60]}")
     return ""
 
 
@@ -799,8 +799,8 @@ def _restaurar_backups(backups: dict[str, str], rutas_escritas: list[str]) -> No
         if rel not in backups and os.path.exists(os.path.join(ROOT, rel)):
             try:
                 os.remove(os.path.join(ROOT, rel))
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [lab_modos L802] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _generar_cambios_en_rama(
@@ -1077,8 +1077,8 @@ def _cargar_muestra_sandbox(rm: Any) -> dict[str, Any] | None:
             parsed_jm = json.loads(fila_elegida[12] if len(fila_elegida) > 12 else "{}")
             if isinstance(parsed_jm, dict):
                 jm = parsed_jm
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [lab_modos L1080] {type(e).__name__}: {str(e)[:60]}")
 
         b_orig = rm.descargar_drive_por_id(orig_id)
         if not b_orig and d_svc is not None and orig_id:
@@ -1089,8 +1089,8 @@ def _cargar_muestra_sandbox(rm: Any) -> dict[str, Any] | None:
                 while not done:
                     _, done = dl.next_chunk()
                 b_orig = fh.getvalue()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [lab_modos L1092] {type(e).__name__}: {str(e)[:60]}")
         if not b_orig:
             continue
 
@@ -1469,8 +1469,8 @@ def accion_aprobar_merge(fila: int, row: list[Any], estado_final: str = "APLICAD
             allow_redirects=False,
             timeout=15,
         )
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [lab_modos L1472] {type(e).__name__}: {str(e)[:60]}")
     _eliminar_demo_drive(row[15] if len(row) > 15 else "")
     _actualizar_propuesta(fila, estado_final, merge_sha=sha, video_url="")
     print(f"✓ PR #{pr_num} fusionado en main (SHA: {sha}, estado: {estado_final}).")
@@ -1566,8 +1566,8 @@ def accion_descartar_pr(fila: int, row: list[Any]) -> None:
                 allow_redirects=False,
                 timeout=15,
             )
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [lab_modos L1569] {type(e).__name__}: {str(e)[:60]}")
     _eliminar_demo_drive(row[15] if len(row) > 15 else "")
     _actualizar_propuesta(fila, "DESCARTADO", video_url="")
     print(f"✓ Propuesta {ID_PROPUESTA} descartada y demo eliminada de Drive.")
