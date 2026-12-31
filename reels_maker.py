@@ -479,31 +479,30 @@ def _llamar_ia_guion(prompt: str, temp: float = 0.05) -> str:
         )
         if isinstance(d, dict) and len(str(d.get("texto") or "").strip()) > 25:
             return str(d["texto"]).strip()
-    for url, tok, mods in (
+    for url, raw_keys, mods in (
         ("https://api.groq.com/openai/v1/chat/completions", GROQ_API_KEY, ("openai/gpt-oss-120b", "qwen/qwen3.8-27b")),
         ("https://api.z.ai/api/paas/v4/chat/completions", ZAI_API_KEY, ("glm-4.7-flash", "glm-4.5-flash")),
         ("https://openrouter.ai/api/v1/chat/completions", OPENROUTER_API_KEY, ("openrouter/free",)),
     ):
-        if not tok:
-            continue
-        for mod in mods:
-            try:
-                r = requests.post(
-                    url,
-                    headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
-                    json={"model": mod, "messages": [{"role": "user", "content": prompt}], "temperature": temp, "max_tokens": 1100},
-                    timeout=24,
-                )
-                if r.status_code == 200:
-                    j = r.json()
-                    if isinstance(j, dict):
-                        choices = j.get("choices") or []
-                        msg = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-                        txt = str((msg.get("content") if isinstance(msg, dict) else "") or "").strip()
-                        if len(txt) > 25:
-                            return re.sub(r"<think>[\s\S]*?</think>", "", txt).strip()
-            except Exception:
-                pass
+        for tok in [k.strip() for k in raw_keys.split(",") if len(k.strip()) > 8]:
+            for mod in mods:
+                try:
+                    r = requests.post(
+                        url,
+                        headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+                        json={"model": mod, "messages": [{"role": "user", "content": prompt}], "temperature": temp, "max_tokens": 1100},
+                        timeout=24,
+                    )
+                    if r.status_code == 200:
+                        j = r.json()
+                        if isinstance(j, dict):
+                            choices = j.get("choices") or []
+                            msg = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+                            txt = str((msg.get("content") if isinstance(msg, dict) else "") or "").strip()
+                            if len(txt) > 25:
+                                return re.sub(r"<think>[\s\S]*?</think>", "", txt).strip()
+                except Exception:
+                    pass
     return ""
 
 
@@ -511,7 +510,7 @@ def _verificar_datos_correccion_ia(cofradia: str, correcciones: str) -> str:
     if not correcciones or not any(w in correcciones.lower() for w in ("busca", "dataci", "fecha", "año", "escultor", "equivocad", "correcta", "correcto", "quien hizo", "autor")):
         return ""
     pf = f"Historiador Semana Santa Murcia.\nCofradía: {cofradia}\n{GUIA_COFRADIAS_MURCIA}\nPetición: '{correcciones}'\nMáx 60 palabras verificadas."
-    for k in GEMINI_KEYS[:1]:
+    for k in GEMINI_KEYS:
         for mod in (ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)[:2] if ia_comite is not None else MODELOS_GEMINI[:2]):
             try:
                 cfg_kw: dict[str, Any] = {"tools": [types.Tool(google_search=types.GoogleSearch())]}
@@ -1722,7 +1721,7 @@ def _ejecutar_departamento_en_reel(
     if not res:
         import departamento_audiovisual as depto
 
-        fn_prod = getattr(depto, "producir_pieza_audiovisual")
+        fn_prod = depto.producir_pieza_audiovisual
         sig_p = inspect.signature(fn_prod)
         kw_d: dict[str, Any] = {
             "titulo": titulo[:90] or cofradia_eff,

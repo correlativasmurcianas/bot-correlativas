@@ -20,7 +20,7 @@ from PIL import Image
 import ia_comite
 from libro_agentes import _limpiar_recorte_texto_editorial
 
-if hasattr(sys.stdout, "reconfigure"):
+if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(line_buffering=True)
 
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
@@ -122,6 +122,10 @@ def _limpiar_cf_token(raw: str) -> str:
     return "" if ("\n" in s or "curl " in s or "{" in s) else s
 
 
+def _claves_env(nombre: str) -> list[str]:
+    return [k.strip() for k in os.environ.get(nombre, "").split(",") if len(k.strip()) > 8]
+
+
 def _extraer_json(txt: str) -> dict | None:
     s = re.sub(r"<think>[\s\S]*?</think>", "", str(txt or "")).strip()
     s = re.sub(r"^```json\s*|^```\s*|```\s*$", "", s, flags=re.I | re.M).strip()
@@ -140,7 +144,7 @@ def _extraer_json(txt: str) -> dict | None:
 
 
 def _llamar_ia_json_cascada_8(prompt: str) -> dict | None:
-    gem_keys = [k.strip() for k in os.environ.get("GEMINI_API_KEY", "").split(",") if k.strip()]
+    gem_keys = _claves_env("GEMINI_API_KEY")
     if gem_keys:
         try:
             from google import genai
@@ -165,48 +169,58 @@ def _llamar_ia_json_cascada_8(prompt: str) -> dict | None:
     cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
     cf_tok = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
     proveedores = [
-        ("Groq", "https://api.groq.com/openai/v1/chat/completions", os.environ.get("GROQ_API_KEY", "").split(",")[0].strip(), ia_comite.descubrir_modelos_groq(es_vision=False)[:2], True),
-        ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", os.environ.get("SAMBANOVA_API_KEY", "").split(",")[0].strip(), ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"], False),
-        ("Mistral", "https://api.mistral.ai/v1/chat/completions", os.environ.get("MISTRAL_API_KEY", "").split(",")[0].strip(), ["mistral-small-latest", "mistral-medium-latest"], True),
-        ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", os.environ.get("NVIDIA_API_KEY", "").split(",")[0].strip(), ia_comite.descubrir_modelos_nvidia()[:2], False),
-        ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", os.environ.get("COHERE_API_KEY", "").split(",")[0].strip(), ["command-a-03-2025"], False),
-        ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", cf_tok, ["@cf/openai/gpt-oss-120b", "@cf/google/gemma-4-26b-a4b-it"], False),
-        ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", os.environ.get("OPENROUTER_API_KEY", "").split(",")[0].strip(), ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:2], False),
+        ("Groq", "https://api.groq.com/openai/v1/chat/completions", _claves_env("GROQ_API_KEY"), ia_comite.descubrir_modelos_groq(es_vision=False)[:2], True),
+        ("Z.AI", "https://api.z.ai/api/paas/v4/chat/completions", _claves_env("ZAI_API_KEY"), ["glm-4.7-flash", "glm-4.5-flash"], True),
+        ("Cerebras", "https://api.cerebras.ai/v1/chat/completions", _claves_env("CEREBRAS_API_KEY"), ["gpt-oss-120b", "qwen-3.8-27b"], False),
+        ("SambaNova", "https://api.sambanova.ai/v1/chat/completions", _claves_env("SAMBANOVA_API_KEY"), ["gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"], False),
+        ("Mistral", "https://api.mistral.ai/v1/chat/completions", _claves_env("MISTRAL_API_KEY"), ["mistral-small-latest", "mistral-medium-latest"], True),
+        ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", _claves_env("NVIDIA_API_KEY"), ia_comite.descubrir_modelos_nvidia()[:2], False),
+        ("Cohere", "https://api.cohere.ai/compatibility/v1/chat/completions", _claves_env("COHERE_API_KEY"), ["command-a-03-2025"], False),
+        ("Cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/v1/chat/completions" if cf_acc else "", [cf_tok] if cf_tok else [], ["@cf/openai/gpt-oss-120b", "@cf/google/gemma-4-26b-a4b-it"], False),
+        ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", _claves_env("OPENROUTER_API_KEY"), ia_comite.descubrir_modelos_openrouter_gratis(es_vision=False)[:2], False),
     ]
     ahora = time.time()
-    for prov, url, tok, mods, use_json_mode in proveedores:
-        if not url or not tok or prov in _PROVS_AGOTADOS or ahora < _PROVS_COOLDOWN.get(prov, 0):
+    for prov, url, toks, mods, use_json_mode in proveedores:
+        if not url or not toks or prov in _PROVS_AGOTADOS or ahora < _PROVS_COOLDOWN.get(prov, 0):
             continue
-        for mod in mods:
-            try:
-                pay = {
-                    "model": mod,
-                    "temperature": 0.1,
-                    "max_tokens": 1800,
-                    "messages": [{"role": "user", "content": prompt}],
-                }
-                if use_json_mode:
-                    pay["response_format"] = {"type": "json_object"}
-                r = cffi_requests.post(
-                    url,
-                    headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
-                    json=pay,
-                    timeout=26,
-                )
-                if r.status_code == 200:
-                    choices = (r.json() or {}).get("choices") or []
-                    txt = (choices[0].get("message") or {}).get("content", "") if choices else ""
-                    d = _extraer_json(txt)
-                    if d and d.get("narracion_oral"):
-                        return d
-                elif r.status_code in (401, 402, 403):
-                    _PROVS_AGOTADOS.add(prov)
+        for i_tok, tok in enumerate(toks):
+            cortar_prov = False
+            for mod in mods:
+                try:
+                    pay = {
+                        "model": mod,
+                        "temperature": 0.1,
+                        "max_tokens": 1800,
+                        "messages": [{"role": "user", "content": prompt}],
+                    }
+                    if use_json_mode:
+                        pay["response_format"] = {"type": "json_object"}
+                    r = cffi_requests.post(
+                        url,
+                        headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+                        json=pay,
+                        timeout=26,
+                    )
+                    if r.status_code == 200:
+                        choices = (r.json() or {}).get("choices") or []
+                        txt = (choices[0].get("message") or {}).get("content", "") if choices else ""
+                        d = _extraer_json(txt)
+                        if d and d.get("narracion_oral"):
+                            return d
+                    elif r.status_code in (401, 402, 403):
+                        if i_tok == len(toks) - 1:
+                            _PROVS_AGOTADOS.add(prov)
+                        break
+                    elif r.status_code in (429, 500, 502, 503):
+                        _PROVS_COOLDOWN[prov] = time.time() + 45
+                        cortar_prov = True
+                        break
+                except Exception:
+                    _PROVS_COOLDOWN[prov] = time.time() + 30
+                    cortar_prov = True
                     break
-                elif r.status_code in (429, 500, 502, 503):
-                    _PROVS_COOLDOWN[prov] = time.time() + 45
-                    break
-            except Exception:
-                _PROVS_COOLDOWN[prov] = time.time() + 30
+            if cortar_prov:
+                break
     return None
 
 
@@ -392,7 +406,8 @@ def _seleccionar_top_anecdotas(sheets_svc) -> list[dict]:
                 jm = json.loads(r[12])
             except Exception:
                 pass
-        tags = jm.get("etiquetas_interes") if isinstance(jm.get("etiquetas_interes"), list) else []
+        tags_raw: object = jm.get("etiquetas_interes")
+        tags: list[object] = tags_raw if isinstance(tags_raw, list) else []
         tags_n = _limpiar(" ".join(str(t) for t in tags))
 
         score = nota * 10 + min(18, len(literal) // 90) + min(16, len(anecdota) // 35)
