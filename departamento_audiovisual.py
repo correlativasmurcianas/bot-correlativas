@@ -911,15 +911,15 @@ def agente_historiador_rigor_murciano(
                 )
                 if bool(getattr(f1_res, "ok", False)):
                     dossier_txt = str(getattr(f1_res, "dossier", "") or dossier_txt)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [departamento_audiovisual L914] {type(e).__name__}: {str(e)[:60]}")
         fn_lit = getattr(mer_mod, "evaluar_coherencia_liturgica", None)
         if callable(fn_lit) and fecha_doc:
             try:
                 lit_res: object = fn_lit(fecha_doc, texto_fuente)
                 alerta_lit = str(getattr(lit_res, "alerta_dura", "") or "")
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [departamento_audiovisual L921] {type(e).__name__}: {str(e)[:60]}")
 
     entidades_ia: list[str] = []
     objetos_ilust: list[str] = []
@@ -1304,8 +1304,8 @@ def _descubrir_candidatas_carm(entidad: str) -> list[dict[str, str]]:
         if callable(close_fn):
             try:
                 close_fn()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [departamento_audiovisual L1307] {type(e).__name__}: {str(e)[:60]}")
     return out[:4]
 
 
@@ -1329,8 +1329,8 @@ def _recortar_fondo_rembg(src_bytes: bytes, destino_png: Path) -> bool:
             destino_png.parent.mkdir(parents=True, exist_ok=True)
             destino_png.write_bytes(bytes(out_raw))
             return True
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [departamento_audiovisual L1332] {type(e).__name__}: {str(e)[:60]}")
     return False
 
 
@@ -1740,8 +1740,8 @@ def _medir_duracion_audio(path_audio: Path, texto: str) -> float:
         dur = float(r.stdout.strip())
         if dur > 0.5:
             return dur
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [departamento_audiovisual L1743] {type(e).__name__}: {str(e)[:60]}")
     return max(6.0, round(len(texto.split()) / 2.25, 2))
 
 
@@ -1879,8 +1879,8 @@ def _descubrir_modelos_gemini_tts() -> list[str]:
                 limpios = [str(m).strip() for m in raw if str(m).strip()]
                 if limpios:
                     return limpios
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [departamento_audiovisual L1882] {type(e).__name__}: {str(e)[:60]}")
     return [
         "gemini-3.8-flash-tts",
         "gemini-3.8-flash-lite-tts",
@@ -2625,8 +2625,8 @@ def agente_juez_qa_fail_closed(
                     vision_verificada=True,
                     tira_qa_path=tira_real,
                 )
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [departamento_audiovisual L2628] {type(e).__name__}: {str(e)[:60]}")
 
     if fail_closed_sin_vision:
         return VeredictoQA(
@@ -2856,8 +2856,8 @@ def _cargar_fotos_desde_lista(
             try:
                 with Image.open(dst_path) as im:
                     ori = "vertical" if im.height >= im.width else "horizontal"
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [departamento_audiovisual L2859] {type(e).__name__}: {str(e)[:60]}")
         else:
             img_b = _descargar_imagen_origen(raw_src)
             if not img_b:
