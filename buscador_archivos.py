@@ -153,8 +153,8 @@ def _descargar_lote_paralelo(drive_svc, creds, fids: list[str]) -> dict[str, byt
                     fid, data = fut.result()
                     if data:
                         out[fid] = data
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [buscador_archivos L156] {type(e).__name__}: {str(e)[:60]}")
 
     for fid in fids:
         if fid not in out:
@@ -206,12 +206,12 @@ def _extraer_texto_pdf_o_imagen(raw: bytes, ubicacion: str = "", usar_ocr: bool 
                         try:
                             pix = doc[i].get_pixmap(dpi=155, alpha=False)
                             imgs_para_ocr.append((str(i + 1), pix.tobytes("jpeg")))
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            print(f"   [buscador_archivos L209] {type(e).__name__}: {str(e)[:60]}")
             finally:
                 doc.close()
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [buscador_archivos L213] {type(e).__name__}: {str(e)[:60]}")
         if imgs_para_ocr:
             with ThreadPoolExecutor(max_workers=2) as ex:
                 futs = {ex.submit(_ocr_pagina_img_bytes, jb): pnum for pnum, jb in imgs_para_ocr}
@@ -221,8 +221,8 @@ def _extraer_texto_pdf_o_imagen(raw: bytes, ubicacion: str = "", usar_ocr: bool 
                         t_ocr = fut.result()
                         if t_ocr:
                             pags_txt[pnum] = t_ocr
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        print(f"   [buscador_archivos L224] {type(e).__name__}: {str(e)[:60]}")
     elif usar_ocr:
         t = _ocr_pagina_img_bytes(raw)
         if t:
@@ -290,8 +290,8 @@ def _guardar_estado_rag(sheets_svc, clave: str, valor: str) -> None:
                 valueInputOption="RAW",
                 body={"values": vals},
             ).execute()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [buscador_archivos L293] {type(e).__name__}: {str(e)[:60]}")
 
 
 def _buscar_drive_personal_archivo(nombre: str) -> list[str]:
@@ -363,8 +363,8 @@ def _cargar_cache_ocr_drive(drive_svc, sheets_svc=None) -> tuple[dict, str]:
             fid_api = str(item.get("id") or "").strip()
             if fid_api and fid_api not in candidatos:
                 candidatos.append(fid_api)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [buscador_archivos L366] {type(e).__name__}: {str(e)[:60]}")
     for fid_apps in _buscar_drive_personal_archivo(CACHE_OCR_NOMBRE):
         if fid_apps not in candidatos:
             candidatos.append(fid_apps)
@@ -409,13 +409,13 @@ def _guardar_cache_ocr_drive(cache_ocr: dict, old_fid: str, sheets_svc=None) -> 
                         del_p["secret"] = WEBAPP_SECRET
                     try:
                         requests.post(DRIVE_UPLOAD_URL, json=del_p, timeout=20)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        print(f"   [buscador_archivos L412] {type(e).__name__}: {str(e)[:60]}")
                 if sheets_svc is not None:
                     _guardar_estado_rag(sheets_svc, "cache_ocr_file_id", new_id)
                 return new_id
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [buscador_archivos L417] {type(e).__name__}: {str(e)[:60]}")
     return old_fid
 
 
@@ -588,8 +588,8 @@ def _guardar_reportes_y_sheet(sheets_svc, termino: str, resultados: list[dict]) 
             rp = requests.post(DRIVE_UPLOAD_URL, json=pay, timeout=35)
             if rp.status_code == 200 and rp.text.strip().startswith("{"):
                 return str(rp.json().get("url") or "")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [buscador_archivos L591] {type(e).__name__}: {str(e)[:60]}")
     return ""
 
 
