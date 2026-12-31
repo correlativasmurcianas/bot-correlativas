@@ -26,6 +26,24 @@ rapidfuzz
 # RAG híbrido local (vectores en CPU sin PyTorch)
 fastembed>=0.10.0,<1
 sqlite-vec>=0.1.9,<0.2
+sentence-transformers>=3.0,<4
+
+# NER y extracción estructurada (prosopografía y fichas de obra)
+gliner>=0.2,<1
+spacy>=3.7,<4
+instructor>=1.0,<2
+dspy>=2.5,<3
+outlines>=0.1,<1
+
+# HTR histórico (manuscritos del siglo XVIII)
+
+# Conversión de documentos y tablas
+unstructured[all-docs]>=0.15,<1
+camelot-py[cv]>=0.11,<1
+pdfplumber>=0.11,<1
+
+# Evaluación RAG
+ragas>=0.2,<1
 
 # Respaldos ligeros Fase 1 y detección de planos sin PyTorch
 rapidocr>=3.10,<4
