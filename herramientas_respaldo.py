@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib
 import io
+import os
+import tempfile
 import threading
 from importlib.util import find_spec
 from typing import Protocol
@@ -417,7 +419,9 @@ def reranking_flashrank(consulta: str, pasajes: list[str], *, top_k: int = 10, m
 
         with _FLASHRANK_LOCK:
             if _FLASHRANK_RANKER is None:
-                _FLASHRANK_RANKER = Ranker(model_name=modelo, cache_dir="/tmp/flashrank_cache")
+                _cache_dir = os.path.join(tempfile.gettempdir(), "flashrank_cache")
+                os.makedirs(_cache_dir, exist_ok=True)
+                _FLASHRANK_RANKER = Ranker(model_name=modelo, cache_dir=_cache_dir)
             ranker = _FLASHRANK_RANKER
         req = RerankRequest(query=consulta, passages=[{"id": i, "text": p or ""} for i, p in enumerate(pasajes)])
         res = ranker.rerank(req)
