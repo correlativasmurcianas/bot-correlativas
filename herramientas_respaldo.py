@@ -37,6 +37,7 @@ def estado_herramientas_respaldo() -> dict[str, object]:
         "rapidocr": _modulo_disponible("rapidocr"),
         "bm25s": _modulo_disponible("bm25s"),
         "imagehash": _modulo_disponible("imagehash"),
+        "flashrank": _modulo_disponible("flashrank"),
         "leanScene": _modulo_disponible("leanscene"),
         "rapidocr_error": _RAPIDOCR_ERROR,
     }
@@ -230,6 +231,74 @@ def ranking_bm25s(
         return []
 
 
+
+_FLASHRANK_RANKER = None
+_FLASHRANK_LOCK = threading.Lock()
+
+
+def reranking_flashrank(consulta: str, pasajes: list[str], *, top_k: int = 10, modelo: str = "ms-marco-MiniLM-L-12-v2") -> list[tuple[int, float]]:
+    """Reordenador neuronal ligero (FlashRank, ONNX CPU). Devuelve [(índice, puntuación), ...].
+    Requiere flashrank instalado (y tokenizers < 1.0). Devuelve [] si no está disponible."""
+    global _FLASHRANK_RANKER
+    if not consulta.strip() or not pasajes or top_k <= 0:
+        return []
+    if not _modulo_disponible("flashrank"):
+        return []
+    try:
+        from flashrank import Ranker, RerankRequest
+
+        with _FLASHRANK_LOCK:
+            if _FLASHRANK_RANKER is None:
+                _FLASHRANK_RANKER = Ranker(model_name=modelo, cache_dir="/tmp/flashrank_cache")
+            ranker = _FLASHRANK_RANKER
+        req = RerankRequest(query=consulta, passages=[{"id": i, "text": p or ""} for i, p in enumerate(pasajes)])
+        res = ranker.rerank(req)
+        out: list[tuple[int, float]] = []
+        for r in res:
+            try:
+                idx = int(r.get("id", -1))
+                sc = float(r.get("score", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= idx < len(pasajes):
+                out.append((idx, sc))
+        out.sort(key=lambda x: x[1], reverse=True)
+        k = max(1, min(int(top_k), len(out)))
+        return out[:k]
+    except Exception:
+        return []
+
+
+
+
+def ocr_surya_imagen(img_bytes: bytes) -> str:
+    """OCR con Surya (opcional, requiere torch + surya-ocr, licencia GPL-3.0). Devuelve '' si no está instalado."""
+    if not img_bytes or not _modulo_disponible("surya"):
+        return ""
+    try:
+        import io as _io
+        from PIL import Image
+        from surya.ocr import run_ocr
+        from surya.model.detection.model import load_model as load_det, load_processor as load_det_proc
+        from surya.model.recognition.model import load_model as load_rec, load_processor as load_rec_proc
+
+        img = Image.open(_io.BytesIO(img_bytes)).convert("RGB")
+        det_model, det_proc = load_det(), load_det_proc()
+        rec_model, rec_proc = load_rec(), load_rec_proc()
+        langs = ["es"]
+        res = run_ocr([img], [langs], det_model, det_proc, rec_model, rec_proc)
+        out_lines = []
+        for page in (res or []):
+            for line in (getattr(page, "text_lines", None) or []):
+                t = getattr(line, "text", None)
+                if t:
+                    out_lines.append(str(t))
+        return "\n".join(out_lines).strip()
+    except Exception:
+        return ""
+
+
+
 __all__ = [
     "agrupar_duplicados_perceptuales",
     "distancia_hamming_hex",
@@ -237,4 +306,5 @@ __all__ = [
     "huella_perceptual_imagen",
     "ocr_rapidocr_imagen",
     "ranking_bm25s",
+    "reranking_flashrank",
 ]
