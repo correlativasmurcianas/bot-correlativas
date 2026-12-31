@@ -719,5 +719,32 @@ class TestHerramientasRespaldoFase1(unittest.TestCase):
         self.assertEqual(res[0][0], 0)
 
 
+class TestBancoPruebasFase2(unittest.TestCase):
+    def test_metricas_ocr_y_normalizacion(self):
+        import banco_pruebas as bp
+
+        self.assertEqual(bp._normalizar_ocr("  Santa   Cena\n"), "santa cena")
+        self.assertEqual(bp._cer("Santa Cena", "Santa Cena"), 0.0)
+        self.assertGreater(bp._cer("Santa Cena", "Santa Cama"), 0.0)
+        self.assertEqual(bp._wer_tokens("santa cena murcia", "santa cena murcia"), 0.0)
+        self.assertGreater(bp._wer_tokens("santa cena murcia", "santa murcia"), 0.0)
+        metricas = bp.calcular_metricas_ocr(
+            [
+                {"esperado": "Santa Cena", "obtenido": "Santa Cena"},
+                {"esperado": "Murcia 1932", "obtenido": "Murcia 1933"},
+            ]
+        )
+        self.assertEqual(metricas["documentos"], 2)
+        self.assertLess(metricas["cer"], 0.2)
+        self.assertLess(metricas["wer"], 0.3)
+
+    def test_scenedetect_importable(self):
+        try:
+            import scenedetect
+        except ImportError:
+            self.skipTest("scenedetect no instalado")
+        self.assertTrue(scenedetect is not None)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

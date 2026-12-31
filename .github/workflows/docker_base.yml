@@ -117,7 +117,7 @@ jobs:
           import typst, segno, rapidfuzz
           from google import genai
           import googleapiclient, google.auth, groq, onnxruntime, gradio_client
-          import edge_tts, faster_whisper, yaml
+          import edge_tts, faster_whisper, scenedetect, yaml
 
           conn = sqlite3.connect(":memory:")
           conn.enable_load_extension(True)
