@@ -37,6 +37,8 @@ def estado_herramientas_respaldo() -> dict[str, object]:
         "rapidocr": _modulo_disponible("rapidocr"),
         "bm25s": _modulo_disponible("bm25s"),
         "imagehash": _modulo_disponible("imagehash"),
+        "docling": _modulo_disponible("docling"),
+        "faster_whisper": _modulo_disponible("faster_whisper"),
         "leanScene": _modulo_disponible("leanscene"),
         "rapidocr_error": _RAPIDOCR_ERROR,
     }
@@ -230,6 +232,65 @@ def ranking_bm25s(
         return []
 
 
+def extraer_texto_pdf_docling(pdf_bytes: bytes) -> str:
+    """Extrae texto/markdown de un PDF con Docling (opcional). Devuelve '' si no está instalado o falla."""
+    if not pdf_bytes or not _modulo_disponible("docling"):
+        return ""
+    try:
+        import tempfile
+        from docling.document_converter import DocumentConverter
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(pdf_bytes)
+            tmp_path = tmp.name
+        try:
+            conv = DocumentConverter()
+            res = conv.convert(tmp_path)
+            doc = getattr(res, "document", None)
+            if doc is not None and hasattr(doc, "export_to_markdown"):
+                return str(doc.export_to_markdown() or "")
+            return str(res or "")
+        finally:
+            try:
+                import os as _os
+                _os.remove(tmp_path)
+            except Exception:
+                pass
+    except Exception:
+        return ""
+
+
+def transcribir_audio_faster_whisper(ruta_o_bytes, *, modelo: str = "tiny", idioma: str | None = "es") -> str:
+    """Transcribe audio con faster-whisper (opcional). Devuelve '' si no está instalado o falla."""
+    if not _modulo_disponible("faster_whisper"):
+        return ""
+    try:
+        import os as _os
+        import tempfile
+        from faster_whisper import WhisperModel
+
+        if isinstance(ruta_o_bytes, (bytes, bytearray)):
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                tmp.write(ruta_o_bytes)
+                ruta = tmp.name
+            borrar = True
+        else:
+            ruta = str(ruta_o_bytes)
+            borrar = False
+        try:
+            m = WhisperModel(modelo, device="cpu", compute_type="int8")
+            segs, _ = m.transcribe(ruta, language=idioma)
+            return " ".join((getattr(s, "text", "") or "").strip() for s in segs).strip()
+        finally:
+            if borrar:
+                try:
+                    _os.remove(ruta)
+                except Exception:
+                    pass
+    except Exception:
+        return ""
+
+
 __all__ = [
     "agrupar_duplicados_perceptuales",
     "distancia_hamming_hex",
@@ -237,4 +298,6 @@ __all__ = [
     "huella_perceptual_imagen",
     "ocr_rapidocr_imagen",
     "ranking_bm25s",
+    "extraer_texto_pdf_docling",
+    "transcribir_audio_faster_whisper",
 ]
