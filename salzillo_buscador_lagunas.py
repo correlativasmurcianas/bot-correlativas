@@ -77,6 +77,10 @@ DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
     "hathitrust.org",
     "babel.hathitrust.org",
     "internetculturale.it",
+    "archiviodistatonapoli.beniculturali.it",
+    "opac.bnn.it",
+    "tdx.cat",
+    "educacion.gob.es",
 )
 
 HITOS_RASTREO_BUSQUEDA: list[tuple[int, int, str, str, list[str]]] = [
@@ -922,6 +926,10 @@ def analizar_lagunas_cronologicas(
     _add("GALlica_BNF", ANIO_MIN, 1945, "ALTA", "Gallica BnF: fuentes napolitanas, grabados franceses y bibliografía sobre Salzillo.", "Salzillo", "GALICA", "https://gallica.bnf.fr/SRU")
     _add("HATHITRUST", ANIO_MIN, 1945, "MEDIA", "HathiTrust: Extracted Features de obras sobre Salzillo (minería legal).", "Salzillo", "HATHITRUST", "https://catalog.hathitrust.org/api/volumes/brief/json")
     _add("ICCU_OAI", ANIO_MIN, 1945, "ALTA", "Internet Culturale (ICCU): fuentes napolitanas e italianas sobre Salzillo (OAI-PMH).", "Salzillo", "ICCU_OAI", "https://www.internetculturale.it/oai")
+    _add("ARCHIVO_NAPOLI", ANIO_MIN, 1945, "ALTA", "Archivio Storico di Napoli: fondos notariales de la familia Salzillo.", "Salzillo", "ARCHIVO_NAPOLI", "https://www.archiviodistatonapoli.beniculturali.it/ricerca")
+    _add("BNN_NAPOLI", ANIO_MIN, 1945, "MEDIA", "Biblioteca Nazionale di Napoli: fondos sobre Salzillo.", "Salzillo", "BNN_NAPOLI", "https://opac.bnn.it/ricerca")
+    _add("TDX_TESIS", ANIO_MIN, 2026, "MEDIA", "TDX: tesis doctorales sobre Salzillo y escultura murciana.", "Francisco Salzillo", "TDX_TESIS", "https://www.tdx.cat/handle/10803/search")
+    _add("TESEO_TESIS", ANIO_MIN, 2026, "MEDIA", "TESEO: tesis españolas sobre Salzillo.", "Francisco Salzillo", "TESEO_TESIS", "https://www.educacion.gob.es/teseo/irABuscarTesis.do")
 
     for q_um, mot_um in (
         ("Salzillo testamento inventario protocolo", "Transcripciones de testamento/inventarios en UM."),
@@ -2058,6 +2066,178 @@ def _buscar_iccu_oai(
     return out2
 
 
+def _buscar_archivo_napoli(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Busca en Archivio Storico di Napoli (familia Salzillo era de Nápoles)."""
+    r = _http_get_seguro(
+        s,
+        "https://www.archiviodistatonapoli.beniculturali.it/ricerca",
+        params={"q": query},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "text/html"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    html = str(getattr(r, "text", "") or "")
+    out: list[dict[str, object]] = []
+    for m in re.finditer(r'href="([^"]+)"[^>]*>([^<]{10,200})', html):
+        url_rel, tit = m.group(1).strip(), m.group(2).strip()
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        url_fuente = url_rel if url_rel.startswith("http") else f"https://www.archiviodistatonapoli.beniculturali.it{url_rel}"
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"ASN:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1780)),
+                "signatura": f"ASN_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[ARCHIVO_NAPOLI] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out[:8]
+
+
+def _buscar_bnn_napoli(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Busca en Biblioteca Nazionale di Napoli (OPAC)."""
+    r = _http_get_seguro(
+        s,
+        "https://opac.bnn.it/ricerca",
+        params={"q": query},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "text/html"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    html = str(getattr(r, "text", "") or "")
+    out: list[dict[str, object]] = []
+    for m in re.finditer(r'href="([^"]+)"[^>]*>([^<]{10,200})', html):
+        url_rel, tit = m.group(1).strip(), m.group(2).strip()
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        url_fuente = url_rel if url_rel.startswith("http") else f"https://opac.bnn.it{url_rel}"
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"BNN:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1780)),
+                "signatura": f"BNN_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[BNN_NAPOLI] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out[:8]
+
+
+def _buscar_tdx_tesis(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Busca en TDX (Tesis Doctorales en Xarxa)."""
+    r = _http_get_seguro(
+        s,
+        "https://www.tdx.cat/handle/10803/search",
+        params={"query": query},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "text/html"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    html = str(getattr(r, "text", "") or "")
+    out: list[dict[str, object]] = []
+    for m in re.finditer(r'href="([^"]+)"[^>]*>([^<]{10,200})', html):
+        url_rel, tit = m.group(1).strip(), m.group(2).strip()
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        url_fuente = url_rel if url_rel.startswith("http") else f"https://www.tdx.cat{url_rel}"
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"TDX:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1780)),
+                "signatura": f"TDX_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[TDX_TESIS] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out[:8]
+
+
+def _buscar_teseo_tesis(
+    s: object,
+    query: str,
+    claves_ya: set[str],
+) -> list[dict[str, object]]:
+    """Busca en TESEO (tesis españolas)."""
+    r = _http_get_seguro(
+        s,
+        "https://www.educacion.gob.es/teseo/irABuscarTesis.do",
+        params={"tituloTesis": query},
+        headers={"User-Agent": _UA_ACADEMICA, "Accept": "text/html"},
+        timeout=(8.0, 16.0),
+        max_reintentos=1,
+    )
+    if r is None:
+        return []
+    html = str(getattr(r, "text", "") or "")
+    out: list[dict[str, object]] = []
+    for m in re.finditer(r'href="([^"]+)"[^>]*>([^<]{10,200})', html):
+        url_rel, tit = m.group(1).strip(), m.group(2).strip()
+        if not any(k in _limpiar(tit) for k in ("salzillo", "salcillo", "zarzillo", "murcia")):
+            continue
+        url_fuente = url_rel if url_rel.startswith("http") else f"https://www.educacion.gob.es{url_rel}"
+        if not _url_externa_segura(url_fuente):
+            continue
+        clave = f"TESEO:{_md5_corto(url_fuente, 10)}"
+        if clave in claves_ya:
+            continue
+        claves_ya.add(clave)
+        out.append(
+            {
+                "clave_doc": clave,
+                "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(tit, 1780)),
+                "signatura": f"TESEO_{_md5_corto(url_fuente, 8)}",
+                "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                "titulo_catalogo": f"[TESEO_TESIS] {tit[:400]}",
+                "url_fuente": url_fuente,
+                "img_url": "EXT_ACADEMICO",
+            }
+        )
+    return out[:8]
+
+
 def _investigar_web_abierta_y_extraer_signaturas(
     s: object, query_web: str, max_hits: int = 6
 ) -> tuple[list[str], list[str]]:
@@ -2482,6 +2662,30 @@ def ejecutar_busquedas_lagunas_abiertas(
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
             lag["estado"] = "ENCONTRADOS_ICCU" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "ARCHIVO_NAPOLI":
+            hall = _buscar_archivo_napoli(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_ASN" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "BNN_NAPOLI":
+            hall = _buscar_bnn_napoli(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_BNN" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "TDX_TESIS":
+            hall = _buscar_tdx_tesis(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_TDX" if hall else "REVISADO_SIN_NUEVOS"
+
+        elif fuente == "TESEO_TESIS":
+            hall = _buscar_teseo_tesis(s, str(lag["query"]), claves_indice_ya)
+            nuevos_indice.extend(hall)
+            lag["resultados"] = len(hall)
+            lag["estado"] = "ENCONTRADOS_TESEO" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente == "WEB_ABIERTA":
             sigs_w, urls_w = _investigar_web_abierta_y_extraer_signaturas(s, str(lag["query"]), max_hits=6)
