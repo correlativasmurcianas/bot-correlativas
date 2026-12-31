@@ -9,7 +9,6 @@ from __future__ import annotations
 import importlib
 import io
 import threading
-from collections.abc import Callable
 from importlib.util import find_spec
 from typing import Protocol
 

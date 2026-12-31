@@ -26,10 +26,11 @@ rapidfuzz
 fastembed>=0.10.0,<1
 sqlite-vec>=0.1.9,<0.2
 
-# Respaldos ligeros Fase 1 (CPU, sin PyTorch)
+# Respaldos ligeros Fase 1 y detección de planos sin PyTorch
 rapidocr>=3.10,<4
 bm25s>=0.3,<1
 imagehash>=4.3,<6
+scenedetect-headless>=0.6,<1
 
 # SDKs de Inteligencia Artificial y runtime CPU
 google-genai>=3.12,<4
