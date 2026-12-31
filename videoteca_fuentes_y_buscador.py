@@ -1810,15 +1810,15 @@ def obtener_cola_cronologica(
         os.environ.get("YT_COOKIES_B64", "").strip() or os.environ.get("YT_DLP_PROXY", "").strip()
     )
     yt_penalizar = 0 if yt_habilitado else 1
-    extra_error = " OR estado = 'ERROR_DESCARGA'" if yt_habilitado else ""
+    incluir_error = 1 if yt_habilitado else 0
     if solo_descargables:
         rows = conn.execute(
-            f"""
+            """
             SELECT * FROM videoteca_indice
             WHERE (
                 estado = 'AUTORIZADO'
                 OR (
-                    (estado IN ('INDEXADO', 'PRIORIZAR'){extra_error})
+                    (estado IN ('INDEXADO', 'PRIORIZAR') OR (? = 1 AND estado = 'ERROR_DESCARGA'))
                     AND derechos_video IN ('DOMINIO_PUBLICO_OK', 'CC_BY_OK', 'AUTORIZADO_ARCHIVO', 'PROPIO_CEDIDO')
                 )
             )
@@ -1830,13 +1830,13 @@ def obtener_cola_cronologica(
                 anio ASC, es_murcia_capital DESC, score_suceso DESC, video_key ASC
             LIMIT ?
             """,
-            (yt_penalizar, lim_ok),
+            (incluir_error, yt_penalizar, lim_ok),
         ).fetchall()
     else:
         rows = conn.execute(
-            f"""
+            """
             SELECT * FROM videoteca_indice
-            WHERE (estado IN ('INDEXADO', 'PRIORIZAR', 'AUTORIZADO'){extra_error})
+            WHERE (estado IN ('INDEXADO', 'PRIORIZAR', 'AUTORIZADO') OR (? = 1 AND estado = 'ERROR_DESCARGA'))
               AND (url_descarga_directa LIKE 'https://%' OR url_ficha LIKE 'https://%')
             ORDER BY
                 CASE WHEN estado = 'AUTORIZADO' THEN 0 WHEN estado = 'PRIORIZAR' THEN 1 ELSE 2 END ASC,
@@ -1845,7 +1845,7 @@ def obtener_cola_cronologica(
                 anio ASC, es_murcia_capital DESC, score_suceso DESC, video_key ASC
             LIMIT ?
             """,
-            (yt_penalizar, lim_ok),
+            (incluir_error, yt_penalizar, lim_ok),
         ).fetchall()
     return [{k: row[k] for k in row.keys()} for row in rows]
 
