@@ -599,8 +599,8 @@ def main():
         return
 
     pares_existentes = {(_limpiar(r[0]), _clave_cofradia(r[3] if len(r) > 3 else "")) for r in rows[1:] if r and r[0]}
-    procesadas = enriquecidas = desglosadas = descartadas = enlazadas_drive = 0
-    ultima_fila, primera_fallida = inicio_fila, None
+    procesadas = enriquecidas = desglosadas = descartadas = enlazadas_drive = fallidas = 0
+    ultima_fila = inicio_fila - 1
 
     for row_num in range(inicio_fila, total_filas + 1):
         if procesadas >= MAX_FILAS_LOTE or (time.time() - t0) > (MAX_SEGUNDOS - 25):
@@ -650,8 +650,8 @@ def main():
         imgs_envio = [x for x in ([info["img_jpg"]] + (info.get("imgs_extra") or [])) if x]
         res_ia = _llamar_ia(_construir_prompt(archivo, cofradia, info["pag"], info["texto_bloques"]), imgs_envio, es_texto, procesadas)
         if not res_ia:
-            if primera_fallida is None:
-                primera_fallida = row_num
+            fallidas += 1
+            print(f"   ⚠️ [FILA {row_num}] Sin respuesta IA; se continúa para no bloquear el cursor.")
             continue
         if res_ia.get("es_murcia_capital") is False:
             _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!H{row_num}:J{row_num}", valueInputOption="RAW", body={"values": [["DESCARTADO", f"{origen} [Descarte_IA]".strip(), drive_url]]}))
@@ -730,9 +730,12 @@ def main():
         procesadas += 1
         time.sleep(0.4)
 
-    sig = primera_fallida if primera_fallida is not None else (ultima_fila + 1 if ultima_fila < total_filas else 2)
+    sig = ultima_fila + 1 if ultima_fila < total_filas else 2
     guardar_cursor(fila_c, sig, "COMPLETADO_VUELTA" if sig == 2 else "EN_CURSO")
-    print(f"\n[FIN REANALIZADOR v6.5] Procesadas: {procesadas} | Enriquecidas: {enriquecidas} | Desgloses: {desglosadas} | Descartadas: {descartadas} | Próxima: {sig}")
+    print(
+        f"\n[FIN REANALIZADOR v6.5] Procesadas: {procesadas} | Enriquecidas: {enriquecidas} | "
+        f"Desgloses: {desglosadas} | Descartadas: {descartadas} | Fallidas: {fallidas} | Próxima: {sig}"
+    )
 
 
 if __name__ == "__main__":

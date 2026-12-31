@@ -66,13 +66,14 @@ ORIGEN_FILTRO = "" if _ORIGEN_RAW in ("", "TODAS", "TODOS", "ALL") else _ORIGEN_
 RAG_DB_NOMBRE = "indice_rag_archivo.db.gz"
 CACHE_OCR_NOMBRE = "cache_ocr_buscador.json.gz"
 TAB_RAG_RES = "RAG_Consultas"
+TAB_RAG_ESTADO = "RAG_Estado"
 OUT_DIR = os.path.join(os.getcwd(), "out_rag")
 
 RAG_EMBED_MODEL = os.environ.get(
     "RAG_EMBED_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 ).strip()
 RAG_EMBED_DIM = _parse_int_seguro(os.environ.get("RAG_EMBED_DIM", "384"), 384, 64, 4096)
-RAG_MAX_NEW_EMBS = _parse_int_seguro(os.environ.get("RAG_MAX_NEW_EMBS", "2500"), 2500, 100, 20000)
+RAG_MAX_NEW_EMBS = _parse_int_seguro(os.environ.get("RAG_MAX_NEW_EMBS", "6000"), 6000, 100, 20000)
 RAG_EMB_MAX_SEG = _parse_int_seguro(os.environ.get("RAG_EMB_MAX_SEG", "360"), 360, 30, 500)
 _RRF_K = 60.0
 
@@ -203,8 +204,195 @@ def _descargar_drive_archivo(drive_svc, nombre: str) -> tuple[bytes, str, bool]:
     return b"", fid, True
 
 
-def _subir_gz_drive(data_bytes: bytes, nombre: str, old_fid: str) -> str:
+def _leer_estado_rag(sheets_svc) -> dict[str, str]:
+    try:
+        rows = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_RAG_ESTADO}'!A2:C",
+        ).execute().get("values", [])
+    except Exception:
+        return {}
+    estado: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 2:
+            continue
+        clave = str(row[0]).strip()
+        valor = str(row[1]).strip()
+        if clave and valor:
+            estado[clave] = valor
+    return estado
+
+
+def _guardar_estado_rag(sheets_svc, clave: str, valor: str) -> None:
+    if not sheets_svc or not clave or not valor:
+        return
+    try:
+        meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
+        tabs = {str(s["properties"]["title"]) for s in meta.get("sheets", [])}
+        if TAB_RAG_ESTADO not in tabs:
+            sheets_svc.spreadsheets().batchUpdate(
+                spreadsheetId=SHEET_ID,
+                body={"requests": [{"addSheet": {"properties": {"title": TAB_RAG_ESTADO}}}]},
+            ).execute()
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_RAG_ESTADO}'!A1:C1",
+                valueInputOption="RAW",
+                body={"values": [["Clave", "Valor", "Actualizado"]]},
+            ).execute()
+        rows = sheets_svc.spreadsheets().values().get(
+            spreadsheetId=SHEET_ID,
+            range=f"'{TAB_RAG_ESTADO}'!A2:C",
+        ).execute().get("values", [])
+        fila = None
+        for idx, row in enumerate(rows, start=2):
+            if isinstance(row, list) and row and str(row[0]).strip() == clave:
+                fila = idx
+                break
+        ahora = datetime.now(TZ_ES).strftime("%Y-%m-%d %H:%M:%S")
+        vals = [[clave, valor, ahora]]
+        if fila is not None:
+            sheets_svc.spreadsheets().values().update(
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_RAG_ESTADO}'!A{fila}:C{fila}",
+                valueInputOption="RAW",
+                body={"values": vals},
+            ).execute()
+        else:
+            sheets_svc.spreadsheets().values().append(
+                spreadsheetId=SHEET_ID,
+                range=f"'{TAB_RAG_ESTADO}'!A:C",
+                valueInputOption="RAW",
+                body={"values": vals},
+            ).execute()
+    except Exception as e:
+        print(f"   ⚠️ No se pudo guardar estado RAG en Sheets: {_log_seguro(e)[:160]}")
+
+
+def _buscar_drive_personal_archivo(nombre: str) -> list[str]:
+    """Busca en el Drive personal vía Apps Script (el service account no lista esos archivos)."""
+    if not DRIVE_UPLOAD_URL or not nombre:
+        return []
+    pay: dict[str, str] = {"accion": "buscar_archivo_drive_personal", "nombre": nombre}
+    if WEBAPP_SECRET:
+        pay["secret"] = WEBAPP_SECRET
+    try:
+        r = _HTTP.post(DRIVE_UPLOAD_URL, json=pay, allow_redirects=False, timeout=18)
+        texto = ""
+        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+            recho = _HTTP.get(r.headers["Location"], timeout=18)
+            if recho.status_code == 200:
+                texto = recho.text.strip()
+        elif r.status_code == 200:
+            texto = r.text.strip()
+        if not texto.startswith("{"):
+            return []
+        data: object = json.loads(texto)
+        if not isinstance(data, dict):
+            return []
+        files = data.get("files")
+        if not isinstance(files, list):
+            return []
+        ids: list[str] = []
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            fid = str(item.get("id") or "").strip()
+            if fid and fid not in ids:
+                ids.append(fid)
+        return ids
+    except Exception as e:
+        print(f"   ⚠️ No se pudo consultar Drive vía Apps Script: {_log_seguro(e)[:160]}")
+        return []
+
+
+def _descargar_publico_drive(fid: str) -> bytes:
+    if not fid:
+        return b""
+    try:
+        r = _HTTP.get(
+            "https://drive.usercontent.google.com/download",
+            params={"id": fid, "export": "download", "confirm": "t"},
+            timeout=50,
+        )
+        if r.status_code != 200 or len(r.content) < 100:
+            return b""
+        ctype = str(r.headers.get("Content-Type") or "").lower()
+        if "text/html" in ctype:
+            return b""
+        return r.content
+    except Exception:
+        return b""
+
+
+def _descargar_drive_por_id(drive_svc, fid: str) -> bytes:
+    if not fid:
+        return b""
+    try:
+        with io.BytesIO() as fh:
+            dl = MediaIoBaseDownload(
+                fh, drive_svc.files().get_media(fileId=fid, supportsAllDrives=True)
+            )
+            done = False
+            while not done:
+                _, done = dl.next_chunk()
+            return fh.getvalue()
+    except Exception:
+        return b""
+
+
+def _descargar_recurso_drive(
+    drive_svc,
+    sheets_svc,
+    nombre: str,
+    clave_estado: str,
+) -> tuple[bytes, str, bool]:
+    """Descarga un recurso de Drive propio usando Sheets + Apps Script + enlace público como respaldo."""
+    estado = _leer_estado_rag(sheets_svc) if sheets_svc is not None else {}
+    fid = estado.get(clave_estado, "").strip()
+    candidatos: list[str] = []
+    if fid:
+        candidatos.append(fid)
+    try:
+        res = drive_svc.files().list(
+            q=f"name = '{nombre}' and trashed = false",
+            orderBy="modifiedTime desc",
+            pageSize=2,
+            fields="files(id)",
+            includeItemsFromAllDrives=True,
+            supportsAllDrives=True,
+        ).execute()
+        for item in res.get("files") or []:
+            fid_api = str(item.get("id") or "").strip()
+            if fid_api and fid_api not in candidatos:
+                candidatos.append(fid_api)
+    except Exception:
+        pass
+    for fid_apps in _buscar_drive_personal_archivo(nombre):
+        if fid_apps not in candidatos:
+            candidatos.append(fid_apps)
+    if not candidatos:
+        return b"", "", False
+    for f_cand in candidatos[:8]:
+        raw = _descargar_drive_por_id(drive_svc, f_cand)
+        if not raw:
+            raw = _descargar_publico_drive(f_cand)
+        if raw:
+            if sheets_svc is not None and f_cand != fid:
+                _guardar_estado_rag(sheets_svc, clave_estado, f_cand)
+            return raw, f_cand, False
+    return b"", candidatos[0], True
+
+
+def _subir_gz_drive(
+    data_bytes: bytes,
+    nombre: str,
+    old_fid: str,
+    sheets_svc=None,
+    clave_estado: str = "",
+) -> str:
     if not DRIVE_UPLOAD_URL or not data_bytes:
+        print("   ⚠️ No se sube el índice RAG: falta DRIVE_UPLOAD_URL o datos.")
         return old_fid
     pay = {
         "folderId": "PUBLICACIONES",
@@ -216,18 +404,24 @@ def _subir_gz_drive(data_bytes: bytes, nombre: str, old_fid: str) -> str:
         pay["secret"] = WEBAPP_SECRET
     try:
         r = _HTTP.post(DRIVE_UPLOAD_URL, json=pay, timeout=60)
+        new_id = ""
         if r.status_code == 200 and r.text.strip().startswith("{"):
-            new_id = str(r.json().get("id") or "")
-            if new_id:
-                if old_fid and old_fid != new_id:
-                    dp = {"accion": "eliminar_archivo", "fileId": old_fid}
-                    if WEBAPP_SECRET:
-                        dp["secret"] = WEBAPP_SECRET
-                    try:
-                        _HTTP.post(DRIVE_UPLOAD_URL, json=dp, timeout=20)
-                    except Exception:
-                        pass
-                return new_id
+            data_resp: object = json.loads(r.text)
+            if isinstance(data_resp, dict):
+                new_id = str(data_resp.get("id") or "").strip()
+        if new_id:
+            if old_fid and old_fid != new_id:
+                dp = {"accion": "eliminar_archivo", "fileId": old_fid}
+                if WEBAPP_SECRET:
+                    dp["secret"] = WEBAPP_SECRET
+                try:
+                    _HTTP.post(DRIVE_UPLOAD_URL, json=dp, timeout=20)
+                except Exception:
+                    pass
+            if sheets_svc is not None and clave_estado:
+                _guardar_estado_rag(sheets_svc, clave_estado, new_id)
+            return new_id
+        print(f"   ⚠️ Drive no devolvió id al subir '{nombre}' (HTTP {r.status_code}); se conserva el anterior.")
     except Exception as e:
         print(f"   ⚠️ Error subiendo índice RAG a Drive: {_log_seguro(e)}")
     return old_fid
@@ -424,6 +618,8 @@ def _indexar_vectores_incremental(conn: sqlite3.Connection, prev_embs: dict[str,
 
 def construir_indice_rag(sheets_svc, drive_svc, db_path: str, prev_db_path: str = "") -> dict:
     prev_embs = _cargar_embeddings_previos(prev_db_path) if prev_db_path else {}
+    if prev_db_path:
+        print(f"   -> Índice previo leído: {len(prev_embs)} vector(es) reutilizables.")
     if os.path.exists(db_path):
         os.remove(db_path)
     conn = _init_sqlite_db(db_path)
@@ -517,7 +713,9 @@ def construir_indice_rag(sheets_svc, drive_svc, db_path: str, prev_db_path: str 
 
         # 7) Caché OCR cruda en Drive (510+ PDFs históricos ya escaneados)
         n = 0
-        raw_ocr, _, fallo_dl = _descargar_drive_archivo(drive_svc, CACHE_OCR_NOMBRE)
+        raw_ocr, _, fallo_dl = _descargar_recurso_drive(
+            drive_svc, sheets_svc, CACHE_OCR_NOMBRE, "cache_ocr_file_id"
+        )
         if fallo_dl:
             ocr_fallo = True
             print("   ⚠️ Fallo temporal descargando caché OCR de Drive.")
@@ -871,17 +1069,16 @@ def main() -> int:
         db_path = os.path.join(td, "archivo_rag.db")
         if MODO_RAG == "indexar":
             prev_db_path = ""
-            if _VEC_OK:
-                raw_prev, old_fid, _ = _descargar_drive_archivo(drive_svc, RAG_DB_NOMBRE)
-                if raw_prev:
+            raw_prev, old_fid, _ = _descargar_recurso_drive(
+                drive_svc, sheets_svc, RAG_DB_NOMBRE, "indice_rag_file_id"
+            )
+            if _VEC_OK and raw_prev:
+                try:
                     prev_db_path = os.path.join(td, "prev_rag.db")
-                    try:
-                        with open(prev_db_path, "wb") as fp:
-                            fp.write(gzip.decompress(raw_prev))
-                    except Exception:
-                        prev_db_path = ""
-            else:
-                old_fid = _buscar_drive_file_id(drive_svc, RAG_DB_NOMBRE)
+                    with open(prev_db_path, "wb") as fp:
+                        fp.write(gzip.decompress(raw_prev))
+                except Exception:
+                    prev_db_path = ""
 
             stats = construir_indice_rag(sheets_svc, drive_svc, db_path, prev_db_path=prev_db_path)
             if old_fid and (stats["ocr_fallo"] or stats["total_fragmentos"] < 10):
@@ -892,25 +1089,32 @@ def main() -> int:
                 return 1
             with open(db_path, "rb") as fb:
                 gz_b = gzip.compress(fb.read())
-            _subir_gz_drive(gz_b, RAG_DB_NOMBRE, old_fid)
+            nuevo_id = _subir_gz_drive(
+                gz_b, RAG_DB_NOMBRE, old_fid, sheets_svc, "indice_rag_file_id"
+            )
             with open(os.path.join(OUT_DIR, "rag_stats.json"), "w", encoding="utf-8") as fj:
                 json.dump(stats, fj, ensure_ascii=False, indent=2)
             print(
-                f"   ✓ Índice RAG v2 subido ({len(gz_b) // 1024} KB gzip): "
-                f"{stats['total_fragmentos']} fragmentos | {stats['desglose']} | vec={stats['vectores']}"
+                f"   ✓ Índice RAG v2 ({'subido' if nuevo_id else 'NO subido'}): "
+                f"{len(gz_b) // 1024} KB gzip | {stats['total_fragmentos']} fragmentos | "
+                f"{stats['desglose']} | vec={stats['vectores']}"
             )
-            return 0
+            return 0 if nuevo_id else 1
 
         if not PREGUNTA_RAG:
             print("❌ Indica una consulta en 'pregunta'.")
             return 1
 
-        raw_gz, _, _ = _descargar_drive_archivo(drive_svc, RAG_DB_NOMBRE)
+        raw_gz, _, _ = _descargar_recurso_drive(
+            drive_svc, sheets_svc, RAG_DB_NOMBRE, "indice_rag_file_id"
+        )
         if not raw_gz:
             print("-> No había índice previo; construyendo índice por primera vez...")
             stats = construir_indice_rag(sheets_svc, drive_svc, db_path)
             with open(db_path, "rb") as fb:
-                _subir_gz_drive(gzip.compress(fb.read()), RAG_DB_NOMBRE, "")
+                _subir_gz_drive(
+                    gzip.compress(fb.read()), RAG_DB_NOMBRE, "", sheets_svc, "indice_rag_file_id"
+                )
             print(f"   ✓ Índice inicial creado: {stats['total_fragmentos']} fragmentos | vec={stats['vectores']}.")
         else:
             with open(db_path, "wb") as fb:
