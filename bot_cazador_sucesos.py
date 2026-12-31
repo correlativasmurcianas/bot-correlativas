@@ -19,6 +19,7 @@ from googleapiclient.errors import HttpError
 from PIL import Image, ImageOps
 
 import ia_comite
+from herramientas_respaldo import ocr_rapidocr_imagen
 
 try:
     import pymupdf
@@ -382,19 +383,24 @@ def _score_pista(pista: str) -> int:
 
 
 def _ocr_local_imagen(img_bytes: bytes) -> str:
-    if pytesseract is None or not img_bytes:
+    if not img_bytes:
         return ""
-    try:
-        with Image.open(io.BytesIO(img_bytes)) as raw_im:
-            im = ImageOps.exif_transpose(raw_im).convert("L")
+    texto_tesseract = ""
+    if pytesseract is not None:
         try:
-            if max(im.size) > 2200:
-                im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
-            return (pytesseract.image_to_string(im, lang="spa", config="--psm 6") or "").strip()
-        finally:
-            im.close()
-    except Exception:
-        return ""
+            with Image.open(io.BytesIO(img_bytes)) as raw_im:
+                im = ImageOps.exif_transpose(raw_im).convert("L")
+            try:
+                if max(im.size) > 2200:
+                    im.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
+                texto_tesseract = (pytesseract.image_to_string(im, lang="spa", config="--psm 6") or "").strip()
+            finally:
+                im.close()
+        except Exception:
+            texto_tesseract = ""
+    if texto_tesseract:
+        return texto_tesseract
+    return ocr_rapidocr_imagen(img_bytes)
 
 
 def _sesion():

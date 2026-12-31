@@ -39,6 +39,8 @@ except ImportError:
     TextEmbedding = None
     _VEC_OK = False
 
+from herramientas_respaldo import ranking_bm25s
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -75,6 +77,7 @@ RAG_EMBED_MODEL = os.environ.get(
 RAG_EMBED_DIM = _parse_int_seguro(os.environ.get("RAG_EMBED_DIM", "384"), 384, 64, 4096)
 RAG_MAX_NEW_EMBS = _parse_int_seguro(os.environ.get("RAG_MAX_NEW_EMBS", "6000"), 6000, 100, 20000)
 RAG_EMB_MAX_SEG = _parse_int_seguro(os.environ.get("RAG_EMB_MAX_SEG", "360"), 360, 30, 500)
+RAG_BM25S = os.environ.get("RAG_BM25S", "auto").strip().lower()
 _RRF_K = 60.0
 
 _STOP_ES = {
@@ -798,6 +801,38 @@ def _ejecutar_fts_match(
         return []
 
 
+def _ejecutar_bm25s_match(
+    conn: sqlite3.Connection,
+    pregunta: str,
+    origen_filtro: str,
+    limite: int,
+) -> list[tuple]:
+    if RAG_BM25S == "off" or limite <= 0 or not pregunta.strip():
+        return []
+    sql = (
+        "SELECT id, origen, signatura, fecha, anio, entidad, drive_url, texto_original "
+        "FROM chunks_meta"
+    )
+    params: list = []
+    if origen_filtro:
+        sql += " WHERE origen = ?"
+        params.append(origen_filtro)
+    sql += " ORDER BY id LIMIT 12000"
+    try:
+        rows = conn.execute(sql, params).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    if not rows:
+        return []
+    docs = [_norm(f"{r[2]} {r[5]} {(str(r[7] or ''))[:4000]}") for r in rows]
+    pares = ranking_bm25s(docs, _norm(pregunta), top_k=min(max(1, limite), len(rows)))
+    out: list[tuple] = []
+    for idx, sc in pares:
+        r = rows[idx]
+        out.append((int(r[0]), r[1], r[2], r[3], r[4], r[5], r[6], r[7], -max(0.0, sc)))
+    return out
+
+
 def _ejecutar_vec_match(
     conn: sqlite3.Connection,
     pregunta: str,
@@ -899,11 +934,15 @@ def consultar_rag_db(
         rows_and = _ejecutar_fts_match(conn, expr_and, origen_clean, lim_busq)
         rows_or = _ejecutar_fts_match(conn, expr_or, origen_clean, lim_busq)
         rows_vec = _ejecutar_vec_match(conn, pregunta, origen_clean, top_k)
+        rows_bm25s: list[tuple] = []
+        if RAG_BM25S == "on" or (RAG_BM25S != "off" and not rows_and and not rows_or):
+            rows_bm25s = _ejecutar_bm25s_match(conn, pregunta, origen_clean, lim_busq)
 
-        # Fusión RRF 3 vías: AND (1.8) + OR (1.0) + Vectores semánticos (1.5)
+        # Fusión RRF: AND (1.8) + OR (1.0) + Vectores (1.5) + respaldo BM25S (1.4)
         rrf_scores: dict[int, float] = {}
         rows_map: dict[int, tuple] = {}
         vec_sim_map: dict[int, float] = {}
+        bm25s_ids: set[int] = set()
 
         for rank, row in enumerate(rows_and, start=1):
             rid = int(row[0])
@@ -918,6 +957,11 @@ def consultar_rag_db(
             rows_map.setdefault(rid, row)
             vec_sim_map[rid] = sim
             rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.5 / (_RRF_K + rank)
+        for rank, row in enumerate(rows_bm25s, start=1):
+            rid = int(row[0])
+            rows_map.setdefault(rid, row)
+            bm25s_ids.add(rid)
+            rrf_scores[rid] = rrf_scores.get(rid, 0.0) + 1.4 / (_RRF_K + rank)
 
         fuzzy_extra: dict[int, float] = {}
         if len(rows_map) < top_k:
@@ -943,7 +987,12 @@ def consultar_rag_db(
         sc_final = bm25_pos * 0.30 + rrf_sc * 1.1 + vec_sc + cobertura * 2.0 + bonus_anio + fuz_sc
         canal = "+".join(
             c
-            for c, cond in (("FTS", bm25_pos > 0 or rid in rrf_scores and rid not in vec_sim_map), ("VEC", rid in vec_sim_map), ("FUZ", rid in fuzzy_extra))
+            for c, cond in (
+                ("FTS", rid not in bm25s_ids and (bm25_pos > 0 or (rid in rrf_scores and rid not in vec_sim_map))),
+                ("BM25S", rid in bm25s_ids),
+                ("VEC", rid in vec_sim_map),
+                ("FUZ", rid in fuzzy_extra),
+            )
             if cond
         )
         scored.append((
@@ -1051,7 +1100,7 @@ def main() -> int:
     modo_vec = f"ON ({RAG_EMBED_MODEL})" if _VEC_OK else "OFF (solo FTS5+RapidFuzz)"
     print("==========================================================")
     print(f"  ARCHIVO RAG v2 (FTS5 AND/OR + RRF + VEC) | Modo: {MODO_RAG}")
-    print(f"  Capa vectorial: {modo_vec}")
+    print(f"  Capa vectorial: {modo_vec} | Léxico respaldo BM25S: {RAG_BM25S}")
     print("==========================================================")
 
     sa_json = json.loads(SA_KEY_RAW)

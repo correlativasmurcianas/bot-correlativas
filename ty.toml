@@ -16,5 +16,9 @@ allowed-unresolved-imports = [
     "onnxruntime", "onnxruntime.**",
     "faster_whisper", "whisperx",
     "scenedetect", "scenedetect.**",
+    "rapidocr", "rapidocr.**",
+    "bm25s", "bm25s.**",
+    "imagehash", "imagehash.**",
+    "leanscene", "leanscene.**",
     "ddgs", "gradio_client", "yaml",
 ]
