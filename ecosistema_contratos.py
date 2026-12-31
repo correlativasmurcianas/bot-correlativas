@@ -1413,15 +1413,6 @@ def inicializar_db_ecosistema(db_path: Path) -> sqlite3.Connection:
         );
         CREATE INDEX IF NOT EXISTS idx_fb_cola_estado ON fb_cola_autonoma(estado, programada_unix);
 
-        CREATE TABLE IF NOT EXISTS omnicanal_cola (
-            item_id TEXT PRIMARY KEY,
-            plataforma TEXT NOT NULL,
-            origen_id TEXT NOT NULL,
-            estado TEXT NOT NULL DEFAULT 'pendiente_telegram',
-            payload_json TEXT NOT NULL,
-            creado_en TEXT NOT NULL
-        );
-
         -- Independencia estricta por plataforma (misma base, cero bloqueos cruzados).
         CREATE TABLE IF NOT EXISTS uso_por_plataforma (
             plataforma TEXT NOT NULL,
