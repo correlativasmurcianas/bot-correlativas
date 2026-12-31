@@ -509,6 +509,18 @@ def _obtener_cliente_gemini(k: str, forzar: bool = False):
 
 
 def _llamar_gemini_multi_img(prompt: str, imgs: list[bytes], turno: int) -> dict | None:
+    # Fast-fail: si todos los (key, modelo) están agotados, no iterar.
+    _alguno = False
+    for _m in MODELOS_GEMINI:
+        for _s in range(len(GEMINI_KEYS)):
+            _ik = (_s + turno) % len(GEMINI_KEYS) if GEMINI_KEYS else 0
+            if (_ik, _m) not in _GEMINI_AGOTADOS:
+                _alguno = True
+                break
+        if _alguno:
+            break
+    if not _alguno or not GEMINI_KEYS or not MODELOS_GEMINI:
+        return None
     for mod in MODELOS_GEMINI:
         for step in range(len(GEMINI_KEYS)):
             idx_k = (turno + step) % len(GEMINI_KEYS)
