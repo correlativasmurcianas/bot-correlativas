@@ -2293,6 +2293,18 @@ def _analizar_biblio_secundaria(doc: dict[str, object], texto_descargado: str) -
                     s_clean = str(s_item).strip()
                     if s_clean and s_clean not in sigs:
                         sigs.append(s_clean)
+    try:
+        import herramientas_respaldo as _hr
+        ents = _hr.extraer_entidades_ner(base_txt[:8000])
+        if ents:
+            return {
+                "fuente_academica": fuente_acad,
+                "resumen_atribuido": resumen,
+                "signaturas_citadas": sigs[:25],
+                "entidades_ner": ents,
+            }
+    except Exception:
+        pass
     return {
         "fuente_academica": fuente_acad,
         "resumen_atribuido": resumen,
