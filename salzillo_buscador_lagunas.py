@@ -2058,6 +2058,111 @@ def _buscar_iccu_oai(
     return out2
 
 
+def enriquecer_lagunas_con_rag(
+    docs_rows: list[list[object]],
+    lagunas: list[dict[str, object]],
+    claves_ya: set[str],
+    inicio: float,
+    max_seg: int = 60,
+) -> list[dict[str, object]]:
+    """Usa RAG semántico (sqlite-vec + BGE-M3) para encontrar documentos similares no digitalizados."""
+    nuevos: list[dict[str, object]] = []
+    try:
+        import herramientas_respaldo as _hr
+        if not _hr.rag_semantico_disponible():
+            return nuevos
+    except Exception:
+        return nuevos
+
+    # Construir corpus a partir de docs_rows
+    corpus_claves: list[str] = []
+    corpus_textos: list[str] = []
+    for r in docs_rows or []:
+        if len(r) < 9:
+            continue
+        clave = str(r[0] or "").strip()
+        txt = str(r[8] or "").strip()
+        if clave and txt and len(txt) >= 40:
+            corpus_claves.append(clave)
+            corpus_textos.append(txt[:1500])
+    if len(corpus_textos) < 5:
+        return nuevos
+
+    # Generar embeddings del corpus
+    vecs = _hr.embeddings_bge_m3(corpus_textos)
+    if not vecs or len(vecs) != len(corpus_textos):
+        return nuevos
+
+    # Construir índice SQLite vec
+    import os as _os, tempfile as _tf, sqlite3 as _sq
+    db_path = _os.path.join(_tf.gettempdir(), "salzillo_rag.db")
+    try:
+        if _os.path.exists(db_path):
+            _os.remove(db_path)
+        conn = _sq.connect(db_path)
+        conn.enable_load_extension(True)
+        import sqlite_vec as _sv
+        _sv.load(conn)
+        dim = len(vecs[0])
+        conn.execute(f"CREATE VIRTUAL TABLE vec USING vec0(embedding float[{dim}])")
+        conn.execute("CREATE TABLE meta (rowid INTEGER PRIMARY KEY, clave TEXT)")
+        for i, (clave, vec) in enumerate(zip(corpus_claves, vecs)):
+            conn.execute("INSERT INTO vec (rowid, embedding) VALUES (?, ?)", (i + 1, _sv.serialize_float32(vec)))
+            conn.execute("INSERT INTO meta (rowid, clave) VALUES (?, ?)", (i + 1, clave))
+        conn.commit()
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return nuevos
+
+    hoy = datetime.now().strftime("%Y-%m-%d %H:%M")
+    try:
+        for lag in lagunas:
+            if (time.time() - inicio) > max_seg:
+                break
+            q = str(lag.get("query") or "").strip()
+            if not q:
+                continue
+            q_vecs = _hr.embeddings_bge_m3([q])
+            if not q_vecs:
+                continue
+            try:
+                cur = conn.execute(
+                    "SELECT rowid, distance FROM vec WHERE embedding MATCH ? ORDER BY distance LIMIT 5",
+                    (_sv.serialize_float32(q_vecs[0]),),
+                )
+                rows_rag = cur.fetchall()
+            except Exception:
+                continue
+            for rowid, dist in rows_rag:
+                if dist > 0.85:
+                    continue
+                meta = conn.execute("SELECT clave FROM meta WHERE rowid = ?", (rowid,)).fetchone()
+                if not meta:
+                    continue
+                clave_sim = str(meta[0])
+                if clave_sim in claves_ya:
+                    continue
+                claves_ya.add(clave_sim)
+                nuevos.append(
+                    {
+                        "clave_doc": f"RAG:{clave_sim}",
+                        "anio": min(ANIO_MAX_EXT, _extraer_anio_flexible(q, 1780)),
+                        "signatura": f"RAG_SIM_{_md5_corto(clave_sim, 8)}",
+                        "grafia": "BIBLIOGRAFIA_SECUNDARIA_CITADA",
+                        "titulo_catalogo": f"[RAG_SEMANTICO] Documento similar a '{q[:80]}' (dist={dist:.3f}): {clave_sim}",
+                        "url_fuente": f"rag://{clave_sim}",
+                        "img_url": "EXT_ACADEMICO",
+                    }
+                )
+        conn.close()
+    except Exception:
+        pass
+    return nuevos
+
+
 def _investigar_web_abierta_y_extraer_signaturas(
     s: object, query_web: str, max_hits: int = 6
 ) -> tuple[list[str], list[str]]:
