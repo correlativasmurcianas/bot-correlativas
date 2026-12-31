@@ -851,6 +851,15 @@ class AgenteArchiveroRecortador:
                 im.close()
             return b"", texto_pdf
 
+        if es_pdf and not es_pdf_digital:
+            try:
+                from herramientas_respaldo import extraer_texto_pdf_docling
+                _txt_docling = extraer_texto_pdf_docling(raw_bytes)
+                if _txt_docling and len(_txt_docling) >= 600 and not _texto_ocr_parece_ruidoso(_txt_docling):
+                    texto_pdf = _txt_docling
+                    es_pdf_digital = True
+            except Exception:
+                pass
         try:
             if im.size[0] < 40 or im.size[1] < 40:
                 return b"", texto_pdf

@@ -39,7 +39,7 @@ except ImportError:
     TextEmbedding = None
     _VEC_OK = False
 
-from herramientas_respaldo import ranking_bm25s
+from herramientas_respaldo import ranking_bm25s, reranking_flashrank
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
@@ -974,6 +974,18 @@ def consultar_rag_db(
     finally:
         conn.close()
 
+    # Reranking neuronal ligero (FlashRank) como refuerzo opcional
+    flash_scores: dict[int, float] = {}
+    try:
+        if reranking_flashrank is not None and rows_map:
+            rids = list(rows_map.keys())
+            pasajes = [str(rows_map[rid][7] or "") for rid in rids]
+            for idx, sc in (reranking_flashrank(pregunta, pasajes, top_k=len(pasajes)) or []):
+                if 0 <= idx < len(rids):
+                    flash_scores[rids[idx]] = float(sc)
+    except Exception:
+        flash_scores = {}
+
     scored: list[tuple[float, dict]] = []
     for rid, row in rows_map.items():
         _, orig, sig, fec, anio, ent, url, txt, b_score = row
@@ -984,7 +996,8 @@ def consultar_rag_db(
         rrf_sc = rrf_scores.get(rid, 0.0) * 60.0
         vec_sc = vec_sim_map.get(rid, 0.0) * 1.4
         fuz_sc = fuzzy_extra.get(rid, 0.0) * 1.2
-        sc_final = bm25_pos * 0.30 + rrf_sc * 1.1 + vec_sc + cobertura * 2.0 + bonus_anio + fuz_sc
+        fr_sc = flash_scores.get(rid, 0.0) * 0.5
+        sc_final = bm25_pos * 0.30 + rrf_sc * 1.1 + vec_sc + cobertura * 2.0 + bonus_anio + fuz_sc + fr_sc
         canal = "+".join(
             c
             for c, cond in (

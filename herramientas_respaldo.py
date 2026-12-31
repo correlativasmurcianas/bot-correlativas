@@ -37,6 +37,13 @@ def estado_herramientas_respaldo() -> dict[str, object]:
         "rapidocr": _modulo_disponible("rapidocr"),
         "bm25s": _modulo_disponible("bm25s"),
         "imagehash": _modulo_disponible("imagehash"),
+        "docling": _modulo_disponible("docling"),
+        "faster_whisper": _modulo_disponible("faster_whisper"),
+        "rapidfuzz": _modulo_disponible("rapidfuzz"),
+        "whisperx": _modulo_disponible("whisperx"),
+        "pyav": _modulo_disponible("av"),
+        "flashrank": _modulo_disponible("flashrank"),
+        "surya": _modulo_disponible("surya"),
         "leanScene": _modulo_disponible("leanscene"),
         "rapidocr_error": _RAPIDOCR_ERROR,
     }
@@ -230,6 +237,227 @@ def ranking_bm25s(
         return []
 
 
+
+def extraer_texto_pdf_docling(pdf_bytes: bytes) -> str:
+    """Extrae texto/markdown de un PDF con Docling (opcional). Devuelve '' si no está instalado o falla."""
+    if not pdf_bytes or not _modulo_disponible("docling"):
+        return ""
+    try:
+        import os as _os
+        import tempfile
+        from docling.document_converter import DocumentConverter
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(pdf_bytes)
+            tmp_path = tmp.name
+        try:
+            conv = DocumentConverter()
+            res = conv.convert(tmp_path)
+            doc = getattr(res, "document", None)
+            if doc is not None and hasattr(doc, "export_to_markdown"):
+                return str(doc.export_to_markdown() or "")
+            return str(res or "")
+        finally:
+            try:
+                _os.remove(tmp_path)
+            except Exception:
+                pass
+    except Exception:
+        return ""
+
+
+def transcribir_audio_faster_whisper(ruta_o_bytes, *, modelo: str = "tiny", idioma: str | None = "es") -> str:
+    """Transcribe audio con faster-whisper (opcional). Devuelve '' si no está instalado o falla."""
+    if not _modulo_disponible("faster_whisper"):
+        return ""
+    try:
+        import os as _os
+        import tempfile
+        from faster_whisper import WhisperModel
+
+        if isinstance(ruta_o_bytes, (bytes, bytearray)):
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                tmp.write(ruta_o_bytes)
+                ruta = tmp.name
+            borrar = True
+        else:
+            ruta = str(ruta_o_bytes)
+            borrar = False
+        try:
+            m = WhisperModel(modelo, device="cpu", compute_type="int8")
+            segs, _ = m.transcribe(ruta, language=idioma)
+            return " ".join((getattr(s, "text", "") or "").strip() for s in segs).strip()
+        finally:
+            if borrar:
+                try:
+                    _os.remove(ruta)
+                except Exception:
+                    pass
+    except Exception:
+        return ""
+
+
+def reranking_rapidfuzz(consulta: str, pasajes: list[str], *, top_k: int = 10) -> list[tuple[int, float]]:
+    """Reordenador ligero por similitud fuzzy (rapidfuzz). Devuelve [(índice, puntuación), ...]."""
+    if not consulta.strip() or not pasajes or top_k <= 0:
+        return []
+    if not _modulo_disponible("rapidfuzz"):
+        return []
+    try:
+        from rapidfuzz import fuzz
+
+        puntuados: list[tuple[int, float]] = []
+        for i, p in enumerate(pasajes):
+            if not p:
+                continue
+            sc = float(fuzz.WRatio(consulta, p))
+            puntuados.append((i, sc))
+        puntuados.sort(key=lambda x: x[1], reverse=True)
+        k = max(1, min(int(top_k), len(puntuados)))
+        return puntuados[:k]
+    except Exception:
+        return []
+
+
+def transcribir_audio_whisperx(ruta_o_bytes, *, modelo: str = "tiny", idioma: str | None = "es") -> str:
+    """Transcribe audio con WhisperX (opcional, requiere torch). Devuelve '' si no está instalado o falla."""
+    if not _modulo_disponible("whisperx"):
+        return ""
+    try:
+        import os as _os
+        import tempfile
+        import whisperx
+
+        if isinstance(ruta_o_bytes, (bytes, bytearray)):
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                tmp.write(ruta_o_bytes)
+                ruta = tmp.name
+            borrar = True
+        else:
+            ruta = str(ruta_o_bytes)
+            borrar = False
+        try:
+            device = "cpu"
+            model = whisperx.load_model(modelo, device, compute_type="int8")
+            audio = whisperx.load_audio(ruta)
+            result = model.transcribe(audio, batch_size=4, language=idioma)
+            return " ".join((s.get("text") or "").strip() for s in (result.get("segments") or [])).strip()
+        finally:
+            if borrar:
+                try:
+                    _os.remove(ruta)
+                except Exception:
+                    pass
+    except Exception:
+        return ""
+
+
+def extraer_frames_video_pyav(ruta_o_bytes, *, max_frames: int = 8) -> list:
+    """Extrae hasta max_frames fotogramas (PIL.Image) de un vídeo con PyAV (opcional)."""
+    if not _modulo_disponible("av"):
+        return []
+    try:
+        import os as _os
+        import tempfile
+        import av
+
+        if isinstance(ruta_o_bytes, (bytes, bytearray)):
+            with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
+                tmp.write(ruta_o_bytes)
+                ruta = tmp.name
+            borrar = True
+        else:
+            ruta = str(ruta_o_bytes)
+            borrar = False
+        try:
+            cont = av.open(ruta)
+            stream = cont.streams.video[0]
+            total = stream.frames or 0
+            paso = max(1, (total // max(1, max_frames)) if total else 30)
+            out = []
+            for i, frame in enumerate(cont.decode(video=0)):
+                if i % paso != 0:
+                    continue
+                img = frame.to_image()
+                out.append(img)
+                if len(out) >= max_frames:
+                    break
+            cont.close()
+            return out
+        finally:
+            if borrar:
+                try:
+                    _os.remove(ruta)
+                except Exception:
+                    pass
+    except Exception:
+        return []
+
+
+_FLASHRANK_RANKER = None
+_FLASHRANK_LOCK = threading.Lock()
+
+
+def reranking_flashrank(consulta: str, pasajes: list[str], *, top_k: int = 10, modelo: str = "ms-marco-MiniLM-L-12-v2") -> list[tuple[int, float]]:
+    """Reordenador neuronal ligero (FlashRank, ONNX CPU). Devuelve [(índice, puntuación), ...]."""
+    global _FLASHRANK_RANKER
+    if not consulta.strip() or not pasajes or top_k <= 0:
+        return []
+    if not _modulo_disponible("flashrank"):
+        return []
+    try:
+        from flashrank import Ranker, RerankRequest
+
+        with _FLASHRANK_LOCK:
+            if _FLASHRANK_RANKER is None:
+                _FLASHRANK_RANKER = Ranker(model_name=modelo, cache_dir="/tmp/flashrank_cache")
+            ranker = _FLASHRANK_RANKER
+        req = RerankRequest(query=consulta, passages=[{"id": i, "text": p or ""} for i, p in enumerate(pasajes)])
+        res = ranker.rerank(req)
+        out: list[tuple[int, float]] = []
+        for r in res:
+            try:
+                idx = int(r.get("id", -1))
+                sc = float(r.get("score", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= idx < len(pasajes):
+                out.append((idx, sc))
+        out.sort(key=lambda x: x[1], reverse=True)
+        k = max(1, min(int(top_k), len(out)))
+        return out[:k]
+    except Exception:
+        return []
+
+
+def ocr_surya_imagen(img_bytes: bytes) -> str:
+    """OCR con Surya (opcional, requiere torch + surya-ocr, licencia GPL-3.0). Devuelve '' si no está instalado."""
+    if not img_bytes or not _modulo_disponible("surya"):
+        return ""
+    try:
+        import io as _io
+        from PIL import Image
+        from surya.ocr import run_ocr
+        from surya.model.detection.model import load_model as load_det, load_processor as load_det_proc
+        from surya.model.recognition.model import load_model as load_rec, load_processor as load_rec_proc
+
+        img = Image.open(_io.BytesIO(img_bytes)).convert("RGB")
+        det_model, det_proc = load_det(), load_det_proc()
+        rec_model, rec_proc = load_rec(), load_rec_proc()
+        langs = ["es"]
+        res = run_ocr([img], [langs], det_model, det_proc, rec_model, rec_proc)
+        out_lines = []
+        for page in (res or []):
+            for line in (getattr(page, "text_lines", None) or []):
+                t = getattr(line, "text", None)
+                if t:
+                    out_lines.append(str(t))
+        return "\n".join(out_lines).strip()
+    except Exception:
+        return ""
+
+
+
 __all__ = [
     "agrupar_duplicados_perceptuales",
     "distancia_hamming_hex",
@@ -237,4 +465,11 @@ __all__ = [
     "huella_perceptual_imagen",
     "ocr_rapidocr_imagen",
     "ranking_bm25s",
+    "extraer_texto_pdf_docling",
+    "transcribir_audio_faster_whisper",
+    "reranking_rapidfuzz",
+    "transcribir_audio_whisperx",
+    "extraer_frames_video_pyav",
+    "reranking_flashrank",
+    "ocr_surya_imagen",
 ]
