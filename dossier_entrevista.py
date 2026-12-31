@@ -163,8 +163,8 @@ def _llamar_ia_json_cascada_8(prompt: str) -> dict | None:
                             return d
                     except Exception:
                         continue
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [dossier_entrevista L166] {type(e).__name__}: {str(e)[:60]}")
 
     cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
     cf_tok = _limpiar_cf_token(os.environ.get("CF_API_TOKEN", ""))
@@ -286,8 +286,8 @@ def _descargar_recorte_hd(drive_svc, item: dict) -> bytes:
         while not done:
             _, done = dl.next_chunk()
         raw = fh.getvalue()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [dossier_entrevista L289] {type(e).__name__}: {str(e)[:60]}")
     if not raw:
         s = cffi_requests.Session(impersonate="chrome")
         try:
@@ -300,13 +300,13 @@ def _descargar_recorte_hd(drive_svc, item: dict) -> bytes:
                     if r.status_code == 200 and len(r.content) > 1500 and "text/html" not in (r.headers.get("content-type") or "").lower():
                         raw = r.content
                         break
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"   [dossier_entrevista L303] {type(e).__name__}: {str(e)[:60]}")
         finally:
             try:
                 s.close()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [dossier_entrevista L308] {type(e).__name__}: {str(e)[:60]}")
     if not raw:
         return b""
     try:
@@ -354,8 +354,8 @@ def _seleccionar_top_anecdotas(sheets_svc) -> list[dict]:
         prog = sheets_svc.spreadsheets().values().get(
             spreadsheetId=SHEET_ID, range="'Programadas_IG'!A2:I"
         ).execute().get("values", [])
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"   [dossier_entrevista L357] {type(e).__name__}: {str(e)[:60]}")
     prog_info = []
     for rp in prog:
         est = str(rp[8] if len(rp) > 8 else "").strip().upper()
@@ -404,8 +404,8 @@ def _seleccionar_top_anecdotas(sheets_svc) -> list[dict]:
         if len(r) > 12 and str(r[12]).strip().startswith("{"):
             try:
                 jm = json.loads(r[12])
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [dossier_entrevista L407] {type(e).__name__}: {str(e)[:60]}")
         tags_raw: object = jm.get("etiquetas_interes")
         tags: list[object] = tags_raw if isinstance(tags_raw, list) else []
         tags_n = _limpiar(" ".join(str(t) for t in tags))
@@ -660,8 +660,8 @@ def compilar_pdf_dossier(fichas: list[dict], out_pdf_path: str):
             p.draw_rect(img_rect, color=COL_MUTED, fill=COL_CREMA_BOX, width=0.8)
             try:
                 p.insert_image(pymupdf.Rect(380, y + 4, 545, y + 220), stream=img_b, keep_proportion=True)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   [dossier_entrevista L663] {type(e).__name__}: {str(e)[:60]}")
             p.insert_textbox(pymupdf.Rect(380, y + 220, 545, y + 234), "Recorte del archivo original", fontname="LSI", fontsize=7.2, color=COL_MUTED, align=1)
             y_oral_fin = _dibujar_bloque_texto(p, 46, y, oral_w, y + 255, c["narracion_oral"], "LSR", f_reg, 10.2, 14.8, COL_TEXTO)
             y = max(y_oral_fin, y + 245) + 12
