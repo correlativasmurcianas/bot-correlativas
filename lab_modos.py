@@ -502,6 +502,16 @@ def _respuesta_ia_valida(d: dict[str, Any] | None) -> bool:
     return (isinstance(arch, dict) and len(arch) > 0) or (isinstance(parc, dict) and len(parc) > 0)
 
 
+def _desescapar_saltos_parche(texto: str) -> str:
+    """Convierte saltos escapados literalmente (\\n, \\r, \\t) en saltos reales."""
+    return (
+        texto.replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\\r", "\r")
+        .replace("\\t", "\t")
+    )
+
+
 def _aplicar_parches_texto(original: str, parches: object) -> tuple[bool, str, str]:
     if not isinstance(parches, list) or not parches:
         return False, "", "Lista de parches vacía o inválida."
@@ -513,12 +523,24 @@ def _aplicar_parches_texto(original: str, parches: object) -> tuple[bool, str, s
         reemplazar = p.get("reemplazar")
         if not isinstance(buscar, str) or not buscar or not isinstance(reemplazar, str):
             return False, "", f"Parche #{idx} requiere 'buscar' (no vacío) y 'reemplazar' (string)."
-        ocurrencias = nuevo.count(buscar)
-        if ocurrencias == 0:
+        # Primero se prueba la coincidencia exacta (puede contener \\n legítimos dentro de un string Python).
+        # Si no coincide, se prueba con las secuencias escapadas convertidas en saltos reales.
+        candidatos = [buscar]
+        buscar_unesc = _desescapar_saltos_parche(buscar)
+        if buscar_unesc != buscar:
+            candidatos.append(buscar_unesc)
+        usar_buscar = ""
+        for cand in candidatos:
+            occ = nuevo.count(cand)
+            if occ > 1:
+                return False, "", f"Parche #{idx} es ambiguo ({occ} coincidencias): {buscar[:80]!r}"
+            if occ == 1:
+                usar_buscar = cand
+                break
+        if not usar_buscar:
             return False, "", f"Parche #{idx} no coincide con el archivo: {buscar[:80]!r}"
-        if ocurrencias > 1:
-            return False, "", f"Parche #{idx} es ambiguo ({ocurrencias} coincidencias): {buscar[:80]!r}"
-        nuevo = nuevo.replace(buscar, reemplazar, 1)
+        reemplazar_ok = reemplazar if usar_buscar == buscar else _desescapar_saltos_parche(reemplazar)
+        nuevo = nuevo.replace(usar_buscar, reemplazar_ok, 1)
     if nuevo == original:
         return False, "", "Los parches no producen ningún cambio real (buscar == reemplazar)."
     return True, nuevo, "OK"
