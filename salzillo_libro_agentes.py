@@ -92,8 +92,8 @@ def _partial_ratio_seguro(a: str, b: str) -> float:
     if callable(pr_fn):
         try:
             return _safe_float(pr_fn(a, b), 0.0)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"   [salzillo_libro_agentes L95] {type(e).__name__}: {str(e)[:60]}")
     return 86.0 if (a and a in b) else (85.0 if (len(a) >= 18 and a[:18] in b) else 0.0)
 
 
