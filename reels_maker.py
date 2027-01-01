@@ -1781,12 +1781,6 @@ def _ejecutar_departamento_en_reel(
     qa_raw = res.get("qa")
     qa = qa_raw if isinstance(qa_raw, dict) else {}
     pendiente_revision = bool(qa.get("pendiente_revision_humana", False))
-    if not pendiente_revision:
-        reg_raw = res.get("registro_guion")
-        if isinstance(reg_raw, dict):
-            reg_qa = reg_raw.get("qa")
-            if isinstance(reg_qa, dict):
-                pendiente_revision = bool(reg_qa.get("pendiente_revision_humana", False))
     if not bool(qa.get("aprobado", False)) and not pendiente_revision:
         raise _RechazoQADepartamentoError(f"QA Departamento rechazó MP4: {qa.get('motivo', 'sin detalle')}")
 
@@ -1990,9 +1984,6 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
                 extra_dict["modo_departamento_usado"] = modo_usado
                 extra_dict["departamento_resumen"] = resumen_dep
                 pendiente_revision = bool(resumen_dep.get("pendiente_revision_humana", False))
-                extra_dict["departamento_estado_qa"] = (
-                    "PENDIENTE_REVISION_HUMANA" if pendiente_revision else "APROBADO"
-                )
                 usar_depto_ok = True
             except _RechazoQADepartamentoError:
                 raise
