@@ -9,6 +9,8 @@ binding = "TG_UPDATES"
 id = "7d36cc81da1545beadf9707c462440bd"
 
 [vars]
-TG_WEBHOOK_SECRET = "MurciaCorrelativasTg2026Seguro9482"
+# TG_WEBHOOK_SECRET vive en Secrets de Cloudflare (no en este repo).
+# Valor rotado y configurado por el propietario en el dashboard de Workers.
+# Consultar con el propietario antes de cambiar este comentario.
 
 [previews]

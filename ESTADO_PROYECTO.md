@@ -1,0 +1,97 @@
+# ESTADO_PROYECTO.md — Estado vivo del proyecto `correlativasmurcianas/bot-correlativas`
+
+**Última actualización:** 2027-01-01  
+**Sesión:** Auditoría global inicial (Fase 0) + creación de memoria viva (`MAPA_SISTEMA.md`, `ESTADO_PROYECTO.md`) + seguridad urgente (`wrangler.toml`)  
+**Commit base (LAST_AUDITED_COMMIT):** `970e6898` (`origin/main`, PR #225, merged 2027-01-01T19:59:53Z)
+
+---
+
+## 1. Resumen de la sesión 2027-01-01
+
+1. **Auditoría global inicial (Fase 0)** de los 31 workflows de GitHub Actions, ~90 scripts Python, Apps Script (Code.gs fuera del repo), Worker de Telegram (Cloudflare) y runner autoalojado. Evidencia completa en `MAPA_SISTEMA.md`.
+2. **Causas raíz verificadas con logs reales** de los fallos de CI del 29-31 dic: pushes directos a `main` + `B905 zip()` en `salzillo_buscador_lagunas.py:2282` + conflicto `google-genai` vs `marker-pdf` en `Dockerfile:51` + parche `salzillo_agentes.py` no coincidente en `lab_modos.py:1257` + falta `actions/checkout` en `dependabot_automerge.yml`.
+3. **Hallazgo de seguridad urgente:** `TG_WEBHOOK_SECRET` en texto plano en `wrangler.toml:12` (se corrige en este PR).
+4. **Análisis "Facebook repite cofradía" (HIPÓTESIS, no confirmada con Sheets/DB):**
+   - `clasificar_cofradia_key` mapea `salzill*` → `jesus` (`ecosistema_contratos.py:509-510`).
+   - La rotación por cofradía solo reordena por carga previa en `cola_editorial_plataforma` + `programadas_plataforma` (`ecosistema_preparador.py:194-210`).
+   - `sincronizador_plano_control.py:299,507` borra filas de esas tablas cuando el humano marca estados en `_ESTADOS_BORRAR` desde Sheets → el contador de rotación se resetea.
+5. **Push del mapa histórico Salzillo falló** (run `53135123648`): 3 intentos rechazados por `GH013: Repository rule violations` (protección de rama `main`). El mapa quedó en Artifact y Drive.
+6. **Decisiones del propietario:** PR 1 solo Nivel A; Nivel B en espera; no tocar `salzill*→jesus` hasta confirmar impacto en historiales; `wrangler.toml` es PR prioritario.
+
+---
+
+## 2. Métricas antes/después (actualizar en cada sesión)
+
+| Métrica | Antes (2027-01-01) | Después | Notas |
+|---------|--------------------|---------|-------|
+| Runs con fallo de Ecosistema (7 días) | ~10 fallos 29-31 dic | pendiente de medir | `gh run list --workflow ecosistema_diario.yml` |
+| Llamadas IA por run de Ecosistema | ~12-16 (estimación de código) | pendiente de medir | falta telemetría persistente (pestaña `Config_Sistema` ausente) |
+| Documentos guardados por run (diario/hemeroteca) | 0 | pendiente de medir | Archivo Murcia 403; Hispana 429 |
+| Rotación de cofradía en FB | repite `jesus`/`salzillo` [HIPÓTESIS] | pendiente de medir | requiere acceso a Sheets/DB real |
+| Seguridad `wrangler.toml` | secreto en texto plano | corregido en este PR | valor movido a Secrets de Cloudflare |
+
+---
+
+## 3. Cola priorizada de procesos (1 proceso por sesión)
+
+| Prioridad | Proceso | Motivo |
+|-----------|---------|--------|
+| 1 | **P1 Ecosistema Omnicanal** | 4 runs/día, más fallos acumulados, 12 pasos, más secretos, cuota IA, estado SQLite volátil |
+| 2 | P6 Bot Correlativas diario | 0 guardados; Archivo Murcia 403; Hispana 429 |
+| 3 | P7 Bot Hemerotecas | 0 guardados; 45 candidatos saltados por memoria |
+| 4 | P28/P17 Salzillo + Auditor | `ERROR_IA_REINTENTAR`; modelos vacíos; cooldown IA |
+| 5 | P24/P3 Code.gs / Vigilante | espejo FB omitido; secreto fuera del repo |
+| 6 | P10 Historias/TTS | 12 fallos TTS `400 INVALID_ARGUMENT` |
+| 7 | P8 Cazador | Groq 429 / Cloudflare 401 / SambaNova 402 |
+| 8 | P11 Legado | modos intocables; solo vigilancia |
+| 9 | P29-P33 menores | dispatch manual, bajo impacto |
+
+---
+
+## 4. Qué toca en la próxima sesión
+
+**Proceso foco: P1 Ecosistema Omnicanal — Nivel A (victorias rápidas, sin cambiar contratos):**
+
+1. Añadir contadores por fuente y motivo de descarte al resumen público (`estado_publico/resumen_ecosistema.json`).
+2. Caché negativa de Hispana SRU 429 + backoff exponencial en `videoteca_fuentes_y_buscador.py` y `main.py`.
+3. Caché de prompts de `ia_comite.py` persistente por hash (no solo RAM TTL 3600s).
+4. Deduplicación de cofradía en Facebook: añadir `usos_recientes_por_cofradia` a `_filtrar_nuevas_por_plataforma` para que `salzill*`→`jesus` no domine (SIN tocar el clasificador hasta confirmar impacto en historiales).
+5. **Pendiente de investigar (próxima sesión):** APIs culturales/históricas abiertas de España/Murcia (alternativas más fiables que DDGS para los bots de hemeroteca): verificar con websearch real `datosabiertos.regiondemurcia.es` (CKAN API), `datos.gob.es`, y catálogos similares con API estable y gratuita.
+
+**Anotación para el PR 2 (sincronizador_plano_control.py):**
+> En `sincronizador_plano_control.py`, NO añadir `WHERE estado != 'ARCHIVADO'` si el objetivo es que Facebook no repita cofradía; al contrario, la rotación debe seguir contando los publicados/archivados recientes. El problema no es que cuenten los archivados, sino que las filas se BORRAN (`DELETE FROM cola_editorial_plataforma WHERE id_pieza = ?`, línea 299, y `DELETE FROM programadas_plataforma WHERE id_prog = ?`, línea 507) y el contador de rotación pierde ese historial. La solución correcta es NO borrar sino archivar (mantener la fila con estado `ARCHIVADO`) para que la carga por cofradía siga contando y las cofradías recién publicadas sigan siendo depriorizadas.
+
+---
+
+## 5. Tabla fija de herramientas verificadas (no borrar entradas existentes)
+
+| Herramienta / Versión | Qué hace | Para qué sirve aquí | Estado / Nota |
+|----------------------|----------|---------------------|---------------|
+| requests-cache 1.4.0 | Caché HTTP en SQLite (ligera) | Evitar repetir peticiones a APIs lentas | Evaluar para P1 | github.com/requests-cache/requests-cache (licencia BSD-2-Clause) |
+| tenacity 9.2.1 (Apache-2.0) | Reintentos automáticos con backoff (Python 3.10+) | Evitar fallos puntuales de red/429 | Recomendada |
+| instructor + Pydantic | Fuerza salida JSON válida con Gemini/Groq y reintenta si falla | Reducir fallos de parseo IA | Recomendada si solo hace falta JSON | github.com/instructor-ai/instructor (licencia MIT) |
+| trafilatura 2.3.1 (GPL-3.0) | Extrae texto limpio de webs sin navegador (muy ligera) | Webs estáticas | GPL-3.0; en uso interno sin distribuir Docker no impone obligación de distribución | github.com/adbar/trafilatura |
+| crawl4ai 0.9.7 (Apache-2.0 + atribución) | Descarga webs con JavaScript (Playwright/Chromium) | Solo webs JS dinámicas | Pesa bastante en Docker; usar >=0.9.7 por parches de seguridad de dic 2026 |
+| docling v2.130.0 (MIT + pesos Apache-2.0) | OCR / PDFs complejos | Licencia más limpia frente a marker v2 (pesos OpenRAIL-M) y MinerU 4.0.7 | Recomendada para OCR/HTR de PDFs históricos | github.com/docling-project/docling |
+| MinerU v4.x (Apache-2.0 + cláusula propia) | PDF → Markdown/JSON | PDFs históricos y documentos culturales | Se prioriza docling por ser más limpia; se mantiene como alternativa | github.com/opendatalab/mineru |
+| scrapling 0.5.x (BSD-3-Clause) | Scraping ligero y adaptable de webs | Evaluar si hace falta scraping ligero sin GPL | Pendiente de evaluar | github.com/D4Vinci/Scrapling |
+| actions/cache vs Sheets/SQLite | actions/cache es efímero (GitHub lo borra) | Usar Sheets o SQLite persistente como fuente de verdad; caché solo para ahorrar cuota | Recomendada para P1 |
+
+---
+
+## 6. Pendientes del propietario
+
+1. **Rotar `TG_WEBHOOK_SECRET` en Cloudflare** (dashboard → Workers → Settings → Variables → Secret) tras fusionar este PR. El valor no se guarda en el repo.
+2. **Verificar que el webhook de Telegram siga vivo** tras el cambio (`curl` al endpoint `/status` del Worker; debe responder `has_secret: true`).
+3. **Crear pestaña `Config_Sistema` en Google Sheets** (Clave | Valor | Nota) para que `ia_comite` y `meta_api` persistan telemetría y versión (plan doc:101).
+4. **Reencolar filas 254, 255, 257, 258 de `Cola_Reels`** (poner `PENDIENTE`) tras el despliegue de PR #225 para regenerar los reels rechazados por erratas.
+5. **Añadir secrets `META_PAGE_ID` y `FB_PAGE_ID`** si se quiere espejo en Facebook.
+6. **Confirmar (con acceso a Sheets/DB) la HIPÓTESIS de "Facebook repite cofradía"** antes de tocar el clasificador `salzill*→jesus`.
+
+---
+
+## 7. Historial de sesiones
+
+| Fecha | Sesión | PR | Estado |
+|-------|--------|-----|--------|
+| 2027-01-01 | Auditoría global inicial (Fase 0) + memoria viva + seguridad `wrangler.toml` | `chore/mapa-vivo-y-seguridad-pr1` (pendiente de push) | en curso |
