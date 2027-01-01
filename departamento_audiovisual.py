@@ -1776,6 +1776,19 @@ def _cambios_entre_guiones(bruto: GuionYMontajePlan, final: GuionYMontajePlan) -
     return cambios
 
 
+def _directorio_registros_guion() -> Path:
+    out_dir_txt = os.environ.get("DEPARTAMENTO_GUIONES_DIR", "").strip()
+    return Path(out_dir_txt) if out_dir_txt else Path("estado/guiones_departamento")
+
+
+def _nombre_registro_guion(*, generado_en: str, referencia: str, titulo: str) -> str:
+    marca = re.sub(r"[^0-9]", "", generado_en)[:14] or str(time.time_ns())
+    ref_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", referencia.strip())[:32].strip("_")
+    titulo_ascii = unicodedata.normalize("NFKD", titulo).encode("ascii", "ignore").decode("ascii")
+    titulo_slug = re.sub(r"[^a-z0-9]+", "-", titulo_ascii.lower()).strip("-")[:44] or "guion"
+    return f"guion_{marca}_{ref_slug + '_' if ref_slug else ''}{titulo_slug}_{os.getpid()}_{time.time_ns()}.json"
+
+
 def _registrar_guion_departamento(
     *,
     brief: BriefShowrunner,
@@ -1790,14 +1803,9 @@ def _registrar_guion_departamento(
 ) -> dict[str, object]:
     """Persiste el guion generado (bruto y final) ANTES de gastar TTS y QA."""
     generado = utc_now_iso()
-    out_dir_txt = os.environ.get("DEPARTAMENTO_GUIONES_DIR", "").strip()
-    out_dir = Path(out_dir_txt) if out_dir_txt else Path("estado/guiones_departamento")
-    marca = re.sub(r"[^0-9]", "", generado)[:14] or str(time.time_ns())
-    ref_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", referencia.strip())[:32].strip("_")
-    titulo_ascii = unicodedata.normalize("NFKD", titulo).encode("ascii", "ignore").decode("ascii")
-    titulo_slug = re.sub(r"[^a-z0-9]+", "-", titulo_ascii.lower()).strip("-")[:44] or "guion"
-    nombre = f"guion_{marca}_{ref_slug + '_' if ref_slug else ''}{titulo_slug}_{os.getpid()}_{time.time_ns()}.json"
-    destino = out_dir / nombre
+    destino = _directorio_registros_guion() / _nombre_registro_guion(
+        generado_en=generado, referencia=referencia, titulo=titulo
+    )
     registro: dict[str, object] = {
         "version_registro": 1,
         "generado_en": generado,
@@ -1832,6 +1840,77 @@ def _registrar_guion_departamento(
             f"{type(exc).__name__}: {redactar_secretos(str(exc))[:160]}"
         )
     return registro
+
+
+def _actualizar_registro_guion_qa(
+    registro: dict[str, object],
+    qa: VeredictoQA,
+    video_path: Path | None,
+) -> None:
+    """Añade el veredicto del QA y la ruta del vídeo al mismo JSON del guion."""
+    qa_resumen: dict[str, object] = {
+        "aprobado": qa.aprobado,
+        "nota": qa.nota_1_10,
+        "motivo": qa.motivo,
+        "vision_verificada": qa.vision_verificada,
+    }
+    video_txt = str(video_path) if video_path is not None else ""
+    registro["qa"] = qa_resumen
+    registro["video_path"] = video_txt
+    registro["actualizado_en"] = utc_now_iso()
+
+    destino: Path | None = None
+    if "guion_ia_bruto" in registro or "guion_final_tts_qa" in registro:
+        base = _directorio_registros_guion()
+        base_res = base.resolve()
+        raw_path = str(registro.get("registro_path") or "").strip()
+        if raw_path:
+            candidato = Path(raw_path)
+            try:
+                resuelto = candidato.resolve()
+            except OSError:
+                resuelto = None
+            if resuelto is not None and resuelto.is_file() and base_res in resuelto.parents:
+                destino = candidato
+            else:
+                nombre = re.sub(r"[^A-Za-z0-9._-]", "_", candidato.name)[:140]
+                if nombre.endswith(".json"):
+                    destino = base / nombre
+        if destino is None:
+            nombre_nuevo = _nombre_registro_guion(
+                generado_en=str(registro.get("generado_en") or utc_now_iso()),
+                referencia=str(registro.get("referencia") or ""),
+                titulo=str(registro.get("titulo") or ""),
+            )
+            destino = base / nombre_nuevo
+
+        registro_a_guardar: dict[str, object] = dict(registro)
+        registro_a_guardar["registro_path"] = str(destino)
+        try:
+            escribir_json_atomico(destino, registro_a_guardar)
+            registro["registro_path"] = str(destino)
+        except OSError as exc:
+            print(
+                f"   [Depto Guion IA][AVISO] no se pudo actualizar el registro {destino} con el QA: "
+                f"{type(exc).__name__}: {redactar_secretos(str(exc))[:160]}"
+            )
+            destino = None
+
+    print(
+        "   [Depto Guion IA][QA] "
+        + redactar_secretos(
+            json.dumps(
+                {
+                    "referencia": registro.get("referencia", ""),
+                    "qa": qa_resumen,
+                    "video_path": video_txt,
+                    "registro_path": str(destino) if destino is not None else "",
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        )
+    )
 
 
 def _medir_duracion_audio(path_audio: Path, texto: str) -> float:
@@ -3054,6 +3133,8 @@ def _renderizar_y_auditar(
         tira_out_path=salida_mp4.with_suffix(".qa.jpg"),
         fail_closed_sin_vision=(not qa_offline and _hay_claves_ia()),
     )
+    registro_actual = registro_guion if registro_guion is not None else {}
+    _actualizar_registro_guion_qa(registro_actual, qa, mp4_final)
 
     dossier: dict[str, object] = {
         "generado_en": utc_now_iso(),
@@ -3066,7 +3147,7 @@ def _renderizar_y_auditar(
             "candidatas_alternativas": [asdict(a) for a in inventario.candidatas_alternativas],
         },
         "guion_y_montaje": asdict(guion),
-        "registro_guion": registro_guion if registro_guion is not None else {},
+        "registro_guion": registro_actual,
         "audio": {"motor_voz": audio.motor_voz, "duracion_voz_s": audio.duracion_voz_s, "musica": audio.musica_rel},
         "props_path": str(props_path),
         "salida_mp4": str(mp4_final) if mp4_final is not None else "",
