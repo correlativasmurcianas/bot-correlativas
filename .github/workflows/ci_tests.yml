@@ -87,7 +87,7 @@ jobs:
           fetch-depth: 0
 
       - name: Detectar secretos filtrados (TruffleHog)
-        uses: trufflesecurity/trufflehog@184611a949513b20f61dfa428290541c8711cfdf
+        uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47
         with:
           path: ./
           extra_args: --only-verified
