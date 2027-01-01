@@ -1326,6 +1326,7 @@ def renderizar_con_departamento_audiovisual(
     out_mp4: str,
     remotion_dir: str = "remotion_tv",
     qa_offline: bool = False,
+    referencia: str = "",
 ) -> dict[str, object]:
     """Ejecuta los 7 agentes reales de `departamento_audiovisual.py` y devuelve su dossier."""
     if not _tiene_modulo("departamento_audiovisual"):
@@ -1345,6 +1346,7 @@ def renderizar_con_departamento_audiovisual(
         remotion_dir=Path(remotion_dir),
         salida_mp4=Path(out_mp4),
         qa_offline=qa_offline,
+        referencia=referencia,
     )
     dossier: dict[str, object] = {str(k): v for k, v in dossier_raw.items()} if isinstance(dossier_raw, dict) else {}
     brief_r = dossier.get("brief_showrunner")

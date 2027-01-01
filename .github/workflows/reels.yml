@@ -76,3 +76,12 @@ jobs:
           YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
           YT_DLP_PROXY: ${{ secrets.YT_DLP_PROXY }}
         run: python reels_maker.py
+
+      - name: Guardar registro de guiones del departamento
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: guiones-departamento-${{ github.run_number }}
+          path: estado/guiones_departamento/
+          if-no-files-found: ignore
+          retention-days: 30

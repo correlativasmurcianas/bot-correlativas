@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 import wave
 from dataclasses import asdict, dataclass
@@ -1555,6 +1556,8 @@ def agente_director_fotografia_y_montaje(
     texto_fuente: str,
     fecha_doc: str,
     fuente_doc: str,
+    referencia: str = "",
+    registro_out: dict[str, object] | None = None,
 ) -> GuionYMontajePlan:
     tono = (
         "sereno, solemne, con peso dramático y pausas reales"
@@ -1637,7 +1640,21 @@ def agente_director_fotografia_y_montaje(
             mapa_fotos_escenas=mf_ok if mf_ok else tuple(range(n_fotos)),
             notas_montaje=_saneo_corto(res.get("notas_montaje"), 240, brief.motivo_eleccion),
         )
-        return _reparar_guion_higiene(plan, rigor)
+        guion_final = _reparar_guion_higiene(plan, rigor)
+        registro = _registrar_guion_departamento(
+            brief=brief,
+            rigor=rigor,
+            titulo=titulo,
+            fuente_doc=fuente_doc,
+            fecha_doc=fecha_doc,
+            guion_bruto=plan,
+            guion_final=guion_final,
+            origen="ia",
+            referencia=referencia,
+        )
+        if registro_out is not None:
+            registro_out.update(registro)
+        return guion_final
 
     limpio = _limpiar_texto_para_locucion(texto_fuente or titulo)
     frases = [f.strip() for f in _SENT_RE.split(limpio) if len(f.strip()) > 12]
@@ -1674,7 +1691,21 @@ def agente_director_fotografia_y_montaje(
         mapa_fotos_escenas=tuple(range(n_fotos)),
         notas_montaje=f"Fallback determinista limpio ({brief.modo_remotion}).",
     )
-    return _reparar_guion_higiene(plan_fb, rigor)
+    guion_fb = _reparar_guion_higiene(plan_fb, rigor)
+    registro_fb = _registrar_guion_departamento(
+        brief=brief,
+        rigor=rigor,
+        titulo=titulo,
+        fuente_doc=fuente_doc,
+        fecha_doc=fecha_doc,
+        guion_bruto=plan_fb,
+        guion_final=guion_fb,
+        origen="fallback_determinista",
+        referencia=referencia,
+    )
+    if registro_out is not None:
+        registro_out.update(registro_fb)
+    return guion_fb
 
 
 def _reparar_guion_higiene(guion: GuionYMontajePlan, rigor: RigorMurcianoSpec) -> GuionYMontajePlan:
@@ -1733,6 +1764,74 @@ def _validar_higiene_editorial_guion(guion: GuionYMontajePlan) -> list[str]:
         if palabras and palabras[-1].strip(".,;:!?\"'()").lower() in _PREPOSICIONES_COLGANTES:
             fallos.append(f"{nom} truncado a mitad de frase ('{s}')")
     return fallos
+
+
+def _cambios_entre_guiones(bruto: GuionYMontajePlan, final: GuionYMontajePlan) -> dict[str, object]:
+    d_bruto: dict[str, object] = asdict(bruto)
+    d_final: dict[str, object] = asdict(final)
+    cambios: dict[str, object] = {}
+    for campo, valor in d_bruto.items():
+        if d_final.get(campo) != valor:
+            cambios[campo] = {"antes": valor, "despues": d_final.get(campo)}
+    return cambios
+
+
+def _registrar_guion_departamento(
+    *,
+    brief: BriefShowrunner,
+    rigor: RigorMurcianoSpec,
+    titulo: str,
+    fuente_doc: str,
+    fecha_doc: str,
+    guion_bruto: GuionYMontajePlan,
+    guion_final: GuionYMontajePlan,
+    origen: str,
+    referencia: str = "",
+) -> dict[str, object]:
+    """Persiste el guion generado (bruto y final) ANTES de gastar TTS y QA."""
+    generado = utc_now_iso()
+    out_dir_txt = os.environ.get("DEPARTAMENTO_GUIONES_DIR", "").strip()
+    out_dir = Path(out_dir_txt) if out_dir_txt else Path("estado/guiones_departamento")
+    marca = re.sub(r"[^0-9]", "", generado)[:14] or str(time.time_ns())
+    ref_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", referencia.strip())[:32].strip("_")
+    titulo_ascii = unicodedata.normalize("NFKD", titulo).encode("ascii", "ignore").decode("ascii")
+    titulo_slug = re.sub(r"[^a-z0-9]+", "-", titulo_ascii.lower()).strip("-")[:44] or "guion"
+    nombre = f"guion_{marca}_{ref_slug + '_' if ref_slug else ''}{titulo_slug}_{os.getpid()}_{time.time_ns()}.json"
+    destino = out_dir / nombre
+    registro: dict[str, object] = {
+        "version_registro": 1,
+        "generado_en": generado,
+        "referencia": referencia,
+        "titulo": titulo,
+        "cofradia": rigor.cofradia_nombre,
+        "cofradia_key": rigor.cofradia_key,
+        "modo_remotion": brief.modo_remotion,
+        "fecha_doc": fecha_doc,
+        "fuente_doc": fuente_doc,
+        "origen_guion": origen,
+        "guion_ia_bruto": asdict(guion_bruto),
+        "guion_final_tts_qa": asdict(guion_final),
+        "cambios_reparacion": _cambios_entre_guiones(guion_bruto, guion_final),
+        "fallos_higiene_brutos": _validar_higiene_editorial_guion(guion_bruto),
+        "fallos_higiene_finales": _validar_higiene_editorial_guion(guion_final),
+        "entorno": {
+            "github_run_id": os.environ.get("GITHUB_RUN_ID", ""),
+            "github_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+            "github_job": os.environ.get("GITHUB_JOB", ""),
+            "github_workflow": os.environ.get("GITHUB_WORKFLOW", ""),
+            "github_ref": os.environ.get("GITHUB_REF", ""),
+        },
+        "registro_path": str(destino),
+    }
+    print("   [Depto Guion IA] " + redactar_secretos(json.dumps(registro, ensure_ascii=False, separators=(",", ":"))))
+    try:
+        escribir_json_atomico(destino, registro)
+    except OSError as exc:
+        print(
+            f"   [Depto Guion IA][AVISO] no se pudo escribir {destino}: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:160]}"
+        )
+    return registro
 
 
 def _medir_duracion_audio(path_audio: Path, texto: str) -> float:
@@ -2760,6 +2859,7 @@ def preparar_borrador_estudio(
     salida_borrador_json: Path = Path("estado/borrador_estudio.json"),
     skip_fotos: bool = False,
     generar_ilus: bool = False,
+    referencia: str = "",
 ) -> dict[str, object]:
     """FASE 1 (rápida y barata): genera guion saneado + fotos candidatas SIN gastar TTS ni Remotion."""
     brief = agente_showrunner(titulo, texto_fuente, cofradia, fuente_doc, modo_forzado=modo)
@@ -2774,8 +2874,10 @@ def preparar_borrador_estudio(
     inventario = agente_documentalista_visual(
         brief, rigor, job_dir, skip_fotos=skip_fotos, generar_ilus=generar_ilus
     )
+    registro_guion: dict[str, object] = {}
     guion = agente_director_fotografia_y_montaje(
-        brief, rigor, inventario, titulo, texto_fuente, fecha_doc, fuente_doc
+        brief, rigor, inventario, titulo, texto_fuente, fecha_doc, fuente_doc,
+        referencia=referencia, registro_out=registro_guion,
     )
     fallos_pre = _validar_higiene_editorial_guion(guion)
 
@@ -2792,6 +2894,7 @@ def preparar_borrador_estudio(
         "rigor_murciano": asdict(rigor),
         "requisitos_modo": req_m,
         "guion": asdict(guion),
+        "registro_guion": registro_guion,
         "avisos_higiene": fallos_pre,
         "imagenes_seleccionadas": [
             {
@@ -2901,6 +3004,7 @@ def _renderizar_y_auditar(
     salida_dossier_json: Path,
     solo_props: bool,
     qa_offline: bool,
+    registro_guion: dict[str, object] | None = None,
 ) -> dict[str, object]:
     guion = _reparar_guion_higiene(guion, rigor)
     fallos_pre = _validar_higiene_editorial_guion(guion)
@@ -2962,6 +3066,7 @@ def _renderizar_y_auditar(
             "candidatas_alternativas": [asdict(a) for a in inventario.candidatas_alternativas],
         },
         "guion_y_montaje": asdict(guion),
+        "registro_guion": registro_guion if registro_guion is not None else {},
         "audio": {"motor_voz": audio.motor_voz, "duracion_voz_s": audio.duracion_voz_s, "musica": audio.musica_rel},
         "props_path": str(props_path),
         "salida_mp4": str(mp4_final) if mp4_final is not None else "",
@@ -3081,6 +3186,8 @@ def montar_desde_borrador(
         candidatas_alternativas=(),
         resumen_para_director="Fotos aprobadas manualmente por el editor.",
     )
+    reg_raw = raw.get("registro_guion")
+    registro_guion: dict[str, object] = dict(reg_raw) if isinstance(reg_raw, dict) else {}
     return _renderizar_y_auditar(
         brief=brief,
         rigor=rigor,
@@ -3094,6 +3201,7 @@ def montar_desde_borrador(
         salida_dossier_json=salida_dossier_json,
         solo_props=solo_props,
         qa_offline=qa_offline,
+        registro_guion=registro_guion,
     )
 
 
@@ -3112,6 +3220,7 @@ def producir_pieza_audiovisual(
     skip_fotos: bool = False,
     qa_offline: bool = False,
     fotos_manuales: list[str] | None = None,
+    referencia: str = "",
 ) -> dict[str, object]:
     """Ejecución completa (compatibilidad con `herramientas_lab.py`) con soporte de fotos manuales."""
     brief = agente_showrunner(titulo, texto_fuente, cofradia, fuente_doc, modo_forzado=modo)
@@ -3137,7 +3246,11 @@ def producir_pieza_audiovisual(
     else:
         inventario = agente_documentalista_visual(brief, rigor, job_dir, skip_fotos=skip_fotos)
 
-    guion = agente_director_fotografia_y_montaje(brief, rigor, inventario, titulo, texto_fuente, fecha_doc, fuente_doc)
+    registro_guion: dict[str, object] = {}
+    guion = agente_director_fotografia_y_montaje(
+        brief, rigor, inventario, titulo, texto_fuente, fecha_doc, fuente_doc,
+        referencia=referencia, registro_out=registro_guion,
+    )
     return _renderizar_y_auditar(
         brief=brief,
         rigor=rigor,
@@ -3151,6 +3264,7 @@ def producir_pieza_audiovisual(
         salida_dossier_json=salida_dossier_json,
         solo_props=solo_props,
         qa_offline=qa_offline,
+        registro_guion=registro_guion,
     )
 
 
