@@ -2279,7 +2279,7 @@ def enriquecer_lagunas_con_rag(
         dim = len(vecs[0])
         conn.execute(f"CREATE VIRTUAL TABLE vec USING vec0(embedding float[{dim}])")
         conn.execute("CREATE TABLE meta (rowid INTEGER PRIMARY KEY, clave TEXT)")
-        for i, (clave, vec) in enumerate(zip(corpus_claves, vecs)):
+        for i, (clave, vec) in enumerate(zip(corpus_claves, vecs, strict=False)):
             conn.execute("INSERT INTO vec (rowid, embedding) VALUES (?, ?)", (i + 1, _sv.serialize_float32(vec)))
             conn.execute("INSERT INTO meta (rowid, clave) VALUES (?, ?)", (i + 1, clave))
         conn.commit()
