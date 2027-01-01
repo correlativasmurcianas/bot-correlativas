@@ -1723,6 +1723,7 @@ def _ejecutar_departamento_en_reel(
     datos_verif: str,
     out_mp4: str,
     fotos_manuales: list[str] | None = None,
+    referencia: str = "",
 ) -> tuple[str, str, dict[str, Any]]:
     """Ejecuta los 7 agentes de `departamento_audiovisual` v3.0 (acepta `fotos_manuales`)."""
     bloques: list[str] = []
@@ -1753,6 +1754,7 @@ def _ejecutar_departamento_en_reel(
                 fecha_doc=fecha_doc,
                 fuente_doc=periodico or "Archivo Histórico de Murcia",
                 out_mp4=out_mp4,
+                referencia=referencia,
             )
             res = res_raw if isinstance(res_raw, dict) else {}
 
@@ -1769,6 +1771,7 @@ def _ejecutar_departamento_en_reel(
             "fuente_doc": periodico or "Archivo Histórico de Murcia",
             "modo": modo_dep,
             "salida_mp4": Path(out_mp4),
+            "referencia": referencia,
         }
         if fotos_manuales and "fotos_manuales" in sig_p.parameters:
             kw_d["fotos_manuales"] = fotos_manuales
@@ -1892,6 +1895,7 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
                 fuente_doc=periodico or "Archivo Histórico de Murcia",
                 modo=modo_dep,
                 salida_borrador_json=bor_path,
+                referencia=id_reel,
             )
             bor_bytes = bor_path.read_bytes()
             up_bor = subir_archivo_generico_a_drive(
@@ -1967,6 +1971,7 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
                     modo_dep, titulo_dep, laminas_texto, caption, cofradia_eff,
                     fecha_doc, periodico, correcciones, datos_verif, out_mp4,
                     fotos_manuales=fotos_manuales or None,
+                    referencia=id_reel,
                 )
                 extra_dict["modo_departamento_usado"] = modo_usado
                 extra_dict["departamento_resumen"] = resumen_dep

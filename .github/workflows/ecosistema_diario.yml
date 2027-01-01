@@ -497,6 +497,16 @@ jobs:
           path: estado_publico/
           retention-days: 7
 
+      - name: Guardar registro de guiones del departamento
+        timeout-minutes: 5
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: guiones-departamento-${{ github.run_number }}
+          path: estado/guiones_departamento/
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Empaquetar sitio estático para GitHub Pages
         timeout-minutes: 5
         if: (env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel') && env.DRY_RUN_FLAG == ''
