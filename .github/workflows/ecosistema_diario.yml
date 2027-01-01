@@ -526,7 +526,7 @@ jobs:
       - name: Empaquetar sitio estático para GitHub Pages
         timeout-minutes: 5
         if: (env.MODO_EXEC == 'completo' || env.MODO_EXEC == 'solo_landing_y_funnel') && env.DRY_RUN_FLAG == ''
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: docs/
 
