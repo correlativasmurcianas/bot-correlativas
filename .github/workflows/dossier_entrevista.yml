@@ -20,6 +20,7 @@ jobs:
   generar_dossier:
     runs-on: ubuntu-24.04
     container:
+      # TODO: Reemplazar :latest por el digest SHA real de GHCR (pendiente de autenticación GHCR)
       image: ghcr.io/correlativasmurcianas/correlativas-base:latest
       credentials:
         username: ${{ github.actor }}
@@ -28,7 +29,7 @@ jobs:
 
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Generar Dossier PDF con recortes reales
         env:
@@ -51,7 +52,7 @@ jobs:
         run: python dossier_entrevista.py
 
       - name: Subir PDF como Artifact descargable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: dossier-entrevista-podcast-pdf
           path: DOSSIER_ENTREVISTA_PODCAST_HD_*.pdf

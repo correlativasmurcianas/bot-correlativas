@@ -21,6 +21,7 @@ jobs:
       contents: read
       packages: read
     container:
+      # TODO: Reemplazar :latest por el digest SHA real de GHCR (pendiente de autenticación GHCR)
       image: ghcr.io/correlativasmurcianas/correlativas-base:latest
       credentials:
         username: ${{ github.actor }}
@@ -28,7 +29,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repositorio
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Enlazar Remotion preinstalado
         if: hashFiles('remotion_tv/package.json') != ''
@@ -58,7 +59,7 @@ jobs:
         run: python tests_sistema.py
 
       - name: Configurar uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
 
       - name: 6. Verificación de tipos con ty (informativo)
         continue-on-error: true
@@ -81,12 +82,12 @@ jobs:
     timeout-minutes: 8
     steps:
       - name: Checkout con historial para escaneo de secretos
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           fetch-depth: 0
 
       - name: Detectar secretos filtrados (TruffleHog)
-        uses: trufflesecurity/trufflehog@main
+        uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47
         with:
           path: ./
           extra_args: --only-verified
