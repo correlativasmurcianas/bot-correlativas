@@ -1589,6 +1589,58 @@ def generar_portada_reel_jpg(orig_img: Image.Image | None, lamina_imgs: list[Ima
     return out_jpg
 
 
+def _validar_y_reparar_fila_cola(rc: object, num_fila: int) -> tuple[dict[str, str], list[str]]:
+    fallos: list[str] = []
+    if not isinstance(rc, list):
+        fallos.append(f"fila_{num_fila}: formato_no_lista")
+        return {
+            "vid_id": "",
+            "logo": "",
+            "esc": "",
+            "orig": "",
+            "periodico": "",
+            "fecha": "",
+            "guion": "[]",
+            "estado_validacion": "REVISION_MANUAL",
+        }, fallos
+    if len(rc) < 14:
+        fallos.append(f"fila_{num_fila}: columnas_incompletas({len(rc)}/14)")
+    vid_id = str(rc[13] if len(rc) > 13 and rc[13] is not None else "").strip()
+    if not vid_id:
+        fallos.append(f"fila_{num_fila}: sin_video_id")
+    periodico = str(rc[3] if len(rc) > 3 and rc[3] is not None else "").strip()
+    fecha = str(rc[4] if len(rc) > 4 and rc[4] is not None else "").strip()
+    guion_raw = str(rc[7] if len(rc) > 7 and rc[7] is not None else "").strip()
+    if not guion_raw:
+        fallos.append(f"fila_{num_fila}: guion_vacio_default")
+        guion = "[]"
+    else:
+        try:
+            guion_parsed = json.loads(guion_raw)
+            if isinstance(guion_parsed, list):
+                guion = guion_raw
+            else:
+                fallos.append(f"fila_{num_fila}: guion_no_lista_default")
+                guion = "[]"
+        except Exception:
+            fallos.append(f"fila_{num_fila}: guion_json_invalido_default")
+            guion = "[]"
+    orig = extraer_drive_id(rc[9] if len(rc) > 9 and rc[9] is not None else "")
+    logo = extraer_drive_id(rc[10] if len(rc) > 10 and rc[10] is not None else "")
+    esc = extraer_drive_id(rc[11] if len(rc) > 11 and rc[11] is not None else "")
+    estado = "REVISION_MANUAL" if not vid_id else ("REPARADO" if fallos else "OK")
+    return {
+        "vid_id": vid_id,
+        "logo": logo,
+        "esc": esc,
+        "orig": orig,
+        "periodico": periodico,
+        "fecha": fecha,
+        "guion": guion,
+        "estado_validacion": estado,
+    }, fallos
+
+
 def generar_portadas_reels_programados() -> None:
     if not DRIVE_UPLOAD_URL:
         return
@@ -1601,20 +1653,18 @@ def generar_portadas_reels_programados() -> None:
         return
     meta_por_vid: dict[str, dict[str, str]] = {}
     logo_fb = ""
-    for rc in rows_cola:
-        if not isinstance(rc, list):
-            continue
-        if len(rc) > 10 and rc[10] and not logo_fb:
-            logo_fb = extraer_drive_id(rc[10])
-        if len(rc) > 13 and str(rc[13]).strip():
-            meta_por_vid[str(rc[13]).strip()] = {
-                "logo": extraer_drive_id(rc[10] if len(rc) > 10 else ""),
-                "esc": extraer_drive_id(rc[11] if len(rc) > 11 else ""),
-                "orig": extraer_drive_id(rc[9] if len(rc) > 9 else ""),
-                "periodico": str(rc[3] if len(rc) > 3 else ""),
-                "fecha": str(rc[4] if len(rc) > 4 else ""),
-                "guion": str(rc[7] if len(rc) > 7 else "[]"),
-            }
+    fallos_cola: list[str] = []
+    for idx_fila, rc in enumerate(rows_cola, start=2):
+        registro, fallos_fila = _validar_y_reparar_fila_cola(rc, idx_fila)
+        if fallos_fila:
+            fallos_cola.extend(fallos_fila)
+        if registro["logo"] and not logo_fb:
+            logo_fb = registro["logo"]
+        if registro["vid_id"]:
+            meta_por_vid[registro["vid_id"]] = registro
+    if fallos_cola:
+        muestra = ", ".join(fallos_cola[:10])
+        print(f"[Cola_Reels] Validacion/reparacion aplicada ({len(fallos_cola)} incidencias): {muestra}")
     hechas = 0
     for r in rows_prog:
         if not isinstance(r, list) or hechas >= 12 or str(r[8] if len(r) > 8 else "").strip().upper() not in ("PROGRAMADO", "REINTENTO_1", "REINTENTO_2"):
