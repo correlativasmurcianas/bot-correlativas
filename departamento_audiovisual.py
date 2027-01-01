@@ -1857,17 +1857,64 @@ def _ruta_registro_guion_existente(registro_path: str) -> Path | None:
     return None
 
 
+def _tokens_para_cotejo(texto: str) -> list[str]:
+    ascii_txt = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii").lower()
+    return re.findall(r"[a-z0-9]+", ascii_txt)
+
+
+def _citas_motivo_qa(motivo: str) -> list[str]:
+    patron = re.compile(
+        r"'([^'\n]{1,160})'|\"([^\"\n]{1,160})\"|«([^»\n]{1,160})»|`([^`\n]{1,160})`|“([^”\n]{1,160})”|‘([^’\n]{1,160})’"
+    )
+    citas: list[str] = []
+    for m in patron.finditer(motivo):
+        fragmento = next((g for g in m.groups() if g is not None), "")
+        limpio = re.sub(r"\s+", " ", fragmento).strip(" .,;:!?()[]{}")
+        if not _tokens_para_cotejo(limpio):
+            continue
+        if limpio not in citas:
+            citas.append(limpio)
+    return citas
+
+
+def _citas_ausentes_en_guion_final(motivo: str, registro: dict[str, object]) -> list[str]:
+    """Devuelve las citas del motivo del QA con palabras que no existen en el guion final guardado."""
+    guion = registro.get("guion_final_tts_qa")
+    if not isinstance(guion, dict):
+        return []
+    textos = [v for v in guion.values() if isinstance(v, str) and v.strip()]
+    if not textos:
+        return []
+    tokens_final: set[str] = set()
+    for texto in textos:
+        tokens_final.update(_tokens_para_cotejo(texto))
+    citas = _citas_motivo_qa(motivo)
+    if not citas:
+        return []
+    ausentes: list[str] = []
+    for cita in citas:
+        tokens_cita = _tokens_para_cotejo(cita)
+        if not tokens_cita:
+            continue
+        if any(tok not in tokens_final for tok in tokens_cita):
+            ausentes.append(cita)
+    return ausentes
+
+
 def _actualizar_registro_guion_qa(
     registro: dict[str, object],
     qa: VeredictoQA,
     video_path: Path | None,
 ) -> None:
     """Añade el veredicto del QA y la ruta del vídeo al mismo JSON del guion."""
+    citas_ausentes = _citas_ausentes_en_guion_final(qa.motivo, registro)
     qa_resumen: dict[str, object] = {
         "aprobado": qa.aprobado,
         "nota": qa.nota_1_10,
         "motivo": qa.motivo,
         "vision_verificada": qa.vision_verificada,
+        "posible_lectura_erronea_juez": bool(citas_ausentes),
+        "citas_qa_ausentes": citas_ausentes,
     }
     video_txt = str(video_path) if video_path is not None else ""
     registro["qa"] = qa_resumen
