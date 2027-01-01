@@ -42,6 +42,7 @@ import cine_huerta as ch
 from ecosistema_contratos import redactar_secretos, url_publica_segura
 import estudio_vivo as ev
 import modos_lab
+from lexico_murciano import normalizar_lexico_murciano
 
 
 def _cargar_opcional(nombre: str) -> Any:
@@ -543,42 +544,13 @@ def _titulo_natural_para_tts(titulo: str, fallback: str) -> str:
     return t if t.endswith((".", "!", "?")) else (t + ".")
 
 
-_ERRATAS_LEXICO_MURCIANO_RE = (
-    (r"\bZarsillos?\b", "Salzillo"),
-    (r"\bSalzillos\b", "Salzillo"),
-    (r"\bseman\s+asanta\b", "Semana Santa"),
-    (r"\bdeboci[oó]n\b", "devoción"),
-)
-
-
-def _corregir_erratas_lexico_murciano(texto: str) -> str:
-    t = str(texto or "")
-    for pat, rep in _ERRATAS_LEXICO_MURCIANO_RE:
-        t = re.sub(pat, rep, t, flags=re.I)
-    return re.sub(r"[ \t]{2,}", " ", t).strip()
-
-
 def validar_lexico_nazareno_murciano(texto: str) -> str:
     if not texto:
         return texto
-    texto = _corregir_erratas_lexico_murciano(texto)
+    normalizado = normalizar_lexico_murciano(texto)
     if anti_slop_es is not None:
-        return str(anti_slop_es.limpiar_tics_seguros_es(texto, depurar_murcia=True))
-    reemplazos = (
-        (r"\bcabos?\s+de\s+varas?\b", "cabo de andas"),
-        (r"\bcapataz\b", "cabo de andas"),
-        (r"\bcostaleros\b", "estantes"),
-        (r"\bcostalero\b", "estante"),
-        (r"\bcapirotes\b", "capuces"),
-        (r"\bcapirote\b", "capuz"),
-    )
-    partes = re.split(r"(«[^»]+»)", texto)
-    for i, seg in enumerate(partes):
-        if not (seg.startswith("«") and seg.endswith("»")):
-            for pat, rep in reemplazos:
-                seg = re.sub(pat, rep, seg, flags=re.I)
-            partes[i] = seg
-    return "".join(partes)
+        return str(anti_slop_es.limpiar_tics_seguros_es(normalizado, depurar_murcia=True))
+    return normalizado
 
 
 def generar_guion_locucion(

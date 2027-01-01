@@ -22,7 +22,7 @@ Fecha: 01/01/2027. Base: logs reales de workflows del 31/12/2026 17:30 UTC al 01
 ## 1. Arreglos aplicados en este PR (Nivel A, reversibles por revert)
 
 1. `story_curator.py`: cliente `google-genai` fijado a API `v1beta` para TTS. La documentación oficial indica que `google-genai >=3` usa `v1` por defecto y Gemini TTS exige `v1beta` (causa exacta del 400).
-2. `departamento_audiovisual.py` y `reels_maker.py`: corrección determinista de erratas léxicas recurrentes (`Zarsillo`/`Salzillos`→`Salzillo`, `seman asanta`→`Semana Santa`, `deboción`→`devoción`) antes de TTS, subtítulos y QA. En departamento se aplica en `_reparar_guion_higiene` (antes de gastar TTS/Remotion) y en todos los textos de pantalla.
+2. `lexico_murciano.py`, `departamento_audiovisual.py` y `reels_maker.py`: validación y normalización reutilizable del léxico murciano antes de TTS y QA (sin dependencias nuevas). Corrige términos ajenos a Murcia capital y variantes/erratas por confusión ortográfica de términos canónicos (Salzillo, Semana Santa, devoción, cofradía, estante, cabo de andas, etc.) y respeta las citas «…». Se aplica en `_reparar_guion_higiene`, en `_validar_higiene_editorial_guion` (departamento) y en `validar_lexico_nazareno_murciano` (reels); el juez visual ya no dictamina ortografía.
 3. `auditor_sistema.py`: `_parsear_fecha_cola` acepta fechas ISO y formato es-ES de Sheets (`30/12/2026, 16:20:00`); desatasca las filas `PROCESANDO` colgadas que antes se omitían por `ValueError`. El backup JSON exporta **todas** las pestañas existentes (antes solo una lista fija de 60 y 49 existían).
 4. `ia_comite.py`: si falta la pestaña `Config_Sistema`, la telemetría sigue en RAM con un aviso único (sin 400 repetidos) y no intenta volcarla. `_extraer_json` deja de imprimir `JSONDecodeError` cuando recupera el JSON por otra vía (ruido que parecía fallo en Cazador).
 5. `meta_api.py`: caché negativa de pestaña `Config_Sistema` ausente para no repetir lecturas 400; se invalida si se guarda la versión (creación de pestaña).
@@ -59,9 +59,10 @@ Validación ejecutada: `py_compile` OK, `ruff` (ambos selectores) OK, `python3 t
 
 ### 2.4 Reels — 4 ERROR en Cola_Reels (prioridad 4)
 - Las filas 254, 255, 257 y 258 (30/12/2026) tienen `ERROR: QA Departamento rechazó MP4`: erratas en subtítulos (`seman asanta`, `deboción`, `Zarsillo`), `Salzillos` y `cierre_2` truncado.
-- **Hecho:** corrección determinista de erratas en departamento y en el validador léxico; `_reparar_guion_higiene` ya sustituye `cierre_2` truncado antes de TTS/Remotion.
+- **Hecho:** validación/normalización de léxico murciano reutilizable (`lexico_murciano.py`) aplicada antes de TTS y QA; `_reparar_guion_higiene` ya sustituye `cierre_2` truncado antes de TTS/Remotion.
+- **Comprobado en logs (30/12):** las filas 254 y 255 fueron rechazadas por el juez visual con motivos que no aparecen en el texto fuente (caption, láminas y `locucionManual` correctos); el guion generado por el departamento no se guardó, así que no hay prueba de errata real y los indicios apuntan a lectura errónea del juez visual.
 - **Acción necesaria (propietario):** tras fusionar este PR, poner `PENDIENTE` en M254, M255, M257 y M258 (o autorizar que lo haga) para regenerarlas; si alguna no interesa, `DESCARTADO`.
-- **Siguiente:** separar QA textual determinista (código, previo a Remotion) del QA visual VLM; no confiar al VLM la ortografía de subtítulos. Alinear karaoke con texto del guion (ya se hace en `reels_maker` y `departamento_audiovisual`; revisar `faster-whisper` tiny→small). Herramientas: `whisperX`/`aeneas` para alineación, `edge-tts` como respaldo, Piper offline.
+- **Siguiente:** mantener el QA visual centrado en lo visual y guardar el guion generado en el dossier para auditar falsos positivos. Alinear karaoke con texto del guion (ya se hace en `reels_maker` y `departamento_audiovisual`; revisar `faster-whisper` tiny→small). Herramientas: `whisperX`/`aeneas` para alineación, `edge-tts` como respaldo, Piper offline.
 
 ### 2.5 Curador de Historias / TTS (prioridad 5)
 - **Hecho:** `v1beta` en `story_curator.py`; `departamento_audiovisual.py` y `reels_maker.py` ya lo usaban.
