@@ -91,6 +91,10 @@ MAX_PAGINAS_DEMANDA = 40
 _METRICAS_FUENTES: dict[str, dict[str, int]] = {}
 _HISPANA_CIRCUITO_HASTA = 0.0
 _HISPANA_CACHE: dict[tuple[str, int], tuple[list[dict], int]] = {}
+# Caché negativa de Hispana: consultas que devolvieron 0 resultados -> no reintentar hasta expirar
+_HISPANA_CACHE_NEGATIVO: dict[tuple[str, int], float] = {}
+# Backoff exponencial para Hispana: cada 429 multiplica el cooldown
+_HISPANA_BACKOFF_FACTOR = 1.0
 
 
 def _metrica_fuente(nombre: str, campo: str, delta: int = 1) -> None:
@@ -656,7 +660,7 @@ _AM_CIRCUITO_ABIERTO_HASTA = 0.0
 
 
 def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, memoria_vistos=None):
-    global _AM_CIRCUITO_ABIERTO_HASTA, _HISPANA_CIRCUITO_HASTA
+    global _AM_CIRCUITO_ABIERTO_HASTA, _HISPANA_CIRCUITO_HASTA, _HISPANA_BACKOFF_FACTOR
     offset, mem = (pagina - 1) * 10, (memoria_vistos or set())
     consultas = construir_consultas_pandora(termino)
     s, hubo_error_red, todos_docs, claves_acum, raw_hits_total = _crear_sesion_cffi(), False, [], set(), 0
@@ -783,7 +787,11 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
             continue
         q_sru = q if q.startswith('"') else f'"{q}"'
         query_cql = f'Murcia AND {q_sru} NOT Cartagena NOT Villena NOT Lorca NOT Alicante NOT Orihuela'
+        # Caché negativa: si la consulta ya devolvió 0 resultados recientemente, no reintentar
         clave_cache = (query_cql, offset)
+        if clave_cache in _HISPANA_CACHE_NEGATIVO and time.time() < _HISPANA_CACHE_NEGATIVO[clave_cache]:
+            print(f"   [Hispana/BVPH/BVPB] ({q}) -> caché negativa (0 resultados, expira en {int(_HISPANA_CACHE_NEGATIVO[clave_cache] - time.time())}s)")
+            continue
         if clave_cache in _HISPANA_CACHE:
             lote_h, raw_h = _HISPANA_CACHE[clave_cache]
             raw_hits_total += raw_h
@@ -801,10 +809,18 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
                 raw_hits_total += raw_h
                 print(f"   [Hispana/BVPH/BVPB] ({q}) -> {len(lote_h)} registros válidos")
                 _agregar_lote(lote_h)
+                if not lote_h:
+                    # Caché negativa: 0 resultados -> no reintentar hasta expirar backoff
+                    ttl = 300 * (_HISPANA_BACKOFF_FACTOR + 1)
+                    _HISPANA_CACHE_NEGATIVO[clave_cache] = time.time() + ttl
+                    print(f"   [Hispana/BVPH/BVPB] ({q}) -> 0 resultados, caché negativa {int(ttl)}s")
             elif r.status_code in (429, 500, 502, 503, 504):
                 _metrica_fuente("Hispana/BVPH/BVPB", "bloqueos")
-                _HISPANA_CIRCUITO_HASTA = time.time() + 600
-                print(f"   [Hispana/BVPH/BVPB] HTTP {r.status_code}; circuito abierto 10 min.")
+                # Backoff exponencial: cooldown crece con cada 429
+                _HISPANA_BACKOFF_FACTOR = min(_HISPANA_BACKOFF_FACTOR * 2, 8.0)
+                cooldown = 60 * _HISPANA_BACKOFF_FACTOR
+                _HISPANA_CIRCUITO_HASTA = time.time() + cooldown
+                print(f"   [Hispana/BVPH/BVPB] HTTP {r.status_code}; backoff {int(cooldown)}s.")
             else:
                 _metrica_fuente("Hispana/BVPH/BVPB", "errores")
                 print(f"   [Hispana/BVPH/BVPB] HTTP {r.status_code}")

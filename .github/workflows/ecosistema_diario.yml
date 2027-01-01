@@ -415,6 +415,17 @@ jobs:
           fab = leer("fb_reels_resultado.json")
           diag = vid.get("diagnostico_fuentes", {}) if isinstance(vid.get("diagnostico_fuentes"), dict) else {}
           cbs = vid.get("circuit_breakers_abiertos", []) if isinstance(vid.get("circuit_breakers_abiertos"), list) else []
+          # Contadores por fuente y motivo de descarte (Nivel A - punto 1)
+          contadores_fuentes = {}
+          motivos_descarte = {}
+          if isinstance(diag, dict):
+              for k, v in diag.items():
+                  if isinstance(v, (int, float)):
+                      if "descart" in k.lower() or "ruido" in k.lower() or "municipio" in k.lower():
+                          motivos_descarte[k] = v
+                      else:
+                          contadores_fuentes[k] = v
+          archivos_sin_descifrar = diag.get("archivos_sin_descifrar", 0) if isinstance(diag, dict) else 0
 
           resumen = {
               "modo": os.environ.get("MODO_EXEC", ""),
@@ -430,6 +441,9 @@ jobs:
                   "sheets_clips_ok": bool(clips.get("sync_sheets_ok", False)),
                   "diagnostico_fuentes": diag,
                   "circuit_breakers_abiertos": cbs,
+                  "contadores_fuentes": contadores_fuentes,
+                  "motivos_descarte": motivos_descarte,
+                  "archivos_sin_descifrar": archivos_sin_descifrar,
               },
               "preparador": {
                   "pendientes_suite": prep.get("pendientes_suite", {}),
