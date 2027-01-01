@@ -1780,7 +1780,14 @@ def _ejecutar_departamento_en_reel(
 
     qa_raw = res.get("qa")
     qa = qa_raw if isinstance(qa_raw, dict) else {}
-    if not bool(qa.get("aprobado", False)):
+    pendiente_revision = bool(qa.get("pendiente_revision_humana", False))
+    if not pendiente_revision:
+        reg_raw = res.get("registro_guion")
+        if isinstance(reg_raw, dict):
+            reg_qa = reg_raw.get("qa")
+            if isinstance(reg_qa, dict):
+                pendiente_revision = bool(reg_qa.get("pendiente_revision_humana", False))
+    if not bool(qa.get("aprobado", False)) and not pendiente_revision:
         raise _RechazoQADepartamentoError(f"QA Departamento rechazó MP4: {qa.get('motivo', 'sin detalle')}")
 
     raw_brief = res.get("brief_showrunner")
@@ -1823,6 +1830,8 @@ def _ejecutar_departamento_en_reel(
         "motor_voz": str(aud_d.get("motor_voz") or ""),
         "nota_qa": qa.get("nota_1_10"),
         "vision_verificada": bool(qa.get("vision_verificada", False)),
+        "pendiente_revision_humana": pendiente_revision,
+        "qa_motivo": str(qa.get("motivo") or "")[:240],
         "lufs_i": qa.get("lufs_i"),
     }
     return modo_final, loc_real, resumen_depto, registro_guion_path
@@ -1967,6 +1976,7 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
         usar_depto_ok = False
         modo_eff = modo
         registro_guion_path = ""
+        pendiente_revision = False
 
         if modo_dep is not None:
             try:
@@ -1979,6 +1989,10 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
                 )
                 extra_dict["modo_departamento_usado"] = modo_usado
                 extra_dict["departamento_resumen"] = resumen_dep
+                pendiente_revision = bool(resumen_dep.get("pendiente_revision_humana", False))
+                extra_dict["departamento_estado_qa"] = (
+                    "PENDIENTE_REVISION_HUMANA" if pendiente_revision else "APROBADO"
+                )
                 usar_depto_ok = True
             except _RechazoQADepartamentoError:
                 raise
@@ -2042,12 +2056,13 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
                 str(res_drive.get("url") or ""),
                 str(res_drive.get("id") or ""),
             )
+        estado_final = "PENDIENTE_REVISION" if pendiente_revision else "LISTO"
         actualizar_fila_reel(
-            fila, "LISTO",
+            fila, estado_final,
             str(res_drive.get("id", "")), str(res_drive.get("url", "")),
             locucion_txt=texto_loc, extra_json_upd=extra_upd,
         )
-        print(f"-> [LISTO {modo_eff}] {id_reel} ({dur_mp4_real}s)")
+        print(f"-> [{estado_final} {modo_eff}] {id_reel} ({dur_mp4_real}s)")
 
 
 def main() -> None:
