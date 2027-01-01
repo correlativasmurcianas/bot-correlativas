@@ -58,3 +58,15 @@ Antes de dar por bueno cualquier cambio en un proceso, verificar la cadena compl
    - `python auditor_appsscript.py --check` (si se toca Apps Script)
    - `cd remotion_tv && npx tsc --noEmit` (si se toca TSX/TS)
    - `python tests_sistema.py`
+
+## 4. Protocolo de Mapa Vivo y Mejora por Proceso (obligatorio en cada sesión)
+
+- Al iniciar cada sesión, lee `MAPA_SISTEMA.md` y `ESTADO_PROYECTO.md` primero.
+- Haz solo auditoría incremental desde `LAST_AUDITED_COMMIT` (no re-audites lo que no ha cambiado).
+- Optimiza 1 único proceso por sesión buscando coste mínimo:
+  * lógica determinista a código puro (0 tokens: scraping, deduplicación, regex, parsing, validaciones, caché, estado);
+  * IA solo donde aporta valor real, con el modelo más barato/eficiente capaz, salida estructurada (JSON) validada y caché por hash.
+- Prohibido eliminar ninguna herramienta, librería ni plugin existente sin leer primero su código completo y confirmar su uso real.
+- Prohibido inventar herramientas, URLs, nombres o métricas externas: usa websearch real si está disponible o marca `[CANDIDATO A VERIFICAR WEB]`.
+- Antes de abrir cualquier PR: muestra salida literal de `git diff --stat` y tests reales en verde.
+- Al cerrar sesión: actualiza solo las secciones afectadas de `MAPA_SISTEMA.md`, las métricas antes/después en `ESTADO_PROYECTO.md` y fija el siguiente proceso a optimizar.
