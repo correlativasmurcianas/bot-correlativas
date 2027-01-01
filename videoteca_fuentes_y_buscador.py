@@ -299,6 +299,8 @@ _DOMAIN_COOLDOWN_S = 600.0
 _DOMAIN_UMBRAL_FALLOS = 4
 _DOMAIN_FAILS_MEM: dict[str, int] = {}
 _DOMAIN_COOLDOWN_MEM: dict[str, float] = {}
+# Backoff exponencial por dominio: factor multiplicador del cooldown tras cada fallo
+_DOMAIN_BACKOFF_MEM: dict[str, float] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -788,7 +790,11 @@ class BuscadorVideotecas:
         n = _DOMAIN_FAILS_MEM.get(dom, 0) + 1
         _DOMAIN_FAILS_MEM[dom] = n
         if n >= _DOMAIN_UMBRAL_FALLOS:
-            _DOMAIN_COOLDOWN_MEM[dom] = time.time() + _DOMAIN_COOLDOWN_S
+            # Backoff exponencial: cooldown crece con cada secuencia de fallos
+            factor = _DOMAIN_BACKOFF_MEM.get(dom, 1.0)
+            cooldown = _DOMAIN_COOLDOWN_S * factor
+            _DOMAIN_COOLDOWN_MEM[dom] = time.time() + cooldown
+            _DOMAIN_BACKOFF_MEM[dom] = min(factor * 2, 8.0)
 
     def _registrar_ok(self, url: str) -> None:
         dom = _dominio(url)
@@ -798,6 +804,7 @@ class BuscadorVideotecas:
             cb_registrar_ok(self._conn, dom)
         else:
             _DOMAIN_FAILS_MEM.pop(dom, None)
+            _DOMAIN_BACKOFF_MEM.pop(dom, None)
 
     def _get_con_status(self, url: str, params: dict[str, str]) -> tuple[dict[str, object] | None, int]:
         dom = _dominio(url)

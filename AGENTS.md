@@ -70,3 +70,21 @@ Antes de dar por bueno cualquier cambio en un proceso, verificar la cadena compl
 - Prohibido inventar herramientas, URLs, nombres o métricas externas: usa websearch real si está disponible o marca `[CANDIDATO A VERIFICAR WEB]`.
 - Antes de abrir cualquier PR: muestra salida literal de `git diff --stat` y tests reales en verde.
 - Al cerrar sesión: actualiza solo las secciones afectadas de `MAPA_SISTEMA.md`, las métricas antes/después en `ESTADO_PROYECTO.md` y fija el siguiente proceso a optimizar.
+
+## Estándar de Misión — Cobertura Total y Cero Silencios
+
+- **Misión Salzillo:** cobertura exhaustiva dentro y fuera de España de todo archivo, catálogo, referencia o pieza digitalizada (y registro explícito de lo NO digitalizado o inaccesible). Cero años con lagunas silenciosas en la cronología/libro de Salzillo: todo año sin fuente verificada debe quedar marcado explícitamente como `LAGUNA_ABIERTA` con causa real (403/429/sin digitalizar/sin consulta).
+- **Procesamiento integral:** ningún archivo descargado (PDF, imagen, recorte, documento) puede quedar sin descifrar, transcribir o indexar; si falla OCR/HTR/lectura, debe registrarse en cola de reintento con causa exacta (nunca descartarse en silencio).
+- **Semana Santa de Murcia ciudad:** búsqueda exhaustiva y deduplicada de anécdotas, sucesos, accidentes, curiosidades y esquelas de personas relevantes (priorizando fuentes hemerográficas y archivos locales/nacionales/internacionales).
+- **Cero datos reciclados sin verificación:** si se usan logs o métricas de una sesión anterior, marcar `[DATO PREVIO NO RE-VERIFICADO]`.
+- **Margen de fallo mínimo:** preferir siempre código determinista (0 tokens) para validación, deduplicación, control de años/lagunas y colas; reservar IA solo donde aporta juicio real, con salida estructurada y registro de coste/productividad.
+
+## Formato Obligatorio de Entrega para Decisión Rápida del Propietario
+
+Al final de cada plan o PR, incluir SIEMPRE este bloque corto (máx. 6 líneas) en español sencillo:
+
+- SEMÁFORO: [VERDE | AMARILLO | ROJO] + motivo en 1 frase.
+- RAMA: nombre exacto (nunca `main`).
+- TOCA LEGADO / APPS SCRIPT / SECRETOS: Sí/No (si Sí, cuál).
+- EVIDENCIA REAL: tests ejecutados y resultado literal (o "no ejecutado").
+- SI SALE MAL: cómo revertir en 1 paso.

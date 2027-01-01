@@ -200,10 +200,25 @@ def _filtrar_nuevas_por_plataforma(
         for row in conn.execute(sql, (plataforma,)).fetchall():
             clave_c = str(row["cofradia_key"] or "otros")
             carga[clave_c] = carga.get(clave_c, 0) + int(row["n"])
+    # Usos recientes por cofradía (últimas 50 entradas en cola para esta plataforma)
+    # -> evita que una cofradía dominada (ej. salzill* -> jesus) acapare la rotación.
+    usos_recientes_por_cofradia: dict[str, int] = {}
+    for row in conn.execute(
+        "SELECT cofradia_key FROM cola_editorial_plataforma "
+        "WHERE plataforma = ? ORDER BY actualizado_en DESC LIMIT 50",
+        (plataforma,),
+    ).fetchall():
+        clave_c = str(row["cofradia_key"] or "otros")
+        usos_recientes_por_cofradia[clave_c] = (
+            usos_recientes_por_cofradia.get(clave_c, 0) + 1
+        )
     pares = list(enumerate(salida))
     pares.sort(
         key=lambda par: (
             carga.get(clasificar_cofradia_key(par[1].cofradia_o_tema), 0),
+            usos_recientes_por_cofradia.get(
+                clasificar_cofradia_key(par[1].cofradia_o_tema), 0
+            ),
             par[0],
         )
     )

@@ -2,7 +2,7 @@
 
 **Última actualización:** 2027-01-01  
 **Sesión:** Auditoría global inicial (Fase 0) + creación de memoria viva (`MAPA_SISTEMA.md`, `ESTADO_PROYECTO.md`) + seguridad urgente (`wrangler.toml`)  
-**Commit base (LAST_AUDITED_COMMIT):** `970e6898` (`origin/main`, PR #225, merged 2027-01-01T19:59:53Z)
+**Commit base (LAST_AUDITED_COMMIT):** `6e47604e` (`origin/main`, PR #226, merged 2027-01-01T21:07:11Z)
 
 ---
 
@@ -63,7 +63,21 @@
 
 ---
 
-## 5. Tabla fija de herramientas verificadas (no borrar entradas existentes)
+## 5. Estándar de Misión — criterio obligatorio de evaluación de TODOS los procesos
+
+**Estándar de Misión (Cobertura Total y Cero Silencios):**
+
+- **Misión Salzillo:** cobertura exhaustiva dentro y fuera de España de todo archivo, catálogo, referencia o pieza digitalizada (y registro explícito de lo NO digitalizado o inaccesible). Cero años con lagunas silenciosas en la cronología/libro de Salzillo: todo año sin fuente verificada debe quedar marcado explícitamente como `LAGUNA_ABIERTA` con causa real (403/429/sin digitalizar/sin consulta).
+- **Procesamiento integral:** ningún archivo descargado (PDF, imagen, recorte, documento) puede quedar sin descifrar, transcribir o indexar; si falla OCR/HTR/lectura, debe registrarse en cola de reintento con causa exacta (nunca descartarse en silencio).
+- **Semana Santa de Murcia ciudad:** búsqueda exhaustiva y deduplicada de anécdotas, sucesos, accidentes, curiosidades y esquelas de personas relevantes (priorizando fuentes hemerográficas y archivos locales/nacionales/internacionales).
+- **Cero datos reciclados sin verificación:** si se usan logs o métricas de una sesión anterior, marcar `[DATO PREVIO NO RE-VERIFICADO]`.
+- **Margen de fallo mínimo:** preferir siempre código determinista (0 tokens) para validación, deduplicación, control de años/lagunas y colas; reservar IA solo donde aporta juicio real, con salida estructurada y registro de coste/productividad.
+
+**Aplicación obligatoria en procesos P1, P6, P7 y P28/P17:** cada sesión de mejora de estos procesos debe auditar explícitamente (a) años/lagunas sin cubrir, (b) archivos descargados pendientes de descifrar/OCR, (c) fuentes con 0 resultados o bloqueadas (403/429) y (d) incluir el bloque SEMÁFORO final.
+
+---
+
+## 6. Tabla fija de herramientas verificadas (no borrar entradas existentes)
 
 | Herramienta / Versión | Qué hace | Para qué sirve aquí | Estado / Nota |
 |----------------------|----------|---------------------|---------------|
@@ -94,4 +108,5 @@
 
 | Fecha | Sesión | PR | Estado |
 |-------|--------|-----|--------|
-| 2027-01-01 | Auditoría global inicial (Fase 0) + memoria viva + seguridad `wrangler.toml` | `chore/mapa-vivo-y-seguridad-pr1` (pendiente de push) | en curso |
+| 2027-01-01 | Auditoría global inicial (Fase 0) + memoria viva + seguridad `wrangler.toml` | `chore/mapa-vivo-y-seguridad-pr1` | MERGED (#226) |
+| 2027-01-01 | P1 Ecosistema Omnicanal — Nivel A (contadores, caché Hispana, caché prompts disco, dedup cofradía FB) | `feat/p1-nivel-a` | en curso |

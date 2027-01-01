@@ -100,6 +100,46 @@ MAX_INLINE_BYTES = 18 * 1024 * 1024
 _DISCOVERY_FALLBACK_TTL = 600.0
 _MAX_PROMPT_CACHE = 256
 
+# Caché de prompts por hash en disco (persistencia entre runs; Nivel A: código listo,
+# persistencia entre runs depende del workflow -> Nivel B)
+_CACHE_DISCO_PATH = "estado/prompt_cache.json"
+_CACHE_DISCO_TTL_S = 7 * 86400  # 7 días
+
+
+def _cache_disco_leer() -> dict[str, tuple[float, dict[str, Any]]]:
+    """Lee el caché de prompts desde disco. Devuelve {} si no existe o está corrupto."""
+    try:
+        p = Path(_CACHE_DISCO_PATH)
+        if not p.is_file():
+            return {}
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(d, dict):
+            return {}
+        ahora = time.time()
+        salida: dict[str, tuple[float, dict[str, Any]]] = {}
+        for k, v in d.items():
+            if not isinstance(v, list) or len(v) != 2:
+                continue
+            ts, val = v
+            if ahora - ts > _CACHE_DISCO_TTL_S:
+                continue
+            salida[k] = (float(ts), val)
+        return salida
+    except Exception:
+        return {}
+
+
+def _cache_disco_escribir(entrada: dict[str, tuple[float, dict[str, Any]]]) -> None:
+    """Escribe el caché de prompts a disco (formato serializable)."""
+    try:
+        p = Path(_CACHE_DISCO_PATH)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        serializable = {k: [ts, val] for k, (ts, val) in entrada.items()}
+        p.write_text(json.dumps(serializable, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 # Telemetría persistente y merge-on-write en Config_Sistema (Google Sheets)
 _TEL_KEY = "IA_TELEMETRIA_JSON"
 _TEL_TAB = "Config_Sistema"
@@ -573,16 +613,25 @@ def _set_cache_modelos(key: str, valor: list[str], ttl: float | None = None) -> 
 def _cache_get_prompt(cache_k: str) -> dict[str, Any] | None:
     with _LOCK:
         hit = _PROMPT_CACHE.get(cache_k)
-        if hit is None:
-            return None
-        ts, val = hit
-        if time.time() - ts > _PROMPT_CACHE_TTL:
-            _PROMPT_CACHE.pop(cache_k, None)
-            return None
-        # LRU: mover al final
-        _PROMPT_CACHE.pop(cache_k, None)
-        _PROMPT_CACHE[cache_k] = (time.time(), copy.deepcopy(val))
-        return copy.deepcopy(val)
+        if hit is not None:
+            ts, val = hit
+            if time.time() - ts > _PROMPT_CACHE_TTL:
+                _PROMPT_CACHE.pop(cache_k, None)
+            else:
+                # LRU: mover al final
+                _PROMPT_CACHE.pop(cache_k, None)
+                _PROMPT_CACHE[cache_k] = (time.time(), copy.deepcopy(val))
+                return copy.deepcopy(val)
+        # Fallback a disco
+        disco = _cache_disco_leer()
+        if cache_k in disco:
+            ts, val = disco[cache_k]
+            if time.time() - ts > _CACHE_DISCO_TTL_S:
+                return None
+            # Promover a RAM
+            _PROMPT_CACHE[cache_k] = (time.time(), copy.deepcopy(val))
+            return copy.deepcopy(val)
+        return None
 
 
 def _cache_set_prompt(cache_k: str, data: dict[str, Any]) -> None:
@@ -597,6 +646,10 @@ def _cache_set_prompt(cache_k: str, data: dict[str, Any]) -> None:
                 primera = next(iter(_PROMPT_CACHE))
                 _PROMPT_CACHE.pop(primera, None)
         _PROMPT_CACHE[cache_k] = (time.time(), copy.deepcopy(data))
+        # Escribir a disco (fuera del lock de RAM para no bloquear, pero dentro del lock general)
+        disco = _cache_disco_leer()
+        disco[cache_k] = (time.time(), copy.deepcopy(data))
+        _cache_disco_escribir(disco)
 
 
 def _hash_prompt_cache(
