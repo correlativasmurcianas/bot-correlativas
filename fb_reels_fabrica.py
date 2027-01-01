@@ -808,6 +808,36 @@ def _subir_reel_drive_con_respaldo(
     return "", metodo_dr
 
 
+def _actualizar_drive_en_registro_departamento(payload: dict[str, object], drive_url: str) -> None:
+    """Añade URL e ID de Drive al mismo JSON del guion cuando el reel lo generó el departamento."""
+    url_limpia = drive_url.strip()
+    if not url_limpia:
+        return
+    dossier_raw = payload.get("dossier_departamento")
+    if not isinstance(dossier_raw, dict):
+        return
+    registro_raw = dossier_raw.get("registro_guion")
+    if not isinstance(registro_raw, dict):
+        return
+    registro_path = str(registro_raw.get("registro_path") or "").strip()
+    if not registro_path:
+        return
+    file_id = extraer_drive_file_id(url_limpia)
+    try:
+        import departamento_audiovisual as depto
+
+        actualizado = depto.actualizar_registro_guion_drive(registro_path, url_limpia, file_id)
+    except Exception as exc:
+        print(
+            f"   [Depto Guion IA][AVISO] no se pudo actualizar el registro {registro_path} con Drive: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:160]}"
+        )
+        return
+    if actualizado:
+        registro_raw["video_drive_url"] = url_limpia
+        registro_raw["video_drive_file_id"] = file_id
+
+
 def renderizar_reel_facebook(
     payload: dict[str, object],
     salida_mp4: Path,
@@ -1182,6 +1212,7 @@ def renderizar_pendientes_suite_omnicanal(
         drive_url, metodo_dr = _subir_reel_drive_con_respaldo(
             mp4_path, f"{plat_raw.upper()}_{id_pieza}.mp4", plataforma=plat_enum,
         )
+        _actualizar_drive_en_registro_departamento(payload, drive_url)
         media_programada = (
             str(mp4_path)
             if plat_enum in (Plataforma.YOUTUBE_SHORTS, Plataforma.YOUTUBE_LONG, Plataforma.TIKTOK)
@@ -1396,6 +1427,7 @@ def renderizar_guiones_aprobados(
         drive_url, metodo_dr = _subir_reel_drive_con_respaldo(
             mp4_path, f"FB_REEL_{aid}.mp4", plataforma=Plataforma.FACEBOOK
         )
+        _actualizar_drive_en_registro_departamento(payload, drive_url)
         if drive_url:
             print(f"   [FB Reel Drive] {aid} subido vía {metodo_dr}.")
         else:
