@@ -740,7 +740,8 @@ def _generar_voz_gemini_tts(texto: str, path_voz: str) -> bool:
         for key in GEMINI_KEYS:
             for modelo in MODELOS_GEMINI_TTS:
                 try:
-                    client = genai.Client(api_key=key)
+                    # google-genai >=3 usa API v1 por defecto; Gemini TTS exige v1beta
+                    client = genai.Client(api_key=key, http_options={"api_version": "v1beta", "timeout": 60_000})
                     config = types.GenerateContentConfig(
                         response_modalities=["AUDIO"],
                         speech_config=types.SpeechConfig(

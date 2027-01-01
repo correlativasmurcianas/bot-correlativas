@@ -502,6 +502,23 @@ def auditar_workflows_github(ahora_utc: datetime) -> dict[str, Any]:
     return {"ok": len(fallos) == 0, "fallos": fallos}
 
 
+def _parsear_fecha_cola(raw: str) -> datetime | None:
+    """Acepta fechas ISO o las que Sheets USER_ENTERED deja en es-ES (dd/mm/yyyy, hh:mm:ss)."""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    formatos = (
+        "%d/%m/%Y, %H:%M:%S", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y, %H:%M", "%d/%m/%Y %H:%M",
+        "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%d/%m/%Y", "%Y-%m-%d",
+    )
+    for fmt in formatos:
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=TZ_ES)
+        except ValueError:
+            continue
+    return None
+
+
 def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
     svc = _get_sheets_svc()
     recuperadas: list[str] = []
@@ -511,8 +528,12 @@ def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
         est = str(r[12] if len(r) > 12 else "").strip().upper()
         f_act = str(r[15] if len(r) > 15 else "").strip()
         if est == "PROCESANDO" and f_act:
+            dt_act = _parsear_fecha_cola(f_act)
+            if dt_act is None:
+                print(f"   [auditor_sistema] Fecha no reconocida en Cola_Reels fila {idx}: {f_act[:24]!r}")
+                continue
             try:
-                if datetime.strptime(f_act[:16], "%Y-%m-%d %H:%M").replace(tzinfo=TZ_ES) < hace_2h:
+                if dt_act < hace_2h:
                     _sheets_exec(svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Cola_Reels'!M{idx}", valueInputOption="RAW", body={"values": [["PENDIENTE"]]}))
                     recuperadas.append(f"Cola_Reels fila {idx} ({r[0] if r else ''}) devuelta a PENDIENTE")
             except Exception as e:
@@ -525,8 +546,11 @@ def _auto_desatascar_colas_colgadas(ahora_es: datetime) -> list[str]:
         est = str(r[11] if len(r) > 11 else "").strip().upper()
         f_p = str(r[1] if len(r) > 1 else "").strip()
         if est in ("PROBANDO", "CREANDO_PR") and f_p:
+            dt_p = _parsear_fecha_cola(f_p)
+            if dt_p is None:
+                continue
             try:
-                if datetime.strptime(f_p[:16], "%d/%m/%Y %H:%M").replace(tzinfo=TZ_ES) < hace_2h:
+                if dt_p < hace_2h:
                     _sheets_exec(svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'{TAB_PROPUESTAS}'!L{idx}", valueInputOption="RAW", body={"values": [["PROPUESTA"]]}))
                     recuperadas.append(f"Propuestas_Mejora fila {idx} ({r[0] if r else ''}) devuelta a PROPUESTA")
             except Exception as e:
@@ -743,10 +767,14 @@ def exportar_backup_json_local(ahora_es: datetime) -> str:
     }
     snapshot: dict[str, Any] = {"fecha_es": ahora_es.strftime("%d/%m/%Y %H:%M"), "tabs": {}}
     guardadas = 0
-    for tb in tabs:
-        if tb in existentes:
+    # Primero las pestañas conocidas y después cualquier pestaña nueva del Sheet (antes se omitían)
+    orden = [tb for tb in tabs if tb in existentes] + sorted(tb for tb in existentes if tb not in tabs)
+    for tb in orden:
+        try:
             snapshot["tabs"][tb] = _leer_rango(f"'{tb}'!A1:AZ")
             guardadas += 1
+        except Exception as e:
+            print(f"   [auditor_sistema backup] '{tb}' omitida: {type(e).__name__}: {str(e)[:60]}")
     out_p = os.path.join(ROOT, "backup_sheets_snapshot.json.gz")
     with gzip.open(out_p, "wt", encoding="utf-8") as gz:
         json.dump(snapshot, gz, ensure_ascii=False)

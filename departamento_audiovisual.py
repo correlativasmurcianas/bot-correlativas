@@ -1676,19 +1676,36 @@ def agente_director_fotografia_y_montaje(
     return _reparar_guion_higiene(plan_fb, rigor)
 
 
+_ERRATAS_IA_LEXICO_RE = (
+    (r"\bZarsillos?\b", "Salzillo"),
+    (r"\bSalzillos\b", "Salzillo"),
+    (r"\bseman\s+asanta\b", "Semana Santa"),
+    (r"\bdeboci[oó]n\b", "devoción"),
+)
+
+
+def _corregir_erratas_ia(texto: str) -> str:
+    """Corrige erratas recurrentes del redactor IA antes de TTS/subtítulos/QA."""
+    t = str(texto or "")
+    for pat, rep in _ERRATAS_IA_LEXICO_RE:
+        t = re.sub(pat, rep, t, flags=re.I)
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    return re.sub(r"\s+([,.;:!?])", r"\1", t).strip()
+
+
 def _reparar_guion_higiene(guion: GuionYMontajePlan, rigor: RigorMurcianoSpec) -> GuionYMontajePlan:
-    """Repara recortes/preguntas sin cerrar ANTES de gastar TTS y Remotion."""
-    loc_limpia = _limpiar_texto_para_locucion(guion.locucion)
+    """Repara recortes/preguntas sin cerrar y erratas léxicas ANTES de gastar TTS y Remotion."""
+    loc_limpia = _corregir_erratas_ia(_limpiar_texto_para_locucion(guion.locucion))
     if _CLICKBAIT_HUECO_RE.search(loc_limpia):
         frases = [f.strip() for f in _SENT_RE.split(loc_limpia) if f.strip() and _CLICKBAIT_HUECO_RE.search(f) is None]
         if frases:
             loc_limpia = " ".join(frases)
 
-    hook_1 = _recortar_palabras_limpio(guion.hook_1, 24, "HISTORIA DE MURCIA")
-    hook_2 = _recortar_palabras_limpio(guion.hook_2, 32, rigor.cofradia_nombre)
-    etq = _recortar_palabras_limpio(guion.etiqueta_caja, 20, rigor.cofradia_nombre)
-    c1 = _recortar_palabras_limpio(guion.cierre_1, 16, "")
-    c2 = _recortar_palabras_limpio(guion.cierre_2, 20, "")
+    hook_1 = _corregir_erratas_ia(_recortar_palabras_limpio(guion.hook_1, 24, "HISTORIA DE MURCIA"))
+    hook_2 = _corregir_erratas_ia(_recortar_palabras_limpio(guion.hook_2, 32, rigor.cofradia_nombre))
+    etq = _corregir_erratas_ia(_recortar_palabras_limpio(guion.etiqueta_caja, 20, rigor.cofradia_nombre))
+    c1 = _corregir_erratas_ia(_recortar_palabras_limpio(guion.cierre_1, 16, ""))
+    c2 = _corregir_erratas_ia(_recortar_palabras_limpio(guion.cierre_2, 20, ""))
     if not c1 or not c2 or ("¿" in c2 and "?" not in c2):
         c1, c2 = "¿CONOCÍAS", "ESTA HISTORIA?"
     if "¿" in c1 and "?" not in c1 and "?" not in c2:

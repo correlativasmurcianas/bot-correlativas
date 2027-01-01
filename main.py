@@ -627,7 +627,11 @@ def _extraer_registros_hispana_sru(xml_text: str, q_usada: str, mem: set) -> tup
     return lote_h, raw_hits
 
 
+_AM_CIRCUITO_ABIERTO_HASTA = 0.0
+
+
 def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, memoria_vistos=None):
+    global _AM_CIRCUITO_ABIERTO_HASTA
     offset, mem = (pagina - 1) * 10, (memoria_vistos or set())
     consultas = construir_consultas_pandora(termino)
     s, hubo_error_red, todos_docs, claves_acum, raw_hits_total = _crear_sesion_cffi(), False, [], set(), 0
@@ -642,27 +646,41 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
             todos_docs.append(d)
 
     base_am = "https://archivo.murcia.es/fondos"
-    try:
-        s.get(f"{base_am}/index.vm?view=hemeroteca&lang=es", timeout=10)
-        for q, desc in consultas[:4]:
-            if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
-                break
-            r = s.get(f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15&t=%2Bcreation&g=pages&s={offset}&c=1&lang=es&view=hemeroteca", timeout=12)
-            docs, raw_am = _extraer_docs_archivo_murcia(r.text, base_am, q, mem) if r.status_code == 200 else ([], 0)
-            raw_hits_total += raw_am
-            print(f"   [Archivo Murcia] ({desc}) -> HTTP {r.status_code} | {len(docs)} nuevas (brutos={raw_am})")
-            _agregar_lote(docs)
-            if len(todos_docs) >= 6:
-                break
-        if len(todos_docs) < 4 and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
-            for q, _ in consultas[:2]:
-                r_all = s.get(f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15&t=%2Bcreation&g=pages&s={offset}&lang=es", timeout=12)
-                if r_all.status_code == 200:
-                    d_all, raw_all = _extraer_docs_archivo_murcia(r_all.text, base_am, q, mem)
-                    raw_hits_total += raw_all
-                    _agregar_lote(d_all)
-    except Exception:
-        hubo_error_red = True
+    if time.time() < _AM_CIRCUITO_ABIERTO_HASTA:
+        print("   [Archivo Murcia] Omitido: circuito abierto tras bloqueo HTTP (403/429)")
+    else:
+        try:
+            r_idx = s.get(f"{base_am}/index.vm?view=hemeroteca&lang=es", timeout=10)
+            if r_idx.status_code in (401, 403, 429, 451) or r_idx.status_code >= 500:
+                _AM_CIRCUITO_ABIERTO_HASTA = time.time() + 3600
+                print(f"   [Archivo Murcia] Circuito abierto 60 min: portada HTTP {r_idx.status_code}")
+            else:
+                for q, desc in consultas[:4]:
+                    if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
+                        break
+                    r = s.get(f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15&t=%2Bcreation&g=pages&s={offset}&c=1&lang=es&view=hemeroteca", timeout=12)
+                    if r.status_code in (401, 403, 429, 451):
+                        _AM_CIRCUITO_ABIERTO_HASTA = time.time() + 3600
+                        print(f"   [Archivo Murcia] Circuito abierto 60 min: resultados HTTP {r.status_code}")
+                        break
+                    docs, raw_am = _extraer_docs_archivo_murcia(r.text, base_am, q, mem) if r.status_code == 200 else ([], 0)
+                    raw_hits_total += raw_am
+                    print(f"   [Archivo Murcia] ({desc}) -> HTTP {r.status_code} | {len(docs)} nuevas (brutos={raw_am})")
+                    _agregar_lote(docs)
+                    if len(todos_docs) >= 6:
+                        break
+                if _AM_CIRCUITO_ABIERTO_HASTA <= time.time() and len(todos_docs) < 4 and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+                    for q, _ in consultas[:2]:
+                        r_all = s.get(f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15&t=%2Bcreation&g=pages&s={offset}&lang=es", timeout=12)
+                        if r_all.status_code in (401, 403, 429, 451):
+                            _AM_CIRCUITO_ABIERTO_HASTA = time.time() + 3600
+                            break
+                        if r_all.status_code == 200:
+                            d_all, raw_all = _extraer_docs_archivo_murcia(r_all.text, base_am, q, mem)
+                            raw_hits_total += raw_all
+                            _agregar_lote(d_all)
+        except Exception:
+            hubo_error_red = True
 
     base_reg = "http://hemeroteca.regmurcia.com"
     try:

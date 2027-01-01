@@ -543,9 +543,25 @@ def _titulo_natural_para_tts(titulo: str, fallback: str) -> str:
     return t if t.endswith((".", "!", "?")) else (t + ".")
 
 
+_ERRATAS_LEXICO_MURCIANO_RE = (
+    (r"\bZarsillos?\b", "Salzillo"),
+    (r"\bSalzillos\b", "Salzillo"),
+    (r"\bseman\s+asanta\b", "Semana Santa"),
+    (r"\bdeboci[oó]n\b", "devoción"),
+)
+
+
+def _corregir_erratas_lexico_murciano(texto: str) -> str:
+    t = str(texto or "")
+    for pat, rep in _ERRATAS_LEXICO_MURCIANO_RE:
+        t = re.sub(pat, rep, t, flags=re.I)
+    return re.sub(r"[ \t]{2,}", " ", t).strip()
+
+
 def validar_lexico_nazareno_murciano(texto: str) -> str:
     if not texto:
         return texto
+    texto = _corregir_erratas_lexico_murciano(texto)
     if anti_slop_es is not None:
         return str(anti_slop_es.limpiar_tics_seguros_es(texto, depurar_murcia=True))
     reemplazos = (
