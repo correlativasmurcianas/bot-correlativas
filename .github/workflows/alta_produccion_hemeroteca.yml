@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       # TODO: Reemplazar :latest por el digest SHA real de GHCR (pendiente de autenticación GHCR)
-      image: ghcr.io/correlativasmurcianas/correlativas-base:latest
+      image: ghcr.io/correlativasmurcianas/correlativas-base@sha256:6bb438e9a7d42fea546454b9c8bab2908b46356a
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
