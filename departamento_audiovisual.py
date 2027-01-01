@@ -1842,6 +1842,21 @@ def _registrar_guion_departamento(
     return registro
 
 
+def _ruta_registro_guion_existente(registro_path: str) -> Path | None:
+    raw = registro_path.strip()
+    if not raw:
+        return None
+    base_res = _directorio_registros_guion().resolve()
+    candidato = Path(raw)
+    try:
+        resuelto = candidato.resolve()
+    except OSError:
+        return None
+    if resuelto.is_file() and base_res in resuelto.parents:
+        return candidato
+    return None
+
+
 def _actualizar_registro_guion_qa(
     registro: dict[str, object],
     qa: VeredictoQA,
@@ -1862,20 +1877,14 @@ def _actualizar_registro_guion_qa(
     destino: Path | None = None
     if "guion_ia_bruto" in registro or "guion_final_tts_qa" in registro:
         base = _directorio_registros_guion()
-        base_res = base.resolve()
         raw_path = str(registro.get("registro_path") or "").strip()
-        if raw_path:
-            candidato = Path(raw_path)
-            try:
-                resuelto = candidato.resolve()
-            except OSError:
-                resuelto = None
-            if resuelto is not None and resuelto.is_file() and base_res in resuelto.parents:
-                destino = candidato
-            else:
-                nombre = re.sub(r"[^A-Za-z0-9._-]", "_", candidato.name)[:140]
-                if nombre.endswith(".json"):
-                    destino = base / nombre
+        existente = _ruta_registro_guion_existente(raw_path)
+        if existente is not None:
+            destino = existente
+        elif raw_path:
+            nombre = re.sub(r"[^A-Za-z0-9._-]", "_", Path(raw_path).name)[:140]
+            if nombre.endswith(".json"):
+                destino = base / nombre
         if destino is None:
             nombre_nuevo = _nombre_registro_guion(
                 generado_en=str(registro.get("generado_en") or utc_now_iso()),
@@ -1911,6 +1920,55 @@ def _actualizar_registro_guion_qa(
             )
         )
     )
+
+
+def actualizar_registro_guion_drive(registro_path: str, video_url: str, video_file_id: str) -> bool:
+    """Añade URL e ID de Drive al mismo JSON del registro tras subir el vídeo en la fábrica de reels."""
+    destino = _ruta_registro_guion_existente(registro_path)
+    if destino is None:
+        print(
+            "   [Depto Guion IA][AVISO] registro no actualizado con Drive: ruta ausente o no válida "
+            f"({redactar_secretos(registro_path)[:160]})"
+        )
+        return False
+    try:
+        crudo: object = json.loads(destino.read_text(encoding="utf-8"))
+        if not isinstance(crudo, dict):
+            raise ValueError("el registro no es un objeto JSON")
+        registro: dict[str, object] = {str(k): v for k, v in crudo.items()}
+    except (OSError, ValueError) as exc:
+        print(
+            f"   [Depto Guion IA][AVISO] no se pudo leer {destino} para añadir Drive: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:160]}"
+        )
+        return False
+    registro["video_drive_url"] = str(video_url or "").strip()
+    registro["video_drive_file_id"] = str(video_file_id or "").strip()
+    registro["actualizado_en"] = utc_now_iso()
+    try:
+        escribir_json_atomico(destino, registro)
+    except OSError as exc:
+        print(
+            f"   [Depto Guion IA][AVISO] no se pudo actualizar {destino} con Drive: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:160]}"
+        )
+        return False
+    print(
+        "   [Depto Guion IA][DRIVE] "
+        + redactar_secretos(
+            json.dumps(
+                {
+                    "referencia": registro.get("referencia", ""),
+                    "video_drive_url": registro["video_drive_url"],
+                    "video_drive_file_id": registro["video_drive_file_id"],
+                    "registro_path": str(destino),
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        )
+    )
+    return True
 
 
 def _medir_duracion_audio(path_audio: Path, texto: str) -> float:
