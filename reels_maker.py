@@ -1724,7 +1724,7 @@ def _ejecutar_departamento_en_reel(
     out_mp4: str,
     fotos_manuales: list[str] | None = None,
     referencia: str = "",
-) -> tuple[str, str, dict[str, Any]]:
+) -> tuple[str, str, dict[str, Any], str]:
     """Ejecuta los 7 agentes de `departamento_audiovisual` v3.0 (acepta `fotos_manuales`)."""
     bloques: list[str] = []
     for l_it in laminas_texto:
@@ -1811,6 +1811,9 @@ def _ejecutar_departamento_en_reel(
     raw_ir = inv_d.get("ilustraciones")
     fotos_r = raw_fr if isinstance(raw_fr, list) else []
     ilus_r = raw_ir if isinstance(raw_ir, list) else []
+    raw_reg = res.get("registro_guion")
+    reg_d = raw_reg if isinstance(raw_reg, dict) else {}
+    registro_guion_path = str(reg_d.get("registro_path") or "")
     resumen_depto: dict[str, Any] = {
         "modo_remotion": modo_final,
         "cofradia_key": str(rigor_d.get("cofradia_key") or "otros"),
@@ -1822,7 +1825,7 @@ def _ejecutar_departamento_en_reel(
         "vision_verificada": bool(qa.get("vision_verificada", False)),
         "lufs_i": qa.get("lufs_i"),
     }
-    return modo_final, loc_real, resumen_depto
+    return modo_final, loc_real, resumen_depto, registro_guion_path
 
 
 def procesar_trabajo(fila: int, row: list[Any]) -> None:
@@ -1963,11 +1966,12 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
         datos_verif = _verificar_datos_correccion_ia(cofradia_eff, correcciones)
         usar_depto_ok = False
         modo_eff = modo
+        registro_guion_path = ""
 
         if modo_dep is not None:
             try:
                 titulo_dep = _extraer_gancho_portada(caption, laminas_texto, cofradia_eff)
-                modo_usado, texto_loc, resumen_dep = _ejecutar_departamento_en_reel(
+                modo_usado, texto_loc, resumen_dep, registro_guion_path = _ejecutar_departamento_en_reel(
                     modo_dep, titulo_dep, laminas_texto, caption, cofradia_eff,
                     fecha_doc, periodico, correcciones, datos_verif, out_mp4,
                     fotos_manuales=fotos_manuales or None,
@@ -2030,6 +2034,14 @@ def procesar_trabajo(fila: int, row: list[Any]) -> None:
 
         with open(out_mp4, "rb") as fm:
             res_drive = subir_video_a_drive(fm.read(), folder_id, nombre_mp4)
+        if registro_guion_path:
+            import departamento_audiovisual as depto_reg
+
+            depto_reg.actualizar_registro_guion_drive(
+                registro_guion_path,
+                str(res_drive.get("url") or ""),
+                str(res_drive.get("id") or ""),
+            )
         actualizar_fila_reel(
             fila, "LISTO",
             str(res_drive.get("id", "")), str(res_drive.get("url", "")),
