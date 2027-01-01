@@ -1224,47 +1224,56 @@ def buscar_en_hemerotecas_web_pdf(s, termino: str, pagina: int):
             "(site:dialnet.unirioja.es OR site:prensahistorica.mcu.es OR site:bne.es "
             "OR site:regmurcia.com OR site:cervantesvirtual.com OR site:archivogeneral.carm.es)"
         )
-        try:
-            resultados = list(ddgs_cls(timeout=12).text(q_ddg, region="es-es", max_results=8) or [])
-            for it in resultados:
-                u = (it.get("href") or it.get("url") or "").strip()
-                tit = (it.get("title") or "").strip()
-                body_it = (it.get("body") or "").strip()
-                combo = _limpiar_str(f"{tit} {body_it} {u}")
-                if (
-                    not u.startswith("http")
-                    or u in vistos
-                    or es_de_otro_municipio(f"{tit} {u}")
-                    or es_expediente_admin_ajeno(tit)
-                    or ("murcia" not in combo and "salzillo" not in combo)
-                ):
-                    continue
-                vistos.add(u)
-                h_u = _hash_corto_estable(u)
-                fecha_p = _normalizar_fecha_str(f"{tit} {body_it}")
-                fuente_web = (
-                    "Dialnet"
-                    if "dialnet" in u
-                    else (
-                        "Proyecto Carmesí / RegMurcia"
-                        if "regmurcia" in u
+        # 1ª consulta: dominios de hemeroteca; si no da nada, 2 reintentos abiertos (DDGS a veces devuelve 0 con site:)
+        consultas_ddg = (
+            (q_ddg, 8),
+            (f"{q_web} hemeroteca pdf", 6),
+            (f"{q_web} pdf", 6),
+        )
+        for idx_ddg, (q_try, max_r) in enumerate(consultas_ddg):
+            if idx_ddg > 0 and candidatos:
+                break
+            try:
+                resultados = list(ddgs_cls(timeout=12).text(q_try, region="es-es", max_results=max_r) or [])
+                for it in resultados:
+                    u = (it.get("href") or it.get("url") or "").strip()
+                    tit = (it.get("title") or "").strip()
+                    body_it = (it.get("body") or "").strip()
+                    combo = _limpiar_str(f"{tit} {body_it} {u}")
+                    if (
+                        not u.startswith("http")
+                        or u in vistos
+                        or es_de_otro_municipio(f"{tit} {u}")
+                        or es_expediente_admin_ajeno(tit)
+                        or ("murcia" not in combo and "salzillo" not in combo)
+                    ):
+                        continue
+                    vistos.add(u)
+                    h_u = _hash_corto_estable(u)
+                    fecha_p = _normalizar_fecha_str(f"{tit} {body_it}")
+                    fuente_web = (
+                        "Dialnet"
+                        if "dialnet" in u
                         else (
-                            "Prensa Histórica MCU"
-                            if "prensahistorica" in u
-                            else ("BNE / Hemeroteca Digital" if "bne.es" in u else "Hemeroteca Histórica ES")
+                            "Proyecto Carmesí / RegMurcia"
+                            if "regmurcia" in u
+                            else (
+                                "Prensa Histórica MCU"
+                                if "prensahistorica" in u
+                                else ("BNE / Hemeroteca Digital" if "bne.es" in u else "Hemeroteca Histórica ES")
+                            )
                         )
                     )
-                )
-                candidatos.append({
-                    "clave_doc": f"WEB:{h_u}",
-                    "origen": "WEB",
-                    "fuente": fuente_web,
-                    "url_pdf": u,
-                    "fecha_pista": fecha_p,
-                    "pista": f"Portal ES ({fecha_p or 'PDF'}) | {tit[:190]}",
-                })
-        except Exception as e:
-            print(f"   [bot_hemerotecas L1266] {type(e).__name__}: {str(e)[:60]}")
+                    candidatos.append({
+                        "clave_doc": f"WEB:{h_u}",
+                        "origen": "WEB",
+                        "fuente": fuente_web,
+                        "url_pdf": u,
+                        "fecha_pista": fecha_p,
+                        "pista": f"Portal ES ({fecha_p or 'PDF'}) | {tit[:190]}",
+                    })
+            except Exception as e:
+                print(f"   [bot_hemerotecas L1266] {type(e).__name__}: {str(e)[:60]}")
 
     try:
         rw = s.get(

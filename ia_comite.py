@@ -103,6 +103,7 @@ _MAX_PROMPT_CACHE = 256
 # Telemetría persistente y merge-on-write en Config_Sistema (Google Sheets)
 _TEL_KEY = "IA_TELEMETRIA_JSON"
 _TEL_TAB = "Config_Sistema"
+_TEL_DESACTIVADA = False
 _TEL_DATA: dict[str, dict[str, Any]] = {}
 _TEL_DELTAS: dict[str, dict[str, Any]] = {}
 _TEL_LOADED = False
@@ -229,7 +230,7 @@ def _leer_tel_sheets(svc: Any, sheet_id: str) -> tuple[int | None, dict[str, dic
 
 
 def _cargar_telemetria_si_aplica() -> None:
-    global _TEL_LOADED, _TEL_ROW_IDX, _TEL_ATEXIT_REG
+    global _TEL_LOADED, _TEL_ROW_IDX, _TEL_ATEXIT_REG, _TEL_DESACTIVADA
     with _LOCK:
         if _TEL_LOADED:
             return
@@ -248,7 +249,12 @@ def _cargar_telemetria_si_aplica() -> None:
                 if k not in _TEL_DATA:
                     _TEL_DATA[k] = v
     except Exception as e:
-        print(f"   [ia_comite L246] {type(e).__name__}: {str(e)[:60]}")
+        msg = str(e)
+        if "Unable to parse range" in msg or "not found" in msg.lower():
+            _TEL_DESACTIVADA = True
+            print(f"   [ia_comite] Telemetría solo en RAM: falta la pestaña '{_TEL_TAB}' en el Sheet")
+        else:
+            print(f"   [ia_comite L246] {type(e).__name__}: {msg[:60]}")
 
 
 def _compactar_telemetria(mapa: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -295,7 +301,7 @@ def _merge_tel(
 def _volcar_telemetria_si_dirty() -> None:
     global _TEL_DIRTY, _TEL_ROW_IDX
     with _LOCK:
-        if not _TEL_DIRTY or not _TEL_DELTAS:
+        if _TEL_DESACTIVADA or not _TEL_DIRTY or not _TEL_DELTAS:
             return
         deltas_snap = copy.deepcopy(_TEL_DELTAS)
     svc, sheet_id = _build_sheets_tel()
@@ -954,8 +960,8 @@ def _extraer_json(texto: str) -> dict[str, Any] | None:
                 return data[0]
             if isinstance(data, dict):
                 return data
-        except Exception as e:
-            print(f"   [ia_comite L937] {type(e).__name__}: {str(e)[:60]}")
+        except ValueError:
+            continue
     decoder = json.JSONDecoder()
     for m in re.finditer(r"\{", limpio):
         frag = re.sub(r",\s*([}\]])", r"\1", limpio[m.start():])

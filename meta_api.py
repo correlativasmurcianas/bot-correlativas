@@ -9,6 +9,7 @@ META_VERSION_BASE = "v27.0"
 TAB_CONFIG = "Config_Sistema"
 _CACHE_VER_MEM = ""
 _CACHE_SHEET_ID = ""
+_CACHE_CONFIG_FALTA: set[str] = set()
 _HTTP = requests.Session()
 _VER_RE = re.compile(r"^v(\d+)\.(\d+)$")
 _CODES_TRANSITORIOS = {1, 2, 4, 17, 32, 613}
@@ -70,7 +71,7 @@ def leer_version_meta_config(sheets_svc=None, sheet_id: str = "") -> str:
     global _CACHE_VER_MEM, _CACHE_SHEET_ID
     if _CACHE_VER_MEM and (not sheet_id or sheet_id == _CACHE_SHEET_ID):
         return _CACHE_VER_MEM
-    if sheets_svc and sheet_id:
+    if sheets_svc and sheet_id and sheet_id not in _CACHE_CONFIG_FALTA:
         try:
             res = _sheets_exec(
                 sheets_svc.spreadsheets().values().get(
@@ -85,7 +86,11 @@ def leer_version_meta_config(sheets_svc=None, sheet_id: str = "") -> str:
                         _CACHE_SHEET_ID = sheet_id
                         return v
         except Exception as e:
-            _log_fallo_silencioso("leer_version_meta_config", e)
+            if "Unable to parse range" in str(e) or "not found" in str(e).lower():
+                _CACHE_CONFIG_FALTA.add(sheet_id)
+                print(f"[meta_api] Pestaña '{TAB_CONFIG}' ausente; uso versión por entorno/base", file=sys.stderr)
+            else:
+                _log_fallo_silencioso("leer_version_meta_config", e)
     env_ver = os.environ.get("META_GRAPH_VERSION", "").strip()
     if _es_version_valida(env_ver):
         return env_ver
@@ -100,6 +105,7 @@ def guardar_version_meta_config(version: str, sheets_svc=None, sheet_id: str = "
     if not sheets_svc or not sheet_id:
         return
     _CACHE_SHEET_ID = sheet_id
+    _CACHE_CONFIG_FALTA.discard(sheet_id)
     try:
         meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=sheet_id))
         existentes = {s["properties"]["title"] for s in meta.get("sheets", [])}
