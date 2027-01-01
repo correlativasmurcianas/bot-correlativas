@@ -67,45 +67,10 @@ def _sheets_exec(req):
             raise
 
 
-def leer_version_meta_config(sheets_svc=None, sheet_id: str = "") -> str:
-    global _CACHE_VER_MEM, _CACHE_SHEET_ID
-    if _CACHE_VER_MEM and (not sheet_id or sheet_id == _CACHE_SHEET_ID):
-        return _CACHE_VER_MEM
-    if sheets_svc and sheet_id and sheet_id not in _CACHE_CONFIG_FALTA:
-        try:
-            res = _sheets_exec(
-                sheets_svc.spreadsheets().values().get(
-                    spreadsheetId=sheet_id, range=f"'{TAB_CONFIG}'!A2:B30"
-                )
-            ).get("values", [])
-            for r in res:
-                if len(r) >= 2 and str(r[0]).strip() == "META_GRAPH_VERSION":
-                    v = str(r[1]).strip()
-                    if _es_version_valida(v):
-                        _CACHE_VER_MEM = v
-                        _CACHE_SHEET_ID = sheet_id
-                        return v
-        except Exception as e:
-            if "Unable to parse range" in str(e) or "not found" in str(e).lower():
-                _CACHE_CONFIG_FALTA.add(sheet_id)
-                print(f"[meta_api] Pestaña '{TAB_CONFIG}' ausente; uso versión por entorno/base", file=sys.stderr)
-            else:
-                _log_fallo_silencioso("leer_version_meta_config", e)
-    env_ver = os.environ.get("META_GRAPH_VERSION", "").strip()
-    if _es_version_valida(env_ver):
-        return env_ver
-    return META_VERSION_BASE
-
-
-def guardar_version_meta_config(version: str, sheets_svc=None, sheet_id: str = "") -> None:
-    global _CACHE_VER_MEM, _CACHE_SHEET_ID
-    if not _es_version_valida(version):
-        return
-    _CACHE_VER_MEM = version
+def asegurar_tab_config(sheets_svc, sheet_id: str) -> bool:
+    """Crea la pestaña Config_Sistema con su cabecera si todavía no existe."""
     if not sheets_svc or not sheet_id:
-        return
-    _CACHE_SHEET_ID = sheet_id
-    _CACHE_CONFIG_FALTA.discard(sheet_id)
+        return False
     try:
         meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=sheet_id))
         existentes = {s["properties"]["title"] for s in meta.get("sheets", [])}
@@ -124,6 +89,61 @@ def guardar_version_meta_config(version: str, sheets_svc=None, sheet_id: str = "
                     body={"values": [["Clave", "Valor", "Nota"]]},
                 )
             )
+            print(f"[meta_api] Pestaña '{TAB_CONFIG}' creada con cabecera Clave | Valor | Nota")
+        _CACHE_CONFIG_FALTA.discard(sheet_id)
+        return True
+    except Exception as e:
+        _log_fallo_silencioso("asegurar_tab_config", e)
+        return False
+
+
+def leer_version_meta_config(sheets_svc=None, sheet_id: str = "") -> str:
+    global _CACHE_VER_MEM, _CACHE_SHEET_ID
+    if _CACHE_VER_MEM and (not sheet_id or sheet_id == _CACHE_SHEET_ID):
+        return _CACHE_VER_MEM
+    if sheets_svc and sheet_id and sheet_id not in _CACHE_CONFIG_FALTA:
+        for intento in range(2):
+            try:
+                res = _sheets_exec(
+                    sheets_svc.spreadsheets().values().get(
+                        spreadsheetId=sheet_id, range=f"'{TAB_CONFIG}'!A2:B30"
+                    )
+                ).get("values", [])
+                for r in res:
+                    if len(r) >= 2 and str(r[0]).strip() == "META_GRAPH_VERSION":
+                        v = str(r[1]).strip()
+                        if _es_version_valida(v):
+                            _CACHE_VER_MEM = v
+                            _CACHE_SHEET_ID = sheet_id
+                            return v
+                break
+            except Exception as e:
+                if "Unable to parse range" in str(e) or "not found" in str(e).lower():
+                    if intento == 0 and asegurar_tab_config(sheets_svc, sheet_id):
+                        continue
+                    _CACHE_CONFIG_FALTA.add(sheet_id)
+                    print(f"[meta_api] Pestaña '{TAB_CONFIG}' ausente; uso versión por entorno/base", file=sys.stderr)
+                else:
+                    _log_fallo_silencioso("leer_version_meta_config", e)
+                break
+    env_ver = os.environ.get("META_GRAPH_VERSION", "").strip()
+    if _es_version_valida(env_ver):
+        return env_ver
+    return META_VERSION_BASE
+
+
+def guardar_version_meta_config(version: str, sheets_svc=None, sheet_id: str = "") -> None:
+    global _CACHE_VER_MEM, _CACHE_SHEET_ID
+    if not _es_version_valida(version):
+        return
+    _CACHE_VER_MEM = version
+    if not sheets_svc or not sheet_id:
+        return
+    _CACHE_SHEET_ID = sheet_id
+    _CACHE_CONFIG_FALTA.discard(sheet_id)
+    try:
+        if not asegurar_tab_config(sheets_svc, sheet_id):
+            return
 
         rows = _sheets_exec(
             sheets_svc.spreadsheets().values().get(

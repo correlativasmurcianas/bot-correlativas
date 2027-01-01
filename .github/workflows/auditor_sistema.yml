@@ -48,7 +48,7 @@ jobs:
           LIMITE=$(date -u -d '7 days ago' +%Y-%m-%d)
           for t in $(git tag -l 'backup-*'); do
             FECHA_TAG="${t#backup-}"
-            if [[ "$FECHA_TAG" < "$LIMITE" ]]; then
+            if [[ "$FECHA_TAG" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ "$FECHA_TAG" < "$LIMITE" ]]; then
               git push --delete origin "$t" || true
               git tag -d "$t" || true
             fi

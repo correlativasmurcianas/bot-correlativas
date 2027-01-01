@@ -652,7 +652,11 @@ def _sintetizar_gemini_tts(texto: str, path_mp3: str) -> tuple[bool, str]:
                             if len(ab) > 1000:
                                 return True, _guardar_bytes_audio_a_mp3(ab, path_mp3)
             except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                msg_err = str(e)
+                if any(k in msg_err for k in ("INVALID_ARGUMENT", "speechConfig", "Unknown name")):
+                    print("   [Gemini TTS] Error de configuración: se aborta el bucle de modelos/claves.")
+                    return False, ""
+                if "429" in msg_err or "RESOURCE_EXHAUSTED" in msg_err:
                     break
     return False, ""
 
@@ -823,6 +827,10 @@ def generar_audio_y_srt(texto: str, path_mp3: str, path_srt: str, path_ass: str 
                 eventos = _extraer_timestamps_whisper(path_mp3, texto)
     dur = obtener_duracion_audio(path_mp3)
     bloques = _alinear_guion_con_timestamps(texto, eventos, max(0.2, dur))
+    texto_srt = " ".join(b[2] for b in bloques)
+    if re.sub(r"\s+", " ", texto_srt).strip().lower() != re.sub(r"\s+", " ", texto).strip().lower():
+        print("   [Subtítulos] El texto alineado no coincide con el guion; se regeneran desde el guion.")
+        bloques = _alinear_guion_con_timestamps(texto, [], max(0.2, dur))
     with open(path_srt, "w", encoding="utf-8") as fs:
         for i, (ini, fin, txt) in enumerate(bloques, 1):
             fs.write(f"{i}\n{_formato_tiempo_srt(ini)} --> {_formato_tiempo_srt(fin)}\n{txt}\n\n")

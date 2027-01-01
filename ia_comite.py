@@ -210,6 +210,15 @@ def _build_sheets_tel() -> tuple[Any, str]:
         return None, ""
 
 
+def _asegurar_config_sistema(svc: Any, sheet_id: str) -> bool:
+    try:
+        from meta_api import asegurar_tab_config
+
+        return bool(asegurar_tab_config(svc, sheet_id))
+    except Exception:
+        return False
+
+
 def _leer_tel_sheets(svc: Any, sheet_id: str) -> tuple[int | None, dict[str, dict[str, Any]]]:
     resp = (
         svc.spreadsheets()
@@ -251,6 +260,18 @@ def _cargar_telemetria_si_aplica() -> None:
     except Exception as e:
         msg = str(e)
         if "Unable to parse range" in msg or "not found" in msg.lower():
+            if _asegurar_config_sistema(svc, sheet_id):
+                try:
+                    row_idx, data = _leer_tel_sheets(svc, sheet_id)
+                    with _LOCK:
+                        _TEL_ROW_IDX = row_idx
+                        for k, v in data.items():
+                            if k not in _TEL_DATA:
+                                _TEL_DATA[k] = v
+                    print(f"   [ia_comite] Pestaña '{_TEL_TAB}' creada; telemetría persistente activada.")
+                    return
+                except Exception as e2:
+                    print(f"   [ia_comite L246] {type(e2).__name__}: {str(e2)[:60]}")
             _TEL_DESACTIVADA = True
             print(f"   [ia_comite] Telemetría solo en RAM: falta la pestaña '{_TEL_TAB}' en el Sheet")
         else:
@@ -332,7 +353,7 @@ def _volcar_telemetria_si_dirty() -> None:
                 for s in (meta.get("sheets") or [])
                 if isinstance(s, dict) and isinstance(s.get("properties"), dict)
             }
-            if _TEL_TAB not in tabs:
+            if _TEL_TAB not in tabs and not _asegurar_config_sistema(svc, sheet_id):
                 return
             svc.spreadsheets().values().append(
                 spreadsheetId=sheet_id,
@@ -1272,7 +1293,9 @@ def _intentar_gemini_multimotor(
                     _registrar_tel("Gemini", mod, "ok", lat_ms)
                     return datos
                 _registrar_tel("Gemini", mod, "bad_json", lat_ms)
-                print(f"   [ia_comite] Gemini/{mod} JSON inválido o incompleto (len={len(txt_resp)}).")
+                with _LOCK:
+                    _GEMINI_COOLDOWN[(idx_k, mod)] = time.time() + 300
+                print(f"   [ia_comite] Gemini/{mod} JSON inválido o incompleto (len={len(txt_resp)}); pausado 5 min.")
             except Exception as e:
                 if "closed" in str(e).lower():
                     _obtener_cliente_gemini(k, timeout_ms=int(req_timeout_s * 1000), forzar=True)
@@ -1426,8 +1449,10 @@ def _intentar_externos_openai(
                             _registrar_tel(prov, mod, "ok", lat_ms)
                             return datos
                         _registrar_tel(prov, mod, "bad_json", lat_ms)
+                        with _LOCK:
+                            _PROVS_MOD_COOLDOWN[(prov, cred_id, mod)] = time.time() + 300
                         mot = "truncado (length)" if finish_r == "length" else "JSON inválido/incompleto"
-                        print(f"   [ia_comite] {prov}/{mod} HTTP 200 {mot}.")
+                        print(f"   [ia_comite] {prov}/{mod} HTTP 200 {mot}; pausado 5 min.")
                         continue
                     if r.status_code in (401, 402, 403):
                         with _LOCK:

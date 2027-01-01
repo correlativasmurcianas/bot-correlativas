@@ -36,26 +36,25 @@ Validación ejecutada: `py_compile` OK, `ruff` (ambos selectores) OK, `python3 t
 
 ### 2.1 Bot Correlativas diario — 0 guardados (prioridad 1)
 - **Hecho:** cortacircuitos Archivo Murcia; se documenta el bloqueo por IP del runner.
+- **Hecho (PR mejoras enero 2027):** contador por fuente (peticiones, ok, bloqueos, errores) y por motivo de descarte, publicado en log `[RESUMEN]` y en el resumen del workflow (`GITHUB_STEP_SUMMARY`); Hispana SRU con caché por consulta y cortacircuitos de 10 min ante HTTP 429/5xx; RegMurcia consulta sin comillas.
 - **Siguiente:**
-  - Medir por fuente (`Archivo Murcia`, `RegMurcia`, `Hispana/BVPH`, web) en cada run y registrar contadores en el resumen del workflow.
-  - Hispana SRU devolvió 429 desde el sandbox: añadir backoff exponencial y caché por consulta; no es fuente fiable sin él.
-  - Explorar RegMurcia sin comillas (la consulta literal devuelve 0; el portal responde 200) y su API/HTML real de páginas.
+  - Explorar RegMurcia y su API/HTML real de páginas si el contador sigue en 0.
   - Sustituir la dependencia de Archivo Murcia por una ruta de descarga con navegador real si el propietario consigue acceso (Playwright con perfil) o retirarlo como fuente principal.
   - OCR/HTR de calidad para PDFs escaneados: **docling** (IBM, Apache-2.0) o **MinerU** (OpenDataLab, AGPL-3.0; revisar licencia) y **marker** (GPL-3.0 para modelo; revisar). Tesseract/Kraken como respaldo.
 - **Criterio de éxito:** ≥1 documento guardado por run en 7 días consecutivos y 0 peticiones a hosts bloqueados.
 
 ### 2.2 Bot Hemerotecas y Libros — 0 guardados (prioridad 2)
 - **Hecho:** reintentos DDGS abiertos.
+- **Hecho (PR mejoras enero 2027):** fuente Europeana (requiere secreto `EUROPEANA_API_KEY`, se omite si falta); contadores por fuente y motivo de descarte publicados en log `[RESUMEN]` y resumen del workflow; timeout de descarga de PDF reducido a 15 s y bloqueo temporal por host tras 2 fallos HTTP/SSL en el mismo run.
 - **Siguiente:**
-  - Añadir fuentes con API estable: Hispana/BVPH, Europeana, Biblioteca Digital Hispánica, Internet Archive (revisar cuota), Galiciana.
-  - Instrumentar contadores por fuente y motivo de descarte (timeout, SSL, sin texto, memoria) en el log y en el resumen.
+  - Añadir más fuentes con API estable (Hispana/BVPH, Biblioteca Digital Hispánica, Galiciana) si los contadores muestran hueco.
   - Revisar cursores: no avanzar página si todos los candidatos vienen de memoria; evitar ciclos improductivos.
-  - Reducir timeouts de descarga (28 s → 15 s) con reintento selectivo y blacklist temporal por host con fallos SSL repetidos.
 - **Herramientas candidatas:** `internetarchive` (cliente oficial), `openalex` API, `pymupdf`, `rapidfuzz`, `tenacity`.
 
 ### 2.3 Salzillo_Indice — 13 `ERROR_IA_REINTENTAR` (prioridad 3)
 - Causa observada: respuestas vacías del proveedor (`groq/openai/gpt-oss-20b`) y fallo de inferencia; el reintento diario existe (`MAX_INTENTOS_DOC_IA=3`) y escala a `ERROR_IA_REINTENTAR_n` / `ERROR_IA_FALLA`.
-- **Siguiente:** validar JSON con esquema (`pydantic`), reintentar con proveedor distinto al que falló, enfriar modelos que devuelven vacío en `ia_comite` (cooldown por modelo), registrar proveedor/modelo/latencia y alertar solo en `ERROR_IA_FALLA`. Considerar modelos con salida estructurada (`outlines`/`instructor` o `response_schema` en Gemini).
+- **Hecho (PR mejoras enero 2027):** `ia_comite` pausa 5 minutos el modelo que devuelve JSON vacío o inválido, de modo que el siguiente intento usa otro modelo/proveedor; el Auditor solo alerta de `ERROR_IA_FALLA` y deja los reintentos como nota.
+- **Siguiente:** validar JSON con esquema (`pydantic`), registrar proveedor/modelo/latencia en la hoja y considerar salida estructurada (`response_schema` en Gemini).
 - **Herramientas:** `pydantic`, `tenacity`, SDK de Groq/OpenAI-compatible, Gemini `response_schema`.
 
 ### 2.4 Reels — 4 ERROR en Cola_Reels (prioridad 4)
@@ -68,12 +67,13 @@ Validación ejecutada: `py_compile` OK, `ruff` (ambos selectores) OK, `python3 t
 
 ### 2.5 Curador de Historias / TTS (prioridad 5)
 - **Hecho:** `v1beta` en `story_curator.py`; `departamento_audiovisual.py` y `reels_maker.py` ya lo usaban.
-- **Siguiente:** detectar 400 `INVALID_ARGUMENT` y abortar el bucle de modelos/claves; métricas de TTS por proveedor; prueba de humo con texto corto antes de generar la story.
+- **Hecho (PR mejoras enero 2027):** corte inmediato del bucle ante 400 `INVALID_ARGUMENT`/`speechConfig` (en `story_curator.py` y `reels_maker.py`), prueba corta de TTS al inicio del turno antes de generar la Story y línea de log con el proveedor de voz usado.
 
 ### 2.6 Auditoría, backup y operación (transversal)
 - **Hecho:** fechas flexibles y backup de todas las pestañas.
-- **Siguiente:** crear la pestaña `Config_Sistema` (Clave/Valor/Nota) para telemetría y versión Meta; hasta entonces `ia_comite` y `meta_api` funcionan sin persistencia. Revisar el paso de purga de tags `backup-*` del workflow (fallo `cannot open 2026-12-25`), añadir `actionlint`/`zizmor` al QA, y usar `gh run view --log-failed` en el diagnóstico.
-- **Secretos pendientes:** `META_PAGE_ID`/`FB_PAGE_ID` para espejo Facebook. Cerrar el PR #212 obsoleto.
+- **Hecho (PR mejoras enero 2027):** `meta_api.asegurar_tab_config` crea la pestaña `Config_Sistema` (Clave/Valor/Nota) si falta y la usan `meta_api` e `ia_comite`; `ci_tests.yml` ejecuta `zizmor` en modo informativo; la purga de tags `backup-*` solo borra fechas con formato `YYYY-MM-DD`.
+- **Siguiente:** usar `gh run view --log-failed` en el diagnóstico y revisar avisos de `zizmor`.
+- **Acciones del propietario:** añadir secretos `META_PAGE_ID`/`FB_PAGE_ID` y `EUROPEANA_API_KEY` si se quieren; cerrar el PR #212 obsoleto; relanzar M254, M255, M257 y M258.
 
 ### 2.7 Cazador, La Verdad, Auditoría IG y resto
 - Cazador: 4 joyas con 11 llamadas IA; añadir política de proveedor preferente y presupuesto de tiempo; ruido JSON corregido.

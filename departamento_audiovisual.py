@@ -1751,7 +1751,16 @@ def _reparar_guion_higiene(guion: GuionYMontajePlan, rigor: RigorMurcianoSpec) -
 
 def _validar_higiene_editorial_guion(guion: GuionYMontajePlan) -> list[str]:
     fallos: list[str] = []
-    for nom, val in (("locución", guion.locucion), ("hook_2", guion.hook_2), ("etiqueta_caja", guion.etiqueta_caja), ("texto_decreto", guion.texto_decreto), ("cierre_2", guion.cierre_2)):
+    for nom, val in (
+        ("locución", guion.locucion),
+        ("hook_1", guion.hook_1),
+        ("hook_2", guion.hook_2),
+        ("etiqueta_caja", guion.etiqueta_caja),
+        ("lugar", guion.lugar),
+        ("texto_decreto", guion.texto_decreto),
+        ("cierre_1", guion.cierre_1),
+        ("cierre_2", guion.cierre_2),
+    ):
         for hallazgo in validar_lexico_murciano(val):
             fallos.append(f"{nom}: léxico murciano: {hallazgo.mensaje()}")
     if _SIGLAS_ARCHIVO_RE.search(guion.locucion):
@@ -1759,7 +1768,13 @@ def _validar_higiene_editorial_guion(guion: GuionYMontajePlan) -> list[str]:
     m_click = _CLICKBAIT_HUECO_RE.search(guion.locucion)
     if m_click is not None:
         fallos.append(f"locución con clickbait hueco ('{m_click.group(0)}')")
-    for nom, val in (("hook_2", guion.hook_2), ("etiqueta_caja", guion.etiqueta_caja), ("cierre_2", guion.cierre_2)):
+    for nom, val in (
+        ("hook_1", guion.hook_1),
+        ("hook_2", guion.hook_2),
+        ("etiqueta_caja", guion.etiqueta_caja),
+        ("cierre_1", guion.cierre_1),
+        ("cierre_2", guion.cierre_2),
+    ):
         s = val.strip()
         if "¿" in s and "?" not in s:
             fallos.append(f"{nom} contiene pregunta truncada sin cerrar ('{s}')")
@@ -2888,11 +2903,12 @@ def agente_juez_qa_fail_closed(
         prompt_qa = (
             f"Eres el Juez QA Visual FAIL-CLOSED de @lascorrelativasmurcianas.\n"
             f"Modo: {brief.modo_remotion} | Cofradía: {rigor.cofradia_nombre} ({rigor.cofradia_key}) | Paso: {rigor.paso_nombre}\n"
-            f"Guion esperado (cotejar subtítulos): {guion.locucion[:400]}\n"
+            f"Guion esperado (solo para saber qué texto debe aparecer): {guion.locucion[:400]}\n"
             f"Nitidez={nit_med} | Mov={mov_med} | LUFS={lufs_i}.\n"
-            "LEE LITERALMENTE los rótulos dentro de grabados/fotos y los subtítulos karaoke en la hoja 9:16.\n"
+            "La ortografía y el texto exacto ya están validados por código sobre el guion final: TÚ SOLO REVISAS LO VISUAL.\n"
+            "LEE los rótulos dentro de grabados/fotos y mira los subtítulos karaoke en la hoja 9:16.\n"
             "RECHAZA (`aprobado:false`, `nota_1_10<=3`) si ves CUALQUIERA de estos defectos:\n"
-            "1) Subtítulos ilegibles, cortados, solapados o mal segmentados en la hoja 9:16. La ortografía del texto ya está validada por código: no rechaces por una errata dudosa de lectura visual.\n"
+            "1) Subtítulos ilegibles, cortados, solapados, fuera de zona segura o mal segmentados en la hoja 9:16. No evalúes ortografía ni palabras concretas.\n"
             "2) Grabado, foto o rótulo que nombra o muestra OTRA advocación, otro Cristo/Virgen u otra ciudad.\n"
             "3) Titular cortado, desbordando el pergamino/marco o con frases fusionadas.\n"
             "4) Mapa abstracto tipo 'ARCHIVO -> MURCIA' sin mapa real.\n"

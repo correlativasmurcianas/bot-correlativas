@@ -661,9 +661,12 @@ def auditar_hojas_y_colas_detallado(ahora_es: datetime) -> tuple[list[str], list
         notas_editoriales.append(f"[Editorial] Salzillo_Libro_Capitulos: {al_sc} capítulo(s) con dictamen ALERTA")
 
     rows_sz = _leer_rango("'Salzillo_Indice'!H2:H")
-    err_sz = sum(1 for r in rows_sz if r and "ERROR_IA" in str(r[0]).upper())
-    if err_sz >= 5:
-        alertas_tecnicas.append(f"Salzillo_Indice: {err_sz} documentos en ERROR_IA_REINTENTAR")
+    falla_sz = sum(1 for r in rows_sz if r and "ERROR_IA_FALLA" in str(r[0]).upper())
+    reint_sz = sum(1 for r in rows_sz if r and "ERROR_IA_REINTENTAR" in str(r[0]).upper())
+    if falla_sz:
+        alertas_tecnicas.append(f"Salzillo_Indice: {falla_sz} documentos en ERROR_IA_FALLA")
+    if reint_sz:
+        notas_editoriales.append(f"[IA] Salzillo_Indice: {reint_sz} documentos reintentarán automáticamente")
 
     fotos_vistas: set[str] = set()
     reps: list[str] = []
