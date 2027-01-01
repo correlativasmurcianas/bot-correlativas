@@ -797,7 +797,13 @@ def _generar_voz_gemini_tts(texto: str, path_voz: str) -> bool:
                     if os.path.exists(path_voz) and os.path.getsize(path_voz) > 2000:
                         return True
                 except Exception as e:
-                    print(f"   [Aviso Gemini TTS {modelo}] {redactar_secretos(str(e))[:120]}")
+                    msg_err = redactar_secretos(str(e))
+                    print(f"   [Aviso Gemini TTS {modelo}] {msg_err[:120]}")
+                    if any(k in msg_err for k in ("INVALID_ARGUMENT", "speechConfig", "Unknown name")):
+                        print("   [Gemini TTS] Error de configuración: se aborta el bucle de modelos/claves y se usa edge-tts.")
+                        return False
+                    if "429" in msg_err or "RESOURCE_EXHAUSTED" in msg_err:
+                        break
     return False
 
 
@@ -848,17 +854,41 @@ def generar_voz_y_srt(locucion: str, path_voz: str, path_srt: str) -> float:
     if _generar_voz_gemini_tts(texto, path_voz):
         dur = _medir_duracion_audio(path_voz, texto)
         _escribir_srt_desde_texto(texto, dur, path_srt)
+        print(f"   [TTS Story] proveedor=Gemini | dur={dur:.1f}s")
         return max(3.0, dur)
 
+    print("   [TTS Story] Gemini no disponible; usando edge-tts.")
     cues = asyncio.run(_generar_voz_edge_tts_async(texto, path_voz))
     if not os.path.exists(path_voz) or os.path.getsize(path_voz) < 1000:
         raise RuntimeError("No se pudo generar el audio de narración con Gemini TTS ni edge-tts.")
+    print("   [TTS Story] proveedor=edge-tts")
     dur = _medir_duracion_audio(path_voz, texto)
     if cues:
         _escribir_srt_desde_cues(cues, path_srt)
     else:
         _escribir_srt_desde_texto(texto, dur, path_srt)
     return max(3.0, dur)
+
+
+_TTS_SONDA_OK: bool | None = None
+
+
+def probar_tts_corto(tmp_dir: str) -> bool:
+    """Prueba corta de TTS al inicio del turno para no generar una historia sin voz."""
+    global _TTS_SONDA_OK
+    if _TTS_SONDA_OK is not None:
+        return _TTS_SONDA_OK
+    try:
+        dur = generar_voz_y_srt(
+            "Archivo histórico de Murcia.",
+            os.path.join(tmp_dir, "tts_sonda.mp3"),
+            os.path.join(tmp_dir, "tts_sonda.srt"),
+        )
+        _TTS_SONDA_OK = dur > 0.1
+    except Exception as e:
+        print(f"   [TTS Sonda] Fallo: {redactar_secretos(str(e))[:120]}")
+        _TTS_SONDA_OK = False
+    return _TTS_SONDA_OK
 
 
 def obtener_audio_marcha(tmp_dir: str) -> tuple[str, int]:
@@ -1590,6 +1620,8 @@ def main() -> None:
         raise RuntimeError("No hay publicaciones disponibles en Instagram para rescatar en Story.")
     with tempfile.TemporaryDirectory() as tmp_dir:
         imagenes, caption_post, post_fecha_es = descargar_post_y_caption(post_id)
+        if not probar_tts_corto(tmp_dir):
+            raise RuntimeError("TTS no disponible tras la prueba corta; no se genera la Story.")
         guion = redactar_y_verificar_guion_cliffhanger(caption_post, post_fecha_es, ahora_es)
         path_voz, path_srt = os.path.join(tmp_dir, "voz.mp3"), os.path.join(tmp_dir, "subs.srt")
         dur_voz = generar_voz_y_srt(str(guion["locucion"]), path_voz, path_srt)

@@ -88,6 +88,31 @@ MAX_CONSULTAS_IA_TURNO = 8
 MAX_SEGUNDOS_TURNO = 195
 MAX_PAGINAS_DEMANDA = 40
 
+_METRICAS_FUENTES: dict[str, dict[str, int]] = {}
+_HISPANA_CIRCUITO_HASTA = 0.0
+_HISPANA_CACHE: dict[tuple[str, int], tuple[list[dict], int]] = {}
+
+
+def _metrica_fuente(nombre: str, campo: str, delta: int = 1) -> None:
+    est = _METRICAS_FUENTES.setdefault(
+        nombre, {"peticiones": 0, "ok": 0, "bloqueos": 0, "errores": 0}
+    )
+    est[campo] = est.get(campo, 0) + delta
+
+
+def _publicar_resumen(resumen: dict[str, object]) -> None:
+    print("\n[RESUMEN] " + json.dumps(resumen, ensure_ascii=False, sort_keys=True))
+    destino = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if not destino:
+        return
+    try:
+        with open(destino, "a", encoding="utf-8") as fh:
+            fh.write("\n### Bot Correlativas diario\n\n```json\n")
+            fh.write(json.dumps(resumen, ensure_ascii=False, indent=2))
+            fh.write("\n```\n")
+    except OSError as exc:
+        print(f"   [Resumen] No se pudo escribir step summary: {type(exc).__name__}")
+
 try:
     MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
 except Exception:
@@ -631,7 +656,7 @@ _AM_CIRCUITO_ABIERTO_HASTA = 0.0
 
 
 def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, memoria_vistos=None):
-    global _AM_CIRCUITO_ABIERTO_HASTA
+    global _AM_CIRCUITO_ABIERTO_HASTA, _HISPANA_CIRCUITO_HASTA
     offset, mem = (pagina - 1) * 10, (memoria_vistos or set())
     consultas = construir_consultas_pandora(termino)
     s, hubo_error_red, todos_docs, claves_acum, raw_hits_total = _crear_sesion_cffi(), False, [], set(), 0
@@ -650,19 +675,28 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
         print("   [Archivo Murcia] Omitido: circuito abierto tras bloqueo HTTP (403/429)")
     else:
         try:
+            _metrica_fuente("Archivo Murcia", "peticiones")
             r_idx = s.get(f"{base_am}/index.vm?view=hemeroteca&lang=es", timeout=10)
             if r_idx.status_code in (401, 403, 429, 451) or r_idx.status_code >= 500:
+                _metrica_fuente("Archivo Murcia", "bloqueos")
                 _AM_CIRCUITO_ABIERTO_HASTA = time.time() + 3600
                 print(f"   [Archivo Murcia] Circuito abierto 60 min: portada HTTP {r_idx.status_code}")
             else:
+                _metrica_fuente("Archivo Murcia", "ok")
                 for q, desc in consultas[:4]:
                     if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                         break
+                    _metrica_fuente("Archivo Murcia", "peticiones")
                     r = s.get(f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15&t=%2Bcreation&g=pages&s={offset}&c=1&lang=es&view=hemeroteca", timeout=12)
                     if r.status_code in (401, 403, 429, 451):
+                        _metrica_fuente("Archivo Murcia", "bloqueos")
                         _AM_CIRCUITO_ABIERTO_HASTA = time.time() + 3600
                         print(f"   [Archivo Murcia] Circuito abierto 60 min: resultados HTTP {r.status_code}")
                         break
+                    if r.status_code == 200:
+                        _metrica_fuente("Archivo Murcia", "ok")
+                    else:
+                        _metrica_fuente("Archivo Murcia", "errores")
                     docs, raw_am = _extraer_docs_archivo_murcia(r.text, base_am, q, mem) if r.status_code == 200 else ([], 0)
                     raw_hits_total += raw_am
                     print(f"   [Archivo Murcia] ({desc}) -> HTTP {r.status_code} | {len(docs)} nuevas (brutos={raw_am})")
@@ -671,10 +705,16 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
                         break
                 if _AM_CIRCUITO_ABIERTO_HASTA <= time.time() and len(todos_docs) < 4 and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
                     for q, _ in consultas[:2]:
+                        _metrica_fuente("Archivo Murcia", "peticiones")
                         r_all = s.get(f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15&t=%2Bcreation&g=pages&s={offset}&lang=es", timeout=12)
                         if r_all.status_code in (401, 403, 429, 451):
+                            _metrica_fuente("Archivo Murcia", "bloqueos")
                             _AM_CIRCUITO_ABIERTO_HASTA = time.time() + 3600
                             break
+                        if r_all.status_code == 200:
+                            _metrica_fuente("Archivo Murcia", "ok")
+                        else:
+                            _metrica_fuente("Archivo Murcia", "errores")
                         if r_all.status_code == 200:
                             d_all, raw_all = _extraer_docs_archivo_murcia(r_all.text, base_am, q, mem)
                             raw_hits_total += raw_all
@@ -684,11 +724,24 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
 
     base_reg = "http://hemeroteca.regmurcia.com"
     try:
-        s.get(f"{base_reg}/index.vm?lang=es", timeout=10)
-        for q, _ in consultas[:3]:
+        _metrica_fuente("RegMurcia", "peticiones")
+        r_reg_idx = s.get(f"{base_reg}/index.vm?lang=es", timeout=10)
+        if r_reg_idx.status_code == 200:
+            _metrica_fuente("RegMurcia", "ok")
+        else:
+            _metrica_fuente("RegMurcia", "errores")
+        for q_reg, _ in consultas[:3]:
             if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                 break
+            q = q_reg.replace('"', '').strip() or q_reg
+            _metrica_fuente("RegMurcia", "peticiones")
             r = s.get(f"{base_reg}/results.vm?o=AND&w={quote(q)}&f=text&t=%2Bcreation&g=pages&view=hemeroteca&l=15&s={offset}&lang=es", timeout=12)
+            if r.status_code == 200:
+                _metrica_fuente("RegMurcia", "ok")
+            elif r.status_code in (401, 403, 429, 451):
+                _metrica_fuente("RegMurcia", "bloqueos")
+            else:
+                _metrica_fuente("RegMurcia", "errores")
             if r.status_code == 200:
                 matches = list(re.finditer(r'href=["\']([^"\']*(?:page|issue)\.vm[^"\']*)["\']', r.text, re.I))
                 raw_hits_total += len(matches)
@@ -716,23 +769,47 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
         hubo_error_red = True
 
     if (anio_min >= 1980 or ASUNTO_OBJETIVO) and pagina == 1 and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+        _metrica_fuente("Web", "peticiones")
         lote_w, raw_w = _buscar_web_hemeroteca_moderna(termino, anio_min, mem)
+        _metrica_fuente("Web", "ok" if lote_w or raw_w else "errores")
         raw_hits_total += raw_w
         _agregar_lote(lote_w)
 
     for q, _ in consultas[:2]:
         if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
             break
+        if time.time() < _HISPANA_CIRCUITO_HASTA:
+            print("   [Hispana/BVPH/BVPB] Omitido: circuito abierto tras HTTP 429/5xx")
+            continue
+        q_sru = q if q.startswith('"') else f'"{q}"'
+        query_cql = f'Murcia AND {q_sru} NOT Cartagena NOT Villena NOT Lorca NOT Alicante NOT Orihuela'
+        clave_cache = (query_cql, offset)
+        if clave_cache in _HISPANA_CACHE:
+            lote_h, raw_h = _HISPANA_CACHE[clave_cache]
+            raw_hits_total += raw_h
+            if lote_h:
+                print(f"   [Hispana/BVPH/BVPB] ({q}) -> caché {len(lote_h)} registros")
+            _agregar_lote(lote_h)
+            continue
+        _metrica_fuente("Hispana/BVPH/BVPB", "peticiones")
         try:
-            q_sru = q if q.startswith('"') else f'"{q}"'
-            query_cql = f'Murcia AND {q_sru} NOT Cartagena NOT Villena NOT Lorca NOT Alicante NOT Orihuela'
             r = s.get("https://hispana.mcu.es/es/sru/sru.do", params={"version": "1.1", "operation": "searchRetrieve", "query": query_cql, "startRecord": offset + 1, "maximumRecords": 12}, timeout=12)
             if r.status_code == 200:
+                _metrica_fuente("Hispana/BVPH/BVPB", "ok")
                 lote_h, raw_h = _extraer_registros_hispana_sru(r.text, q, mem)
+                _HISPANA_CACHE[clave_cache] = (lote_h, raw_h)
                 raw_hits_total += raw_h
                 print(f"   [Hispana/BVPH/BVPB] ({q}) -> {len(lote_h)} registros válidos")
                 _agregar_lote(lote_h)
+            elif r.status_code in (429, 500, 502, 503, 504):
+                _metrica_fuente("Hispana/BVPH/BVPB", "bloqueos")
+                _HISPANA_CIRCUITO_HASTA = time.time() + 600
+                print(f"   [Hispana/BVPH/BVPB] HTTP {r.status_code}; circuito abierto 10 min.")
+            else:
+                _metrica_fuente("Hispana/BVPH/BVPB", "errores")
+                print(f"   [Hispana/BVPH/BVPB] HTTP {r.status_code}")
         except Exception as e:
+            _metrica_fuente("Hispana/BVPH/BVPB", "errores")
             print(f"   [main L717] {type(e).__name__}: {str(e)[:60]}")
 
     return _priorizar_candidatos(todos_docs), hubo_error_red, raw_hits_total
@@ -859,7 +936,12 @@ def main():
     if not cola:
         return
 
+    _METRICAS_FUENTES.clear()
     guardados, consultas_ia = 0, 0
+    descartes: dict[str, int] = {}
+
+    def _descarte(motivo: str) -> None:
+        descartes[motivo] = descartes.get(motivo, 0) + 1
 
     for tarea in cola:
         if guardados >= MAX_DESCARGAS_TURNO or consultas_ia >= MAX_CONSULTAS_IA_TURNO or (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
@@ -892,15 +974,18 @@ def main():
             fuente_doc_limpia = _limpiar_str(doc.get("fuente", ""))
 
             if clave_doc and clave_doc in memoria_vistos:
+                _descarte("memoria")
                 continue
             if modo_demanda and cof_key not in ("", "otros") and fecha_pista and (fecha_pista, fuente_doc_limpia, cof_key) in utilizados:
                 print(f"   🛑 OMITIDO: {doc['fuente']} del {fecha_pista} para '{cof_key}' ya fue UTILIZADO.")
+                _descarte("ya_utilizado")
                 if clave_doc:
                     memoria_vistos.add(clave_doc)
                 continue
 
             pista = doc.get("pista", "")
             if es_falso_positivo_obvio(pista):
+                _descarte("falso_positivo")
                 if clave_doc:
                     memoria_vistos.add(clave_doc)
                     registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_PISTA")
@@ -908,19 +993,23 @@ def main():
 
             contenido, ext, mime = descargar_facsimil(doc)
             if mime == "DESCARTADO_OCR":
+                _descarte("descartado_municipio")
                 if clave_doc:
                     memoria_vistos.add(clave_doc)
                     registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_MUNICIPIO")
                 continue
             if not contenido:
+                _descarte("descarga_fallida")
                 continue
 
             datos_ia = analizar_con_comite_ia(contenido, mime, termino, doc.get("pista", pista), inicio=inicio, inv_info=inv_info)
             consultas_ia += 1
             if not datos_ia:
+                _descarte("sin_ia")
                 print("   ⚠️ Sin respuesta válida de IA; se reintentará en otra ocasión (no bloqueado en Memoria_Bots).")
                 continue
             if not _es_relevante(datos_ia):
+                _descarte("no_relevante")
                 if clave_doc:
                     memoria_vistos.add(clave_doc)
                     registrar_en_memoria_bots(clave_doc, "MAIN", fecha_pista, "DESCARTADO_IA")
@@ -945,6 +1034,7 @@ def main():
                 filas_a_guardar.append(it)
 
             if not filas_a_guardar:
+                _descarte("ya_registrado")
                 if clave_doc:
                     memoria_vistos.add(clave_doc)
                     registrar_en_memoria_bots(clave_doc, "MAIN", fecha_norm, "DESCARTADO_YA_REGISTRADO")
@@ -974,6 +1064,7 @@ def main():
             if fecha_norm:
                 ultima_fecha_procesada = fecha_norm
             guardados += 1
+            _descarte("guardado")
             print(f"   -> [GUARDADO {guardados}/{MAX_DESCARGAS_TURNO}] {nombre_def} ({periodico})")
 
         if modo_demanda:
@@ -982,6 +1073,14 @@ def main():
             actualizar_termino(fila, pagina + 1)
 
     print(f"\n[FIN] Guardados Murcia Capital: {guardados}")
+    _publicar_resumen({
+        "proceso": "bot_correlativas_diario",
+        "guardados": guardados,
+        "consultas_ia": consultas_ia,
+        "segundos": int(time.time() - inicio),
+        "fuentes": _METRICAS_FUENTES,
+        "descartes": descartes,
+    })
 
 
 if __name__ == "__main__":

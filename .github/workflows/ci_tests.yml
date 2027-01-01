@@ -70,6 +70,12 @@ jobs:
             uvx ty check . --python "$PY_BIN"
           fi
 
+      - name: 7. Auditar workflows con zizmor (informativo)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: uvx zizmor --min-severity high .github/workflows
+
   seguridad_y_tipos:
     runs-on: ubuntu-24.04
     timeout-minutes: 8

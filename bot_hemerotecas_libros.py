@@ -7,7 +7,7 @@ import sys
 import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 import ia_comite
@@ -72,6 +72,39 @@ MAX_CONSULTAS_IA_TURNO = 10
 MAX_SEGUNDOS_TURNO = 240
 MAX_TERMINOS_TURNO = 12
 MAX_PAGINAS_HEMLIB = 12
+
+_HOSTS_FALLOS: dict[str, int] = {}
+_HOSTS_BLOQUEADOS: set[str] = set()
+
+
+def _host_de(url: str) -> str:
+    try:
+        return (urlparse(url).netloc or "").lower()
+    except Exception:
+        return ""
+
+
+def _marcar_fallo_host(url: str) -> None:
+    host = _host_de(url)
+    if not host:
+        return
+    _HOSTS_FALLOS[host] = _HOSTS_FALLOS.get(host, 0) + 1
+    if _HOSTS_FALLOS[host] >= 2:
+        _HOSTS_BLOQUEADOS.add(host)
+
+
+def _publicar_resumen(resumen: dict[str, object]) -> None:
+    print("\n[RESUMEN] " + json.dumps(resumen, ensure_ascii=False, sort_keys=True))
+    destino = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if not destino:
+        return
+    try:
+        with open(destino, "a", encoding="utf-8") as fh:
+            fh.write("\n### Bot Hemerotecas y Libros\n\n```json\n")
+            fh.write(json.dumps(resumen, ensure_ascii=False, indent=2))
+            fh.write("\n```\n")
+    except OSError as exc:
+        print(f"   [Resumen] No se pudo escribir step summary: {type(exc).__name__}")
 
 try:
     TZ_ES = ZoneInfo("Europe/Madrid")
@@ -913,9 +946,13 @@ def _sesion():
 
 
 def _descargar_pdf_seguro(s, url_pdf: str, referer: str = "") -> bytes | None:
+    if _host_de(url_pdf) in _HOSTS_BLOQUEADOS:
+        return None
     try:
-        r = s.get(url_pdf, headers=({"Referer": referer} if referer else {}), timeout=28)
+        r = s.get(url_pdf, headers=({"Referer": referer} if referer else {}), timeout=15)
         if r.status_code != 200:
+            if r.status_code in (401, 403, 429, 451) or r.status_code >= 500:
+                _marcar_fallo_host(url_pdf)
             return None
         if 4000 < len(r.content) <= MAX_BYTES_PDF_REMOTO and r.content.startswith(b"%PDF"):
             return r.content
@@ -933,10 +970,11 @@ def _descargar_pdf_seguro(s, url_pdf: str, referer: str = "") -> bytes | None:
             if m_pdf:
                 u2 = urljoin(url_pdf, m_pdf.group(1).strip())
                 if u2 != url_pdf:
-                    r2 = s.get(u2, headers={"Referer": url_pdf}, timeout=28)
+                    r2 = s.get(u2, headers={"Referer": url_pdf}, timeout=15)
                     if r2.status_code == 200 and 4000 < len(r2.content) <= MAX_BYTES_PDF_REMOTO and r2.content.startswith(b"%PDF"):
                         return r2.content
     except Exception as e:
+        _marcar_fallo_host(url_pdf)
         print(f"   [bot_hemerotecas L939] {type(e).__name__}: {str(e)[:60]}")
     return None
 
@@ -1030,6 +1068,56 @@ def descargar_archive_org(s, doc: dict, termino: str):
     except Exception as e:
         print(f"   [bot_hemerotecas L1030] {type(e).__name__}: {str(e)[:60]}")
     return None, None, None, ""
+
+
+def buscar_en_europeana(s, termino: str, pagina: int):
+    api_key = os.environ.get("EUROPEANA_API_KEY", "").strip()
+    if not api_key:
+        return []
+    candidatos, vistos = [], set()
+    q_eur = f"{afinar_termino_para_repositorios(termino)} AND (Salzillo OR \"Semana Santa\" OR Murcia)"
+    try:
+        r = s.get(
+            "https://api.europeana.eu/record/v2/search.json",
+            params={
+                "wskey": api_key,
+                "query": q_eur,
+                "qf": 'TYPE:"TEXT"',
+                "reusability": "open",
+                "rows": "10",
+                "start": str((max(1, pagina) - 1) * 10),
+            },
+            timeout=12,
+        )
+        if r.status_code != 200:
+            return []
+        for it in r.json().get("items") or []:
+            eid = str(it.get("id") or "").strip()
+            titulo = " ".join(str(x) for x in (it.get("title") or []))[:200]
+            if not eid or eid in vistos or es_de_otro_municipio(titulo) or es_expediente_admin_ajeno(titulo):
+                continue
+            url_pdf = ""
+            for u in it.get("edmIsShownBy") or []:
+                if str(u).lower().split("?")[0].endswith(".pdf"):
+                    url_pdf = str(u)
+                    break
+            if not url_pdf:
+                continue
+            vistos.add(eid)
+            fecha_raw = str(it.get("year") or "")
+            fecha_pista = _normalizar_fecha_str(fecha_raw)
+            candidatos.append({
+                "clave_doc": f"EU:{eid}",
+                "origen": "EU",
+                "fuente": "Europeana",
+                "url_pdf": url_pdf,
+                "fecha_pista": fecha_pista,
+                "pista": f"Europeana ({fecha_pista or fecha_raw}) | {titulo}",
+            })
+    except Exception as e:
+        print(f"   [bot_hemerotecas Europeana] {type(e).__name__}: {str(e)[:60]}")
+    candidatos.sort(key=_clave_orden_doc)
+    return candidatos
 
 
 def buscar_en_um_academico(s, termino: str, pagina: int):
@@ -1388,8 +1476,17 @@ def main() -> None:
     s = _sesion()
     svc = _get_sheets_svc()
     guardados_total = 0
-    guardados_por_origen = {"IA": 0, "UM": 0, "OA": 0, "WEB": 0}
+    guardados_por_origen = {"IA": 0, "UM": 0, "OA": 0, "WEB": 0, "EU": 0}
     consultas_ia = saltados_memoria = terminos_procesados = 0
+    descartes: dict[str, int] = {}
+    fuentes_estado: dict[str, dict[str, int]] = {}
+
+    def _descarte(motivo: str) -> None:
+        descartes[motivo] = descartes.get(motivo, 0) + 1
+
+    def _fuente_estado(nombre: str, campo: str) -> None:
+        est = fuentes_estado.setdefault(nombre, {"candidatos": 0})
+        est[campo] = est.get(campo, 0) + 1
     anio_actual_hoy = _anio_actual_es()
     memoria_buffer: list[list] = []
     updates_batch: list[dict] = []
@@ -1467,6 +1564,21 @@ def main() -> None:
                 if guardados_por_origen["WEB"] < MAX_DESCARGAS_FUENTE
                 else []
             )
+            cands_eu = (
+                buscar_en_europeana(s, termino, pagina)
+                if guardados_por_origen["EU"] < MAX_DESCARGAS_FUENTE
+                else []
+            )
+            for nombre_f, lista_f in (
+                ("Internet Archive", cands_ia),
+                ("Europeana", cands_eu),
+                ("UM", cands_um),
+                ("OpenAlex", cands_oa),
+                ("Web", cands_web),
+            ):
+                if lista_f:
+                    _fuente_estado(nombre_f, "candidatos")
+                    _fuente_estado(nombre_f, "terminos_con_candidatos")
 
             def _filtrar(lista):
                 nonlocal saltados_memoria
@@ -1476,6 +1588,7 @@ def main() -> None:
                     fecha_pista = _normalizar_fecha_str(doc.get("fecha_pista", ""))
                     if clave_doc and clave_doc in memoria_vistos:
                         saltados_memoria += 1
+                        _descarte("memoria")
                         continue
                     if (
                         modo_demanda
@@ -1492,13 +1605,14 @@ def main() -> None:
 
             combinados = sorted(
                 _filtrar(cands_ia)[:4]
+                + _filtrar(cands_eu)[:4]
                 + _filtrar(cands_um)[:4]
                 + _filtrar(cands_oa)[:4]
                 + _filtrar(cands_web)[:4],
                 key=_clave_orden_doc,
             )
             if not combinados:
-                hay_brutos = (len(cands_ia) + len(cands_um) + len(cands_oa) + len(cands_web)) > 0
+                hay_brutos = (len(cands_ia) + len(cands_eu) + len(cands_um) + len(cands_oa) + len(cands_web)) > 0
                 sig_pag = (pagina + 1) if (hay_brutos and pagina < MAX_PAGINAS_HEMLIB) else 1
                 _cola_cursor_y_control(
                     cursor_key,
@@ -1537,6 +1651,7 @@ def main() -> None:
                         memoria_vistos.add(clave_doc)
                     continue
                 if es_falso_positivo_obvio(pista):
+                    _descarte("falso_positivo")
                     if clave_doc:
                         memoria_vistos.add(clave_doc)
                         _cola_memoria(clave_doc, fecha_pista, "DESCARTADO_PISTA")
@@ -1550,11 +1665,13 @@ def main() -> None:
                     contenido, ext, mime, txt_rec = descargar_pdf_generico(s, doc, termino)
 
                 if mime in ("DESCARTADO_OCR", "SIN_COINCIDENCIA_TEXTO", "SIN_TEXTO_OCR", "DESCARTADO_MUNICIPIO"):
+                    _descarte(mime.lower())
                     if clave_doc:
                         memoria_vistos.add(clave_doc)
                         _cola_memoria(clave_doc, fecha_pista, mime)
                     continue
                 if not contenido:
+                    _descarte("descarga_fallida")
                     continue
                 if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                     break
@@ -1571,8 +1688,10 @@ def main() -> None:
                 prov_us = ia_comite.obtener_ultimo_proveedor() or "ninguno"
                 consultas_ia += 1
                 if not datos_ia:
+                    _descarte("sin_ia")
                     continue
                 if not _es_relevante(datos_ia):
+                    _descarte("no_relevante")
                     if clave_doc:
                         memoria_vistos.add(clave_doc)
                         _cola_memoria(clave_doc, fecha_pista, "DESCARTADO_IA")
@@ -1598,6 +1717,7 @@ def main() -> None:
                         filas_a_guardar.append(it)
 
                 if not filas_a_guardar:
+                    _descarte("ya_registrado")
                     if clave_doc:
                         memoria_vistos.add(clave_doc)
                         _cola_memoria(clave_doc, fecha_norm, "DESCARTADO_YA_REGISTRADO")
@@ -1651,6 +1771,7 @@ def main() -> None:
                         anio_cursor = anio_e
                 guardados_total += 1
                 guardados_por_origen[orig] = guardados_por_origen.get(orig, 0) + 1
+                _descarte("guardado")
                 print(f"   ✓ [GUARDADO {guardados_total}/{MAX_DESCARGAS_TOTAL}] [{prov_us}] {nombre_def}")
 
             _cola_cursor_y_control(cursor_key, cursor_info, anio_cursor, pagina + 1, ultima_fecha_procesada, "ACTIVO", fila)
@@ -1665,6 +1786,17 @@ def main() -> None:
         f"\n[FIN HEMLIB v3.3] {int(time.time() - inicio)}s | Guardados: {guardados_total} "
         f"({guardados_por_origen}) | Saltados: {saltados_memoria}"
     )
+    _publicar_resumen({
+        "proceso": "bot_hemerotecas_libros",
+        "guardados": guardados_total,
+        "guardados_por_origen": guardados_por_origen,
+        "consultas_ia": consultas_ia,
+        "terminos": terminos_procesados,
+        "segundos": int(time.time() - inicio),
+        "fuentes": fuentes_estado,
+        "descartes": descartes,
+        "hosts_bloqueados": sorted(_HOSTS_BLOQUEADOS),
+    })
 
 
 if __name__ == "__main__":
