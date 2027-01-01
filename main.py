@@ -660,7 +660,7 @@ _AM_CIRCUITO_ABIERTO_HASTA = 0.0
 
 
 def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, memoria_vistos=None):
-    global _AM_CIRCUITO_ABIERTO_HASTA, _HISPANA_CIRCUITO_HASTA
+    global _AM_CIRCUITO_ABIERTO_HASTA, _HISPANA_CIRCUITO_HASTA, _HISPANA_BACKOFF_FACTOR
     offset, mem = (pagina - 1) * 10, (memoria_vistos or set())
     consultas = construir_consultas_pandora(termino)
     s, hubo_error_red, todos_docs, claves_acum, raw_hits_total = _crear_sesion_cffi(), False, [], set(), 0
