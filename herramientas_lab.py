@@ -1361,12 +1361,18 @@ def renderizar_con_departamento_audiovisual(
     voz_m = str((aud_r if isinstance(aud_r, dict) else {}).get("motor_voz") or "-")
     qa_d = qa_r if isinstance(qa_r, dict) else {}
     aprob = bool(qa_d.get("aprobado", False))
+    pendiente = bool(qa_d.get("pendiente_revision_humana", False))
     print(
         f"   [Depto Audiovisual] modo={modo_usado} | cof={cof_usada} | "
         f"fotos={fotos_n} ilus={ilus_n} | voz={voz_m} | "
         f"QA={aprob} ({qa_d.get('nota_1_10')}/10, vision={qa_d.get('vision_verificada')})"
     )
-    if not aprob:
+    if pendiente:
+        print(
+            "   [QA PENDIENTE REVISIÓN HUMANA Depto] "
+            f"{redactar_secretos(str(qa_d.get('motivo') or ''))[:220]}"
+        )
+    elif not aprob:
         print(f"   [QA FAIL Depto] {redactar_secretos(str(qa_d.get('motivo') or ''))[:220]}")
     return dossier
 

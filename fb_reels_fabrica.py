@@ -916,6 +916,22 @@ def renderizar_reel_facebook(
                         "diagnostico_duro": str(qa_d.get("motivo") or "QA Departamento Visión OK"),
                         "origen_qa": "departamento_audiovisual",
                     }
+                pendiente_dep = bool(qa_d.get("pendiente_revision_humana", False))
+                if not pendiente_dep:
+                    reg_dep = dossier_dep.get("registro_guion")
+                    if isinstance(reg_dep, dict):
+                        reg_qa = reg_dep.get("qa")
+                        if isinstance(reg_qa, dict):
+                            pendiente_dep = bool(reg_qa.get("pendiente_revision_humana", False))
+                if pendiente_dep:
+                    motivo_pend = str(qa_d.get("motivo") or "Posible lectura errónea del juez visual")[:260]
+                    return False, f"QA Departamento pendiente de revisión humana: {motivo_pend}", {
+                        "aprobado": False,
+                        "pendiente_revision_humana": True,
+                        "nota_1_10": nota_dep,
+                        "diagnostico_duro": motivo_pend,
+                        "origen_qa": "departamento_audiovisual",
+                    }
                 audit_vis = _auditar_mp4_fail_closed(
                     salida_mp4.read_bytes(),
                     modo_elegido,
@@ -1133,6 +1149,7 @@ def renderizar_pendientes_suite_omnicanal(
 
     renderizados: list[dict[str, object]] = []
     fallidos: list[dict[str, object]] = []
+    pendientes_revision: list[dict[str, object]] = []
 
     for r in rows:
         id_prog = str(r["id_prog"])
@@ -1191,7 +1208,8 @@ def renderizar_pendientes_suite_omnicanal(
             audit_vis = {}
 
         ahora = utc_now_iso()
-        if not ok:
+        pendiente_rev = bool(audit_vis.get("pendiente_revision_humana", False))
+        if not ok and not pendiente_rev:
             conn.execute(
                 "UPDATE programadas_plataforma SET estado = 'RECHAZADO_QA_VISUAL', resultado_auditoria = ?, actualizado_en = ? WHERE id_prog = ?",
                 (msg[:300], ahora, id_prog),
@@ -1213,6 +1231,49 @@ def renderizar_pendientes_suite_omnicanal(
             mp4_path, f"{plat_raw.upper()}_{id_pieza}.mp4", plataforma=plat_enum,
         )
         _actualizar_drive_en_registro_departamento(payload, drive_url)
+        if pendiente_rev:
+            media_pend = drive_url or str(mp4_path)
+            res_pend = f"PENDIENTE_REVISION_HUMANA: {msg}"[:300]
+            conn.execute(
+                """
+                UPDATE programadas_plataforma
+                SET media_url = ?, estado = 'PENDIENTE_REVISION', resultado_auditoria = ?, actualizado_en = ?
+                WHERE id_prog = ?
+                """,
+                (media_pend, res_pend, ahora, id_prog),
+            )
+            if drive_url:
+                conn.execute(
+                    """
+                    UPDATE cola_editorial_plataforma
+                    SET estado = 'PENDIENTE_REVISION', media_url = ?, drive_file_id = ?, notas_editor = ?, actualizado_en = ?
+                    WHERE id_pieza = ?
+                    """,
+                    (drive_url, extraer_drive_file_id(drive_url), res_pend[:400], ahora, id_pieza),
+                )
+            else:
+                conn.execute(
+                    "UPDATE cola_editorial_plataforma SET estado = 'PENDIENTE_REVISION', notas_editor = ?, actualizado_en = ? WHERE id_pieza = ?",
+                    (res_pend[:400], ahora, id_pieza),
+                )
+            conn.commit()
+            pendientes_revision.append(
+                {
+                    "id_prog": id_prog,
+                    "id_pieza": id_pieza,
+                    "plataforma": plat_raw,
+                    "mp4_local": str(mp4_path),
+                    "drive_url": drive_url,
+                    "motivo": msg[:260],
+                }
+            )
+            _avisar_tg_fb(
+                tg_hub,
+                f"⚠️ <b>QA dudoso · pendiente de revisión humana [{html.escape(plat_raw.upper())}]</b> · <code>{html.escape(id_prog)}</code>\n"
+                f"{html.escape(msg[:300])}",
+            )
+            continue
+
         media_programada = (
             str(mp4_path)
             if plat_enum in (Plataforma.YOUTUBE_SHORTS, Plataforma.YOUTUBE_LONG, Plataforma.TIKTOK)
@@ -1246,7 +1307,7 @@ def renderizar_pendientes_suite_omnicanal(
             }
         )
 
-    return {"renderizados": renderizados, "fallidos": fallidos}
+    return {"renderizados": renderizados, "fallidos": fallidos, "pendientes_revision": pendientes_revision}
 
 
 def preparar_guiones_facebook(
@@ -1404,7 +1465,8 @@ def renderizar_guiones_aprobados(
             msg = f"Excepción en render: {redactar_secretos(str(exc_ren))[:260]}"
             audit_vis = {}
 
-        if not ok:
+        pendiente_rev = bool(audit_vis.get("pendiente_revision_humana", False))
+        if not ok and not pendiente_rev:
             conn.execute(
                 """
                 UPDATE telegram_aprobaciones
@@ -1452,18 +1514,31 @@ def renderizar_guiones_aprobados(
         enviado_ok = False
         if tg_hub is not None:
             nota_v = html.escape(str(audit_vis.get("nota_1_10") or "-"))
-            dict_v = html.escape(str(audit_vis.get("diagnostico_duro") or "QA visual aprobado")[:220])
+            dict_origen = audit_vis.get("diagnostico_duro") or (
+                "QA visual aprobado" if not pendiente_rev else msg
+            )
+            dict_v = html.escape(str(dict_origen)[:220])
             estilo_esc = html.escape(str(payload.get("estilo_fb") or "FacebookMemoria"))
             slot_esc = html.escape(str(row["slot_propuesto_madrid"] or ""))
             tit_esc = html.escape(tit_raw)
-            caption_vid = (
-                f"🎬 <b>VÍDEO [FACEBOOK] · FASE 2/2 (QA VISIÓN OK)</b>\n"
-                f"<b>ID:</b> <code>{html.escape(aid)}</code> · <b>Modo:</b> {estilo_esc}\n"
-                f"<b>Auditoría visual:</b> ✅ {nota_v}/10 · {dict_v}\n"
-                f"<b>Programado (ES):</b> {slot_esc}\n\n"
-                f"<b>{tit_esc}</b>\n\n"
-                "Revisa y aprueba desde la Suite Web (o aquí como respaldo)."
-            )
+            if pendiente_rev:
+                caption_vid = (
+                    "⚠️ <b>VÍDEO [FACEBOOK] · PENDIENTE DE REVISIÓN HUMANA</b>\n"
+                    f"<b>ID:</b> <code>{html.escape(aid)}</code> · <b>Modo:</b> {estilo_esc}\n"
+                    f"<b>Auditoría visual:</b> ⚠️ {nota_v}/10 · {dict_v}\n"
+                    f"<b>Programado (ES):</b> {slot_esc}\n\n"
+                    f"<b>{tit_esc}</b>\n\n"
+                    "El QA citó una errata dudosa. Revisa el vídeo y aprueba o rechaza."
+                )
+            else:
+                caption_vid = (
+                    f"🎬 <b>VÍDEO [FACEBOOK] · FASE 2/2 (QA VISIÓN OK)</b>\n"
+                    f"<b>ID:</b> <code>{html.escape(aid)}</code> · <b>Modo:</b> {estilo_esc}\n"
+                    f"<b>Auditoría visual:</b> ✅ {nota_v}/10 · {dict_v}\n"
+                    f"<b>Programado (ES):</b> {slot_esc}\n\n"
+                    f"<b>{tit_esc}</b>\n\n"
+                    "Revisa y aprueba desde la Suite Web (o aquí como respaldo)."
+                )
             enviado_ok = tg_hub.enviar_video_revision(
                 aprobacion_id=aid, ruta_mp4=mp4_path, caption_html=caption_vid, preview_url=drive_url,
             )
@@ -1481,7 +1556,14 @@ def renderizar_guiones_aprobados(
                     f"⚠️ <b>Reel renderizado pero falló sendVideo en Telegram</b> · <code>{html.escape(aid)}</code>\n"
                     f"<b>Estado en DB:</b> <code>PENDIENTE_VIDEO_ENVIO</code>{link_dr}",
                 )
-        renderizados.append({"aprobacion_id": aid, "drive_url": drive_url, "enviado_telegram": enviado_ok})
+        renderizados.append(
+            {
+                "aprobacion_id": aid,
+                "drive_url": drive_url,
+                "enviado_telegram": enviado_ok,
+                "pendiente_revision_humana": pendiente_rev,
+            }
+        )
 
     return {"renderizados": renderizados, "fallidos": fallidos}
 

@@ -18,7 +18,7 @@ import tempfile
 import time
 import unicodedata
 import wave
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -730,6 +730,9 @@ class VeredictoQA:
     frames_ok: bool
     vision_verificada: bool
     tira_qa_path: str
+    pendiente_revision_humana: bool = False
+    intentos_qa: int = 1
+    motivo_primer_intento: str = ""
 
 
 def agente_showrunner(
@@ -1908,6 +1911,11 @@ def _actualizar_registro_guion_qa(
 ) -> None:
     """Añade el veredicto del QA y la ruta del vídeo al mismo JSON del guion."""
     citas_ausentes = _citas_ausentes_en_guion_final(qa.motivo, registro)
+    estado_qa = (
+        "PENDIENTE_REVISION_HUMANA"
+        if qa.pendiente_revision_humana
+        else ("APROBADO" if qa.aprobado else "RECHAZADO")
+    )
     qa_resumen: dict[str, object] = {
         "aprobado": qa.aprobado,
         "nota": qa.nota_1_10,
@@ -1915,7 +1923,12 @@ def _actualizar_registro_guion_qa(
         "vision_verificada": qa.vision_verificada,
         "posible_lectura_erronea_juez": bool(citas_ausentes),
         "citas_qa_ausentes": citas_ausentes,
+        "pendiente_revision_humana": qa.pendiente_revision_humana,
+        "estado_qa": estado_qa,
+        "intentos_qa": qa.intentos_qa,
     }
+    if qa.motivo_primer_intento:
+        qa_resumen["motivo_primer_intento"] = qa.motivo_primer_intento
     video_txt = str(video_path) if video_path is not None else ""
     registro["qa"] = qa_resumen
     registro["video_path"] = video_txt
@@ -3174,6 +3187,71 @@ def _cargar_fotos_desde_lista(
     return activos
 
 
+def _ejecutar_qa_con_reintento_por_lectura_dudosa(
+    *,
+    brief: BriefShowrunner,
+    rigor: RigorMurcianoSpec,
+    guion: GuionYMontajePlan,
+    mp4_final: Path | None,
+    tira_out_path: Path,
+    fail_closed_sin_vision: bool,
+    registro: dict[str, object],
+) -> VeredictoQA:
+    """Ejecuta el QA; si rechaza citando palabras ausentes, repite una vez o deja pendiente humano."""
+    qa = agente_juez_qa_fail_closed(
+        brief,
+        rigor,
+        guion,
+        mp4_final,
+        tira_out_path=tira_out_path,
+        fail_closed_sin_vision=fail_closed_sin_vision,
+    )
+    _actualizar_registro_guion_qa(registro, qa, mp4_final)
+    qa_reg = registro.get("qa")
+    if qa.aprobado or not (isinstance(qa_reg, dict) and bool(qa_reg.get("posible_lectura_erronea_juez"))):
+        return qa
+
+    print("   [Depto Guion IA][QA] Posible lectura errónea del juez visual; repitiendo QA una vez.")
+    try:
+        qa2 = agente_juez_qa_fail_closed(
+            brief,
+            rigor,
+            guion,
+            mp4_final,
+            tira_out_path=tira_out_path,
+            fail_closed_sin_vision=fail_closed_sin_vision,
+        )
+    except Exception as exc_reintento:
+        print(
+            "   [Depto Guion IA][QA] Falló el reintento "
+            f"({type(exc_reintento).__name__}); pieza pendiente de revisión humana."
+        )
+        qa_pend = replace(
+            qa,
+            intentos_qa=2,
+            pendiente_revision_humana=True,
+            motivo_primer_intento=qa.motivo,
+        )
+        _actualizar_registro_guion_qa(registro, qa_pend, mp4_final)
+        return qa_pend
+
+    citas2 = _citas_ausentes_en_guion_final(qa2.motivo, registro)
+    pendiente = (not qa2.aprobado) and bool(citas2)
+    qa_final = replace(
+        qa2,
+        intentos_qa=2,
+        pendiente_revision_humana=pendiente,
+        motivo_primer_intento=qa.motivo,
+    )
+    _actualizar_registro_guion_qa(registro, qa_final, mp4_final)
+    if pendiente:
+        print(
+            "   [Depto Guion IA][QA] El reintento vuelve a citar palabras ausentes; "
+            "pieza pendiente de revisión humana."
+        )
+    return qa_final
+
+
 def _renderizar_y_auditar(
     *,
     brief: BriefShowrunner,
@@ -3230,16 +3308,16 @@ def _renderizar_y_auditar(
             )
             mp4_final = salida_mp4
 
-    qa = agente_juez_qa_fail_closed(
-        brief,
-        rigor,
-        guion,
-        mp4_final,
+    registro_actual = registro_guion if registro_guion is not None else {}
+    qa = _ejecutar_qa_con_reintento_por_lectura_dudosa(
+        brief=brief,
+        rigor=rigor,
+        guion=guion,
+        mp4_final=mp4_final,
         tira_out_path=salida_mp4.with_suffix(".qa.jpg"),
         fail_closed_sin_vision=(not qa_offline and _hay_claves_ia()),
+        registro=registro_actual,
     )
-    registro_actual = registro_guion if registro_guion is not None else {}
-    _actualizar_registro_guion_qa(registro_actual, qa, mp4_final)
 
     dossier: dict[str, object] = {
         "generado_en": utc_now_iso(),
@@ -3531,8 +3609,9 @@ def main() -> int:
 
     qa_obj = res.get("qa")
     aprobado = bool(qa_obj.get("aprobado", False)) if isinstance(qa_obj, dict) else False
+    qa_pendiente = bool(qa_obj.get("pendiente_revision_humana", False)) if isinstance(qa_obj, dict) else False
     print(redactar_secretos(json.dumps({"ok": aprobado, "modo": res["brief_showrunner"], "qa": qa_obj}, ensure_ascii=False)))
-    return 2 if (args.strict_exit and not aprobado) else 0
+    return 2 if (args.strict_exit and not aprobado and not qa_pendiente) else 0
 
 
 if __name__ == "__main__":
