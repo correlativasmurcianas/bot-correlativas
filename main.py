@@ -657,10 +657,20 @@ def _extraer_registros_hispana_sru(xml_text: str, q_usada: str, mem: set) -> tup
 
 
 _AM_CIRCUITO_ABIERTO_HASTA = 0.0
+# Caché negativa Archivo Murcia: consultas con 0 resultados no se reintentan en el turno
+_AM_CACHE_NEGATIVO: dict[tuple[str, int], float] = {}
+
+
+_REG_CIRCUITO_HASTA = 0.0
+# Caché negativa RegMurcia: consultas con 0 resultados no se reintentan en el turno
+_REG_CACHE_NEGATIVO: dict[tuple[str, int], float] = {}
+
+
+_HISPANA_CIRCUITO_HASTA = 0.0
 
 
 def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, memoria_vistos=None):
-    global _AM_CIRCUITO_ABIERTO_HASTA, _HISPANA_CIRCUITO_HASTA, _HISPANA_BACKOFF_FACTOR
+    global _AM_CIRCUITO_ABIERTO_HASTA, _AM_CACHE_NEGATIVO, _REG_CIRCUITO_HASTA, _REG_CACHE_NEGATIVO, _HISPANA_CIRCUITO_HASTA, _HISPANA_BACKOFF_FACTOR
     offset, mem = (pagina - 1) * 10, (memoria_vistos or set())
     consultas = construir_consultas_pandora(termino)
     s, hubo_error_red, todos_docs, claves_acum, raw_hits_total = _crear_sesion_cffi(), False, [], set(), 0
@@ -690,6 +700,11 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
                 for q, desc in consultas[:4]:
                     if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                         break
+                    # Caché negativa Archivo Murcia: consulta con 0 resultados no se reintenta en el turno
+                    clave_am_cache = (q, offset)
+                    if clave_am_cache in _AM_CACHE_NEGATIVO and time.time() < _AM_CACHE_NEGATIVO[clave_am_cache]:
+                        print(f"   [Archivo Murcia] ({q}) -> caché negativa (0 resultados, expira en {int(_AM_CACHE_NEGATIVO[clave_am_cache] - time.time())}s)")
+                        continue
                     _metrica_fuente("Archivo Murcia", "peticiones")
                     r = s.get(f"{base_am}/results.vm?o=AND&w={quote(q)}&f=text&l=15&t=%2Bcreation&g=pages&s={offset}&c=1&lang=es&view=hemeroteca", timeout=12)
                     if r.status_code in (401, 403, 429, 451):
@@ -704,6 +719,9 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
                     docs, raw_am = _extraer_docs_archivo_murcia(r.text, base_am, q, mem) if r.status_code == 200 else ([], 0)
                     raw_hits_total += raw_am
                     print(f"   [Archivo Murcia] ({desc}) -> HTTP {r.status_code} | {len(docs)} nuevas (brutos={raw_am})")
+                    if len(docs) == 0:
+                        # Caché negativa: 0 resultados -> no reintentar hasta expirar backoff
+                        _AM_CACHE_NEGATIVO[clave_am_cache] = time.time() + 300
                     _agregar_lote(docs)
                     if len(todos_docs) >= 6:
                         break
@@ -728,27 +746,37 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
 
     base_reg = "http://hemeroteca.regmurcia.com"
     try:
-        _metrica_fuente("RegMurcia", "peticiones")
-        r_reg_idx = s.get(f"{base_reg}/index.vm?lang=es", timeout=10)
-        if r_reg_idx.status_code == 200:
-            _metrica_fuente("RegMurcia", "ok")
+        if time.time() < _REG_CIRCUITO_HASTA:
+            print("   [RegMurcia] Omitido: circuito abierto tras bloqueo HTTP (403/429)")
         else:
-            _metrica_fuente("RegMurcia", "errores")
+            _metrica_fuente("RegMurcia", "peticiones")
+            r_reg_idx = s.get(f"{base_reg}/index.vm?lang=es", timeout=10)
+            if r_reg_idx.status_code == 200:
+                _metrica_fuente("RegMurcia", "ok")
+            elif r_reg_idx.status_code in (401, 403, 429, 451) or r_reg_idx.status_code >= 500:
+                _metrica_fuente("RegMurcia", "bloqueos")
+                _REG_CIRCUITO_HASTA = time.time() + 3600
+                print(f"   [RegMurcia] Circuito abierto 60 min: índice HTTP {r_reg_idx.status_code}")
+            else:
+                _metrica_fuente("RegMurcia", "errores")
         for q_reg, _ in consultas[:3]:
             if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                 break
             q = q_reg.replace('"', '').strip() or q_reg
+            # Caché negativa RegMurcia: consulta con 0 resultados no se reintenta en el turno
+            clave_reg_cache = (q, offset)
+            if clave_reg_cache in _REG_CACHE_NEGATIVO and time.time() < _REG_CACHE_NEGATIVO[clave_reg_cache]:
+                print(f"   [RegMurcia] ({q}) -> caché negativa (0 resultados, expira en {int(_REG_CACHE_NEGATIVO[clave_reg_cache] - time.time())}s)")
+                continue
             _metrica_fuente("RegMurcia", "peticiones")
             r = s.get(f"{base_reg}/results.vm?o=AND&w={quote(q)}&f=text&t=%2Bcreation&g=pages&view=hemeroteca&l=15&s={offset}&lang=es", timeout=12)
             if r.status_code == 200:
                 _metrica_fuente("RegMurcia", "ok")
-            elif r.status_code in (401, 403, 429, 451):
-                _metrica_fuente("RegMurcia", "bloqueos")
-            else:
-                _metrica_fuente("RegMurcia", "errores")
-            if r.status_code == 200:
                 matches = list(re.finditer(r'href=["\']([^"\']*(?:page|issue)\.vm[^"\']*)["\']', r.text, re.I))
                 raw_hits_total += len(matches)
+                if len(matches) == 0:
+                    # Caché negativa: 0 resultados -> no reintentar hasta expirar backoff
+                    _REG_CACHE_NEGATIVO[clave_reg_cache] = time.time() + 300
                 vistos, lote_rm = set(), []
                 for idx, m in enumerate(matches[:12]):
                     full = urljoin(base_reg + "/", m.group(1).replace("&amp;", "&"))
@@ -769,6 +797,13 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
                 _agregar_lote(lote_rm)
                 if lote_rm:
                     break
+            elif r.status_code in (401, 403, 429, 451):
+                _metrica_fuente("RegMurcia", "bloqueos")
+                _REG_CIRCUITO_HASTA = time.time() + 3600
+                print(f"   [RegMurcia] Circuito abierto 60 min: resultados HTTP {r.status_code}")
+                break
+            else:
+                _metrica_fuente("RegMurcia", "errores")
     except Exception:
         hubo_error_red = True
 
