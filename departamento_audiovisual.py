@@ -3207,8 +3207,7 @@ def _ejecutar_qa_con_reintento_por_lectura_dudosa(
         fail_closed_sin_vision=fail_closed_sin_vision,
     )
     _actualizar_registro_guion_qa(registro, qa, mp4_final)
-    qa_reg = registro.get("qa")
-    if qa.aprobado or not (isinstance(qa_reg, dict) and bool(qa_reg.get("posible_lectura_erronea_juez"))):
+    if qa.aprobado or not _citas_ausentes_en_guion_final(qa.motivo, registro):
         return qa
 
     print("   [Depto Guion IA][QA] Posible lectura errónea del juez visual; repitiendo QA una vez.")

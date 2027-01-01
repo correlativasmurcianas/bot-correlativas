@@ -916,14 +916,7 @@ def renderizar_reel_facebook(
                         "diagnostico_duro": str(qa_d.get("motivo") or "QA Departamento Visión OK"),
                         "origen_qa": "departamento_audiovisual",
                     }
-                pendiente_dep = bool(qa_d.get("pendiente_revision_humana", False))
-                if not pendiente_dep:
-                    reg_dep = dossier_dep.get("registro_guion")
-                    if isinstance(reg_dep, dict):
-                        reg_qa = reg_dep.get("qa")
-                        if isinstance(reg_qa, dict):
-                            pendiente_dep = bool(reg_qa.get("pendiente_revision_humana", False))
-                if pendiente_dep:
+                if bool(qa_d.get("pendiente_revision_humana", False)):
                     motivo_pend = str(qa_d.get("motivo") or "Posible lectura errónea del juez visual")[:260]
                     return False, f"QA Departamento pendiente de revisión humana: {motivo_pend}", {
                         "aprobado": False,
@@ -1242,20 +1235,14 @@ def renderizar_pendientes_suite_omnicanal(
                 """,
                 (media_pend, res_pend, ahora, id_prog),
             )
-            if drive_url:
-                conn.execute(
-                    """
-                    UPDATE cola_editorial_plataforma
-                    SET estado = 'PENDIENTE_REVISION', media_url = ?, drive_file_id = ?, notas_editor = ?, actualizado_en = ?
-                    WHERE id_pieza = ?
-                    """,
-                    (drive_url, extraer_drive_file_id(drive_url), res_pend[:400], ahora, id_pieza),
-                )
-            else:
-                conn.execute(
-                    "UPDATE cola_editorial_plataforma SET estado = 'PENDIENTE_REVISION', notas_editor = ?, actualizado_en = ? WHERE id_pieza = ?",
-                    (res_pend[:400], ahora, id_pieza),
-                )
+            conn.execute(
+                """
+                UPDATE cola_editorial_plataforma
+                SET estado = 'PENDIENTE_REVISION', media_url = ?, drive_file_id = ?, notas_editor = ?, actualizado_en = ?
+                WHERE id_pieza = ?
+                """,
+                (media_pend, extraer_drive_file_id(drive_url), res_pend[:400], ahora, id_pieza),
+            )
             conn.commit()
             pendientes_revision.append(
                 {

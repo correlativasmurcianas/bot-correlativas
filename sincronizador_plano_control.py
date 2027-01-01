@@ -554,7 +554,20 @@ def _importar_programadas_desde_sheets(
 
 
 def promover_aprobadas_a_programadas(conn: sqlite3.Connection) -> int:
-    """Promueve piezas `APROBADO` / `LISTO_PILOTO` desde `cola_editorial_plataforma` a `programadas_plataforma`."""
+    """Promueve piezas aprobadas de la cola y libera las pendientes de revisión humana cuando el editor las aprueba."""
+    liberadas = conn.execute(
+        """
+        UPDATE programadas_plataforma
+        SET estado = 'PROGRAMADO', actualizado_en = ?
+        WHERE estado = 'PENDIENTE_REVISION'
+          AND TRIM(COALESCE(media_url, '')) <> ''
+          AND id_pieza IN (
+              SELECT id_pieza FROM cola_editorial_plataforma
+              WHERE estado IN ('APROBADO', 'LISTO_PILOTO')
+          )
+        """,
+        (utc_now_iso(),),
+    ).rowcount
     rows = conn.execute(
         """
         SELECT c.* FROM cola_editorial_plataforma c
@@ -566,7 +579,7 @@ def promover_aprobadas_a_programadas(conn: sqlite3.Connection) -> int:
         ORDER BY c.actualizado_en ASC
         """
     ).fetchall()
-    promovidas = 0
+    promovidas = liberadas
     ahora_utc = datetime.now(timezone.utc)
     ahora_iso = utc_now_iso()
 
