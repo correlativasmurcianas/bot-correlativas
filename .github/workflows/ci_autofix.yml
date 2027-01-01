@@ -33,6 +33,7 @@ jobs:
       contents: read
       packages: read
     container:
+      # TODO: Reemplazar :latest por el digest SHA real de GHCR (pendiente de autenticación GHCR)
       image: ghcr.io/correlativasmurcianas/correlativas-base:latest
       credentials:
         username: ${{ github.actor }}
@@ -42,12 +43,12 @@ jobs:
       has_patch: ${{ steps.run_fix.outputs.has_patch }}
     steps:
       - name: Checkout repositorio (main)
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: main
 
       - name: Configurar uv (para ty)
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
 
       - name: Ejecutar auto-fixer fail-closed (Ruff + ty + tests_sistema.py)
         id: run_fix
@@ -77,7 +78,7 @@ jobs:
 
       - name: Subir patch verificado
         if: steps.run_fix.outputs.has_patch == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: autofix-guardian-bundle
           path: |
@@ -95,13 +96,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout repositorio (main)
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: main
           fetch-depth: 0
 
       - name: Descargar patch verificado
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: autofix-guardian-bundle
 

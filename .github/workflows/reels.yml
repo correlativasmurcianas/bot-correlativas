@@ -30,6 +30,7 @@ jobs:
   fabricar-reels:
     runs-on: ubuntu-24.04
     container:
+      # TODO: Reemplazar :latest por el digest SHA real de GHCR (pendiente de autenticación GHCR)
       image: ghcr.io/correlativasmurcianas/correlativas-base:latest
       credentials:
         username: ${{ github.actor }}
@@ -38,7 +39,7 @@ jobs:
 
     steps:
       - name: Clonar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Enlazar e hidratar Remotion preinstalado
         if: hashFiles('remotion_tv/package.json') != ''
@@ -79,7 +80,7 @@ jobs:
 
       - name: Guardar registro de guiones del departamento
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: guiones-departamento-${{ github.run_number }}
           path: estado/guiones_departamento/

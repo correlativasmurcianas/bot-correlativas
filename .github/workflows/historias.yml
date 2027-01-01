@@ -33,6 +33,7 @@ jobs:
   crear_story:
     runs-on: ubuntu-24.04
     container:
+      # TODO: Reemplazar :latest por el digest SHA real de GHCR (pendiente de autenticación GHCR)
       image: ghcr.io/correlativasmurcianas/correlativas-base:latest
       credentials:
         username: ${{ github.actor }}
@@ -40,7 +41,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Ejecutar Curador de Stories
         env:
