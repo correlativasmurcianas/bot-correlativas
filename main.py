@@ -41,6 +41,18 @@ try:
 except Exception:
     trafilatura = None
 
+# ---------------------------------------------------------------------------
+# Nivel B: docling para OCR/HTR de PDFs escaneados sin texto embebido
+# ---------------------------------------------------------------------------
+try:
+    from docling.document_converter import DocumentConverter
+    from docling.datamodel.document import ConversionResult
+    DOCUMENT_CONVERTER_AVAILABLE = True
+except Exception:
+    DocumentConverter = None
+    ConversionResult = None
+    DOCUMENT_CONVERTER_AVAILABLE = False
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -59,6 +71,214 @@ def _sanear_env_input(val: str) -> str:
     return s
 
 
+# =============================================================================
+# Nivel B: APIs culturales oficiales (Hispana SRU, Europeana)
+# =============================================================================
+
+# Caché de respuestas de APIs culturales para evitar re-peticiones
+_APIS_CACHE: dict[tuple[str, str], tuple[list[dict], float]] = {}
+_APIS_CACHE_TTL_S = 6 * 3600  # 6 horas
+
+# Contadores de APIs culturales
+_METRICAS_APIS: dict[str, dict[str, int]] = {}
+
+
+def _metrica_api(nombre: str, campo: str, delta: int = 1) -> None:
+    est = _METRICAS_APIS.setdefault(
+        nombre, {"peticiones": 0, "ok": 0, "bloqueos": 0, "errores": 0, "resultados": 0}
+    )
+    est[campo] = est.get(campo, 0) + delta
+
+
+def _cache_apis_get(key: tuple[str, str]) -> tuple[list[dict], float] | None:
+    if key not in _APIS_CACHE:
+        return None
+    ts, datos = _APIS_CACHE[key]
+    if time.time() - ts > _APIS_CACHE_TTL_S:
+        _APIS_CACHE.pop(key, None)
+        return None
+    return datos
+
+
+def _cache_apis_set(key: tuple[str, str], datos: list[dict]) -> None:
+    _APIS_CACHE[key] = (time.time(), datos)
+
+
+# ---------------------------------------------------------------------------
+# Europeana API (https://api.europeana.eu/record/v2/search.json)
+# Fuente cultural gratuita con clave opcional. Busca en millones de objetos
+# digitalizados de archivos, bibliotecas y museos europeos.
+# ---------------------------------------------------------------------------
+_EUROPEANA_API_KEY = os.environ.get("EUROPEANA_API_KEY", "").strip()
+_EUROPEANA_BASE = "https://api.europeana.eu/record/v2/search.json"
+
+
+def _buscar_en_europeana(termino: str, max_resultados: int = 10) -> list[dict]:
+    """Busca en Europeana (archivos, bibliotecas, museos europeos).
+
+    Devuelve lista de dicts con claves: clave_doc, fuente, id, pagina, url_high,
+    url_img, fecha_pista, pista, termino_exitoso.
+    """
+    if not _EUROPEANA_API_KEY:
+        return []
+
+    cache_key = ("europeana", termino.lower().strip())
+    cached = _cache_apis_get(cache_key)
+    if cached is not None:
+        _metrica_api("europeana", "cache_hit")
+        return cached
+
+    params = {
+        "query": f'{termino} AND (Murcia OR "Semana Santa" OR cofradia OR procesion)',
+        "wskey": _EUROPEANA_API_KEY,
+        "rows": max_resultados,
+        "profile": "standard",
+    }
+
+    try:
+        r = _requests_get(_EUROPEANA_BASE, params=params, timeout=15)
+        if r.status_code != 200:
+            _metrica_api("europeana", "errores")
+            print(f"   [Europeana] HTTP {r.status_code}")
+            return []
+
+        data = r.json()
+        items = data.get("items", []) or []
+        resultados = []
+        for item in items:
+            titulo = (item.get("title") or [""])[0] if item.get("title") else ""
+            fecha = (
+                (item.get("edm:begin") or item.get("dc:date") or [""])[0]
+                if item.get("edm:begin") or item.get("dc:date")
+                else ""
+            )
+            enlace = (item.get("edm:isShownAt") or [""])[0] if item.get("edm:isShownAt") else ""
+            id_edo = (item.get("id") or [""])[0] if item.get("id") else ""
+
+            clave = f"EUROPEANA:{id_edo or titulo[:30]}"
+            resultados.append(
+                {
+                    "clave_doc": clave,
+                    "fuente": "Europeana",
+                    "id": id_edo or clave,
+                    "pagina": "1",
+                    "url_high": enlace or "",
+                    "url_img": enlace or "",
+                    "fecha_pista": fecha or "",
+                    "pista": f'Europeana: {titulo} | {fecha}',
+                    "termino_exitoso": termino,
+                }
+            )
+
+        _metrica_api("europeana", "ok")
+        _metrica_api("europeana", "resultados", len(resultados))
+        _cache_apis_set(cache_key, resultados)
+        print(f"   [Europeana] {len(resultados)} resultados para '{termino}'")
+        return resultados
+
+    except Exception as e:
+        _metrica_api("europeana", "errores")
+        print(f"   [Europeana] Error: {type(e).__name__}: {str(e)[:60]}")
+        return []
+
+
+def _requests_get(url: str, params: dict | None = None, timeout: int = 15):
+    """Wrapper para peticiones HTTP con requests."""
+    return requests.get(url, params=params, timeout=timeout)
+
+
+# ---------------------------------------------------------------------------
+# docling OCR/HTR para PDFs escaneados sin texto embebido
+# ---------------------------------------------------------------------------
+
+
+def _extraer_texto_con_docling(contenido_bytes: bytes, nombre_archivo: str = "documento.pdf") -> str:
+    """Extrae texto de PDF escaneado usando docling (OCR/HTR).
+
+    Devuelve el texto extraído o cadena vacía si falla.
+    """
+    if not DOCUMENT_CONVERTER_AVAILABLE:
+        print("   [docling] No disponible (no instalado)")
+        return ""
+
+    try:
+        import tempfile
+        import os as _os
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+            tf.write(contenido_bytes)
+            tmp_path = tf.name
+
+        try:
+            converter = DocumentConverter()
+            resultado: ConversionResult = converter.convert(tmp_path)
+            texto = (
+                resultado.document.export_to_markdown()
+                if hasattr(resultado.document, "export_to_markdown")
+                else str(resultado.document)
+            )
+            return texto or ""
+        finally:
+            try:
+                _os.unlink(tmp_path)
+            except Exception:
+                pass
+    except Exception as e:
+        print(f"   [docling] Error: {type(e).__name__}: {str(e)[:60]}")
+        return ""
+
+
+def _necesita_ocr(contenido_bytes: bytes, mime_type: str) -> bool:
+    """Detecta si un PDF probablemente necesita OCR (pocos caracteres de texto)."""
+    if mime_type != "application/pdf":
+        return False
+    if pymupdf is None:
+        return True  # Si no hay pymupdf, asumimos que necesita OCR
+    try:
+        doc = pymupdf.open(stream=contenido_bytes, filetype="pdf")
+        chars_totales = 0
+        paginas = min(3, doc.page_count)
+        for i in range(paginas):
+            pagina = doc[i]
+            chars_totales += len(pagina.get_text())
+        doc.close()
+        return chars_totales < 50  # Menos de 50 caracteres en 3 páginas = probablemente escaneado
+    except Exception:
+        return True
+
+
+def _extraer_texto_documento(contenido: bytes, mime_type: str, nombre_archivo: str = "documento.pdf") -> str:
+    """Extrae texto de un documento. Usa pymupdf primero, docling como respaldo para PDFs escaneados."""
+    if mime_type != "application/pdf":
+        return ""
+
+    # 1. Intentar con pymupdf (texto embebido)
+    if pymupdf is not None:
+        try:
+            doc = pymupdf.open(stream=contenido, filetype="pdf")
+            texto = ""
+            for pagina in doc:
+                texto += pagina.get_text()
+            doc.close()
+            if len(texto.strip()) >= 50:
+                return texto
+        except Exception:
+            pass
+
+    # 2. Si pymupdf no extrae suficiente texto, probar docling (OCR/HTR)
+    if DOCUMENT_CONVERTER_AVAILABLE:
+        texto_ocr = _extraer_texto_con_docling(contenido, nombre_archivo)
+        if texto_ocr and len(texto_ocr.strip()) >= 50:
+            print("   [docling] Texto extraído con OCR/HTR")
+            return texto_ocr
+
+    return ""
+
+
+# =============================================================================
+# Constantes y configuración del bot
+# =============================================================================
+
 RAW_SHEET_ID = os.environ.get("SHEET_ID", "").strip()
 RAW_DRIVE_ID = os.environ.get("DRIVE_FOLDER_ID", "").strip()
 GEMINI_KEYS_RAW = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -75,7 +295,7 @@ GEMINI_KEYS = [k.strip() for k in GEMINI_KEYS_RAW.split(",") if k.strip()]
 indice_clave = 0
 
 SHEET_ID = RAW_SHEET_ID.split("/d/")[1].split("/")[0] if "/d/" in RAW_SHEET_ID else RAW_SHEET_ID
-DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("folders/")[1].split("?")[0].split("/")[0] if "folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
+DRIVE_FOLDER_ID = RAW_DRIVE_ID.split("/folders/")[1].split("/")[0] if "/folders/" in RAW_DRIVE_ID else RAW_DRIVE_ID
 
 PESTANA_DATOS = "Hemeroteca"
 PESTANA_CONTROL = "Control_Bot"
@@ -116,6 +336,7 @@ def _publicar_resumen(resumen: dict[str, object]) -> None:
             fh.write("\n```\n")
     except OSError as exc:
         print(f"   [Resumen] No se pudo escribir step summary: {type(exc).__name__}")
+
 
 try:
     MODELOS_GEMINI = ia_comite.descubrir_modelos_gemini_gratis(rapido_primero=True)
@@ -924,6 +1145,24 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
         raw_hits_total += raw_w
         _agregar_lote(lote_w)
 
+    # --- NUEVO: Búsqueda en Europeana (API cultural oficial) ---
+    if (anio_min >= 1980 or ASUNTO_OBJETIVO) and pagina == 1 and (time.time() - inicio) <= MAX_SEGUNDOS_TURNO:
+        _metrica_api("europeana", "peticiones")
+        try:
+            lote_eu = _buscar_en_europeana(termino, max_resultados=10)
+            if lote_eu:
+                _metrica_api("europeana", "ok")
+                _metrica_api("europeana", "resultados", len(lote_eu))
+                print(f"   [Europeana] {len(lote_eu)} resultados para '{termino}'")
+                _agregar_lote(lote_eu)
+                raw_hits_total += len(lote_eu)
+            else:
+                _metrica_api("europeana", "ok")
+                print(f"   [Europeana] 0 resultados para '{termino}'")
+        except Exception as e:
+            _metrica_api("europeana", "errores")
+            print(f"   [Europeana] Error: {type(e).__name__}: {str(e)[:60]}")
+
     for q, _ in consultas[:2]:
         if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
             break
@@ -1061,6 +1300,12 @@ def descargar_facsimil(doc):
                 if r.content.startswith(b"\xff\xd8\xff"):
                     return _optimizar_imagen_para_ia(r.content), "jpg", "image/jpeg"
                 if r.content.startswith(b"%PDF"):
+                    # Nivel B: intentar extraer texto con docling si es PDF escaneado
+                    contenido_pdf = r.content
+                    texto_extraido = _extraer_texto_documento(contenido_pdf, "application/pdf", doc.get("origen_id", "documento.pdf"))
+                    if texto_extraido:
+                        # Devolver el texto extraído como contenido para el análisis de IA
+                        return texto_extraido.encode("utf-8"), "txt", "text/plain"
                     return r.content, "pdf", "application/pdf"
         except Exception as e:
             print(f"   [main L809] {type(e).__name__}: {str(e)[:60]}")
@@ -1242,6 +1487,7 @@ def main():
         "consultas_ia": consultas_ia,
         "segundos": int(time.time() - inicio),
         "fuentes": _METRICAS_FUENTES,
+        "apis": _METRICAS_APIS,
         "descartes": descartes,
     })
     _guardar_cache_negativa_regmurcia(sheets_svc)
