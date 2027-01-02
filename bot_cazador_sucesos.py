@@ -46,6 +46,16 @@ try:
 except Exception:
     trafilatura = None
 
+# Nivel B: docling para OCR/HTR de PDFs escaneados sin texto embebido
+try:
+    from docling.document_converter import DocumentConverter
+    from docling.datamodel.document import ConversionResult
+    DOCUMENT_CONVERTER_AVAILABLE = True
+except Exception:
+    DocumentConverter = None
+    ConversionResult = None
+    DOCUMENT_CONVERTER_AVAILABLE = False
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -637,7 +647,182 @@ def _buscar_web_y_carm(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], i
     return docs, raw_hits, cnt_web, cnt_carm
 
 
-def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | None, str]:
+# ---------------------------------------------------------------------------
+# Nivel B: Búsqueda en Prensa Histórica (BVPH) - nueva fuente de documentos
+# ---------------------------------------------------------------------------
+
+_BVPH_BASE = "https://prensahistorica.mcu.es/es/consulta/registro.do"
+
+
+def _buscar_bvph(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int]:
+    """Busca en BVPH (Biblioteca Virtual de Prensa Histórica) documentos relevantes.
+
+    Devuelve lista de dicts con claves: clave_doc, fuente, id, pagina, url_high,
+    url_img, fecha_pista, pista, termino_exitoso.
+    """
+    q_clean = re.sub(r"\s+", " ", q_raw.strip()).strip()
+    if not q_clean:
+        return [], 0
+
+    docs, vistos, raw_hits = [], set(), 0
+    try:
+        r = s.get(
+            "https://prensahistorica.mcu.es/es/consulta/resultado.do",
+            params={"q": q_clean, "pagina": pag, "resultado": 20},
+            timeout=12,
+        )
+        if r.status_code != 200:
+            return [], 0
+
+        soup = BeautifulSoup(r.text, "html.parser")
+        resultados = soup.find_all("div", class_="resultado") or soup.find_all("div", class_="item-resultado")
+
+        if not resultados:
+            for a in soup.find_all("a", href=True):
+                h = a["href"].strip()
+                if "registro.do?id=" not in h:
+                    continue
+                if h in vistos:
+                    continue
+                vistos.add(h)
+                raw_hits += 1
+                titulo = a.get_text(" ", strip=True)[:200]
+                clave = f"BVPH:{h.split('id=')[-1] if 'id=' in h else h[-20:]}"
+                if clave in mem:
+                    continue
+                docs.append({
+                    "clave_doc": clave, "fuente": "BVPH (Biblioteca Virtual Prensa Histórica)",
+                    "id": h.split("id=")[-1] if "id=" in h else clave[-20:],
+                    "pagina": str(pag),
+                    "url_high": urljoin("https://prensahistorica.mcu.es", h),
+                    "url_img": urljoin("https://prensahistorica.mcu.es", h),
+                    "fecha_pista": "",
+                    "pista": f"BVPH: {titulo}",
+                    "termino_exitoso": q_clean,
+                })
+        else:
+            for res in resultados[:10]:
+                raw_hits += 1
+                a = res.find("a", href=True)
+                if not a:
+                    continue
+                h = a["href"].strip()
+                if h in vistos:
+                    continue
+                vistos.add(h)
+                raw_hits += 1
+                clave = f"BVPH:{h.split('id=')[-1] if 'id=' in h else h[-20:]}"
+                if clave in mem:
+                    continue
+                titulo = a.get_text(" ", strip=True)[:200]
+                fecha = ""
+                fecha_el = res.find(["span", "div", "td"], class_=re.compile(r"fecha|date|anno|anio", re.I))
+                if fecha_el:
+                    fecha = fecha_el.get_text(" ", strip=True)[:10]
+                docs.append({
+                    "clave_doc": clave, "fuente": "BVPH (Biblioteca Virtual Prensa Histórica)",
+                    "id": h.split("id=")[-1] if "id=" in h else clave[-20:],
+                    "pagina": str(pag),
+                    "url_high": urljoin("https://prensahistorica.mcu.es", h),
+                    "url_img": urljoin("https://prensahistorica.mcu.es", h),
+                    "fecha_pista": fecha,
+                    "pista": f"BVPH: {titulo} | {fecha}",
+                    "termino_exitoso": q_clean,
+                })
+    except Exception as e:
+        print(f"   [bot_cazador L_BVPH] {type(e).__name__}: {str(e)[:60]}")
+    return docs, raw_hits
+
+
+# =============================================================================
+# Nivel B: docling OCR/HTR para PDFs escaneados sin texto embebido
+# =============================================================================
+
+
+def _extraer_texto_con_docling(contenido_bytes: bytes, nombre_archivo: str = "documento.pdf") -> str:
+    """Extrae texto de PDF escaneado usando docling (OCR/HTR).
+
+    Devuelve el texto extraído o cadena vacía si falla.
+    """
+    if not DOCUMENT_CONVERTER_AVAILABLE:
+        print("   [docling] No disponible (no instalado)")
+        return ""
+
+    try:
+        import tempfile
+        import os as _os
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+            tf.write(contenido_bytes)
+            tmp_path = tf.name
+
+        try:
+            converter = DocumentConverter()
+            resultado: ConversionResult = converter.convert(tmp_path)
+            texto = (
+                resultado.document.export_to_markdown()
+                if hasattr(resultado.document, "export_to_markdown")
+                else str(resultado.document)
+            )
+            return texto or ""
+        finally:
+            try:
+                _os.unlink(tmp_path)
+            except Exception:
+                pass
+    except Exception as e:
+        print(f"   [docling] Error: {type(e).__name__}: {str(e)[:60]}")
+        return ""
+
+
+def _necesita_ocr(contenido_bytes: bytes, mime_type: str) -> bool:
+    """Detecta si un PDF probablemente necesita OCR (pocos caracteres de texto)."""
+    if mime_type != "application/pdf":
+        return False
+    if pymupdf is None:
+        return True  # Si no hay pymupdf, asumimos que necesita OCR
+    try:
+        doc = pymupdf.open(stream=contenido_bytes, filetype="pdf")
+        chars_totales = 0
+        paginas = min(3, doc.page_count)
+        for i in range(paginas):
+            pagina = doc[i]
+            chars_totales += len(pagina.get_text())
+        doc.close()
+        return chars_totales < 50  # Menos de 50 caracteres en 3 páginas = probablemente escaneado
+    except Exception:
+        return True
+
+
+def _extraer_texto_documento(contenido: bytes, mime_type: str, nombre_archivo: str = "documento.pdf") -> str:
+    """Extrae texto de un documento. Usa pymupdf primero, docling como respaldo para PDFs escaneados."""
+    if mime_type != "application/pdf":
+        return ""
+
+    # 1. Intentar con pymupdf (texto embebido)
+    if pymupdf is not None:
+        try:
+            doc = pymupdf.open(stream=contenido, filetype="pdf")
+            texto = ""
+            for pagina in doc:
+                texto += pagina.get_text()
+            doc.close()
+            if len(texto.strip()) >= 50:
+                return texto
+        except Exception:
+            pass
+
+    # 2. Si pymupdf no extrae suficiente texto, probar docling (OCR/HTR)
+    if DOCUMENT_CONVERTER_AVAILABLE:
+        texto_ocr = _extraer_texto_con_docling(contenido, nombre_archivo)
+        if texto_ocr and len(texto_ocr.strip()) >= 50:
+            print("   [docling] Texto extraído con OCR/HTR")
+            return texto_ocr
+
+    return ""
+
+
+def _extraer_registros_hispana_sru(xml_text: str, q_usada: str, mem: set) -> tuple[list[dict], int]:
     if doc["origen"] == "LV":
         try:
             rp = _http_get_con_reintento(s, doc["url_pagina"], timeout=14)
@@ -646,7 +831,7 @@ def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | 
             for up in re.findall(r'href=["\'](https://hemeroteca\.laverdad\.es/files/download/[^"\']+\.pdf)["\']', rp.text, re.I):
                 rf = _http_get_con_reintento(s, up, timeout=22, headers={"Referer": doc["url_pagina"]})
                 if rf and getattr(rf, "status_code", 0) == 200 and rf.content.startswith(b"%PDF") and len(rf.content) > 4000:
-                    txt = ia_comite.extraer_texto_pdf_completo(rf.content, max_pags=8)
+                    txt = _extraer_texto_documento(rf.content, "application/pdf", rf.content[:20])
                     if len(txt) >= 350:
                         if _es_otro_municipio(txt):
                             return None, None, "DESCARTADO_SIN_SENAL", ""
@@ -699,7 +884,7 @@ def _descargar_candidato(s, doc: dict) -> tuple[bytes | None, str | None, str | 
             ri = _http_get_con_reintento(s, doc["url_img"], timeout=16)
             if ri and getattr(ri, "status_code", 0) == 200 and len(ri.content) > 3500:
                 if ri.content.startswith(b"%PDF"):
-                    txt = ia_comite.extraer_texto_pdf_completo(ri.content, max_pags=6)
+                    txt = _extraer_texto_documento(ri.content, "application/pdf", ri.content[:20])
                     if len(txt) >= 350:
                         sc, ventana = evaluar_proximidad_y_ventana(txt)
                         if sc < 14:
@@ -821,9 +1006,10 @@ def main():
                 c_lo, r_lo = _buscar_la_opinion(s, q, pag if isinstance(pag, int) else 1, mem_vistos)
                 c_am, r_am, cnt_am, cnt_rm = _buscar_archivo_murcia_y_regmurcia(s, q, pag, mem_vistos)
                 c_wb, r_wb, cnt_web, cnt_carm = _buscar_web_y_carm(s, q, pag, mem_vistos)
+                c_bv, r_bv = _buscar_bvph(s, q, pag, mem_vistos)
 
                 c_prensa = sorted(
-                    c_lv + c_lo + c_am + [d for d in c_wb if d.get("origen") != "CARM"],
+                    c_lv + c_lo + c_am + c_bv + [d for d in c_wb if d.get("origen") != "CARM"],
                     key=lambda d: _score_pista(d.get("pista", "")),
                     reverse=True,
                 )
@@ -840,8 +1026,8 @@ def main():
                         continue
                     _unicos.append(_d)
                 cands = _unicos
-                raw_tot = r_lv + r_lo + r_am + r_wb
-                print(f"   → Nuevos: {len(cands)} (LV:{len(c_lv)} LO:{len(c_lo)} AM:{cnt_am} RM:{cnt_rm} WEB/BVPH:{cnt_web} CARM:{cnt_carm}) | brutos:{raw_tot}")
+                raw_tot = r_lv + r_lo + r_am + r_wb + r_bv
+                print(f"   → Nuevos: {len(cands)} (LV:{len(c_lv)} LO:{len(c_lo)} AM:{cnt_am} RM:{cnt_rm} WEB:{cnt_web} BVPH:{len(c_bv)} CARM:{cnt_carm}) | brutos:{raw_tot}")
 
                 if not cands:
                     pag_sig = (pag + 1) if (raw_tot > 0 and pag < MAX_PAGINAS_CURSOR) else 1
