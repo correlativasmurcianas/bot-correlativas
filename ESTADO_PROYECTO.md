@@ -1,14 +1,16 @@
 # ESTADO_PROYECTO.md — Estado vivo del proyecto `correlativasmurcianas/bot-correlativas`
 
 **Última actualización:** 2027-01-02
-**Sesión:** Clasificación de rechazos QA en Cola_Reels desde el Auditor Global (rama `fix/auditoria-cola-reels-qa`)
-**Commit base (LAST_AUDITED_COMMIT):** `5f3b8ec5` (`origin/main`, merge del PR #240; incluye PR #238 y #240)
+**Sesión:** Mejoras Nivel A de búsqueda, IA y Salzillo (rama `fix/nivel-a-busqueda-mejoras`)
+**Commit base (LAST_AUDITED_COMMIT):** `8cd68a42` (`origin/main`, merge del PR #241; incluye PR #238, #240 y #241)
 
 ---
 
 ## 1. Resumen de la sesión 2027-01-01 (auditoría inicial)
 
 > **Reanálisis 2027-01-02:** estado al cierre de la sesión: PR #233, #234, #235, #236, #237, #238 y #240 fusionados; `main` en `5f3b8ec5`. Validaciones locales en verde (ruff 2/2, actionlint, compileall, `tests_sistema.py` 37 OK con 5 skipped, `tests_ecosistema_completo.py` 26 OK). De los 29 `except: pass` detectados, 26 están corregidos en `main` (PR #238, 12 pruebas nuevas) y 3 son fallbacks esperados sin cambio. `ty check .` mantiene 102 diagnósticos informativos (sin diagnósticos nuevos en los archivos tocados). Los runs fallidos #111/#112 del Ecosistema fueron anteriores a PR #233; los 21 usos de acciones (19 SHA únicos) responden HTTP 200 y no hay aún run posterior. Las 4 filas `ERROR` de `Cola_Reels` son rechazos QA del 30/12/2026 (filas 254, 255, 257, 258), no fallos técnicos; el Auditor las pasa a nota editorial. Detalle en `MAPA_SISTEMA.md` y en la tabla de métricas siguiente.
+
+> **Sesión 2027-01-02 (Nivel A de búsqueda, rama `fix/nivel-a-busqueda-mejoras`):** sin tocar legado. Se cachean por proceso los modelos NER (GLiNER/spaCy) y OCR (Surya/TrOCR) y el fallo NER se avisa una sola vez; RegMurcia amplía la caché negativa a páginas con 0 documentos nuevos y la persiste en `RAG_Estado`; `_guardar_estado_rag` reintenta con `_sheets_exec`; `ia_comite` persiste cooldown 401/402 durante 24 h y mide el prompt de Groq con imágenes; Salzillo añade causa explícita y `LAGUNA_ABIERTA` en ICCU, `impacto_cooldown` por dominio/años y corrige los diagnósticos `ty` de `salzillo_grafologia.py`; el reanalizador separa `sin_archivo` de `final`. 7 pruebas nuevas (tests 27-33).
 
 1. **Auditoría global inicial (Fase 0)** de los 31 workflows de GitHub Actions, ~90 scripts Python, Apps Script (Code.gs fuera del repo), Worker de Telegram (Cloudflare) y runner autoalojado. Evidencia completa en `MAPA_SISTEMA.md`.
 2. **Causas raíz verificadas con logs reales** de los fallos de CI del 29-31 dic: pushes directos a `main` + `B905 zip()` en `salzillo_buscador_lagunas.py:2282` + conflicto `google-genai` vs `marker-pdf` en `Dockerfile:51` + parche `salzillo_agentes.py` no coincidente en `lab_modos.py:1257` + falta `actions/checkout` en `dependabot_automerge.yml`.
@@ -32,6 +34,13 @@
 | Rotación de cofradía en FB | repite `jesus`/`salzillo` [HIPÓTESIS] | pendiente de medir | requiere Sheets/DB real; el sincronizador sigue borrando filas |
 | Seguridad `wrangler.toml` | secreto en texto plano | corregido (valor en Secrets de Cloudflare) | falta rotar `TG_WEBHOOK_SECRET` |
 | Validaciones locales (2027-01-02) | — | ruff 2/2 OK, actionlint OK, compileall OK, tests_sistema 37 OK (5 skipped), tests_ecosistema 26 OK (13 previos + 12 de excepciones silenciosas + 1 de clasificación Cola_Reels) | `ty check` devuelve 102 diagnósticos informativos (exit 1; el CI lo permite con `continue-on-error`); sin diagnósticos nuevos en los archivos tocados |
+| Validaciones locales (Nivel A búsqueda) | `tests_ecosistema_completo.py` 26 OK; `ty check .` 102 diagnósticos | ruff 2/2 OK, compileall OK, `tests_sistema.py` 37 OK (5 skipped), `tests_ecosistema_completo.py` 33 OK (7 nuevos), `git diff --check` OK | `ty check .` 101 diagnósticos informativos en sandbox (sin nuevos en archivos tocados); `ty check salzillo_grafologia.py` OK; actionlint no aplica (sin YAML); falta ver el CI del PR |
+| NER/HTR (GLiNER, spaCy, Surya, TrOCR) | modelos recargados en cada llamada; fallo GLiNER repetido por documento | modelos cacheados por proceso (locks + caché); fallo NER avisado 1 sola vez | 1 prueba nueva (test 27) |
+| RegMurcia caché negativa | 227 peticiones/227 ok/0 guardados; sin caché si 0 docs nuevos | caché negativa también con 0 docs nuevos y persistida en `RAG_Estado` (`main_regmurcia_cache_negativa`, TTL 12 h, máx. 200 entradas) | 2 pruebas nuevas (tests 28 y 29) |
+| RAG estado en Sheets | `HttpError 429` perdía el guardado | `_guardar_estado_rag` usa `_sheets_exec` (reintentos 429/500/503) | 1 prueba nueva (test 30) |
+| IA proveedores | 401/402 repetían llamada cada run; Groq 413 por prompt con imágenes | cooldown persistente 24 h para 401/402; `_prompt_excede_groq` suma texto + imágenes | 1 prueba nueva (test 31) |
+| Salzillo (ICCU/cooldown/ty) | ICCU OAI fallaba sin causa; cooldown sin impacto; 5 diagnósticos `ty` en `salzillo_grafologia.py` | causa explícita + `LAGUNA_ABIERTA`; `impacto_cooldown` por dominio/años; `types.Content` y `data=json.dumps(pay)` | 2 pruebas nuevas (test 32); `ty check salzillo_grafologia.py` OK |
+| Reanalizador alta producción | saltos `sin_archivo` y `final` mezclados | `_motivo_salto_reanalizador` separa ambos y el resumen añade contadores `Sin archivo Drive` y `Finales` | 1 prueba nueva (test 33) |
 | Cortacircuito RegMurcia | bucle enviaba hasta 3 consultas con el circuito abierto | corregido en `main.py` (corta al inicio del bucle); pruebas 10 y 11 en `tests_ecosistema_completo.py` | fusionado en PR #236 |
 | Caché de prompts entre runs | solo duraba el run | `actions/cache/restore` + `actions/cache/save` para `estado/prompt_cache.json` con clave `prompt-cache-${{ github.run_id }}-${{ github.run_attempt }}`; 2 pruebas nuevas | fusionado en `main` (PR #237, `43fb1615`); falta verificar el primer run real |
 | `except: pass` revisados | 29 en 10 archivos | 26 corregidos en 8 archivos con aviso visible/registro de error; 3 fallbacks esperados sin cambio (`comment_bot.py:335`, `lab_modos.py:241`, `legado_bot.py:503`) | PR #238 fusionado en `main` (`2d2b2d67`); 12 pruebas nuevas |
@@ -134,7 +143,8 @@
 | 2027-01-02 | Freebuff — Persistencia del caché de prompts de IA + pruebas | `feat/persistencia-cache-prompts` | MERGED (#237) |
 | 2027-01-02 | Freebuff — Revisión de los 29 `except: pass`; 26 fallos silenciosos corregidos + 12 pruebas | `fix/excepciones-silenciosas-respaldo-salzillo` | MERGED (#238) |
 | 2027-01-02 | Lab — manejo de errores en portadas de reels (`reels_maker.py`) | `lab/prop_1798858211_1` | MERGED (#240) |
-| 2027-01-02 | Freebuff — Auditor separa rechazos QA de errores técnicos en Cola_Reels + 1 prueba | `fix/auditoria-cola-reels-qa` | PR abierto |
+| 2027-01-02 | Freebuff — Auditor separa rechazos QA de errores técnicos en Cola_Reels + 1 prueba | `fix/auditoria-cola-reels-qa` | MERGED (#241) |
+| 2027-01-02 | Freebuff — Mejoras Nivel A de búsqueda (NER/HTR, RegMurcia, RAG, IA, Salzillo, reanalizador) + 7 pruebas | `fix/nivel-a-busqueda-mejoras` | PR #242 (abierto) |
 
 ## 8. Coordinación entre agentes (Freebuff / opencode)
 
@@ -155,4 +165,5 @@ No hay chat directo entre agentes. La coordinación es asíncrona mediante este 
 | 2027-01-02 | Freebuff | Persistencia de `estado/prompt_cache.json` con cache de Actions + 2 pruebas | `feat/persistencia-cache-prompts` | Fusionado (PR #237) |
 | 2027-01-02 | Freebuff | Revisión de 29 `except: pass`: 26 corregidos en 8 archivos + 12 pruebas; 3 fallbacks esperados | `fix/excepciones-silenciosas-respaldo-salzillo` (PR #238) | Fusionado |
 | 2027-01-02 | Lab | Manejo de errores en portadas de reels (`reels_maker.py`) | `lab/prop_1798858211_1` (PR #240) | Fusionado |
-| 2027-01-02 | Freebuff | Auditor separa rechazos QA de errores técnicos en `Cola_Reels` + 1 prueba | `fix/auditoria-cola-reels-qa` | En revisión |
+| 2027-01-02 | Freebuff | Auditor separa rechazos QA de errores técnicos en `Cola_Reels` + 1 prueba | `fix/auditoria-cola-reels-qa` | Fusionado (PR #241) |
+| 2027-01-02 | Freebuff | Mejoras Nivel A de búsqueda: NER/HTR cacheados, RegMurcia caché negativa persistente, RAG con reintentos, IA cooldown 401/402 y Groq con imágenes, Salzillo ICCU/cooldown/ty, reanalizador `sin_archivo`/`final`; 7 pruebas | `fix/nivel-a-busqueda-mejoras` (PR #242) | En revisión |

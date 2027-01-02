@@ -230,23 +230,29 @@ def _guardar_estado_rag(sheets_svc, clave: str, valor: str) -> None:
     if not sheets_svc or not clave or not valor:
         return
     try:
-        meta = sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID).execute()
+        meta = _sheets_exec(sheets_svc.spreadsheets().get(spreadsheetId=SHEET_ID))
         tabs = {str(s["properties"]["title"]) for s in meta.get("sheets", [])}
         if TAB_RAG_ESTADO not in tabs:
-            sheets_svc.spreadsheets().batchUpdate(
+            _sheets_exec(
+                sheets_svc.spreadsheets().batchUpdate(
+                    spreadsheetId=SHEET_ID,
+                    body={"requests": [{"addSheet": {"properties": {"title": TAB_RAG_ESTADO}}}]},
+                )
+            )
+            _sheets_exec(
+                sheets_svc.spreadsheets().values().update(
+                    spreadsheetId=SHEET_ID,
+                    range=f"'{TAB_RAG_ESTADO}'!A1:C1",
+                    valueInputOption="RAW",
+                    body={"values": [["Clave", "Valor", "Actualizado"]]},
+                )
+            )
+        rows = _sheets_exec(
+            sheets_svc.spreadsheets().values().get(
                 spreadsheetId=SHEET_ID,
-                body={"requests": [{"addSheet": {"properties": {"title": TAB_RAG_ESTADO}}}]},
-            ).execute()
-            sheets_svc.spreadsheets().values().update(
-                spreadsheetId=SHEET_ID,
-                range=f"'{TAB_RAG_ESTADO}'!A1:C1",
-                valueInputOption="RAW",
-                body={"values": [["Clave", "Valor", "Actualizado"]]},
-            ).execute()
-        rows = sheets_svc.spreadsheets().values().get(
-            spreadsheetId=SHEET_ID,
-            range=f"'{TAB_RAG_ESTADO}'!A2:C",
-        ).execute().get("values", [])
+                range=f"'{TAB_RAG_ESTADO}'!A2:C",
+            )
+        ).get("values", [])
         fila = None
         for idx, row in enumerate(rows, start=2):
             if isinstance(row, list) and row and str(row[0]).strip() == clave:
@@ -255,19 +261,23 @@ def _guardar_estado_rag(sheets_svc, clave: str, valor: str) -> None:
         ahora = datetime.now(TZ_ES).strftime("%Y-%m-%d %H:%M:%S")
         vals = [[clave, valor, ahora]]
         if fila is not None:
-            sheets_svc.spreadsheets().values().update(
-                spreadsheetId=SHEET_ID,
-                range=f"'{TAB_RAG_ESTADO}'!A{fila}:C{fila}",
-                valueInputOption="RAW",
-                body={"values": vals},
-            ).execute()
+            _sheets_exec(
+                sheets_svc.spreadsheets().values().update(
+                    spreadsheetId=SHEET_ID,
+                    range=f"'{TAB_RAG_ESTADO}'!A{fila}:C{fila}",
+                    valueInputOption="RAW",
+                    body={"values": vals},
+                )
+            )
         else:
-            sheets_svc.spreadsheets().values().append(
-                spreadsheetId=SHEET_ID,
-                range=f"'{TAB_RAG_ESTADO}'!A:C",
-                valueInputOption="RAW",
-                body={"values": vals},
-            ).execute()
+            _sheets_exec(
+                sheets_svc.spreadsheets().values().append(
+                    spreadsheetId=SHEET_ID,
+                    range=f"'{TAB_RAG_ESTADO}'!A:C",
+                    valueInputOption="RAW",
+                    body={"values": vals},
+                )
+            )
     except Exception as e:
         print(f"   ⚠️ No se pudo guardar estado RAG en Sheets: {_log_seguro(e)[:160]}")
 

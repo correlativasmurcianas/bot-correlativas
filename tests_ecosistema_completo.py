@@ -1773,5 +1773,326 @@ class TestFallosSilenciososCorregidos(unittest.TestCase):
         self.assertEqual(notas2, [])
 
 
+class TestMejorasNivelABusqueda(unittest.TestCase):
+    """Regresión Nivel A: NER/HTR cacheados, RegMurcia, RAG, IA, Salzillo y reanalizador."""
+
+    main_mod: ModuleType
+    rag_mod: ModuleType
+    sbl_mod: ModuleType
+    rean_mod: ModuleType
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        with (
+            patch.dict(os.environ, {"GCP_SA_KEY": "{}", "SHEET_ID": "test_sheet"}),
+            patch(
+                "google.oauth2.service_account.Credentials.from_service_account_info",
+                return_value=object(),
+            ),
+            patch("googleapiclient.discovery.build", return_value=object()),
+            patch("ia_comite.descubrir_modelos_gemini_gratis", return_value=["gemini-4-hydrogen"]),
+        ):
+            cls.main_mod = importlib.import_module("main")
+            cls.rag_mod = importlib.import_module("archivo_rag")
+            cls.sbl_mod = importlib.import_module("salzillo_buscador_lagunas")
+            cls.rean_mod = importlib.import_module("reanalizador_alta_produccion")
+
+    def test_27_ner_carga_modelo_una_vez_y_avisa_un_fallo(self) -> None:
+        import herramientas_respaldo as hr
+
+        class _GLiNER:
+            cargas = 0
+            predicciones = 0
+
+            @classmethod
+            def from_pretrained(cls, nombre: str) -> object:
+                del nombre
+                cls.cargas += 1
+                return cls()
+
+            def predict_entities(self, texto: str, labels: list[str]) -> list[dict[str, object]]:
+                del texto, labels
+                type(self).predicciones += 1
+                return [{"text": "Murcia", "label": "lugar", "score": 0.9}]
+
+        modulo_gliner = ModuleType("gliner")
+        modulo_gliner.__dict__["GLiNER"] = _GLiNER
+        buf = io.StringIO()
+        with (
+            patch.dict(hr._NER_CACHE, {}, clear=True),
+            patch.object(hr, "_modulo_disponible", side_effect=lambda nombre: nombre == "gliner"),
+            patch.dict(sys.modules, {"gliner": modulo_gliner}),
+            contextlib.redirect_stdout(buf),
+        ):
+            primera = hr.extraer_entidades_ner("Murcia 1750")
+            segunda = hr.extraer_entidades_ner("Salzillo en Murcia")
+        self.assertEqual(len(primera), 1)
+        self.assertEqual(len(segunda), 1)
+        self.assertEqual(_GLiNER.cargas, 1)
+        self.assertEqual(_GLiNER.predicciones, 2)
+
+        class _GLiNERRoto:
+            cargas = 0
+
+            @classmethod
+            def from_pretrained(cls, nombre: str) -> object:
+                cls.cargas += 1
+                raise RuntimeError(f"DebertaV2Model ausente: {nombre}")
+
+        modulo_roto = ModuleType("gliner")
+        modulo_roto.__dict__["GLiNER"] = _GLiNERRoto
+        buf2 = io.StringIO()
+        with (
+            patch.dict(hr._NER_CACHE, {}, clear=True),
+            patch.object(hr, "_modulo_disponible", side_effect=lambda nombre: nombre == "gliner"),
+            patch.dict(sys.modules, {"gliner": modulo_roto}),
+            contextlib.redirect_stdout(buf2),
+        ):
+            r1 = hr.extraer_entidades_ner("uno")
+            r2 = hr.extraer_entidades_ner("dos")
+        self.assertEqual(r1, [])
+        self.assertEqual(r2, [])
+        self.assertEqual(_GLiNERRoto.cargas, 1)
+        self.assertEqual(buf2.getvalue().count("herramientas_respaldo:ner_gliner"), 1)
+
+    def test_28_regmurcia_cache_negativa_con_documentos_ya_vistos(self) -> None:
+        ahora = time.time()
+
+        class _Respuesta:
+            def __init__(self, status_code: int, text: str = "") -> None:
+                self.status_code = status_code
+                self.text = text
+                self.content = b""
+
+        html_resultados = (
+            '<a href="http://hemeroteca.regmurcia.com/page.vm?id=12345&page=2">'
+            "Semana Santa en Murcia 1950</a>"
+        )
+
+        class _Sesion:
+            def __init__(self) -> None:
+                self.llamadas: list[str] = []
+
+            def get(self, url: str, timeout: float = 12.0, **_: object) -> _Respuesta:
+                del timeout
+                self.llamadas.append(url)
+                if "index.vm" in url:
+                    return _Respuesta(200)
+                if "results.vm" in url:
+                    return _Respuesta(200, html_resultados)
+                return _Respuesta(200)
+
+        sesion = _Sesion()
+        cache: dict[tuple[str, int], float] = {}
+        with (
+            patch.object(self.main_mod, "_crear_sesion_cffi", return_value=sesion),
+            patch.object(self.main_mod, "construir_consultas_pandora", return_value=[("q1", "d1")]),
+            patch.object(self.main_mod, "_AM_CIRCUITO_ABIERTO_HASTA", ahora + 3600),
+            patch.object(self.main_mod, "_HISPANA_CIRCUITO_HASTA", ahora + 3600),
+            patch.object(self.main_mod, "_REG_CIRCUITO_HASTA", 0.0),
+            patch.object(self.main_mod, "_REG_CACHE_NEGATIVO", cache),
+            patch.object(self.main_mod, "ASUNTO_OBJETIVO", ""),
+        ):
+            docs1, _, _ = self.main_mod.buscar_paginas_con_sinonimos_murcianos(
+                "Semana Santa", 1, ahora, anio_min=0, memoria_vistos={"RM:12345_OCR"}
+            )
+            docs2, _, _ = self.main_mod.buscar_paginas_con_sinonimos_murcianos(
+                "Semana Santa", 1, ahora, anio_min=0, memoria_vistos={"RM:12345_OCR"}
+            )
+        self.assertEqual(docs1, [])
+        self.assertEqual(docs2, [])
+        self.assertEqual(len([u for u in sesion.llamadas if "results.vm" in u]), 1)
+        self.assertTrue(cache)
+
+    def test_29_regmurcia_cache_negativa_persistente_en_rag_estado(self) -> None:
+        ahora = time.time()
+        filas: list[list[object]] = [
+            [
+                "main_regmurcia_cache_negativa",
+                json.dumps([["q1", 0, int(ahora + 600)], ["qvieja", 0, int(ahora - 10)]]),
+                "2027-01-02",
+            ]
+        ]
+
+        class _Req:
+            def __init__(self, data: object) -> None:
+                self.data = data
+
+            def execute(self) -> object:
+                return self.data
+
+        class _Values:
+            def __init__(self, rows_iniciales: object) -> None:
+                self.rows_iniciales = rows_iniciales
+                self.escrito: list[object] = []
+
+            def get(self, **_: object) -> _Req:
+                return _Req({"values": self.rows_iniciales})
+
+            def append(self, **kwargs: object) -> _Req:
+                self.escrito.append(kwargs.get("body"))
+                return _Req({})
+
+            def update(self, **kwargs: object) -> _Req:
+                self.escrito.append(kwargs.get("body"))
+                return _Req({})
+
+        class _Spreadsheets:
+            def __init__(self, values: _Values) -> None:
+                self.v = values
+
+            def values(self) -> _Values:
+                return self.v
+
+        class _Svc:
+            def __init__(self, values: _Values) -> None:
+                self.s = _Spreadsheets(values)
+
+            def spreadsheets(self) -> _Spreadsheets:
+                return self.s
+
+        with patch.dict(self.main_mod._REG_CACHE_NEGATIVO, {}, clear=True):
+            cargadas = self.main_mod._cargar_cache_negativa_regmurcia(_Svc(_Values(filas)))
+            self.assertEqual(cargadas, 1)
+            self.assertIn(("q1", 0), self.main_mod._REG_CACHE_NEGATIVO)
+            self.assertNotIn(("qvieja", 0), self.main_mod._REG_CACHE_NEGATIVO)
+        values_guardado = _Values([])
+        with patch.dict(
+            self.main_mod._REG_CACHE_NEGATIVO,
+            {("q2", 0): ahora + 900, ("caducada", 0): ahora - 1},
+            clear=True,
+        ):
+            self.main_mod._guardar_cache_negativa_regmurcia(_Svc(values_guardado))
+        self.assertEqual(len(values_guardado.escrito), 1)
+        cuerpo = values_guardado.escrito[0]
+        self.assertIsInstance(cuerpo, dict)
+        cuerpo_d: dict[str, object] = cuerpo if isinstance(cuerpo, dict) else {}
+        valores = cuerpo_d.get("values")
+        self.assertIsInstance(valores, list)
+        texto = json.dumps(valores, ensure_ascii=False)
+        self.assertIn("q2", texto)
+        self.assertNotIn("caducada", texto)
+
+    def test_30_rag_reintenta_guardar_estado_ante_429(self) -> None:
+        from googleapiclient.errors import HttpError
+
+        class _Req:
+            def __init__(self, data: object) -> None:
+                self.data = data
+
+            def execute(self) -> object:
+                return self.data
+
+        class _Values:
+            def __init__(self) -> None:
+                self.escrituras: list[object] = []
+
+            def update(self, **kwargs: object) -> _Req:
+                self.escrituras.append(kwargs.get("body"))
+                return _Req({})
+
+            def append(self, **kwargs: object) -> _Req:
+                self.escrituras.append(kwargs.get("body"))
+                return _Req({})
+
+            def get(self, **_: object) -> _Req:
+                return _Req({"values": []})
+
+        class _Spreadsheets:
+            def __init__(self) -> None:
+                self.v = _Values()
+                self.meta_llamadas = 0
+
+            def values(self) -> _Values:
+                return self.v
+
+            def get(self, **_: object) -> object:
+                owner = self
+
+                class _ReqMeta:
+                    def execute(self_req: object) -> object:
+                        del self_req
+                        owner.meta_llamadas += 1
+                        if owner.meta_llamadas == 1:
+                            raise HttpError(MagicMock(status=429, reason="Too Many Requests"), b"{}")
+                        return {"sheets": [{"properties": {"title": "RAG_Estado"}}]}
+
+                return _ReqMeta()
+
+            def batchUpdate(self, **_: object) -> _Req:
+                return _Req({})
+
+        class _Svc:
+            def __init__(self) -> None:
+                self.s = _Spreadsheets()
+
+            def spreadsheets(self) -> _Spreadsheets:
+                return self.s
+
+        svc = _Svc()
+        buf = io.StringIO()
+        with (
+            patch.object(self.rag_mod.time, "sleep", return_value=None),
+            contextlib.redirect_stdout(buf),
+        ):
+            self.rag_mod._guardar_estado_rag(svc, "clave_prueba", "valor_prueba")
+        self.assertEqual(svc.s.meta_llamadas, 2)
+        self.assertEqual(len(svc.s.v.escrituras), 1)
+        self.assertNotIn("No se pudo guardar estado RAG", buf.getvalue())
+
+    def test_31_ia_comite_persiste_401_y_mide_groq_con_imagenes(self) -> None:
+        with (
+            patch.dict(ia_comite._TEL_DATA, {}, clear=True),
+            patch.dict(ia_comite._TEL_DELTAS, {}, clear=True),
+            patch.object(ia_comite, "_TEL_LOADED", True),
+            patch.object(ia_comite, "_TEL_DIRTY", False),
+        ):
+            ia_comite._registrar_tel("Mistral", "pixtral-12b-2409", "401")
+            estado = ia_comite._TEL_DATA.get("Mistral/pixtral-12b-2409")
+            self.assertIsInstance(estado, dict)
+            datos: dict[str, object] = estado if isinstance(estado, dict) else {}
+            self.assertEqual(datos.get("err"), "401")
+            self.assertGreater(float(str(datos.get("cool") or 0)), time.time())
+            self.assertTrue(ia_comite._en_cooldown_persistente("Mistral", "pixtral-12b-2409"))
+        self.assertTrue(ia_comite._prompt_excede_groq("hola", ["x" * 100], 60))
+        self.assertFalse(ia_comite._prompt_excede_groq("hola", ["x" * 10], 60))
+
+    def test_32_salzillo_iccu_laguna_abierta_y_cooldown_por_anios(self) -> None:
+        with (
+            patch.object(self.sbl_mod, "_mod_opcional", return_value=None),
+            patch.object(self.sbl_mod, "_http_get_seguro", return_value=None),
+        ):
+            hall, causa = self.sbl_mod._buscar_iccu_oai_detallado(object(), "Salzillo", set())
+        self.assertEqual(hall, [])
+        self.assertIn("ICCU OAI", causa)
+
+        ahora = time.time()
+        with patch.dict(self.sbl_mod._DOMAIN_COOLDOWN, {"www.tdx.cat": ahora + 600}, clear=True):
+            resumen = self.sbl_mod.obtener_resumen_circuitos(
+                [
+                    {
+                        "url_consulta": "https://www.tdx.cat/handle/10803/search",
+                        "anio_ini": 1698,
+                        "anio_fin": 1945,
+                    }
+                ]
+            )
+        impacto = resumen.get("impacto_cooldown")
+        self.assertIsInstance(impacto, dict)
+        datos: dict[str, object] = impacto if isinstance(impacto, dict) else {}
+        dom = datos.get("www.tdx.cat")
+        self.assertIsInstance(dom, dict)
+        dom_d: dict[str, object] = dom if isinstance(dom, dict) else {}
+        self.assertEqual(dom_d.get("lagunas"), 1)
+        self.assertEqual(dom_d.get("anio_min"), 1698)
+        self.assertEqual(dom_d.get("anio_max"), 1945)
+
+    def test_33_reanalizador_cuenta_filas_sin_archivo_drive(self) -> None:
+        self.assertEqual(self.rean_mod._motivo_salto_reanalizador("SIN USAR", ""), "sin_archivo")
+        self.assertEqual(self.rean_mod._motivo_salto_reanalizador("UTILIZADO", ""), "final")
+        self.assertEqual(self.rean_mod._motivo_salto_reanalizador("SIN USAR", "fid123"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

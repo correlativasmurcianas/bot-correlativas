@@ -662,8 +662,112 @@ _AM_CACHE_NEGATIVO: dict[tuple[str, int], float] = {}
 
 
 _REG_CIRCUITO_HASTA = 0.0
-# Caché negativa RegMurcia: consultas con 0 resultados no se reintentan en el turno
+# Caché negativa RegMurcia: consultas sin documentos nuevos no se reintentan en el turno
 _REG_CACHE_NEGATIVO: dict[tuple[str, int], float] = {}
+_REG_CACHE_NEGATIVA_CLAVE = "main_regmurcia_cache_negativa"
+_REG_CACHE_NEGATIVA_PERSIST_TTL_S = 12 * 3600
+
+
+def _cargar_cache_negativa_regmurcia(svc: object) -> int:
+    """Hidrata la caché negativa de RegMurcia desde RAG_Estado (entre runs)."""
+    sp_fn = getattr(svc, "spreadsheets", None)
+    if not callable(sp_fn):
+        return 0
+    try:
+        values_fn = getattr(sp_fn(), "values", None)
+        if not callable(values_fn):
+            return 0
+        get_fn = getattr(values_fn(), "get", None)
+        if not callable(get_fn):
+            return 0
+        resp: object = get_fn(spreadsheetId=SHEET_ID, range="'RAG_Estado'!A2:C").execute()
+        rows: object = resp.get("values", []) if isinstance(resp, dict) else []
+    except Exception:
+        return 0
+    cargadas = 0
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, list) or len(row) < 2 or str(row[0]).strip() != _REG_CACHE_NEGATIVA_CLAVE:
+            continue
+        try:
+            datos: object = json.loads(str(row[1]))
+        except Exception:
+            return 0
+        if not isinstance(datos, list):
+            return 0
+        ahora = time.time()
+        for item in datos:
+            if not isinstance(item, list) or len(item) < 3:
+                continue
+            try:
+                q = str(item[0])
+                off = int(str(item[1]))
+                exp = float(str(item[2]))
+            except (TypeError, ValueError):
+                continue
+            if exp > ahora:
+                _REG_CACHE_NEGATIVO[(q, off)] = exp
+                cargadas += 1
+        break
+    return cargadas
+
+
+def _guardar_cache_negativa_regmurcia(svc: object) -> None:
+    """Guarda en RAG_Estado las consultas RegMurcia sin documentos nuevos (TTL 12 h, máx. 200)."""
+    sp_fn = getattr(svc, "spreadsheets", None)
+    if not callable(sp_fn):
+        return
+    ahora = time.time()
+    datos = [
+        [q, off, int(exp)]
+        for (q, off), exp in sorted(_REG_CACHE_NEGATIVO.items(), key=lambda it: it[1], reverse=True)
+        if exp > ahora
+    ][:200]
+    if not datos:
+        return
+    try:
+        values_fn = getattr(sp_fn(), "values", None)
+        if not callable(values_fn):
+            return
+        v_api = values_fn()
+        get_fn = getattr(v_api, "get", None)
+        if not callable(get_fn):
+            return
+        resp: object = get_fn(spreadsheetId=SHEET_ID, range="'RAG_Estado'!A2:C").execute()
+        rows: object = resp.get("values", []) if isinstance(resp, dict) else []
+        fila = None
+        for idx, row in enumerate(rows if isinstance(rows, list) else [], start=2):
+            if isinstance(row, list) and row and str(row[0]).strip() == _REG_CACHE_NEGATIVA_CLAVE:
+                fila = idx
+                break
+        cuerpo = {
+            "values": [
+                [
+                    _REG_CACHE_NEGATIVA_CLAVE,
+                    json.dumps(datos, ensure_ascii=False),
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                ]
+            ]
+        }
+        if fila is not None:
+            update_fn = getattr(v_api, "update", None)
+            if callable(update_fn):
+                update_fn(
+                    spreadsheetId=SHEET_ID,
+                    range=f"'RAG_Estado'!A{fila}:C{fila}",
+                    valueInputOption="RAW",
+                    body=cuerpo,
+                ).execute()
+        else:
+            append_fn = getattr(v_api, "append", None)
+            if callable(append_fn):
+                append_fn(
+                    spreadsheetId=SHEET_ID,
+                    range="'RAG_Estado'!A:C",
+                    valueInputOption="RAW",
+                    body=cuerpo,
+                ).execute()
+    except Exception as e:
+        print(f"   [main] No se pudo guardar la caché negativa RegMurcia: {type(e).__name__}: {str(e)[:80]}")
 
 
 _HISPANA_CIRCUITO_HASTA = 0.0
@@ -768,7 +872,7 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
             # Caché negativa RegMurcia: consulta con 0 resultados no se reintenta en el turno
             clave_reg_cache = (q, offset)
             if clave_reg_cache in _REG_CACHE_NEGATIVO and time.time() < _REG_CACHE_NEGATIVO[clave_reg_cache]:
-                print(f"   [RegMurcia] ({q}) -> caché negativa (0 resultados, expira en {int(_REG_CACHE_NEGATIVO[clave_reg_cache] - time.time())}s)")
+                print(f"   [RegMurcia] ({q}) -> caché negativa (sin documentos nuevos, expira en {int(_REG_CACHE_NEGATIVO[clave_reg_cache] - time.time())}s)")
                 continue
             _metrica_fuente("RegMurcia", "peticiones")
             r = s.get(f"{base_reg}/results.vm?o=AND&w={quote(q)}&f=text&t=%2Bcreation&g=pages&view=hemeroteca&l=15&s={offset}&lang=es", timeout=12)
@@ -799,6 +903,10 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
                 _agregar_lote(lote_rm)
                 if lote_rm:
                     break
+                if len(matches) > 0:
+                    # Resultados ya vistos o filtrados: no repetir la consulta en 5 min
+                    _REG_CACHE_NEGATIVO[clave_reg_cache] = time.time() + 300
+                    print(f"   [RegMurcia] ({q}) -> 0 documentos nuevos; caché negativa 300s")
             elif r.status_code in (401, 403, 429, 451):
                 _metrica_fuente("RegMurcia", "bloqueos")
                 _REG_CIRCUITO_HASTA = time.time() + 3600
@@ -974,6 +1082,8 @@ def main():
     existentes, bases_existentes, fechas_cofradia, fechas_fuente, utilizados, registrados = leer_estado_hemeroteca()
     memoria_vistos = leer_memoria_bots()
     cola = leer_cola_carrusel()
+    if _cargar_cache_negativa_regmurcia(sheets_svc):
+        print(f"   [RegMurcia] Caché negativa persistente cargada ({len(_REG_CACHE_NEGATIVO)} consultas).")
 
     modo_demanda = bool(COFRADIA_OBJETIVO) and (
         bool(ASUNTO_OBJETIVO) or _limpiar_str(COFRADIA_OBJETIVO) not in ("semana santa de murcia", "semana santa murcia", "general")
@@ -1134,6 +1244,7 @@ def main():
         "fuentes": _METRICAS_FUENTES,
         "descartes": descartes,
     })
+    _guardar_cache_negativa_regmurcia(sheets_svc)
 
 
 if __name__ == "__main__":

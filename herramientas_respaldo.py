@@ -26,6 +26,12 @@ class _MotorOCR(Protocol):
 _RAPIDOCR_LOCK = threading.Lock()
 _RAPIDOCR_ENGINE: _MotorOCR | None = None
 _RAPIDOCR_ERROR = ""
+_NER_LOCK = threading.Lock()
+_NER_CACHE: dict[str, object] = {}
+_SURYA_LOCK = threading.Lock()
+_SURYA_CACHE: dict[str, object] = {}
+_TROCR_LOCK = threading.Lock()
+_TROCR_CACHE: dict[str, object] = {}
 _ERRORES_RESPLADO: dict[str, str] = {}
 _ERRORES_RESPLADO_LOCK = threading.Lock()
 
@@ -451,20 +457,51 @@ def reranking_flashrank(consulta: str, pasajes: list[str], *, top_k: int = 10, m
         return []
 
 
+def _obtener_modelos_surya() -> tuple[object, object, object, object] | None:
+    """Carga una sola vez los modelos de Surya por proceso (evita descargas repetidas)."""
+    with _SURYA_LOCK:
+        if all(k in _SURYA_CACHE for k in ("det_model", "det_proc", "rec_model", "rec_proc")):
+            return (
+                _SURYA_CACHE["det_model"],
+                _SURYA_CACHE["det_proc"],
+                _SURYA_CACHE["rec_model"],
+                _SURYA_CACHE["rec_proc"],
+            )
+        if _SURYA_CACHE.get("error"):
+            return None
+        try:
+            from surya.model.detection.model import load_model as load_det, load_processor as load_det_proc
+            from surya.model.recognition.model import load_model as load_rec, load_processor as load_rec_proc
+
+            _SURYA_CACHE["det_model"] = load_det()
+            _SURYA_CACHE["det_proc"] = load_det_proc()
+            _SURYA_CACHE["rec_model"] = load_rec()
+            _SURYA_CACHE["rec_proc"] = load_rec_proc()
+            return (
+                _SURYA_CACHE["det_model"],
+                _SURYA_CACHE["det_proc"],
+                _SURYA_CACHE["rec_model"],
+                _SURYA_CACHE["rec_proc"],
+            )
+        except Exception as exc:
+            _SURYA_CACHE["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+            return None
+
+
 def ocr_surya_imagen(img_bytes: bytes) -> str:
     """OCR con Surya (opcional, requiere torch + surya-ocr, licencia GPL-3.0). Devuelve '' si no está instalado."""
     if not img_bytes or not _modulo_disponible("surya"):
+        return ""
+    modelos = _obtener_modelos_surya()
+    if modelos is None:
         return ""
     try:
         import io as _io
         from PIL import Image
         from surya.ocr import run_ocr
-        from surya.model.detection.model import load_model as load_det, load_processor as load_det_proc
-        from surya.model.recognition.model import load_model as load_rec, load_processor as load_rec_proc
 
         img = Image.open(_io.BytesIO(img_bytes)).convert("RGB")
-        det_model, det_proc = load_det(), load_det_proc()
-        rec_model, rec_proc = load_rec(), load_rec_proc()
+        det_model, det_proc, rec_model, rec_proc = modelos
         langs = ["es"]
         res = run_ocr([img], [langs], det_model, det_proc, rec_model, rec_proc)
         out_lines = []
@@ -493,21 +530,49 @@ def ocr_calamari_imagen(img_bytes: bytes) -> str:
     return ""
 
 
+def _obtener_trocr() -> tuple[object, object] | None:
+    """Carga una sola vez TrOCR por proceso (evita descargar el modelo en cada OCR)."""
+    with _TROCR_LOCK:
+        if "processor" in _TROCR_CACHE and "model" in _TROCR_CACHE:
+            return (_TROCR_CACHE["processor"], _TROCR_CACHE["model"])
+        if _TROCR_CACHE.get("error"):
+            return None
+        try:
+            from transformers import TrOCRProcessor, VisionEncoderDecoderModel
+
+            processor = TrOCRProcessor.from_pretrained("microsoft/trocr-base-printed")
+            model = VisionEncoderDecoderModel.from_pretrained("microsoft/trocr-base-printed")
+            _TROCR_CACHE["processor"] = processor
+            _TROCR_CACHE["model"] = model
+            return (processor, model)
+        except Exception as exc:
+            _TROCR_CACHE["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+            return None
+
+
 def ocr_trocr_imagen(img_bytes: bytes) -> str:
     """OCR con TrOCR (opcional, requiere transformers + torch). Devuelve '' si no está instalado."""
     if not img_bytes or not _modulo_disponible("transformers"):
         return ""
+    cargados = _obtener_trocr()
+    if cargados is None:
+        return ""
+    processor, model = cargados
     try:
         import io as _io
         from PIL import Image
-        from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
+        gen = getattr(model, "generate", None)
+        decode = getattr(processor, "batch_decode", None)
+        if not callable(processor) or not callable(gen) or not callable(decode):
+            return ""
         img = Image.open(_io.BytesIO(img_bytes)).convert("RGB")
-        processor = TrOCRProcessor.from_pretrained("microsoft/trocr-base-printed")
-        model = VisionEncoderDecoderModel.from_pretrained("microsoft/trocr-base-printed")
-        pixel_values = processor(images=img, return_tensors="pt").pixel_values
-        generated_ids = model.generate(pixel_values)
-        text = processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
+        entrada = processor(images=img, return_tensors="pt")
+        pixel_values = getattr(entrada, "pixel_values", None)
+        if pixel_values is None:
+            return ""
+        generated_ids = gen(pixel_values)
+        text = decode(generated_ids, skip_special_tokens=True)[0]
         return str(text).strip()
     except Exception:
         return ""
@@ -587,39 +652,86 @@ def ner_disponible() -> bool:
     return _modulo_disponible("gliner") or _modulo_disponible("spacy")
 
 
+def _obtener_modelo_gliner() -> object | None:
+    """Carga GLiNER una sola vez por proceso; si falla, no reintenta ni repite el aviso."""
+    with _NER_LOCK:
+        if "gliner_model" in _NER_CACHE:
+            return _NER_CACHE["gliner_model"]
+        if _NER_CACHE.get("gliner_error"):
+            return None
+        try:
+            if not _modulo_disponible("gliner"):
+                raise RuntimeError("gliner no instalado")
+            from gliner import GLiNER
+
+            modelo: object = GLiNER.from_pretrained("urchade/gliner_medium-v2.1")
+            _NER_CACHE["gliner_model"] = modelo
+            return modelo
+        except Exception as exc:
+            _NER_CACHE["gliner_error"] = True
+            _registrar_error_respaldo("ner_gliner", exc)
+            return None
+
+
+def _obtener_modelo_spacy() -> object | None:
+    """Carga spaCy una sola vez por proceso; si falla, no reintenta ni repite el aviso."""
+    with _NER_LOCK:
+        if "spacy_model" in _NER_CACHE:
+            return _NER_CACHE["spacy_model"]
+        if _NER_CACHE.get("spacy_error"):
+            return None
+        try:
+            if not _modulo_disponible("spacy"):
+                raise RuntimeError("spacy no instalado")
+            import spacy
+
+            try:
+                nlp: object = spacy.load("es_core_news_lg")
+            except Exception:
+                nlp = spacy.load("es_core_news_sm")
+            _NER_CACHE["spacy_model"] = nlp
+            return nlp
+        except Exception as exc:
+            _NER_CACHE["spacy_error"] = True
+            _registrar_error_respaldo("ner_spacy", exc)
+            return None
+
+
 def extraer_entidades_ner(texto: str) -> list[dict[str, object]]:
     """Extrae entidades (personas, lugares, fechas) con GLiNER o spaCy. Devuelve [] si no disponible."""
     if not texto or not ner_disponible():
         return []
     out: list[dict[str, object]] = []
-    # Intentar GLiNER primero
-    try:
-        if _modulo_disponible("gliner"):
-            from gliner import GLiNER
-
-            modelo = GLiNER.from_pretrained("urchade/gliner_medium-v2.1")
-            labels = ["persona", "lugar", "fecha", "obra", "institucion"]
-            ents = modelo.predict_entities(texto, labels)
-            for e in ents:
-                out.append({"texto": e.get("text"), "tipo": e.get("label"), "score": e.get("score")})
-            return out
-    except Exception as exc:
-        _registrar_error_respaldo("ner_gliner", exc)
-    # Fallback spaCy
-    try:
-        if _modulo_disponible("spacy"):
-            import spacy
-
-            try:
-                nlp = spacy.load("es_core_news_lg")
-            except Exception:
-                nlp = spacy.load("es_core_news_sm")
-            doc = nlp(texto)
-            for ent in doc.ents:
-                out.append({"texto": ent.text, "tipo": ent.label_, "score": 1.0})
-            return out
-    except Exception as exc:
-        _registrar_error_respaldo("ner_spacy", exc)
+    # Intentar GLiNER primero (modelo cacheado por proceso)
+    modelo = _obtener_modelo_gliner()
+    if modelo is not None:
+        try:
+            predict = getattr(modelo, "predict_entities", None)
+            if callable(predict):
+                labels = ["persona", "lugar", "fecha", "obra", "institucion"]
+                ents = predict(texto, labels)
+                for e in ents:
+                    out.append({"texto": e.get("text"), "tipo": e.get("label"), "score": e.get("score")})
+                return out
+        except Exception as exc:
+            _registrar_error_respaldo("ner_gliner", exc)
+    # Fallback spaCy (modelo cacheado por proceso)
+    nlp = _obtener_modelo_spacy()
+    if nlp is not None:
+        try:
+            if callable(nlp):
+                doc = nlp(texto)
+                ents = getattr(doc, "ents", None) or []
+                for ent in ents:
+                    out.append(
+                        {
+                            "texto": str(getattr(ent, "text", "")),
+                            "tipo": str(getattr(ent, "label_", "")),
+                            "score": 1.0,
+                        }
+                    )
+        except Exception as exc:
+            _registrar_error_respaldo("ner_spacy", exc)
     return out
 
 
