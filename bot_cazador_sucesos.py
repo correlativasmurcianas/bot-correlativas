@@ -46,6 +46,16 @@ try:
 except Exception:
     trafilatura = None
 
+# Nivel B: docling para OCR/HTR de PDFs escaneados sin texto embebido
+try:
+    from docling.document_converter import DocumentConverter
+    from docling.datamodel.document import ConversionResult
+    DOCUMENT_CONVERTER_AVAILABLE = True
+except Exception:
+    DocumentConverter = None
+    ConversionResult = None
+    DOCUMENT_CONVERTER_AVAILABLE = False
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
@@ -724,6 +734,94 @@ def _buscar_bvph(s, q_raw: str, pag: int, mem: set) -> tuple[list[dict], int]:
     return docs, raw_hits
 
 
+# =============================================================================
+# Nivel B: docling OCR/HTR para PDFs escaneados sin texto embebido
+# =============================================================================
+
+
+def _extraer_texto_con_docling(contenido_bytes: bytes, nombre_archivo: str = "documento.pdf") -> str:
+    """Extrae texto de PDF escaneado usando docling (OCR/HTR).
+
+    Devuelve el texto extraído o cadena vacía si falla.
+    """
+    if not DOCUMENT_CONVERTER_AVAILABLE:
+        print("   [docling] No disponible (no instalado)")
+        return ""
+
+    try:
+        import tempfile
+        import os as _os
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+            tf.write(contenido_bytes)
+            tmp_path = tf.name
+
+        try:
+            converter = DocumentConverter()
+            resultado: ConversionResult = converter.convert(tmp_path)
+            texto = (
+                resultado.document.export_to_markdown()
+                if hasattr(resultado.document, "export_to_markdown")
+                else str(resultado.document)
+            )
+            return texto or ""
+        finally:
+            try:
+                _os.unlink(tmp_path)
+            except Exception:
+                pass
+    except Exception as e:
+        print(f"   [docling] Error: {type(e).__name__}: {str(e)[:60]}")
+        return ""
+
+
+def _necesita_ocr(contenido_bytes: bytes, mime_type: str) -> bool:
+    """Detecta si un PDF probablemente necesita OCR (pocos caracteres de texto)."""
+    if mime_type != "application/pdf":
+        return False
+    if pymupdf is None:
+        return True  # Si no hay pymupdf, asumimos que necesita OCR
+    try:
+        doc = pymupdf.open(stream=contenido_bytes, filetype="pdf")
+        chars_totales = 0
+        paginas = min(3, doc.page_count)
+        for i in range(paginas):
+            pagina = doc[i]
+            chars_totales += len(pagina.get_text())
+        doc.close()
+        return chars_totales < 50  # Menos de 50 caracteres en 3 páginas = probablemente escaneado
+    except Exception:
+        return True
+
+
+def _extraer_texto_documento(contenido: bytes, mime_type: str, nombre_archivo: str = "documento.pdf") -> str:
+    """Extrae texto de un documento. Usa pymupdf primero, docling como respaldo para PDFs escaneados."""
+    if mime_type != "application/pdf":
+        return ""
+
+    # 1. Intentar con pymupdf (texto embebido)
+    if pymupdf is not None:
+        try:
+            doc = pymupdf.open(stream=contenido, filetype="pdf")
+            texto = ""
+            for pagina in doc:
+                texto += pagina.get_text()
+            doc.close()
+            if len(texto.strip()) >= 50:
+                return texto
+        except Exception:
+            pass
+
+    # 2. Si pymupdf no extrae suficiente texto, probar docling (OCR/HTR)
+    if DOCUMENT_CONVERTER_AVAILABLE:
+        texto_ocr = _extraer_texto_con_docling(contenido, nombre_archivo)
+        if texto_ocr and len(texto_ocr.strip()) >= 50:
+            print("   [docling] Texto extraído con OCR/HTR")
+            return texto_ocr
+
+    return ""
+
+
 def _extraer_registros_hispana_sru(xml_text: str, q_usada: str, mem: set) -> tuple[list[dict], int]:
     if doc["origen"] == "LV":
         try:
@@ -733,7 +831,7 @@ def _extraer_registros_hispana_sru(xml_text: str, q_usada: str, mem: set) -> tup
             for up in re.findall(r'href=["\'](https://hemeroteca\.laverdad\.es/files/download/[^"\']+\.pdf)["\']', rp.text, re.I):
                 rf = _http_get_con_reintento(s, up, timeout=22, headers={"Referer": doc["url_pagina"]})
                 if rf and getattr(rf, "status_code", 0) == 200 and rf.content.startswith(b"%PDF") and len(rf.content) > 4000:
-                    txt = ia_comite.extraer_texto_pdf_completo(rf.content, max_pags=8)
+                    txt = _extraer_texto_documento(rf.content, "application/pdf", rf.content[:20])
                     if len(txt) >= 350:
                         if _es_otro_municipio(txt):
                             return None, None, "DESCARTADO_SIN_SENAL", ""
@@ -786,7 +884,7 @@ def _extraer_registros_hispana_sru(xml_text: str, q_usada: str, mem: set) -> tup
             ri = _http_get_con_reintento(s, doc["url_img"], timeout=16)
             if ri and getattr(ri, "status_code", 0) == 200 and len(ri.content) > 3500:
                 if ri.content.startswith(b"%PDF"):
-                    txt = ia_comite.extraer_texto_pdf_completo(ri.content, max_pags=6)
+                    txt = _extraer_texto_documento(ri.content, "application/pdf", ri.content[:20])
                     if len(txt) >= 350:
                         sc, ventana = evaluar_proximidad_y_ventana(txt)
                         if sc < 14:
