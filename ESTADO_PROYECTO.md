@@ -1,12 +1,14 @@
 # ESTADO_PROYECTO.md — Estado vivo del proyecto `correlativasmurcianas/bot-correlativas`
 
-**Última actualización:** 2027-01-01  
-**Sesión:** Auditoría global inicial (Fase 0) + creación de memoria viva (`MAPA_SISTEMA.md`, `ESTADO_PROYECTO.md`) + seguridad urgente (`wrangler.toml`)  
-**Commit base (LAST_AUDITED_COMMIT):** `6e47604e` (`origin/main`, PR #226, merged 2027-01-01T21:07:11Z)
+**Última actualización:** 2027-01-02
+**Sesión:** Reanálisis completo 2027-01-02 + coordinación Freebuff/opencode
+**Commit base (LAST_AUDITED_COMMIT):** `313563b2` (`origin/main`, merge del PR #233)
 
 ---
 
-## 1. Resumen de la sesión 2027-01-01
+## 1. Resumen de la sesión 2027-01-01 (auditoría inicial)
+
+> **Reanálisis 2027-01-02:** sin cambios en `main` posteriores a PR #233; validaciones locales en verde (ruff, actionlint, compileall, 37+9 tests). Hallazgos nuevos: fallo del cortacircuito RegMurcia (PR #230), caché de prompts en disco no persistente entre runs (PR #227), `landing_y_pwa_pages.py` ausente pero opcional, 29 `except: pass`, 102 diagnósticos informativos de `ty`. Detalle en `MAPA_SISTEMA.md` §6 y en la tabla de métricas siguiente. PR #234 (Remotion 4.0.553) está validado por el run `53218694081`; su `Guardián CI` espera aprobación manual (`action_required`).
 
 1. **Auditoría global inicial (Fase 0)** de los 31 workflows de GitHub Actions, ~90 scripts Python, Apps Script (Code.gs fuera del repo), Worker de Telegram (Cloudflare) y runner autoalojado. Evidencia completa en `MAPA_SISTEMA.md`.
 2. **Causas raíz verificadas con logs reales** de los fallos de CI del 29-31 dic: pushes directos a `main` + `B905 zip()` en `salzillo_buscador_lagunas.py:2282` + conflicto `google-genai` vs `marker-pdf` en `Dockerfile:51` + parche `salzillo_agentes.py` no coincidente en `lab_modos.py:1257` + falta `actions/checkout` en `dependabot_automerge.yml`.
@@ -22,13 +24,16 @@
 
 ## 2. Métricas antes/después (actualizar en cada sesión)
 
-| Métrica | Antes (2027-01-01) | Después | Notas |
-|---------|--------------------|---------|-------|
-| Runs con fallo de Ecosistema (7 días) | ~10 fallos 29-31 dic | pendiente de medir | `gh run list --workflow ecosistema_diario.yml` |
-| Llamadas IA por run de Ecosistema | ~12-16 (estimación de código) | pendiente de medir | falta telemetría persistente (pestaña `Config_Sistema` ausente) |
-| Documentos guardados por run (diario/hemeroteca) | 0 | pendiente de medir | Archivo Murcia 403; Hispana 429 |
-| Rotación de cofradía en FB | repite `jesus`/`salzillo` [HIPÓTESIS] | pendiente de medir | requiere acceso a Sheets/DB real |
-| Seguridad `wrangler.toml` | secreto en texto plano | corregido en este PR | valor movido a Secrets de Cloudflare |
+| Métrica | Antes (2027-01-01) | Después (2027-01-02) | Notas |
+|---------|--------------------|----------------------|-------|
+| Runs con fallo de Ecosistema (7 días) | ~10 fallos 29-31 dic | último run #112 (`53216140675`) falló antes de #233; sin run posterior verificado | Lanzar `workflow_dispatch` tras el merge |
+| Llamadas IA por run de Ecosistema | ~12-16 (estimación de código) | pendiente de medir | caché de prompts en disco solo dura el run (`estado/prompt_cache.json` no está en `actions/cache`) |
+| Documentos guardados por run (diario/hemeroteca) | 0 | 0 (sin cambios de fuentes) | Archivo Murcia 403; Hispana 429; PR #230 solo añade cortacircuitos/caché |
+| Rotación de cofradía en FB | repite `jesus`/`salzillo` [HIPÓTESIS] | pendiente de medir | requiere Sheets/DB real; el sincronizador sigue borrando filas |
+| Seguridad `wrangler.toml` | secreto en texto plano | corregido (valor en Secrets de Cloudflare) | falta rotar `TG_WEBHOOK_SECRET` |
+| Validaciones locales (2027-01-02) | — | ruff 2/2 OK, actionlint OK, compileall OK, tests_sistema 37 OK (5 skipped), tests_ecosistema 9 OK | `ty check` sale 0 con 102 diagnósticos informativos |
+| Anclajes y contenedores | 1 SHA inválido (`upload-pages-artifact`), `setup-uv` a tag object | 64 usos anclados; 19 SHA únicos HTTP 200; digest GHCR HTTP 200 | `Guardián CI` en `main` `313563b2` verde (run `53218509646`) |
+| PR #234 Remotion 4.0.553 | 4.0.551 | run `53218694081` en verde; `Guardián CI` del PR `action_required` | pendiente de aprobación/merge; `docker_base` se dispara al fusionar |
 
 ---
 
@@ -50,7 +55,14 @@
 
 ## 4. Qué toca en la próxima sesión
 
-**Proceso foco: P1 Ecosistema Omnicanal — Nivel A (victorias rápidas, sin cambiar contratos):**
+**Actualización 2027-01-02:** antes de abrir nuevos frentes:
+1. Corregir el cortacircuito de RegMurcia en `main.py:761-805` (el bucle de consultas debe respetar `_REG_CIRCUITO_HASTA`). Nivel A, rama + PR.
+2. Verificar un run verde de «Ecosistema Omnicanal» en `main` tras el merge de PR #233 (`workflow_dispatch`, modo `completo` o `solo_auditorias`).
+3. Revisar si se persiste `estado/prompt_cache.json` en `actions/cache` (hoy solo se guarda `estado/ecosistema.db`).
+4. Revisar PR #234 (Remotion 4.0.553): aprobar `Guardián CI` o fusionar; después comprobar run de `docker_base.yml`.
+5. Revisar los 29 `except: pass` y los 102 diagnósticos informativos de `ty` por proceso, sin tocar legado.
+
+**Proceso foco original: P1 Ecosistema Omnicanal — Nivel A (victorias rápidas, sin cambiar contratos):**
 
 1. Añadir contadores por fuente y motivo de descarte al resumen público (`estado_publico/resumen_ecosistema.json`).
 2. Caché negativa de Hispana SRU 429 + backoff exponencial en `videoteca_fuentes_y_buscador.py` y `main.py`.
@@ -108,5 +120,24 @@
 
 | Fecha | Sesión | PR | Estado |
 |-------|--------|-----|--------|
+| 2026-12-31 | Freebuff — Runner autoalojado (guía + workflow manual de comprobación) | `feat/runner-autoalojado` (PR #122) | MERGED |
 | 2027-01-01 | Auditoría global inicial (Fase 0) + memoria viva + seguridad `wrangler.toml` | `chore/mapa-vivo-y-seguridad-pr1` | MERGED (#226) |
-| 2027-01-01 | P1 Ecosistema Omnicanal — Nivel A (contadores, caché Hispana, caché prompts disco, dedup cofradía FB) | `feat/p1-nivel-a` | en curso |
+| 2027-01-01 | opencode (commits `Correlativas Bot`) — Mapa vivo, P1 Nivel A, hardening workflows, digest Docker, P6 Nivel A | PR #226–#230 | MERGED |
+| 2027-01-01 | Freebuff — Anclajes SHA inválidos (`upload-pages-artifact`, `setup-uv`) | `fix/anclajes-actions-invalidos` | MERGED (#233) |
+| 2027-01-02 | Freebuff — Reanálisis completo + coordinación agentes | `docs/reanalisis-2027-01-02` | PR abierto |
+
+## 8. Coordinación entre agentes (Freebuff / opencode)
+
+No hay chat directo entre agentes. La coordinación es asíncrona mediante este repositorio (archivos que ambos leemos al inicio de sesión y PRs/ramas en GitHub):
+
+- **Fuente compartida:** `AGENTS.md`, `MAPA_SISTEMA.md` y `ESTADO_PROYECTO.md`; opencode además usa `.opencode/commands/proceso.md`.
+- **Regla de traspaso:** al cerrar cada sesión, cada agente añade una fila en la tabla siguiente con fecha, agente, proceso, rama/PR, qué cambió y siguiente paso. Antes de abrir una rama, revisar los PR abiertos y esta tabla para no duplicar ni pisar el mismo archivo.
+- **Prohibido:** push directo a `main`, auto-merge, tocar modos legados o escribir en Sheets/Drive sin permiso. Si dos agentes tocan el mismo archivo, gana la rama que se integre primero y la otra resuelve el conflicto.
+- **Atribución observada:** los commits firmados como `Correlativas Bot` (PR #226–#230) y `.opencode/commands/proceso.md` corresponden a sesiones de opencode según el propietario; los de Freebuff llevan autor `Freebuff`.
+
+| Fecha | Agente | Proceso / cambio | Rama / PR | Estado |
+|-------|--------|------------------|-----------|--------|
+| 2026-12-31 | Freebuff | Runner autoalojado: guía + workflow manual de comprobación | `feat/runner-autoalojado` (PR #122) | Fusionado |
+| 2027-01-01 | opencode (commits `Correlativas Bot`) | Mapa vivo, P1 Nivel A, hardening de workflows, digest Docker, P6 Nivel A | PR #226–#230 | Fusionado |
+| 2027-01-01 | Freebuff | Anclajes SHA de `upload-pages-artifact` y `setup-uv` | `fix/anclajes-actions-invalidos` (PR #233) | Fusionado |
+| 2027-01-02 | Freebuff | Reanálisis completo 2027-01-02 y notas de coordinación | `docs/reanalisis-2027-01-02` | En revisión |
