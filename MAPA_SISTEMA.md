@@ -1,7 +1,7 @@
 # MAPA_SISTEMA.md — Mapa real de `correlativasmurcianas/bot-correlativas`
 
 **Última auditoría completa:** 2027-01-02
-**Commit base (LAST_AUDITED_COMMIT):** `313563b2` (`origin/main`, merge del PR #233 "fix(workflows): corregir SHA inválidos de upload-pages-artifact y setup-uv")
+**Commit base (LAST_AUDITED_COMMIT):** `289dfa0d` (`origin/main`, merge del PR #234 con Remotion 4.0.553)
 **Estado del clon local:** actualizado a `origin/main` (`313563b2`); sin cambios en archivos rastreados. No rastreados: `Guia_Runner_ASUS_X101CH.pdf`, `INFORME_HERRAMIENTAS_Y_REPOSITORIOS.md`.
 
 ---
@@ -90,7 +90,7 @@ Convención de puntuación: **Fiabilidad / Productividad / Eficiencia cuota** (0
 - **Eficiencia de cuota/tokens:** 0 IA (determinista).
 - **Productividad real:** 0 documentos guardados por run.
 - **Puntuación técnica:** Fiabilidad 3 | Productividad 2 | Eficiencia cuota 10
-- **Reanálisis 2027-01-02 (PR #230):** añade cortacircuito y caché negativa para Archivo Murcia y RegMurcia. Archivo Murcia corta bien. **RegMurcia tiene un fallo de lógica:** si el circuito está abierto (o el índice devuelve 403/429/5xx), el bucle `for q_reg in consultas[:3]` (`main.py:761-805`) se ejecuta igual y envía hasta 3 peticiones más; el corte solo evita el índice. Sigue pendiente resolver el bloqueo real de las fuentes (0 guardados).
+- **Reanálisis 2027-01-02 (PR #230):** añade cortacircuito y caché negativa para Archivo Murcia y RegMurcia. Archivo Murcia corta bien. **RegMurcia tenía un fallo de lógica (corregido en la rama `fix/regmurcia-circuito-abierto`):** si el circuito estaba abierto (o el índice devolvía 403/429/5xx), el bucle `for q_reg in consultas[:3]` (`main.py:761-805`) seguía enviando hasta 3 peticiones; ahora corta con `if time.time() < _REG_CIRCUITO_HASTA: break` y las pruebas 10 y 11 de `tests_ecosistema_completo.py` lo cubren. Sigue pendiente resolver el bloqueo real de las fuentes (0 guardados).
 
 #### P7 — Bot Hemerotecas Nacionales, Libros y Revistas
 - **ID y archivo(s):línea:** `.github/workflows/bot_hemerotecas_libros.yml:1`
@@ -190,7 +190,7 @@ Convención de puntuación: **Fiabilidad / Productividad / Eficiencia cuota** (0
 - **Trigger:** push/PR en `main` + `workflow_dispatch`
 - **Qué hace:** `ruff check . --select E9,F63,F7,F82,F823` + `ruff check . --select F401,B,S --ignore S110,S112,S311,S603` + `actionlint` + `npx tsc --noEmit` + `npx remotion compositions` + `python auditor_appsscript.py --check` + `python tests_sistema.py` + `trufflehog` (seguridad).
 - **Nota clave:** rompió en pushes directos a `main` (29-30 dic) por `salzillo_bot.py` y `departamento_audiovisual.py` (sin PR).
-- **Reanálisis 2027-01-02:** 64 usos de acciones en 31 workflows, todos anclados a SHA de 40 caracteres (19 SHA únicos, todos HTTP 200 en GitHub); 21 contenedores usan el digest `sha256:62b596a2...` (GHCR HTTP 200). `Guardián CI` en `main` `313563b2` en verde (run `53218509646`). `ty check` sale 0 pero imprime 102 diagnósticos informativos (55 sin contar imports no instalados en el sandbox).
+- **Reanálisis 2027-01-02:** 64 usos de acciones en 31 workflows, todos anclados a SHA de 40 caracteres (19 SHA únicos, todos HTTP 200 en GitHub); 21 contenedores usan el digest `sha256:62b596a2...` (GHCR HTTP 200). `Guardián CI` en `main` `313563b2` en verde (run `53218509646`). `ty check` devuelve 102 diagnósticos informativos (código de salida 1; el CI lo permite con `continue-on-error`).
 
 #### P15 — Auto-Fix Guardián CI
 - **Archivo:** `.github/workflows/ci_autofix.yml:1`
@@ -373,15 +373,15 @@ Ningún plugin aparece en los 31 workflows. Los modos **legados reales** (`CARRU
 
 ## 6. Reanálisis completo 2027-01-02 (evidencia)
 
-- **Validaciones locales:** ruff bloqueante y de calidad OK; actionlint OK (31 workflows); compileall OK; `tests_sistema.py` 37 OK (5 skipped); `tests_ecosistema_completo.py` 9 OK; `auditor_appsscript.py --check` OK. `ty check .` termina 0 pero imprime 102 diagnósticos informativos (55 sin contar imports no instalados en el sandbox): `herramientas_respaldo.py` 17, `bot_cazador_sucesos.py` 13, `bot_laverdad_carm.py` 10, `main.py` 5, etc.
+- **Validaciones locales:** ruff bloqueante y de calidad OK; actionlint OK (31 workflows); compileall OK; `tests_sistema.py` 37 OK (5 skipped); `tests_ecosistema_completo.py` 11 OK (9 previos + 2 nuevos de RegMurcia); `auditor_appsscript.py --check` OK. `ty check .` devuelve 102 diagnósticos informativos (código de salida 1; el CI lo permite con `continue-on-error`), repartidos sobre todo en `herramientas_respaldo.py` 17, `bot_cazador_sucesos.py` 13, `bot_laverdad_carm.py` 10, `main.py` 5, etc.
 - **Workflows y seguridad:** 64 usos de acciones en 31 workflows, todos anclados a SHA de 40 caracteres; 19 SHA únicos comprobados (HTTP 200 en GitHub). 21 contenedores usan el digest `sha256:62b596a2...` (manifiesto GHCR HTTP 200). Solo `runner_autoalojado_check.yml` usa self-hosted (manual y sin secretos). Sin secretos en texto plano detectados en el repo; `wrangler.toml` sin secreto. `Guardián CI` en `main` `313563b2` en verde (run `53218509646`).
 - **Último run de Ecosistema:** #112 (`53216140675`, 1-ene 23:26Z) falló antes del merge de #233; no hay run posterior verificado. Próximo cron 08:15 UTC; conviene lanzar uno manual tras el merge.
-- **Hallazgos abiertos:** fallo del cortacircuito RegMurcia (`main.py:761-805`, ver P6); caché de prompts en disco no sobrevive entre runs (ver P1); `landing_y_pwa_pages.py` ausente pero opcional (`ecosistema_diario.yml:349-351` usa `landing_generador_static.py`); 29 `except: pass` en 10 archivos (`herramientas_respaldo.py` 8, `salzillo_bot.py` 6, `lab_modos.py` 4, `herramientas_lab.py` 3, `salzillo_buscador_lagunas.py` 3, y 5 archivos con 1) pendientes de revisar contra el estándar de cero silencios; comentarios `TODO` obsoletos sobre `:latest` en 21 workflows aunque ya usan digest; `ty` con 102 diagnósticos informativos.
-- **PR #234 (Remotion 4.0.551 → 4.0.553):** abierto por `github-actions[bot]`; solo cambia `remotion_tv/package.json` (11 versiones exact-pin, sin lock). Run `53218694081` en verde con todos los pasos (incluye tsc, compositions, ruff, tests). Los 11 paquetes `4.0.553` existen en npm. `Guardián CI` del PR (`53219091071`) está en `action_required` (espera aprobación manual). Mergeable; al fusionar, `docker_base.yml` reconstruye y prueba con backup `:prev` (últimos builds en `main` en verde: `53216001213`, `53206489846`).
+- **Hallazgos abiertos:** cortacircuito RegMurcia corregido en rama `fix/regmurcia-circuito-abierto` (ver P6, pendiente de merge); caché de prompts en disco no sobrevive entre runs (ver P1); `landing_y_pwa_pages.py` ausente pero opcional (`ecosistema_diario.yml:349-351` usa `landing_generador_static.py`); 29 `except: pass` en 10 archivos (`herramientas_respaldo.py` 8, `salzillo_bot.py` 6, `lab_modos.py` 4, `herramientas_lab.py` 3, `salzillo_buscador_lagunas.py` 3, y 5 archivos con 1) pendientes de revisar contra el estándar de cero silencios; comentarios `TODO` obsoletos sobre `:latest` en 21 workflows aunque ya usan digest; `ty` con 102 diagnósticos informativos.
+- **PR #234 (Remotion 4.0.551 → 4.0.553):** fusionado en `main` (`289dfa0d`); solo cambia `remotion_tv/package.json` (11 versiones exact-pin, sin lock). Run `53218694081` en verde con todos los pasos (incluye tsc, compositions, ruff, tests) y los 11 paquetes `4.0.553` existen en npm. `Guardián CI` del PR (`53219091071`) estaba en `action_required`; el merge se hizo igualmente. Falta verificar el rebuild de `docker_base.yml` posterior al merge (candidato con backup `:prev`; builds previos en verde: `53216001213`, `53206489846`).
 
 ## 7. Metadatos de auditoría
 
-- **LAST_AUDITED_COMMIT:** `313563b2`
-- **Hash de commit base para futuras sesiones incrementales:** `313563b2`
+- **LAST_AUDITED_COMMIT:** `289dfa0d`
+- **Hash de commit base para futuras sesiones incrementales:** `289dfa0d`
 - **Archivos no trackeados en el momento de la auditoría:** `Guia_Runner_ASUS_X101CH.pdf`, `INFORME_HERRAMIENTAS_Y_REPOSITORIOS.md`
 - **Herramientas candidatas a verificar web (no verificadas en esta sesión):** `requests-cache`, `tenacity`, `instructor`, `pydantic`, `trafilatura`, `crawl4ai`, `docling` (ver `ESTADO_PROYECTO.md` para tabla fija).

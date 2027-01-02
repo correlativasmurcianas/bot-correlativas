@@ -760,6 +760,8 @@ def buscar_paginas_con_sinonimos_murcianos(termino, pagina, inicio, anio_min=0, 
             else:
                 _metrica_fuente("RegMurcia", "errores")
         for q_reg, _ in consultas[:3]:
+            if time.time() < _REG_CIRCUITO_HASTA:
+                break
             if (time.time() - inicio) > MAX_SEGUNDOS_TURNO:
                 break
             q = q_reg.replace('"', '').strip() or q_reg

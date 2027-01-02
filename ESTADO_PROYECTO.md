@@ -1,14 +1,14 @@
 # ESTADO_PROYECTO.md — Estado vivo del proyecto `correlativasmurcianas/bot-correlativas`
 
 **Última actualización:** 2027-01-02
-**Sesión:** Reanálisis completo 2027-01-02 + coordinación Freebuff/opencode
-**Commit base (LAST_AUDITED_COMMIT):** `313563b2` (`origin/main`, merge del PR #233)
+**Sesión:** Corrección del cortacircuito RegMurcia (rama `fix/regmurcia-circuito-abierto`)
+**Commit base (LAST_AUDITED_COMMIT):** `289dfa0d` (`origin/main`, merge del PR #234 con Remotion 4.0.553)
 
 ---
 
 ## 1. Resumen de la sesión 2027-01-01 (auditoría inicial)
 
-> **Reanálisis 2027-01-02:** sin cambios en `main` posteriores a PR #233; validaciones locales en verde (ruff, actionlint, compileall, 37+9 tests). Hallazgos nuevos: fallo del cortacircuito RegMurcia (PR #230), caché de prompts en disco no persistente entre runs (PR #227), `landing_y_pwa_pages.py` ausente pero opcional, 29 `except: pass`, 102 diagnósticos informativos de `ty`. Detalle en `MAPA_SISTEMA.md` §6 y en la tabla de métricas siguiente. PR #234 (Remotion 4.0.553) está validado por el run `53218694081`; su `Guardián CI` espera aprobación manual (`action_required`).
+> **Reanálisis 2027-01-02:** sin cambios en `main` posteriores a PR #233; validaciones locales en verde (ruff, actionlint, compileall, 37+9 tests). Hallazgos nuevos: fallo del cortacircuito RegMurcia (PR #230), caché de prompts en disco no persistente entre runs (PR #227), `landing_y_pwa_pages.py` ausente pero opcional, 29 `except: pass`, 102 diagnósticos informativos de `ty`. Detalle en `MAPA_SISTEMA.md` §6 y en la tabla de métricas siguiente. PR #234 (Remotion 4.0.553) quedó fusionado en `289dfa0d`; validado por el run `53218694081`; falta verificar el rebuild de `docker_base.yml` posterior al merge.
 
 1. **Auditoría global inicial (Fase 0)** de los 31 workflows de GitHub Actions, ~90 scripts Python, Apps Script (Code.gs fuera del repo), Worker de Telegram (Cloudflare) y runner autoalojado. Evidencia completa en `MAPA_SISTEMA.md`.
 2. **Causas raíz verificadas con logs reales** de los fallos de CI del 29-31 dic: pushes directos a `main` + `B905 zip()` en `salzillo_buscador_lagunas.py:2282` + conflicto `google-genai` vs `marker-pdf` en `Dockerfile:51` + parche `salzillo_agentes.py` no coincidente en `lab_modos.py:1257` + falta `actions/checkout` en `dependabot_automerge.yml`.
@@ -31,9 +31,10 @@
 | Documentos guardados por run (diario/hemeroteca) | 0 | 0 (sin cambios de fuentes) | Archivo Murcia 403; Hispana 429; PR #230 solo añade cortacircuitos/caché |
 | Rotación de cofradía en FB | repite `jesus`/`salzillo` [HIPÓTESIS] | pendiente de medir | requiere Sheets/DB real; el sincronizador sigue borrando filas |
 | Seguridad `wrangler.toml` | secreto en texto plano | corregido (valor en Secrets de Cloudflare) | falta rotar `TG_WEBHOOK_SECRET` |
-| Validaciones locales (2027-01-02) | — | ruff 2/2 OK, actionlint OK, compileall OK, tests_sistema 37 OK (5 skipped), tests_ecosistema 9 OK | `ty check` sale 0 con 102 diagnósticos informativos |
+| Validaciones locales (2027-01-02) | — | ruff 2/2 OK, actionlint OK, compileall OK, tests_sistema 37 OK (5 skipped), tests_ecosistema 11 OK (2 nuevos de RegMurcia) | `ty check` devuelve 102 diagnósticos informativos (exit 1; el CI lo permite con `continue-on-error`) |
+| Cortacircuito RegMurcia | bucle enviaba hasta 3 consultas con el circuito abierto | corregido en `main.py` (corta al inicio del bucle); pruebas 10 y 11 en `tests_ecosistema_completo.py` | pendiente de merge |
 | Anclajes y contenedores | 1 SHA inválido (`upload-pages-artifact`), `setup-uv` a tag object | 64 usos anclados; 19 SHA únicos HTTP 200; digest GHCR HTTP 200 | `Guardián CI` en `main` `313563b2` verde (run `53218509646`) |
-| PR #234 Remotion 4.0.553 | 4.0.551 | run `53218694081` en verde; `Guardián CI` del PR `action_required` | pendiente de aprobación/merge; `docker_base` se dispara al fusionar |
+| PR #234 Remotion 4.0.553 | 4.0.551 | run `53218694081` en verde; fusionado en `main` (`289dfa0d`) | `docker_base` se dispara al fusionar; rebuild posterior pendiente de verificar |
 
 ---
 
@@ -56,7 +57,7 @@
 ## 4. Qué toca en la próxima sesión
 
 **Actualización 2027-01-02:** antes de abrir nuevos frentes:
-1. Corregir el cortacircuito de RegMurcia en `main.py:761-805` (el bucle de consultas debe respetar `_REG_CIRCUITO_HASTA`). Nivel A, rama + PR.
+1. ~~Corregir el cortacircuito de RegMurcia en `main.py:761-805` (el bucle de consultas debe respetar `_REG_CIRCUITO_HASTA`).~~ **Hecho en la rama `fix/regmurcia-circuito-abierto`**: el bucle corta si `_REG_CIRCUITO_HASTA` está abierto; 2 pruebas nuevas en `tests_ecosistema_completo.py` (11 OK). Pendiente de merge.
 2. Verificar un run verde de «Ecosistema Omnicanal» en `main` tras el merge de PR #233 (`workflow_dispatch`, modo `completo` o `solo_auditorias`).
 3. Revisar si se persiste `estado/prompt_cache.json` en `actions/cache` (hoy solo se guarda `estado/ecosistema.db`).
 4. Revisar PR #234 (Remotion 4.0.553): aprobar `Guardián CI` o fusionar; después comprobar run de `docker_base.yml`.
@@ -124,7 +125,8 @@
 | 2027-01-01 | Auditoría global inicial (Fase 0) + memoria viva + seguridad `wrangler.toml` | `chore/mapa-vivo-y-seguridad-pr1` | MERGED (#226) |
 | 2027-01-01 | opencode (commits `Correlativas Bot`) — Mapa vivo, P1 Nivel A, hardening workflows, digest Docker, P6 Nivel A | PR #226–#230 | MERGED |
 | 2027-01-01 | Freebuff — Anclajes SHA inválidos (`upload-pages-artifact`, `setup-uv`) | `fix/anclajes-actions-invalidos` | MERGED (#233) |
-| 2027-01-02 | Freebuff — Reanálisis completo + coordinación agentes | `docs/reanalisis-2027-01-02` | PR abierto |
+| 2027-01-02 | Freebuff — Reanálisis completo + coordinación agentes | `docs/reanalisis-2027-01-02` | MERGED (#235) |
+| 2027-01-02 | Freebuff — Fix cortacircuito RegMurcia + pruebas de regresión | `fix/regmurcia-circuito-abierto` | PR abierto |
 
 ## 8. Coordinación entre agentes (Freebuff / opencode)
 
@@ -140,4 +142,5 @@ No hay chat directo entre agentes. La coordinación es asíncrona mediante este 
 | 2026-12-31 | Freebuff | Runner autoalojado: guía + workflow manual de comprobación | `feat/runner-autoalojado` (PR #122) | Fusionado |
 | 2027-01-01 | opencode (commits `Correlativas Bot`) | Mapa vivo, P1 Nivel A, hardening de workflows, digest Docker, P6 Nivel A | PR #226–#230 | Fusionado |
 | 2027-01-01 | Freebuff | Anclajes SHA de `upload-pages-artifact` y `setup-uv` | `fix/anclajes-actions-invalidos` (PR #233) | Fusionado |
-| 2027-01-02 | Freebuff | Reanálisis completo 2027-01-02 y notas de coordinación | `docs/reanalisis-2027-01-02` | En revisión |
+| 2027-01-02 | Freebuff | Reanálisis completo 2027-01-02 y notas de coordinación | `docs/reanalisis-2027-01-02` | Fusionado |
+| 2027-01-02 | Freebuff | Fix del cortacircuito RegMurcia en `main.py` + 2 pruebas de regresión | `fix/regmurcia-circuito-abierto` | En revisión |

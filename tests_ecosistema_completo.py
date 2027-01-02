@@ -25,9 +25,11 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 from agentes_especialistas_plataforma import (
@@ -1187,6 +1189,83 @@ class TestEcosistemaCompleto(unittest.TestCase):
             res_r = reconc_l1.reconciliar_grupo(grupos[0], usar_ia=False)
             self.assertEqual(res_r["dictamen"], "DIVERGENCIA_REGISTRADA")
             self.assertTrue(bool(res_r["discrepancias_deterministas"]))
+
+
+class TestRegMurciaCircuito(unittest.TestCase):
+    """Regresión: RegMurcia no debe lanzar consultas si el circuito está abierto."""
+
+    main_mod: ModuleType
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        with (
+            patch.dict(os.environ, {"GCP_SA_KEY": "{}"}),
+            patch(
+                "google.oauth2.service_account.Credentials.from_service_account_info",
+                return_value=object(),
+            ),
+            patch("googleapiclient.discovery.build", return_value=object()),
+            patch("ia_comite.descubrir_modelos_gemini_gratis", return_value=["gemini-4-hydrogen"]),
+        ):
+            cls.main_mod = importlib.import_module("main")
+
+    def _ejecutar(
+        self, estado_indice: int, circuito_abierto: float, ahora: float
+    ) -> tuple[list[str], float]:
+        class _Respuesta:
+            def __init__(self, status_code: int) -> None:
+                self.status_code = status_code
+                self.text = ""
+                self.content = b""
+
+        class _Sesion:
+            def __init__(self) -> None:
+                self.llamadas: list[str] = []
+
+            def get(self, url: str, timeout: float = 12.0, **_: object) -> _Respuesta:
+                del timeout
+                self.llamadas.append(url)
+                if "index.vm" in url:
+                    return _Respuesta(estado_indice)
+                return _Respuesta(200)
+
+        sesion = _Sesion()
+        with (
+            patch.object(self.main_mod, "_crear_sesion_cffi", return_value=sesion),
+            patch.object(
+                self.main_mod,
+                "construir_consultas_pandora",
+                return_value=[("q1", "d1"), ("q2", "d2"), ("q3", "d3")],
+            ),
+            patch.object(self.main_mod, "_AM_CIRCUITO_ABIERTO_HASTA", ahora + 3600),
+            patch.object(self.main_mod, "_HISPANA_CIRCUITO_HASTA", ahora + 3600),
+            patch.object(self.main_mod, "_REG_CIRCUITO_HASTA", circuito_abierto),
+            patch.object(self.main_mod, "_REG_CACHE_NEGATIVO", {}),
+            patch.object(self.main_mod, "ASUNTO_OBJETIVO", ""),
+        ):
+            documentos, _, _ = self.main_mod.buscar_paginas_con_sinonimos_murcianos(
+                "Semana Santa",
+                1,
+                ahora,
+                anio_min=0,
+                memoria_vistos=set(),
+            )
+            circuito_tras_llamada = float(self.main_mod._REG_CIRCUITO_HASTA)
+        self.assertEqual(documentos, [])
+        return sesion.llamadas, circuito_tras_llamada
+
+    def test_10_circuito_abierto_no_lanza_ninguna_peticion(self) -> None:
+        ahora = time.time()
+        llamadas, _ = self._ejecutar(estado_indice=200, circuito_abierto=ahora + 3600, ahora=ahora)
+        self.assertEqual(llamadas, [])
+
+    def test_11_indice_403_abre_circuito_y_corta_consultas(self) -> None:
+        ahora = time.time()
+        llamadas, circuito = self._ejecutar(estado_indice=403, circuito_abierto=0.0, ahora=ahora)
+        self.assertIn("http://hemeroteca.regmurcia.com/index.vm?lang=es", llamadas)
+        self.assertEqual([url for url in llamadas if "results.vm" in url], [])
+        self.assertGreater(circuito, ahora)
 
 
 if __name__ == "__main__":
