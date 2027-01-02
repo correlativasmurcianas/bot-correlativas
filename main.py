@@ -335,7 +335,7 @@ def _publicar_resumen(resumen: dict[str, object]) -> None:
             fh.write(json.dumps(resumen, ensure_ascii=False, indent=2))
             fh.write("\n```\n")
     except OSError as exc:
-        print(f"   [Resumen] No se pudo escribir step summary: {type(e).__name__}")
+        print(f"   [Resumen] No se pudo escribir step summary: {type(exc).__name__}")
 
 
 try:
