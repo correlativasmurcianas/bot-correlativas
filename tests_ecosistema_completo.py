@@ -1749,6 +1749,29 @@ class TestFallosSilenciososCorregidos(unittest.TestCase):
         self.assertIsInstance(tipo_lab, ast.Name)
         self.assertEqual(getattr(tipo_lab, "id", ""), "SyntaxError")
 
+    def test_26_auditor_cola_reels_distingue_qa_de_error_tecnico(self) -> None:
+        filas_qa: list[list[str]] = [
+            ["REEL_1"] + [""] * 11 + ["ERROR: QA Departamento rechazó MP4: errata en subtítulo", "", "", "30/12/2026, 16:20:00"],
+            ["REEL_2"] + [""] * 11 + ["ERROR: Fallo higiene editorial: cierre_2 truncado", "", "", "30/12/2026, 22:19:00"],
+        ]
+        alertas, notas = self.aud._clasificar_errores_cola_reels(filas_qa)
+        self.assertEqual(alertas, [])
+        self.assertEqual(len(notas), 1)
+        self.assertIn("2 reel(s) rechazados por QA", notas[0])
+        self.assertIn("filas 2, 3", notas[0])
+        self.assertIn("30/12/2026", notas[0])
+
+        filas_mixtas: list[list[str]] = [
+            ["REEL_3"] + [""] * 11 + ["PENDIENTE", "", "", ""],
+            ["REEL_4"] + [""] * 11 + ["ERROR: HTTPError 500 al listar Drive", "", "", "01/01/2027, 10:00:00"],
+        ]
+        alertas2, notas2 = self.aud._clasificar_errores_cola_reels(filas_mixtas)
+        self.assertEqual(len(alertas2), 1)
+        self.assertIn("1 reel(s) con ERROR técnico", alertas2[0])
+        self.assertIn("fila 3", alertas2[0])
+        self.assertIn("HTTPError 500", alertas2[0])
+        self.assertEqual(notas2, [])
+
 
 if __name__ == "__main__":
     unittest.main()

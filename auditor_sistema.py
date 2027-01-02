@@ -593,6 +593,47 @@ def _auditar_salud_plugins_y_remotion() -> list[str]:
     return alertas
 
 
+_RE_ERROR_QA_COLA_REELS = re.compile(r"^ERROR:\s*(?:QA\b|Fallo higiene editorial)", re.IGNORECASE)
+
+
+def _clasificar_errores_cola_reels(rows: list[list[str]]) -> tuple[list[str], list[str]]:
+    """Separa errores técnicos de rechazos de QA (editoriales) en `Cola_Reels`.
+
+    Un rechazo de QA no es un fallo del código actual: queda a la espera de que el
+    propietario reencole o descarte la fila, así que va a notas editoriales.
+    Devuelve `(alertas_tecnicas, notas_editoriales)`.
+    """
+    tecnicos: list[str] = []
+    rechazos: list[tuple[int, str]] = []
+    for idx, r in enumerate(rows, start=2):
+        estado = str(r[12] if len(r) > 12 else "").strip()
+        if "ERROR" not in estado.upper():
+            continue
+        if _RE_ERROR_QA_COLA_REELS.match(estado):
+            fecha = str(r[15] if len(r) > 15 else "").strip()
+            rechazos.append((idx, fecha))
+        else:
+            tecnicos.append(f"fila {idx}: {estado[:90]}")
+    alertas: list[str] = []
+    notas: list[str] = []
+    if tecnicos:
+        detalle = "; ".join(tecnicos[:3])
+        alertas.append(f"Cola_Reels: {len(tecnicos)} reel(s) con ERROR técnico ({detalle})")
+    if rechazos:
+        filas_txt = ", ".join(str(i) for i, _ in rechazos[:8])
+        fechas_dt: list[datetime] = []
+        for _i, fecha_reel in rechazos:
+            dt_reel = _parsear_fecha_cola(fecha_reel)
+            if dt_reel is not None:
+                fechas_dt.append(dt_reel)
+        ultimo = max(fechas_dt).strftime("%d/%m/%Y") if fechas_dt else "fecha desconocida"
+        notas.append(
+            f"[Editorial] Cola_Reels: {len(rechazos)} reel(s) rechazados por QA pendientes de reencolar o descartar "
+            f"(filas {filas_txt}; último {ultimo})"
+        )
+    return alertas, notas
+
+
 def auditar_hojas_y_colas_detallado(ahora_es: datetime) -> tuple[list[str], list[str]]:
     """Separa alertas TÉCNICAS (van a IA/Issues) de notas EDITORIALES humanas (solo info)."""
     svc = _get_sheets_svc()
@@ -636,10 +677,10 @@ def auditar_hojas_y_colas_detallado(ahora_es: datetime) -> tuple[list[str], list
     if stories_por_dia.get(hoy_es_str, 0) > 1:
         alertas_tecnicas.append(f"Programadas_IG: {stories_por_dia[hoy_es_str]} Stories hoy ({hoy_es_str})")
 
-    rows_r = _leer_rango("'Cola_Reels'!A2:M")
-    err_r = sum(1 for r in rows_r if len(r) > 12 and "ERROR" in str(r[12]).upper())
-    if err_r:
-        alertas_tecnicas.append(f"Cola_Reels: {err_r} reel(s) con ERROR")
+    rows_r = _leer_rango("'Cola_Reels'!A2:P")
+    alertas_reels, notas_reels = _clasificar_errores_cola_reels(rows_r)
+    alertas_tecnicas.extend(alertas_reels)
+    notas_editoriales.extend(notas_reels)
 
     rows_lc = _leer_rango("'Libro_Cola'!J2:J")
     err_lc = sum(1 for r in rows_lc if r and str(r[0]).strip().upper() == "ERROR")
