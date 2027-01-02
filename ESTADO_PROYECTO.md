@@ -154,7 +154,7 @@
 | 2027-01-02 | Freebuff — Mejoras Nivel A de búsqueda (NER/HTR, RegMurcia, RAG, IA, Salzillo, reanalizador) + 7 pruebas | `fix/nivel-a-busqueda-mejoras` | MERGED (#242) |
 | 2027-01-02 | Lab — manejo robusto de errores y reintentos en `reels_maker.py` | `lab/prop_1798884789_0` | MERGED (#244) |
 | 2027-01-02 | Freebuff — Pre-check de `DebertaV2Model` antes de descargar GLiNER + 1 prueba | `fix/gliner-precheck-transformers` | MERGED (#245) |
-| 2027-01-02 | Freebuff — Fijar `torch 2.15` y `GLiNER 0.2.31` + smoke test real de GLiNER en Build Docker Base + 1 prueba | `fix/gliner-contenedor-deps` | PR abierto |
+| 2027-01-02 | Freebuff — Fijar `torch 2.15` y `GLiNER 0.2.31` + smoke test real de GLiNER en Build Docker Base + 1 prueba | `fix/gliner-contenedor-deps` | PR #246 (abierto) |
 
 ## 8. Coordinación entre agentes (Freebuff / opencode)
 
@@ -179,4 +179,4 @@ No hay chat directo entre agentes. La coordinación es asíncrona mediante este 
 | 2027-01-02 | Freebuff | Mejoras Nivel A de búsqueda: NER/HTR cacheados, RegMurcia caché negativa persistente, RAG con reintentos, IA cooldown 401/402 y Groq con imágenes, Salzillo ICCU/cooldown/ty, reanalizador `sin_archivo`/`final`; 7 pruebas | `fix/nivel-a-busqueda-mejoras` (PR #242) | Fusionado |
 | 2027-01-02 | Lab | Manejo robusto de errores y reintentos en `reels_maker.py` | `lab/prop_1798884789_0` (PR #244) | Fusionado |
 | 2027-01-02 | Freebuff | Pre-check de `DebertaV2Model` en `transformers` antes de `GLiNER.from_pretrained` para evitar descarga de 5 archivos (~47 s) + 1 prueba | `fix/gliner-precheck-transformers` (PR #245) | Fusionado |
-| 2027-01-02 | Freebuff | Arreglo Nivel B GLiNER: `torch>=2.15,<2.16`, `gliner>=0.2.31,<0.3`, smoke test real en `docker_base.yml` + 1 prueba | `fix/gliner-contenedor-deps` | En revisión |
+| 2027-01-02 | Freebuff | Arreglo Nivel B GLiNER: `torch>=2.15,<2.16`, `gliner>=0.2.31,<0.3`, smoke test real en `docker_base.yml` + 1 prueba | `fix/gliner-contenedor-deps` (PR #246) | En revisión |
