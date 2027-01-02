@@ -321,15 +321,31 @@ def reset_estado_red_ram() -> None:
         _CIRCUIT_STATS[k] = 0
 
 
-def obtener_resumen_circuitos() -> dict[str, object]:
+def obtener_resumen_circuitos(lagunas: list[dict[str, object]] | None = None) -> dict[str, object]:
     ahora = time.time()
     en_cb = sorted(d for d, exp in _DOMAIN_COOLDOWN.items() if ahora < exp)
+    impacto: dict[str, dict[str, object]] = {}
+    for lag in lagunas or []:
+        if not isinstance(lag, dict):
+            continue
+        dom = _dominio_de_url(str(lag.get("url_consulta") or ""))
+        if not dom or dom not in en_cb:
+            continue
+        ini = _safe_int(lag.get("anio_ini"), 0)
+        if ini <= 0:
+            continue
+        fin = max(ini, _safe_int(lag.get("anio_fin"), ini))
+        entry = impacto.setdefault(dom, {"lagunas": 0, "anio_min": ini, "anio_max": fin})
+        entry["lagunas"] = _safe_int(entry.get("lagunas"), 0) + 1
+        entry["anio_min"] = min(_safe_int(entry.get("anio_min"), ini), ini)
+        entry["anio_max"] = max(_safe_int(entry.get("anio_max"), fin), fin)
     return {
         "http_ok": _CIRCUIT_STATS["http_ok"],
         "http_skip_cb": _CIRCUIT_STATS["http_skip_cb"],
         "dedup_query": _CIRCUIT_STATS["dedup_query"],
         "ssrf_block": _CIRCUIT_STATS["ssrf_block"],
         "dominios_en_cooldown": en_cb,
+        "impacto_cooldown": impacto,
     }
 
 
@@ -2047,6 +2063,15 @@ def _buscar_iccu_oai(
     s: object, query: str, claves_ya: set[str]
 ) -> list[dict[str, object]]:
     """Intenta cosechar Internet Culturale (ICCU) vía OAI-PMH."""
+    hall, _ = _buscar_iccu_oai_detallado(s, query, claves_ya)
+    return hall
+
+
+def _buscar_iccu_oai_detallado(
+    s: object, query: str, claves_ya: set[str]
+) -> tuple[list[dict[str, object]], str]:
+    """Como `_buscar_iccu_oai` y devuelve la causa si el catálogo no responde (para LAGUNA_ABIERTA)."""
+    causa = ""
     sickle_mod = _mod_opcional("sickle")
     sickle_cls = getattr(sickle_mod, "Sickle", None) if sickle_mod is not None else None
     if callable(sickle_cls):
@@ -2079,9 +2104,10 @@ def _buscar_iccu_oai(
                 )
                 if len(out) >= 10:
                     break
-            return out
+            return out, ""
         except Exception as e_iccu:
-            print(f"   [Aviso ICCU OAI] {redactar_secretos(str(e_iccu))[:120]}")
+            causa = redactar_secretos(str(e_iccu))[:120]
+            print(f"   [Aviso ICCU OAI] {causa}")
     # Fallback: intento HTTP directo (probablemente falla; se registra)
     r = _http_get_seguro(
         s,
@@ -2092,10 +2118,10 @@ def _buscar_iccu_oai(
         max_reintentos=1,
     )
     if r is None:
-        return []
+        return [], (f"ICCU OAI: {causa}" if causa else "ICCU OAI sin respuesta (probable HTTP 404/bloqueo)")
     txt = str(getattr(r, "text", "") or "")
     if not txt or "<" not in txt:
-        return []
+        return [], (f"ICCU OAI: {causa}" if causa else "ICCU OAI respuesta HTTP sin XML")
     # Parseo mínimo: extraer títulos dc:title
     titles = re.findall(r"<dc:title[^>]*>(.*?)</dc:title>", txt, re.S | re.I)
     out2: list[dict[str, object]] = []
@@ -2120,7 +2146,7 @@ def _buscar_iccu_oai(
         )
         if len(out2) >= 10:
             break
-    return out2
+    return out2, ""
 
 
 def _buscar_semantic_scholar(
@@ -3192,10 +3218,17 @@ def ejecutar_busquedas_lagunas_abiertas(
             lag["estado"] = "ENCONTRADOS_HATHI" if hall else "REVISADO_SIN_NUEVOS"
 
         elif fuente == "ICCU_OAI":
-            hall = _buscar_iccu_oai(s, str(lag["query"]), claves_indice_ya)
+            hall, causa_iccu = _buscar_iccu_oai_detallado(s, str(lag["query"]), claves_indice_ya)
             nuevos_indice.extend(hall)
             lag["resultados"] = len(hall)
-            lag["estado"] = "ENCONTRADOS_ICCU" if hall else "REVISADO_SIN_NUEVOS"
+            if hall:
+                lag["estado"] = "ENCONTRADOS_ICCU"
+            elif causa_iccu:
+                lag["estado"] = "LAGUNA_ABIERTA"
+                lag["motivo"] = (str(lag.get("motivo") or "").strip() + f" | LAGUNA_ABIERTA: {causa_iccu}")[:450]
+                print(f"   ⚠️ [ICCU_OAI] LAGUNA_ABIERTA: {causa_iccu}")
+            else:
+                lag["estado"] = "REVISADO_SIN_NUEVOS"
 
         elif fuente == "ARCHIVO_NAPOLI":
             hall = _buscar_archivo_napoli(s, str(lag["query"]), claves_indice_ya)
@@ -3302,7 +3335,7 @@ def ejecutar_busquedas_lagunas_abiertas(
     # Enriquecimiento NER (prosopografía) sobre títulos encontrados (opcional)
     _enriquecer_indice_con_ner(nuevos_indice)
 
-    print(f"   [Red Lagunas] {redactar_secretos(str(obtener_resumen_circuitos()))}")
+    print(f"   [Red Lagunas] {redactar_secretos(str(obtener_resumen_circuitos(lagunas)))}")
     return lagunas, nuevos_indice
 
 

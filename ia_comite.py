@@ -170,6 +170,7 @@ _CUOTA_BIAS: dict[str, float] = {
 }
 
 _COOLDOWNS_PERSIST: dict[str, int] = {
+    "401": 86400,
     "402": 86400,
     "404": 43200,
     "429_day": 21600,
@@ -446,11 +447,11 @@ def _registrar_tel(prov: str, mod: str, resultado: str, lat_ms: float = 0.0) -> 
             if st["sb"] >= 3:
                 st["cool"] = ahora + _COOLDOWNS_PERSIST["bad_json"]
             dl["sb"], dl["cool"], dl["err"] = st["sb"], st["cool"], st["err"]
-        elif resultado == "402":
+        elif resultado in ("401", "402"):
             st["e402"] = int(st.get("e402") or 0) + 1
             dl["e402"] = int(dl.get("e402") or 0) + 1
             st["cool"] = dl["cool"] = ahora + _COOLDOWNS_PERSIST["402"]
-            st["err"] = dl["err"] = "402"
+            st["err"] = dl["err"] = resultado
         elif resultado == "404":
             st["e404"] = int(st.get("e404") or 0) + 1
             dl["e404"] = int(dl.get("e404") or 0) + 1
@@ -1377,6 +1378,13 @@ def _construir_content_openai(prompt: str, imgs_b64: list[str], es_vis: bool) ->
     return partes
 
 
+def _prompt_excede_groq(prompt: str, imgs_b64: list[str], max_prompt_chars_groq: int) -> bool:
+    """True si el texto o las imágenes superan el límite de Groq (evita 413/TPM)."""
+    if max_prompt_chars_groq <= 0:
+        return False
+    return (len(prompt) + sum(len(x) for x in imgs_b64)) > max_prompt_chars_groq
+
+
 def _retry_after_seg(resp: Any, default_seg: int = 45) -> int:
     try:
         val = int(str(resp.headers.get("Retry-After") or "").strip())
@@ -1430,8 +1438,9 @@ def _intentar_externos_openai(
     for prov, url, tokens, mods, use_j in proveedores:
         if not url or not tokens or not mods:
             continue
-        if prov == "Groq" and max_prompt_chars_groq > 0 and len(prompt) > max_prompt_chars_groq:
-            print(f"   [ia_comite] Groq omitido por longitud ({len(prompt)} > {max_prompt_chars_groq} car.).")
+        if prov == "Groq" and _prompt_excede_groq(prompt, imgs_b64, max_prompt_chars_groq):
+            tamano_groq = len(prompt) + sum(len(x) for x in imgs_b64)
+            print(f"   [ia_comite] Groq omitido por longitud ({tamano_groq} > {max_prompt_chars_groq} car.).")
             continue
         mods_ord = sorted(mods, key=lambda m: _score_modelo(prov, m, tarea=tarea), reverse=True)
         for tok in tokens:
@@ -1515,8 +1524,8 @@ def _intentar_externos_openai(
                         with _LOCK:
                             _PROVS_AGOTADOS.add((prov, cred_id))
                             _PROVS_PERM_DISABLED.add(prov)
-                        if r.status_code == 402:
-                            _registrar_tel(prov, mod, "402")
+                        # Cooldown persistente (24 h): los próximos runs no gastan tiempo en esta clave
+                        _registrar_tel(prov, mod, "401" if r.status_code == 401 else "402")
                         print(f"   [ia_comite] {prov} HTTP {r.status_code} (clave desactivada).")
                         break
                     if r.status_code in (404, 410):

@@ -139,6 +139,15 @@ def _limpiar(txt: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn").lower().strip()
 
 
+def _motivo_salto_reanalizador(estado: str, fid: str) -> str:
+    """Motivo por el que una fila no se reanaliza: 'final', 'sin_archivo' o '' si se procesa."""
+    if estado in ("UTILIZADO", "USADO", "PUBLICADO", "DESCARTADO"):
+        return "final"
+    if not fid:
+        return "sin_archivo"
+    return ""
+
+
 def _clave_cofradia(txt: str) -> str:
     t = _limpiar(txt)
     if "amparo" in t or "san nicolas" in t: return "amparo"
@@ -619,6 +628,7 @@ def main():
 
     pares_existentes = {(_limpiar(r[0]), _clave_cofradia(r[3] if len(r) > 3 else "")) for r in rows[1:] if r and r[0]}
     procesadas = enriquecidas = desglosadas = descartadas = enlazadas_drive = fallidas = 0
+    sin_archivo = finales = 0
     ultima_fila = inicio_fila - 1
 
     for row_num in range(inicio_fila, total_filas + 1):
@@ -650,7 +660,12 @@ def main():
                 _sheets_exec(sheets_svc.spreadsheets().values().update(spreadsheetId=SHEET_ID, range=f"'Hemeroteca'!J{row_num}", valueInputOption="RAW", body={"values": [[drive_url]]}))
             enlazadas_drive += 1
 
-        if estado in ("UTILIZADO", "USADO", "PUBLICADO", "DESCARTADO") or not fid:
+        motivo_salto = _motivo_salto_reanalizador(estado, fid)
+        if motivo_salto:
+            if motivo_salto == "sin_archivo":
+                sin_archivo += 1
+            else:
+                finales += 1
             continue
 
         print(f"\n-> [FILA {row_num}/{total_filas}] {archivo} ({cofradia})")
@@ -751,9 +766,15 @@ def main():
 
     sig = ultima_fila + 1 if ultima_fila < total_filas else 2
     guardar_cursor(fila_c, sig, "COMPLETADO_VUELTA" if sig == 2 else "EN_CURSO")
+    if sin_archivo:
+        print(
+            f"   ⚠️ [REANALIZADOR] {sin_archivo} fila(s) sin archivo de Drive enlazado "
+            "(no reanalizables; revisar enlace en la hoja)."
+        )
     print(
         f"\n[FIN REANALIZADOR v6.5] Procesadas: {procesadas} | Enriquecidas: {enriquecidas} | "
-        f"Desgloses: {desglosadas} | Descartadas: {descartadas} | Fallidas: {fallidas} | Próxima: {sig}"
+        f"Desgloses: {desglosadas} | Descartadas: {descartadas} | Fallidas: {fallidas} | "
+        f"Sin archivo Drive: {sin_archivo} | Finales: {finales} | Próxima: {sig}"
     )
 
 

@@ -898,10 +898,11 @@ def llamar_ia_forense(
                 k = keys[idx_k]
                 try:
                     cl = _cliente_gem(k)
-                    parts: list[types.Part | str] = [
+                    parts: list[types.Part] = [
                         types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in imgs
                     ]
-                    parts.append(prompt)
+                    parts.append(types.Part.from_text(text=prompt))
+                    contenido_user = types.Content(role="user", parts=parts)
                     usa_think = _usa_thinking(mod)
                     cfg = _build_gemini_config(
                         temperatura=temperatura,
@@ -913,12 +914,12 @@ def llamar_ia_forense(
                         modo_compatible=False,
                     )
                     try:
-                        resp = cl.models.generate_content(model=mod, contents=parts, config=cfg)
+                        resp = cl.models.generate_content(model=mod, contents=contenido_user, config=cfg)
                     except Exception as e_in:
                         msg_in = str(e_in).lower()
                         if "closed" in msg_in:
                             resp = _cliente_gem(k, forzar=True).models.generate_content(
-                                model=mod, contents=parts, config=cfg
+                                model=mod, contents=contenido_user, config=cfg
                             )
                         elif any(
                             x in msg_in
@@ -933,7 +934,7 @@ def llamar_ia_forense(
                                 mod=mod,
                                 modo_compatible=True,
                             )
-                            resp = cl.models.generate_content(model=mod, contents=parts, config=cfg_min)
+                            resp = cl.models.generate_content(model=mod, contents=contenido_user, config=cfg_min)
                         else:
                             raise
                     txt = _extraer_texto_gemini_sin_thoughts(resp)
@@ -1040,7 +1041,7 @@ def llamar_ia_forense(
                             r = requests.post(
                                 url,
                                 headers=hdrs,
-                                json=pay,
+                                data=json.dumps(pay),
                                 timeout=req_to,
                                 allow_redirects=False,
                             )
@@ -1050,7 +1051,7 @@ def llamar_ia_forense(
                                 r = requests.post(
                                     url,
                                     headers=hdrs,
-                                    json=pay,
+                                    data=json.dumps(pay),
                                     timeout=req_to,
                                     allow_redirects=False,
                                 )

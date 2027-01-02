@@ -91,6 +91,7 @@ Convención de puntuación: **Fiabilidad / Productividad / Eficiencia cuota** (0
 - **Productividad real:** 0 documentos guardados por run.
 - **Puntuación técnica:** Fiabilidad 3 | Productividad 2 | Eficiencia cuota 10
 - **Reanálisis 2027-01-02 (PR #230):** añade cortacircuito y caché negativa para Archivo Murcia y RegMurcia. Archivo Murcia corta bien. **RegMurcia tenía un fallo de lógica (corregido en `main`, PR #236):** si el circuito estaba abierto (o el índice devolvía 403/429/5xx), el bucle `for q_reg in consultas[:3]` (`main.py:761-805`) seguía enviando hasta 3 peticiones; ahora corta con `if time.time() < _REG_CIRCUITO_HASTA: break` y las pruebas 10 y 11 de `tests_ecosistema_completo.py` lo cubren. Sigue pendiente resolver el bloqueo real de las fuentes (0 guardados).
+- **Mejoras Nivel A 2027-01-02 (rama `fix/nivel-a-busqueda-mejoras`):** caché negativa RegMurcia también cuando la página solo trae documentos ya vistos (0 docs nuevos), persistida en `RAG_Estado` (`main_regmurcia_cache_negativa`, TTL 12 h, máx. 200 entradas); `_guardar_estado_rag` reintenta 429/500/503 con `_sheets_exec`; NER/HTR (GLiNER, spaCy, Surya, TrOCR) cachean el modelo por proceso y el fallo NER se avisa una sola vez.
 
 #### P7 — Bot Hemerotecas Nacionales, Libros y Revistas
 - **ID y archivo(s):línea:** `.github/workflows/bot_hemerotecas_libros.yml:1`
@@ -117,6 +118,7 @@ Convención de puntuación: **Fiabilidad / Productividad / Eficiencia cuota** (0
 - **Eficiencia de cuota/tokens:** 11 llamadas IA por ejecución.
 - **Productividad real:** ~4 joyas por run.
 - **Puntuación técnica:** Fiabilidad 6 | Productividad 5 | Eficiencia cuota 4
+- **Mejoras Nivel A 2027-01-02 (rama `fix/nivel-a-busqueda-mejoras`):** cooldown persistente de 24 h para HTTP 401/402 en proveedores externos de `ia_comite` y `_prompt_excede_groq` suma el tamaño de las imágenes al límite de Groq; modelos NER cacheados por proceso.
 
 #### P9 — Bot La Verdad y Archivo CARM
 - **ID y archivo(s):línea:** `.github/workflows/laverdad_carm.yml:1`
@@ -169,6 +171,7 @@ Convención de puntuación: **Fiabilidad / Productividad / Eficiencia cuota** (0
 - **Eficiencia de cuota/tokens:** IA por fila procesada.
 - **Productividad real:** 2 filas enriquecidas por run.
 - **Puntuación técnica:** Fiabilidad 7 | Productividad 4 | Eficiencia cuota 6
+- **Mejoras Nivel A 2027-01-02 (rama `fix/nivel-a-busqueda-mejoras`):** `_motivo_salto_reanalizador` separa `sin_archivo` (sin `file_id` de Drive) de `final` (ya `UTILIZADO`), y el resumen añade los contadores `Sin archivo Drive` y `Finales`.
 
 #### P13 — Archivo RAG Híbrido (SQLite FTS5 + Vectores)
 - **ID y archivo(s):línea:** `.github/workflows/indexar_rag.yml:1`
@@ -182,6 +185,7 @@ Convención de puntuación: **Fiabilidad / Productividad / Eficiencia cuota** (0
 - **Eficiencia de cuota/tokens:** 0 IA (embeddings locales).
 - **Productividad real:** indexación semántica de documentos.
 - **Puntuación técnica:** Fiabilidad 8 | Productividad 7 | Eficiencia cuota 8
+- **Mejoras Nivel A 2027-01-02 (rama `fix/nivel-a-busqueda-mejoras`):** `_guardar_estado_rag` usa `_sheets_exec` para reintentar `HttpError` 429/500/503 (prueba 30).
 
 ### Procesos de calidad, CI y ops
 
@@ -274,6 +278,7 @@ Convención de puntuación: **Fiabilidad / Productividad / Eficiencia cuota** (0
 - **Trigger:** `30 5 * * 0` (domingos) + `workflow_dispatch`
 - **Qué hace:** `salzillo_libro_bot.py`; venv HTR CPU (torch≤2.14, torchvision≤0.29 por REGLAS_SISTEMA.md:12).
 - **Hallazgo:** run fallido `52773574908` (30-dic): `HttpError 429` quota Sheets `ReadRequestsPerMinutePerUser` (límite 60/min). No hay runs hoy (viernes, cron solo domingos).
+- **Mejoras Nivel A 2027-01-02 (rama `fix/nivel-a-busqueda-mejoras`):** ICCU OAI devuelve la causa real y marca `LAGUNA_ABIERTA` si falla; `obtener_resumen_circuitos` añade `impacto_cooldown` por dominio y rango de años; corregidos los 5 diagnósticos `ty` de `salzillo_grafologia.py` (`types.Content`/`from_text`, `data=json.dumps(pay)`); `ty check salzillo_grafologia.py` OK.
 
 #### P29-P33 — Menores (buscar nombre, purgar duplicados, dossier, test Telegram)
 - `buscar_nombre.yml`, `purgar_hemeroteca.yml`, `dossier_entrevista.yml`, `test_telegram.yml`: `workflow_dispatch`, bajo impacto.
@@ -380,10 +385,12 @@ Ningún plugin aparece en los 31 workflows. Los modos **legados reales** (`CARRU
 - **Último run de Ecosistema:** #112 (`53216140675`, 1-ene 23:26Z) falló antes del merge de #233; no hay run posterior verificado. Próximo cron 08:15 UTC; conviene lanzar uno manual tras el merge.
 - **Hallazgos abiertos:** cortacircuito RegMurcia corregido y fusionado (PR #236); caché de prompts persistente entre runs fusionado (PR #237, pendiente de verificar el primer run real); `landing_y_pwa_pages.py` ausente pero opcional (`ecosistema_diario.yml:349-351` usa `landing_generador_static.py`); **29 `except: pass` revisados el 2027-01-02:** 26 corregidos con aviso visible/registro en 8 archivos (rama `fix/excepciones-silenciosas-respaldo-salzillo`, PR abierto) y 3 fallbacks esperados sin cambio (`comment_bot.py:335` introspección de firma, `lab_modos.py:241` SyntaxError para TSX/TS/HTML/YAML, `legado_bot.py:503` caja de recorte legacy inválida); comentarios `TODO` obsoletos sobre `:latest` en 21 workflows aunque ya usan digest; `ty` con 102 diagnósticos informativos.
 - **PR #234 (Remotion 4.0.551 → 4.0.553):** fusionado en `main` (`289dfa0d`); solo cambia `remotion_tv/package.json` (11 versiones exact-pin, sin lock). Run `53218694081` en verde con todos los pasos (incluye tsc, compositions, ruff, tests) y los 11 paquetes `4.0.553` existen en npm. `Guardián CI` del PR (`53219091071`) estaba en `action_required`; el merge se hizo igualmente. Falta verificar el rebuild de `docker_base.yml` posterior al merge (candidato con backup `:prev`; builds previos en verde: `53216001213`, `53206489846`).
+- **PR #241 (Auditor separa rechazos QA en Cola_Reels):** fusionado en `main` (`8cd68a42`); 1 prueba nueva. Base de la rama `fix/nivel-a-busqueda-mejoras`.
+- **Mejoras Nivel A de búsqueda (2027-01-02, rama `fix/nivel-a-busqueda-mejoras`, PR abierto):** NER/HTR cacheados por proceso y aviso único de fallo NER; RegMurcia con caché negativa ampliada y persistida en `RAG_Estado`; `_guardar_estado_rag` con `_sheets_exec`; `ia_comite` con cooldown persistente 401/402 (24 h) y `_prompt_excede_groq` con imágenes; ICCU con causa y `LAGUNA_ABIERTA`, `impacto_cooldown` en Salzillo y fixes `ty` de `salzillo_grafologia.py`; reanalizador separa `sin_archivo` de `final`. Validaciones locales: ruff 2/2 OK, compileall OK, `git diff --check` OK, `tests_sistema.py` 37 OK (5 skipped), `tests_ecosistema_completo.py` 33 OK (7 nuevas); `ty check .` 101 diagnósticos informativos en sandbox (sin nuevos en archivos tocados) y `ty check salzillo_grafologia.py` OK. Sin tocar legado, apps script, secretos ni YAML.
 
 ## 7. Metadatos de auditoría
 
-- **LAST_AUDITED_COMMIT:** `43fb1615`
-- **Hash de commit base para futuras sesiones incrementales:** `43fb1615`
+- **LAST_AUDITED_COMMIT:** `8cd68a42`
+- **Hash de commit base para futuras sesiones incrementales:** `8cd68a42`
 - **Archivos no trackeados en el momento de la auditoría:** `Guia_Runner_ASUS_X101CH.pdf`, `INFORME_HERRAMIENTAS_Y_REPOSITORIOS.md`
 - **Herramientas candidatas a verificar web (no verificadas en esta sesión):** `requests-cache`, `tenacity`, `instructor`, `pydantic`, `trafilatura`, `crawl4ai`, `docling` (ver `ESTADO_PROYECTO.md` para tabla fija).
