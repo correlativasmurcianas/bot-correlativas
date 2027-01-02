@@ -19,18 +19,22 @@ Compatible con Python 3.12+, ruff y Astral ty 1.0 (cero Any / cero # type: ignor
 
 from __future__ import annotations
 
+import ast
+import contextlib
 import importlib
 import importlib.util
+import io
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import yaml
 
@@ -1319,6 +1323,431 @@ class TestPersistenciaCachePrompts(unittest.TestCase):
         self.assertIn("prompt-cache-", str((restaurar[0].get("with") or {}).get("restore-keys", "")))
         self.assertEqual((guardar[0].get("with") or {}).get("key"), clave)
         self.assertIn("hashFiles('estado/prompt_cache.json')", str(guardar[0].get("if", "")))
+
+
+class _ModuloFalso(ModuleType):
+    GLiNER: object
+    load: object
+    OpenAI: object
+    from_openai: object
+    LM: object
+    configure: object
+    DocumentConverter: object
+    document_converter: object
+
+
+class TestFallosSilenciososCorregidos(unittest.TestCase):
+    """Regresión: los fallos reales de respaldo, bots y validadores dejan aviso visible."""
+
+    sb: ModuleType
+    hl: ModuleType
+    sbl_mod: ModuleType
+    la: ModuleType
+    aud: ModuleType
+    lm: ModuleType
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        for nombre in ("cv2", "img2pdf"):
+            if importlib.util.find_spec(nombre) is None and nombre not in sys.modules:
+                sys.modules[nombre] = MagicMock(name=nombre)
+        cls.sb = importlib.import_module("salzillo_bot")
+        cls.hl = importlib.import_module("herramientas_lab")
+        cls.sbl_mod = importlib.import_module("salzillo_buscador_lagunas")
+        cls.la = importlib.import_module("libro_agentes")
+        cls.aud = importlib.import_module("auditor_sistema")
+        cls.lm = importlib.import_module("lab_modos")
+
+    def test_14_respaldo_registra_fallos_ner_y_ficha(self) -> None:
+        import herramientas_respaldo as hr
+
+        modulo_gliner = _ModuloFalso("gliner")
+
+        class _GLiNER:
+            @staticmethod
+            def from_pretrained(nombre: str) -> object:
+                raise RuntimeError(f"modelo roto: {nombre}")
+
+        modulo_gliner.GLiNER = _GLiNER
+        modulo_spacy = _ModuloFalso("spacy")
+
+        def _spacy_load(nombre: str) -> object:
+            raise RuntimeError(f"spacy roto: {nombre}")
+
+        modulo_spacy.load = _spacy_load
+        modulo_openai = _ModuloFalso("openai")
+
+        class _OpenAI:
+            def __init__(self) -> None:
+                self.cliente = "falso"
+
+        modulo_openai.OpenAI = _OpenAI
+        modulo_instructor = _ModuloFalso("instructor")
+
+        def _from_openai(cliente: object) -> object:
+            del cliente
+            raise RuntimeError("instructor roto")
+
+        modulo_instructor.from_openai = _from_openai
+        modulo_dspy = _ModuloFalso("dspy")
+
+        def _dspy_lm(nombre: str) -> str:
+            return nombre
+
+        def _dspy_configure(lm: object) -> None:
+            del lm
+            raise RuntimeError("dspy roto")
+
+        modulo_dspy.LM = _dspy_lm
+        modulo_dspy.configure = _dspy_configure
+        disponibles = {"gliner", "spacy", "instructor", "openai", "dspy"}
+        buf = io.StringIO()
+        with (
+            patch.dict(hr._ERRORES_RESPLADO, {}, clear=True),
+            patch.object(hr, "_modulo_disponible", side_effect=lambda nombre: nombre in disponibles),
+            patch.dict(
+                sys.modules,
+                {
+                    "gliner": modulo_gliner,
+                    "spacy": modulo_spacy,
+                    "openai": modulo_openai,
+                    "instructor": modulo_instructor,
+                    "dspy": modulo_dspy,
+                },
+            ),
+            contextlib.redirect_stdout(buf),
+        ):
+            entidades = hr.extraer_entidades_ner("texto de prueba")
+            ficha = hr.generar_ficha_obra_estructurada("texto de prueba")
+            estado = hr.estado_herramientas_respaldo()
+        self.assertEqual(entidades, [])
+        self.assertEqual(ficha, {})
+        errores = estado.get("errores_respaldo")
+        self.assertIsInstance(errores, dict)
+        errores_dict: dict[str, object] = errores if isinstance(errores, dict) else {}
+        for clave in ("ner_gliner", "ner_spacy", "ficha_instructor", "ficha_dspy"):
+            self.assertIn(clave, errores_dict)
+            self.assertIn("RuntimeError", str(errores_dict[clave]))
+        salida = buf.getvalue()
+        self.assertIn("herramientas_respaldo:ner_gliner", salida)
+        self.assertIn("herramientas_respaldo:ficha_dspy", salida)
+
+    def test_15_respaldo_registra_fallo_limpieza_docling(self) -> None:
+        import herramientas_respaldo as hr
+
+        modulo_docling = _ModuloFalso("docling")
+        modulo_conv = _ModuloFalso("docling.document_converter")
+
+        class _Doc:
+            def export_to_markdown(self) -> str:
+                return "texto docling"
+
+        class _Res:
+            document = _Doc()
+
+        class _Conv:
+            def convert(self, ruta: str) -> _Res:
+                del ruta
+                return _Res()
+
+        modulo_conv.DocumentConverter = _Conv
+        modulo_docling.document_converter = modulo_conv
+        buf = io.StringIO()
+        with (
+            patch.dict(hr._ERRORES_RESPLADO, {}, clear=True),
+            patch.object(hr, "_modulo_disponible", return_value=True),
+            patch.dict(sys.modules, {"docling": modulo_docling, "docling.document_converter": modulo_conv}),
+            patch.object(hr.os, "remove", side_effect=OSError("permiso denegado")),
+            contextlib.redirect_stdout(buf),
+        ):
+            texto = hr.extraer_texto_pdf_docling(b"%PDF-1.4 prueba")
+            estado = hr.estado_herramientas_respaldo()
+        self.assertEqual(texto, "texto docling")
+        errores = estado.get("errores_respaldo")
+        self.assertIsInstance(errores, dict)
+        errores_dict: dict[str, object] = errores if isinstance(errores, dict) else {}
+        self.assertIn("docling_limpieza_temporal", errores_dict)
+        self.assertIn("OSError", str(errores_dict["docling_limpieza_temporal"]))
+        self.assertIn("herramientas_respaldo:docling_limpieza_temporal", buf.getvalue())
+
+    def test_16_salzillo_limpia_temporales_y_avisa_si_falla(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archivo = Path(tmp) / "temporal.txt"
+            archivo.write_text("x", encoding="utf-8")
+            self.sb._borrar_temporal_salzillo(str(archivo))
+            self.assertFalse(archivo.exists())
+            bloqueado = Path(tmp) / "bloqueado.txt"
+            bloqueado.write_text("x", encoding="utf-8")
+            buf = io.StringIO()
+            with patch.object(self.sb.os, "remove", side_effect=OSError("denegado")), contextlib.redirect_stdout(buf):
+                self.sb._borrar_temporal_salzillo(str(bloqueado))
+            self.assertTrue(bloqueado.exists())
+            self.assertIn("No se pudo borrar temporal", buf.getvalue())
+            self.assertIn("denegado", buf.getvalue())
+            directorio = Path(tmp) / "dir_tmp"
+            directorio.mkdir()
+            buf2 = io.StringIO()
+            with patch.object(self.sb.os, "rmdir", side_effect=OSError("ocupado")), contextlib.redirect_stdout(buf2):
+                self.sb._borrar_temporal_salzillo(str(directorio), directorio=True)
+            self.assertTrue(directorio.exists())
+            self.assertIn("No se pudo borrar temporal", buf2.getvalue())
+            self.sb._borrar_temporal_salzillo(str(directorio), directorio=True)
+            self.assertFalse(directorio.exists())
+
+    def test_17_salzillo_biblio_ner_avisa_si_falla(self) -> None:
+        import herramientas_respaldo as hr
+
+        buf = io.StringIO()
+        with (
+            patch.object(hr, "extraer_entidades_ner", side_effect=RuntimeError("NER biblio caido")),
+            contextlib.redirect_stdout(buf),
+        ):
+            info = self.sb._analizar_biblio_secundaria(
+                {"titulo_catalogo": "Estudio breve", "clave_doc": "X"},
+                "texto breve",
+            )
+        self.assertNotIn("entidades_ner", info)
+        self.assertEqual(info.get("fuente_academica"), "ACADEMICO")
+        self.assertIn("NER en bibliografía secundaria falló", buf.getvalue())
+        self.assertIn("NER biblio caido", buf.getvalue())
+
+    def test_18_salzillo_enriquecimiento_ner_fichas_avisa_y_funciona(self) -> None:
+        import herramientas_respaldo as hr
+
+        destino: dict[str, object] = {
+            "obras_escultoricas": [{"obra": "Santa Cena", "materiales_vestimenta_literal": "madera"}],
+        }
+        buf = io.StringIO()
+        with (
+            patch.object(hr, "extraer_entidades_ner", side_effect=RuntimeError("NER enriquecimiento caido")),
+            contextlib.redirect_stdout(buf),
+        ):
+            self.sb._enriquecer_salzillo_con_ner_y_fichas(destino, "transcripcion de prueba")
+        self.assertNotIn("entidades_ner", destino)
+        self.assertNotIn("fichas_obra_estructuradas", destino)
+        self.assertIn("Enriquecimiento NER/fichas falló", buf.getvalue())
+        self.assertIn("NER enriquecimiento caido", buf.getvalue())
+
+        destino_ok: dict[str, object] = {
+            "obras_escultoricas": [{"obra": "Santa Cena", "materiales_vestimenta_literal": "madera"}],
+        }
+        with (
+            patch.object(
+                hr,
+                "extraer_entidades_ner",
+                return_value=[{"texto": "Murcia", "tipo": "lugar", "score": 1.0}],
+            ),
+            patch.object(hr, "generar_ficha_obra_estructurada", return_value={"titulo": "Santa Cena"}),
+        ):
+            self.sb._enriquecer_salzillo_con_ner_y_fichas(destino_ok, "transcripcion de prueba")
+        self.assertEqual(destino_ok.get("entidades_ner"), [{"texto": "Murcia", "tipo": "lugar", "score": 1.0}])
+        self.assertEqual(destino_ok.get("fichas_obra_estructuradas"), [{"titulo": "Santa Cena"}])
+
+    def test_19_herramientas_lab_avisa_estilos_y_limpieza(self) -> None:
+        hl = self.hl
+        buf = io.StringIO()
+        with (
+            patch.object(hl.os.path, "isfile", return_value=True),
+            patch.object(Path, "read_text", side_effect=OSError("sin permiso")),
+            contextlib.redirect_stdout(buf),
+        ):
+            estilos = hl._leer_estilos_remotion_reales("remotion_tv")
+        self.assertIn("prensa_macro", estilos)
+        self.assertIn("No se pudo leer", buf.getvalue())
+        self.assertIn("sin permiso", buf.getvalue())
+        with tempfile.TemporaryDirectory() as tmp:
+            archivo = Path(tmp) / "proxy.tmp"
+            archivo.write_text("x", encoding="utf-8")
+            hl._borrar_temporal_lab(str(archivo))
+            self.assertFalse(archivo.exists())
+            bloqueado = Path(tmp) / "bloqueado.tmp"
+            bloqueado.write_text("x", encoding="utf-8")
+            buf2 = io.StringIO()
+            with patch.object(hl.os, "remove", side_effect=OSError("bloqueado")), contextlib.redirect_stdout(buf2):
+                hl._borrar_temporal_lab(str(bloqueado))
+            self.assertTrue(bloqueado.exists())
+            self.assertIn("No se pudo borrar temporal", buf2.getvalue())
+            self.assertIn("bloqueado", buf2.getvalue())
+
+    def test_20_buscador_lagunas_rag_y_ner_avisan(self) -> None:
+        import herramientas_respaldo as hr
+
+        sbl = self.sbl_mod
+
+        class _ConnRota:
+            def close(self) -> None:
+                raise OSError("cierre fallido")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sbl._cerrar_conexion_rag(_ConnRota())
+        self.assertIn("No se pudo cerrar la conexión SQLite", buf.getvalue())
+        self.assertIn("cierre fallido", buf.getvalue())
+
+        docs_rows = [
+            [f"k{i}", 1700, "", "", "", "", "", "", f"texto de prueba suficientemente largo para el corpus {i}"]
+            for i in range(5)
+        ]
+        claves: set[str] = set()
+        buf2 = io.StringIO()
+        with (
+            patch.object(hr, "rag_semantico_disponible", return_value=True),
+            patch.object(hr, "embeddings_bge_m3", side_effect=lambda textos: [[0.1, 0.2] for _ in textos]),
+            patch.object(sqlite3, "connect", side_effect=RuntimeError("sin sqlite")),
+            contextlib.redirect_stdout(buf2),
+        ):
+            nuevos = sbl.enriquecer_lagunas_con_rag(docs_rows, [], claves, time.time(), max_seg=10)
+        self.assertEqual(nuevos, [])
+        self.assertIn("No se pudo preparar el índice SQLite", buf2.getvalue())
+        self.assertIn("sin sqlite", buf2.getvalue())
+
+        destino: list[dict[str, object]] = [{"titulo_catalogo": "Documento de prueba"}]
+        buf3 = io.StringIO()
+        with (
+            patch.object(hr, "ner_disponible", return_value=True),
+            patch.object(hr, "extraer_entidades_ner", side_effect=RuntimeError("NER lagunas caido")),
+            contextlib.redirect_stdout(buf3),
+        ):
+            sbl._enriquecer_indice_con_ner(destino)
+        self.assertNotIn("entidades_ner", destino[0])
+        self.assertIn("Enriquecimiento NER falló", buf3.getvalue())
+        self.assertIn("NER lagunas caido", buf3.getvalue())
+        with (
+            patch.object(hr, "ner_disponible", return_value=True),
+            patch.object(
+                hr,
+                "extraer_entidades_ner",
+                return_value=[{"texto": "Murcia", "tipo": "lugar", "score": 1.0}],
+            ),
+        ):
+            sbl._enriquecer_indice_con_ner(destino)
+        self.assertEqual(
+            destino[0].get("entidades_ner"),
+            [{"texto": "Murcia", "tipo": "lugar", "score": 1.0}],
+        )
+
+    def test_21_libro_agentes_docling_avisa(self) -> None:
+        import herramientas_respaldo as hr
+
+        buf = io.StringIO()
+        with (
+            patch.object(hr, "extraer_texto_pdf_docling", side_effect=RuntimeError("docling roto")),
+            contextlib.redirect_stdout(buf),
+        ):
+            texto = self.la._extraer_texto_docling_con_aviso(b"%PDF-1.4")
+        self.assertEqual(texto, "")
+        self.assertIn("Docling falló", buf.getvalue())
+        self.assertIn("docling roto", buf.getvalue())
+        with patch.object(hr, "extraer_texto_pdf_docling", return_value="texto extraido"):
+            self.assertEqual(self.la._extraer_texto_docling_con_aviso(b"%PDF-1.4"), "texto extraido")
+
+    def test_22_ia_comite_avisa_si_no_puede_guardar_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "prompt_cache.json"
+            buf = io.StringIO()
+            with (
+                patch.object(ia_comite, "_CACHE_DISCO_PATH", str(ruta)),
+                patch.object(Path, "write_text", side_effect=OSError("disco lleno")),
+                contextlib.redirect_stdout(buf),
+            ):
+                ia_comite._cache_disco_escribir({"k": (time.time(), {"a": 1})})
+            self.assertFalse(ruta.exists())
+        self.assertIn("No se pudo guardar el caché de prompts", buf.getvalue())
+        self.assertIn("disco lleno", buf.getvalue())
+
+    def test_23_auditor_sistema_falla_cerrado_si_no_puede_leer(self) -> None:
+        propuesta = {
+            "titulo": "Mejora de prueba",
+            "que_falla": "Un fallo del módulo",
+            "causa_raiz": "Causa concreta",
+            "que_hara": "Aplicar el arreglo",
+            "archivos": ["herramientas_respaldo.py"],
+            "evidencia_literal": "",
+        }
+        with patch("builtins.open", side_effect=OSError("no legible")):
+            ok, motivo = self.aud._validar_propuesta_grounded(
+                propuesta,
+                {"herramientas_respaldo.py"},
+                "",
+            )
+        self.assertFalse(ok)
+        self.assertEqual(motivo, "archivo_ilegible:herramientas_respaldo.py")
+
+    def test_24_lab_modos_avisa_herramientas_ausentes_y_caja_invalida(self) -> None:
+        from PIL import Image
+
+        lm = self.lm
+
+        def _run_falso(cmd: list[str], **kwargs: object) -> tuple[int, str]:
+            del kwargs
+            if cmd and cmd[0] == "ruff":
+                raise FileNotFoundError("ruff")
+            return 0, ""
+
+        buf = io.StringIO()
+        with patch.object(lm, "_run", side_effect=_run_falso), contextlib.redirect_stdout(buf):
+            ok, _mot = lm._validar_codigo_local(["herramientas_respaldo.py"], permitir_red_en_sistema=True)
+        self.assertTrue(ok)
+        self.assertIn("ruff no está instalado", buf.getvalue())
+
+        def _run_falso_al(cmd: list[str], **kwargs: object) -> tuple[int, str]:
+            del kwargs
+            if cmd and cmd[0] == "actionlint":
+                raise FileNotFoundError("actionlint")
+            return 0, ""
+
+        buf2 = io.StringIO()
+        with patch.object(lm, "_run", side_effect=_run_falso_al), contextlib.redirect_stdout(buf2):
+            ok2, _mot2 = lm._validar_codigo_local(
+                [".github/workflows/ecosistema_diario.yml"],
+                permitir_red_en_sistema=True,
+            )
+        self.assertTrue(ok2)
+        self.assertIn("actionlint no está instalado", buf2.getvalue())
+
+        imagen = Image.new("RGB", (100, 80), "white")
+        buf3 = io.StringIO()
+        with contextlib.redirect_stdout(buf3):
+            recorte_invalido = lm._aplicar_caja_recorte_norm(imagen, ["x", 0, 1, 1], 7)
+        self.assertEqual(recorte_invalido.size, (100, 80))
+        self.assertIn("Caja de recorte inválida", buf3.getvalue())
+        recorte_valido = lm._aplicar_caja_recorte_norm(imagen, [0, 0, 0.5, 0.5], 7)
+        self.assertEqual(recorte_valido.size, (50, 40))
+
+    def test_25_archivos_corregidos_sin_except_pass(self) -> None:
+        raiz = Path(__file__).resolve().parent
+        archivos = (
+            "herramientas_respaldo.py",
+            "salzillo_bot.py",
+            "herramientas_lab.py",
+            "salzillo_buscador_lagunas.py",
+            "libro_agentes.py",
+            "ia_comite.py",
+            "auditor_sistema.py",
+        )
+        for nombre in archivos:
+            arbol = ast.parse((raiz / nombre).read_text(encoding="utf-8"))
+            silenciosos = [
+                nodo.lineno
+                for nodo in ast.walk(arbol)
+                if isinstance(nodo, ast.ExceptHandler)
+                and len(nodo.body) == 1
+                and isinstance(nodo.body[0], ast.Pass)
+            ]
+            self.assertEqual(silenciosos, [], f"{nombre} conserva except: pass en {silenciosos}")
+        arbol_lab = ast.parse((raiz / "lab_modos.py").read_text(encoding="utf-8"))
+        silenciosos_lab = [
+            nodo
+            for nodo in ast.walk(arbol_lab)
+            if isinstance(nodo, ast.ExceptHandler)
+            and len(nodo.body) == 1
+            and isinstance(nodo.body[0], ast.Pass)
+        ]
+        self.assertEqual(len(silenciosos_lab), 1)
+        tipo_lab = silenciosos_lab[0].type
+        self.assertIsInstance(tipo_lab, ast.Name)
+        self.assertEqual(getattr(tipo_lab, "id", ""), "SyntaxError")
 
 
 if __name__ == "__main__":

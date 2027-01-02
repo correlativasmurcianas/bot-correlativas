@@ -61,6 +61,47 @@ def _mod_opcional(nombre: str) -> object | None:
         return None
 
 
+def _borrar_temporal_salzillo(ruta: str, *, directorio: bool = False) -> None:
+    """Borra un temporal de Salzillo y deja aviso visible si no se puede."""
+    try:
+        if directorio:
+            if os.path.isdir(ruta):
+                os.rmdir(ruta)
+        elif os.path.exists(ruta):
+            os.remove(ruta)
+    except OSError as exc:
+        print(
+            f"   ⚠️ [salzillo_bot] No se pudo borrar temporal {ruta}: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:120]}"
+        )
+
+
+def _enriquecer_salzillo_con_ner_y_fichas(destino: dict[str, object], transcripcion_completa: str) -> None:
+    """Añade NER y fichas de obra al análisis; avisa si falla el enriquecimiento."""
+    try:
+        import herramientas_respaldo as _hr
+
+        ents = _hr.extraer_entidades_ner(transcripcion_completa[:8000])
+        if ents:
+            destino["entidades_ner"] = ents
+        obras = destino.get("obras_escultoricas")
+        if isinstance(obras, list) and obras:
+            fichas: list[dict[str, object]] = []
+            for o in obras[:3]:
+                if isinstance(o, dict):
+                    txt_obra = str(o.get("obra") or "") + " " + str(o.get("materiales_vestimenta_literal") or "")
+                    f = _hr.generar_ficha_obra_estructurada(txt_obra or transcripcion_completa[:2000])
+                    if f:
+                        fichas.append(f)
+            if fichas:
+                destino["fichas_obra_estructuradas"] = fichas
+    except Exception as exc:
+        print(
+            f"   ⚠️ [salzillo_bot] Enriquecimiento NER/fichas falló: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:140]}"
+        )
+
+
 def _env_int(nombre: str, defecto: int, minimo: int, maximo: int) -> int:
     bruto = os.environ.get(nombre, "").strip()
     if not bruto:
@@ -793,10 +834,7 @@ def subir_a_drive(contenido_bytes: bytes, nombre_archivo: str, mime_type: str) -
         print(f"   ⚠️ Error subiendo a Drive ({nombre_archivo}): {redactar_secretos(str(exc))[:140]}")
         return ""
     finally:
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
+        _borrar_temporal_salzillo(tmp_path)
 
 
 def eliminar_archivo_drive(url_o_id: str) -> bool:
@@ -2074,15 +2112,8 @@ def ejecutar_kraken_htr(img_mejorada_bytes: bytes) -> str:
         print(f"   [salzillo_bot L2073] {type(e).__name__}: {str(e)[:60]}")
     finally:
         for p in (in_p, out_p):
-            try:
-                if os.path.exists(p):
-                    os.remove(p)
-            except OSError:
-                pass
-        try:
-            os.rmdir(tmp_dir)
-        except OSError:
-            pass
+            _borrar_temporal_salzillo(p)
+        _borrar_temporal_salzillo(tmp_dir, directorio=True)
     return ""
 
 
@@ -2303,8 +2334,11 @@ def _analizar_biblio_secundaria(doc: dict[str, object], texto_descargado: str) -
                 "signaturas_citadas": sigs[:25],
                 "entidades_ner": ents,
             }
-    except Exception:
-        pass
+    except Exception as exc:
+        print(
+            f"   ⚠️ [salzillo_bot] NER en bibliografía secundaria falló: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:140]}"
+        )
     return {
         "fuente_academica": fuente_acad,
         "resumen_atribuido": resumen,
@@ -2483,24 +2517,7 @@ Devuelve SOLO el JSON validado."""
         d2 = _extraer_json(raw_v2)
         if isinstance(d2, dict) and "es_familia_salzillo" in d2:
             print(f"   -> [Juez Documental{' + Visión' if imgs_muestra else ''}] validado por {prov_v2}")
-            try:
-                import herramientas_respaldo as _hr
-                ents = _hr.extraer_entidades_ner(transcripcion_completa[:8000])
-                if ents:
-                    d2["entidades_ner"] = ents
-                obras = d2.get("obras_escultoricas")
-                if isinstance(obras, list) and obras:
-                    fichas: list[dict[str, object]] = []
-                    for o in obras[:3]:
-                        if isinstance(o, dict):
-                            txt_obra = str(o.get("obra") or "") + " " + str(o.get("materiales_vestimenta_literal") or "")
-                            f = _hr.generar_ficha_obra_estructurada(txt_obra or transcripcion_completa[:2000])
-                            if f:
-                                fichas.append(f)
-                    if fichas:
-                        d2["fichas_obra_estructuradas"] = fichas
-            except Exception:
-                pass
+            _enriquecer_salzillo_con_ner_y_fichas(d2, transcripcion_completa)
             return d2
     except Exception as ex_v2:
         print(
@@ -2508,24 +2525,7 @@ Devuelve SOLO el JSON validado."""
             "conservando extracción previa."
         )
     if isinstance(acumulado, dict):
-        try:
-            import herramientas_respaldo as _hr
-            ents = _hr.extraer_entidades_ner(transcripcion_completa[:8000])
-            if ents:
-                acumulado["entidades_ner"] = ents
-            obras = acumulado.get("obras_escultoricas")
-            if isinstance(obras, list) and obras:
-                fichas: list[dict[str, object]] = []
-                for o in obras[:3]:
-                    if isinstance(o, dict):
-                        txt_obra = str(o.get("obra") or "") + " " + str(o.get("materiales_vestimenta_literal") or "")
-                        f = _hr.generar_ficha_obra_estructurada(txt_obra or transcripcion_completa[:2000])
-                        if f:
-                            fichas.append(f)
-                if fichas:
-                    acumulado["fichas_obra_estructuradas"] = fichas
-        except Exception:
-            pass
+        _enriquecer_salzillo_con_ner_y_fichas(acumulado, transcripcion_completa)
     return acumulado
 
 

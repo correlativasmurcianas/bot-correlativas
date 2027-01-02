@@ -70,6 +70,20 @@ def _mod_opcional(nombre: str) -> object | None:
         return None
 
 
+def _extraer_texto_docling_con_aviso(raw_bytes: bytes) -> str:
+    """Extrae texto de un PDF con Docling; devuelve '' y avisa si falla."""
+    try:
+        from herramientas_respaldo import extraer_texto_pdf_docling
+
+        return extraer_texto_pdf_docling(raw_bytes)
+    except Exception as exc:
+        print(
+            f"   ⚠️ [libro_agentes] Docling falló al extraer texto del PDF: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:140]}"
+        )
+        return ""
+
+
 FOTOTECA_FOLDER_ID_DEFAULT = (
     os.environ.get("FOTOTECA_FOLDER_ID", "").strip()
     or "1iBxk5BPYGZdSQ9ne_HTAxX7lKKS4y-1E"
@@ -852,14 +866,10 @@ class AgenteArchiveroRecortador:
             return b"", texto_pdf
 
         if es_pdf and not es_pdf_digital:
-            try:
-                from herramientas_respaldo import extraer_texto_pdf_docling
-                _txt_docling = extraer_texto_pdf_docling(raw_bytes)
-                if _txt_docling and len(_txt_docling) >= 600 and not _texto_ocr_parece_ruidoso(_txt_docling):
-                    texto_pdf = _txt_docling
-                    es_pdf_digital = True
-            except Exception:
-                pass
+            _txt_docling = _extraer_texto_docling_con_aviso(raw_bytes)
+            if _txt_docling and len(_txt_docling) >= 600 and not _texto_ocr_parece_ruidoso(_txt_docling):
+                texto_pdf = _txt_docling
+                es_pdf_digital = True
         try:
             if im.size[0] < 40 or im.size[1] < 40:
                 return b"", texto_pdf

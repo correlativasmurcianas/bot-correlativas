@@ -137,8 +137,11 @@ def _cache_disco_escribir(entrada: dict[str, tuple[float, dict[str, Any]]]) -> N
         p.parent.mkdir(parents=True, exist_ok=True)
         serializable = {k: [ts, val] for k, (ts, val) in entrada.items()}
         p.write_text(json.dumps(serializable, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
+    except Exception as exc:
+        print(
+            f"   ⚠️ [ia_comite] No se pudo guardar el caché de prompts en disco: "
+            f"{type(exc).__name__}: {str(exc)[:120]}"
+        )
 
 
 # Telemetría persistente y merge-on-write en Config_Sistema (Google Sheets)

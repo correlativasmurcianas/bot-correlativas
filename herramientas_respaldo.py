@@ -16,6 +16,8 @@ from typing import Protocol
 
 from PIL import Image, ImageOps
 
+from ecosistema_contratos import redactar_secretos
+
 
 class _MotorOCR(Protocol):
     def __call__(self, img: bytes) -> object: ...
@@ -24,6 +26,26 @@ class _MotorOCR(Protocol):
 _RAPIDOCR_LOCK = threading.Lock()
 _RAPIDOCR_ENGINE: _MotorOCR | None = None
 _RAPIDOCR_ERROR = ""
+_ERRORES_RESPLADO: dict[str, str] = {}
+_ERRORES_RESPLADO_LOCK = threading.Lock()
+
+
+def _registrar_error_respaldo(herramienta: str, exc: Exception) -> str:
+    """Registra y muestra un fallo real de una herramienta de respaldo."""
+    detalle = redactar_secretos(f"{type(exc).__name__}: {str(exc)[:160]}")
+    with _ERRORES_RESPLADO_LOCK:
+        _ERRORES_RESPLADO[herramienta] = detalle
+    print(f"   ⚠️ [herramientas_respaldo:{herramienta}] {detalle}")
+    return detalle
+
+
+def _borrar_temporal_respaldo(ruta: str, herramienta: str) -> None:
+    """Borra un temporal de respaldo y registra el fallo si no se puede."""
+    try:
+        if os.path.exists(ruta):
+            os.remove(ruta)
+    except Exception as exc:
+        _registrar_error_respaldo(f"{herramienta}_limpieza_temporal", exc)
 
 
 def _modulo_disponible(nombre: str) -> bool:
@@ -34,7 +56,9 @@ def _modulo_disponible(nombre: str) -> bool:
 
 
 def estado_herramientas_respaldo() -> dict[str, object]:
-    """Devuelve qué respaldos están instalados y el último error de RapidOCR."""
+    """Devuelve qué respaldos están instalados y los últimos errores registrados."""
+    with _ERRORES_RESPLADO_LOCK:
+        errores = dict(_ERRORES_RESPLADO)
     return {
         "rapidocr": _modulo_disponible("rapidocr"),
         "bm25s": _modulo_disponible("bm25s"),
@@ -56,6 +80,7 @@ def estado_herramientas_respaldo() -> dict[str, object]:
         "pyctcdecode": _modulo_disponible("pyctcdecode"),
         "leanScene": _modulo_disponible("leanscene"),
         "rapidocr_error": _RAPIDOCR_ERROR,
+        "errores_respaldo": errores,
     }
 
 
@@ -253,7 +278,6 @@ def extraer_texto_pdf_docling(pdf_bytes: bytes) -> str:
     if not pdf_bytes or not _modulo_disponible("docling"):
         return ""
     try:
-        import os as _os
         import tempfile
         from docling.document_converter import DocumentConverter
 
@@ -268,11 +292,7 @@ def extraer_texto_pdf_docling(pdf_bytes: bytes) -> str:
                 return str(doc.export_to_markdown() or "")
             return str(res or "")
         finally:
-            try:
-                import os as _os
-                _os.remove(tmp_path)
-            except Exception:
-                pass
+            _borrar_temporal_respaldo(tmp_path, "docling")
     except Exception:
         return ""
 
@@ -282,7 +302,6 @@ def transcribir_audio_faster_whisper(ruta_o_bytes, *, modelo: str = "tiny", idio
     if not _modulo_disponible("faster_whisper"):
         return ""
     try:
-        import os as _os
         import tempfile
         from faster_whisper import WhisperModel
 
@@ -300,10 +319,7 @@ def transcribir_audio_faster_whisper(ruta_o_bytes, *, modelo: str = "tiny", idio
             return " ".join((getattr(s, "text", "") or "").strip() for s in segs).strip()
         finally:
             if borrar:
-                try:
-                    _os.remove(ruta)
-                except Exception:
-                    pass
+                _borrar_temporal_respaldo(ruta, "faster_whisper")
     except Exception:
         return ""
 
@@ -335,7 +351,6 @@ def transcribir_audio_whisperx(ruta_o_bytes, *, modelo: str = "tiny", idioma: st
     if not _modulo_disponible("whisperx"):
         return ""
     try:
-        import os as _os
         import tempfile
         import whisperx
 
@@ -355,10 +370,7 @@ def transcribir_audio_whisperx(ruta_o_bytes, *, modelo: str = "tiny", idioma: st
             return " ".join((s.get("text") or "").strip() for s in (result.get("segments") or [])).strip()
         finally:
             if borrar:
-                try:
-                    _os.remove(ruta)
-                except Exception:
-                    pass
+                _borrar_temporal_respaldo(ruta, "whisperx")
     except Exception:
         return ""
 
@@ -368,7 +380,6 @@ def extraer_frames_video_pyav(ruta_o_bytes, *, max_frames: int = 8) -> list:
     if not _modulo_disponible("av"):
         return []
     try:
-        import os as _os
         import tempfile
         import av
 
@@ -397,10 +408,7 @@ def extraer_frames_video_pyav(ruta_o_bytes, *, max_frames: int = 8) -> list:
             return out
         finally:
             if borrar:
-                try:
-                    _os.remove(ruta)
-                except Exception:
-                    pass
+                _borrar_temporal_respaldo(ruta, "pyav")
     except Exception:
         return []
 
@@ -595,8 +603,8 @@ def extraer_entidades_ner(texto: str) -> list[dict[str, object]]:
             for e in ents:
                 out.append({"texto": e.get("text"), "tipo": e.get("label"), "score": e.get("score")})
             return out
-    except Exception:
-        pass
+    except Exception as exc:
+        _registrar_error_respaldo("ner_gliner", exc)
     # Fallback spaCy
     try:
         if _modulo_disponible("spacy"):
@@ -610,8 +618,8 @@ def extraer_entidades_ner(texto: str) -> list[dict[str, object]]:
             for ent in doc.ents:
                 out.append({"texto": ent.text, "tipo": ent.label_, "score": 1.0})
             return out
-    except Exception:
-        pass
+    except Exception as exc:
+        _registrar_error_respaldo("ner_spacy", exc)
     return out
 
 
@@ -647,8 +655,8 @@ def generar_ficha_obra_estructurada(texto: str) -> dict[str, object]:
                 messages=[{"role": "user", "content": f"Extrae la ficha de obra del siguiente texto:\n\n{texto[:4000]}"}],
             )
             return ficha.model_dump()
-    except Exception:
-        pass
+    except Exception as exc:
+        _registrar_error_respaldo("ficha_instructor", exc)
     # Fallback dspy
     try:
         if _modulo_disponible("dspy"):
@@ -679,8 +687,8 @@ def generar_ficha_obra_estructurada(texto: str) -> dict[str, object]:
                 "ubicacion": getattr(resultado, "ubicacion", ""),
                 "descripcion": getattr(resultado, "descripcion", ""),
             }
-    except Exception:
-        pass
+    except Exception as exc:
+        _registrar_error_respaldo("ficha_dspy", exc)
     return {}
 
 
