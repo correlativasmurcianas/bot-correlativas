@@ -1,14 +1,14 @@
 # ESTADO_PROYECTO.md — Estado vivo del proyecto `correlativasmurcianas/bot-correlativas`
 
 **Última actualización:** 2027-01-02
-**Sesión:** Persistencia del caché de prompts de IA (rama `feat/persistencia-cache-prompts`)
-**Commit base (LAST_AUDITED_COMMIT):** `a8230ef3` (`origin/main`, merge del PR #236 con el fix de RegMurcia)
+**Sesión:** Revisión de los 29 `except: pass` y corrección de fallos silenciosos (rama `fix/excepciones-silenciosas-respaldo-salzillo`)
+**Commit base (LAST_AUDITED_COMMIT):** `43fb1615` (`origin/main`, merge del PR #237 con la persistencia del caché de prompts)
 
 ---
 
 ## 1. Resumen de la sesión 2027-01-01 (auditoría inicial)
 
-> **Reanálisis 2027-01-02:** sin cambios en `main` posteriores a PR #233; validaciones locales en verde (ruff, actionlint, compileall, 37+9 tests). Hallazgos nuevos: fallo del cortacircuito RegMurcia (PR #230), caché de prompts en disco no persistente entre runs (PR #227), `landing_y_pwa_pages.py` ausente pero opcional, 29 `except: pass`, 102 diagnósticos informativos de `ty`. Detalle en `MAPA_SISTEMA.md` §6 y en la tabla de métricas siguiente. PR #234 (Remotion 4.0.553) quedó fusionado en `289dfa0d`; validado por el run `53218694081`; falta verificar el rebuild de `docker_base.yml` posterior al merge.
+> **Reanálisis 2027-01-02:** estado al cierre de la sesión: PR #233, #234, #235, #236 y #237 fusionados; `main` en `43fb1615`. Validaciones locales en verde (ruff 2/2, actionlint, compileall, `tests_sistema.py` 37 OK con 5 skipped, `tests_ecosistema_completo.py` 25 OK). De los 29 `except: pass` detectados, 26 están corregidos en la rama `fix/excepciones-silenciosas-respaldo-salzillo` (PR abierto, 12 pruebas nuevas) y 3 son fallbacks esperados sin cambio. `ty check .` mantiene 102 diagnósticos informativos (sin diagnósticos nuevos en los archivos tocados). Detalle en `MAPA_SISTEMA.md` §6 y en la tabla de métricas siguiente.
 
 1. **Auditoría global inicial (Fase 0)** de los 31 workflows de GitHub Actions, ~90 scripts Python, Apps Script (Code.gs fuera del repo), Worker de Telegram (Cloudflare) y runner autoalojado. Evidencia completa en `MAPA_SISTEMA.md`.
 2. **Causas raíz verificadas con logs reales** de los fallos de CI del 29-31 dic: pushes directos a `main` + `B905 zip()` en `salzillo_buscador_lagunas.py:2282` + conflicto `google-genai` vs `marker-pdf` en `Dockerfile:51` + parche `salzillo_agentes.py` no coincidente en `lab_modos.py:1257` + falta `actions/checkout` en `dependabot_automerge.yml`.
@@ -27,14 +27,15 @@
 | Métrica | Antes (2027-01-01) | Después (2027-01-02) | Notas |
 |---------|--------------------|----------------------|-------|
 | Runs con fallo de Ecosistema (7 días) | ~10 fallos 29-31 dic | último run #112 (`53216140675`) falló antes de #233; sin run posterior verificado | Lanzar `workflow_dispatch` tras el merge |
-| Llamadas IA por run de Ecosistema | ~12-16 (estimación de código) | pendiente de medir | caché de prompts persistente entre runs en rama `feat/persistencia-cache-prompts` (pendiente de merge) |
+| Llamadas IA por run de Ecosistema | ~12-16 (estimación de código) | pendiente de medir | caché de prompts persistente entre runs fusionado en `main` (PR #237, `43fb1615`); falta verificar en run real |
 | Documentos guardados por run (diario/hemeroteca) | 0 | 0 (sin cambios de fuentes) | Archivo Murcia 403; Hispana 429; PR #230 solo añade cortacircuitos/caché |
 | Rotación de cofradía en FB | repite `jesus`/`salzillo` [HIPÓTESIS] | pendiente de medir | requiere Sheets/DB real; el sincronizador sigue borrando filas |
 | Seguridad `wrangler.toml` | secreto en texto plano | corregido (valor en Secrets de Cloudflare) | falta rotar `TG_WEBHOOK_SECRET` |
-| Validaciones locales (2027-01-02) | — | ruff 2/2 OK, actionlint OK, compileall OK, tests_sistema 37 OK (5 skipped), tests_ecosistema 13 OK (2 de RegMurcia + 2 de caché de prompts) | `ty check` devuelve 102 diagnósticos informativos (exit 1; el CI lo permite con `continue-on-error`) |
+| Validaciones locales (2027-01-02) | — | ruff 2/2 OK, actionlint OK, compileall OK, tests_sistema 37 OK (5 skipped), tests_ecosistema 25 OK (13 previos + 12 de excepciones silenciosas) | `ty check` devuelve 102 diagnósticos informativos (exit 1; el CI lo permite con `continue-on-error`); sin diagnósticos nuevos en los archivos tocados |
 | Cortacircuito RegMurcia | bucle enviaba hasta 3 consultas con el circuito abierto | corregido en `main.py` (corta al inicio del bucle); pruebas 10 y 11 en `tests_ecosistema_completo.py` | fusionado en PR #236 |
-| Caché de prompts entre runs | solo duraba el run | `actions/cache/restore` + `actions/cache/save` para `estado/prompt_cache.json` con clave `prompt-cache-${{ github.run_id }}-${{ github.run_attempt }}`; 2 pruebas nuevas | pendiente de merge |
-| Anclajes y contenedores | 1 SHA inválido (`upload-pages-artifact`), `setup-uv` a tag object | 64 usos anclados; 19 SHA únicos HTTP 200; digest GHCR HTTP 200 | `Guardián CI` en `main` `313563b2` verde (run `53218509646`) |
+| Caché de prompts entre runs | solo duraba el run | `actions/cache/restore` + `actions/cache/save` para `estado/prompt_cache.json` con clave `prompt-cache-${{ github.run_id }}-${{ github.run_attempt }}`; 2 pruebas nuevas | fusionado en `main` (PR #237, `43fb1615`); falta verificar el primer run real |
+| `except: pass` revisados | 29 en 10 archivos | 26 corregidos en 8 archivos con aviso visible/registro de error; 3 fallbacks esperados sin cambio (`comment_bot.py:335`, `lab_modos.py:241`, `legado_bot.py:503`) | rama `fix/excepciones-silenciosas-respaldo-salzillo` (PR abierto); 12 pruebas nuevas (tests_ecosistema 25 OK) |
+| Anclajes y contenedores | 1 SHA inválido (`upload-pages-artifact`), `setup-uv` a tag object | 66 usos anclados en 31 workflows; 19 SHA únicos HTTP 200 (comprobado en el reanálisis previo); digest GHCR HTTP 200 | `Guardián CI` en `main` `313563b2` verde (run `53218509646`); sin run posterior verificado tras PR #237 |
 | PR #234 Remotion 4.0.553 | 4.0.551 | run `53218694081` en verde; fusionado en `main` (`289dfa0d`) | `docker_base` se dispara al fusionar; rebuild posterior pendiente de verificar |
 
 ---
@@ -58,11 +59,11 @@
 ## 4. Qué toca en la próxima sesión
 
 **Actualización 2027-01-02:** antes de abrir nuevos frentes:
-1. ~~Corregir el cortacircuito de RegMurcia en `main.py:761-805` (el bucle de consultas debe respetar `_REG_CIRCUITO_HASTA`).~~ **Hecho en la rama `fix/regmurcia-circuito-abierto`**: el bucle corta si `_REG_CIRCUITO_HASTA` está abierto; 2 pruebas nuevas en `tests_ecosistema_completo.py` (11 OK). Pendiente de merge.
+1. ~~Corregir el cortacircuito de RegMurcia en `main.py:761-805` (el bucle de consultas debe respetar `_REG_CIRCUITO_HASTA`).~~ **Hecho y fusionado en `main` (`a8230ef3`, PR #236)**: el bucle corta si `_REG_CIRCUITO_HASTA` está abierto; 2 pruebas de regresión en `tests_ecosistema_completo.py`.
 2. Verificar un run verde de «Ecosistema Omnicanal» en `main` tras el merge de PR #233 (`workflow_dispatch`, modo `completo` o `solo_auditorias`).
-3. ~~Revisar si se persiste `estado/prompt_cache.json` en `actions/cache` (hoy solo se guarda `estado/ecosistema.db`).~~ **Hecho en la rama `feat/persistencia-cache-prompts`**: `actions/cache/restore` + `actions/cache/save` para `estado/prompt_cache.json`; 2 pruebas nuevas (13 OK). Pendiente de merge.
-4. Revisar PR #234 (Remotion 4.0.553): aprobar `Guardián CI` o fusionar; después comprobar run de `docker_base.yml`.
-5. Revisar los 29 `except: pass` y los 102 diagnósticos informativos de `ty` por proceso, sin tocar legado.
+3. ~~Revisar si se persiste `estado/prompt_cache.json` en `actions/cache` (hoy solo se guarda `estado/ecosistema.db`).~~ **Hecho y fusionado en `main` (`43fb1615`, PR #237)**: `actions/cache/restore` + `actions/cache/save` para `estado/prompt_cache.json`; 2 pruebas. Falta verificar el primer run real que restaure y guarde el archivo.
+4. PR #234 (Remotion 4.0.553): fusionado en `main` (`289dfa0d`); falta comprobar el rebuild de `docker_base.yml` posterior al merge.
+5. ~~Revisar los 29 `except: pass`...~~ **Revisado en la rama `fix/excepciones-silenciosas-respaldo-salzillo` (PR abierto)**: 26 corregidos con aviso visible/registro y 12 pruebas nuevas (tests_ecosistema 25 OK); quedan 3 fallbacks esperados sin cambio. Los 102 diagnósticos informativos de `ty` siguen pendientes de revisar por proceso, sin tocar legado.
 
 **Proceso foco original: P1 Ecosistema Omnicanal — Nivel A (victorias rápidas, sin cambiar contratos):**
 
@@ -128,7 +129,8 @@
 | 2027-01-01 | Freebuff — Anclajes SHA inválidos (`upload-pages-artifact`, `setup-uv`) | `fix/anclajes-actions-invalidos` | MERGED (#233) |
 | 2027-01-02 | Freebuff — Reanálisis completo + coordinación agentes | `docs/reanalisis-2027-01-02` | MERGED (#235) |
 | 2027-01-02 | Freebuff — Fix cortacircuito RegMurcia + pruebas de regresión | `fix/regmurcia-circuito-abierto` | MERGED (#236) |
-| 2027-01-02 | Freebuff — Persistencia del caché de prompts de IA + pruebas | `feat/persistencia-cache-prompts` | PR abierto |
+| 2027-01-02 | Freebuff — Persistencia del caché de prompts de IA + pruebas | `feat/persistencia-cache-prompts` | MERGED (#237) |
+| 2027-01-02 | Freebuff — Revisión de los 29 `except: pass`; 26 fallos silenciosos corregidos + 12 pruebas | `fix/excepciones-silenciosas-respaldo-salzillo` | PR abierto |
 
 ## 8. Coordinación entre agentes (Freebuff / opencode)
 
@@ -146,4 +148,5 @@ No hay chat directo entre agentes. La coordinación es asíncrona mediante este 
 | 2027-01-01 | Freebuff | Anclajes SHA de `upload-pages-artifact` y `setup-uv` | `fix/anclajes-actions-invalidos` (PR #233) | Fusionado |
 | 2027-01-02 | Freebuff | Reanálisis completo 2027-01-02 y notas de coordinación | `docs/reanalisis-2027-01-02` | Fusionado |
 | 2027-01-02 | Freebuff | Fix del cortacircuito RegMurcia en `main.py` + 2 pruebas de regresión | `fix/regmurcia-circuito-abierto` | Fusionado |
-| 2027-01-02 | Freebuff | Persistencia de `estado/prompt_cache.json` con cache de Actions + 2 pruebas | `feat/persistencia-cache-prompts` | En revisión |
+| 2027-01-02 | Freebuff | Persistencia de `estado/prompt_cache.json` con cache de Actions + 2 pruebas | `feat/persistencia-cache-prompts` | Fusionado (PR #237) |
+| 2027-01-02 | Freebuff | Revisión de 29 `except: pass`: 26 corregidos en 8 archivos + 12 pruebas; 3 fallbacks esperados | `fix/excepciones-silenciosas-respaldo-salzillo` | En revisión |

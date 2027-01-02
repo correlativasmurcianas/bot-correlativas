@@ -311,7 +311,7 @@ def _validar_propuesta_grounded(
                 with open(fp, "r", encoding="utf-8") as fh:
                     codigo_obj_low += "\n" + fh.read().lower()
             except OSError:
-                pass
+                return False, f"archivo_ilegible:{rel}"
     for pat_f in _PATRONES_ESQUEMA_FANTASMA:
         if pat_f in cuerpo_low and pat_f not in evidencia_base_low and pat_f not in codigo_obj_low:
             return False, f"esquema_fantasma:{pat_f}"

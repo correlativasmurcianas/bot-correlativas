@@ -73,6 +73,18 @@ _SEG_ONNX_SESSION: object | None = None
 _PADDLE_OCR_ENGINE: object | None = None
 
 _EXT_CLIP_VALIDAS: frozenset[str] = frozenset({".mp4", ".mov", ".webm"})
+
+
+def _borrar_temporal_lab(ruta: str) -> None:
+    """Borra un temporal del laboratorio y avisa si falla."""
+    try:
+        if os.path.exists(ruta):
+            os.remove(ruta)
+    except OSError as exc:
+        print(
+            f"   ⚠️ [herramientas_lab] No se pudo borrar temporal {ruta}: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:120]}"
+        )
 _GL_BACKENDS_VALIDOS: frozenset[str] = frozenset(
     {"swangle", "swiftshader", "angle", "angle-egl", "egl", "vulkan"}
 )
@@ -205,8 +217,11 @@ def _leer_estilos_remotion_reales(remotion_dir: str = "remotion_tv") -> list[str
                 estilos = re.findall(r"'([a-z0-9_]+)'", m.group(1))
                 if estilos:
                     return estilos
-        except OSError:
-            pass
+        except OSError as exc:
+            print(
+                f"   ⚠️ [herramientas_lab] No se pudo leer {tsx}: "
+                f"{type(exc).__name__}: {redactar_secretos(str(exc))[:120]}"
+            )
     return [
         "prensa_macro", "cronica_3d", "comparativa_archivo", "dossier_citas",
         "expediente_censurado", "duelo_titulares", "cronologia_acelerada", "curiosidades_cofradia",
@@ -337,11 +352,8 @@ def generar_proxy_analisis_mp4(
         print(f"   [herramientas_lab L336] {type(e).__name__}: {str(e)[:60]}")
     finally:
         for fp, cond in ((p_in, True), (p_out, not out_path)):
-            if cond and os.path.exists(fp):
-                try:
-                    os.remove(fp)
-                except OSError:
-                    pass
+            if cond:
+                _borrar_temporal_lab(fp)
     return mp4_bytes
 
 
@@ -1584,11 +1596,7 @@ def renderizar_con_remotion_lab(
         return out_mp4
     finally:
         shutil.rmtree(job_dir, ignore_errors=True)
-        if os.path.exists(props_path):
-            try:
-                os.remove(props_path)
-            except OSError:
-                pass
+        _borrar_temporal_lab(props_path)
 
 
 def renderizar_con_remotion_plataforma(

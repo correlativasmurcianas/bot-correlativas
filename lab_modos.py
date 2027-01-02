@@ -679,7 +679,7 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
             if rc_rf == 1:
                 return False, f"Ruff detectó fallo:\n{_log_seguro(out_rf[-1000:])}"
         except FileNotFoundError:
-            pass
+            print("   ⚠️ [Lab] ruff no está instalado; se omite la validación estática local.")
 
     if any(r.startswith(f"{PLUGINS_DIR}/") for r in rutas_modificadas):
         try:
@@ -720,7 +720,7 @@ def _validar_codigo_local(rutas_modificadas: list[str], permitir_red_en_sistema:
             if rc_al == 1:
                 return False, f"Actionlint falló:\n{_log_seguro(out_al[-1000:])}"
         except FileNotFoundError:
-            pass
+            print("   ⚠️ [Lab] actionlint no está instalado; se omite la validación de workflows.")
 
     for jr in [r for r in rutas_modificadas if r.endswith(".json") and os.path.exists(os.path.join(ROOT, r))]:
         try:
@@ -1027,6 +1027,22 @@ def _recargar_modulos_lab() -> Any:
     return modos_lab
 
 
+def _aplicar_caja_recorte_norm(orig_img: Image.Image, caja: object, num_fila: int) -> Image.Image:
+    """Recorta según la caja normalizada; si es inválida, devuelve la original con aviso."""
+    if not (isinstance(caja, list) and len(caja) == 4):
+        return orig_img
+    try:
+        vals_c = [float(v) for v in caja]
+        esc = 1000.0 if max(vals_c) <= 1.0 else 1.0
+        y1, x1, y2, x2 = [max(0, min(1000, int(round(v * esc)))) for v in vals_c]
+        if y2 > y1 + 30 and x2 > x1 + 30:
+            w_o, h_o = orig_img.size
+            return orig_img.crop((int(x1 * w_o / 1000), int(y1 * h_o / 1000), int(x2 * w_o / 1000), int(y2 * h_o / 1000)))
+    except (ValueError, TypeError) as exc:
+        print(f"   [Aviso Sandbox fila {num_fila}] Caja de recorte inválida ({type(exc).__name__}): {caja!r}")
+    return orig_img
+
+
 def _cargar_muestra_sandbox(rm: Any) -> dict[str, Any] | None:
     s_svc, d_svc = _get_services()
     fila_hem = 0
@@ -1112,17 +1128,7 @@ def _cargar_muestra_sandbox(rm: Any) -> dict[str, Any] | None:
             print(f"   [Aviso Sandbox fila {num_fila_h}] {_log_seguro(e_img)[:140]}")
             continue
 
-        caja = jm.get("caja_recorte_norm")
-        if isinstance(caja, list) and len(caja) == 4:
-            try:
-                vals_c = [float(v) for v in caja]
-                esc = 1000.0 if max(vals_c) <= 1.0 else 1.0
-                y1, x1, y2, x2 = [max(0, min(1000, int(round(v * esc)))) for v in vals_c]
-                if y2 > y1 + 30 and x2 > x1 + 30:
-                    w_o, h_o = orig_img.size
-                    orig_img = orig_img.crop((int(x1 * w_o / 1000), int(y1 * h_o / 1000), int(x2 * w_o / 1000), int(y2 * h_o / 1000)))
-            except (ValueError, TypeError):
-                pass
+        orig_img = _aplicar_caja_recorte_norm(orig_img, jm.get("caja_recorte_norm"), num_fila_h)
 
         laminas_txt = [
             {"numero": 1, "titulo": cofradia, "cuerpo": f"{resumen} {anecdota}".strip()[:350]},

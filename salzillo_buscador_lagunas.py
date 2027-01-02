@@ -21,6 +21,7 @@ import importlib.util
 import ipaddress
 import os
 import re
+import sqlite3
 import time
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -48,6 +49,45 @@ _UA_ACADEMICA = (
     "LasCorrelativasSalzillo/2.0 "
     "(+https://github.com/correlativasmurcianas/bot-correlativas)"
 )
+
+
+def _cerrar_conexion_rag(conn: object | None) -> None:
+    """Cierra la conexión SQLite del RAG y avisa si falla."""
+    if conn is None:
+        return
+    cerrar = getattr(conn, "close", None)
+    if not callable(cerrar):
+        return
+    try:
+        cerrar()
+    except Exception as exc:
+        print(
+            f"   ⚠️ [RAG Lagunas] No se pudo cerrar la conexión SQLite: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:120]}"
+        )
+
+
+def _enriquecer_indice_con_ner(nuevos_indice: list[dict[str, object]]) -> None:
+    """Añade entidades NER a los títulos del índice; avisa si falla."""
+    try:
+        import herramientas_respaldo as _hr_ner
+
+        if not _hr_ner.ner_disponible():
+            return
+        for _d in nuevos_indice:
+            if not isinstance(_d, dict):
+                continue
+            _tit = str(_d.get("titulo_catalogo") or "")
+            if not _tit:
+                continue
+            _ents = _hr_ner.extraer_entidades_ner(_tit)
+            if _ents:
+                _d["entidades_ner"] = _ents
+    except Exception as exc:
+        print(
+            f"   ⚠️ [Red Lagunas] Enriquecimiento NER falló: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:140]}"
+        )
 
 DOMINIOS_ABIERTOS_FIABLES: tuple[str, ...] = (
     "regmurcia.com",
@@ -2267,12 +2307,13 @@ def enriquecer_lagunas_con_rag(
         return nuevos
 
     # Construir índice SQLite vec
-    import os as _os, tempfile as _tf, sqlite3 as _sq
+    import os as _os, tempfile as _tf
     db_path = _os.path.join(_tf.gettempdir(), "salzillo_rag.db")
+    conn: sqlite3.Connection | None = None
     try:
         if _os.path.exists(db_path):
             _os.remove(db_path)
-        conn = _sq.connect(db_path)
+        conn = sqlite3.connect(db_path)
         conn.enable_load_extension(True)
         import sqlite_vec as _sv
         _sv.load(conn)
@@ -2283,11 +2324,15 @@ def enriquecer_lagunas_con_rag(
             conn.execute("INSERT INTO vec (rowid, embedding) VALUES (?, ?)", (i + 1, _sv.serialize_float32(vec)))
             conn.execute("INSERT INTO meta (rowid, clave) VALUES (?, ?)", (i + 1, clave))
         conn.commit()
-    except Exception:
-        try:
-            conn.close()
-        except Exception:
-            pass
+    except Exception as exc:
+        print(
+            f"   ⚠️ [RAG Lagunas] No se pudo preparar el índice SQLite: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:140]}"
+        )
+        if conn is not None:
+            _cerrar_conexion_rag(conn)
+        return nuevos
+    if conn is None:
         return nuevos
 
     hoy = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -2330,9 +2375,13 @@ def enriquecer_lagunas_con_rag(
                         "img_url": "EXT_ACADEMICO",
                     }
                 )
-        conn.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(
+            f"   ⚠️ [RAG Lagunas] Fallo consultando el índice semántico: "
+            f"{type(exc).__name__}: {redactar_secretos(str(exc))[:140]}"
+        )
+    finally:
+        _cerrar_conexion_rag(conn)
     return nuevos
 
 
@@ -3251,20 +3300,7 @@ def ejecutar_busquedas_lagunas_abiertas(
                 print(f"   ✓ [Académico/Web→CARM] {sig_w} devolvió {len(hall_w)} documento(s) digitalizado(s).")
 
     # Enriquecimiento NER (prosopografía) sobre títulos encontrados (opcional)
-    try:
-        import herramientas_respaldo as _hr_ner
-        if _hr_ner.ner_disponible():
-            for _d in nuevos_indice:
-                if not isinstance(_d, dict):
-                    continue
-                _tit = str(_d.get("titulo_catalogo") or "")
-                if not _tit:
-                    continue
-                _ents = _hr_ner.extraer_entidades_ner(_tit)
-                if _ents:
-                    _d["entidades_ner"] = _ents
-    except Exception:
-        pass
+    _enriquecer_indice_con_ner(nuevos_indice)
 
     print(f"   [Red Lagunas] {redactar_secretos(str(obtener_resumen_circuitos()))}")
     return lagunas, nuevos_indice
