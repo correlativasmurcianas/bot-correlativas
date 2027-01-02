@@ -144,7 +144,7 @@
 | 2027-01-02 | Freebuff — Revisión de los 29 `except: pass`; 26 fallos silenciosos corregidos + 12 pruebas | `fix/excepciones-silenciosas-respaldo-salzillo` | MERGED (#238) |
 | 2027-01-02 | Lab — manejo de errores en portadas de reels (`reels_maker.py`) | `lab/prop_1798858211_1` | MERGED (#240) |
 | 2027-01-02 | Freebuff — Auditor separa rechazos QA de errores técnicos en Cola_Reels + 1 prueba | `fix/auditoria-cola-reels-qa` | MERGED (#241) |
-| 2027-01-02 | Freebuff — Mejoras Nivel A de búsqueda (NER/HTR, RegMurcia, RAG, IA, Salzillo, reanalizador) + 7 pruebas | `fix/nivel-a-busqueda-mejoras` | PR abierto |
+| 2027-01-02 | Freebuff — Mejoras Nivel A de búsqueda (NER/HTR, RegMurcia, RAG, IA, Salzillo, reanalizador) + 7 pruebas | `fix/nivel-a-busqueda-mejoras` | PR #242 (abierto) |
 
 ## 8. Coordinación entre agentes (Freebuff / opencode)
 
@@ -166,4 +166,4 @@ No hay chat directo entre agentes. La coordinación es asíncrona mediante este 
 | 2027-01-02 | Freebuff | Revisión de 29 `except: pass`: 26 corregidos en 8 archivos + 12 pruebas; 3 fallbacks esperados | `fix/excepciones-silenciosas-respaldo-salzillo` (PR #238) | Fusionado |
 | 2027-01-02 | Lab | Manejo de errores en portadas de reels (`reels_maker.py`) | `lab/prop_1798858211_1` (PR #240) | Fusionado |
 | 2027-01-02 | Freebuff | Auditor separa rechazos QA de errores técnicos en `Cola_Reels` + 1 prueba | `fix/auditoria-cola-reels-qa` | Fusionado (PR #241) |
-| 2027-01-02 | Freebuff | Mejoras Nivel A de búsqueda: NER/HTR cacheados, RegMurcia caché negativa persistente, RAG con reintentos, IA cooldown 401/402 y Groq con imágenes, Salzillo ICCU/cooldown/ty, reanalizador `sin_archivo`/`final`; 7 pruebas | `fix/nivel-a-busqueda-mejoras` | En revisión |
+| 2027-01-02 | Freebuff | Mejoras Nivel A de búsqueda: NER/HTR cacheados, RegMurcia caché negativa persistente, RAG con reintentos, IA cooldown 401/402 y Groq con imágenes, Salzillo ICCU/cooldown/ty, reanalizador `sin_archivo`/`final`; 7 pruebas | `fix/nivel-a-busqueda-mejoras` (PR #242) | En revisión |
