@@ -1,8 +1,8 @@
 # ESTADO_PROYECTO.md — Estado vivo del proyecto `correlativasmurcianas/bot-correlativas`
 
 **Última actualización:** 2027-01-02
-**Sesión:** Mejoras Nivel A de búsqueda, IA y Salzillo (rama `fix/nivel-a-busqueda-mejoras`)
-**Commit base (LAST_AUDITED_COMMIT):** `8cd68a42` (`origin/main`, merge del PR #241; incluye PR #238, #240 y #241)
+**Sesión:** Pre-check de compatibilidad de GLiNER antes de descargar (rama `fix/gliner-precheck-transformers`)
+**Commit base (LAST_AUDITED_COMMIT):** `147eb097` (`origin/main`, incluye PR #238, #240, #241, #242 y #244)
 
 ---
 
@@ -10,7 +10,7 @@
 
 > **Reanálisis 2027-01-02:** estado al cierre de la sesión: PR #233, #234, #235, #236, #237, #238 y #240 fusionados; `main` en `5f3b8ec5`. Validaciones locales en verde (ruff 2/2, actionlint, compileall, `tests_sistema.py` 37 OK con 5 skipped, `tests_ecosistema_completo.py` 26 OK). De los 29 `except: pass` detectados, 26 están corregidos en `main` (PR #238, 12 pruebas nuevas) y 3 son fallbacks esperados sin cambio. `ty check .` mantiene 102 diagnósticos informativos (sin diagnósticos nuevos en los archivos tocados). Los runs fallidos #111/#112 del Ecosistema fueron anteriores a PR #233; los 21 usos de acciones (19 SHA únicos) responden HTTP 200 y no hay aún run posterior. Las 4 filas `ERROR` de `Cola_Reels` son rechazos QA del 30/12/2026 (filas 254, 255, 257, 258), no fallos técnicos; el Auditor las pasa a nota editorial. Detalle en `MAPA_SISTEMA.md` y en la tabla de métricas siguiente.
 
-> **Sesión 2027-01-02 (Nivel A de búsqueda, rama `fix/nivel-a-busqueda-mejoras`):** sin tocar legado. Se cachean por proceso los modelos NER (GLiNER/spaCy) y OCR (Surya/TrOCR) y el fallo NER se avisa una sola vez; RegMurcia amplía la caché negativa a páginas con 0 documentos nuevos y la persiste en `RAG_Estado`; `_guardar_estado_rag` reintenta con `_sheets_exec`; `ia_comite` persiste cooldown 401/402 durante 24 h y mide el prompt de Groq con imágenes; Salzillo añade causa explícita y `LAGUNA_ABIERTA` en ICCU, `impacto_cooldown` por dominio/años y corrige los diagnósticos `ty` de `salzillo_grafologia.py`; el reanalizador separa `sin_archivo` de `final`. 7 pruebas nuevas (tests 27-33).
+> **Sesión 2027-01-02 (Nivel A de búsqueda, rama `fix/nivel-a-busqueda-mejoras`):** sin tocar legado. Se cachean por proceso los modelos NER (GLiNER/spaCy) y OCR (Surya/TrOCR) y el fallo NER se avisa una sola vez; RegMurcia amplía la caché negativa a páginas con 0 documentos nuevos y la persiste en `RAG_Estado`; `_guardar_estado_rag` reintenta con `_sheets_exec`; `ia_comite` persiste cooldown 401/402 durante 24 h y mide el prompt de Groq con imágenes; Salzillo añade causa explícita y `LAGUNA_ABIERTA` en ICCU, `impacto_cooldown` por dominio/años y corrige los diagnósticos `ty` de `salzillo_grafologia.py`; el reanalizador separa `sin_archivo` de `final`. 7 pruebas nuevas (tests 27-33). PR #242 fusionado en `main` (`ccb5d94d`, Guardián CI en verde `53283432566`); run #113 del Ecosistema en verde y primera caché de prompts persistida (`prompt-cache-53281069972-1`). Nueva rama `fix/gliner-precheck-transformers`: evita que `GLiNER.from_pretrained` descargue 5 archivos (~47 s) si `transformers` no tiene `DebertaV2Model` (evidencia: run #78 del Cazador, SHA previo a #242).
 
 1. **Auditoría global inicial (Fase 0)** de los 31 workflows de GitHub Actions, ~90 scripts Python, Apps Script (Code.gs fuera del repo), Worker de Telegram (Cloudflare) y runner autoalojado. Evidencia completa en `MAPA_SISTEMA.md`.
 2. **Causas raíz verificadas con logs reales** de los fallos de CI del 29-31 dic: pushes directos a `main` + `B905 zip()` en `salzillo_buscador_lagunas.py:2282` + conflicto `google-genai` vs `marker-pdf` en `Dockerfile:51` + parche `salzillo_agentes.py` no coincidente en `lab_modos.py:1257` + falta `actions/checkout` en `dependabot_automerge.yml`.
@@ -34,7 +34,10 @@
 | Rotación de cofradía en FB | repite `jesus`/`salzillo` [HIPÓTESIS] | pendiente de medir | requiere Sheets/DB real; el sincronizador sigue borrando filas |
 | Seguridad `wrangler.toml` | secreto en texto plano | corregido (valor en Secrets de Cloudflare) | falta rotar `TG_WEBHOOK_SECRET` |
 | Validaciones locales (2027-01-02) | — | ruff 2/2 OK, actionlint OK, compileall OK, tests_sistema 37 OK (5 skipped), tests_ecosistema 26 OK (13 previos + 12 de excepciones silenciosas + 1 de clasificación Cola_Reels) | `ty check` devuelve 102 diagnósticos informativos (exit 1; el CI lo permite con `continue-on-error`); sin diagnósticos nuevos en los archivos tocados |
-| Validaciones locales (Nivel A búsqueda) | `tests_ecosistema_completo.py` 26 OK; `ty check .` 102 diagnósticos | ruff 2/2 OK, compileall OK, `tests_sistema.py` 37 OK (5 skipped), `tests_ecosistema_completo.py` 33 OK (7 nuevos), `git diff --check` OK | `ty check .` 101 diagnósticos informativos en sandbox (sin nuevos en archivos tocados); `ty check salzillo_grafologia.py` OK; actionlint no aplica (sin YAML); falta ver el CI del PR |
+| Validaciones locales (Nivel A búsqueda) | `tests_ecosistema_completo.py` 26 OK; `ty check .` 102 diagnósticos | ruff 2/2 OK, compileall OK, `tests_sistema.py` 37 OK (5 skipped), `tests_ecosistema_completo.py` 33 OK (7 nuevos), `git diff --check` OK | PR #242 fusionado (`ccb5d94d`); Guardián CI del merge en verde (`53283432566`); `ty check .` 101 diagnósticos informativos en sandbox (sin nuevos en archivos tocados); `ty check salzillo_grafologia.py` OK |
+| Validaciones locales (pre-check GLiNER) | `tests_ecosistema_completo.py` 33 OK | ruff 2/2 OK, compileall OK, `tests_sistema.py` 37 OK (5 skipped), `tests_ecosistema_completo.py` 34 OK (1 nuevo), `git diff --check` OK | `ty check .` sin nuevos en archivos tocados; actionlint no aplica (sin YAML); falta ver el CI del PR |
+| GLiNER en contenedor | `GLiNER.from_pretrained` descarga 5 archivos (~47 s) y falla después por `DebertaV2Model` ausente (run #78, 2-ene 10:12Z) | `_obtener_modelo_gliner` comprueba `DebertaV2Model` en `transformers` antes de descargar; fallo con causa clara y una sola vez | 1 prueba nueva (test 34); sin cambio de dependencias |
+| Ecosistema y caché de prompts (verificación real) | run #112 fallido (pre-#233); caché de prompts sin verificar | run #113 en verde (10:03:53Z, 22 pasos); `prompt-cache-53281069972-1` guardada (1956 bytes) y `ecosistema-db-53281069972` guardada | run #114 lanzado 10:10Z sobre `8cd68a42` (antes de fusionar #242), no valida aún los cambios nuevos |
 | NER/HTR (GLiNER, spaCy, Surya, TrOCR) | modelos recargados en cada llamada; fallo GLiNER repetido por documento | modelos cacheados por proceso (locks + caché); fallo NER avisado 1 sola vez | 1 prueba nueva (test 27) |
 | RegMurcia caché negativa | 227 peticiones/227 ok/0 guardados; sin caché si 0 docs nuevos | caché negativa también con 0 docs nuevos y persistida en `RAG_Estado` (`main_regmurcia_cache_negativa`, TTL 12 h, máx. 200 entradas) | 2 pruebas nuevas (tests 28 y 29) |
 | RAG estado en Sheets | `HttpError 429` perdía el guardado | `_guardar_estado_rag` usa `_sheets_exec` (reintentos 429/500/503) | 1 prueba nueva (test 30) |
@@ -144,7 +147,9 @@
 | 2027-01-02 | Freebuff — Revisión de los 29 `except: pass`; 26 fallos silenciosos corregidos + 12 pruebas | `fix/excepciones-silenciosas-respaldo-salzillo` | MERGED (#238) |
 | 2027-01-02 | Lab — manejo de errores en portadas de reels (`reels_maker.py`) | `lab/prop_1798858211_1` | MERGED (#240) |
 | 2027-01-02 | Freebuff — Auditor separa rechazos QA de errores técnicos en Cola_Reels + 1 prueba | `fix/auditoria-cola-reels-qa` | MERGED (#241) |
-| 2027-01-02 | Freebuff — Mejoras Nivel A de búsqueda (NER/HTR, RegMurcia, RAG, IA, Salzillo, reanalizador) + 7 pruebas | `fix/nivel-a-busqueda-mejoras` | PR #242 (abierto) |
+| 2027-01-02 | Freebuff — Mejoras Nivel A de búsqueda (NER/HTR, RegMurcia, RAG, IA, Salzillo, reanalizador) + 7 pruebas | `fix/nivel-a-busqueda-mejoras` | MERGED (#242) |
+| 2027-01-02 | Lab — manejo robusto de errores y reintentos en `reels_maker.py` | `lab/prop_1798884789_0` | MERGED (#244) |
+| 2027-01-02 | Freebuff — Pre-check de `DebertaV2Model` antes de descargar GLiNER + 1 prueba | `fix/gliner-precheck-transformers` | PR #245 (abierto) |
 
 ## 8. Coordinación entre agentes (Freebuff / opencode)
 
@@ -166,4 +171,6 @@ No hay chat directo entre agentes. La coordinación es asíncrona mediante este 
 | 2027-01-02 | Freebuff | Revisión de 29 `except: pass`: 26 corregidos en 8 archivos + 12 pruebas; 3 fallbacks esperados | `fix/excepciones-silenciosas-respaldo-salzillo` (PR #238) | Fusionado |
 | 2027-01-02 | Lab | Manejo de errores en portadas de reels (`reels_maker.py`) | `lab/prop_1798858211_1` (PR #240) | Fusionado |
 | 2027-01-02 | Freebuff | Auditor separa rechazos QA de errores técnicos en `Cola_Reels` + 1 prueba | `fix/auditoria-cola-reels-qa` | Fusionado (PR #241) |
-| 2027-01-02 | Freebuff | Mejoras Nivel A de búsqueda: NER/HTR cacheados, RegMurcia caché negativa persistente, RAG con reintentos, IA cooldown 401/402 y Groq con imágenes, Salzillo ICCU/cooldown/ty, reanalizador `sin_archivo`/`final`; 7 pruebas | `fix/nivel-a-busqueda-mejoras` (PR #242) | En revisión |
+| 2027-01-02 | Freebuff | Mejoras Nivel A de búsqueda: NER/HTR cacheados, RegMurcia caché negativa persistente, RAG con reintentos, IA cooldown 401/402 y Groq con imágenes, Salzillo ICCU/cooldown/ty, reanalizador `sin_archivo`/`final`; 7 pruebas | `fix/nivel-a-busqueda-mejoras` (PR #242) | Fusionado |
+| 2027-01-02 | Lab | Manejo robusto de errores y reintentos en `reels_maker.py` | `lab/prop_1798884789_0` (PR #244) | Fusionado |
+| 2027-01-02 | Freebuff | Pre-check de `DebertaV2Model` en `transformers` antes de `GLiNER.from_pretrained` para evitar descarga de 5 archivos (~47 s) + 1 prueba | `fix/gliner-precheck-transformers` (PR #245) | En revisión |

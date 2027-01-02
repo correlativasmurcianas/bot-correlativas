@@ -662,6 +662,12 @@ def _obtener_modelo_gliner() -> object | None:
         try:
             if not _modulo_disponible("gliner"):
                 raise RuntimeError("gliner no instalado")
+            try:
+                tf_mod = importlib.import_module("transformers")
+            except Exception as exc:
+                raise RuntimeError(f"transformers no disponible para GLiNER: {type(exc).__name__}") from exc
+            if getattr(tf_mod, "DebertaV2Model", None) is None:
+                raise RuntimeError("transformers incompatible con GLiNER: falta DebertaV2Model")
             from gliner import GLiNER
 
             modelo: object = GLiNER.from_pretrained("urchade/gliner_medium-v2.1")

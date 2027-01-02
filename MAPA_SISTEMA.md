@@ -118,7 +118,7 @@ Convención de puntuación: **Fiabilidad / Productividad / Eficiencia cuota** (0
 - **Eficiencia de cuota/tokens:** 11 llamadas IA por ejecución.
 - **Productividad real:** ~4 joyas por run.
 - **Puntuación técnica:** Fiabilidad 6 | Productividad 5 | Eficiencia cuota 4
-- **Mejoras Nivel A 2027-01-02 (rama `fix/nivel-a-busqueda-mejoras`):** cooldown persistente de 24 h para HTTP 401/402 en proveedores externos de `ia_comite` y `_prompt_excede_groq` suma el tamaño de las imágenes al límite de Groq; modelos NER cacheados por proceso.
+- **Mejoras Nivel A 2027-01-02 (rama `fix/nivel-a-busqueda-mejoras`, PR #242 fusionado):** cooldown persistente de 24 h para HTTP 401/402 en proveedores externos de `ia_comite` y `_prompt_excede_groq` suma el tamaño de las imágenes al límite de Groq; modelos NER cacheados por proceso. En `fix/gliner-precheck-transformers` (PR #245), `_obtener_modelo_gliner` comprueba `DebertaV2Model` en `transformers` antes de `GLiNER.from_pretrained` para no descargar 5 archivos (~47 s) si es incompatible (run #78 del Cazador).
 
 #### P9 — Bot La Verdad y Archivo CARM
 - **ID y archivo(s):línea:** `.github/workflows/laverdad_carm.yml:1`
@@ -387,10 +387,12 @@ Ningún plugin aparece en los 31 workflows. Los modos **legados reales** (`CARRU
 - **PR #234 (Remotion 4.0.551 → 4.0.553):** fusionado en `main` (`289dfa0d`); solo cambia `remotion_tv/package.json` (11 versiones exact-pin, sin lock). Run `53218694081` en verde con todos los pasos (incluye tsc, compositions, ruff, tests) y los 11 paquetes `4.0.553` existen en npm. `Guardián CI` del PR (`53219091071`) estaba en `action_required`; el merge se hizo igualmente. Falta verificar el rebuild de `docker_base.yml` posterior al merge (candidato con backup `:prev`; builds previos en verde: `53216001213`, `53206489846`).
 - **PR #241 (Auditor separa rechazos QA en Cola_Reels):** fusionado en `main` (`8cd68a42`); 1 prueba nueva. Base de la rama `fix/nivel-a-busqueda-mejoras`.
 - **Mejoras Nivel A de búsqueda (2027-01-02, rama `fix/nivel-a-busqueda-mejoras`, PR #242):** NER/HTR cacheados por proceso y aviso único de fallo NER; RegMurcia con caché negativa ampliada y persistida en `RAG_Estado`; `_guardar_estado_rag` con `_sheets_exec`; `ia_comite` con cooldown persistente 401/402 (24 h) y `_prompt_excede_groq` con imágenes; ICCU con causa y `LAGUNA_ABIERTA`, `impacto_cooldown` en Salzillo y fixes `ty` de `salzillo_grafologia.py`; reanalizador separa `sin_archivo` de `final`. Validaciones locales: ruff 2/2 OK, compileall OK, `git diff --check` OK, `tests_sistema.py` 37 OK (5 skipped), `tests_ecosistema_completo.py` 33 OK (7 nuevas); `ty check .` 101 diagnósticos informativos en sandbox (sin nuevos en archivos tocados) y `ty check salzillo_grafologia.py` OK. Sin tocar legado, apps script, secretos ni YAML.
+- **Verificación real tras PR #242:** Guardián CI del merge `53283432566` en verde (10:18Z); run #113 del Ecosistema en verde (10:03:53Z, 22 pasos) con `prompt-cache-53281069972-1` guardada (1956 bytes) y `ecosistema-db-53281069972` guardada; run #114 iniciado 10:10Z sobre `8cd68a42` (antes de fusionar #242), no valida los cambios nuevos. El run #78 del Cazador (10:12Z, SHA `8cd68a42`) mostró `GLiNER.from_pretrained` descargando 5 archivos (~47 s) y fallando por `DebertaV2Model` ausente; la rama `fix/gliner-precheck-transformers` (PR #245) evita esa descarga y añade la prueba 34.
+- **PR #244 (Lab, `reels_maker.py`):** fusionado en `main` (`147eb097`, 10:18Z); base de la rama `fix/gliner-precheck-transformers`.
 
 ## 7. Metadatos de auditoría
 
-- **LAST_AUDITED_COMMIT:** `8cd68a42`
-- **Hash de commit base para futuras sesiones incrementales:** `8cd68a42`
+- **LAST_AUDITED_COMMIT:** `147eb097`
+- **Hash de commit base para futuras sesiones incrementales:** `147eb097`
 - **Archivos no trackeados en el momento de la auditoría:** `Guia_Runner_ASUS_X101CH.pdf`, `INFORME_HERRAMIENTAS_Y_REPOSITORIOS.md`
 - **Herramientas candidatas a verificar web (no verificadas en esta sesión):** `requests-cache`, `tenacity`, `instructor`, `pydantic`, `trafilatura`, `crawl4ai`, `docling` (ver `ESTADO_PROYECTO.md` para tabla fija).
