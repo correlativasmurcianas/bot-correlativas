@@ -1818,11 +1818,13 @@ class TestMejorasNivelABusqueda(unittest.TestCase):
 
         modulo_gliner = ModuleType("gliner")
         modulo_gliner.__dict__["GLiNER"] = _GLiNER
+        modulo_tf = ModuleType("transformers")
+        modulo_tf.__dict__["DebertaV2Model"] = object
         buf = io.StringIO()
         with (
             patch.dict(hr._NER_CACHE, {}, clear=True),
             patch.object(hr, "_modulo_disponible", side_effect=lambda nombre: nombre == "gliner"),
-            patch.dict(sys.modules, {"gliner": modulo_gliner}),
+            patch.dict(sys.modules, {"gliner": modulo_gliner, "transformers": modulo_tf}),
             contextlib.redirect_stdout(buf),
         ):
             primera = hr.extraer_entidades_ner("Murcia 1750")
@@ -1846,7 +1848,7 @@ class TestMejorasNivelABusqueda(unittest.TestCase):
         with (
             patch.dict(hr._NER_CACHE, {}, clear=True),
             patch.object(hr, "_modulo_disponible", side_effect=lambda nombre: nombre == "gliner"),
-            patch.dict(sys.modules, {"gliner": modulo_roto}),
+            patch.dict(sys.modules, {"gliner": modulo_roto, "transformers": modulo_tf}),
             contextlib.redirect_stdout(buf2),
         ):
             r1 = hr.extraer_entidades_ner("uno")
@@ -2092,6 +2094,56 @@ class TestMejorasNivelABusqueda(unittest.TestCase):
         self.assertEqual(self.rean_mod._motivo_salto_reanalizador("SIN USAR", ""), "sin_archivo")
         self.assertEqual(self.rean_mod._motivo_salto_reanalizador("UTILIZADO", ""), "final")
         self.assertEqual(self.rean_mod._motivo_salto_reanalizador("SIN USAR", "fid123"), "")
+
+    def test_34_gliner_no_descarga_si_transformers_incompatible(self) -> None:
+        import herramientas_respaldo as hr
+
+        modulo_tf_ok = ModuleType("transformers")
+        modulo_tf_ok.__dict__["DebertaV2Model"] = object
+        cargas = {"n": 0}
+
+        class _GLiNEROk:
+            @classmethod
+            def from_pretrained(cls, nombre: str) -> object:
+                del nombre
+                cargas["n"] += 1
+                return cls()
+
+        modulo_g_ok = ModuleType("gliner")
+        modulo_g_ok.__dict__["GLiNER"] = _GLiNEROk
+        with (
+            patch.dict(hr._NER_CACHE, {}, clear=True),
+            patch.object(hr, "_modulo_disponible", side_effect=lambda nombre: nombre == "gliner"),
+            patch.dict(sys.modules, {"transformers": modulo_tf_ok, "gliner": modulo_g_ok}),
+        ):
+            modelo = hr._obtener_modelo_gliner()
+        self.assertIsInstance(modelo, _GLiNEROk)
+        self.assertEqual(cargas["n"], 1)
+
+        modulo_tf_malo = ModuleType("transformers")
+
+        class _GLiNERNoDebeCargar:
+            @classmethod
+            def from_pretrained(cls, nombre: str) -> object:
+                del nombre
+                raise AssertionError("no debe descargar si transformers es incompatible")
+
+        modulo_g_malo = ModuleType("gliner")
+        modulo_g_malo.__dict__["GLiNER"] = _GLiNERNoDebeCargar
+        buf = io.StringIO()
+        with (
+            patch.dict(hr._NER_CACHE, {}, clear=True),
+            patch.object(hr, "_modulo_disponible", side_effect=lambda nombre: nombre == "gliner"),
+            patch.dict(sys.modules, {"transformers": modulo_tf_malo, "gliner": modulo_g_malo}),
+            contextlib.redirect_stdout(buf),
+        ):
+            r1 = hr._obtener_modelo_gliner()
+            r2 = hr._obtener_modelo_gliner()
+        self.assertIsNone(r1)
+        self.assertIsNone(r2)
+        salida = buf.getvalue()
+        self.assertEqual(salida.count("herramientas_respaldo:ner_gliner"), 1)
+        self.assertIn("DebertaV2Model", salida)
 
 
 if __name__ == "__main__":
