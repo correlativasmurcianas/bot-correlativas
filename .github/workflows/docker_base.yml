@@ -136,6 +136,20 @@ jobs:
           print("   ✓ Todos los imports críticos + FTS5 + sqlite-vec OK")
           PY
 
+          echo "-> Verificando GLiNER (DeBERTa-v2) y transformers compatibles..."
+          python - <<'PY'
+          from transformers import DebertaV2Model
+          from gliner import GLiNER
+          assert DebertaV2Model is not None
+          modelo = GLiNER.from_pretrained("urchade/gliner_medium-v2.1")
+          entidades = modelo.predict_entities(
+              "Fray Salvador de Murcia pintó en 1750",
+              ["persona", "lugar", "fecha", "obra", "institucion"],
+          )
+          assert isinstance(entidades, list)
+          print(f"   ✓ GLiNER operativo: {len(entidades)} entidad(es) detectada(s)")
+          PY
+
           echo "-> Ejecutando tests_sistema.py..."
           python tests_sistema.py
           SMOKE

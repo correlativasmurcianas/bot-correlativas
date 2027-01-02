@@ -1,8 +1,8 @@
 # ESTADO_PROYECTO.md — Estado vivo del proyecto `correlativasmurcianas/bot-correlativas`
 
 **Última actualización:** 2027-01-02
-**Sesión:** Pre-check de compatibilidad de GLiNER antes de descargar (rama `fix/gliner-precheck-transformers`)
-**Commit base (LAST_AUDITED_COMMIT):** `147eb097` (`origin/main`, incluye PR #238, #240, #241, #242 y #244)
+**Sesión:** Arreglo Nivel B de GLiNER en el contenedor (rama `fix/gliner-contenedor-deps`)
+**Commit base (LAST_AUDITED_COMMIT):** `b98b5e82` (`origin/main`, incluye PR #238, #240, #241, #242, #244 y #245)
 
 ---
 
@@ -11,6 +11,8 @@
 > **Reanálisis 2027-01-02:** estado al cierre de la sesión: PR #233, #234, #235, #236, #237, #238 y #240 fusionados; `main` en `5f3b8ec5`. Validaciones locales en verde (ruff 2/2, actionlint, compileall, `tests_sistema.py` 37 OK con 5 skipped, `tests_ecosistema_completo.py` 26 OK). De los 29 `except: pass` detectados, 26 están corregidos en `main` (PR #238, 12 pruebas nuevas) y 3 son fallbacks esperados sin cambio. `ty check .` mantiene 102 diagnósticos informativos (sin diagnósticos nuevos en los archivos tocados). Los runs fallidos #111/#112 del Ecosistema fueron anteriores a PR #233; los 21 usos de acciones (19 SHA únicos) responden HTTP 200 y no hay aún run posterior. Las 4 filas `ERROR` de `Cola_Reels` son rechazos QA del 30/12/2026 (filas 254, 255, 257, 258), no fallos técnicos; el Auditor las pasa a nota editorial. Detalle en `MAPA_SISTEMA.md` y en la tabla de métricas siguiente.
 
 > **Sesión 2027-01-02 (Nivel A de búsqueda, rama `fix/nivel-a-busqueda-mejoras`):** sin tocar legado. Se cachean por proceso los modelos NER (GLiNER/spaCy) y OCR (Surya/TrOCR) y el fallo NER se avisa una sola vez; RegMurcia amplía la caché negativa a páginas con 0 documentos nuevos y la persiste en `RAG_Estado`; `_guardar_estado_rag` reintenta con `_sheets_exec`; `ia_comite` persiste cooldown 401/402 durante 24 h y mide el prompt de Groq con imágenes; Salzillo añade causa explícita y `LAGUNA_ABIERTA` en ICCU, `impacto_cooldown` por dominio/años y corrige los diagnósticos `ty` de `salzillo_grafologia.py`; el reanalizador separa `sin_archivo` de `final`. 7 pruebas nuevas (tests 27-33). PR #242 fusionado en `main` (`ccb5d94d`, Guardián CI en verde `53283432566`); run #113 del Ecosistema en verde y primera caché de prompts persistida (`prompt-cache-53281069972-1`). Nueva rama `fix/gliner-precheck-transformers`: evita que `GLiNER.from_pretrained` descargue 5 archivos (~47 s) si `transformers` no tiene `DebertaV2Model` (evidencia: run #78 del Cazador, SHA previo a #242).
+
+> **Sesión 2027-01-02 (Nivel B GLiNER, rama `fix/gliner-contenedor-deps`):** aprobado por el propietario. `requirements.txt` fija `torch>=2.15,<2.16` (la 2.16 eliminó `torch.jit.script`, que `transformers` 4.x usa en DeBERTa-v2) y `gliner>=0.2.31,<0.3`; `sentence-transformers>=3.0,<4` mantiene `transformers` 4.57.x. El smoke test de `docker_base.yml` importa `DebertaV2Model`/`GLiNER` y carga `urchade/gliner_medium-v2.1` con una predicción corta. 1 prueba nueva (test 35). Tras fusionar, `Build Docker Base` reconstruye la imagen; el digest nuevo se actualizará en los 22 usos de 21 workflows en un PR posterior.
 
 1. **Auditoría global inicial (Fase 0)** de los 31 workflows de GitHub Actions, ~90 scripts Python, Apps Script (Code.gs fuera del repo), Worker de Telegram (Cloudflare) y runner autoalojado. Evidencia completa en `MAPA_SISTEMA.md`.
 2. **Causas raíz verificadas con logs reales** de los fallos de CI del 29-31 dic: pushes directos a `main` + `B905 zip()` en `salzillo_buscador_lagunas.py:2282` + conflicto `google-genai` vs `marker-pdf` en `Dockerfile:51` + parche `salzillo_agentes.py` no coincidente en `lab_modos.py:1257` + falta `actions/checkout` en `dependabot_automerge.yml`.
@@ -37,6 +39,8 @@
 | Validaciones locales (Nivel A búsqueda) | `tests_ecosistema_completo.py` 26 OK; `ty check .` 102 diagnósticos | ruff 2/2 OK, compileall OK, `tests_sistema.py` 37 OK (5 skipped), `tests_ecosistema_completo.py` 33 OK (7 nuevos), `git diff --check` OK | PR #242 fusionado (`ccb5d94d`); Guardián CI del merge en verde (`53283432566`); `ty check .` 101 diagnósticos informativos en sandbox (sin nuevos en archivos tocados); `ty check salzillo_grafologia.py` OK |
 | Validaciones locales (pre-check GLiNER) | `tests_ecosistema_completo.py` 33 OK | ruff 2/2 OK, compileall OK, `tests_sistema.py` 37 OK (5 skipped), `tests_ecosistema_completo.py` 34 OK (1 nuevo), `git diff --check` OK | `ty check .` sin nuevos en archivos tocados; actionlint no aplica (sin YAML); falta ver el CI del PR |
 | GLiNER en contenedor | `GLiNER.from_pretrained` descarga 5 archivos (~47 s) y falla después por `DebertaV2Model` ausente (run #78, 2-ene 10:12Z) | `_obtener_modelo_gliner` comprueba `DebertaV2Model` en `transformers` antes de descargar; fallo con causa clara y una sola vez | 1 prueba nueva (test 34); sin cambio de dependencias |
+| GLiNER en contenedor (Nivel B) | `torch 2.16` sin tope + `transformers 4.x` (por `sentence-transformers<4`) rompen DeBERTa-v2; GLiNER no carga | `requirements.txt` fija `torch>=2.15,<2.16` y `gliner>=0.2.31,<0.3`; smoke test del build carga el modelo y predice | 1 prueba nueva (test 35); el digest de workflows se actualiza tras el build |
+| Validaciones locales (Nivel B GLiNER) | `tests_ecosistema_completo.py` 34 OK | ruff 2/2 OK, compileall OK, actionlint OK, `tests_sistema.py` 37 OK (5 skipped), `tests_ecosistema_completo.py` 35 OK (1 nueva), `git diff --check` OK | sin Docker en sandbox: la imagen y el smoke test real los valida `Build Docker Base` al fusionar; `ty check .` sin nuevos en archivos tocados |
 | Ecosistema y caché de prompts (verificación real) | run #112 fallido (pre-#233); caché de prompts sin verificar | run #113 en verde (10:03:53Z, 22 pasos); `prompt-cache-53281069972-1` guardada (1956 bytes) y `ecosistema-db-53281069972` guardada | run #114 lanzado 10:10Z sobre `8cd68a42` (antes de fusionar #242), no valida aún los cambios nuevos |
 | NER/HTR (GLiNER, spaCy, Surya, TrOCR) | modelos recargados en cada llamada; fallo GLiNER repetido por documento | modelos cacheados por proceso (locks + caché); fallo NER avisado 1 sola vez | 1 prueba nueva (test 27) |
 | RegMurcia caché negativa | 227 peticiones/227 ok/0 guardados; sin caché si 0 docs nuevos | caché negativa también con 0 docs nuevos y persistida en `RAG_Estado` (`main_regmurcia_cache_negativa`, TTL 12 h, máx. 200 entradas) | 2 pruebas nuevas (tests 28 y 29) |
@@ -149,7 +153,8 @@
 | 2027-01-02 | Freebuff — Auditor separa rechazos QA de errores técnicos en Cola_Reels + 1 prueba | `fix/auditoria-cola-reels-qa` | MERGED (#241) |
 | 2027-01-02 | Freebuff — Mejoras Nivel A de búsqueda (NER/HTR, RegMurcia, RAG, IA, Salzillo, reanalizador) + 7 pruebas | `fix/nivel-a-busqueda-mejoras` | MERGED (#242) |
 | 2027-01-02 | Lab — manejo robusto de errores y reintentos en `reels_maker.py` | `lab/prop_1798884789_0` | MERGED (#244) |
-| 2027-01-02 | Freebuff — Pre-check de `DebertaV2Model` antes de descargar GLiNER + 1 prueba | `fix/gliner-precheck-transformers` | PR #245 (abierto) |
+| 2027-01-02 | Freebuff — Pre-check de `DebertaV2Model` antes de descargar GLiNER + 1 prueba | `fix/gliner-precheck-transformers` | MERGED (#245) |
+| 2027-01-02 | Freebuff — Fijar `torch 2.15` y `GLiNER 0.2.31` + smoke test real de GLiNER en Build Docker Base + 1 prueba | `fix/gliner-contenedor-deps` | PR abierto |
 
 ## 8. Coordinación entre agentes (Freebuff / opencode)
 
@@ -173,4 +178,5 @@ No hay chat directo entre agentes. La coordinación es asíncrona mediante este 
 | 2027-01-02 | Freebuff | Auditor separa rechazos QA de errores técnicos en `Cola_Reels` + 1 prueba | `fix/auditoria-cola-reels-qa` | Fusionado (PR #241) |
 | 2027-01-02 | Freebuff | Mejoras Nivel A de búsqueda: NER/HTR cacheados, RegMurcia caché negativa persistente, RAG con reintentos, IA cooldown 401/402 y Groq con imágenes, Salzillo ICCU/cooldown/ty, reanalizador `sin_archivo`/`final`; 7 pruebas | `fix/nivel-a-busqueda-mejoras` (PR #242) | Fusionado |
 | 2027-01-02 | Lab | Manejo robusto de errores y reintentos en `reels_maker.py` | `lab/prop_1798884789_0` (PR #244) | Fusionado |
-| 2027-01-02 | Freebuff | Pre-check de `DebertaV2Model` en `transformers` antes de `GLiNER.from_pretrained` para evitar descarga de 5 archivos (~47 s) + 1 prueba | `fix/gliner-precheck-transformers` (PR #245) | En revisión |
+| 2027-01-02 | Freebuff | Pre-check de `DebertaV2Model` en `transformers` antes de `GLiNER.from_pretrained` para evitar descarga de 5 archivos (~47 s) + 1 prueba | `fix/gliner-precheck-transformers` (PR #245) | Fusionado |
+| 2027-01-02 | Freebuff | Arreglo Nivel B GLiNER: `torch>=2.15,<2.16`, `gliner>=0.2.31,<0.3`, smoke test real en `docker_base.yml` + 1 prueba | `fix/gliner-contenedor-deps` | En revisión |

@@ -2145,6 +2145,22 @@ class TestMejorasNivelABusqueda(unittest.TestCase):
         self.assertEqual(salida.count("herramientas_respaldo:ner_gliner"), 1)
         self.assertIn("DebertaV2Model", salida)
 
+    def test_35_requirements_y_smoke_test_gliner_compatibles(self) -> None:
+        from pathlib import Path
+
+        raiz = Path(__file__).resolve().parent
+        requisitos = (raiz / "requirements.txt").read_text(encoding="utf-8")
+        lineas = [ln.strip() for ln in requisitos.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        torch_lineas = [ln for ln in lineas if ln.lower().startswith("torch")]
+        gliner_lineas = [ln for ln in lineas if ln.lower().startswith("gliner")]
+        self.assertEqual(torch_lineas, ["torch>=2.15,<2.16"])
+        self.assertEqual(gliner_lineas, ["gliner>=0.2.31,<0.3"])
+
+        docker_yml = (raiz / ".github" / "workflows" / "docker_base.yml").read_text(encoding="utf-8")
+        self.assertIn("from transformers import DebertaV2Model", docker_yml)
+        self.assertIn('GLiNER.from_pretrained("urchade/gliner_medium-v2.1")', docker_yml)
+        self.assertIn("predict_entities", docker_yml)
+
 
 if __name__ == "__main__":
     unittest.main()
