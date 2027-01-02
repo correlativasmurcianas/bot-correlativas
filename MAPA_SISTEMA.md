@@ -190,7 +190,7 @@ Convención de puntuación: **Fiabilidad / Productividad / Eficiencia cuota** (0
 - **Trigger:** push/PR en `main` + `workflow_dispatch`
 - **Qué hace:** `ruff check . --select E9,F63,F7,F82,F823` + `ruff check . --select F401,B,S --ignore S110,S112,S311,S603` + `actionlint` + `npx tsc --noEmit` + `npx remotion compositions` + `python auditor_appsscript.py --check` + `python tests_sistema.py` + `trufflehog` (seguridad).
 - **Nota clave:** rompió en pushes directos a `main` (29-30 dic) por `salzillo_bot.py` y `departamento_audiovisual.py` (sin PR).
-- **Reanálisis 2027-01-02:** 66 usos de acciones en 31 workflows, todos anclados a SHA de 40 caracteres (19 SHA únicos, todos HTTP 200 en GitHub; `actions/cache/restore` y `actions/cache/save` existen en el SHA fijado); 21 contenedores usan el digest `sha256:62b596a2...` (GHCR HTTP 200). `Guardián CI` en `main` `313563b2` en verde (run `53218509646`). `ty check` devuelve 102 diagnósticos informativos (código de salida 1; el CI lo permite con `continue-on-error`).
+- **Reanálisis 2027-01-02:** 66 usos de acciones en 31 workflows, todos anclados a SHA de 40 caracteres (19 SHA únicos, todos HTTP 200 en GitHub; `actions/cache/restore` y `actions/cache/save` existen en el SHA fijado); 21 contenedores usan el digest `sha256:62b596a2...` (GHCR HTTP 200). `Guardián CI` en `main` `5f3b8ec5` en verde (run `53277575627`, tras PR #240). `ty check` devuelve 102 diagnósticos informativos (código de salida 1; el CI lo permite con `continue-on-error`).
 
 #### P15 — Auto-Fix Guardián CI
 - **Archivo:** `.github/workflows/ci_autofix.yml:1`
@@ -209,6 +209,8 @@ Convención de puntuación: **Fiabilidad / Productividad / Eficiencia cuota** (0
 - **Trigger:** `30 22 * * *` + `workflow_dispatch`
 - **Qué hace:** backup 7 días (tags `backup-*`), backup de Sheets, radar tecnológico, alertas TG/Discord/Healthchecks.
 - **Hallazgos del run `53079068550` (2027-01-01 02:57:53Z):** backup 49 pestañas (2837 KB), 6 `ValueError` de fecha en `auditor_sistema.py:518`, `HttpError 400` en `Config_Sistema` ausente. **No se verificaron** `Cola_Reels`, `Salzillo_Indice`, `ERROR_IA`, `PROCESANDO` en el log (0 coincidencias).
+- **Revisión 2027-01-02 (logs reales):** los runs fallidos `53211510913` (#111) y `53216140675` (#112) del Ecosistema son anteriores al merge de PR #233 (`313563b2`, 23:47Z) y fallaron por el SHA inválido `actions/upload-pages-artifact@de08ba5...`; en `main` está anclado a `184611a9...` (v5.0.1) y los 21 usos de acciones (19 SHA únicos) responden HTTP 200. El workflow sigue `active`; no hubo run posterior al merge (último comprobado 2027-01-02 09:23Z).
+- **Cola_Reels (Sheets, solo lectura, 2027-01-02 09:23Z):** las 4 filas en `ERROR` (254, 255, 257, 258; 30/12/2026) son rechazos de QA (`ERROR: QA Departamento rechazó MP4` / `Fallo higiene editorial`), no fallos técnicos de API. `auditor_sistema.py` ahora las registra como nota editorial con filas y última fecha, separadas de los `ERROR` técnicos; siguen pendientes de reencolar o descartar por el propietario.
 
 #### P18 — Auditor Creativo Reels
 - **Archivo:** `.github/workflows/auditor_creativo.yml:1`
