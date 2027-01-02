@@ -32,6 +32,10 @@ from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
 
+import yaml
+
+import ia_comite
+
 from agentes_especialistas_plataforma import (
     BanditHorariosPlataforma,
     PiezaBaseFuente,
@@ -1266,6 +1270,55 @@ class TestRegMurciaCircuito(unittest.TestCase):
         self.assertIn("http://hemeroteca.regmurcia.com/index.vm?lang=es", llamadas)
         self.assertEqual([url for url in llamadas if "results.vm" in url], [])
         self.assertGreater(circuito, ahora)
+
+
+class TestPersistenciaCachePrompts(unittest.TestCase):
+    """Regresión: el caché de prompts en disco se conserva entre runs del Ecosistema."""
+
+    def test_12_cache_prompts_sobrevive_a_nueva_ejecucion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "prompt_cache.json"
+            clave = "hash_prueba_persistencia"
+            datos = {"es_relevante": True, "analisis": [{"resumen": "prueba"}]}
+            with (
+                patch.object(ia_comite, "_CACHE_DISCO_PATH", str(ruta)),
+                patch.object(ia_comite, "_PROMPT_CACHE", {}),
+            ):
+                ia_comite._cache_set_prompt(clave, datos)
+                self.assertTrue(ruta.is_file())
+                # Simular un run nuevo: la memoria RAM está vacía y se lee del disco.
+                ia_comite._PROMPT_CACHE.clear()
+                recuperado = ia_comite._cache_get_prompt(clave)
+                self.assertEqual(recuperado, datos)
+
+    def test_13_workflow_persiste_cache_prompts(self) -> None:
+        wf_path = Path(__file__).resolve().parent / ".github/workflows/ecosistema_diario.yml"
+        datos = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        pasos = datos["jobs"]["orquestador_ecosistema"]["steps"]
+        cache = [
+            paso
+            for paso in pasos
+            if isinstance(paso, dict) and "cache" in str(paso.get("uses", ""))
+        ]
+        restaurar = [
+            paso
+            for paso in cache
+            if str(paso.get("uses", "")).startswith("actions/cache/restore@")
+            and (paso.get("with") or {}).get("path") == "estado/prompt_cache.json"
+        ]
+        guardar = [
+            paso
+            for paso in cache
+            if str(paso.get("uses", "")).startswith("actions/cache/save@")
+            and (paso.get("with") or {}).get("path") == "estado/prompt_cache.json"
+        ]
+        self.assertEqual(len(restaurar), 1)
+        self.assertEqual(len(guardar), 1)
+        clave = "prompt-cache-${{ github.run_id }}-${{ github.run_attempt }}"
+        self.assertEqual((restaurar[0].get("with") or {}).get("key"), clave)
+        self.assertIn("prompt-cache-", str((restaurar[0].get("with") or {}).get("restore-keys", "")))
+        self.assertEqual((guardar[0].get("with") or {}).get("key"), clave)
+        self.assertIn("hashFiles('estado/prompt_cache.json')", str(guardar[0].get("if", "")))
 
 
 if __name__ == "__main__":
