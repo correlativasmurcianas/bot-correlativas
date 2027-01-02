@@ -1637,18 +1637,76 @@ def _validar_y_reparar_fila_cola(rc: object, num_fila: int) -> tuple[dict[str, s
     }, fallos
 
 
+def retry_with_backoff(
+    fn,
+    max_retries: int = 3,
+    base_delay: float = 5.0,
+    factor: float = 3.0,
+    contexto: str = "api",
+):
+    ultimo_error = None
+    for intento in range(max_retries + 1):
+        try:
+            return fn()
+        except requests.exceptions.Timeout as e:
+            ultimo_error = e
+            if intento >= max_retries:
+                print(json.dumps({"evento": "retry_agotado", "contexto": contexto, "intento": intento + 1, "error": type(e).__name__, "detalle": str(e)[:120]}, ensure_ascii=False))
+                raise
+            espera = base_delay * (factor ** intento)
+            print(json.dumps({"evento": "retry_timeout", "contexto": contexto, "intento": intento + 1, "espera_s": espera, "error": type(e).__name__}, ensure_ascii=False))
+            time.sleep(espera)
+        except (requests.exceptions.HTTPError, HttpError) as e:
+            ultimo_error = e
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if status is None:
+                status = getattr(getattr(e, "resp", None), "status", None)
+            if status == 429 and intento < max_retries:
+                espera = base_delay * (factor ** intento)
+                print(json.dumps({"evento": "retry_429", "contexto": contexto, "intento": intento + 1, "espera_s": espera, "status": status}, ensure_ascii=False))
+                time.sleep(espera)
+                continue
+            print(json.dumps({"evento": "http_error", "contexto": contexto, "intento": intento + 1, "status": status, "error": type(e).__name__, "detalle": str(e)[:120]}, ensure_ascii=False))
+            raise
+        except json.JSONDecodeError as e:
+            print(json.dumps({"evento": "json_decode_error", "contexto": contexto, "intento": intento + 1, "error": str(e)[:120]}, ensure_ascii=False))
+            raise
+    if ultimo_error is not None:
+        raise ultimo_error
+    return None
+
+
+def _parsear_json_seguro(texto: str, contexto: str = "api") -> dict[str, object] | None:
+    crudo = (texto or "").strip()
+    if not crudo or not crudo.startswith(("{", "[")):
+        print(json.dumps({"evento": "respuesta_no_json", "contexto": contexto, "vacia": not bool(crudo)}, ensure_ascii=False))
+        return None
+    try:
+        datos = json.loads(crudo)
+    except (json.JSONDecodeError, TypeError, ValueError) as e:
+        print(json.dumps({"evento": "json_invalido", "contexto": contexto, "error": type(e).__name__, "detalle": str(e)[:80]}, ensure_ascii=False))
+        return None
+    return datos if isinstance(datos, dict) else None
+
+
 def generar_portadas_reels_programados() -> None:
     if not DRIVE_UPLOAD_URL:
         return
     try:
-        resp_p = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Programadas_IG'!A2:N"))
-        resp_c = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!A2:N"))
+        resp_p = retry_with_backoff(
+            lambda: _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range="'Programadas_IG'!A2:N")),
+            contexto="sheets_portadas_prog",
+        )
+        resp_c = retry_with_backoff(
+            lambda: _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!A2:N")),
+            contexto="sheets_portadas_cola",
+        )
         rows_prog = resp_p.get("values", []) if isinstance(resp_p, dict) else []
         rows_cola = resp_c.get("values", []) if isinstance(resp_c, dict) else []
         if not isinstance(rows_prog, list) or not isinstance(rows_cola, list):
             print("[Portadas_Reels] Respuesta inesperada de Sheets al leer filas.")
             return
-    except (HttpError, OSError, ValueError, RuntimeError) as e:
+    except (HttpError, requests.exceptions.HTTPError, requests.exceptions.Timeout, json.JSONDecodeError, OSError, ValueError, RuntimeError) as e:
         print(f"[Portadas_Reels] Error leyendo hojas de cálculo: {type(e).__name__}: {str(e)[:120]}")
         return
     meta_por_vid: dict[str, dict[str, str]] = {}
@@ -1672,12 +1730,11 @@ def generar_portadas_reels_programados() -> None:
         folder_id, raw_json = str(r[5] if len(r) > 5 else "").strip(), str(r[6] if len(r) > 6 else "")
         if not folder_id or '"REEL"' not in raw_json:
             continue
-        try:
-            parsed_rj = json.loads(raw_json)
-            vid_id = str(parsed_rj.get("videoFileId") or "") if isinstance(parsed_rj, dict) else ""
-        except (json.JSONDecodeError, TypeError, ValueError) as e:
-            print(f"[Portadas_Reels] Fila {idx_prog}: JSON de metadatos inválido ({type(e).__name__}): {str(e)[:80]}")
-            vid_id = ""
+        parsed_rj = _parsear_json_seguro(raw_json, contexto=f"portadas_fila_{idx_prog}")
+        if parsed_rj is None:
+            print(f"[Portadas_Reels] Fila {idx_prog}: metadatos vacíos o JSON inválido; se omite el ítem.")
+            continue
+        vid_id = str(parsed_rj.get("videoFileId") or "")
         m_meta = meta_por_vid.get(vid_id, {})
         files: list[object] = []
         listado_ok = False
