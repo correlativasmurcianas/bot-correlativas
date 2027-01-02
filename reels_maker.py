@@ -1645,7 +1645,11 @@ def generar_portadas_reels_programados() -> None:
         resp_c = _sheets_exec(sheets_svc.spreadsheets().values().get(spreadsheetId=SHEET_ID, range=f"'{PESTANA_REELS}'!A2:N"))
         rows_prog = resp_p.get("values", []) if isinstance(resp_p, dict) else []
         rows_cola = resp_c.get("values", []) if isinstance(resp_c, dict) else []
-    except Exception:
+        if not isinstance(rows_prog, list) or not isinstance(rows_cola, list):
+            print("[Portadas_Reels] Respuesta inesperada de Sheets al leer filas.")
+            return
+    except (HttpError, OSError, ValueError, RuntimeError) as e:
+        print(f"[Portadas_Reels] Error leyendo hojas de cálculo: {type(e).__name__}: {str(e)[:120]}")
         return
     meta_por_vid: dict[str, dict[str, str]] = {}
     logo_fb = ""
@@ -1662,7 +1666,7 @@ def generar_portadas_reels_programados() -> None:
         muestra = ", ".join(fallos_cola[:10])
         print(f"[Cola_Reels] Validacion/reparacion aplicada ({len(fallos_cola)} incidencias): {muestra}")
     hechas = 0
-    for r in rows_prog:
+    for idx_prog, r in enumerate(rows_prog, start=2):
         if not isinstance(r, list) or hechas >= 12 or str(r[8] if len(r) > 8 else "").strip().upper() not in ("PROGRAMADO", "REINTENTO_1", "REINTENTO_2"):
             continue
         folder_id, raw_json = str(r[5] if len(r) > 5 else "").strip(), str(r[6] if len(r) > 6 else "")
@@ -1671,15 +1675,37 @@ def generar_portadas_reels_programados() -> None:
         try:
             parsed_rj = json.loads(raw_json)
             vid_id = str(parsed_rj.get("videoFileId") or "") if isinstance(parsed_rj, dict) else ""
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError) as e:
+            print(f"[Portadas_Reels] Fila {idx_prog}: JSON de metadatos inválido ({type(e).__name__}): {str(e)[:80]}")
             vid_id = ""
         m_meta = meta_por_vid.get(vid_id, {})
-        try:
-            rl = requests.post(DRIVE_UPLOAD_URL, json={"accion": "listar_carpeta", "folderId": folder_id, **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})}, allow_redirects=True, timeout=25)
-            rj = rl.json() if (rl.status_code == 200 and rl.text.strip().startswith("{")) else {}
-            files_raw = rj.get("files") if isinstance(rj, dict) else None
-            files = files_raw if isinstance(files_raw, list) else []
-        except Exception:
+        files: list[object] = []
+        listado_ok = False
+        for intento in range(1, 3):
+            try:
+                rl = requests.post(
+                    DRIVE_UPLOAD_URL,
+                    json={"accion": "listar_carpeta", "folderId": folder_id, **({"secret": WEBAPP_SECRET} if WEBAPP_SECRET else {})},
+                    allow_redirects=True,
+                    timeout=25,
+                )
+                if rl.status_code != 200:
+                    print(f"[Portadas_Reels] Fila {idx_prog}: listar_carpeta HTTP {rl.status_code} (intento {intento}/2).")
+                elif not rl.text.strip().startswith("{"):
+                    print(f"[Portadas_Reels] Fila {idx_prog}: respuesta no JSON al listar carpeta (intento {intento}/2).")
+                else:
+                    rj = rl.json()
+                    files_raw = rj.get("files") if isinstance(rj, dict) else None
+                    if isinstance(files_raw, list):
+                        files = files_raw
+                        listado_ok = True
+                        break
+                    print(f"[Portadas_Reels] Fila {idx_prog}: campo 'files' ausente o inválido (intento {intento}/2).")
+            except (requests.RequestException, ValueError) as e:
+                print(f"[Portadas_Reels] Fila {idx_prog}: error listando carpeta {folder_id} (intento {intento}/2): {type(e).__name__}: {str(e)[:100]}")
+            if intento < 2:
+                time.sleep(1.5)
+        if not listado_ok:
             continue
         nombres = {str(f.get("name", "")).lower(): str(f.get("id", "")) for f in files if isinstance(f, dict)}
         if "portada_reel_cover.jpg" in nombres:
@@ -1691,14 +1717,18 @@ def generar_portadas_reels_programados() -> None:
         try:
             raw_lt = json.loads(m_meta.get("guion") or "[]")
             lams_txt = raw_lt if isinstance(raw_lt, list) else []
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError) as e:
+            print(f"[Portadas_Reels] Fila {idx_prog}: guion corrupto para {vid_id or 'sin_id'} ({type(e).__name__}): {str(e)[:80]}")
             lams_txt = []
-        with tempfile.TemporaryDirectory() as tmp_c:
-            out_jpg = os.path.join(tmp_c, "portada_reel_cover.jpg")
-            generar_portada_reel_jpg(_descargar_pil_seguro(orig_id), [], _descargar_pil_seguro(logo_id), _descargar_pil_seguro(esc_id), cofradia, periodico, fecha_doc, _extraer_gancho_portada(caption, lams_txt, cofradia), out_jpg)
-            with open(out_jpg, "rb") as fc:
-                subir_archivo_generico_a_drive(fc.read(), folder_id, "portada_reel_cover.jpg", "image/jpeg")
-        hechas += 1
+        try:
+            with tempfile.TemporaryDirectory() as tmp_c:
+                out_jpg = os.path.join(tmp_c, "portada_reel_cover.jpg")
+                generar_portada_reel_jpg(_descargar_pil_seguro(orig_id), [], _descargar_pil_seguro(logo_id), _descargar_pil_seguro(esc_id), cofradia, periodico, fecha_doc, _extraer_gancho_portada(caption, lams_txt, cofradia), out_jpg)
+                with open(out_jpg, "rb") as fc:
+                    subir_archivo_generico_a_drive(fc.read(), folder_id, "portada_reel_cover.jpg", "image/jpeg")
+            hechas += 1
+        except (OSError, ValueError, RuntimeError, requests.RequestException) as e:
+            print(f"[Portadas_Reels] Fila {idx_prog}: fallo generando/subiendo portada ({type(e).__name__}): {str(e)[:120]}")
 
 
 def _extraer_fotos_manuales_extra(extra_dict: dict[str, Any]) -> list[str]:
